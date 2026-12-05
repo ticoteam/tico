@@ -1332,6 +1332,7 @@ class Store:
         c.roster_rows = self.roster_rows
         c.row_cache = self.row_cache
         c.write_transaction = False
+        c._store_ref = weakref.ref(self)  # pyright: ignore[reportAttributeAccessIssue] - weakref avoids keeping a freed store alive through idle connections
         c.plan_exit_policy = policy  # pyright: ignore[reportAttributeAccessIssue]
         c.after_commit = []
         c.automation_bell = self.automation_bell
@@ -1343,8 +1344,9 @@ class Store:
 
     def _give(self, c):
         c.read_cache.clear()
-        # The vault holds its store: an idle connection still carrying it would keep a freed store, and its pool, alive.
+        # The vault and store ref hold the store: an idle connection still carrying them would keep a freed store alive.
         c.credential_vault = None  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
+        c._store_ref = None  # pyright: ignore[reportAttributeAccessIssue]
         # Only a connection left as it was handed out goes back: no open transaction, nothing per-caller installed.
         try:
             if c.in_transaction:

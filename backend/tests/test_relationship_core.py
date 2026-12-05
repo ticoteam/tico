@@ -352,16 +352,22 @@ def test_an_assistants_contacts_reads_and_me_are_the_persons_own(api):
 
 
 def test_a_hidden_person_is_never_assigned_filtered_by_or_shown_as_owner(api):
+    """Wave 1a-3: active coworkers stay visible as entity owners (`see=True`), while a hidden/Private bot is never
+    assigned, filtered by, or shown as owner to viewers who cannot see it."""
     from backend.tests.helpers.teammate_access import set_access
 
     acme = org(api, "acme.example", "Acme")
-    post(api, "entities/owner", {"ref": acme, "owner": "human:ben"})
     only_ana = {"people": ["ana"]}
+    post(api, "entities/owner", {"ref": acme, "owner": "human:ben"})
     set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
-    assert post(api, "entities/owner", {"ref": acme, "owner": "human:ben"}, token="cara-test", expected=404)
-    assert get(api, "entities/find/organization?owner=human:ben", token="cara-test")["rows"] == []
+    assert get(api, f"entities/card?ref={acme}", token="cara-test")["owner"] == "human:ben"
+
+    post(api, "entities/owner", {"ref": acme, "owner": "bot:finance"})
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
+    assert post(api, "entities/owner", {"ref": acme, "owner": "bot:finance"}, token="cara-test", expected=404)
+    assert get(api, "entities/find/organization?owner=bot:finance", token="cara-test")["rows"] == []
     assert get(api, f"entities/card?ref={acme}", token="cara-test")["owner"] is None
-    assert get(api, f"entities/card?ref={acme}")["owner"] == "human:ben"
+    assert get(api, f"entities/card?ref={acme}")["owner"] == "bot:finance"
 
 
 def test_a_task_list_by_an_unseen_or_ambiguous_entity_is_refused(api):

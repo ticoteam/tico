@@ -166,7 +166,9 @@ def above(people: list[Row], pid: str) -> set[str]:
     return org_chain.person_chain(people, pid)
 
 
-def restore(c: Any, people: list[Row], pid: str) -> Row:
+def restore(
+    c: Any, people: list[Row], pid: str, *, actor: str | None = None, roster: Row | None = None, via: str | None = None
+) -> Row:
     """Move `pid`'s reports back to them, in `people` (the caller's list, mutated), and say what could not come back.
     A report someone gave a manager by hand since the removal stays where they put them, as does one whose manager now
     is not over `pid` (a closer manager of theirs is back first). A report who has left since moves back too, so
@@ -177,6 +179,7 @@ def restore(c: Any, people: list[Row], pid: str) -> Row:
     index = {p["id"]: i for i, p in enumerate(people)}
     over = above(people, pid)
     moved: list[Row] = []
+    reassigned: list[tuple[str, str]] = []
     ids: list[str] = kept.get("reports") or []
     for rid in ids:
         i = index.get(rid)
@@ -186,9 +189,26 @@ def restore(c: Any, people: list[Row], pid: str) -> Row:
         # restored after Cara found Dee under Cara) stays.
         if i is None or (people[i].get("reports_to") or "") not in over or moved_by_hand(c, rid, after):
             continue
+        old_boss = str(people[i].get("reports_to") or "")
         people[i] = {**people[i], "reports_to": pid}
+        if old_boss != pid:
+            reassigned.append((rid, old_boss))
         if not people[i].get("hidden"):
             moved.append({"id": rid, "name": people[i].get("name") or people[i].get("email") or rid})
+    if reassigned:
+        from . import access as Access
+
+        snap = {**(roster or {}), "people": people}
+        for rid, old_boss in reassigned:
+            Access.record_reports_to_change(
+                c,
+                actor=actor or H.TICO_ACTOR,
+                pid=rid,
+                old_boss=old_boss,
+                new_boss=pid,
+                roster=snap,
+                via=via or "restore",
+            )
     # Each plan with the bots that ran on it. A record from before plans named their bots lists them once, beside.
     plans: list[Row] = [
         {

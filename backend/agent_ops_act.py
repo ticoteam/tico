@@ -1070,7 +1070,12 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         # Only a request in a conversation this run may read: otherwise any message a bot sends
         # Agent Ops could borrow the rights of whoever last asked it for something.
         try:
-            auth.conversation(c, who, msg["conversation_id"])
+            conv = auth.conversation(c, who, msg["conversation_id"])
+            if who.attempt_id:
+                from . import threads
+
+                if not threads._bot_grant(c, threads.viewer(auth, who), conv):
+                    raise Problem("on_behalf_of", "Cite a request from the conversation you are working on", 403)
         except Problem:
             raise Problem("on_behalf_of", "Cite a request from the conversation you are working on", 403) from None
         person = auth.identity_for_actor(c, msg["sender_id"])

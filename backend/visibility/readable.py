@@ -1,0 +1,900 @@
+"""SQL-first readability helpers, Guard S1 sticky taint, Guard S3 chain-read audit & UI chip, and Meetings visibility."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
+
+from .. import read_cache
+from ..store import H
+from .viewer import Viewer, guest_email, is_direct_human, is_guest_actor, viewer_for
+
+CHAIN_READ_VISIBLE_LABEL = "Visible to: participants, their managers, Admins & Owner"
+TAINTED_VISIBLE_LABEL = "Private (personal integration data)"
+OWNER_ONLY_VISIBLE_LABEL = "Private (Owner only)"
+
+MEETING_COMPANY_VALUES = ("company", "team")
+_PRIVATE_THREAD_AUDIENCES = ("personal", "members", "participants")
+_STRATEGY_ROOM = "ceo"
+
+
+def _q(value: Any) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _qlist(values: Any) -> str:
+    items = list(values)
+    return "(" + ",".join(_q(v) for v in items) + ")" if items else "(NULL)"
+
+
+# ----------------------------------------------------------------------------- Guard S1: sticky personal-integration taint
+def is_assistant_turn(c: Any, who: Any) -> bool:
+    """Whether `who` is an active turn of the shared Assistant (in either person-acting or bot form)."""
+    attempt_id = str(getattr(who, "attempt_id", "") or "")
+    if not attempt_id:
+        return False
+    if getattr(who, "via", "") == "assistant":
+        return True
+    assistant = H.assistant_actor(c)
+    return assistant in (str(getattr(who, "actor", "") or ""), str(getattr(who, "task_actor", "") or ""))
+
+
+def assistant_root_for_attempt(c: Any, attempt_id: str) -> str | None:
+    """The root Assistant conversation id for `attempt_id`, or None if this attempt is not in an Assistant room."""
+    if not attempt_id:
+        return None
+    from .. import rooms
+
+    row = c.execute(
+        "SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+        "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+        (attempt_id,),
+    ).fetchone()
+    if row and row["conversation_id"]:
+        root = rooms.assistant_root(c, row["conversation_id"])
+        if root:
+            return str(root["id"])
+    # Voice session pinned to a person in their own Assistant room.
+    person = rooms.pinned_person(c, attempt_id)
+    if person:
+        found = c.execute(
+            "SELECT id FROM conversations WHERE scope=? AND room_key=? AND owner_id=? AND closed_at IS NULL LIMIT 1",
+            (rooms.PERSONAL, rooms.ASSISTANT_ROOM, person),
+        ).fetchone()
+        if found:
+            return str(found["id"])
+    return None
+
+
+def _taint_revoked_actors(c: Any, root_id: str) -> list[str]:
+    """Active human actors who held org-chain / Owner / Admin access to `root_id` AT TAINT TIME (Should-fix 2).
+
+    Snapshotting this set at taint time prevents anyone promoted to manager AFTER the taint from receiving the
+    thread ID on SSE replay.
+    """
+    from .. import access, groups as G, org_chain
+
+    root = c.execute("SELECT owner_id FROM conversations WHERE id=?", (root_id,)).fetchone()
+    owner_actor = str(root["owner_id"] or "") if root else ""
+    roster = G._roster(c)
+    people = roster.get("people") or ()
+    active_by_email = {
+        str(p.get("email") or "").strip().lower(): "human:" + str(p["id"])
+        for p in people
+        if p.get("id") and not p.get("hidden") and p.get("email")
+    }
+    revoked: set[str] = set()
+    for em in access.owner_and_admin_emails(c):
+        actor = active_by_email.get(str(em or "").strip().lower())
+        if actor:
+            revoked.add(actor)
+    if owner_actor.startswith("human:") and owner_actor not in _departed_humans(c):
+        entries = G._configs(c)
+        archived = G._archived(c)
+        for anc in org_chain.ancestors(owner_actor, roster, entries, archived, bare_people=True):
+            if anc.startswith("human:") and anc not in _departed_humans(c):
+                revoked.add(anc)
+    revoked.discard(owner_actor)
+    return sorted(revoked)
+
+
+def taint_conversation(
+    c: Any,
+    root_id: str,
+    *,
+    actor: str = "",
+    source: str = "",
+    detail: Mapping[str, Any] | None = None,
+) -> bool:
+    """Permanently mark an Assistant root conversation (and any sub-threads) as `personal_tainted=1` (Guard S1).
+
+    Sticky: never cleared back to 0. Fails CLOSED on database write errors (never returns personal data untainted).
+    Redacts personal source metadata (records only generic `source` kind) and emits a `threads` change row so open
+    clients refresh their visibility chip immediately.
+    """
+    if not root_id:
+        return False
+    cur = c.execute(
+        "UPDATE conversations SET personal_tainted = 1 WHERE id = ? AND COALESCE(personal_tainted, 0) = 0",
+        (root_id,),
+    )
+    c.execute(
+        "UPDATE conversations SET personal_tainted = 1 WHERE root_id = ? AND COALESCE(personal_tainted, 0) = 0",
+        (root_id,),
+    )
+    changed = cur.rowcount > 0
+    if changed:
+        # Guard S1/Blocker 5: never store personal mailbox addresses, calendar refs, or meeting ids in events/audit.
+        source_kind = str(source or "personal")
+        payload = {"source": source_kind}
+        H.event(c, actor or H.TICO_ACTOR, "conversation.personal_tainted", root_id, payload)
+        if H._has_table(c, "audit_log"):
+            from .. import audit_log
+
+            audit_log.write(
+                c,
+                actor or H.TICO_ACTOR,
+                f"thread:{root_id}:personal_tainted",
+                {"personal_tainted": False},
+                {"personal_tainted": True, "source": source_kind},
+                "personal_integration",
+            )
+        # Should-fix 2: emit `threads` `tainted` change rows for root AND all descendants so open browser tabs
+        # immediately refresh headers (owner, ref=None) or evict revoked threads ONLY for actors who held chain/Owner/
+        # Admin authority AT TAINT TIME (ref=revoked_actor), preventing leaks to future managers on SSE replay.
+        if H._has_table(c, "changes"):
+            now = H.now()
+            affected = [root_id] + [
+                str(r[0])
+                for r in c.execute("SELECT id FROM conversations WHERE root_id=? AND id<>?", (root_id, root_id))
+                if r[0]
+            ]
+            revoked_actors = _taint_revoked_actors(c, root_id)
+            for tid in affected:
+                c.execute(
+                    "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) VALUES('threads','tainted',?,?,?)",
+                    (tid, tid, now),
+                )
+                for rev_actor in revoked_actors:
+                    c.execute(
+                        "INSERT INTO changes(topic,kind,subject_id,conversation_id,ref,created_at) "
+                        "VALUES('threads','tainted',?,?,?,?)",
+                        (tid, tid, rev_actor, now),
+                    )
+    return changed
+
+
+def taint_assistant_turn(
+    store_or_conn: Any,
+    who: Any,
+    *,
+    source: str,
+    detail: Mapping[str, Any] | None = None,
+    conn: Any = None,
+) -> str | None:
+    """If `who` is an Assistant turn, permanently taint its Assistant conversation (Guard S1).
+
+    Deadlock-safe (Blocker 10): if `conn` (or `store_or_conn`) is already inside a write transaction
+    (`write_transaction=True`), writes directly on that connection without re-entering `store.transaction()`.
+    Fail-closed (Blocker 4): propagates DB errors so personal data is never returned untainted.
+    """
+    attempt_id = str(getattr(who, "attempt_id", "") or "")
+    if not attempt_id:
+        return None
+    actor = str(getattr(who, "actor", "") or "")
+
+    # 1. Active write transaction passed as `conn` or `store_or_conn`: write directly (never re-enter writer lock).
+    active_conn = conn if conn is not None else (None if hasattr(store_or_conn, "transaction") else store_or_conn)
+    if active_conn is not None and getattr(active_conn, "write_transaction", False):
+        if not is_assistant_turn(active_conn, who):
+            return None
+        root_id = assistant_root_for_attempt(active_conn, attempt_id)
+        if not root_id:
+            return None
+        taint_conversation(active_conn, root_id, actor=actor, source=source)
+        return root_id
+
+    # 2. Resolve Store (explicitly passed or attached to pooled connection via weak `_store_ref`).
+    raw_ref = getattr(active_conn, "_store_ref", None)
+    store = (
+        store_or_conn
+        if (hasattr(store_or_conn, "read") and hasattr(store_or_conn, "transaction"))
+        else (raw_ref() if callable(raw_ref) else raw_ref)
+    )
+    if store is not None:
+        if active_conn is not None:
+            if not is_assistant_turn(active_conn, who):
+                return None
+            root_id = assistant_root_for_attempt(active_conn, attempt_id)
+            if not root_id:
+                return None
+            row = active_conn.execute(
+                "SELECT COALESCE(personal_tainted, 0) FROM conversations WHERE id=?", (root_id,)
+            ).fetchone()
+            if row and row[0]:
+                return root_id
+        else:
+            with store.read() as rc:
+                if not is_assistant_turn(rc, who):
+                    return None
+                root_id = assistant_root_for_attempt(rc, attempt_id)
+                if not root_id:
+                    return None
+                row = rc.execute(
+                    "SELECT COALESCE(personal_tainted, 0) FROM conversations WHERE id=?", (root_id,)
+                ).fetchone()
+                if row and row[0]:
+                    return root_id
+        with store.transaction() as wc:
+            taint_conversation(wc, root_id, actor=actor, source=source)
+        return root_id
+
+    # 3. Direct standalone sqlite connection (e.g., unit test connection without Store).
+    c = active_conn
+    if c is None or not is_assistant_turn(c, who):
+        return None
+    root_id = assistant_root_for_attempt(c, attempt_id)
+    if not root_id:
+        return None
+    taint_conversation(c, root_id, actor=actor, source=source)
+    return root_id
+
+
+def mailbox_is_personal(c: Any, address: str) -> bool:
+    """Whether `address` is a personal mailbox (Guard S1 + Blocker 4 fail-closed).
+
+    Returns True for `kind='personal'` rows AND for a roster human's own email address even before a `mailboxes`
+    row has been created (never failing open when no row exists yet).
+    """
+    addr = str(address or "").strip().lower()
+    if not addr:
+        return False
+    if H._has_table(c, "mailboxes"):
+        row = c.execute("SELECT kind FROM mailboxes WHERE lower(address)=? LIMIT 1", (addr,)).fetchone()
+        if row is not None:
+            return bool(row["kind"] == "personal")
+    if H._has_table(c, "humans"):
+        return bool(c.execute("SELECT 1 FROM humans WHERE lower(email)=? LIMIT 1", (addr,)).fetchone())
+    return False
+
+
+# ----------------------------------------------------------------------------- Guard S3: UI chip & chain-read audit
+def thread_visibility_label(root: Mapping[str, Any] | None) -> str | None:
+    """Header visibility chip text for DM / private / Assistant threads (Guard S3)."""
+    if not root:
+        return None
+    audience = str(root.get("audience") or "participants")
+    if audience not in _PRIVATE_THREAD_AUDIENCES:
+        return None
+    if root.get("personal_tainted"):
+        return TAINTED_VISIBLE_LABEL
+    if root.get("room_key") == _STRATEGY_ROOM:
+        return OWNER_ONLY_VISIBLE_LABEL
+    return CHAIN_READ_VISIBLE_LABEL
+
+
+def _write_chain_entries(conn: Any, v: Viewer, entries: list[tuple[str, str]]) -> None:
+    """Atomically write durable audit_log rows and visibility.chain_read events on `conn` (fail closed, no swallowing)."""
+    from .. import audit_log
+
+    reason = v.chain_reason()
+    has_audit = H._has_table(conn, "audit_log")
+    for obj, target_owner in entries:
+        after = {"kind": "chain_read", "reason": reason, "target_owner": target_owner}
+        if has_audit:
+            audit_log.write(conn, v.actor, obj, None, after, "org_chain")
+        H.event(conn, v.actor, "visibility.chain_read", obj, {"reason": reason, "target_owner": target_owner})
+
+
+def record_chain_reads(
+    store: Any,
+    c: Any,
+    v: Viewer,
+    entries: Iterable[tuple[str, str | None]],
+) -> int:
+    """Write durable audit_log rows + events atomically for one or more chain-only reads (Guard S3 + Blocker 7).
+
+    Deduplicates per `(actor, obj)` within the active read snapshot, commits all new entries in a single write
+    transaction, and never swallows unexpected DB write failures. Returns the number of newly audited objects.
+    """
+    if not v.direct_human:
+        return 0
+    cache = read_cache.cache(c)
+    pending: list[tuple[str, str]] = []
+    seen_local: set[str] = set()
+    for obj, target_owner in entries:
+        if not obj or obj in seen_local:
+            continue
+        seen_key = ("visibility_chain_read_audited", v.actor, obj)
+        if cache is not None and seen_key in cache:
+            continue
+        seen_local.add(obj)
+        pending.append((obj, str(target_owner or "")))
+    if not pending:
+        return 0
+
+    raw_ref = getattr(c, "_store_ref", None)
+    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
+    if getattr(c, "write_transaction", False):
+        _write_chain_entries(c, v, pending)
+    elif resolved_store is not None and hasattr(resolved_store, "transaction"):
+        with resolved_store.transaction() as wc:
+            _write_chain_entries(wc, v, pending)
+    else:
+        _write_chain_entries(c, v, pending)
+
+    if cache is not None:
+        for obj, _ in pending:
+            cache[("visibility_chain_read_audited", v.actor, obj)] = True
+    return len(pending)
+
+
+def record_chain_read(
+    store: Any,
+    c: Any,
+    v: Viewer,
+    obj: str,
+    *,
+    target_owner: str | None = None,
+) -> bool:
+    """Write a durable audit_log row + event when a human reads a private Tico item solely via chain/Owner/Admin (Guard S3)."""
+    return record_chain_reads(store, c, v, [(obj, target_owner)]) > 0
+
+
+# ----------------------------------------------------------------------------- Tasks (No Privacy Sanctuary + S4 + S11 + Blocker 8/9)
+def _departed_humans(c: Any) -> frozenset[str]:
+    """`human:<id>` set for offboarded (`hidden=1` in roster) humans, cached per read snapshot (Guard S11 + Blocker 8)."""
+
+    def build() -> frozenset[str]:
+        from .. import views
+
+        try:
+            roster = views.roster(c, shared=True) or {}
+        except sqlite3.OperationalError:
+            return frozenset()
+        return frozenset("human:" + str(p["id"]) for p in roster.get("people") or () if p.get("hidden") and p.get("id"))
+
+    return read_cache.value(c, ("visibility_departed_humans",), build, shared=True)
+
+
+def _strip_direct_human(who: Any) -> Any:
+    """Return a copy of `who` with `direct_human=False`, supporting both `Identity` dataclasses and `DirectHumanPrincipal`."""
+    from dataclasses import is_dataclass, replace as _replace
+
+    if is_dataclass(who) and not isinstance(who, type):
+        return _replace(who, direct_human=False)
+    from ..auth import Identity
+
+    actor = str(getattr(who, "actor", "") or who or "")
+    role = str(getattr(who, "role", "") or ("bot" if H.is_bot(actor) else "human"))
+    email = str(getattr(who, "email", "") or "")
+    return Identity(actor, role, email=email, direct_human=False)
+
+
+def _meeting_record_is_private(meta: Any) -> bool:
+    if isinstance(meta, str):
+        meta = json.loads(meta) if meta else {}
+    return meeting_visibility(meta if isinstance(meta, Mapping) else {}) != "company"
+
+
+def _meeting_task_index(c: Any) -> tuple[dict[str, set[str]], dict[str, list[tuple[Any, Any]]]]:
+    """Snapshot-cached maps of task_id -> saved meeting_ids and task_id -> call (thread_id, live_meeting_id) rows.
+
+    Read once per read snapshot so checking private-task inventories never issues per-task N+1 queries.
+    """
+    from .. import read_cache
+
+    def _build() -> tuple[dict[str, set[str]], dict[str, list[tuple[Any, Any]]]]:
+        saved_by_task: dict[str, set[str]] = {}
+        if H._has_table(c, "meeting_items"):
+            for r in c.execute(
+                "SELECT result_ref, meeting_id FROM meeting_items WHERE status='pushed' AND result_ref IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        if H._has_table(c, "meeting_task_links"):
+            for r in c.execute(
+                "SELECT task_id, meeting_id FROM meeting_task_links WHERE kind='sent' AND task_id IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        if H._has_table(c, "meeting_deliveries"):
+            for r in c.execute(
+                "SELECT task_id, meeting_id FROM meeting_deliveries WHERE task_id IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        calls_by_task: dict[str, list[tuple[Any, Any]]] = {}
+        if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+            for r in c.execute(
+                "SELECT f.task_id, s.thread_id, s.live_meeting_id FROM call_follow_ups f JOIN calls s ON s.id=f.call_id"
+            ):
+                if r[0]:
+                    calls_by_task.setdefault(str(r[0]), []).append((r[1], r[2]))
+        return saved_by_task, calls_by_task
+
+    return read_cache.value(c, ("visibility_meeting_task_index",), _build, shared=True)
+
+
+def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
+    """Snapshot-cached projection of private tasks' chain columns so partial task rows avoid N+1 lookups."""
+    from .. import read_cache
+
+    def _build() -> dict[str, dict[str, Any]]:
+        return {
+            str(r["id"]): dict(r)
+            for r in c.execute(
+                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE COALESCE(private,1)<>0"
+            )
+        }
+
+    return read_cache.value(c, ("visibility_private_task_meta",), _build, shared=True)
+
+
+def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: Any = None) -> bool:
+    """Blocker 9: private meeting provenance stays strictly within the source meeting's audience even for chain reads."""
+    if not task_id:
+        return True
+    # 1. Live meeting provenance (`tasks.live_meeting_id`)
+    if live_meeting_id and H._has_table(c, "live_meetings"):
+        lm = c.execute(
+            "SELECT id, visibility, owner_actor, thread_id, imported_meeting_id FROM live_meetings WHERE id=?",
+            (live_meeting_id,),
+        ).fetchone()
+        if lm:
+            lm_dict = dict(lm)
+            if normalize_meeting_visibility(lm_dict["visibility"]) != "company":
+                if not live_meeting_readable(c, v.actor, lm_dict):
+                    return False
+            if lm_dict.get("imported_meeting_id") and H._has_table(c, "meetings"):
+                rec = c.execute(
+                    "SELECT id, review_state, owner, metadata FROM meetings WHERE id=?",
+                    (lm_dict["imported_meeting_id"],),
+                ).fetchone()
+                if rec and _meeting_record_is_private(rec["metadata"]):
+                    rec_dict = dict(rec)
+                    if not (
+                        (v.email and str(rec_dict.get("owner") or "").strip().lower() == v.email)
+                        or saved_meeting_readable(rec_dict, v.who)
+                    ):
+                        return False
+
+    # 2. Pushed meeting items, sent meeting_task_links, and meeting_deliveries pointing to saved private meetings
+    saved_by_task, calls_by_task = _meeting_task_index(c)
+    saved_ids = saved_by_task.get(task_id) or set()
+    if saved_ids and H._has_table(c, "meetings"):
+        marks = ",".join("?" * len(saved_ids))
+        for rec in c.execute(
+            f"SELECT id, review_state, owner, metadata FROM meetings WHERE id IN ({marks})",
+            tuple(sorted(saved_ids)),
+        ):
+            rec_dict = dict(rec)
+            if _meeting_record_is_private(rec_dict["metadata"]):
+                is_filer = bool(v.email and str(rec_dict.get("owner") or "").strip().lower() == v.email)
+                if not (is_filer or saved_meeting_readable(rec_dict, v.who)):
+                    return False
+
+    # 3. Blocker 9: call follow-up tasks (`call_follow_ups` -> `calls` -> private thread or private live meeting)
+    call_links = calls_by_task.get(task_id)
+    if call_links:
+        from .. import threads
+
+        for call_tid, call_lmid in call_links:
+            if call_tid:
+                crow = threads.thread_row(c, call_tid)
+                croot = threads.root_of(c, crow) if crow else None
+                if croot:
+                    no_chain_who = _strip_direct_human(v.who)
+                    if threads.denial(c, threads.Viewer(v.auth, no_chain_who), croot) is not None:
+                        return False
+            elif call_lmid and H._has_table(c, "live_meetings"):
+                lm = c.execute(
+                    "SELECT id, visibility, owner_actor, thread_id FROM live_meetings WHERE id=?",
+                    (call_lmid,),
+                ).fetchone()
+                if lm and normalize_meeting_visibility(lm["visibility"]) != "company":
+                    if not live_meeting_readable(c, v.actor, dict(lm)):
+                        return False
+    return True
+
+
+def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
+    """SQL twin of `_task_meeting_contained` (Blocker 9)."""
+    # Always qualify outer `tasks` columns inside correlated EXISTS subqueries (`meeting_items`/`meetings` also have `id`).
+    x = (alias + ".") if alias else "tasks."
+    clauses: list[str] = []
+    saved_private = (
+        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
+        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
+    )
+    saved_ok = _saved_meeting_match_sql(v, table="m", allow_owner_bypass=False)
+
+    if H._has_table(c, "live_meetings"):
+        lm_ok = live_meeting_sql(_q(v.actor), table="lm_c")
+        lm_imported_block = ""
+        if H._has_table(c, "meetings"):
+            lm_imported_block = (
+                " OR (lm_c.imported_meeting_id IS NOT NULL AND EXISTS ("
+                f"SELECT 1 FROM meetings m WHERE m.id=lm_c.imported_meeting_id AND {saved_private} AND NOT ({saved_ok})"
+                "))"
+            )
+        clauses.append(
+            f"({x}live_meeting_id IS NULL OR NOT EXISTS ("
+            f"SELECT 1 FROM live_meetings lm_c WHERE lm_c.id={x}live_meeting_id AND ("
+            f"(lower(coalesce(lm_c.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_ok}))"
+            f"{lm_imported_block}"
+            ")))"
+        )
+    if H._has_table(c, "meeting_items") and H._has_table(c, "meetings"):
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM meeting_items mi_c JOIN meetings m ON m.id=mi_c.meeting_id "
+            f"WHERE mi_c.result_ref={x}id AND mi_c.status='pushed' AND {saved_private} AND NOT ({saved_ok})"
+            ")"
+        )
+    if H._has_table(c, "meeting_task_links") and H._has_table(c, "meetings"):
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM meeting_task_links ml_c JOIN meetings m ON m.id=ml_c.meeting_id "
+            f"WHERE ml_c.task_id={x}id AND ml_c.kind='sent' AND {saved_private} AND NOT ({saved_ok})"
+            ")"
+        )
+    if H._has_table(c, "meeting_deliveries") and H._has_table(c, "meetings"):
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM meeting_deliveries md_c JOIN meetings m ON m.id=md_c.meeting_id "
+            f"WHERE md_c.task_id={x}id AND {saved_private} AND NOT ({saved_ok})"
+            ")"
+        )
+    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+        from .. import threads
+
+        no_chain_who = _strip_direct_human(v.who)
+        direct_thread_sql = threads.readable_sql(c, threads.Viewer(v.auth, no_chain_who), alias="cf_r")
+        lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
+            "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
+            "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
+            f"WHERE cf_c.task_id={x}id AND ("
+            f"(cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
+            f"OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_cf_ok}))"
+            "))"
+        )
+    return "(" + " AND ".join(clauses) + ")" if clauses else "1"
+
+
+def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any] | None, *, auth: Any = None) -> bool:
+    """Whether `viewer_or_principal` reads private task `row` via No-Privacy-Sanctuary chain/Owner/Admin authority.
+
+    Enforces:
+    - Guard S4: requires `direct_human=True` live browser session.
+    - Guard S2: Owner & Admins (`direct_human=True`) read untainted Tico-native private tasks (subject to meeting containment).
+    - Guard S11 + Blocker 8: departed-owner (`hidden=1`) tasks are Owner/Admin-only — a former manager NEVER reads
+      them via an active co-party/requester/assignee.
+    - Blocker 9: private meeting provenance stays strictly within the source meeting's audience.
+    """
+    if not row or not is_direct_human(viewer_or_principal):
+        return False
+    v = viewer_for(c, auth, viewer_or_principal)
+    if not v.direct_human or not v.in_good_standing:
+        return False
+    tid = row.get("id")
+    # Should-fix 5: partial task projections may omit owner_id/requester_id/assignee_id/live_meeting_id;
+    # resolve via snapshot-cached private task projection to avoid per-row N+1 queries.
+    if tid and any(k not in row for k in ("owner_id", "requester_id", "assignee_id", "live_meeting_id")):
+        full = _private_task_meta(c).get(str(tid))
+        if full:
+            row = {**row, **full}
+    if not v.chain_all:
+        # Guard S11 + Blocker 8: if the task's owner is a departed human (`hidden=1`), former managers CANNOT read it
+        # even when an active subordinate is a co-party (requester/assignee).
+        owner = row.get("owner_id")
+        if owner and owner in _departed_humans(c):
+            return False
+        sub = v.org_subtree
+        if not sub:
+            return False
+        assignee = row.get("assignee_id")
+        # Only human assignees (never bot assignees) confer org-chain access to a private task.
+        parties = (owner, row.get("requester_id"), assignee if H.is_human(assignee) else None)
+        if not any(p in sub for p in parties if p):
+            return False
+    return _task_meeting_contained(c, v, str(row.get("id") or ""), row.get("live_meeting_id"))
+
+
+def task_chain_only(c: Any, auth: Any, who: Any, row: Mapping[str, Any] | None) -> bool:
+    """Whether `who` reads private task `row` SOLELY via org-chain / Owner / Admin authority (Guard S3)."""
+    if not row or not is_direct_human(who) or not H.task_private(c, row):
+        return False
+    from .. import task_privacy
+
+    no_chain = _strip_direct_human(who)
+    if task_privacy.task_readable(c, no_chain, row):
+        return False
+    return task_chain_readable(c, who, row, auth=auth)
+
+
+def task_chain_sql(c: Any, v: Viewer, alias: str = "") -> str:
+    """SQL boolean over a `tasks` row: readable via No-Privacy-Sanctuary chain/Owner/Admin authority."""
+    if not (v.direct_human and v.in_good_standing):
+        return "0"
+    contained = _task_meeting_contained_sql(c, v, alias=alias)
+    if v.chain_all:
+        return contained
+    sub = v.org_subtree
+    if not sub:
+        return "0"
+    x = (alias + ".") if alias else ""
+    qsub = _qlist(sorted(sub))
+    departed = _departed_humans(c)
+    not_departed_owner = f"COALESCE({x}owner_id,'') NOT IN {_qlist(sorted(departed))}" if departed else "1"
+    human_sub = sorted(a for a in sub if H.is_human(a))
+    assignee_cond = f"({x}assignee_id IN {_qlist(human_sub)})" if human_sub else "0"
+    return f"({contained} AND {not_departed_owner} AND ({x}owner_id IN {qsub} OR {x}requester_id IN {qsub} OR {assignee_cond}))"
+
+
+# ----------------------------------------------------------------------------- Threads (No Privacy Sanctuary + S1 + S4 + S11)
+def thread_chain_readable(c: Any, v: Viewer, root: Mapping[str, Any] | None) -> bool:
+    """Whether `v` reads private Tico-native thread `root` via No-Privacy-Sanctuary chain/Owner/Admin authority.
+
+    Enforces:
+    - Guard S1: `personal_tainted=1` permanently blocks ALL chain/Owner/Admin reads.
+    - Guard S4: requires `direct_human=True` live browser session.
+    - Guard S2: Owner & Admins (`direct_human=True`) read untainted private threads & Assistant chats.
+    - Guard S11 + Blocker 8: departed-owner (`hidden=1`) threads are Owner/Admin-only — former managers NEVER
+      read them via active co-participants/co-members.
+    """
+    if not root or not (v.direct_human and v.in_good_standing):
+        return False
+    audience = str(root.get("audience") or "participants")
+    if audience not in _PRIVATE_THREAD_AUDIENCES:
+        return False
+    if root.get("personal_tainted"):
+        return False
+    if root.get("room_key") == _STRATEGY_ROOM:
+        return False
+    if v.chain_all:
+        return True
+    owner = root.get("owner_id")
+    if owner and owner in _departed_humans(c):
+        return False
+    sub = v.org_subtree
+    if not sub:
+        return False
+    if owner in sub:
+        return True
+    participants = root.get("participants")
+    if isinstance(participants, str):
+        participants = H._json(participants, []) or []
+    if any(p in sub for p in (participants or ())):
+        return True
+    rows = c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (root["id"],)).fetchall()
+    return any(r[0] in sub for r in rows)
+
+
+def thread_chain_sql(
+    c: Any,
+    v: Viewer,
+    root_alias: str = "r",
+    inner: Callable[[str], str] | None = None,
+) -> str:
+    """SQL twin of `thread_chain_readable` over root conversation alias `root_alias`."""
+    if not (v.direct_human and v.in_good_standing):
+        return "0"
+    t = inner or (lambda name: name)
+    r = root_alias
+    untainted = f"COALESCE({r}.personal_tainted,0)=0 AND COALESCE({r}.room_key,'')<>'{_STRATEGY_ROOM}'"
+    if v.chain_all:
+        return f"({untainted})"
+    sub = v.org_subtree
+    if not sub:
+        return "0"
+    qsub = _qlist(sorted(sub))
+    departed = _departed_humans(c)
+    not_departed_owner = f"COALESCE({r}.owner_id,'') NOT IN {_qlist(sorted(departed))}" if departed else "1"
+    parts = f"json_each(CASE WHEN json_valid({r}.participants) THEN {r}.participants END)"
+    return (
+        f"({untainted} AND {not_departed_owner} AND ({r}.owner_id IN {qsub} "
+        f"OR EXISTS (SELECT 1 FROM {parts} WHERE value IN {qsub}) "
+        f"OR EXISTS (SELECT 1 FROM {t('thread_members')} tm_c WHERE tm_c.thread_id={r}.id AND tm_c.actor IN {qsub})))"
+    )
+
+
+# ----------------------------------------------------------------------------- Meetings (`company` vs `private` + `guest:<email>`)
+def normalize_meeting_visibility(value: Any) -> str:
+    """Normalize meeting visibility onto the unified 2-value model: `'company'` or `'private'`."""
+    return "company" if str(value or "").strip().lower() in MEETING_COMPANY_VALUES else "private"
+
+
+def meeting_visibility(meta_or_value: Any) -> str:
+    """Unified `'company'` or `'private'` for a live meeting visibility string or saved meeting metadata dict."""
+    if isinstance(meta_or_value, Mapping):
+        if meta_or_value.get("private"):
+            return "private"
+        aud = str(meta_or_value.get("audience") or "").strip().lower()
+        if aud in ("participants", "private"):
+            return "private"
+        return "company"
+    return normalize_meeting_visibility(meta_or_value)
+
+
+def _strip_guest(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text[len("guest:") :].strip() if text.startswith("guest:") else text
+
+
+def live_meeting_readable(c: Any, actor: str, meeting: Mapping[str, Any] | None) -> bool:
+    """Unified readability for a `live_meetings` row (`company`/`team` vs `private`, `guest:<email>` scoped here only)."""
+    if not meeting or not actor:
+        return False
+    thread = meeting["thread_id"]
+    if thread:
+        # Thread-backed calls follow their thread; external `guest:<email>` principals never cross into threads.
+        if is_guest_actor(actor):
+            return False
+        from ..channel_hooks import calls
+
+        if H.is_human(actor):
+            return bool(calls().call_readable(c, actor, thread))
+        if H.is_bot(actor):
+            attached = c.execute(
+                "SELECT joined_by FROM live_meeting_bots WHERE meeting_id=? AND bot=?",
+                (meeting["id"], H.actor_id(actor)),
+            ).fetchone()
+            return bool(attached) and bool(calls().attachment_standing(c, attached[0], thread, H.actor_id(actor)))
+        return False
+    if is_guest_actor(actor):
+        # External guests only read meetings they were explicitly granted in `live_meeting_access`, never company-wide.
+        addr = guest_email(actor)
+        return bool(
+            addr
+            and c.execute(
+                "SELECT 1 FROM live_meeting_access WHERE meeting_id=? AND lower(actor)=?",
+                (meeting["id"], "guest:" + addr),
+            ).fetchone()
+        )
+    if H.is_human(actor):
+        if normalize_meeting_visibility(meeting["visibility"]) == "company" or actor == meeting["owner_actor"]:
+            return True
+        if c.execute(
+            "SELECT 1 FROM live_meeting_access WHERE meeting_id=? AND actor=?",
+            (meeting["id"], actor),
+        ).fetchone():
+            return True
+        human = H.human(c, H.actor_id(actor)) or {}
+        email = str(human.get("email") or "").strip().lower()
+        return bool(
+            email
+            and c.execute(
+                "SELECT 1 FROM live_meeting_access WHERE meeting_id=? AND lower(actor)=?",
+                (meeting["id"], "guest:" + email),
+            ).fetchone()
+        )
+    if H.is_bot(actor):
+        return bool(
+            c.execute(
+                "SELECT 1 FROM live_meeting_bots WHERE meeting_id=? AND bot=?",
+                (meeting["id"], H.actor_id(actor)),
+            ).fetchone()
+        )
+    return False
+
+
+def live_meeting_sql(actor_sql: str, table: str = "m") -> str:
+    """SQL predicate for non-thread live meeting readability (`company`/`team` vs `private`, `guest:<email>`)."""
+    return (
+        f"{table}.discarded_at IS NULL AND {table}.thread_id IS NULL AND ("
+        f"({actor_sql} LIKE 'human:%' AND ("
+        f"{table}.visibility IN ('company','team') OR {table}.owner_actor={actor_sql} "
+        f"OR EXISTS (SELECT 1 FROM live_meeting_access a WHERE a.meeting_id={table}.id AND a.actor={actor_sql})"
+        f")) OR "
+        f"({actor_sql} LIKE 'guest:%' AND "
+        f"EXISTS (SELECT 1 FROM live_meeting_access a WHERE a.meeting_id={table}.id AND lower(a.actor)=lower({actor_sql}))"
+        f"))"
+    )
+
+
+def saved_meeting_readable(record: Mapping[str, Any], who: Any) -> bool:
+    """Unified readability for a saved `meetings` record (`company` vs `private`, `guest:<email>` scoped here only)."""
+    meta = record.get("metadata") or {}
+    if isinstance(meta, str):
+        meta = json.loads(meta)
+    if record.get("review_state", "live") != "live":
+        return False
+    if meta.get("kind") != "meeting":
+        return False
+    actor = str(getattr(who, "actor", "") or "")
+    guest = is_guest_actor(actor) or getattr(who, "role", "") == "guest"
+    email = (guest_email(actor) if guest else str(getattr(who, "email", "") or "")).strip().lower()
+    if not email:
+        return False
+    aud = str(meta.get("audience") or "").strip().lower()
+    if aud == "participants":
+        return email in {_strip_guest(a) for a in meta.get("audience_emails") or []}
+    if not guest and meeting_visibility(meta) == "company":
+        return True
+    # Private meeting (or external guest): explicit email match in audience_emails, calendar attendees, or participants.
+    listed = [
+        *(meta.get("audience_emails") or []),
+        *((meta.get("calendar") or {}).get("attendees") or []),
+        *(
+            (p.get("email", "") if isinstance(p, dict) else p)
+            for p in meta.get("participants") or []
+            if isinstance(p, (dict, str))
+        ),
+    ]
+    return any(_strip_guest(a) == email for a in listed if a)
+
+
+def _saved_meeting_match_sql(v: Viewer, *, table: str = "", allow_owner_bypass: bool = True) -> str:
+    """SQL predicate matching `saved_meeting_readable` (+ filer/owner rule) over `meetings` alias `table` (Blocker 11)."""
+    x = (table + ".") if table else ""
+    meta = f"{x}metadata"
+    audience = f"lower(coalesce(json_extract({meta},'$.audience'),''))='participants'"
+
+    def _listed_sql(email_q: str, guest_q: str) -> tuple[str, str]:
+        named = (
+            f"EXISTS (SELECT 1 FROM json_each(json_extract({meta},'$.audience_emails')) "
+            f"WHERE lower(trim(value)) IN ({email_q},{guest_q}))"
+        )
+        listed = (
+            f"({named} "
+            f"OR EXISTS (SELECT 1 FROM json_each(json_extract({meta},'$.calendar.attendees')) "
+            f"WHERE lower(trim(value)) IN ({email_q},{guest_q})) "
+            f"OR EXISTS (SELECT 1 FROM json_each(json_extract({meta},'$.participants')) "
+            f"WHERE lower(trim(CASE WHEN type='object' THEN json_extract(value,'$.email') ELSE value END)) "
+            f"IN ({email_q},{guest_q})))"
+        )
+        return named, listed
+
+    if v.is_guest:
+        email_str = guest_email(v.actor)
+        if not email_str:
+            return "0"
+        named, listed = _listed_sql(_q(email_str), _q("guest:" + email_str))
+        return f"(json_extract({meta},'$.kind')='meeting' AND CASE WHEN {audience} THEN {named} ELSE {listed} END)"
+    if v.is_bot or not v.email:
+        return f"(NOT ({audience}))" if (v.is_owner and allow_owner_bypass) else "0"
+    email_q = _q(v.email)
+    named, listed = _listed_sql(email_q, _q("guest:" + v.email))
+    if v.is_owner and allow_owner_bypass:
+        shared = "1"
+    else:
+        is_company = (
+            f"(coalesce(json_extract({meta},'$.private'),0)=0 "
+            f"AND lower(coalesce(json_extract({meta},'$.audience'),'')) IN ('company','team',''))"
+        )
+        shared = f"(json_extract({meta},'$.kind')='meeting' AND ({is_company} OR {listed}))"
+    return f"(lower({x}owner)={email_q} OR CASE WHEN {audience} THEN {named} ELSE {shared} END)"
+
+
+def meeting_sql(v: Viewer, *, inner: Callable[[str], str] | None = None) -> str:
+    """SQL predicate over a `meetings` row (matching `media.authorized` + `saved_meeting_readable`)."""
+    t = inner or (lambda name: name)
+    base = _saved_meeting_match_sql(v, table="", allow_owner_bypass=True)
+    return (
+        f"({base}) AND review_state='live' "
+        f"AND id NOT IN (SELECT meeting_id FROM {t('media_control')} WHERE deleted_at IS NOT NULL)"
+    )
+
+
+# ----------------------------------------------------------------------------- Unified dispatcher
+def readable_sql(kind: str, c: Any, v: Any, **kwargs: Any) -> str:
+    """Single SQL-first entry point for resource readability (`task`, `thread`, `meeting`, `live_meeting`)."""
+    viewer = viewer_for(c, kwargs.pop("auth", None), v)
+    if kind == "task":
+        if viewer.auth is not None:
+            return str(viewer.auth.task_sql(c, viewer.who, **kwargs))
+        from ..auth import Auth
+
+        return str(Auth.read_policy(c).task_sql(c, viewer.who, **kwargs))
+    if kind == "thread":
+        from .. import threads
+
+        return str(threads.readable_sql(c, threads.Viewer(viewer.auth, viewer.who), **kwargs))
+    if kind == "meeting":
+        return meeting_sql(viewer, inner=kwargs.get("inner"))
+    if kind == "live_meeting":
+        return live_meeting_sql(_q(viewer.actor), table=kwargs.get("table", "m"))
+    raise ValueError(f"Unknown visibility resource kind: {kind!r}")

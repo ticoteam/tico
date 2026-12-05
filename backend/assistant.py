@@ -2042,9 +2042,13 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
     ]
     info = availability(c, settings, who)
     earlier = earlier_chat(c, settings, who)
+    from . import visibility
+
     return {
         **info,
         "room_id": room["id"] if room else None,
+        "personal_tainted": bool(room.get("personal_tainted")) if room else False,
+        "visibility_label": visibility.thread_visibility_label(room) if room else None,
         "messages": snap["messages"],
         "has_more": snap["has_more"],
         "next_before": snap["next_before"],
@@ -2104,7 +2108,14 @@ def assistant_info(request: Request, deps: Injected):
         with store.transaction() as c:
             info = availability(c, settings, who)
             room = chat_room(c, settings, who, create=info["available"])
-    return {**info, "room_id": room["id"] if room else None}
+    from . import visibility
+
+    return {
+        **info,
+        "room_id": room["id"] if room else None,
+        "personal_tainted": bool(room.get("personal_tainted")) if room else False,
+        "visibility_label": visibility.thread_visibility_label(room) if room else None,
+    }
 
 
 def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):

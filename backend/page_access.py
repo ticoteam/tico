@@ -274,11 +274,16 @@ def _conversation_audience(c: Any, cid: str, *, _seen_conversations: set[str] | 
             result = _actors_to_audience(c, actors)
     else:
         actors = set()
-        if root.get("owner_id"):
-            actors.add(str(root["owner_id"]))
-        for (actor,) in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (root["id"],)):
-            if actor:
-                actors.add(str(actor))
+        for r in (conv, root):
+            if r.get("owner_id"):
+                actors.add(str(r["owner_id"]))
+            for p in H._json(r.get("participants"), []) or []:
+                if isinstance(p, str) and p:
+                    actors.add(p)
+        if aud != "participants":
+            for (actor,) in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (root["id"],)):
+                if actor:
+                    actors.add(str(actor))
         result = _actors_to_audience(c, actors)
 
     # Intersect with any live meeting bound to this conversation.

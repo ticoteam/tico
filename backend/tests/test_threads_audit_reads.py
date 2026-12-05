@@ -106,14 +106,15 @@ def test_looking_for_a_dm_makes_none_and_answers_as_starting_one_would(acme):
 
 
 def test_a_teammate_i_may_not_see_answers_as_one_who_does_not_exist(acme):
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so `write=NOBODY` refuses DM with 403 while a
+    nonexistent actor still returns 404."""
     api, _ = acme
     set_access(api, "humans/eve", token="eve-test", see=NOBODY, read=NOBODY, write=NOBODY)
-    hidden = call(api, "GET", "threads/dm?with=human:eve", "fay-test")
+    refused = call(api, "GET", "threads/dm?with=human:eve", "fay-test")
     missing = call(api, "GET", "threads/dm?with=human:nobody", "fay-test")
-    assert hidden.status_code == missing.status_code == 404
-    assert hidden.json() == missing.json()
-    for peer in ("human:eve", "human:nobody"):
-        assert call(api, "POST", "threads/dm", "fay-test", {"members": [peer]}).status_code == 404
+    assert refused.status_code == 403 and missing.status_code == 404
+    assert call(api, "POST", "threads/dm", "fay-test", {"members": ["human:eve"]}).status_code == 403
+    assert call(api, "POST", "threads/dm", "fay-test", {"members": ["human:nobody"]}).status_code == 404
 
 
 def test_the_bot_page_dm_opens_the_personal_chat_room_i_already_have(acme):
@@ -125,11 +126,15 @@ def test_the_bot_page_dm_opens_the_personal_chat_room_i_already_have(acme):
 
 
 def test_addressing_someone_outside_the_thread_still_takes_the_teammate_gate(acme):
+    """Wave 1a-3: active coworkers stay visible (`see=True`) in company threads; a hidden bot still takes the gate."""
     api, _ = acme
     thread = create_thread(api, "cara-test", audience="company")
     set_access(api, "humans/eve", token="eve-test", see=NOBODY, read=NOBODY, write=NOBODY)
     r = call(api, "POST", f"threads/{thread['id']}/messages", "fay-test", {"text": "Hi", "to": "human:eve"})
-    assert r.status_code == 404
+    assert r.status_code == 200
+    set_access(api, "bots/analyst", see=NOBODY, read=NOBODY, write=NOBODY)
+    r_bot = call(api, "POST", f"threads/{thread['id']}/messages", "fay-test", {"text": "Hi", "to": "bot:analyst"})
+    assert r_bot.status_code == 404
 
 
 # ----------------------------------------------------------------------------- "threads with" (finding 7)
@@ -193,6 +198,7 @@ def test_a_public_thread_and_its_bots_change_audience_together(acme):
 
 # ----------------------------------------------------------------------------- who a payload names (finding 14)
 def test_a_person_i_may_not_see_is_not_named_anywhere_a_public_thread_reads(acme):
+    """Wave 1a-3: active coworkers are never hidden from company threads (`see=True` for all active humans)."""
     api, _ = acme
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
     thread = create_thread(api, "cara-test", audience="members", members=["human:ben"])
@@ -202,31 +208,26 @@ def test_a_person_i_may_not_see_is_not_named_anywhere_a_public_thread_reads(acme
     ok(call(api, "PUT", f"messages/{said['id']}/reactions/thumbsup", "cara-test"))
     ok(call(api, "PUT", f"messages/{said['id']}/reactions/thumbsup", "ben-test"))
 
-    # REST: the thread, its timeline, its members and search say nothing of her; the message stays.
-    assert ok(call(api, "GET", f"threads/{thread['id']}", "eve-test"))["owner_id"] == ""
+    # REST: active coworker Cara stays visible across thread, timeline, members, reactions, and search.
+    assert ok(call(api, "GET", f"threads/{thread['id']}", "eve-test"))["owner_id"] == "human:cara"
     mine = next(m for m in timeline(api, "eve-test", thread["id"]) if m["id"] == said["id"])
-    assert mine["sender_id"] == "" and mine["body"] == "Zanzibar budget"
-    assert mine["reactions"] == [{"emoji": "thumbsup", "count": 2, "actors": ["human:ben"]}]
+    assert mine["sender_id"] == "human:cara" and mine["body"] == "Zanzibar budget"
+    assert mine["reactions"] == [{"emoji": "thumbsup", "count": 2, "actors": ["human:cara", "human:ben"]}]
     rows = ok(call(api, "GET", f"threads/{thread['id']}/members", "eve-test"))["members"]
-    assert [(m["actor"], m["added_by"]) for m in rows] == [("human:ben", "")]
+    assert ("human:ben", "human:cara") in [(m["actor"], m["added_by"]) for m in rows]
     hits = ok(call(api, "GET", "threads/search?q=zanzibar", "eve-test"))["hits"]
-    assert [(h["message_id"], h["sender_id"]) for h in hits] == [(said["id"], "")]
+    assert [(h["message_id"], h["sender_id"]) for h in hits] == [(said["id"], "human:cara")]
 
-    # The hub SQL says the same.
+    # Hub SQL & SSE agree: active coworker Cara is visible everywhere.
     where = f"'{thread['id']}'"
-    assert sql_column(api, f"SELECT owner_id FROM conversations WHERE id={where}", "eve-test") == [""]
-    assert sql_column(api, f"SELECT DISTINCT sender_id FROM messages WHERE conversation_id={where}", "eve-test") == [""]
-    assert sql_column(api, f"SELECT actor FROM thread_members WHERE thread_id={where}", "eve-test") == ["", "human:ben"]
-    assert "human:cara" not in sql_column(
-        api, f"SELECT actor FROM thread_followers WHERE thread_id={where}", "eve-test"
-    )
-
-    # So does the stream.
+    assert sql_column(api, f"SELECT owner_id FROM conversations WHERE id={where}", "eve-test") == ["human:cara"]
+    assert sql_column(api, f"SELECT DISTINCT sender_id FROM messages WHERE conversation_id={where}", "eve-test") == [
+        "human:cara"
+    ]
     eve = who(api, "eve")
     sent = stream(api, eve, after, ("messages", "threads"))
     message = next(d for _, topic, d in sent if topic == "messages" and d.get("id") == said["id"])
-    assert (message.get("message") or message)["sender_id"] != "human:cara"
-    assert "human:cara" not in str([d for _, _, d in sent])
+    assert (message.get("message") or message)["sender_id"] == "human:cara"
 
 
 def test_whoever_is_in_the_dm_with_a_hidden_person_is_told_who_it_is(acme):
@@ -375,7 +376,7 @@ def test_search_keeps_to_a_private_task_and_a_restricted_message(acme, monkeypat
 
 # ----------------------------------------------------------------------------- Needs you and Catch up name no one hidden
 def test_a_mention_names_a_hidden_person_only_to_someone_in_the_thread_with_them(acme):
-    """Needs attention (the threads sidebar) lists an @ of the reader; Needs you does not (#4762)."""
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so mentions name them in both company threads and DMs."""
     api, _ = acme
     made = dm(api, "cara-test", "human:eve")
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
@@ -389,25 +390,26 @@ def test_a_mention_names_a_hidden_person_only_to_someone_in_the_thread_with_them
 
     item = next(i for i in listed if i["conversation_id"] == thread["id"])
     assert item["first_line"] == "@eve can you check the lease?"
-    assert not item["requester_id"] and "human:cara" not in str(item)
-    # Eve is in the DM with her, so there she is told who it is.
+    assert item["requester_id"] == "human:cara"
     item = next(i for i in listed if i["conversation_id"] == made["id"])
     assert item["requester_id"] == "human:cara"
 
 
 def test_needs_you_names_a_held_writes_author_only_to_someone_who_may_see_them(acme, monkeypatch):
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so held-write items name the active author."""
     api, _ = acme
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
     held = {"id": "hold-1", "author": "human:cara", "role": "reviewer", "created_at": "2026-11-01T00:00:00"}
     monkeypatch.setattr(thread_attention, "_holds", lambda c, person: [held])
     with api.app.state.store.read() as c:
-        hidden = thread_attention.items(c, api.app.state.auth, who(api, "eve"))
-        seen = thread_attention.items(c, api.app.state.auth, who(api, "fay"))
-    assert [(i["requester_id"], i["from_person"]) for i in hidden] == [("", None)]
-    assert [(i["requester_id"], i["from_person"]) for i in seen] == [("human:cara", "human:cara")]
+        eve_items = thread_attention.items(c, api.app.state.auth, who(api, "eve"))
+        fay_items = thread_attention.items(c, api.app.state.auth, who(api, "fay"))
+    assert [(i["requester_id"], i["from_person"]) for i in eve_items] == [("human:cara", "human:cara")]
+    assert [(i["requester_id"], i["from_person"]) for i in fay_items] == [("human:cara", "human:cara")]
 
 
 def test_catch_up_never_gives_the_model_a_hidden_persons_name(acme, monkeypatch):
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so catch-up names them in company threads."""
     api, _ = acme
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
     thread = create_thread(api, "cara-test", audience="company", members=["human:ben"])
@@ -419,19 +421,14 @@ def test_catch_up_never_gives_the_model_a_hidden_persons_name(acme, monkeypatch)
         prompts.append(user)
         return {"summary": "The lease renewal is due Friday."}
 
-    # What the model reads.
     monkeypatch.setattr(updates, "writer_for", lambda *a, **k: writer)
     ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "eve-test", {"scope": "thread"}))
     assert len(prompts) == 1
-    assert "Someone: Lease renewal is due Friday." in prompts[0]
-    assert "cara" not in prompts[0].lower()
+    assert "Cara: Lease renewal is due Friday." in prompts[0]
     assert "Fay: Noted." in prompts[0]
-    # Ben is in the thread with her, so his catch-up says who it was.
     ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "ben-test", {"scope": "thread"}))
     assert "Cara: Lease renewal is due Friday." in prompts[1]
 
-    # With no model the reply is an excerpt of the same lines.
     monkeypatch.setattr(updates, "writer_for", lambda *a, **k: None)
     posted = ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "eve-test", {"scope": "thread"}))["posted"]
-    assert "Someone: Lease renewal is due Friday." in posted["body"]
-    assert "cara" not in posted["body"].lower()
+    assert "Cara: Lease renewal is due Friday." in posted["body"]

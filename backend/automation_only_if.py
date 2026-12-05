@@ -154,7 +154,7 @@ def _person(c: Any, known: Any, params: dict[str, str], key: str) -> str | None:
     if key not in params:
         return None
     found = H.resolve_actor(c, params[key])
-    if not found or str(found) in known.people:
+    if not found or str(found) in known.strangers:
         raise Unread(f"{key} {params[key]} is not on the roster")
     return str(found)
 

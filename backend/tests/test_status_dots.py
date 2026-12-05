@@ -121,13 +121,17 @@ def test_latest_masks_a_line_naming_a_page_the_reader_cant_open_and_a_hidden_tea
     assert api.delete("/api/v2/files/" + gone, headers=headers("ana-test")).status_code == 200
     assert latest(api, [tid], token="cara-test")[tid][0]["line"] == "A deleted page"
 
+    # Wave 1a-3: active coworkers stay visible (`see=True`) as comment authors, while tasks of a hidden/Private bot
+    # return nothing to viewers who cannot see that bot.
     only_ana = {"people": ["ana"]}
     set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
     other = ticket(api, owner="finance")["id"]
     said = comment(api, other, "The bank feed is back.", token="ben-test")
     assert latest(api, [other], token="cara-test")[other] == [
-        {"line": "The bank feed is back.", "by": None, "at": said["created_at"]}
+        {"line": "The bank feed is back.", "by": "human:ben", "at": said["created_at"]}
     ]
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
+    assert latest(api, [other], token="cara-test").get(other, []) == []
 
 
 def test_latest_refuses_more_than_a_hundred_ids_and_n_outside_one_to_three(api):

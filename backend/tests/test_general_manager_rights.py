@@ -81,7 +81,7 @@ def _manager_updates_every_field_and_is_named_in_history(api, manager):
         ({'title': 'Check the revised packet'}, 'title'),
         ({'rank': 12}, 'rank'),
     ]:
-        task = make(api)
+        task = make(api, private=False)
         changed = change(api, task, token, **fields)
         assert changed[field] != task.get(field), field
         with api.app.state.store.read() as c:
@@ -134,26 +134,45 @@ def _restore_chart(api, saved):
 
 
 def test_manager_reads_both_private_parties_in_detail_list_sql_and_loses_access(api, manager):
-    token, _ = manager
+    from backend.auth import Identity
+
+    token, actor = manager
     owned = make(api)
     requested = make(api, requester='bot:ops', owner='human:priya')
     unrelated = make(api, requester='human:priya', owner='bot:cmo')
+    if actor.startswith('bot:'):
+        # Guard S4: bots NEVER get org-chain access to private tasks they are not a party on.
+        for task in (owned, requested, unrelated):
+            get(api, 'tasks/' + task['id'], token=token, expected=404)
+        ids = {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
+        assert {owned['id'], requested['id'], unrelated['id']}.isdisjoint(ids)
+        response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token=token)
+        assert owned['id'] not in str(response) and requested['id'] not in str(response)
+        return
+    # Guard S4: non-browser API token (`ben-test`, direct_human=False) never gets org-chain private task read.
     for task in (owned, requested):
-        assert get(api, 'tasks/' + task['id'], token=token)['task']['id'] == task['id']
-    get(api, 'tasks/' + unrelated['id'], token=token, expected=404)
-    ids = {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
+        get(api, 'tasks/' + task['id'], token=token, expected=404)
+    # Live human browser session (`direct_human=True`) reads BOTH private parties in detail, list, and SQL (read-only),
+    # and loses access immediately when `ops` moves out of Ben's chain.
+    api.app.state.store.settings.test_identities['ben-browser'] = Identity(
+        'human:ben', 'human', 'ben@acme.example', via_proxy=True, direct_human=True
+    )
+    for task in (owned, requested):
+        assert get(api, 'tasks/' + task['id'], token='ben-browser')['task']['id'] == task['id']
+    get(api, 'tasks/' + unrelated['id'], token='ben-browser', expected=404)
+    ids = {t['id'] for t in get(api, 'tasks', token='ben-browser')['tasks']}
     assert {owned['id'], requested['id']} <= ids and unrelated['id'] not in ids
-    response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token=token)
+    response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token='ben-browser')
     assert owned['id'] in str(response) and unrelated['id'] not in str(response)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:priya' WHERE bot='ops'")
-    get(api, 'tasks/' + owned['id'], token=token, expected=404)
-    assert owned['id'] not in {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
+    get(api, 'tasks/' + owned['id'], token='ben-browser', expected=404)
+    assert owned['id'] not in {t['id'] for t in get(api, 'tasks', token='ben-browser')['tasks']}
 
 
 def _manager_comment_wakes_owner_without_mention(api, bot_manager):
     token, actor = bot_manager
-    task = make(api)
+    task = make(api, private=False)
     # The manager is not the direct boss: add a second bot layer for bot and human cases.
     with api.app.state.store.transaction() as c:
         H.sync_registry(c, {'middle': {'name': 'Middle', 'runtime': 'fake', 'status': 'active'}}, {})
@@ -175,7 +194,7 @@ def _manager_comment_wakes_owner_without_mention(api, bot_manager):
 
 def _requester_manager_comment_wakes_owner_with_requester_permissions(api, bot_manager):
     token, actor = bot_manager
-    task = make(api, owner='bot:cmo', requester='bot:ops')
+    task = make(api, owner='bot:cmo', requester='bot:ops', private=False)
     result = post(
         api, 'tasks/' + task['id'] + '/comments', {'text': 'Please continue the packet.', 'to': 'bot:cmo'}, token=token
     )
@@ -188,7 +207,7 @@ def _requester_manager_comment_wakes_owner_with_requester_permissions(api, bot_m
 
 def _manager_links_and_unlinks(api, bot_manager):
     token, actor = bot_manager
-    task = make(api)
+    task = make(api, private=False)
     post(api, 'tasks/' + task['id'] + '/links', {'url': 'https://example.com/report'}, token=token)
     with api.app.state.store.read() as c:
         lid = H.task_links(c, task['id'])[0]['id']
@@ -218,7 +237,7 @@ def _nonmanager_unchanged_and_refusal_names_managers(api, manager):
 
 def _manager_cannot_edit_or_delete_another_authors_comment(api, bot_manager):
     token, _ = bot_manager
-    task = make(api)
+    task = make(api, private=False)
     with api.app.state.store.transaction() as c:
         comment = H.task_comment(c, 'bot:ops', task['id'], 'Original report.')
     path = '/api/v2/tasks/' + task['id'] + '/comments/' + comment['id']
@@ -238,17 +257,23 @@ def test_cycles_and_current_org_changes_do_not_keep_inherited_authority(api, man
 
 def _manager_classifies_labels_but_keeps_mover_and_publish_gates(api, manager):
     token, _ = manager
-    task = make(api)
+    task = make(api, private=False)
     with api.app.state.store.transaction() as c:
         H.tag_create(c, H.TICO_ACTOR, 'manager-check', label='Manager check')
     labelled = change(api, task, token, labels=['manager-check'])
     assert labelled['labels'] == ['manager-check']
-    for fields in ({'number': 999}, {'lane': 'company'}, {'private': False}):
+    for fields in ({'number': 999}, {'lane': 'company'}):
         current = get(api, 'tasks/' + task['id'], token=token)['task']
         response = api.post(
             '/api/v2/tasks/' + task['id'], json={'version': current['version'], **fields}, headers=headers(token)
         )
         assert response.status_code in (403, 422), response.text
+    # A private task's privacy flag cannot be changed by a manager (404 for bot/non-browser token under Guard S4).
+    priv = make(api, private=True)
+    response = api.post(
+        '/api/v2/tasks/' + priv['id'], json={'version': priv['version'], 'private': False}, headers=headers(token)
+    )
+    assert response.status_code in (403, 404, 422), response.text
 
 
 def test_person_report_task_changes_follow_chart_but_person_private_tasks_stay_private(api):

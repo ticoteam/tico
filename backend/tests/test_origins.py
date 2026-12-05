@@ -109,14 +109,20 @@ def test_an_item_the_caller_cannot_read_is_a_404_with_no_text_and_a_hidden_paren
 
 
 def test_an_origin_names_a_hidden_filer_only_to_task_parties(acme):
+    """Wave 1a-3: active coworkers stay visible in origins (`see=True`), while a hidden/Private bot filer hides the
+    task's origin from non-parties who cannot see that bot."""
     api, _ = acme
     set_access(api, "humans/eve", see=NOBODY, read=NOBODY, write=NOBODY)
     with api.app.state.store.transaction() as c:
-        task = H.task_create(c, "human:eve", "Review the public ticket", "x", "human:cara", private=False)
-    path = "origins/" + task["id"]
-    hidden = get(api, path, "fay-test")
-    assert hidden["made_by"] == {"actor": "", "name": ""}
-    assert hidden["cause"] == {"type": "person", "person": ""}
-    shown = get(api, path, "cara-test")
-    assert shown["made_by"]["actor"] == shown["cause"]["person"] == "human:eve"
-    assert shown["made_by"]["name"]
+        human_task = H.task_create(c, "human:eve", "Review the public ticket", "x", "human:cara", private=False)
+    for tok in ("fay-test", "cara-test"):
+        shown = get(api, "origins/" + human_task["id"], tok)
+        assert shown["made_by"]["actor"] == shown["cause"]["person"] == "human:eve"
+        assert shown["made_by"]["name"]
+
+    set_access(api, "bots/analyst", see=NOBODY, read=NOBODY, write=NOBODY)
+    with api.app.state.store.transaction() as c:
+        analyst_actor = "bot:" + H.resolve_bot(c, "analyst")["id"]
+        bot_task = H.task_create(c, analyst_actor, "Private bot filing", "x", "human:cara", private=False)
+    assert api.get("/api/v2/origins/" + bot_task["id"], headers=headers("fay-test")).status_code == 404
+    assert get(api, "origins/" + bot_task["id"], "ana-test")["made_by"]["actor"] == analyst_actor

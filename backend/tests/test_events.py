@@ -604,9 +604,9 @@ def test_a_party_stream_sends_a_task_its_actor_is_or_was_the_assignee_of(api):
 
 
 def test_a_party_the_viewer_may_not_see_gets_no_tasks_and_does_not_widen_the_stream(api):
-    """party= naming a hidden teammate tells nothing of whose tasks are theirs: it matches nothing, as an actor that is
-    not there does, while a teammate the viewer sees still gets their task. Every read checks it, so a teammate hidden
-    while a stream is open stops matching at its next read."""
+    """party= naming a hidden teammate (Private bot) tells nothing of whose tasks are theirs: it matches nothing, as an
+    actor that is not there does, while a teammate the viewer sees still gets their task. Every read checks it, so a
+    bot hidden while a stream is open stops matching at its next read (active coworkers stay visible under Wave 1a-3)."""
     from backend.tests.helpers.teammate_access import set_access
 
     store, auth = api.app.state.store, api.app.state.auth
@@ -614,20 +614,20 @@ def test_a_party_the_viewer_may_not_see_gets_no_tasks_and_does_not_widen_the_str
     with store.read() as c:
         cursor = E.latest(c)
     with store.transaction() as c:
-        bens = H.task_create(c, "human:ana", "Order the lunch", "Please.", "human:ana", lint=False)
+        fins = H.task_create(c, "human:ana", "Order the lunch", "Please.", "human:ana", lint=False)
         anas = H.task_create(c, "human:ana", "Book the room", "Please.", "human:ana", lint=False)
-        c.execute("UPDATE tasks SET assignee_id='human:ben' WHERE id=?", (bens["id"],))
+        c.execute("UPDATE tasks SET assignee_id='bot:finance' WHERE id=?", (fins["id"],))
 
     def sent(parties):
         with store.read() as c:
             events = E.read(c, auth, cara, cursor, topics=("tasks",), parties=parties, task_views=_task_views)
-        return {d["id"] for _, _, d in events[0]} & {bens["id"], anas["id"]}
+        return {d["id"] for _, _, d in events[0]} & {fins["id"], anas["id"]}
 
-    assert sent(("human:ben",)) == {bens["id"]}, "while cara may see ben, the filter says ben is its assignee"
+    assert sent(("bot:finance",)) == {fins["id"]}, "while cara may see finance, the filter says finance is its assignee"
     only_ana = {"people": ["ana"]}
-    set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
-    assert sent(("human:ben",)) == set(), "hidden mid-stream: the very next read stops matching ben"
-    assert sent(("human:ana",)) == {bens["id"], anas["id"]}
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
+    assert sent(("bot:finance",)) == set(), "hidden mid-stream: the very next read stops matching finance"
+    assert sent(("human:ana",)) == {fins["id"], anas["id"]}
 
 
 def test_one_read_sends_its_byte_budget_and_the_rest_comes_on_the_next_read(api, monkeypatch):

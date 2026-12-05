@@ -49,6 +49,7 @@ from typing import Any, overload
 
 from . import bot_access as A
 from . import people as P
+from . import read_cache
 from . import sources
 from .store import H, Problem
 
@@ -231,17 +232,24 @@ def default_document(kind, ident):
 
 
 def _complete(raw, kind, ident):
-    """A stored document with every level present; a level missing or unreadable takes its default."""
+    """A stored document with every level present; a level missing or unreadable takes its default.
+
+    Active humans and active groups are always visible on the org chart (Wave 1a-3), so `see`
+    normalizes to Everyone for `human` and `group` while Private bots keep their stored `see`.
+    """
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         value = None
     value = value if isinstance(value, dict) else {}
     base = default_document(kind, ident)
-    return {
+    out = {
         level: A.audience(value[level]) if isinstance(value.get(level), dict) else base[level]
         for level in AUDIENCE_LEVELS
     }
+    if kind in ("human", "group"):
+        out["see"] = dict(A.OPEN_LEVEL, people=[], teams=[], bots=[])
+    return out
 
 
 def stored_rows(c, kind=None):
@@ -476,7 +484,8 @@ def _human_levels(ctx, pid):
     levels = {level: ctx.names(doc[level]) for level in AUDIENCE_LEVELS}
     if ctx.role == "bot" and not levels["write"] and may_reply(ctx.c, ctx.viewer, "human:" + pid):
         levels["write"] = True  # the reply-back rule, as for bots
-    levels["see"] = levels["see"] or levels["read"] or levels["write"]
+    # Active humans are always visible to active teammates on the org chart (humans.hidden=1 offboarding stays intact).
+    levels["see"] = True
     return {**levels, "manage": False}
 
 
@@ -486,7 +495,8 @@ def _group_levels(ctx, gid):
     row = ctx.stored.get(("group", gid))
     doc = _complete(row["access"] if row else None, "group", gid)
     levels = {level: ctx.names(doc[level]) for level in AUDIENCE_LEVELS}
-    levels["see"] = levels["see"] or levels["read"] or levels["write"]
+    # Active groups are always visible on the org chart; content/threads follow Read (Everyone vs Members only).
+    levels["see"] = True
     return {**levels, "manage": False}
 
 
@@ -641,6 +651,8 @@ def readers(c, target, level="read", auth=None):
     if level not in LEVELS:
         raise ValueError(level)
     kind, ident = parse_target(target)
+    if level == "see" and kind in ("human", "group"):
+        return "everyone"
     if level != "manage":
         doc = document(c, target)
         if doc[level]["everyone"]:
@@ -678,10 +690,17 @@ def _viewer_for(c, actor):
 
 def hidden(c, viewer, level="see", kinds=KINDS, auth=None):
     """Every teammate (as `kind:id`) the viewer lacks `level` on, of these kinds. Empty for the owner, the admins and
-    a credential that is neither a person nor a bot."""
+    a credential that is neither a person nor a bot.
+
+    Active humans and active groups are always visible (`see`) on the org chart; Private bots remain hidden.
+    """
     role = getattr(viewer, "role", "")
     if role not in ("human", "bot") or is_admin(c, viewer, auth):
         return set()
+    if level == "see":
+        kinds = tuple(k for k in kinds if k == "bot")
+        if not kinds:
+            return set()
     if level in ("see", "read") and "bot" not in kinds and not stored_rows(c):
         return set()  # nobody narrowed a person or a group: the defaults let everyone see them
     from . import views
@@ -732,8 +751,22 @@ def save(c, who, target, body, auth=None, via=None):
     people = {p["id"] for p in roster.get("people") or []} | {h["id"] for h in H.humans(c)}
     groups = set(roster.get("org_groups") or {})
     bots = {r["id"] for r in H.bot_roster(c)}
-    doc = A.parse({level: body.get(level) for level in AUDIENCE_LEVELS}, people, groups, bots)
     before = _complete(row["access"] if row else None, kind, ident)
+    everyone = dict(A.OPEN_LEVEL, people=[], teams=[], bots=[])
+    raw_levels = {}
+    if kind == "group" and body.get("visibility") in ("everyone", "members"):
+        vis = body["visibility"]
+        raw_levels["see"] = dict(everyone)
+        raw_levels["read"] = (
+            dict(everyone) if vis == "everyone" else {"everyone": False, "people": [], "teams": [ident], "bots": []}
+        )
+        raw_levels["write"] = body.get("write") if body.get("write") is not None else before["write"]
+    else:
+        for level in AUDIENCE_LEVELS:
+            raw_levels[level] = body.get(level) if body.get(level) is not None else before[level]
+    doc = A.parse(raw_levels, people, groups, bots)
+    # Active humans and groups are always visible on the org chart (no `See` hiding).
+    doc["see"] = dict(everyone)
     if before == doc:
         raise Problem("unchanged", "That is already who has access", 409)
     now = H.now()
@@ -762,6 +795,36 @@ def save(c, who, target, body, auth=None, via=None):
     return view(c, who, target, auth)
 
 
+def group_visibility(doc, ident):
+    """Map a group's Read audience onto `'everyone'`, `'members'`, or `'custom'`."""
+    read = doc.get("read") or {}
+    if read.get("everyone"):
+        return "everyone"
+    if not read.get("people") and not read.get("bots") and list(read.get("teams") or []) == [ident]:
+        return "members"
+    return "custom"
+
+
+def open_group_ids(c):
+    """Active group IDs whose Read visibility is `Everyone` (aligned with `team` threads)."""
+    from . import views
+
+    def build():
+        groups = set((views.roster(c, shared=True).get("org_groups") or {}).keys())
+        if not groups:
+            return frozenset()
+        rows = stored_rows(c, "group")
+        open_ids = set()
+        for gid in groups:
+            row = rows.get(("group", gid))
+            doc = _complete(row["access"] if row else None, "group", gid)
+            if doc["read"]["everyone"]:
+                open_ids.add(gid)
+        return frozenset(open_ids)
+
+    return read_cache.value(c, ("teammate_open_groups",), build, shared=True)
+
+
 def view(c, who, target, auth=None):
     """What the Access editor reads: the three audiences, the revision, what the viewer holds, and the groups an
     audience can name. For whoever manages the teammate."""
@@ -771,9 +834,11 @@ def view(c, who, target, auth=None):
 
     roster = views.roster(c, shared=True)
     names = {gid: g.get("name") or gid for gid, g in (roster.get("org_groups") or {}).items()}
+    doc = document(c, target)
     return {
         "target": f"{kind}:{ident}",
-        **document(c, target),
+        **doc,
+        "visibility": group_visibility(doc, ident) if kind == "group" else None,
         "default": default_document(kind, ident),
         "revision": revision(c, target),
         "you": levels_for(c, who, target, auth),

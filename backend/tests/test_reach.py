@@ -229,21 +229,37 @@ def test_a_bots_manager_changes_that_bot(api):
 def test_settings_and_lines_naming_someone_the_viewer_may_not_see_are_left_out(api):
     org(api)
     put_setting(api, "human:fay", {"chats_per_day": 30})
+    put_setting(api, "bot:finance", {"chats_per_day": 15})
     add_line(api, {"sender": "bot:finance", "receiver": "human:fay", "per_day": 1})
-    add_line(api, {"sender": "bot:finance", "receiver": "human:eve", "per_day": 2})
-    r = api.put(
+    add_line(api, {"sender": "bot:helper", "receiver": "human:fay", "per_day": 2})
+    # Wave 1a-3: active coworkers are always visible (narrowing `see` on a human no longer hides them),
+    # while a hidden/Private bot IS left out of settings, effective, may_edit, and lines.
+    r_human = api.put(
         "/api/v2/humans/fay/access",
         headers=headers(),
         json={"see": {"people": ["cara"]}, "read": {"people": ["cara"]}, "write": {"people": ["cara"]}, "revision": 0},
     )
-    assert r.status_code == 200, r.text
+    assert r_human.status_code == 200, r_human.text
+    bot_rev = api.get("/api/v2/bots/finance/access", headers=headers()).json()["revision"]
+    r_bot = api.put(
+        "/api/v2/bots/finance/access",
+        headers=headers(),
+        json={
+            "see": {"people": ["cara"]},
+            "read": {"people": ["cara"]},
+            "write": {"people": ["cara"]},
+            "revision": bot_rev,
+        },
+    )
+    assert r_bot.status_code == 200, r_bot.text
     eve = reach(api, "eve-test")
     named = {s["party"] for s in eve["settings"]} | set(eve["effective"]) | set(eve["may_edit"])
     named |= {p for line in eve["lines"] for p in (line["sender"], line["receiver"])}
-    assert "human:fay" not in named
-    assert [(line["sender"], line["receiver"]) for line in eve["lines"]] == [("bot:finance", "human:eve")]
+    assert "human:fay" in named
+    assert "bot:finance" not in named
+    assert [(line["sender"], line["receiver"]) for line in eve["lines"]] == [("bot:helper", "human:fay")]
     cara = reach(api, "cara-test")
-    assert "human:fay" in cara["effective"] and len(cara["lines"]) == 2
+    assert "human:fay" in cara["effective"] and "bot:finance" in cara["effective"] and len(cara["lines"]) == 2
 
 
 def test_an_edit_may_flip_a_line_and_its_rule_follows_but_never_onto_a_pair_that_has_one(api):

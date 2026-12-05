@@ -206,6 +206,7 @@ def local_signin(deps: Injected, token: str = "", next: str = "/"):
         if not auth.local_owner(token):
             raise Problem("identity", "This local sign-in link is not valid", 401)
         auth.owner_identity(c)
+    session_cookie = auth.mint_local_session(token)
     # Only a same-origin path is returned to: never an absolute or protocol-relative URL.
     target = next if re.fullmatch(r"/[^/\\\s][^\s\\]*", next or "") else "/"
     response = RedirectResponse(target, status_code=302)
@@ -214,7 +215,7 @@ def local_signin(deps: Injected, token: str = "", next: str = "/"):
     # Writes are guarded by the Origin check. No Domain, so it stays with the host it was set on.
     response.set_cookie(
         auth.local_cookie(),
-        token,
+        session_cookie,
         httponly=True,
         samesite="lax",
         path="/",
@@ -264,6 +265,9 @@ def logout(request: Request, deps: Injected):
             httponly=True,
         )
     if not auth.proxy:
+        from .auth import cookies as parse_cookies
+
+        auth.revoke_local_session(parse_cookies(request.headers))
         response.delete_cookie(auth.local_cookie(), path="/")
         response.delete_cookie(LOCAL_COOKIE, path="/")
     return response

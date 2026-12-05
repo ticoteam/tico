@@ -60,7 +60,10 @@ def new_task(c, who, body, owner, parent, actual_bot):
 
 def actor(who):
     """Whom a request reads as: its actor, or a person and whom they act as. A lease of the shared Assistant, in either
-    form, reads by its run's scope (hubdb.RunPrincipal, rooms.run_scope)."""
+    form, reads by its run's scope (hubdb.RunPrincipal, rooms.run_scope). A live browser-session human carries
+    DirectHumanPrincipal (Guard S4)."""
+    from . import visibility
+
     other = getattr(who, "task_actor", "")
     attempt = getattr(who, "attempt_id", "")
 
@@ -71,6 +74,8 @@ def actor(who):
 
     if other and other != who.actor:
         return (run(who.actor), run(other))
+    if visibility.is_direct_human(who):
+        return visibility.direct_human_principal(who.actor, role=who.role, email=getattr(who, "email", ""))
     return run(who.actor)
 
 
@@ -648,7 +653,8 @@ def readable_messages(c, actor, messages):
     # A page checks the same messages more than once in one snapshot (the status page's job list, then its queue
     # counts): each stored message's answer for this reader is kept until the snapshot ends or anything is written.
     values = read_cache.cache(c)
-    known = values.setdefault(("readable_messages", actor), {}) if values is not None else {}
+    direct = bool(getattr(actor, "direct_human", False))
+    known = values.setdefault(("readable_messages", actor, direct), {}) if values is not None else {}
     ids = sorted({dict(m).get("id") for m in messages} - {None, ""} - set(known))
     stored = H.prime_messages(c, ids)
     prime_messages(c, list(stored.values()))

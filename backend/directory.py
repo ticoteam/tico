@@ -233,7 +233,9 @@ def apply(c, actor, source, p, roster, now=None, *, settings=None):
             people[i] = {**people[i], "hidden": False, "directory_left": False}
             from . import leaving
 
-            leaving.restore(c, people, r["id"])  # their reports come back, as a restore in Settings does
+            leaving.restore(
+                c, people, r["id"], actor=actor, roster=roster, via="directory_sync"
+            )  # their reports come back, as a restore in Settings does
             H.event(c, actor, "directory.person_restored", r["id"], {"email": r["email"], "source": source})
             done["restores"] += 1
     for lv in p["leaves"]:
@@ -260,9 +262,22 @@ def apply(c, actor, source, p, roster, now=None, *, settings=None):
             at = people[index[at]]["reports_to"] if at in index else ""
         if at == pid:
             continue
-        if (people[index[pid]].get("reports_to") or "") != boss["id"]:
+        old_boss = people[index[pid]].get("reports_to") or ""
+        if old_boss != boss["id"]:
             moved.add(pid)
-        people[index[pid]] = {**people[index[pid]], "reports_to": boss["id"]}
+            people[index[pid]] = {**people[index[pid]], "reports_to": boss["id"]}
+            Access.record_reports_to_change(
+                c,
+                actor=actor,
+                pid=pid,
+                old_boss=old_boss,
+                new_boss=boss["id"],
+                roster={**roster, "people": people},
+                via="directory_sync",
+                assistant_bot=getattr(settings, "assistant_bot", None),
+            )
+        else:
+            people[index[pid]] = {**people[index[pid]], "reports_to": boss["id"]}
     # Each update's event, written after the leaves so it is newer than their records. It names "manager" only when
     # the sync moved the person: every sync sends the directory's manager again, and an unchanged one (or one this
     # company has marked left, so not found) is not a change Restore should keep (backend/leaving.py moved_by_hand).

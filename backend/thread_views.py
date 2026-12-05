@@ -170,8 +170,8 @@ def _prime_names(c: Any, v: Any, rows: Any):
     # A stored subject is the name, unless it is a parent message's line (_shown_title may hide it from this reader).
     untitled = [r for r in rows if not r.get("subject") or r.get("parent_message_id")]
     roots = list({root["id"]: root for root in (T.root_of(c, r) for r in untitled) if root}.values())
-    actors = {T.home_owner(root) for root in roots if T.audience_of(root) == "home"}
-    others = [root for root in roots if T.audience_of(root) != "home"]
+    actors = {T.home_owner(root) for root in roots if T.audience_of(root) in T.HOME_AUDIENCES}
+    others = [root for root in roots if T.audience_of(root) not in T.HOME_AUDIENCES]
     members = T._member_rows(c, v, [root["id"] for root in others])
     for root in others:
         # The viewer is never in a name of people they read (_thread_name leaves them out); a Home of theirs is.
@@ -204,7 +204,7 @@ def _name(c: Any, v: Any, root: Any, title: Any):
     T = _T()
     if title:
         return title
-    if T.audience_of(root) == "home":
+    if T.audience_of(root) in T.HOME_AUDIENCES:
         owner = T.home_owner(root)
         return (T._name_of_actors(c, [owner]).get(owner) if owner else "") or "Home"
     return T._thread_name(c, v, root, T._member_rows(c, v, [root["id"]])[root["id"]])
@@ -215,7 +215,9 @@ def shown_names(c: Any, v: Any, threads_: Any):
     T = _T()
     rows = [r for r in (T.thread_row(c, t) for t in threads_) if r]
     roots = {r["id"]: T.root_of(c, r) for r in rows}
-    T._member_rows(c, v, [root["id"] for root in roots.values() if root and T.audience_of(root) != "home"])
+    T._member_rows(
+        c, v, [root["id"] for root in roots.values() if root and T.audience_of(root) not in T.HOME_AUDIENCES]
+    )
     return {r["id"]: T._name(c, v, roots[r["id"]], T._shown_title(c, v, r)) for r in rows}
 
 
@@ -245,7 +247,7 @@ def brief(c: Any, principal: Any, row: Any):
         "last_message_at": row.get("last_message_at"),
     }
     out["name"] = T._name(c, v, root, out["title"])
-    if out["audience"] == "home":
+    if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
     if v is not None and out["audience"] in ("personal", "participants") and not row.get("parent_id"):
         out.update(T.dm_with(c, v, [root]).get(root["id"]) or {})
@@ -291,6 +293,8 @@ def view(
     row = T.thread_row(c, row)
     root = T.root_of(c, row)
     path = [p for p in str(row.get("path") or f"/{row['id']}/").split("/") if p]
+    from . import visibility
+
     out = {
         "id": row["id"],
         "title": T._shown_title(c, v, row),
@@ -310,12 +314,14 @@ def view(
         "last_unread_seq": int(row.get("last_unread_seq") or 0),
         "retention_days": root.get("retention_days"),
         "pinned_for_everyone": bool(root.get("pinned_for_everyone_at")),
+        "personal_tainted": bool(root.get("personal_tainted")),
+        "visibility_label": visibility.thread_visibility_label(root),
     }
     # The thread's live call, for its row's mark; the row is only built for a reader of the thread.
     out["live_call"] = (calls if calls is not None else T.live_calls(c, [out["id"]])).get(out["id"])
     # What the thread is called: its title, or the name its people give it (`_name`). Never stored.
     out["name"] = T._name(c, v, root, out["title"])
-    if out["audience"] == "home":
+    if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
     elif v is not None:
         out["owner_id"] = v.known(c).name(out["owner_id"], root["id"])
@@ -495,7 +501,7 @@ def reply_excerpt(body: Any):
     return cut.rstrip(" ,.;:-") + "…"
 
 
-PERSONAL_AUDIENCES = ("personal", "participants", "home")
+PERSONAL_AUDIENCES = ("personal", "participants", "home", "shared")
 
 
 def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
@@ -512,9 +518,7 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
     places = {i.get("thread_id") or i.get("conversation_id") for i in items} - {None}
     threads_of = T._rows_by_id(
         c,
-        "SELECT x.id, x.parent_message_id, COALESCE(r.audience, "
-        + T._derived_audience("r").replace("%", "%%")
-        + ") AS audience FROM conversations x "
+        "SELECT x.id, x.parent_message_id, COALESCE(r.audience,'participants') AS audience FROM conversations x "
         "JOIN conversations r ON r.id=COALESCE(x.root_id, x.id) WHERE x.id IN (%s)",
         places,
     )
@@ -1083,8 +1087,7 @@ def _one_dm_pairs(c: Any, v: Any) -> dict[Any, Any]:
         for r in c.execute(
             "SELECT cv.id FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id WHERE f.actor=? "
             "AND f.following=1 AND f.notify<>'muted' AND cv.parent_id IS NULL AND cv.closed_at IS NULL "
-            f"AND cv.archived_at IS NULL AND (CASE WHEN COALESCE(cv.audience,'')='' THEN {T._derived_audience('cv')} "
-            "ELSE cv.audience END) IN ('personal','participants')",
+            "AND cv.archived_at IS NULL AND COALESCE(cv.audience,'participants') IN ('personal','participants')",
             (v.actor,),
         )
     ]
@@ -1365,7 +1368,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # A task's thread lists only while it has unread for the viewer, or an open @ of them (read or not, until they reply:
     # Needs you lists no @, #4762): its parties (maker, requester, owner) and anyone who posted in it are no reason on
     # their own. The full Threads page, the Tasks page and search still show it.
-    is_task = f"COALESCE(r.audience,{T._derived_audience('r')})='task'"
+    is_task = "COALESCE(r.audience,'participants')='task'"
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
     where = [
         "r.parent_id IS NULL",
@@ -1382,7 +1385,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     if sort == "important":
         where.append(f"({is_needing} OR {importance}>{thread_rank.NOISE})")
     positions = T._sidebar_positions(cursor)
-    is_dm = f"COALESCE(r.audience,{T._derived_audience('r')}) IN ('personal','participants')"
+    is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
 
     def section(test: Any, position: Any) -> tuple[list[Any], bool]:
         """One list's rows, ranked and paged by its own position, and whether more follow."""

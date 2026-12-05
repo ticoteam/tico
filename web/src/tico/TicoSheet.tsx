@@ -5,6 +5,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { MessageBones } from '@/conversation/Bones';
 import { ticoRoomQuery } from '@/conversation/queries';
 import { TicoDot } from '@/conversation/TicoDot';
+import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip } from '@/conversation/VisibilityChip';
 import { meQuery } from '@/data';
 import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
@@ -107,11 +108,15 @@ export function TicoSheet() {
     if (wasOwed.current && !owed && wentLive(setupLines)) tuck?.();
     wasOwed.current = owed;
   }, [owed, setupLines, tuck]);
+  const visibilityLabel = chatting
+    ? (power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT))
+    : null;
   return (
     <Sheet kind="tico" label="Tico">
       <SheetHead
         kind="tico"
         title="Tico"
+        sub={visibilityLabel ? <VisibilityChip label={visibilityLabel} tainted={Boolean(power?.personal_tainted)} /> : undefined}
         lead={phone ? undefined : <Dot size={TICO_MARK} />}
         status={
           chatting && me && shown && chatMod ? (

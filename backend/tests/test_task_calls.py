@@ -773,11 +773,18 @@ def test_an_ask_on_a_private_task_makes_nobody_a_reader_and_says_how_to_share_it
     ):
         with _refused("private") as refused:
             ask()
-        # A bot is told whom to ask, never how to share it itself (task #392).
-        assert "Ask Ana to let them see it" in refused.value.detail and "Who can see" not in refused.value.detail
+        # A bot is told whom to ask, never how to share it itself (task #392); with no human reader, no name leaks.
+        assert (
+            "Ask someone who can see this task to let them see it" in refused.value.detail
+            and "Who can see" not in refused.value.detail
+        )
     task = H.task(c, row["id"])
     assert H.task_readers(task) == [] and not H.task_private_readable(c, BEN, task)
     assert len(H.task_view(c, row["id"], BUILDER)["to_leave"]) == 1
+    H.set_task_readers(c, BUILDER, row["id"], add=[ANA])
+    with _refused("private") as refused:
+        H.task_ask(c, BUILDER, row["id"], BEN, "Which vendor?", seen_version=_version(c, row["id"]))
+    assert "Ask Ana to let them see it" in refused.value.detail and "Who can see" not in refused.value.detail
     asked = _ok(c, row["id"], ANA, "OK the vendor?")
     with _refused("private"):
         H.task_give(c, BUILDER, row["id"], asked["requirement_id"], BEN)

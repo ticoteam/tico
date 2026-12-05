@@ -254,9 +254,11 @@ def test_a_private_task_is_never_published_to_an_endpoint_whose_owner_cannot_rea
     }
     assert by_endpoint[ben["id"]] == {private["id"], public["id"]}
     assert by_endpoint[priya["id"]] == {public["id"]}
-    assert by_endpoint[ana["id"]] == {private["id"], public["id"]}  # The bot party's manager is a reader.
-    for row in sends(api, priya["id"]):
-        assert "sensitive" not in row["body"]
+    # Guard S4: manager/Owner org-chain visibility is live browser-only, never background webhooks.
+    assert by_endpoint[ana["id"]] == {public["id"]}
+    for hook in (priya, ana):
+        for row in sends(api, hook["id"]):
+            assert "sensitive" not in row["body"]
     envelope = json.loads(
         next(s for s in sends(api, ben["id"]) if s["subject"] == public["id"] and s["type"] == "task.created")["body"]
     )

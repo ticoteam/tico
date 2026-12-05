@@ -44,9 +44,7 @@ _RUNNING = threading.Lock()
 
 
 def _audience(r):
-    from .threads import _derived_audience
-
-    return f"COALESCE({r}.audience,{_derived_audience(r)})"
+    return f"COALESCE({r}.audience,'participants')"
 
 
 def noise_sql(r="r"):

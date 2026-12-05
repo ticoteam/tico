@@ -194,7 +194,10 @@ def test_a_participants_dm_is_listed_like_a_personal_one(api):
     """A DM from a migrated room carries the participants audience; it reads and lists through its root the same way."""
     with api.app.state.store.transaction() as c:
         dm = threads.dm(c, "human:cara", ["human:ana"], title="Offer")["id"]
-        c.execute("UPDATE conversations SET audience='participants' WHERE id=?", (dm,))
+        c.execute(
+            "UPDATE conversations SET audience='participants', participants=? WHERE id=?",
+            ('["human:cara","human:ana"]', dm),
+        )
     say(api, dm, "Sign by Friday.")
     assert [i["conversation_id"] for i in needs(api, "thread_dm")] == [dm]
 
@@ -235,7 +238,10 @@ def test_a_paused_thread_is_listed_to_its_manager_only(api):
 def test_a_bot_post_in_a_group_dm_is_listed_as_unread_for_its_people(api):
     with api.app.state.store.transaction() as c:
         tid = threads.dm(c, "human:cara", ["human:ana", "human:ben"], title="Numbers")["id"]
-        c.execute("UPDATE conversations SET audience='participants' WHERE id=?", (tid,))
+        c.execute(
+            "UPDATE conversations SET audience='participants', participants=? WHERE id=?",
+            ('["human:cara","human:ana","human:ben"]', tid),
+        )
     say(api, tid, "Numbers are in.", actor="bot:finance")
     assert [i["conversation_id"] for i in needs(api, "thread_dm")] == [tid]
     with api.app.state.store.read() as c:

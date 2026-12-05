@@ -37,7 +37,13 @@ def test_a_tasks_people_come_first(api):
     task = post(
         api,
         "tasks",
-        {"owner": "ops", "title": "Close the month", "body": "Reconcile May.", "private": True},
+        {
+            "owner": "ops",
+            "title": "Close the month",
+            "body": "Reconcile May.",
+            "private": True,
+            "readers": ["human:ana"],
+        },
         token="ben-test",
     )
     rows = found(api, task=task["id"], limit=50)

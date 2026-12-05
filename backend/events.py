@@ -972,8 +972,29 @@ class _Viewer:
             self._decided.update((cid, cid in found) for cid in unknown)
         readable = {cid for cid in wanted if self._decided[cid]}
         H.prime_conversations(self.c, readable)
+        chain_entries = []
         for cid in wanted:
-            self._conversations[cid] = H.conversation(self.c, cid) if cid in readable else None
+            row = H.conversation(self.c, cid) if cid in readable else None
+            self._conversations[cid] = row
+            if row is not None and self.who.direct_human:
+                if threads.chain_only(self.c, self.reader, row):
+                    root = threads.root_of(self.c, row) or row
+                    chain_entries.append(("thread:" + cid, root.get("owner_id")))
+                    if threads.audience_of(root) == "task":
+                        tid = row.get("task_id") or root.get("task_id")
+                        if tid:
+                            trow = H.task_untagged(self.c, tid)
+                            if trow:
+                                chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
+        if chain_entries:
+            from . import visibility
+
+            visibility.record_chain_reads(
+                getattr(self.auth, "store", None),
+                self.c,
+                visibility.viewer_for(self.c, self.auth, self.who),
+                chain_entries,
+            )
 
     def conversation(self, cid):
         if cid not in self._conversations:
@@ -1046,6 +1067,18 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         last = {task_id: row for task_id, row in last.items() if wanted(task_id, by_id.get(task_id))}
         found = [task for task in found if task["id"] in last]
     views = {item["id"]: item for item in task_views(found, c, who, visible_sql)}
+    if who.direct_human and found:
+        from . import visibility
+
+        chain_tasks = [
+            ("task:" + task["id"], task.get("owner_id") or task.get("requester_id"))
+            for task in found
+            if visibility.task_chain_only(c, view.auth, who, task)
+        ]
+        if chain_tasks:
+            visibility.record_chain_reads(
+                getattr(view.auth, "store", None), c, visibility.viewer_for(c, view.auth, who), chain_tasks
+            )
     present = {r[0] for r in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks})", ids)}
     visible = {task["id"] for task in found}
     for task_id, row in last.items():
@@ -1350,10 +1383,15 @@ def _threads(view, rows, threads_scope=()):
     H.prime_messages(view.c, [ref for refs in activity.values() for ref in refs])
     # The threads whose members lost the viewer: once they can no longer read one, its id alone, so its row leaves.
     dropped = {row["subject_id"] for row in rows if row["kind"] == "members" and row["ref"] == view.who.actor}
+    # Should-fix 2: `tainted` eviction rows name ONLY the actors who held chain/Owner/Admin authority AT TAINT TIME,
+    # so anyone promoted to manager AFTER taint never receives the thread ID on SSE replay.
+    tainted_revoked = {row["subject_id"] for row in rows if row["kind"] == "tainted" and row["ref"] == view.who.actor}
     for (tid, kind, ref), row in last.items():
         if not view.conversation(tid):
             if kind == "members" and tid in dropped:
                 out.append((row, {"thread_id": tid, "kind": "members", "gone": True}))
+            elif kind == "tainted" and tid in tainted_revoked and view.who.direct_human:
+                out.append((row, {"thread_id": tid, "kind": "tainted", "gone": True}))
             continue
         found = threads.thread_row(view.c, tid)
         if found is None:
@@ -2393,6 +2431,13 @@ def _calendar_shown(view, row):
     person = ref[6:] if ref.startswith("human:") else None  # away, and a matter's owner (due)
     if kind == "event":
         owner = c.execute("SELECT owner_type, owner_id FROM calendars WHERE id=?", (ref,)).fetchone()
+        if owner and owner["owner_type"] == "bot":
+            from . import teammate_access
+
+            bot_row = H.resolve_bot(c, owner["owner_id"])
+            bot_id = bot_row["id"] if bot_row else owner["owner_id"]
+            if not teammate_access.can(c, view.who, "see", "bot:" + str(bot_id), auth=view.auth):
+                return False
         person = owner["owner_id"] if owner and owner["owner_type"] == "human" else None
     elif kind == "google":
         address = ref[7:].strip().lower() if ref.startswith("google:") else ""
