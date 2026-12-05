@@ -24,15 +24,19 @@ from backend.tests.helpers.fresh_install import machine, planned_bot, queue_agen
 from clients import hubcli
 
 REPO = "acme/app"
-FEATURES_TEAM = (
-    ("product-manager", "product-manager", "human:owner"),
-    ("feature-owner", "feature-owner", "product-manager"),
-    ("engineering-manager", "engineering-manager", "human:owner"),
-    ("reviewer-1", "reviewer", "engineering-manager"),
-    ("reviewer-2", "reviewer", "engineering-manager"),
-    ("qa-owner", "qa-owner", "engineering-manager"),
-    ("release-owner", "release-owner", "engineering-manager"),
-)
+FEATURES_TEAMS = {
+    "Product": (
+        ("product-manager", "product-manager", "human:owner"),
+        ("feature-owner", "feature-owner", "product-manager"),
+    ),
+    "Engineering": (
+        ("engineering-manager", "engineering-manager", "human:owner"),
+        ("reviewer-1", "reviewer", "engineering-manager"),
+        ("reviewer-2", "reviewer", "engineering-manager"),
+        ("qa-owner", "qa-owner", "engineering-manager"),
+        ("release-owner", "release-owner", "engineering-manager"),
+    ),
+}
 
 
 def _headers(token):
@@ -42,7 +46,14 @@ def _headers(token):
 def features_company(environment, preset):
     """Set up the company with the teammates needed by its legacy Features pipeline."""
     api = environment()
-    roles = {planned_bot(api, slug, reports_to=manager): role for slug, role, manager in FEATURES_TEAM}
+    roles = {}
+    for group, members in FEATURES_TEAMS.items():
+        slugs = []
+        for slug, role, manager in members:
+            roles[planned_bot(api, slug, reports_to=manager)] = role
+            slugs.append(slug)
+        made = api.post("/api/v2/groups", json={"name": group, "add": {"bots": slugs}}, headers=signed_in())
+        assert made.status_code == 200, made.text
     with api.app.state.store.transaction() as c:
         # Legacy Features resolves its stage owners from stored role names.
         for bot, role in roles.items():
@@ -264,8 +275,9 @@ class Company:
             self.api, "Take the Features team live", "Start the teammates for the Features pipeline."
         )
         agent_ops = self.turn_on("agent-ops", task)
-        for slug, _, _ in FEATURES_TEAM:
-            agent_ops.cli("bot", "go-live", slug)
+        for members in FEATURES_TEAMS.values():
+            for slug, _, _ in members:
+                agent_ops.cli("bot", "go-live", slug)
         agent_ops.end()
         self.report()
         asleep = self.rows("SELECT slug FROM bots WHERE state NOT IN ('active','archived')")
