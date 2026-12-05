@@ -284,6 +284,10 @@ export function lockDoc(id: string, version: number, locked: boolean) {
   });
 }
 
+/* A doc's star writes, one at a time: a star does not move the version, so two sent at once could land in either order
+   and the last click would not win. */
+const stars = new Map<string, Promise<unknown>>();
+
 /** Star or unstar a doc so it shows in the Library Starred group. */
 export function starDoc(id: string, version: number, starred: boolean) {
   return write<InternalDocResult>({
@@ -293,11 +297,19 @@ export function starDoc(id: string, version: number, starred: boolean) {
       if ('pages' in cur) return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, starred } : d)));
       return { ...cur, starred };
     },
-    send: (idempotencyKey) => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, starred } }, { idempotencyKey }),
+    send: (idempotencyKey) => {
+      const sent = (stars.get(id) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(() => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, starred } }, { idempotencyKey }));
+      stars.set(id, sent);
+      void sent.finally(() => stars.get(id) === sent && stars.delete(id)).catch(() => undefined);
+      return sent;
+    },
+    // only the star: a body saved meanwhile stays as it is
     settle: (cur: Doc | DocPages | undefined, answer) => {
       if (!cur) return cur;
       if ('pages' in cur) return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, starred: answer.doc.starred } : d)));
-      return answer.doc;
+      return { ...cur, starred: answer.doc.starred };
     },
   });
 }
@@ -364,11 +376,15 @@ export interface FilesListExtra {
   archived?: boolean;
 }
 
-const hasExtra = (extra?: FilesListExtra) => !!(extra?.linked || extra?.writer || extra?.stale || extra?.archived);
+/** The filters past kind and tag, built one way for the route's loader and the page so both read the same key. */
+export const filesExtra = (s: { linked?: string; writer?: string; stale?: unknown; archived?: unknown }): FilesListExtra | undefined =>
+  s.linked || s.writer || s.stale || s.archived
+    ? { linked: s.linked || undefined, writer: s.writer || undefined, stale: !!s.stale || undefined, archived: !!s.archived || undefined }
+    : undefined;
 
 export const filesQuery = (kind: string, tag = '', extra?: FilesListExtra) =>
   infiniteQueryOptions({
-    queryKey: hasExtra(extra) ? ['files', 'list', kind, tag, extra] : ['files', 'list', kind, tag],
+    queryKey: extra ? ['files', 'list', kind, tag, extra] : ['files', 'list', kind, tag],
     queryFn: ({ pageParam }) =>
       operation('GET /api/v2/files', {
         query: {
@@ -386,9 +402,9 @@ export const filesQuery = (kind: string, tag = '', extra?: FilesListExtra) =>
     getNextPageParam: (last) => (last.has_more && last.next_cursor ? last.next_cursor : undefined),
   });
 
-export const fileSearchQuery = (text: string, kind = '', tag = '', extra?: Omit<FilesListExtra, 'archived'>) =>
+export const fileSearchQuery = (text: string, kind = '', tag = '', extra?: FilesListExtra) =>
   queryOptions({
-    queryKey: hasExtra(extra) ? ['files', 'search', text, kind, tag, extra] : ['files', 'search', text, kind, tag],
+    queryKey: extra ? ['files', 'search', text, kind, tag, extra] : ['files', 'search', text, kind, tag],
     queryFn: ({ signal }) =>
       operation(
         'GET /api/v2/files/search',
@@ -1923,10 +1939,10 @@ export const checkLetters = () =>
 export type DocHit = DocsSearchResults['results'][number];
 
 /** The team's docs by their words, best first (GET /api/v2/docs/search; the old Docs page's search box). */
-export const docsSearchQuery = (words: string) =>
+export const docsSearchQuery = (words: string, starred = false) =>
   queryOptions({
-    queryKey: ['docs', 'search', words],
-    queryFn: ({ signal }) => operation('GET /api/v2/docs/search', { query: { q: words, limit: 30 } }, { signal }).then((r) => r.results),
+    queryKey: starred ? ['docs', 'search', words, 'starred'] : ['docs', 'search', words],
+    queryFn: ({ signal }) => operation('GET /api/v2/docs/search', { query: { q: words, limit: 30, starred: starred || undefined } }, { signal }).then((r) => r.results),
     enabled: /\w/.test(words),
   });
 
@@ -2100,7 +2116,9 @@ export const libraryPageQuery = (id: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: id } }, { signal }),
   });
 
-export function pageHref({ file, v, vs, ...filters }: PagesSearch, base = '/library/pages') {
+/** A page's address under `base`, with whatever filters the list it opened from carries (Pages' or Files'). */
+export function pageHref(search: { file?: string; v?: number; vs?: number }, base = '/library/pages') {
+  const { file, v, vs, ...filters } = search;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));

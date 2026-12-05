@@ -1,10 +1,14 @@
 """Tags, metadata and "made from" on files (backend/file_details.py): writers change them, readers read them, and a
 file a viewer may not read never shows through a tag filter, a search or a parent link."""
 
+from pathlib import Path
+
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.automation_cli import Client
 from backend.tests.helpers.company import bot
 from clients import cli_spec, hubcli, hubtools
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def page(api, token, name, task, **fields):
@@ -158,8 +162,6 @@ def test_an_agent_does_all_three_from_its_command_line(api):
 
 
 def test_default_starred_tag_seeded_and_never_widens_private_file_access(api):
-    # Built-in starred tag exists on a fresh install and is idempotent across re-initialization.
-    api.app.state.store.initialize(seed_market=False)
     tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
     starred = [t for t in tags if t["key"] == "starred"]
     assert len(starred) == 1 and starred[0]["label"] == "Starred"
@@ -197,3 +199,23 @@ def test_default_starred_tag_seeded_and_never_widens_private_file_access(api):
     ben_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("ben-test")).json()["files"]
     assert sorted(f["id"] for f in ben_files) == sorted([hidden, shown])
     assert info(api, shown, ops)["links"] is not None
+
+
+def test_a_teams_own_older_starred_tag_keeps_its_privacy(api):
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM tags WHERE key='starred'")
+    post(api, "tags", {"key": "starred", "markdown": "Board shortlist"}, "ben-test")
+    post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Secret", "body": "Work", "private": True, "labels": ["starred"]},
+        "ben-test",
+    )
+    seed = (ROOT / "backend/migrations/20261205181910_starred_tag.sql").read_text()
+    with api.app.state.store.transaction() as c:
+        c.execute(seed)
+
+    for token, shown in (("ben-test", True), ("cara-test", False)):
+        listed = api.get("/api/v2/tags", headers=headers(token))
+        assert any(t["key"] == "starred" for t in listed.json()["tags"]) is shown, token
+        assert ("Board shortlist" in listed.text) is shown, token

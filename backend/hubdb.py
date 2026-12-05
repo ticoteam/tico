@@ -289,8 +289,6 @@ from .hubdb_tags import (
     tag as tag,
     tag_by_key as tag_by_key,
     TAG_KINDS as TAG_KINDS,
-    DEFAULT_TAGS as DEFAULT_TAGS,
-    ensure_default_tags as ensure_default_tags,
     _tag_view as _tag_view,
     tags as tags,
     tag_can_edit as tag_can_edit,

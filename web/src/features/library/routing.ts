@@ -12,6 +12,7 @@ import {
   externalDocQuery,
   fileQuery,
   fileSearchQuery,
+  filesExtra,
   filesQuery,
   libraryPageQuery,
   proposalQuery,
@@ -81,20 +82,15 @@ export const loadFiles = (
   const kind = s.kind ?? '';
   const tag = s.tag ?? '';
   const archived = !!s.archived;
-  if (kind === 'external') return qc.ensureQueryData(sourcesQuery);
-  if (kind === 'doc') {
-    if (s.q && s.q.trim().length > 1 && !archived) {
-      void qc.prefetchQuery(docsSearchQuery(s.q.trim()));
-      return;
-    }
-    return qc.ensureInfiniteQueryData(archived ? archivedDocsQuery : docsListQuery);
-  }
-  const extra = s.linked || s.writer || s.stale || archived ? { linked: s.linked, writer: s.writer, stale: !!s.stale, archived } : undefined;
-  if (s.q && s.q.trim().length > 1) {
-    void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag, extra));
-    if (!kind && !archived) void qc.prefetchQuery(docsSearchQuery(s.q.trim()));
+  const extra = filesExtra(s);
+  // Archived items are matched in the list itself: the searches leave them out.
+  if (s.q && s.q.trim().length > 1 && !archived) {
+    if (kind !== 'doc' && kind !== 'external') void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag, extra));
+    if (kind === '' || kind === 'doc' || kind === 'external') void qc.prefetchQuery(docsSearchQuery(s.q.trim(), tag === 'starred'));
     return;
   }
+  if (kind === 'external') return qc.ensureQueryData(sourcesQuery);
+  if (kind === 'doc') return qc.ensureInfiniteQueryData(archived ? archivedDocsQuery : docsListQuery);
   if (!kind) {
     void qc.prefetchInfiniteQuery(archived ? archivedDocsQuery : docsListQuery);
     if (!archived) void qc.prefetchQuery(sourcesQuery);

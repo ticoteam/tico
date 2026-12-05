@@ -111,6 +111,11 @@ def test_starring_a_doc_persists_without_bumping_version_and_respects_lock(api):
     assert edit(api, locked, who=CARA, expected=403, starred=False)["error"]["code"] == "locked"
     unstarred = edit(api, locked, who=ANA, starred=False)["doc"]
     assert unstarred["starred"] is False and unstarred["version"] == 1
+    make(api, "Refund notes", "Refund requests go to support.")
+    assert call(api, "GET", "docs/search?q=refund&starred=true", who=CARA)["results"] == []
+    edit(api, unstarred, who=ANA, starred=True)
+    found = call(api, "GET", "docs/search?q=refund&starred=true", who=CARA)["results"]
+    assert [r["id"] for r in found] == [doc["id"]]
 
 
 def test_search_ranks_internal_docs_and_lists_linked_docs_beside_them(api):

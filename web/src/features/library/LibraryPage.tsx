@@ -30,11 +30,12 @@ import {
   type FileVersion,
   type PagesSearch,
 } from './queries';
+import type { FilesSearch } from './search';
 
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;
 
-export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: string; search: PagesSearch; basePath?: string }) {
+export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: string; search: PagesSearch | FilesSearch; basePath?: string }) {
   const router = useRouter();
   const openedFromThread = useLocation({ select: (location) => (location.search as Record<string, unknown>).via === 'thread' });
   const { data, error } = useSuspenseQuery(libraryPageQuery(id));

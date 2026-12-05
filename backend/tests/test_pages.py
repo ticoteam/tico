@@ -473,6 +473,12 @@ def test_page_library_filters_keep_archived_and_unreadable_pages_out(api):
         marks = listed if path == "pages" else listed["page_marks"]
         assert marks["live"] is True and marks["stale_days"] == 2
         assert marks["approved"] is False and marks["has_app"] is False
+    listed = api.get("/api/v2/files", params={"stale": "true", "tag": "template"}, headers=headers("cara-test"))
+    assert sorted(f["id"] for f in listed.json()["files"]) == sorted([match, static]), listed.text
+    assert (
+        api.get("/api/v2/files", params={"stale": "true", "kind": "image"}, headers=headers("ben-test")).status_code
+        == 422
+    )
 
 
 def test_duplicate_retains_task_scope_and_links_to_the_source(api):

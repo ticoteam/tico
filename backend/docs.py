@@ -1107,17 +1107,20 @@ class Docs:
         return work
 
     # -------------------------------------------------------------- search
-    def search(self, who, q, limit, source_id=""):
+    def search(self, who, q, limit, source_id="", starred=False):
         self.reader(who)
         with self.store.read_transaction() as c:  # one snapshot: internal, external and linked results
-            return {"results": self.find(c, q, limit, source_id)}
+            return {"results": self.find(c, q, limit, source_id, starred=starred)}
 
-    def find(self, c, q, limit=20, source_id="", skip=frozenset()):
+    def find(self, c, q, limit=20, source_id="", skip=frozenset(), starred=False):
         """Internal and external sections, followed by linked metadata, each with its `type`. `skip` names internal
-        docs left out before ranking (a caller that lists them another way)."""
+        docs left out before ranking (a caller that lists them another way); `starred` keeps starred internal docs
+        only."""
         tokens = manual.query_words(q)
         if not tokens:
             raise Problem("query", "Search needs at least one word", 422)
+        if starred:
+            return self.find_internal(c, tokens, limit, skip, starred=True)
         external = self.app.state.doc_sources.find(c, tokens, limit, source_id) if self.app else []
         if source_id:
             return external
@@ -1132,13 +1135,14 @@ class Docs:
         results.sort(key=lambda r: (-r["score"], r["type"] != "internal", r["title"].casefold()))
         return results[:limit]
 
-    def find_internal(self, c, tokens, limit, skip=frozenset()):
+    def find_internal(self, c, tokens, limit, skip=frozenset(), starred=False):
         out = []
         weights = manual.query_weights(tokens)
         # All candidate titles use one glossary snapshot, rather than restatting every manual file per row.
         glossary = manual.pages().get('glossary', {}).get('body', '')
         sql, params = (
-            "SELECT id,path,title,body,search_parse FROM docs WHERE archived=0 AND search_parse IS NOT NULL",
+            "SELECT id,path,title,body,search_parse FROM docs WHERE archived=0 AND search_parse IS NOT NULL"
+            + (" AND starred=1" if starred else ""),
             (),
         )
         if has_fts(c):
@@ -1366,14 +1370,16 @@ def search_docs(
     limit: int = Query(default=20, ge=1, le=50),
     collection: str = Query(default="company", pattern="^(team|company|manual|all)$"),
     source_id: str = Query(default="", max_length=100),
+    starred: bool = False,
 ):
     """`team` (`company` is the legacy default alias) is the team's docs; `manual` is the read-only Tico manual (backend/manual.py);
-    `all` ranks team and manual sections together, each labelled with its collection."""
+    `all` ranks team and manual sections together, each labelled with its collection; `starred` keeps the team's
+    starred docs only."""
     docs = _services(request).docs
     who = request.state.identity
     docs.reader(who)
-    if source_id:
-        return docs.search(who, q, limit, source_id)
+    if source_id or starred:
+        return docs.search(who, q, limit, source_id, starred=starred)
     if collection == "manual":
         return {"results": manual.search(q, limit)}
     found = docs.search(who, q, limit, source_id)["results"]

@@ -23,13 +23,14 @@ import { Document, faultHides, FilterRow, List, ReadFault, Section } from '@/pag
 import { SourceDialog, SourcePanel } from './DocsPage';
 import { FileGet, linkOf, posterOf, Preview } from './FileViewer';
 import { LibraryPage } from './LibraryPage';
-import { Face, Find, Foot, KindGlyph, press, size, when, Who } from './parts';
+import { Face, Find, Foot, KindGlyph, More, press, size, when, Who } from './parts';
 import {
   archivedDocsQuery,
   docsListQuery,
   docsSearchQuery,
   fileQuery,
   fileSearchQuery,
+  filesExtra,
   filesQuery,
   fileUrl,
   fileVersionsQuery,
@@ -39,7 +40,6 @@ import {
   type DocHit,
   type DocRow,
   type FileRow,
-  type FilesListExtra,
 } from './queries';
 import type { FilesSearch } from './search';
 import { signedLine } from './signing';
@@ -125,6 +125,9 @@ function sortTagsWithStarredFirst<T extends { key: string; label?: string }>(lis
   });
 }
 
+/** Whether any of `texts` holds `needle` (lower case); no needle holds everywhere. */
+const matches = (needle: string, ...texts: string[]) => !needle || texts.some((t) => t.toLowerCase().includes(needle));
+
 const tagDisplay = (t: { key: string; label?: string }) => (t.key === 'starred' ? t.label || 'Starred' : t.key);
 
 export function FilesPage({ search }: { search: FilesSearch }) {
@@ -137,22 +140,7 @@ function FileOrPage({ id, search }: { id: string; search: FilesSearch }) {
   const { data: file } = useSuspenseQuery(fileQuery(id));
   if (file.library_kind === 'page') {
     return (
-      <LibraryPage
-        key={id}
-        id={id}
-        basePath="/library/files"
-        search={{
-          file: id,
-          v: search.v,
-          vs: search.vs,
-          tag: search.tag,
-          linked: search.linked,
-          writer: search.writer,
-          stale: !!search.stale || undefined,
-          archived: !!search.archived || undefined,
-          q: search.q,
-        }}
-      />
+      <LibraryPage key={id} id={id} basePath="/library/files" search={search} />
     );
   }
   return <FilePage id={id} file={file} search={search} />;
@@ -166,26 +154,27 @@ function FilesList({ search }: { search: FilesSearch }) {
   const stale = !!search.stale;
   const archived = !!search.archived;
   const query = search.q?.trim() ?? '';
-  const searching = query.length > 1;
+  // Archived items are matched in the list itself: the searches leave them out.
+  const searching = query.length > 1 && !archived;
+  const matching = query.length > 1 && archived ? query.toLowerCase() : '';
   const isDocKind = kind === 'doc';
   const isExternalKind = kind === 'external';
-  const extra: FilesListExtra | undefined =
-    linked || writer || stale || archived ? { linked: linked || undefined, writer: writer || undefined, stale: stale || undefined, archived: archived || undefined } : undefined;
-  const searchExtra = linked || writer || stale ? { linked: linked || undefined, writer: writer || undefined, stale: stale || undefined } : undefined;
+  const extra = filesExtra(search);
+  // Docs carry no writer, link or staleness, and of the tags only the star.
+  const docsFit = (kind === '' || isDocKind) && !linked && !writer && !stale && (!tag || tag === 'starred');
 
   const filesEnabled = !searching && !isDocKind && !isExternalKind;
-  const docsEnabled = !searching && (kind === '' || isDocKind) && !linked && !writer && !stale && (!tag || tag === 'starred');
+  const docsEnabled = !searching && docsFit;
   const sourcesEnabled = !searching && (isExternalKind || (kind === '' && !archived && !tag && !linked && !writer && !stale));
+  const fileSearchEnabled = searching && !isDocKind && !isExternalKind;
+  const docSearchEnabled = searching && (docsFit || isExternalKind);
 
   const files = useInfiniteQuery({ ...filesQuery(kind, tag, extra), enabled: filesEnabled });
   const docs = useInfiniteQuery({ ...(archived ? archivedDocsQuery : docsListQuery), enabled: docsEnabled });
   const sources = useQuery({ ...sourcesQuery, enabled: sourcesEnabled });
 
-  const foundFiles = useQuery({ ...fileSearchQuery(search.q ?? '', kind, tag, searchExtra), enabled: searching && !isDocKind && !isExternalKind });
-  const foundDocs = useQuery({
-    ...docsSearchQuery(query),
-    enabled: searching && !archived && (kind === '' || isDocKind || isExternalKind) && !linked && !writer && !stale && (!tag || tag === 'starred'),
-  });
+  const foundFiles = useQuery({ ...fileSearchQuery(search.q ?? '', kind, tag, extra), enabled: fileSearchEnabled });
+  const foundDocs = useQuery({ ...docsSearchQuery(query, tag === 'starred'), enabled: docSearchEnabled });
 
   const me = useQuery(meQuery).data;
   const owner = me?.role === 'owner';
@@ -202,29 +191,29 @@ function FilesList({ search }: { search: FilesSearch }) {
   const hideFiles = filesEnabled && faultHides(files);
   const hideDocs = isDocKind && faultHides(docs);
   const hideSources = isExternalKind && faultHides(sources);
-  const hideSearchFiles = searching && !isDocKind && !isExternalKind && faultHides(foundFiles);
-  const hideSearchDocs = searching && (isDocKind || isExternalKind) && faultHides(foundDocs);
+  const hideSearchFiles = fileSearchEnabled && faultHides(foundFiles);
+  const hideSearchDocs = docSearchEnabled && (isDocKind || isExternalKind) && faultHides(foundDocs);
 
   const fileRows = useMemo(
-    () => (filesEnabled && !hideFiles ? (files.data?.pages.flatMap((p) => (Array.isArray(p?.files) ? p.files : [])) ?? []) : []),
-    [filesEnabled, hideFiles, files.data],
+    () => (filesEnabled && !hideFiles ? (files.data?.pages.flatMap((p) => (Array.isArray(p?.files) ? p.files : [])) ?? []).filter((f) => matches(matching, f.title)) : []),
+    [filesEnabled, hideFiles, files.data, matching],
   );
   const allDocRows = useMemo(
     () => (docsEnabled && !faultHides(docs) ? (docs.data?.pages.flatMap((p) => (Array.isArray(p?.docs) ? p.docs : [])) ?? []) : []),
     [docsEnabled, docs],
   );
   const filteredDocRows = useMemo(
-    () => (tag === 'starred' ? allDocRows.filter((d) => d.starred) : allDocRows),
-    [tag, allDocRows],
+    () => allDocRows.filter((d) => (tag !== 'starred' || d.starred) && matches(matching, d.title, d.path)),
+    [tag, allDocRows, matching],
   );
   const sourceRows = useMemo(
     () => (sourcesEnabled && !faultHides(sources) && Array.isArray(sources.data?.sources) ? sources.data.sources : []),
     [sourcesEnabled, sources],
   );
 
-  const fileSearchResults = !hideSearchFiles && !isDocKind && !isExternalKind ? foundFiles.data?.results : undefined;
+  const fileSearchResults = fileSearchEnabled && !hideSearchFiles ? foundFiles.data?.results : undefined;
   const docSearchResults =
-    !hideSearchDocs && (kind === '' || isDocKind || isExternalKind)
+    docSearchEnabled && !hideSearchDocs
       ? foundDocs.data?.filter((h) => (isExternalKind ? h.type === 'external' || h.type === 'linked' : isDocKind ? h.type === 'internal' : true))
       : undefined;
 
@@ -346,7 +335,7 @@ function FilesList({ search }: { search: FilesSearch }) {
   const kindName = KINDS.find(([k]) => k === kind)?.[1];
   const hasFilters = !!(kind || tag || linked || writer || stale || archived);
   const totalRows = fileRows.length + filteredDocRows.length + sourceRows.length;
-  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docs.isPending : files.isPending;
+  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docsEnabled && docs.isPending : files.isPending;
   const primarySuccess = isExternalKind ? sources.isSuccess : isDocKind ? docs.isSuccess : files.isSuccess;
   const primaryFault = hideFiles || hideDocs || hideSources;
   const none = !totalRows && !hasFilters && !searching && primarySuccess;
@@ -383,7 +372,12 @@ function FilesList({ search }: { search: FilesSearch }) {
   ];
 
   const searchCount = (fileSearchResults?.length ?? 0) + (docSearchResults?.length ?? 0);
-  const searchPending = (searching && !isDocKind && !isExternalKind && foundFiles.isPending) || (searching && (isDocKind || isExternalKind) && foundDocs.isPending);
+  const searchPending = (fileSearchEnabled && foundFiles.isPending) || (docSearchEnabled && !fileSearchEnabled && foundDocs.isPending);
+  const moreToLoad = (filesEnabled && files.hasNextPage) || (docsEnabled && docs.hasNextPage);
+  const loadMore = () => {
+    if (filesEnabled && files.hasNextPage && !files.isFetchingNextPage) void files.fetchNextPage();
+    if (docsEnabled && docs.hasNextPage && !docs.isFetchingNextPage) void docs.fetchNextPage();
+  };
 
   const addMenu = (
     <Menu trigger={<Button variant="primary" data-target="files:add">Add</Button>}>
@@ -409,7 +403,7 @@ function FilesList({ search }: { search: FilesSearch }) {
                 {KINDS.map(([k, label]) => (
                   <MenuItem key={k} label={label} on={k === kind} onSelect={() => list({ kind: k, panel: undefined })} />
                 ))}
-                {tags.length > 0 && (
+                {!isExternalKind && tags.length > 0 && (
                   <MenuSub label="Tag">
                     {tags.map((t) => (
                       <MenuItem
@@ -421,24 +415,28 @@ function FilesList({ search }: { search: FilesSearch }) {
                     ))}
                   </MenuSub>
                 )}
+                {!isExternalKind && (
                 <MenuSub label="Linked to">
                   {[...linksMap].map(([target, name]) => (
                     <MenuItem key={target} label={name} on={target === linked} onSelect={() => list({ linked: target === linked ? undefined : target })} />
                   ))}
                   <MenuItem label="Enter a link target" onSelect={() => setLinkedOpen(true)} />
                 </MenuSub>
-                {writersMap.size > 0 && (
+                )}
+                {!isExternalKind && writersMap.size > 0 && (
                   <MenuSub label="Writer">
                     {[...writersMap].map(([id, name]) => (
                       <MenuItem key={id} label={name} on={id === writer} onSelect={() => list({ writer: id === writer ? undefined : id })} />
                     ))}
                   </MenuSub>
                 )}
+                {!isExternalKind && (
                 <MenuItem
                   label="Stale"
                   on={stale}
                   onSelect={() => list({ stale: !stale || undefined, kind: !stale && kind && kind !== 'page' ? 'page' : search.kind })}
                 />
+                )}
               </Menu>
             )}
             {!none && addMenu}
@@ -467,14 +465,7 @@ function FilesList({ search }: { search: FilesSearch }) {
         filter={chips.length > 0 && <FilterRow filters={chips} />}
         state={searching ? 'ready' : primaryPending ? 'loading' : primaryFault ? 'fault' : totalRows || hasFilters ? 'ready' : 'empty'}
         reads={[...(hideFiles ? [files] : []), ...(hideDocs ? [docs] : []), ...(hideSources ? [sources] : [])]}
-        empty={{
-          title: 'No files yet',
-          action: (
-            <Button variant="primary" onClick={() => input.current?.click()}>
-              Add file
-            </Button>
-          ),
-        }}
+        empty={{ title: 'No files yet', action: addMenu }}
         panel={search.panel && !hideSources ? <SourcePanel id={search.panel} onClose={() => list({ panel: undefined })} /> : undefined}
         sections={
           searching ? (
@@ -513,10 +504,7 @@ function FilesList({ search }: { search: FilesSearch }) {
               getKey={(it) => (it.k === 'head' ? `head:${it.name}` : `${it.row.kind}:${it.row.kind === 'file' ? it.row.f.id : it.row.kind === 'doc' ? it.row.d.id : it.row.s.id}`)}
               estimateSize={36}
               measure
-              onReachEnd={() => {
-                if (filesEnabled && files.hasNextPage && !files.isFetchingNextPage) void files.fetchNextPage();
-                if (docsEnabled && docs.hasNextPage && !docs.isFetchingNextPage) void docs.fetchNextPage();
-              }}
+              onReachEnd={loadMore}
               renderItem={(it) => {
                 if (it.k === 'head') return <SectionHead name={it.name} count={it.n} open={!folded.has(it.name)} onToggle={() => fold(it.name)} />;
                 const { row } = it;
@@ -525,6 +513,9 @@ function FilesList({ search }: { search: FilesSearch }) {
                 return <SourceItemLine s={row.s} selected={row.s.id === search.panel} />;
               }}
             />
+          ) : moreToLoad ? (
+            // a page can hold no row this person may see and still have more after it
+            <More onClick={loadMore}>{files.isFetchNextPageError || docs.isFetchNextPageError ? 'Try again' : 'Load more'}</More>
           ) : (
             <Empty title={tag ? `No files tagged ${tag}` : `No ${kindName?.toLowerCase() ?? 'files'}`} />
           )
@@ -545,57 +536,56 @@ function StarToggle({ title, starred, onToggle }: { title: string; starred: bool
       aria-label={starred ? `Unstar ${title}` : `Star ${title}`}
       aria-pressed={starred}
       title={starred ? 'Unstar' : 'Star'}
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onToggle();
-      }}
+      onClick={onToggle}
     >
       {starred ? '★' : '☆'}
     </button>
   );
 }
 
+/* The star sits beside the row's link, over the row's last (empty) track, never inside the link: two controls, two
+   keyboard stops (library.css .star-row). */
 function FileLine({ f, href, starred }: { f: FileRow; href: string; starred: boolean }) {
   const nonStarTags = (f.tags ?? []).filter((t) => t.key !== 'starred');
   const relLinks = (f.links ?? []).filter((l) => !(f.task_id && l.target === `task:${f.task_id}`)).slice(0, 2);
   return (
-    <Row className="lrow frow has-star" title={f.title} href={href} target={`file:${f.id}`}>
-      <span className="lead" title={f.kind_label ?? f.library_kind}>
-        <KindGlyph kind={f.library_kind} />
-      </span>
-      <span className="row-title">{f.title}</span>
-      <span className="row-tags">
-        {f.task_title && (
-          <span className="tag" title={f.task_title}>
-            <Icon name="tasks" />
-            <span>{f.task_title}</span>
-          </span>
-        )}
-        {relLinks.map((l) => (
-          <span key={`${l.target}:${l.role}`} className="tag" title={`${l.role}: ${l.name}`}>
-            <Icon name={relationIcon(l.target)} />
-            <span>{l.name}</span>
-          </span>
-        ))}
-        {nonStarTags.slice(0, 3).map((t) => (
-          <span key={t.id} className="tag">
-            <span>{t.label || t.key}</span>
-          </span>
-        ))}
-      </span>
-      {f.may_write ? (
+    <div className="star-row">
+      <Row className="lrow frow has-star" title={f.title} href={href} target={`file:${f.id}`}>
+        <span className="lead" title={f.kind_label ?? f.library_kind}>
+          <KindGlyph kind={f.library_kind} />
+        </span>
+        <span className="row-title">{f.title}</span>
+        <span className="row-tags">
+          {f.task_title && (
+            <span className="tag" title={f.task_title}>
+              <Icon name="tasks" />
+              <span>{f.task_title}</span>
+            </span>
+          )}
+          {relLinks.map((l) => (
+            <span key={`${l.target}:${l.role}`} className="tag" title={`${l.role}: ${l.name}`}>
+              <Icon name={relationIcon(l.target)} />
+              <span>{l.name}</span>
+            </span>
+          ))}
+          {nonStarTags.slice(0, 3).map((t) => (
+            <span key={t.id} className="tag">
+              <span>{t.label || t.key}</span>
+            </span>
+          ))}
+        </span>
+        <Face actor={f.bot} name={f.bot_name} />
+        <Ago at={f.last_activity_at} className="row-age" />
+        <span />
+      </Row>
+      {f.may_write && (
         <StarToggle
           title={f.title}
           starred={starred}
           onToggle={() => void press('files.tag', { file: f.id, tag: 'starred', on: !starred }, starred ? 'Not unstarred' : 'Not starred')}
         />
-      ) : (
-        <span className="star-slot" />
       )}
-      <Face actor={f.bot} name={f.bot_name} />
-      <Ago at={f.last_activity_at} className="row-age" />
-    </Row>
+    </div>
   );
 }
 
@@ -603,32 +593,40 @@ function DocItemLine({ d, archived, canStar }: { d: DocRow; archived: boolean; c
   const pending = d.id.startsWith('tmp:');
   const starred = !!d.starred;
   return (
-    <Row className={archived ? 'lrow frow has-star is-gone' : 'lrow frow has-star'} title={d.title} href={pending || archived ? undefined : docHref(d.id)} target={`doc:${d.id}`}>
-      <span className="lead" title="Doc">
-        <Icon name="file" />
-      </span>
-      <span className="row-title">{d.title}</span>
-      <span className="row-tags">
-        {d.locked && (
-          <span className="tag" title="Locked">
-            <Icon name="lock" />
-            <span>Locked</span>
-          </span>
+    <div className="star-row">
+      <Row className={archived ? 'lrow frow has-star is-gone' : 'lrow frow has-star'} title={d.title} href={pending || archived ? undefined : docHref(d.id)} target={`doc:${d.id}`}>
+        <span className="lead" title="Doc">
+          <Icon name="file" />
+        </span>
+        <span className="row-title">{d.title}</span>
+        <span className="row-tags">
+          {d.locked && (
+            <span className="tag" title="Locked">
+              <Icon name="lock" />
+              <span>Locked</span>
+            </span>
+          )}
+          <span className="tag">Doc</span>
+        </span>
+        <Face actor={d.updated_by_id || null} name={d.updated_by_name} />
+        <Ago at={d.updated_at} className="row-age" />
+        {/* an archived row is no link, so its menu goes in the row */}
+        {archived ? (
+          <Menu trigger={<IconButton icon="more" label="More" />}>
+            <MenuItem label="Restore" onSelect={() => void press('docs.archive', { doc: d.id, version: d.version, archived: false }, 'Not restored')} />
+          </Menu>
+        ) : (
+          <span />
         )}
-        <span className="tag">Doc</span>
-      </span>
-      {canStar ? (
+      </Row>
+      {canStar && (
         <StarToggle
           title={d.title}
           starred={starred}
           onToggle={() => void press('docs.star', { doc: d.id, version: d.version, starred: !starred }, starred ? 'Not unstarred' : 'Not starred')}
         />
-      ) : (
-        <span className="star-slot" />
       )}
-      <Face actor={d.updated_by_id || null} name={d.updated_by_name} />
-      <Ago at={d.updated_at} className="row-age" />
-    </Row>
+    </div>
   );
 }
 

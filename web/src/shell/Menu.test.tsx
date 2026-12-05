@@ -227,7 +227,7 @@ describe('Menu', () => {
       const m = await at('/company/finance');
       await m.nav().findByRole('link', { name: 'Finance' });
       await m.go('/library/doc-1');
-      expect(m.nav().queryByRole('link', { name: 'Docs' })).toBeNull();
+      expect(m.nav().queryByRole('link', { name: 'Files' })).toBeNull();
       expect(m.nav().getByRole('link', { name: 'Finance' })).toBeTruthy();
       await m.go('/team/qa');
       expect(m.nav().getByRole('button', { name: '3 under Engineering Manager', expanded: false })).toBeTruthy();
@@ -238,12 +238,12 @@ describe('Menu', () => {
     });
 
     it("keeps the person's choice when the menu is drawn again on another page", async () => {
-      const m = await at('/library/docs');
+      const m = await at('/library/files');
       fireEvent.click(await m.nav().findByRole('button', { name: 'Library', expanded: true }));
       m.view.unmount();
       const n = await at('/library/doc-1');
       expect(n.nav().getByRole('button', { name: 'Library', expanded: false }).getAttribute('aria-current')).toBe('page');
-      expect(n.nav().queryByRole('link', { name: 'Docs' })).toBeNull();
+      expect(n.nav().queryByRole('link', { name: 'Files' })).toBeNull();
     });
   });
 

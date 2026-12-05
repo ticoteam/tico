@@ -455,6 +455,24 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/docs/doc-2') && s.method === 'PATCH')).toBe(true));
   });
 
+  it('finds an archived doc by its title in the archived list, never the searches, and Restore brings it back', async () => {
+    const now = new Date().toISOString();
+    const doc = (id: string, title: string) => ({ id, path: `${id}.md`, title, updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', locked: false, starred: false, version: 2 });
+    const sent = serve((url, method) => {
+      if (url.includes('/api/v2/tags')) return { tags: [] };
+      if (method === 'GET') return { docs: [doc('d1', 'Old plan'), doc('d2', 'Old notes')], next_cursor: null };
+      return { doc: { ...doc('d1', 'Old plan'), body: '', archived: false } };
+    });
+    at('/library/files?kind=doc&archived=1&q=plan', <FilesPage search={{ kind: 'doc', archived: 1, q: 'plan' }} />);
+    const list = await screen.findByRole('list', { name: 'Files' });
+    await waitFor(() => expect(within(list).getByText('Old plan')).toBeTruthy());
+    expect(within(list).queryByText('Old notes')).toBeNull();
+    expect(sent.some((s) => s.url.includes('search'))).toBe(false);
+    fireEvent.click(within(list).getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }));
+    await waitFor(() => expect(sent.find((s) => s.method === 'PATCH')).toMatchObject({ url: '/api/v2/docs/d1', body: { version: 2, archived: false } }));
+  });
+
   it('shows relations in FilePage side facts', async () => {
     serve((url) => {
       if (url.includes('/versions')) return { file: 'f1', versions: [version(2, true)] };

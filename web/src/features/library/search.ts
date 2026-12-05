@@ -50,14 +50,18 @@ export interface FilesSearch {
   v?: number;
   vs?: number;
 }
-export const filesSearch = (raw: Record<string, unknown>): FilesSearch =>
-  clean({
-    kind: str(raw.kind),
-    tag: str(raw.tag),
+// Outside sources carry no tags, links or writers, and only pages go stale: a filter a kind cannot take is dropped, so
+// neither the read nor its chip claims it.
+export const filesSearch = (raw: Record<string, unknown>): FilesSearch => {
+  const kind = str(raw.kind);
+  const external = kind === 'external';
+  return clean({
+    kind,
+    tag: external ? undefined : str(raw.tag),
     q: str(raw.q),
-    linked: str(raw.linked),
-    writer: str(raw.writer),
-    stale: flag(raw.stale),
+    linked: external ? undefined : str(raw.linked),
+    writer: external ? undefined : str(raw.writer),
+    stale: kind && kind !== 'page' ? undefined : flag(raw.stale),
     archived: flag(raw.archived),
     panel: str(raw.panel),
     upload: str(raw.upload),
@@ -65,6 +69,7 @@ export const filesSearch = (raw: Record<string, unknown>): FilesSearch =>
     v: num(raw.v),
     vs: num(raw.vs),
   });
+};
 
 /**
  * `skill` (a name) or `proposal` (an id) open in the page. `connect`: Connect Claude Code, `setup` for the steps or the

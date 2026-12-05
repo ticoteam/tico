@@ -23,8 +23,6 @@ __all__ = [
     "tag",
     "tag_by_key",
     "TAG_KINDS",
-    "DEFAULT_TAGS",
-    "ensure_default_tags",
     "_tag_view",
     "tags",
     "tag_can_edit",
@@ -60,23 +58,8 @@ def tag_by_key(conn: Any, key: Any):
 
 
 # A tag's kind is set when it is made and never changes: '' for a plain tag, 'risk' for a risk (backend/risk.py).
+# 'builtin' marks a tag a migration seeds (Starred), which no one can make.
 TAG_KINDS = ("", "risk")
-
-# Built-in company tags ensured on fresh and existing installs.
-DEFAULT_TAGS: tuple[tuple[str, str], ...] = (("starred", "Starred"),)
-
-
-def ensure_default_tags(conn: Any) -> None:
-    """Seed built-in company tags idempotently without duplicating existing keys."""
-    H = _H()
-    ts = H.now()
-    for key, label in DEFAULT_TAGS:
-        if not H.tag_by_key(conn, key):
-            conn.execute(
-                "INSERT INTO tags(id,key,label,metadata,markdown,is_template,template_id,owner,kind,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (H.new_id(), key, label, "{}", "", 0, None, None, "", ts, ts),
-            )
 
 
 def _tag_view(row: Any):

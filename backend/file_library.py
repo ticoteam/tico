@@ -49,6 +49,11 @@ LOG = logging.getLogger("tico.files")
 LIST_MAX = 100
 SEARCH_MAX = 50
 LIST_BYTES = 256 * 1024  # a page of the list stops here, whatever its limit
+# What a file's tags cost a list row at most: each {id, key, label}, readable or not.
+TAG_BYTES_SQL = (
+    "SELECT COALESCE(SUM(80 + (length(t.key) + length(t.label)) * 2), 0) FROM file_tags ft JOIN tags t ON t.id=ft.tag_id "
+    "WHERE ft.file_id=?"
+)
 SCAN_CHUNK = 200
 SCAN_MAX = 5000  # rows one list or search looks at before it answers with a cursor
 READ_MAX = 5 * 1024 * 1024  # bytes read to index one version
@@ -390,7 +395,7 @@ class Library:
         ]
         return [p for p in places if p in readable_places] if readable_places is not None else places
 
-    def row_view(self, c, who, r, caches, known, tags=None):
+    def row_view(self, c, who, r, caches, known, tags):
         page = r["page_cadence"] is not None
         value = self.files.view(c, who, r, caches, page=page)
         pin_places = caches.get("pin_places")
@@ -405,16 +410,9 @@ class Library:
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
             pins=self._pins(c, r["id"], pin_places),
-            tags=tags if tags is not None else [],
-            may_write=who.role in ("owner", "human", "bot") and page_links.may_write(c, self.auth, who, r),
+            tags=tags,
         )
-        if page:
-            value.update(self.page_info(c, who, r))
-        else:
-            links = page_links.links_of(c, self.auth, who, r["id"])
-            if links:
-                value["links"] = links[:5]
-                value["links_more"] = max(0, len(links) - 5)
+        value.update(self.page_info(c, who, r))
         for key in ("poster_blob_id", "thumb_blob_id"):
             value.pop(key, None)
         return value
@@ -498,8 +496,9 @@ class Library:
             spent = [0]
 
             def budget(r):
-                # About what the row costs on the wire; the page ends before the one that would pass the cap.
-                spent[0] += 900 + len(r["title"] or "") * 2
+                # About what the row costs on the wire, its tags included; the page ends before the one that would pass
+                # the cap.
+                spent[0] += 900 + len(r["title"] or "") * 2 + c.execute(TAG_BYTES_SQL, (r["id"],)).fetchone()[0]
                 return spent[0] <= LIST_BYTES
 
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
@@ -608,8 +607,6 @@ class Library:
                         "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
                         "tags": tags_by_file.get(r["id"], []),
-                        "may_write": who.role in ("owner", "human", "bot")
-                        and page_links.may_write(c, self.auth, who, r),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
                     }
