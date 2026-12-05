@@ -247,7 +247,8 @@ def test_a_carrier_is_in_the_session_of_the_agent_it_was_written_for(api):
 
 def test_a_session_message_is_refused_to_whoever_may_not_direct_and_for_an_agent_off_the_ticket(api):
     row = ticket(api)
-    comment(api, row["id"], "Ship it.", token="ben-test", to="ops", expected=403)
+    # Cara is a plain member (Ben is seeded as Admin, who may direct under Wave 3a).
+    comment(api, row["id"], "Ship it.", token="cara-test", to="ops", expected=403)
     comment(api, row["id"], "Ship it.", to="ops", public=True, expected=422)
     said = agent_says(api, "bot:ops", row["id"], "Ready to ship.")
     comment(api, row["id"], "Ship it.", to="ops", in_reply_to=said["id"], expected=422)
@@ -256,7 +257,7 @@ def test_a_session_message_is_refused_to_whoever_may_not_direct_and_for_an_agent
         hidden = H.task_create(c, "human:ana", "Payroll review", "Confidential.", "human:ana", private=True, lint=False)
     comment(api, hidden["id"], "Check the payroll totals.", to="finance", expected=422)
     assert jobs(api, "finance") == []
-    assert get(api, "tasks/" + row["id"], token="ben-test")["can_direct"] is False
+    assert get(api, "tasks/" + row["id"], token="cara-test")["can_direct"] is False
     assert get(api, "tasks/" + row["id"])["can_direct"] is True
 
 
