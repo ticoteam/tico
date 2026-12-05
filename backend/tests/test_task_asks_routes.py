@@ -120,6 +120,8 @@ def test_a_proposal_handed_to_a_teammate_is_not_theirs_to_ok(api):
         asked = proposals.propose(c, Identity("bot:ops", "bot"), "spend_limit", {"bot": "ops", "daily_usd": 900})
         assert proposals.decider(c) == "human:ana"
         tid, rid = asked["task_id"], asked["requirement_id"]
+        # Guard S4: manager chain read is browser-only & read-only, so Ben must be a reader to receive the ask.
+        H.set_task_readers(c, "bot:ops", tid, add=["human:ben"])
         H.task_give(c, "bot:ops", tid, rid, "human:ben", H.task(c, tid)["version"])
     status, code, detail, _ = give(api, tid, rid)
     assert (status, code) == (409, "task_requirement") and "top of the org" in detail
@@ -137,6 +139,7 @@ def test_an_ask_its_module_named_someone_for_is_not_handed_on_by_a_give(api):
             c, "bot:ops", "human:ana", "Send this report?", shows=[], subject="support:r1", content={"message": "x"}
         )
         tid, rid = asked["task_id"], asked["requirement_id"]
+        H.set_task_readers(c, "bot:ops", tid, add=["human:ben"])
         H.task_give(c, "human:ana", tid, rid, "human:ben", H.task(c, tid)["version"])
     status, code, detail, _ = give(api, tid, rid)
     assert (status, code) == (409, "task_requirement") and "Ana" in detail

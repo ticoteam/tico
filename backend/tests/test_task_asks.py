@@ -198,6 +198,7 @@ def test_asking_about_a_subject_another_asked_about_leaves_their_ask_alone(c):
     withdraws the first one's ask, private task and all. Both stand side by side, each used by whoever asked it. The
     same asker asking again on another task leaves the first too; on the same task it replaces it."""
     mine = H.task_create(c, SENDER, "Raise the launch budget", "More for the launch.", SENDER, lint=False, private=True)
+    H.set_task_readers(c, SENDER, mine["id"], add=[ANA])
     theirs = H.task_create(c, OTHER, "Answer the ticket", "Reply to TK-1.", OTHER, lint=False)
     first = _ask(c, task_id=mine["id"])
     second = _ask(c, by=OTHER, content={**EMAIL, "body_sha256": "b" * 64}, task_id=theirs["id"])
