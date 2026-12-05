@@ -302,6 +302,15 @@ def _names(c, actors):
     return out
 
 
+def meeting(store, author):
+    """The rules in force that meet a write by `author` with no audience and no place (a link's write), as `check_as`
+    reads them; empty when none is in force or checks are off. Nothing is judged."""
+    with store.read() as c:
+        if not author or not in_force(c):
+            return []
+        return _rule_rows(R.matching(c, author, [], None))
+
+
 def _rule_rows(rules):
     return [
         {
@@ -640,7 +649,7 @@ def check_as(
     through unchecked, with no warning line and nothing queued for later.
     `most_calls`: the calls this check may make (preflight, recheck and mail_prepare pass it on); needing more is
     unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
-    instead): the Informed only link checks; email keeps its fallback."""
+    instead): the link checks (backend/rule_links.py); email keeps its fallback."""
     author = principal
     if not author:
         return None
@@ -774,13 +783,17 @@ def check_as(
                 "error": errors[0],
                 "unchecked_rules": failed,
             }
-        # A complete verdict is cached as a plain list of the rules it broke.
-        with store.transaction() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
-                (key, json.dumps(broken), call, H.now()),
-            )
-            c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
+        # A complete verdict is cached as a plain list of the rules it broke. The cache only saves a later call: a
+        # failure to write it leaves the verdict the judge gave, so a refusal or a hold is never lost to it.
+        try:
+            with store.transaction() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
+                    (key, json.dumps(broken), call, H.now()),
+                )
+                c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
+        except sqlite3.Error:
+            LOG.exception("A rule check's verdict could not be cached")
         return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
