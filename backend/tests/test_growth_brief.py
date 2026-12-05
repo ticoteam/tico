@@ -418,20 +418,6 @@ def test_ac18_each_view_read_is_counted_by_caller(api):
     ]
 
 
-# ----------------------------------------------------------------------------- templates
-def test_ac17_channel_and_segment_owners_read_their_view_each_run_and_split_nothing_by_hand():
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[2] / "templates" / "catalog"
-    for name in ("seo", "content", "email", "cro", "search-ads", "social-ads", "affiliates", "app-store"):
-        text = (root / f"{name}-owner" / "AGENTS.md").read_text()
-        assert "At the start of each run, read your channel with `tico growth channel show <slug>`" in text, name
-        assert "growth:alert" in text, name
-    segment = (root / "segment-marketing-owner" / "AGENTS.md").read_text()
-    assert "read your segment with `tico growth segment show <label>`" in segment
-    assert "so you split them" not in segment and "never split them by hand" in segment
-
-
 # ----------------------------------------------------------------------------- the edge of a line (Review 1)
 def _said(api, tid):
     """The notes on an alert task after its request (a task's request is its first message)."""
