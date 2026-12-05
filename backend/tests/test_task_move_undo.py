@@ -14,13 +14,11 @@ from backend import store as store_module
 from backend import task_depends
 from backend import task_engine as E
 from backend import task_requirements as R
-from backend import task_trigger_rules
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401 - fixtures
-from backend.tests.helpers.task_trigger_rules import rule_row as trigger_rule
 
 ANA, BEN = X.ANA, "human:ben"
 SIGN = (
@@ -148,7 +146,7 @@ def test_an_undo_of_a_done_that_woke_the_task_that_filed_it_is_refused(c):
 
 
 # ----------------------------------------------------------------------------- what a Done reached
-def test_an_undo_of_a_done_a_webhook_or_a_trigger_rule_heard_is_refused(c):
+def test_an_undo_of_a_done_a_webhook_heard_is_refused(c):
     now = H.now()
     c.execute(
         "INSERT INTO webhooks(id,name,url,host,events,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -156,13 +154,6 @@ def test_an_undo_of_a_done_a_webhook_or_a_trigger_rule_heard_is_refused(c):
     )
     row, done = _done(c)
     assert c.execute("SELECT count(*) FROM webhook_sends WHERE subject=?", (row["id"],)).fetchone()[0]
-    with _refused("task_no_undo"):
-        _undo(c, row["id"], version=done["version"])
-    c.execute("DELETE FROM webhooks")
-    trigger_rule(c, "task.done", "create_task", {"owner": "builder", "title": "Review {{task.title}}"})
-    with task_trigger_rules.pending(c):  # as a write runs them: once the move is done
-        row, done = _done(c, pid="essays")
-    assert c.execute("SELECT count(*) FROM rule_task_runs WHERE task_id=? AND fired=1", (row["id"],)).fetchone()[0]
     with _refused("task_no_undo"):
         _undo(c, row["id"], version=done["version"])
 
@@ -201,8 +192,7 @@ def test_an_undo_of_a_done_at_the_version_of_a_later_edit_or_with_no_receipt_is_
         _undo(c, row["id"], version=done["version"])
 
 
-def test_an_undo_wakes_nobody_through_a_trigger_rule_and_restores_its_holder_and_snooze(c):
-    reopened = trigger_rule(c, "task.reopened", "create_task", {"owner": "builder", "title": "Look at it again"})
+def test_an_undo_wakes_nobody_and_restores_its_holder_and_snooze(c):
     X.pipeline(c, "notes", "Notes", BY_HAND, manager="bot:manager")
     row = X.new_task(c, BEN, "Write the launch note", "notes", assignee=ANA)
     row = E.reassign(c, row["id"], "bot:builder", ANA, "Builder drafts it", seen_version=row["version"])
@@ -214,8 +204,7 @@ def test_an_undo_wakes_nobody_through_a_trigger_rule_and_restores_its_holder_and
     back = _undo(c, row["id"], version=done["version"])
     assert (back["owner_id"], back["assignee_id"]) == (row["owner_id"], row["assignee_id"]), "the same holder"
     assert back["snooze"] and back["snooze"]["id"] == row["snooze"]["id"], "still set aside"
-    runs = c.execute("SELECT count(*) FROM rule_task_runs WHERE rule_id=?", (reopened["id"],)).fetchone()[0]
-    assert runs == 0 and c.execute("SELECT count(*) FROM jobs").fetchone()[0] == jobs, "nobody is woken"
+    assert c.execute("SELECT count(*) FROM jobs").fetchone()[0] == jobs, "nobody is woken"
 
 
 def test_a_reasonless_undo_of_a_close_reopens_a_sub_task_that_cannot_get_its_visit_back(c):

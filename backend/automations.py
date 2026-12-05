@@ -2699,22 +2699,6 @@ def automations_get(request: Request, deps: Injected, aid: str):
         return view(c, _found(auth, c, who, aid, rule=may_see), who, detail=True)
 
 
-def _resume_task_triggers(c, aid, flow):
-    """Turning a "What wakes" automation on resumes its task triggers that ran too often (50 an hour)."""
-    from . import redesign_migration
-
-    try:
-        ids = [r["id"] for r in redesign_migration.wake_rules_of(aid, flow)]
-    except ValueError:
-        return
-    if ids and H._has_table(c, "rule_task_state"):
-        c.execute(
-            f"UPDATE rule_task_state SET paused_at=NULL, pause_reason=NULL WHERE rule_id IN "
-            f"({','.join('?' * len(ids))})",
-            ids,
-        )
-
-
 @late_router.patch(
     "/api/v2/automations/{aid}",
     **api_v2(
@@ -2826,8 +2810,6 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
                 via=_via(who),
                 current=row["version"] if approve else None,
             )
-        if changes.get("enabled") is True and flow.get("wakes"):
-            _resume_task_triggers(c, aid, flow)
         return {
             **view(c, row, who, detail=True),
             **({"warning": warning} if warning else {}),

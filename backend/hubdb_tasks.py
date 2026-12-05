@@ -1877,13 +1877,13 @@ def task_create(
         )
     from contextlib import ExitStack
 
-    from . import task_trigger_rules
+    from . import task_calls
 
-    # One step: if anything below is refused, the task's thread, its row and the triggers it queued go with it.
+    # One step: if anything below is refused, the task's thread and its row go with it.
     told_readers: str | None = None
     with ExitStack() as undo:
         if conn.in_transaction:
-            undo.enter_context(cast(Any, task_trigger_rules).savepoint(conn))
+            undo.enter_context(task_calls.savepoint(conn))
         ts = H.now()
         dedicated = False
         # A bot's task always gets its own room: its comments, notices and replies stay out of the chat
@@ -2097,7 +2097,6 @@ def task_create(
             actor,
             revision=0,
         )
-        cast(Any, task_trigger_rules).created(conn, row["id"], actor)
         if started_in:
             H._task_started(conn, H.task(conn, row["id"]), started_in)
         if dedicated:
