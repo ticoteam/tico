@@ -562,7 +562,7 @@ tab: every tool the bot uses, with its details. It is how a human learns what a 
   on the computer. A computer running an older runner shows the model and repository only.
 - **An MCP server** shows as `mcp` with its host. The runner makes one cheap request to it (an MCP `initialize`, a few
   seconds at most) and the tool's status says reachable, auth failed or unreachable. A harness that cannot take MCP servers
-  (Antigravity, pi) gives the bot a readiness warning naming the tool.
+  (Antigravity) gives the bot a readiness warning naming the tool.
 - **The icon** is the service's logo when Tico bundles one (GitHub, Slack, Gmail, Google Drive and
   Calendar, PostHog, MongoDB, PostgreSQL, MySQL, OpenAI, Anthropic, Notion, Linear, Stripe, AWS,
   Cloudflare, Zoom) and the first two letters of the name in a tinted circle for everything else.
