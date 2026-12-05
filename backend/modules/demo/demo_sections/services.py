@@ -19,8 +19,10 @@ from backend.inbound import save_inbox
 from backend.modules.channels.mail.postal_mail import arrived
 from backend.store import H
 
+MAILBOX_OWNER = "human:ana"
+
 CONTENT = {
-    "owner": {"id": "human:ana", "email": "ana@acme.example"},
+    "owner": {"id": MAILBOX_OWNER, "email": "ana@acme.example"},
     "inboxes": [
         {
             "id": "inbox-care",
@@ -255,6 +257,14 @@ def mail_access(b):
     """Seed after the company's conversations so the grant's audit ids do not shift their stable ids."""
     b.call("PUT", "postal/addresses/all/grants/bot/contracts-manager", {"level": "read"})
     _email_sending(b)
+
+    def share_letters(c):
+        tasks = c.execute("SELECT task_id FROM mail_items WHERE status='filed' ORDER BY received_at,id").fetchall()
+        for (task,) in tasks:
+            hubdb.set_task_readers(c, H.TICO_ACTOR, task, add=[MAILBOX_OWNER])
+
+    # Ana reads the demo mailbox even when the private letter belongs to another team's bot.
+    b.write(share_letters)
 
 
 def _email_sending(b):
