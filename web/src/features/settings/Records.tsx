@@ -328,7 +328,7 @@ function HealthRules() {
       toast({ text: 'Saved the rule', kind: 'done' });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        const fresh = await queryClient.fetchQuery(placeMonitorsQuery('system:health')).catch(() => null);
+        const fresh = await queryClient.fetchQuery({ ...placeMonitorsQuery('system:health'), staleTime: 0 }).catch(() => null);
         const latest = fresh?.groups?.flatMap((g) => g.monitors)[0];
         const latestAsk = latest?.ask?.trim() || 'Always runs';
         setConflict(`Someone else updated this rule to "${latestAsk}". Review before saving again.`);

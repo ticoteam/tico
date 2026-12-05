@@ -607,10 +607,22 @@ export function previewStage(
 ): Promise<StagePreviewAnswer> {
   const skip = draft.skip.trim();
   const check = draft.check.trim();
-  const watchRules = draft.watchRules?.length ? [...draft.watchRules] : null;
+  const body: {
+    skip_rule: { question: string } | null;
+    check_rubric: string | null;
+    watch_rules?: StagePreviewWatchRuleDraft[] | null;
+    limit: number;
+  } = {
+    skip_rule: skip ? { question: skip } : null,
+    check_rubric: check || null,
+    limit: 5,
+  };
+  if (draft.watchRules !== undefined) {
+    body.watch_rules = draft.watchRules.length ? [...draft.watchRules] : null;
+  }
   return operation(
     'POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview',
-    { path: { pipeline_id: pipeline, stage_id: stage }, body: { skip_rule: skip ? { question: skip } : null, check_rubric: check || null, watch_rules: watchRules, limit: 5 } },
+    { path: { pipeline_id: pipeline, stage_id: stage }, body },
     { signal },
   );
 }
