@@ -354,14 +354,6 @@ _UNDONE = (
 )
 
 
-# Product's Validate stages (validate_gate.STAGES): an agent's OK there waits for its page to pass before it is asked.
-def _validate(stage: str) -> str:
-    return (
-        f"({stage} = 'product-validate' OR ({stage} LIKE 'product-validate-%' AND substr({stage}, 18) <> '' "
-        f"AND substr({stage}, 18) NOT GLOB '*[^0-9]*'))"
-    )
-
-
 # Each answer to a stored OK or page that was not taken back: its task, requirement, who gave it, time and row (an ok
 # or no on anything else, such as an old structured question, is not one). `{actor}` says whose answers count.
 _ANSWERS = (
@@ -498,9 +490,7 @@ DERIVED = {
         "AND r.created_at < a.created_at GROUP BY a.id) GROUP BY task_id, requirement, person, occurrence)) "
         "GROUP BY week",
     ),
-    # Per week: OKs added to one task and asked of a person (not in Product's Validate, by the stage of the visit the ask
-    # was added on: there an agent's OK waits for its page first) that were answered, and the median seconds from the
-    # ask, or its newest give to someone before the answer, to its first answer not taken back (each to the millisecond;
+    # Per week: OKs added to one task and asked of a person that were answered, and the median seconds from the ask, or its newest give to someone before the answer, to its first answer not taken back (each to the millisecond;
     # the mean of the middle two for an even count). A stage's own OKs and pages, and ❓ questions, are not in it.
     "ask_answer_weekly": (
         ("history_events", "requirements", "visits"),
@@ -515,8 +505,7 @@ DERIVED = {
         "FROM (SELECT r.subject_id AS task_id, r.new AS requirement, r.created_at AS asked "
         "FROM {history_events} r JOIN {all_requirements} q ON q.id = r.new AND q.kind = 'ok' "
         "JOIN {all_visits} v ON v.id = q.visit_id "
-        "WHERE r.subject_type = 'task' AND r.kind = 'requirement' AND json_extract(r.data, '$.person') LIKE 'human:%' "
-        "AND NOT " + _validate("v.stage_id") + ") s "
+        "WHERE r.subject_type = 'task' AND r.kind = 'requirement' AND json_extract(r.data, '$.person') LIKE 'human:%') s "
         "JOIN (SELECT task_id, requirement, min(created_at) AS answered FROM (" + _ANY_PERSONS + ") "
         "GROUP BY task_id, requirement) f ON f.task_id = s.task_id AND f.requirement = s.requirement "
         "LEFT JOIN (SELECT DISTINCT subject_id AS task_id, json_extract(data, '$.requirement') AS requirement, "

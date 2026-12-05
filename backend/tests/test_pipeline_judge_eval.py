@@ -302,8 +302,7 @@ def test_the_nov12_fixes_2_pages_are_judged_with_the_shipped_rubric_good_and_cut
 def test_the_qa_page_v2_meets_the_shipped_rubric_and_each_part_cut_from_it_does_not():
     """Task #389: #329's real QA page rebuilt to the v2 standard (verdict strip, every criterion, how it works, tests,
     findings, risk and rollback) meets the seven-part line; the same page without its strip, its diagram or its
-    rollback does not, and the verdict names the part (pipeline_judges.CHECKS["qa"])."""
-    from backend import pipeline_judges as P
+    rollback does not."""
     from backend.pipeline_settings import QA_RUBRIC
 
     cases = {c["id"]: c for c in run.chosen(run.load(), "v2-*")}
@@ -312,8 +311,6 @@ def test_the_qa_page_v2_meets_the_shipped_rubric_and_each_part_cut_from_it_does_
     assert good["expected"] == "met" and good["trap"] is None
     text = good["attachment"]["text"]
     assert all(part in text for part in ("Approve = ship to production", "How it works", "Risk and rollback"))
-    parts = {p.key for p in P.CHECKS["qa"]}
-    assert {"strip", "how", "rollback"} <= parts
     for case in cases.values():
         assert case["expected"] == "not_met" and case["trap"] in {"no_strip", "no_how", "no_rollback"}
         assert len(case["attachment"]["text"]) < len(text)
@@ -387,118 +384,8 @@ def test_the_long_spec_cases_are_read_whole_with_the_shipped_spec_rubric():
         assert state["attachment"]["truncated"] is False and state["attachment"]["text"] == case["attachment"]["text"]
 
 
-def test_the_eval_scores_each_case_on_its_checks_own_bar(monkeypatch):
-    """A case whose rubric is one of the four checks is scored on that check's bar in pipeline_judges.BARS, so moving a
-    check's bar moves the eval with it; a rubric of a company's own keeps the default (MET_AT, NOT_MET_AT)."""
-    from backend import pipeline_judges as P
-
-    monkeypatch.setitem(P.BARS, "qa", (0.6, 0.3))
-    qa = next(c for c in run.load() if P.check_of(c["requirement"]["rubric"]) == "qa")
-    own = next(c for c in run.load() if P.check_of(c["requirement"]["rubric"]) is None)
-    # The scored rows come first: on the old code they fail on the bar itself, not on verdict's new second argument.
-    result = run.score("qa-bar", lambda case: (0.65, 0.0, 5), [qa, own])
-    assert [row["got"] for row in result["rows"]] == ["met", "unsure"]
-    assert run.verdict(0.65, "qa") == "met" and run.verdict(0.25, "qa") == "not_met"
-    assert run.verdict(0.65, None) == "unsure" and run.verdict(0.25) == "unsure"
-
-
-def _rows(check, parts_and_outcomes, today="met"):
-    return [{"parts": parts, "outcome": out, "today": today} for parts, out in parts_and_outcomes]
-
-
-def test_a_bot_rewrite_is_not_a_send_back_and_a_persons_no_is():
-    from evals.pipeline_judge import rebuild as R
-
-    assert R.outcome({"next": "new version"}) == "rewritten"
-    assert R.outcome({"next": "sent back"}) == "sent_back"
-    assert R.outcome({"next": "moved on unchanged"}) == "moved_on"
-
-
-def test_a_part_no_is_not_met_a_part_between_is_unsure_and_a_failed_call_is_never_met():
-    from evals.pipeline_judge import rebuild as R
-
-    yes = {"goal": 0.9, "in_scope": 0.9, "out_of_scope": 0.9, "criteria": 0.9}
-    assert R.verdict_at("spec", yes, 0.75) == "met"
-    assert R.verdict_at("spec", yes | {"criteria": 0.1}, 0.75) == "not_met"
-    assert R.verdict_at("spec", yes | {"criteria": 0.6}, 0.75) == "unsure"
-    assert R.verdict_at("spec", yes | {"criteria": 0.6}, 0.6) == "met"
-    assert R.verdict_at("spec", {k: v for k, v in yes.items() if k != "goal"}, 0.5) == "unsure"
-    assert R.verdict_at("spec", {}, 0.5) == "unsure"
-
-
-def test_the_bar_chosen_is_the_lowest_that_keeps_send_backs_at_todays_and_unsure_under_ten_percent():
-    """Today 1 of 10 met pages is sent back with every part at 0.9: no bar holds it, so it is out of reach and today
-    counts 0. At 0.6 a bad page at p 0.65 becomes met and is sent back (worse than today); at 0.7 it stays unsure,
-    send-backs stay at today's, and unsure is 1 in 11 (9%): 0.7 is the bar."""
-    from backend import pipeline_judges as P
-    from evals.pipeline_judge import rebuild as R
-
-    good = {"goal": 0.9, "in_scope": 0.9, "out_of_scope": 0.9, "criteria": 0.9}
-    rows = _rows("spec", [(good, "moved_on")] * 9 + [(good, "sent_back")] + [(good | {"criteria": 0.65}, "sent_back")])
-    rows[-1]["today"] = "unsure"
-    result = R.choose("spec", rows, grid=(0.6, 0.7, 0.8))
-    assert result["today"]["mtsb_rate"] == 0.0 and result["today"]["out_of_reach"] == 1
-    assert result["by_bar"][0.6]["mtsb_rate"] > 0.0
-    assert result["bar"] == (0.7, P.NOT_MET_AT)
-    assert result["by_bar"][0.7]["unsure_rate"] < R.UNSURE_UNDER
-
-
-def test_no_bar_is_chosen_when_none_gets_unsure_under_ten_percent():
-    from evals.pipeline_judge import rebuild as R
-
-    between = {"goal": 0.4, "in_scope": 0.9, "out_of_scope": 0.9, "criteria": 0.9}
-    good = {"goal": 0.9, "in_scope": 0.9, "out_of_scope": 0.9, "criteria": 0.9}
-    rows = _rows("spec", [(between, "moved_on")] * 2 + [(good, "moved_on")] * 8)
-    assert R.choose("spec", rows, grid=(0.5, 0.6))["bar"] is None
-
-
-def test_a_send_back_no_bar_could_hold_with_unsure_under_ten_percent_does_not_count_and_is_named():
-    """A sent-back page Jev called unsure at p 0.65 is met at 0.5 or 0.6. Holding it needs 0.7, where 2 of 11 pages are
-    unsure (18%): no bar holds it with unsure under 10%, so it does not count against 0.5, the bar is 0.5, and the result
-    names it with its weakest part, beside today's sent-back page whose every part is 0.9. A send-back 0.7 could hold at
-    9% unsure still counts (test above)."""
-    from backend import pipeline_judges as P
-    from evals.pipeline_judge import rebuild as R
-
-    good = {"goal": 0.9, "in_scope": 0.9, "out_of_scope": 0.9, "criteria": 0.9}
-    edge = good | {"goal": 0.65}
-    rows = _rows(
-        "spec", [(good, "moved_on")] * 8 + [(good, "sent_back")] + [(edge, "moved_on")] + [(edge, "sent_back")]
-    )
-    rows[-1]["today"] = "unsure"
-    result = R.choose("spec", rows, grid=(0.5, 0.6, 0.7))
-    assert result["by_bar"][0.7]["unsure_rate"] >= R.UNSURE_UNDER
-    assert result["bar"] == (0.5, P.NOT_MET_AT)
-    assert {"weakest": "goal", "p": 0.65, "today": "unsure"} in result["out_of_reach"]
-    assert len(result["out_of_reach"]) == 2
-    assert result["by_bar"][0.5]["met_then_sent_back"] == 0 and result["by_bar"][0.5]["out_of_reach"] == 2
-
-
-def test_a_rebuilt_page_is_read_as_its_words_not_its_html(tmp_path):
-    """`tico file read` gives a page's stored HTML, whose styles alone can pass TEXT_CHARS: Jev must be shown the page's
-    words, as the server's loader gives them, or every part reads as missing."""
-    import json
-
-    from backend import pipeline_judges as P
-    from evals.pipeline_judge import rebuild as R
-
-    (tmp_path / "pages").mkdir()
-    (tmp_path / "tasks").mkdir()
-    style = "<style>" + ".x{color:red}" * (P.TEXT_CHARS // 10) + "</style>"
-    html = (
-        f"<!doctype html><html><head>{style}</head><body><h2>Acceptance criteria</h2><p>AC-1 works.</p></body></html>"
-    )
-    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": html}))
-    (tmp_path / "tasks" / "t.json").write_text(json.dumps({"title": "T", "body": "", "version": 1, "links": []}))
-    row = {"verdict_id": "v", "check": "Spec", "file_id": "file-a", "page_version": "1", "task_id": "t"}
-    check, state = R.state_of(row, tmp_path, None)
-    assert check == "spec"
-    assert "AC-1 works." in state["attachment"]["text"] and "color:red" not in state["attachment"]["text"]
-    assert not state["attachment"]["truncated"]
-
-
 def _gateway_answering(p, calls):
-    """A Gateway that answers every question it is asked at p, as Jev does: the four checks are asked as part_* questions."""
+    """A Gateway that answers every question it is asked at p, as Jev does."""
 
     def gateway(key, url, model, timeout):
         def ask(state, questions, label):
@@ -510,38 +397,25 @@ def _gateway_answering(p, calls):
     return gateway
 
 
-def test_the_eval_asks_each_check_in_parts_and_scores_the_servers_verdict(monkeypatch):
-    """Review 1 on #3706: the adapter read one `met` answer, so a real model failed every case on the four checks (a
-    KeyError, then a TypeError the score did not catch). Each check's case is asked its parts and gets the server's
-    verdict: met with every part at 0.9, unsure with a part between the bars."""
-    from backend import pipeline_judges as P
-
-    by_check = {}
-    for case in run.load():
-        by_check.setdefault(run.check_of(case), case)
-    assert {"spec", "review", "qa", "validate"} <= set(by_check)
+def test_the_eval_asks_every_rubric_one_question_and_scores_the_servers_verdict(monkeypatch):
+    """Every case, a preset's rubric or a team's own, is asked the one `met` question (and the page line it rests on)
+    and gets the server's verdict: met at 0.9, unsure between the bars."""
     calls = []
+    case = next(c for c in run.load() if c["expected"] == "met" and c["attachment"])
     monkeypatch.setattr(J, "gateway", _gateway_answering(0.9, calls))
     engine = adapter._decide("jev", "k", "http://gateway.acme.example")
-    for check in ("spec", "review", "qa", "validate"):
-        p, cost, ms, said = adapter.judge_once(engine, by_check[check])
-        assert said == "met" and p == 0.9 and cost == 0.0001, check
-        assert calls[-1] == sorted(f"part_{part.key}" for part in P.CHECKS[check]), check
-    lines = [P.part_bar(part, P.BARS["qa"]) for part in P.CHECKS["qa"]]
-    between = (min(yes for yes, _ in lines) + max(no for _, no in lines)) / 2  # between every part's own two lines
-    monkeypatch.setattr(J, "gateway", _gateway_answering(between, calls))
+    p, cost, ms, said = adapter.judge_once(engine, case)
+    assert said == "met" and p == 0.9 and cost == 0.0001
+    assert "met" in calls[-1] and not any(q.startswith("part_") for q in calls[-1])
+    monkeypatch.setattr(J, "gateway", _gateway_answering(0.5, calls))
     engine = adapter._decide("jev", "k", "http://gateway.acme.example")
-    assert adapter.judge_once(engine, by_check["qa"])[3] == "unsure"
+    assert adapter.judge_once(engine, case)[3] == "unsure"
 
 
 def test_a_call_that_fails_twice_is_unsure_never_a_false_met():
     """At a bar of 0.5 a failed call's stand-in p of 0.5 read as met: the eval blamed the judge for a false met it never
     gave. A call that fails twice is unsure, whatever the bar."""
-    from backend import pipeline_judges as P
-
-    # A Spec case: Spec's bar is 0.5, where the old stand-in p of 0.5 would band as met, whatever QA's bar is.
-    case = next(c for c in run.load() if c["expected"] == "not_met" and run.check_of(c) == "spec")
-    assert P.BARS["spec"][0] <= 0.5
+    case = next(c for c in run.load() if c["expected"] == "not_met")
 
     def judge(c):
         raise J.JudgeError("timeout", "no answer")
@@ -551,56 +425,12 @@ def test_a_call_that_fails_twice_is_unsure_never_a_false_met():
     assert not row["passes_bar"], "a failed call still fails the bar"
 
 
-def test_the_committed_rebuild_result_is_the_bar_the_server_uses():
-    """BARS and the eval results beside it say the same bar for each check (the rebuild's, the one the eval raised it to,
-    or the one a later eval set: task #3451's two reviews and QA), each result in date order over the one before, so
-    editing one without the other fails."""
-    import json
-    from pathlib import Path
-
-    from backend import pipeline_judges as P
-
-    bars: dict[str, tuple[float, ...]] = {}
-    for path in sorted((Path(run.__file__).parent / "results").glob("bars-*.json")):
-        result = json.loads(path.read_text())
-        bars.update({check: tuple(r["bar"]) for check, r in result["checks"].items() if r["bar"]})
-        bars.update({check: tuple(r["bar"]) for check, r in result.get("raised_by_eval", {}).items()})
-        bars.update({check: tuple(bar) for check, bar in result.get("set_by_eval", {}).items()})
-    assert bars == P.BARS
-
-
-def test_a_rebuild_call_that_fails_is_not_cached_so_a_rerun_asks_it_again(tmp_path, monkeypatch):
-    import json
-
-    from evals.pipeline_judge import rebuild as R
-
-    (tmp_path / "pages").mkdir()
-    (tmp_path / "tasks").mkdir()
-    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Goal: x"}))
-    (tmp_path / "tasks" / "t.json").write_text(json.dumps({"title": "T", "body": "", "version": 1, "links": []}))
-    row = {"verdict_id": "v", "check": "Spec", "file_id": "file-a", "page_version": "1", "task_id": "t"}
-    answers = [RuntimeError("tico decision ask: busy")] * 2 + [{"answers": {"part_goal": {"noul": 0.9}}}]
-
-    def tico(*args):
-        said = answers.pop(0)
-        if isinstance(said, Exception):
-            raise said
-        return said
-
-    monkeypatch.setattr(R, "_tico", tico)
-    assert R.ask([row], tmp_path, {}) == ["tico decision ask: busy"]
-    assert not list((tmp_path / "answers").iterdir()), "a failed call leaves no answer behind"
-    assert R.ask([row], tmp_path, {}) == []
-    (saved,) = (tmp_path / "answers").iterdir()
-    assert json.loads(saved.read_text())["parts"] == {"goal": 0.9}
-
-
 def test_the_eval_scores_the_servers_unsure_even_where_its_p_would_band_as_met():
-    """The server says unsure at p 0.5 when Jev could not see the whole page or the spec was cut: at a 0.5 bar, banding
-    that p again would score met. The eval takes the verdict the judge gives."""
-    case = next(c for c in run.load() if c["expected"] == "not_met" and run.check_of(c) == "spec")
-    assert run.verdict(0.5, "spec") == "met", "the case this test is about: p alone would read as met"
-    row = run.score("j", lambda c: (0.5, 0.0, 5, "unsure"), [case], pause=lambda s: None)
+    """The server says unsure when Jev could not see the whole page or the spec was cut, whatever p the model gave:
+    banding that p again could score met. The eval takes the verdict the judge gives."""
+    case = next(c for c in run.load() if c["expected"] == "not_met")
+    assert run.verdict(0.9) == "met", "the case this test is about: p alone would read as met"
+    row = run.score("j", lambda c: (0.9, 0.0, 5, "unsure"), [case], pause=lambda s: None)
     assert row["false_met"] == 0 and row["rows"][0]["got"] == "unsure"
 
 
@@ -628,139 +458,3 @@ def test_openrouter_comparison_checks_paid_pinned_typed_answers(monkeypatch):
     payload["usage"]["cost"] = 0
     with pytest.raises(J.JudgeError, match="paid"):
         ask("today", questions)
-
-
-def test_the_replay_asks_a_stages_own_bar_as_the_server_does_and_compares_the_verdicts(tmp_path, monkeypatch):
-    """Task #4976: the replay asked the preset's text and CHECKS, so it could not measure a bar with an added paragraph.
-    With `--rubric`, each page is asked the server's questions for the stage's text (the added paragraph as one more
-    part), an answer is kept under those questions, and `compare` reads the verdict the server would give now."""
-    import json
-    from pathlib import Path
-
-    from backend import pipeline_settings as PS
-    from evals.pipeline_judge import rebuild as R
-
-    (tmp_path / "pages").mkdir()
-    (tmp_path / "tasks").mkdir()
-    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
-    (tmp_path / "tasks" / "t.json").write_text(json.dumps({"title": "T", "body": "", "version": 1, "links": []}))
-    (tmp_path / "bar.txt").write_text(PS.REVIEW_RUBRIC + "\n\nA bug with no Product spec is reviewed against its task.")
-    row = {
-        "verdict_id": "v",
-        "check": "Two reviews",
-        "file_id": "file-a",
-        "page_version": "1",
-        "task_id": "t",
-        "verdict": "unsure",
-    }
-    asked = []
-
-    def tico(*args):
-        questions = json.loads(Path(args[args.index("--questions-file") + 1]).read_text())
-        asked.append(sorted(questions))
-        return {"answers": {q: {"noul": 0.1 if q == "part_added" else 0.9} for q in questions}}
-
-    monkeypatch.setattr(R, "_tico", tico)
-    try:
-        R.main(
-            [
-                "ask",
-                "--labels",
-                str(_labels(tmp_path, row)),
-                "--cache",
-                str(tmp_path),
-                "--rubric",
-                f"two_reviews={tmp_path / 'bar.txt'}",
-            ]
-        )
-        assert asked == [
-            sorted(
-                ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings", "part_added"]
-            )
-        ]
-        result = R.compare([row], tmp_path, {})
-        assert result["checks"]["two_reviews"]["moves"] == {"unsure -> not_met": 1}
-        assert "added paragraph" in result["changed"][0]["reason"]
-        assert (
-            R.verdict_at(
-                "two_reviews",
-                dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.9),
-                0.5,
-                added="x",
-            )
-            == "unsure"
-        ), "the added part unanswered is unsure, never met"
-    finally:
-        R.RUBRICS.clear()
-        R.RUBRICS.update(R.RUBRIC_OF)
-    assert R.compare([row], tmp_path, {})["checks"]["two_reviews"]["unanswered"] == 1, "the preset's text is asked anew"
-
-
-def _labels(tmp_path, row):
-    import csv
-
-    path = tmp_path / "labels.csv"
-    with path.open("w", newline="") as out:
-        writer = csv.DictWriter(out, fieldnames=list(row))
-        writer.writeheader()
-        writer.writerow(row)
-    return path
-
-
-def test_the_replay_gives_the_servers_verdict_for_a_page_jev_did_not_see_whole(tmp_path):
-    """Review 1 on #5624: `compare` read the verdict from the parts alone, so a page cut at TEXT_CHARS, or a met on a
-    task whose request was cut at SPEC_CHARS, counted as met where the server says unsure (pipeline_judges._finish)."""
-    import json
-
-    from backend import pipeline_judges as P
-    from evals.pipeline_judge import rebuild as R
-
-    (tmp_path / "pages").mkdir()
-    (tmp_path / "tasks").mkdir()
-    (tmp_path / "answers").mkdir()
-    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews. " * (P.TEXT_CHARS // 10)}))
-    (tmp_path / "pages" / "file-b@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
-    short = {"title": "T", "body": "", "version": 1, "links": []}
-    (tmp_path / "tasks" / "t.json").write_text(json.dumps(short))
-    (tmp_path / "tasks" / "u.json").write_text(json.dumps(short | {"request": {"text": "x" * (P.SPEC_CHARS + 1)}}))
-    good = dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.95)
-    rows = []
-    for verdict_id, file_id, task_id in (
-        ("cut-page", "file-a", "t"),
-        ("cut-spec", "file-b", "u"),
-        ("whole", "file-b", "t"),
-    ):
-        row = {
-            "verdict_id": verdict_id,
-            "check": "Two reviews",
-            "file_id": file_id,
-            "page_version": "1",
-            "task_id": task_id,
-            "verdict": "met",
-        }
-        check, state = R.state_of(row, tmp_path, None)
-        key = R._key(row, None, R._questions_of(check, state), R.RUBRICS[check])
-        (tmp_path / "answers" / f"{key}.json").write_text(json.dumps({"parts": good}))
-        rows.append(row)
-    result = R.compare(rows, tmp_path, {})
-    assert result["checks"]["two_reviews"]["now"] == {"met": 1, "unsure": 2}
-    reasons = {c["verdict_id"]: c["reason"] for c in result["changed"]}
-    assert set(reasons) == {"cut-page", "cut-spec"}
-    assert reasons["cut-spec"] == P.SPEC_CUT
-
-
-def test_the_replay_refuses_a_bar_the_server_would_not_read_as_that_check(tmp_path):
-    """CodeRabbit on #5624: a `--rubric` text the server asks whole was scored against the check's parts. It is refused."""
-    import pytest
-
-    from evals.pipeline_judge import rebuild as R
-
-    (tmp_path / "bar.txt").write_text("Two people reviewed it.")
-    try:
-        with pytest.raises(SystemExit):
-            R.main(
-                ["compare", "--labels", str(tmp_path / "none.csv"), "--rubric", f"two_reviews={tmp_path / 'bar.txt'}"]
-            )
-    finally:
-        R.RUBRICS.clear()
-        R.RUBRICS.update(R.RUBRIC_OF)

@@ -231,8 +231,8 @@ def openrouter(key, model, endpoint):
 
 def judge_once(engine, case):
     """(probability the requirement is met, cost in USD, milliseconds, the server's verdict) for one case, through the
-    server's `judge_once` with `engine` as the model call. The verdict is the one the server gives (each part on its
-    check's bar, unsure when Jev could not see the whole page), never p banded again. Raises J.JudgeError when the model
+    server's `judge_once` with `engine` as the model call. The verdict is the one the server gives (on its bar,
+    unsure when Jev could not see the whole page), never p banded again. Raises J.JudgeError when the model
     call fails: the caller counts that as unsure."""
     failed: list[str] = []
 

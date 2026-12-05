@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
     hubdb_core,
-    idea_checks,
     merge_order,
     pipeline_rights,
     pr_conflicts,
@@ -684,9 +683,6 @@ def of(
         out.append(Wait(ROOM, ahead["id"] if ahead else None, line, None, entered))
     elif by_hand:
         out.append(Wait(BY_HAND, stage["id"], f"Leaves {stage['name']} by hand", None, entered))
-    elif not unmet and idea_checks.holds(conn, row):
-        # An idea in Product's Ideas: Jev's duplicate check comes first, for two minutes at most (idea_checks).
-        out.append(Wait(JEV, None, "Decision model is checking it against open ideas", None, entered))
     elif not unmet and not blockers:
         # Everything is met. It waits for a slot in the next stage; with room, the engine takes it on its next pass.
         ahead = E.next_stage(conn, row)

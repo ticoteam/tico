@@ -633,7 +633,7 @@ KEEP = frozenset(
         "github_pr_diffs",
         "requirement_pages",
         "page_verdicts",
-        # Jev's duplicate check on each idea filed into Product's Ideas (backend/idea_checks.py): kept with its tasks.
+        # The retired duplicate check on ideas filed into Product's Ideas: its rows are kept with their tasks.
         "idea_checks",
         # Jev's related bots for a task at a Related input stage (backend/related_input.py): kept with its tasks.
         "related_inputs",

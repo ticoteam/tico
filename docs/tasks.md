@@ -208,14 +208,9 @@ moon is its one button, Unsnooze.
 ### Product's Ideas
 
 Product's Ideas is an ordinary stage. An idea that is not snoozed moves on to Spec by itself when Spec has room, oldest
-first, once Jev has checked it against open and recent Product tasks (the `idea-check@1` questions, one call per pass
-for up to 20 ideas, `backend/idea_checks.py`). When Jev is sure (0.85 or over) an idea is the same as task #N, the idea
-is closed as a duplicate of #N, linked to it, and its person is added to #N's requesters with an "Also asked by"
-comment. A person's idea that matches a bot's idea still in Ideas closes the bot's instead. Under 0.85, a failed call,
-or no answer within 2 minutes: the idea goes on as it is.
+first. A duplicate is merged by hand ([Merge](#merge)).
 
-A bot's own idea is filed snoozed with no end date, and only a person unsnoozes it. A bot filing a person's ask files
-it for them, from the message they asked in; the task is then the person's, and its history names the bot:
+A bot filing a person's ask files it for them, from the message they asked in; the task is then the person's, and its history names the bot:
 
 ```sh
 tico task create --pipeline product --owner bot:pm --title "Export to CSV" --for human:ana --from-message <message id>

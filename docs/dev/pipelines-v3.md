@@ -431,17 +431,13 @@ lists all of them. The list is never empty for an open task. Each state's look i
    - If not: 3 tries, then the manager bot, then the ladder rests (the quiet-task rule tells the manager).
 5. **Jev is checking**
    - Starts: A page is attached.
-   - Asked: a check Tico ships (Spec, Review, QA, Checked in production) is asked as its named parts, each a yes/no
-     in the same one call (backend/pipeline_judges.py `CHECKS`); a company's own rubric is asked whole. A Review bar
-     that is Tico's text whole, then a blank line and the team's own paragraphs, keeps its parts and asks the added
-     text as one more part that counts in the verdict (`ADDS_TO`, task #4976). Each check has
-     its bar in `BARS` (0.5 yes, 0.2 no; QA 0.75 yes, raised by the eval; set from 826 real verdicts and what happened next:
-     evals/pipeline_judge/results/bars-2026-11-13.md). Met when every part is yes, not met when any part is no,
-     unsure when none is no and one can't be told. The reason names the missing parts in one line each, at most
-     three ("No out-of-scope list found."), never a probability or the check's wording. (Changed Nov 13, task #351.)
-   - Ends: Pass: met, or on to the person's OK. Fail: the bot's turn, with the missing parts; on a page a person OKs
+   - Asked: every rubric, a preset's line or a team's own, is asked the same way: one question about the
+     requirement, the work (with any commits or release it is judged against) and the page, in one call
+     (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.75 or more, not met at 0.2 or less, unsure
+     between. The reason is one line naming the requirement and the page line the answer rests on, never a probability.
+   - Ends: Pass: met, or on to the person's OK. Fail: the bot's turn, with the reason; on a page a person OKs
      anyway, a second fail in the same visit is that person's to decide. A Spec a person approves is never sent back
-     by the decision model: a missing part goes to the person beside the approval, as "Decision model: <part>". Unsure: on a page a person OKs anyway (people only, or naming
+     by the decision model: its reason goes to the person beside the approval. Unsure: on a page a person OKs anyway (people only, or naming
      someone), that person at once, every version, shown nothing from Jev; after a send back, the person who sent it
      back, with their words. On a stage a bot holds: the pipeline's manager bot looks once per page version, with the
      part Jev can't tell, and OKs it or sends it back and says why; the page's bot is not sent back to rewrite it.
@@ -968,8 +964,8 @@ Stages: Ideas → Spec → Approval → In development → Validate → Done · 
   Engineering builds, QAs and releases without asking again. Expected time: 2 days.
 - **In development** (`product-in-development`). On enter: file one Engineering task. To leave: Linked work done, so the
   task leaves when every Engineering task it filed is Done. Owner: Product Owner. Expected time: 5 days.
-- **Validate** (`product-validate`). As on the pair below. Not validated sends the task back to In development, which
-  files new Engineering work.
+- **Validate** (`product-validate`). As on the pair below. A person who finds it not validated moves the task back to
+  In development with the reason, which files new Engineering work.
 
 #### Engineering
 
@@ -1026,8 +1022,8 @@ before it does not (a task skipped Build on one).
   the stage before, with that stage on its meta line; with no earlier page it shows the task's title and text (#3784).
   A task Merge sends back to QA keeps the person's QA OK as on Engineering (C22), and the release is asked again.
 - **Validate.** Owner: the assignee. To leave: a "Checked in production" page that names the version production runs,
-  checked against the release that holds the task's own PRs. No person. Not validated sends the task back to Build,
-  in the same task. A bot's snooze here ends when this server runs a new release. Expected time: 1 day.
+  checked against the release that holds the task's own PRs. No person. A person who finds it not validated moves the
+  task back to Build with the reason, in the same task. A bot's snooze here ends when this server runs a new release. Expected time: 1 day.
 
 ### Work no feature owns
 
