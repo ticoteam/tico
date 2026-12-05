@@ -39,7 +39,7 @@
    ]
   ],
   "http": [],
-  "stdout": "{\n  \"error\": \"ValueError: Give at least one of mode, chats_per_day, tasks_per_day\"\n}\n",
+  "stdout": "{\n  \"error\": \"ValueError: Give at least one of mode, chats_per_day, tasks_per_day, replies_only\"\n}\n",
   "stderr": "",
   "exit": 1
  },

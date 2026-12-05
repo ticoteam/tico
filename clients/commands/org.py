@@ -872,7 +872,11 @@ SPEND = (
     Command(
         "reach set",
         "set a party's mode and daily counts; inherit clears one (owner, admins, team leads, a bot's managers)",
-        args=(Arg("chats_per_day", type=str), Arg("tasks_per_day", type=str)),  # a number, or inherit
+        args=(
+            Arg("chats_per_day", type=str),
+            Arg("tasks_per_day", type=str),
+            Arg("replies_only", action="store", type=str),
+        ),  # a number/bool, or inherit
         example="tico reach set bot:builder --mode closed --tasks-per-day 20",
     ),
 )
