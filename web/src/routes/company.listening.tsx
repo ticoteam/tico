@@ -1,16 +1,13 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { ListeningPage } from '@/features/routines/exports';
-import { loadListening, validateListeningSearch } from '@/features/routines/routing';
-import { pageSearch } from '@/lib';
+import { createFileRoute, redirect } from '@tanstack/react-router';
+import { validateListeningSearch } from '@/features/routines/routing';
 
-/** Listening: the watches; `?watch=<id>` is one watch, `&tab=sources` its sources, `&match=<id>` one match open. */
+/** Listening's old address: its watches are on Market now. A watch, its sources, a match and a search come along, so
+    links in notifications and runs still open the same match; so do the shell's own words (a thread's chat beside it,
+    `via=thread`, an open task). */
 export const Route = createFileRoute('/company/listening')({
-  validateSearch: validateListeningSearch,
-  loaderDeps: ({ search: { watch, tab } }) => ({ watch, tab }),
-  loader: ({ context, deps }) => loadListening(context.queryClient, deps),
-  component: Page,
+  beforeLoad: ({ search }) => {
+    const { watch: _w, tab: _t, match: _m, q: _q, ...shell } = search as Record<string, unknown>;
+    throw redirect({ to: '/company/market', search: { ...shell, ...validateListeningSearch(search as Record<string, unknown>) } as never, replace: true });
+  },
+  component: () => null,
 });
-
-function Page() {
-  return <ListeningPage search={Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true })} />;
-}

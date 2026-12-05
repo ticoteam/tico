@@ -1,6 +1,7 @@
 import { createRouter } from '@tanstack/react-router';
 import { queryClient } from '@/data/query-client';
 import { takeHelperCode } from '@/features/library/routing';
+import { validateListeningSearch } from '@/features/routines/routing';
 import { newAddressFor } from '@/oldAddress/map';
 import { hearListClicks, openTasksOver } from '@/lib';
 import { PagePending } from '@/pagekinds';
@@ -37,6 +38,14 @@ export function appHref(href: string): string {
 const start = startAddress(location.pathname, location.search, location.hash);
 if (start !== null) history.replaceState(history.state, '', start);
 
+/** A page's place in the scroll cache: its path, and for Market's address one watch open in the market's place has its
+    own (`?watch=`), so a watch opened from far down Market starts at its top. */
+export function scrollKey(l: { pathname: string; search: unknown }): string {
+  if (l.pathname !== '/company/market') return l.pathname;
+  const { watch } = validateListeningSearch((l.search ?? {}) as Record<string, unknown>);
+  return watch ? `${l.pathname}?watch=${watch}` : l.pathname;
+}
+
 export const router = createRouter({
   routeTree,
   context: { queryClient },
@@ -46,7 +55,7 @@ export const router = createRouter({
   scrollRestoration: true,
   /* Places are kept per page, not per history step: opening a panel, a chat or a filter (the search) never moves the
      page, a page opens where it was left (Back included), and a page body never takes over the last page's place. */
-  getScrollRestorationKey: (l) => l.pathname,
+  getScrollRestorationKey: scrollKey,
   scrollToTopSelectors: ['[data-scroll-restoration-id="page-body"]'],
   // a page that breaks while drawing shows its fault in its own place; the menu and Tico stay
   defaultErrorComponent: PageFault,

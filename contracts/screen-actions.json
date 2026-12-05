@@ -2815,6 +2815,34 @@
       }
     },
     {
+      "id": "docs.star",
+      "title": "Star or unstar a doc",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "doc": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "doc",
+          "version",
+          "starred"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "files.list",
       "title": "Open Files",
       "kind": "view",
@@ -2831,6 +2859,25 @@
           },
           "q": {
             "type": "string",
+            "maxLength": 200
+          },
+          "linked": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "writer": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "panel": {
+            "type": "string",
+            "minLength": 1,
             "maxLength": 200
           }
         },
@@ -4951,7 +4998,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "pattern": "^(segment:\\S+|player:\\S+|definition|briefing)$",
+            "pattern": "^(?:(?:segment|player):.*\\S.*|definition|briefing)$",
             "description": "segment:<id>, player:<id>, definition or briefing"
           }
         },

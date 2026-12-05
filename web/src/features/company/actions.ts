@@ -36,7 +36,7 @@ const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date,
 
 const ALIGNMENT = '/alignment';
 const BRAND = '/company/strategy/brand';
-const MARKET = '/company/strategy/market';
+const MARKET = '/company/market';
 const ORG = '/company/strategy/org';
 const go = (router: AnyRouter, to: string, search: Record<string, string> = {}) => router.navigate({ to, search });
 
@@ -353,7 +353,7 @@ export const openMarket = defineAction({
   id: 'market.open',
   title: 'Open Market or one of its panels',
   kind: 'view',
-  input: z.strictObject({ panel: z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(segment:\S+|player:\S+|definition|briefing)$/), z.describe('segment:<id>, player:<id>, definition or briefing'))) }),
+  input: z.strictObject({ panel: z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(?:(?:segment|player):.*\S.*|definition|briefing)$/), z.describe('segment:<id>, player:<id>, definition or briefing'))) }),
   run: ({ router }, { panel }) => go(router, MARKET, panel ? { panel } : {}),
   did: ({ panel }) => (panel ? 'Opened it on Market' : 'Opened Market'),
   target: ({ panel }) => (panel ? { kind: 'panel', id: panel } : { kind: 'page', id: MARKET }),

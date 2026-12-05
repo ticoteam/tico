@@ -14,8 +14,8 @@ it.
 
 ## Start with one source
 
-1. Open **Listening** in the sidebar, under Automations. One listening comes ready-made:
-   [Market listening](#market-listening). Open it, or press **+** for a new one.
+1. Open **Company → Market**: the watches are its last section (the old `/company/listening` opens it). One listening
+   comes ready-made: [Market listening](#market-listening). Open it, or press **+** for a new one.
 2. Add a source. A **Push** source needs nothing else in Tico. A **Search** source needs a bot that holds the Listening
    tool and a browser: give a bot the Listening tool ([Tools](connect-tools.md)) and a browser.
 3. Write a Keep rule for each thing worth hearing, with a tag. Leave the rate limit at 10 a day to start.

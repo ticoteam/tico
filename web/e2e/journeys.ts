@@ -468,7 +468,7 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
 
 test('Listening: a watch with 250 matches shows 100 of 250; Show more reads on, a page at a time, to all 250 and is gone', async ({ browser, hub }) => {
   const { id } = await call<{ id: string }>(hub, '/_e2e/listening?count=250', 'POST');
-  const page = await open(browser, hub, `/company/listening?watch=${encodeURIComponent(id)}`);
+  const page = await open(browser, hub, `/company/market?watch=${encodeURIComponent(id)}`);
   const cursors: (string | null)[] = [];
   page.on('request', (r) => {
     const url = new URL(r.url());

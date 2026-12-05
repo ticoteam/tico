@@ -10,7 +10,7 @@ import { FoldButton } from '@/kit/SectionHead';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtDate } from '@/lib';
 import { Document, type PageTab, ReadFault } from '@/pagekinds';
-import { MarketTab, spendOf } from './MarketPage';
+import { spendOf } from './MarketPage';
 import { OrgTab } from './OrgPage';
 import { Face, Go, NameOf, readState, usdShort, useDo } from './parts';
 import { brandProposalsQuery, brandQuery, brandVersionQuery, marketSpendQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type VersionRow } from './queries';
@@ -18,7 +18,7 @@ import type { StrategySections } from '@/api/schema';
 import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
 
-/* Strategy and its tabs, in the mock's order (pages/3-company/company.js strategyPage). Each tab is its own address
+/* Strategy and its tabs, in the mock's order (pages/3-company/company.js strategyPage); Market is its own page. Each tab is its own address
    under /company/strategy, so Back and a shared link restore it. Budget is the agents' spend limits (company.js
    budgetBody, old #/strategy/budget): its tab opens Usage's Limits, where a limit is changed. Strategy and Brand keep
    versions: the version in the head opens a past one (`?v=`). */
@@ -29,7 +29,6 @@ const BASE = '/company/strategy';
 const tab = (t: StrategyTab, label: string): PageTab => ({ label, to: t === 'strategy' ? BASE : `${BASE}/${t}`, target: `tab:${t}` });
 export const strategyTabs: readonly PageTab[] = [
   tab('strategy', 'Strategy'),
-  tab('market', 'Market'),
   tab('org', 'Org'),
   { label: 'Budget', to: '/limits', target: 'tab:budget' },
   tab('brand', 'Brand'),
@@ -38,8 +37,6 @@ const head = (t: StrategyTab) => ({ title: 'Strategy', path: t === 'strategy' ? 
 
 export function StrategyPage({ tab: t, search = {} }: { tab: StrategyTab; search?: StrategySearch }) {
   switch (t) {
-    case 'market':
-      return <MarketTab head={head('market')} search={search} />;
     case 'org':
       return <OrgTab head={head('org')} search={search} />;
     case 'brand':
@@ -177,7 +174,7 @@ function Part({ name, children }: { name: string; children: ReactNode }) {
 
 // ---------------------------------------------------------------- the market's rows, as Market shows them
 
-const MARKET = '/company/strategy/market';
+const MARKET = '/company/market';
 
 /** The market's segments, each with its size as Market shows it, ours in bold; a row opens its Market panel. The mock's
     share column is left out: the server has no number for it (GET /api/v2/market/spend sizes segments, it splits nothing). */
