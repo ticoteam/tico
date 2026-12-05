@@ -1102,16 +1102,8 @@ def core(
     def handoff_preflight(caller, row, owner, note=None):
         """The Task Creation Rule (backend/task_creation_rule.py) for a bot handing its own task `row` to `owner`,
         outside the write: checked like a task the bot files for them, so a handoff is no way around it."""
-        with store.read() as c:
-            asked = H.task_request_text(c, row["id"])
-        return task_creation_rule.preflight(
-            store,
-            app.state.judge,
-            caller,
-            owner,
-            row["title"],
-            "\n\n".join(filter(None, (asked, note))),
-            assistant_bot=settings.assistant_bot,
+        return task_creation_rule.handoff(
+            store, app.state.judge, caller, row["id"], owner, note, assistant_bot=settings.assistant_bot
         )
 
     wire(
