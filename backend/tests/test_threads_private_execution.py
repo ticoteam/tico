@@ -325,7 +325,7 @@ def test_a_private_run_files_private_subtasks_for_their_assignee_when_asked_or_p
     for parent in ({}, {"parent": row["id"]}):
         public = api.post(
             "/api/v2/tasks",
-            json={"owner": "ana", **ask, "title": "Publish the price list", "private": False, **parent},
+            json={"owner": "ben", **ask, "title": "Publish the price list", "private": False, **parent},
             headers=headers(attempt["token"]),
         )
         assert public.status_code == 200, public.text
