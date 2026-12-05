@@ -112,6 +112,10 @@ CUTOVER_PREREQUISITES = {
     ),
     # Drops old_questions: on a company at the floor, run newest first, no_structured_questions creates it first so it is dropped after.
     "20261206043301_drop_old_questions": ("20261117094959_no_structured_questions.py",),
+    # Keep the docs columns in the same order when the Starred flag runs first.
+    "20261205071537_docs_starred": ("20261120012852_docs_search_parse.sql",),
+    # The Starred tag seed uses the kind column added by risks_and_matters.
+    "20261205181910_starred_tag": ("20261119025516_risks_and_matters.py",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

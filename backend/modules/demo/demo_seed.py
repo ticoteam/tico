@@ -279,6 +279,11 @@ class Builder:
         card_names = {card["template"]: card["name"] for card in onboarding.read_cards(self.settings)}
 
         def record(c):
+            # SQLite chooses Starred's id during migration. A fresh demo can give it a stable id before any references.
+            c.execute(
+                "UPDATE tags SET id=? WHERE kind='builtin' AND key='starred'",
+                (uuid.uuid5(NAMESPACE, "starred-tag").hex,),
+            )
             names = {
                 "company_name": D.COMPANY,
                 "app_name": self.settings.app_name,
