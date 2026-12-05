@@ -373,13 +373,12 @@ def test_a_bot_that_cannot_read_a_private_task_is_never_picked_nor_lets_comment(
 
 
 def test_a_bot_the_task_owner_takes_no_comments_from_is_never_picked_nor_lets_comment(routed, jev):
-    from backend import bot_settings as BS
+    from backend.tests.helpers.api import put
 
     api, store, tokens = routed
-    with store.transaction() as c:
-        BS.update(c, "owner", {"bot_contact": "tasks"})  # the owner bot takes tasks from other bots, not comments
+    put(api, "reach/settings/bot:owner", {"replies_only": True})
     jev.says = {"billing": 0.95, "mail": 0.9}
     row = _related(store)
     _beat(store)
     assert jev.calls == [] and _asked(store, row) == []
-    _comment(api, tokens["billing"], row, "From billing.", expected=403)
+    _comment(api, tokens["billing"], row, "From billing.", expected=409)

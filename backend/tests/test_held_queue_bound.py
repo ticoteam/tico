@@ -250,8 +250,8 @@ def test_permission_denial_precedes_capacity(queue, monkeypatch, state, denial):
     monkeypatch.setattr(H, 'HELD_QUEUE_ITEMS', 0)
     if state != 'active':
         hold(api, state)
-    with api.app.state.store.transaction() as c:
-        if denial == 'write':
+    if denial == 'write':
+        with api.app.state.store.transaction() as c:
             restrict(
                 c,
                 'finance',
@@ -259,10 +259,12 @@ def test_permission_denial_precedes_capacity(queue, monkeypatch, state, denial):
                 read={'bots': ['doc-updater'], 'people': ['ana']},
                 write={'people': ['ana']},
             )
-        else:
-            BS.update(c, 'finance', {'bot_contact': 'replies'})
-    result = send(queue, 'doc-updater', expected=403)
-    assert result['error']['code'] == ('forbidden' if denial == 'write' else 'bot_contact')
+    else:
+        from backend.tests.helpers.api import put
+
+        put(api, 'reach/settings/bot:finance', {'replies_only': True})
+    result = send(queue, 'doc-updater', expected=403 if denial == 'write' else 409)
+    assert result['error']['code'] == ('forbidden' if denial == 'write' else 'reach_replies_only')
     assert 'queue' not in result['error']['detail'].lower()
     assert pending(api) == []
 

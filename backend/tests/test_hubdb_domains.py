@@ -75,7 +75,6 @@ MOVED = {
         "typed_by_person_sql",
     ),
     hubdb_task_wakes: (
-        "tasks_only",
         "parked_bots",
         "setup_hold",
         "_session_lanes",
