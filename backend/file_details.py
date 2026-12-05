@@ -119,9 +119,10 @@ def parent_of(c: Any, auth: Any, who: Any, row: Any) -> dict[str, Any] | None:
 
 
 def details(c: Any, auth: Any, who: Any, row: Any) -> dict[str, Any]:
-    """What a file's details add (Files.info): its tags, metadata, parent and whether the reader may change them."""
+    """What a file's details add (Files.info): its tags, links, metadata, parent and whether the reader may change them."""
     return {
         "tags": tags_of(c, who, [row["id"]])[row["id"]],
+        "links": page_links.links_of(c, auth, who, row["id"]),
         "metadata": metadata_of(c, row["id"]),
         "parent": parent_of(c, auth, who, row),
         "may_edit": who.role in ("owner", "human", "bot") and page_links.may_write(c, auth, who, row),

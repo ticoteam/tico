@@ -35,6 +35,7 @@ import {
   importDoc,
   archiveDoc,
   lockDoc,
+  starDoc,
   addSource,
   addWebsite,
   apiToolQuery,
@@ -252,6 +253,16 @@ export const docsLock = defineAction({
   target: (i) => ({ kind: 'page', id: `/library/${i.doc}` }),
 });
 
+export const docsStar = defineAction({
+  id: 'docs.star',
+  title: 'Star or unstar a doc',
+  kind: 'change',
+  input: z.strictObject({ doc: id, version: z.int().check(z.minimum(1)), starred: z.boolean() }),
+  run: (_ctx, i) => starDoc(i.doc, i.version, i.starred),
+  did: (i) => (i.starred ? 'Starred' : 'Unstarred'),
+  target: (i) => ({ kind: 'page', id: `/library/${i.doc}` }),
+});
+
 /** Archive a doc (it leaves the list and search), or bring an archived one back. */
 export const docsArchive = defineAction({
   id: 'docs.archive',
@@ -331,8 +342,32 @@ export const filesList = defineAction({
   id: 'files.list',
   title: 'Open Files',
   kind: 'view',
-  input: z.strictObject({ kind: z.optional(text(40)), tag: z.optional(text(200)), q: z.optional(text(200)) }),
-  run: ({ router }, i) => go(router, '/library/files', { kind: i.kind, tag: i.tag, q: i.q }, true),
+  input: z.strictObject({
+    kind: z.optional(text(40)),
+    tag: z.optional(text(200)),
+    q: z.optional(text(200)),
+    linked: z.optional(text(200)),
+    writer: z.optional(text(200)),
+    stale: z.optional(z.boolean()),
+    archived: z.optional(z.boolean()),
+    panel: z.optional(id),
+  }),
+  run: ({ router }, i) =>
+    go(
+      router,
+      '/library/files',
+      {
+        kind: i.kind,
+        tag: i.tag,
+        q: i.q,
+        linked: i.linked,
+        writer: i.writer,
+        stale: i.stale ? 1 : undefined,
+        archived: i.archived ? 1 : undefined,
+        panel: i.panel,
+      },
+      true,
+    ),
   target: () => ({ kind: 'page', id: '/library/files' }),
 });
 

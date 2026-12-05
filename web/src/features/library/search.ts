@@ -33,17 +33,38 @@ export interface DocSearch {
 const commit = (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{4,64}$/i.test(v) ? v : undefined);
 export const docSearch = (raw: Record<string, unknown>): DocSearch => clean({ v: num(raw.v), revision: commit(raw.revision) });
 
-/** `kind`: one library kind; `tag`: one tag's key; `upload`: the task an upload lands on (not `task`: that is a task open over the page); `file` (and `v`): the file open in the page. */
+/** `kind`: one library kind (page, doc, document, image, data, media, external, other); `tag`: one tag's key;
+    `linked`: relation target (`task:123`, `entity:...`); `writer`: actor id; `stale`/`archived`: flags;
+    `panel`: open external source beside the list; `upload`: task an upload lands on; `file` (and `v`/`vs`): open file or page. */
 export interface FilesSearch {
   kind?: string;
   tag?: string;
   q?: string;
+  linked?: string;
+  writer?: string;
+  stale?: 1;
+  archived?: 1;
+  panel?: string;
   upload?: string;
   file?: string;
   v?: number;
+  vs?: number;
 }
 export const filesSearch = (raw: Record<string, unknown>): FilesSearch =>
-  clean({ kind: str(raw.kind), tag: str(raw.tag), q: str(raw.q), upload: str(raw.upload), file: str(raw.file), v: num(raw.v) });
+  clean({
+    kind: str(raw.kind),
+    tag: str(raw.tag),
+    q: str(raw.q),
+    linked: str(raw.linked),
+    writer: str(raw.writer),
+    stale: flag(raw.stale),
+    archived: flag(raw.archived),
+    panel: str(raw.panel),
+    upload: str(raw.upload),
+    file: str(raw.file),
+    v: num(raw.v),
+    vs: num(raw.vs),
+  });
 
 /**
  * `skill` (a name) or `proposal` (an id) open in the page. `connect`: Connect Claude Code, `setup` for the steps or the

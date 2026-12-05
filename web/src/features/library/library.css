@@ -31,7 +31,12 @@
 .lib .row-ctx,.pnl .row-ctx{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm);padding-right:var(--s-4)}
 .lib .lrow .row-title{padding-right:var(--s-4)}
 .lib .frow{grid-template-columns:32px minmax(0,1fr) auto var(--av-sm) 52px}
+.lib .frow.has-star{grid-template-columns:32px minmax(0,1fr) auto 28px var(--av-sm) 52px}
 .lib .frow .row-title{color:inherit}
+.lib .star-btn{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-base);line-height:1;cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
+.lib .star-btn:hover{background:var(--hover);color:var(--ink)}
+.lib .star-btn.is-on{color:var(--ink)}
+.lib .star-slot{width:24px;height:24px;display:inline-block}
 /* the lead is 24 so a title starts at 8 + 24, on the section name's edge (parts.css .stage-head, 32) */
 .lib .drow,.lib .doc-cols{grid-template-columns:24px minmax(0,1fr) 208px 168px 52px}
 .lib .drow{--rule-from:32px}
