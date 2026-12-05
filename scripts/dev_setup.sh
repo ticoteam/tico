@@ -70,6 +70,14 @@ if ! { [ -f .venv/.dev-setup ] && [ "$(cat .venv/.dev-setup)" = "$py_stamp" ] &&
   printf '%s\n' "$py_stamp" > .venv/.dev-setup
   done_list+=(".venv ($(.venv/bin/python -c 'import platform; print(platform.python_version())'))")
 fi
+# The plan tests expect the images' SQLite planner (SQLITE_VERSION, docker/versions.env); an older one plans differently.
+sqlite_want=$(sed -n 's/^SQLITE_VERSION=//p' docker/versions.env)
+.venv/bin/python - "$sqlite_want" <<'PY' || say "warning: the plan tests (test_*_plan.py) may fail on this SQLite"
+import sqlite3, sys
+want = sys.argv[1]
+if sqlite3.sqlite_version_info < tuple(map(int, want.split("."))):
+    sys.exit(f"dev_setup: .venv's sqlite3 is SQLite {sqlite3.sqlite_version}; the images run {want} (docker/versions.env)")
+PY
 
 # 3. node_modules, from package-lock.json (Biome, tsc, esbuild and Playwright's scripts).
 # Node 22.18 is the first 22 that strips types by default (the .cts scripts); package.json engines says the same.

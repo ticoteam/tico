@@ -1,12 +1,27 @@
 #!/bin/sh
-# sqlite.sh build DEST | install SRC | check: the SQLite every image runs, at SQLITE_VERSION from docker/versions.env.
+# sqlite.sh build DEST | install SRC | tools DEST | use SRC | key | check: the SQLite every image runs, at SQLITE_VERSION
+# from docker/versions.env (the images mount it at /tmp/versions.env; CI names it in TICO_VERSIONS_ENV).
 #   build    download the amalgamation (refused unless it matches SQLITE_SHA3_256) and compile libsqlite3.so.0 into DEST
-#   install  put SRC/libsqlite3.so.0 in place of Debian's copy, the one Python's _sqlite3 links, then check
+#   install  images: put SRC/libsqlite3.so.0 in place of Debian's copy, the one Python's _sqlite3 links, then check
+#   tools    CI: put a patchelf in DEST beside the build (the runner's, or apt's), so a cached build needs no apt
+#   use      CI (.github/actions/sqlite): point only this Python's _sqlite3 at a copy of SRC/libsqlite3.so.0 beside it,
+#            with SRC/patchelf, leaving the runner's own SQLite (and /usr/bin/sqlite3) alone, then check
+#   key      the CI cache key of a build: OS release, CPU, this script and the SQLITE_* pin
 #   check    fail unless Python's sqlite3 reports SQLITE_VERSION with the features Tico uses
-# Debian's library stays diverted (dpkg-divert), so an apt install or upgrade later cannot put the old one back.
+# In the images Debian's library stays diverted (dpkg-divert), so an apt install or upgrade cannot put the old one back.
 set -eu
-# shellcheck disable=SC1091
-. /tmp/versions.env
+# The pin, read as KEY=VALUE lines (never sourced: this runs as root), and refused unless each value is well formed.
+versions=${TICO_VERSIONS_ENV:-/tmp/versions.env}
+[ -r "$versions" ] || { echo "sqlite.sh: no pin file $versions" >&2; exit 1; }
+pin() { sed -n "s/^$1=//p" "$versions" | head -n 1; }
+SQLITE_VERSION=$(pin SQLITE_VERSION)
+SQLITE_ID=$(pin SQLITE_ID)
+SQLITE_YEAR=$(pin SQLITE_YEAR)
+SQLITE_SHA3_256=$(pin SQLITE_SHA3_256)
+printf '%s %s %s %s\n' "$SQLITE_VERSION" "$SQLITE_ID" "$SQLITE_YEAR" "$SQLITE_SHA3_256" \
+  | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+ [0-9]{7} 20[0-9]{2} [0-9a-f]{64}' \
+  || { echo "sqlite.sh: $versions needs SQLITE_VERSION, SQLITE_ID, SQLITE_YEAR and SQLITE_SHA3_256" >&2; exit 1; }
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 case "$1" in
   build)
     dl=$(mktemp -d)
@@ -46,6 +61,37 @@ PY
       [ "$(readlink -f "$found")" = "$lib" ] || { echo "the loader still finds $found" >&2; exit 1; }
     done
     exec sh "$0" check ;;
+  tools)
+    command -v patchelf >/dev/null \
+      || { as_root apt-get update -qq && as_root apt-get install -y -qq --no-install-recommends patchelf; }
+    mkdir -p "$2"
+    install -m 0755 "$(command -v patchelf)" "$2/patchelf" ;;
+  use)
+    ext=$(python -c 'import _sqlite3; print(_sqlite3.__file__)')
+    dir=${ext%/*}
+    patchelf=$2/patchelf
+    sudo=''
+    [ -w "$dir" ] || [ "$(id -u)" = 0 ] || sudo=sudo
+    # Its own name, so no other copy of libsqlite3.so.0 (LD_LIBRARY_PATH, the loader cache) can stand in for it.
+    $sudo install -m 0644 "$2/libsqlite3.so.0" "$dir/libtico-sqlite3.so.0"
+    $sudo "$patchelf" --set-soname libtico-sqlite3.so.0 "$dir/libtico-sqlite3.so.0"
+    # $ORIGIN, for the loader: the extension's own folder (once, if a step runs again).
+    old=$("$patchelf" --print-rpath "$ext")
+    case ":$old:" in
+      *":\$ORIGIN:"*) rpath=$old ;;
+      *) rpath="\$ORIGIN${old:+:$old}" ;;
+    esac
+    $sudo "$patchelf" --replace-needed libsqlite3.so.0 libtico-sqlite3.so.0 --set-rpath "$rpath" "$ext"
+    needed=$("$patchelf" --print-needed "$ext")
+    if ! printf '%s\n' "$needed" | grep -qx libtico-sqlite3.so.0 || printf '%s\n' "$needed" | grep -qx libsqlite3.so.0; then
+      echo "sqlite.sh: $ext needs [$needed], not libtico-sqlite3.so.0 alone" >&2
+      exit 1
+    fi
+    exec sh "$0" check ;;
+  key)
+    os=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"')
+    hash=$({ cat "$0"; grep '^SQLITE_' "$versions"; } | sha256sum | cut -c1-16)
+    echo "tico-sqlite-$os-$(uname -m)-$hash" ;;
   check)
     python - "$SQLITE_VERSION" <<'PY'
 import sqlite3, sys
@@ -60,5 +106,5 @@ if missing:
 print(f"SQLite {want} ok")
 PY
     ;;
-  *) echo "usage: sqlite.sh build DEST | install SRC | check" >&2; exit 1 ;;
+  *) echo "usage: sqlite.sh build DEST | install SRC | tools DEST | use SRC | key | check" >&2; exit 1 ;;
 esac

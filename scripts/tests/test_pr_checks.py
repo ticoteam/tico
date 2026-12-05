@@ -1128,7 +1128,9 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     warm = yaml.safe_load((ROOT / ".github" / "workflows" / "pr-cache.yml").read_text())
 
     def caches(doc):
-        for job in doc["jobs"].values():
+        for name, job in doc["jobs"].items():
+            if doc is warm and name == "sqlite":
+                continue  # restored inside .github/actions/sqlite, on both CPUs (test_image_pins.py checks it)
             for step in job.get("steps", []):
                 uses, args = step.get("uses", ""), dict(step.get("with") or {})
                 # A restore-only step (actions/cache/restore, same pinned commit) restores what actions/cache saves.
