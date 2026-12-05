@@ -27,7 +27,13 @@ def sql(api, query, token):
 
 def test_null_preserves_visibility_and_only_managers_see_the_audience(api):
     fid, _ = promoted(api)
-    assert read(api, fid, 'ben-test').json()['page']['audience'] is None
+    assert read(api, fid, 'ben-test').json()['page']['audience'] == {
+        'everyone': True,
+        'people': [],
+        'teams': [],
+        'bots': [],
+    }
+    assert read(api, fid, 'ben-test').json()['page']['audience_mode'] == 'everyone'
     assert read(api, fid, 'cara-test').status_code == 200
     assert 'audience' not in read(api, fid, 'cara-test').json()['page']
     edit(api, fid, {'people': ['cara']}, token='cara-test', expected=403)
@@ -153,8 +159,10 @@ def test_new_versions_keep_audience_and_publish_can_replace_or_clear_it(api):
         json={'name': 'weekly.html', 'task': tid, 'text': HTML.decode(), 'audience': None},
         headers=headers(attempt['token']),
     )
-    assert r.status_code == 200, r.text
-    assert r.json()['page']['audience'] is None
+    assert r.status_code == 403, r.text
+    # A human maintainer can clear explicit access back to inherited (or open it explicitly).
+    cleared = edit(api, fid, None)
+    assert cleared['page']['audience'] is None
     assert read(api, fid, 'cara-test').status_code == 200
 
 
@@ -171,7 +179,7 @@ def test_access_changes_record_old_and_new_but_readers_never_get_the_names(api):
             c.execute("SELECT * FROM events WHERE target=? AND action='page.access_changed'", (fid,)).fetchone()
         )
         assert json.loads(activity[0]) == json.loads(event['detail'])
-        assert json.loads(event['detail'])['before'] is None
+        assert json.loads(event['detail'])['before'] == {'everyone': True, 'people': [], 'teams': [], 'bots': []}
         assert json.loads(event['detail'])['after']['people'] == ['cara']
     with api.app.state.store.read() as c:
         sent, cursor, reset, more = events.read(
@@ -213,8 +221,11 @@ def test_access_changes_record_old_and_new_but_readers_never_get_the_names(api):
 def test_audience_does_not_grant_inherited_access_or_constrain_managers(api):
     _, attempt = turn(api)
     fid = page(api, attempt).json()['page']['file_id']
+    # New pages in a private DM snapshot the DM's participants into Listed; outsiders cannot see them until shared.
+    assert read(api, fid, 'cara-test').status_code == 404
+    # A human page maintainer owns the page's explicit audience and can share it with Cara directly.
     edit(api, fid, {'people': ['cara']})
-    assert read(api, fid, 'cara-test').status_code == 404  # the chat is still private
+    assert read(api, fid, 'cara-test').status_code == 200
     assert read(api, fid, 'ben-test').status_code == 200
     assert read(api, fid, attempt['token']).status_code == 200
     assert sql(api, f"SELECT id FROM bot_files WHERE id='{fid}'", 'ben-test') == [[fid]]
@@ -223,6 +234,7 @@ def test_audience_does_not_grant_inherited_access_or_constrain_managers(api):
         == 1
     )
     edit(api, fid, {'everyone': False})
+    assert read(api, fid, 'cara-test').status_code == 404
     assert read(api, fid, 'ben-test').status_code == 200
     assert read(api, fid, attempt['token']).status_code == 200
 

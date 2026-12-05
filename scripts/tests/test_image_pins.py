@@ -121,6 +121,121 @@ def test_every_python_image_checks_its_sqlite_after_its_own_apt_installs():
             assert text.rindex('sqlite.sh check') > text.rindex('apt-get install'), name
 
 
+# Jobs that set Python up and never open a database, so they keep the runner's SQLite.
+NO_SQLITE_JOBS = {
+    ('pr-checks.yml', 'plan'),  # plans the test shards from git and timing files
+    ('flaky-tests.yml', 'detect'),  # reads workflow runs from the GitHub API
+    ('stale-pr-sweep.yml', 'keep'),  # reads and requeues pull requests
+    ('pr-cache.yml', 'python-browser'),  # fills the pip, venv, npm and browser caches
+}
+SQLITE_CACHE = '~/.cache/tico-sqlite'
+
+
+def test_every_ci_python_that_opens_a_database_runs_the_images_sqlite():
+    """A runner's Python links Ubuntu's SQLite (3.45.1 on 24.04), whose planner chose a full index scan where the
+    images' 3.54.1 seeks. Each job that sets Python up then runs .github/actions/sqlite, which links that Python's
+    _sqlite3 alone to the images' build. A job testing another commit (a candidate, a ref) takes the action and
+    script from the workflow's own commit, so a commit from before the action still gets it."""
+    import yaml
+
+    seen = set()
+    for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+        for name, job in (yaml.safe_load(path.read_text())['jobs'] or {}).items():
+            steps = job.get('steps') or []
+            setup = [i for i, step in enumerate(steps) if 'actions/setup-python@' in step.get('uses', '')]
+            if not setup:
+                continue
+            seen.add((path.name, name))
+            if (path.name, name) in NO_SQLITE_JOBS:
+                continue
+            uses = [step['uses'] for step in steps[setup[-1] + 1 :] if step.get('uses', '').endswith('/actions/sqlite')]
+            assert len(uses) == 1, (
+                f'{path.name} {name}: add `- uses: ./.github/actions/sqlite` after setup-python, or list the job '
+                'in NO_SQLITE_JOBS if it never opens a database'
+            )
+            refs = {
+                str((s.get('with') or {}).get('ref', '')) for s in steps if 'actions/checkout@' in s.get('uses', '')
+            }
+            if refs - {'', '${{ github.workflow_sha }}'}:
+                assert uses[0] == './validation-control/.github/actions/sqlite', f'{path.name} {name}'
+            sparse = [
+                s for s in steps if (s.get('with') or {}).get('sparse-checkout') and 'validation-control' in str(s)
+            ]
+            if sparse:  # the workflow's action and script only, removed before the job's own steps see the tree
+                at = next(i for i, s in enumerate(steps) if s.get('uses', '').endswith('/actions/sqlite'))
+                assert steps[at + 1].get('run') == 'rm -rf validation-control', f'{path.name} {name}'
+    assert NO_SQLITE_JOBS <= seen, sorted(NO_SQLITE_JOBS - seen)
+    action = (ROOT / '.github/actions/sqlite/action.yml').read_text()
+    assert 'SQLITE_SH: ${{ github.action_path }}/../../../docker/sqlite.sh' in action
+    assert '"$SQLITE_SH" build' in action and '"$SQLITE_SH" use' in action and '" install' not in action
+    assert '${TICO_VERSIONS_ENV:-/tmp/versions.env}' in SQLITE_SH
+    assert '. "$versions"' not in SQLITE_SH and '. "${TICO_VERSIONS_ENV' not in SQLITE_SH  # read, never sourced (root)
+
+
+@pytest.mark.parametrize(
+    'pin',
+    [
+        '',
+        'SQLITE_VERSION=3.54.1\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\n',
+        'SQLITE_VERSION=3.54\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\nSQLITE_SHA3_256=' + '0' * 64 + '\n',
+        'SQLITE_VERSION=$(id)\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\nSQLITE_SHA3_256=' + '0' * 64 + '\n',
+    ],
+)
+def test_sqlite_sh_refuses_a_pin_file_without_a_well_formed_pin(tmp_path, pin):
+    """An old commit's or a broken versions.env fails at once, naming the file, instead of yielding a cache key."""
+    import subprocess
+
+    versions = tmp_path / 'versions.env'
+    versions.write_text(pin)
+    out = subprocess.run(
+        ['sh', str(ROOT / 'docker/sqlite.sh'), 'key'],
+        env={'PATH': '/usr/bin:/bin', 'TICO_VERSIONS_ENV': str(versions)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 1 and not out.stdout, out
+    assert f'{versions} needs SQLITE_VERSION' in out.stderr
+
+
+@pytest.mark.skipif(not Path('/etc/os-release').exists(), reason='the cache key names a Linux release')
+def test_sqlite_sh_keys_a_build_by_os_cpu_script_and_pin():
+    import subprocess
+
+    out = subprocess.run(
+        ['sh', str(ROOT / 'docker/sqlite.sh'), 'key'],
+        env={'PATH': '/usr/bin:/bin', 'TICO_VERSIONS_ENV': str(ROOT / 'docker/versions.env')},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert re.fullmatch(r'tico-sqlite-[a-z0-9.]+-[a-z0-9_]+-[0-9a-f]{16}', out.stdout.strip())
+
+
+def test_only_mains_warmer_saves_the_sqlite_build_for_both_cpus():
+    """A restored library is loaded by every test process, so only pr-cache.yml's job on main writes the cache; every
+    other job restores only (a pull request or a dispatched run with its own commands could otherwise plant one)."""
+    import yaml
+
+    action = yaml.safe_load((ROOT / '.github/actions/sqlite/action.yml').read_text())
+    cached = [step for step in action['runs']['steps'] if 'actions/cache' in step.get('uses', '')]
+    assert [step['uses'].split('@')[0] for step in cached] == ['actions/cache/restore']
+    assert cached[0]['with']['path'] == SQLITE_CACHE
+    assert cached[0]['id'] == 'cache' and 'steps.cache.outputs.cache-hit' in str(action)  # a miss starts clean
+    savers = []
+    for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+        for name, job in (yaml.safe_load(path.read_text())['jobs'] or {}).items():
+            for step in job.get('steps') or []:
+                uses, args = step.get('uses', ''), step.get('with') or {}
+                if 'actions/cache' in uses and args.get('path') == SQLITE_CACHE:
+                    if 'actions/cache/restore@' not in uses:
+                        savers.append((path.name, name, uses.split('@')[0]))
+                        warm = job
+    assert savers == [('pr-cache.yml', 'sqlite', 'actions/cache/save')], savers
+    assert set(warm['strategy']['matrix']['runner']) == {'ubuntu-24.04', 'ubuntu-24.04-arm'}
+
+
 def test_packages_built_in_the_venv_stage_get_their_headers_and_runtime_library():
     venv = stage('venv')
     for package, headers in BUILT_IN_THE_VENV_STAGE.items():

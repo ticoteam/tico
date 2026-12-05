@@ -41,11 +41,37 @@ class PageAppAccess(TypedDict):
 
 
 @answer
+class PageContainer(TypedDict):
+    kind: Literal["task", "conversation", "bot"]
+    id: str
+    label: str
+
+
+@answer
+class PageShareAdded(TypedDict):
+    people: list[str]
+    teams: list[str]
+    bots: list[str]
+
+
+@answer
+class PageShareOffer(TypedDict):
+    target: str
+    missing_count: int
+    can_share: bool
+    can_request_access: bool
+
+
+@answer
 class Page(TypedDict):
     audience: NotRequired[AccessAudience | None]
     """Only returned to managers on a single page read or write; null inherits where it is filed"""
+    audience_mode: NotRequired[Literal["inherit", "everyone", "listed"]]
+    """How this page's access works: inherit (Same as <container>), everyone, or listed"""
+    audience_container: NotRequired[PageContainer | None]
+    """Present when audience_mode is inherit: the container whose audience this pre-migration page follows"""
     restricted: NotRequired[bool]
-    """Only returned to managers, including on lists and cards"""
+    """Only returned to managers, including on lists and cards; true only for explicit Listed pages"""
     links: NotRequired[list[PageLinkView]]
     writers: NotRequired[list[PageWriter]]
     may_write: NotRequired[bool]
@@ -90,8 +116,40 @@ class PageShown(TypedDict):
     page: Page
     can_manage: NotRequired[bool]
     can_delete: NotRequired[bool]
+    can_share: NotRequired[bool]
+    can_convert: NotRequired[bool]
+    can_request_access: NotRequired[bool]
+    share_offer: NotRequired[PageShareOffer | None]
     pinned: NotRequired[list[PagePin]]
     """The places it is pinned that the caller may open"""
+
+
+@answer
+class PageConverted(TypedDict):
+    page: Page
+    converted: bool
+    can_manage: bool
+    can_share: bool
+    can_convert: bool
+    can_request_access: bool
+
+
+@answer
+class PageShared(TypedDict):
+    page: Page
+    target: str
+    added: PageShareAdded
+    can_manage: bool
+    can_share: bool
+    can_convert: bool
+    can_request_access: bool
+
+
+@answer
+class PageAccessRequested(TypedDict):
+    requested: bool
+    can_share: bool
+    can_request_access: bool
 
 
 @answer

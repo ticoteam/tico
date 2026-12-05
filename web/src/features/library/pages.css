@@ -67,3 +67,11 @@
   margin: var(--s-3) 0 0;
   padding: 0;
 }
+
+.page-audience-convert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-top: var(--s-3);
+}

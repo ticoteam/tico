@@ -1033,7 +1033,9 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             return gone
         who, row, v, page = checked
         kit = v["page_kit"]
-        restricted = bool(page and page["audience"] is not None)
+        from . import page_access
+
+        restricted = bool(page and page_access.is_restricted_audience(page["audience"]))
         mime = (v["mime"] or "").split(";", 1)[0].strip().lower()
         kind = kind_of(mime, v["size"])
         # An app version is sealed and never the shared hosted copy; only the current one gets its bridge and key.
