@@ -83,7 +83,7 @@ class BotSetup:
         still set up, with the installation's names and no company page worth reading yet.
         """
         try:
-            record = self.client.get("onboarding")
+            record = self.client.get("setup")
         except Exception:
             return {}
         return record if isinstance(record, dict) else {}

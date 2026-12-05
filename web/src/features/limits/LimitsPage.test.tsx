@@ -93,8 +93,15 @@ function catalogFixture(overrides: Partial<LimitsCatalog> = {}): LimitsCatalog {
           window_label: 'Sliding window',
           behavior: 'waits',
           behavior_label: 'waits',
-          can_edit: false,
-          target: null,
+          can_edit: true,
+          target: 'pace_override',
+          action: 'task.auto_run',
+          scope_id: 'company',
+          origin: 'default',
+          windows: [
+            { window: 'min', label: 'Minute', ceiling: 2, default_ceiling: 2, origin: 'default', revision: 0 },
+            { window: 'hr', label: 'Hour', ceiling: 8, default_ceiling: 8, origin: 'default', revision: 0 },
+          ],
         },
       ],
     },
@@ -282,5 +289,43 @@ describe('LimitsPage', () => {
     // Safety net release error displays the server detail in a failure toast instead of unhandled rejection.
     fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
     expect(await screen.findByText('Only an owner or an admin may release this hold')).toBeTruthy();
+  });
+
+  it('opens the Pace override drawer, warns on 0, and saves via pace_override', async () => {
+    const data = catalogFixture({ active: [] });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (method !== 'GET') sent.push({ url: String(url), method, body });
+      if (String(url).includes('/api/v2/limits')) {
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    show(<LimitsPage search={{}} />);
+    expect(await screen.findByText('Automatic task runs')).toBeTruthy();
+    // Second Change button is Automatic task runs (first is AI runs default).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[1]!);
+    const input = await screen.findByLabelText('Maximum per minute');
+    fireEvent.change(input, { target: { value: '0' } });
+    expect(await screen.findByText('Use No limit instead')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(
+        sent.some(
+          (s) =>
+            s.method === 'PATCH' &&
+            (s.body as Record<string, unknown>)?.target === 'pace_override' &&
+            (s.body as Record<string, unknown>)?.action === 'task.auto_run' &&
+            (s.body as Record<string, unknown>)?.count === 5,
+        ),
+      ).toBe(true),
+    );
   });
 });

@@ -59,11 +59,15 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   })();
   const activeEdit = editing ?? deepLinkEdit;
 
-  const doReleaseRunaway = async (botSlug: string, label: string, busyKey: string) => {
+  const doReleaseRunaway = async (botSlug: string, label: string, busyKey: string, holdId?: string | null) => {
     setBusyId(busyKey);
     try {
-      await releaseRunaway(botSlug, scope);
-      toast({ text: `Released ${label}`, kind: 'done' });
+      const res = await releaseRunaway(botSlug, scope, holdId);
+      toast(
+        res.released
+          ? { text: `Released ${label}`, kind: 'done' }
+          : { text: `${label} hold was already cleared or replaced` },
+      );
     } catch (err) {
       toast({ text: err instanceof Error && err.message ? err.message : 'Could not release', kind: 'failed' });
     } finally {
@@ -90,7 +94,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   const onActiveAction = async (item: LimitActiveItem) => {
     if (!data) return;
     if (item.action_kind === 'release_runaway' && item.scope_id) {
-      await doReleaseRunaway(item.scope_id, item.subject_name, item.id);
+      await doReleaseRunaway(item.scope_id, item.subject_name, item.id, item.hold_id);
       return;
     }
     if (item.action_kind === 'resume_company') {
@@ -271,7 +275,10 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                   <div key={row.id}>
                     <div className="lim-row">
                       <div className="lim-col-name">
-                        <div className="lim-title">{row.title}</div>
+                        <div className="lim-title">
+                          {row.title}
+                          {row.origin && row.origin !== 'default' && originTag(row.origin, showOrigins || row.origin === 'company')}
+                        </div>
                         <div className="lim-desc">{row.subtitle}</div>
                       </div>
                       <div className="lim-val lim-col-val">{row.summary}</div>
@@ -285,6 +292,14 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                             onClick={() => setEditing({ kind: 'task_cap' })}
                           >
                             {row.pairs && row.pairs.length > 0 ? 'Add' : 'Set'}
+                          </Button>
+                        ) : row.can_edit && row.target === 'pace_override' ? (
+                          <Button
+                            className="btn-sm"
+                            variant="quiet"
+                            onClick={() => setEditing({ kind: 'pace', row })}
+                          >
+                            Change
                           </Button>
                         ) : null}
                       </div>
@@ -345,7 +360,9 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                         <Button
                           className="btn-sm"
                           busy={busyId === `safety:${data.scope.id}`}
-                          onClick={() => void doReleaseRunaway(data.scope.id, data.scope.label, `safety:${data.scope.id}`)}
+                          onClick={() =>
+                            void doReleaseRunaway(data.scope.id, data.scope.label, `safety:${data.scope.id}`, data.safety.hold_id)
+                          }
                         >
                           Release incident
                         </Button>

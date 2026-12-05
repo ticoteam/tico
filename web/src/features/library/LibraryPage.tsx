@@ -1,5 +1,5 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { useLocation, useRouter } from '@tanstack/react-router';
+import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { ApiError } from '@/api/client';
 import type { PageShown } from '@/api/schema';
@@ -152,6 +152,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         }
         more={
           <PageMenu
+            id={id}
             data={data}
             compare={before.map((v) => v.version)}
             retryHistory={history.isError ? () => void history.refetch() : undefined}
@@ -210,8 +211,9 @@ function VersionPick({ id, versions, version, onVersion }: { id: string; version
 }
 
 function PageMenu({
-  data, compare, retryHistory, onOpen, onCompare, onLatest, onCloseChanges,
+  id, data, compare, retryHistory, onOpen, onCompare, onLatest, onCloseChanges,
 }: {
+  id: string;
   data: PageShown;
   compare: number[];
   retryHistory?: () => void;
@@ -222,12 +224,14 @@ function PageMenu({
   onCloseChanges?: () => void;
 }) {
   const { page } = data;
+  const navigate = useNavigate();
   return (
     <Menu trigger={<IconButton icon="more" label="Page actions" />}>
       {onLatest && <MenuItem label="Latest" onSelect={onLatest} />}
       {onCloseChanges && <MenuItem label="Close changes" onSelect={onCloseChanges} />}
       {(onLatest || onCloseChanges) && <MenuRule />}
       {data.can_manage && <MenuItem label="Who can see it" onSelect={() => onOpen('access')} />}
+      <MenuItem label="Manage in Permissions" icon="lock" onSelect={() => void navigate({ to: '/permissions', search: { tab: 'resources', kind: 'page', id } })} />
       {retryHistory && <MenuItem label="Reload version history" icon="refresh" onSelect={retryHistory} />}
       {compare.length === 1 && <MenuItem label="What’s changed" icon="refresh" onSelect={() => onCompare(compare[0]!)} />}
       {compare.length > 1 && (

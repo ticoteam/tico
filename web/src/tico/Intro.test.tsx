@@ -297,6 +297,7 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   // operational caps, blockers, and safety net are self-explanatory in place
   'limits.tsx': ['/limits', null],
   'needs-you.tsx': ['/needs-you', 'needs-you'],
+  'permissions.tsx': ['/permissions', 'permissions'],
   'roadmap.tsx': ['/roadmap', 'roadmap'],
   'settings.$section.tsx': ['/settings/agents', 'settings'],
   'settings.index.tsx': ['/settings', 'settings'],

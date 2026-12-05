@@ -66,9 +66,9 @@ class FakeClient:
         self.seen.append(path)
         if path == "config":
             return dict(CONFIG)
-        if path == "onboarding":
+        if path == "setup":
             if self.record is None:
-                raise APIError("not_found", "This server has no onboarding", 404, False)
+                raise APIError("not_found", "This server has no setup record", 404, False)
             return dict(self.record)
         raise APIError("not_found", path, 404, False)
 

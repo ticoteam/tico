@@ -8,7 +8,7 @@ import json
 import pytest
 
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (api is a fixture)
-from backend.tests.helpers.redesign_migration import db, first_start
+from backend.tests.helpers.redesign_migration import add_wake_rules, wake_rule
 
 STAGES = ["Ready", "QA/PR Rejected"]
 
@@ -30,28 +30,15 @@ def stage_id(pipe, name):
 
 
 def convert(api, pipe, rules):
-    """Write wake rules the old way, naming a stage each, and run the cutover that moves them into a What wakes
-    automation (as an install's rules move at upgrade)."""
-    with db(api).transaction() as c:
-        for position, (rid, stage) in enumerate(rules):
-            c.execute(
-                "INSERT INTO rules(id,scope_kind,scope_id,event,condition,then_outcome,params,enabled,position,"
-                "created_by,created_at,updated_at,revision) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,1)",
-                (
-                    rid,
-                    "pipeline",
-                    pipe["id"],
-                    "task_turn",
-                    json.dumps({"stage": stage}),
-                    "wake",
-                    "{}",
-                    position,
-                    "human:ana",
-                    "2026-10-01T00:00:00Z",
-                    "2026-10-01T00:00:00Z",
-                ),
-            )
-    first_start(api)
+    """Wake rules naming a stage each, in the pipeline's What wakes automation."""
+    add_wake_rules(
+        api,
+        ("pipeline", pipe["id"]),
+        [
+            wake_rule(rid, ("pipeline", pipe["id"]), "task_turn", condition=json.dumps({"stage": stage}), position=n)
+            for n, (rid, stage) in enumerate(rules)
+        ],
+    )
 
 
 def wake_id(api, pipe):

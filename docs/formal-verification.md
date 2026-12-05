@@ -66,6 +66,7 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `DocsOptimisticLockAndSync` | `backend/docs.py` edit; `web/src/features/library/queries.ts` saveDoc; `web/src/data/optimistic.ts` write | NoLostUpdate, NoSpuriousConflict, PendingEditsShown, NoConfirmedRollback, VersionsListFresh, NoCrossSessionData |
 | `PageVerdictsAndDocAttachments` | `backend/page_verdicts.py` owe, run; `backend/task_pages.py` attach, submit; `backend/file_library.py` purge_rows | NoStalledVerdict, NoGhostWaiter |
 | `MonitorLifecycle` | `backend/monitor_core.py`, `backend/monitor_actions.py`, `backend/limits.py`, `backend/turn_budgets.py`, `backend/org_rule_check.py`, `backend/rules.py`, `backend/stage_skips.py`, `backend/stage_rules.py`, `backend/task_verdicts.py`, `backend/task_engine.py` | NoSilentDrop, NoStaleMonitorAction, LimitHoldImpliesDeferred, MoveForwardNeverPassesPersonOK |
+| `LimitsOverridesAndRelease` | `backend/limits.py` set_override, clear_override, defer_job, readmit_raised, readmit_due; `backend/turn_budgets.py` release (via `/api/v2/limits/release`) | NoAbaOverwrite, NoStaleRunawayRelease, NoCrossHoldUnhold, HoldStaysOpenWhileJobsHeld, OverflowPreservesRaisedAttribution |
 
 Each spec's header names the function every action stands for, and what the model leaves out. The fixes the
 `ApplyFixes = TRUE` side describes land in their own pull requests; until one does, that model describes the design the

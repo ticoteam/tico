@@ -44,7 +44,7 @@ from backend.tests.helpers.live_meetings import live  # noqa: F401
 from backend.tests.helpers.new_bot_flows import create_bot
 from backend.tests.helpers.credentials import setup as credential_setup
 from backend.tests.helpers.company import company_store
-from backend.tests.helpers.model_subscriptions import TOKEN, add, codex_file, company, give, machine, on, pick
+from backend.tests.helpers.model_subscriptions import TOKEN, add, codex_file, company, machine, on, pick
 from backend.tests.helpers.models_preset import connected, on_tico
 from scripts import check_wire_contract
 
@@ -273,16 +273,15 @@ def test_in_a_one_to_one_call_the_bot_answers_every_question_aloud_one_at_a_time
     assert _states(meet, call_id) == [("ops", "listening", None)]
 
 
-def test_a_one_to_one_call_can_answer_a_queued_question_using_its_computer_binding(meet):
+def test_a_one_to_one_call_can_answer_a_queued_question_with_its_turns_own_payer(meet):
     cid = _dm(meet)
     call = start_call(meet, cid, bots=["ops"])
     _speak(meet, call["id"], 0)
     [turn] = _turns(meet, call["meeting_id"])
-    worker = _machine(meet, "ops", resident=True, legacy=True)
+    worker = _machine(meet, "ops", resident=True)
     attempt = _claim(meet, worker, "ops")
     assert attempt["message"]["refs"]["live_meeting"]["turn_id"] == turn["id"]
-    [sent] = get(meet, "credential-runtime", attempt["token"])["subscriptions"]
-    assert sent["value"] == TOKEN and attempt["subscriptions"][0]["source"] == "computer"
+    assert attempt["attempt_credential"]["value"] == TOKEN and attempt["subscriptions"][0]["source"] == "agent"
     reply = "I can take the reliability review."
     _complete(meet, worker, attempt, reply)
     assert reply in thread_texts(meet, cid)
@@ -477,9 +476,8 @@ def test_each_voice_turn_logs_one_timing_line_with_no_words_in_it(meet, monkeypa
     )
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["per-attempt-payer", "computer-binding"])
-def test_call_warms_one_subscription_run_and_speaks_before_the_final_reply(meet, monkeypatch, caplog, legacy):
-    worker = _machine(meet, "ops", resident=True, signed_in=False, legacy=legacy)
+def test_call_warms_one_subscription_run_and_speaks_before_the_final_reply(meet, monkeypatch, caplog):
+    worker = _machine(meet, "ops", resident=True, signed_in=False)
     token = worker["token"]
     cid = _dm(meet)
     call = start_call(meet, cid)
@@ -488,9 +486,6 @@ def test_call_warms_one_subscription_run_and_speaks_before_the_final_reply(meet,
     path = f"attempts/{attempt['id']}"
     assert attempt["config"]["model"] == "claude-sonnet-5-5"
     assert len(attempt["subscriptions"]) == 1 and attempt["gateway"] is False
-    if legacy:
-        [sent] = get(meet, "credential-runtime", attempt["token"])["subscriptions"]
-        assert sent["value"] == TOKEN and attempt["subscriptions"][0]["source"] == "computer"
     assert post(meet, f"{path}/inputs", {}, token)["call_voice"] == {"closed": False}
     heard = threading.Event()
     media = meet.app.state.call_media
@@ -793,7 +788,7 @@ def test_pending_resident_question_moves_to_legacy_once_when_runner_loses_capabi
         {
             "version": "test",
             "platform": "test",
-            "capabilities": ["model_subscriptions_v1", "private_lanes_v1"],
+            "capabilities": ["model_subscriptions_v1", "private_lanes_v1", PAYER_CAPABILITY],
             "readiness": {
                 "schema_version": 1,
                 "runtimes": {"claude": {"installed": True, "authenticated": "missing"}},
@@ -802,8 +797,6 @@ def test_pending_resident_question_moves_to_legacy_once_when_runner_loses_capabi
         },
         token=worker["token"],
     )
-    sid = get(meet, "bots/ops/subscriptions")["subscriptions"]["claude"]["subscription_id"]
-    give(meet, worker, "claude", sid)  # an older runner can still carry the exact selected plan
     attempt = _claim(meet, worker, "ops")
     assert attempt["message"]["refs"]["live_meeting"]["turn_id"] == turn["id"]
     prep = post(meet, "jobs/claim", {"bot": "ops"}, worker["token"])["attempt"]
@@ -1937,20 +1930,15 @@ def _speak(api, call_id, start_ms, text=None):
             call_media.transcribe = call_media_transcribe
 
 
-def _machine(api, bot, *, resident=False, subscription=True, label="Test Mac", signed_in=True, legacy=False):
+def _machine(api, bot, *, resident=False, subscription=True, label="Test Mac", signed_in=True):
     credential_setup(api)
     company(api)
     default = get(api, "providers")["default"]
     on(api, bot, default["runtime"], default["model"])
     caps = RESIDENT_CAPS if resident else VOICE_CAPS
-    if legacy:
-        caps = tuple(cap for cap in caps if cap != PAYER_CAPABILITY)
-    worker = machine(api, signed_in=signed_in and not legacy, bot=bot, caps=caps, label=label)
+    worker = machine(api, signed_in=signed_in, bot=bot, caps=caps, label=label)
     if subscription:
-        sid = add(api, name=label)["id"]
-        if legacy:
-            give(api, worker, default["runtime"], sid)
-        pick(api, bot, default["runtime"], sid)
+        pick(api, bot, default["runtime"], add(api, name=label)["id"])
     return worker
 
 

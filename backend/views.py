@@ -1092,7 +1092,6 @@ def employees(request: Request, deps: Injected):
 
 
 @router.get("/api/humans")
-@router.get("/api/people", deprecated=True)  # rc.1 Letters list (ui/app/inboxes-letters.ts)
 def people(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
@@ -1196,13 +1195,6 @@ def person_photo(request: Request, pid: str, deps: Injected):
         if row.get("photo"):
             return RedirectResponse(row["photo"], status_code=302, headers={"Cache-Control": "private, max-age=86400"})
         raise Problem("not_found", "No photo", 404)
-
-
-@router.get("/api/issues")
-def legacy_issues(request: Request):
-    human_only(request.state.identity)
-    # The local app already retired GitHub Issues; shared tasks are at /api/v2/tasks.
-    return []
 
 
 @router.get("/api/v2/operations")

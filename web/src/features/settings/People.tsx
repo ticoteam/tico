@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
@@ -122,6 +123,11 @@ export function Joining({ v }: { v: AccessFull }) {
             </span>
           </Line>
         )}
+        <Line label="Permissions" target="setting:permissions-link">
+          <Link to="/permissions" search={{ tab: 'rules' }}>
+            Manage in Permissions
+          </Link>
+        </Line>
       </Facts>
       <Dialog
         open={asking}

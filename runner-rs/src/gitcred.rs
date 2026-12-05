@@ -63,14 +63,12 @@ fn expiry(values: &[&Value]) -> f64 {
 /// POST github/token, reusing an answer held while every token in it has the purpose's margin left.
 pub struct TokenCache {
     held: Mutex<HashMap<String, (f64, Value)>>,
-    legacy_purpose: Mutex<bool>,
 }
 
 impl TokenCache {
     pub fn new() -> TokenCache {
         TokenCache {
             held: Mutex::new(HashMap::new()),
-            legacy_purpose: Mutex::new(false),
         }
     }
 
@@ -110,47 +108,11 @@ impl TokenCache {
         Ok(granted)
     }
 
-    /// The git-purpose token, asking an older server without `purpose` once it refused the field.
+    /// The git-purpose token.
     pub async fn git(&self, client: &Client, bot: &str) -> Result<Value, ApiError> {
-        if *self.legacy_purpose.lock().unwrap() {
-            return self.get(client, json!({"bot": bot})).await;
-        }
-        match self
-            .get(client, json!({"bot": bot, "purpose": "git"}))
+        self.get(client, json!({"bot": bot, "purpose": "git"}))
             .await
-        {
-            Err(e) if rejects_purpose(&e) => {
-                *self.legacy_purpose.lock().unwrap() = true;
-                self.get(client, json!({"bot": bot})).await
-            }
-            other => other,
-        }
     }
-}
-
-fn rejects_purpose(e: &ApiError) -> bool {
-    if e.status != 422
-        || ![
-            "validation",
-            "validation_error",
-            "unknown_field",
-            "extra_forbidden",
-        ]
-        .contains(&e.code.to_lowercase().as_str())
-    {
-        return false;
-    }
-    let d = e.detail.to_lowercase();
-    d.contains("purpose")
-        && [
-            "extra input",
-            "extra field",
-            "unknown field",
-            "unexpected field",
-            "extra_forbidden",
-        ]
-        .iter()
-        .any(|m| d.contains(m))
 }
 
 /// Old servers have one token; new ones have authoritative repository groups.

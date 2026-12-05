@@ -115,7 +115,7 @@ Do it yourself, as the requester; the server decides and a refusal names who can
 - Slack channels: "let the Setup bot read #customer_success" is `tico slack channel add '#customer_success' --reader <bot>`,
   then say so in one line. Only an owner or admin may do it, so a member is told who to ask.
 - Inbox bots may share any Computer. A Computer kept for inbox bots refuses other bots. To change that when asked:
-  `tico api POST runners/<id>/inbox-only '{"enabled": false}'` (or `true` to keep one for them).
+  `tico api POST computers/<id>/inbox-only '{"enabled": false}'` (or `true` to keep one for them).
 - Freeing task worktrees for a person: `tico api DELETE tasks/<task>/links/<link>` as them asks the computer to remove that
   worktree once its bot is idle. Check its open pull requests first. Do not leave it open just because its requester is a
   bot or the system.

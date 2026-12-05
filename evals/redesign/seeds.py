@@ -766,7 +766,7 @@ def tools(world):
 def assistant(world):
     """The Assistant (bot assistant) on the install, as onboarding makes it, and the template routines it has never had: its
     daily sweep (backend/onboarding.py ensure_builtin_routines, the same call as the startup path). Dana owns it, so her
-    Automations list shows the sweep; the routine is an automation at once (redesign_migration.adopt)."""
+    Automations list shows the sweep; the routine is an automation at once (routines.create)."""
     from backend import bot_settings as BS
     from .harness import DANA_ID
 

@@ -283,9 +283,9 @@ PERSON = [
         (None, r"/api/v2/triggers/[^/]+/signing"),
         (None, r"/api/v2/webhooks/[^/]+/rotate"),
         (None, r"/api/v2/hooks/wake-url"),
-        ("POST", r"/api/v2/access/(people|humans)/[^/]+/password"),
+        ("POST", r"/api/v2/access/humans/[^/]+/password"),
         (None, r"/api/v2/setup/company/people/[^/]+/invite"),
-        (None, r"/api/v2/access/(humans|people)/[^/]+/invite"),
+        (None, r"/api/v2/access/humans/[^/]+/invite"),
         (None, r"/api/v2/runner-credential-(migration|imports)(/.*)?"),
         # A sign-in to an outside account or a computer's: OAuth, single sign-on, a live browser, a model login.
         (None, r"/api/v2/oauth(/.*)?"),
@@ -314,7 +314,7 @@ PERSON = [
         # Irreversible for the whole company: its owner, a person or team deleted, its server connection or storage, and
         # the routes whose handler takes only the person's own tap.
         (None, r"/api/v2/access/owner(/.*)?"),
-        ("DELETE", r"/api/v2/(people|humans|teams|groups)/[^/]+"),
+        ("DELETE", r"/api/v2/(humans|teams|groups)/[^/]+"),
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
@@ -333,7 +333,7 @@ PERSON = [
 NEVER = PERSON
 # Making someone an Admin or not (an owner's own change, backend/access_routes.py) is the person's too.
 ROLE_FIELDS = ("role", "bot_admin")
-_PERSON_EDIT = re.compile(r"/api/v2/access/(humans|people)/[^/]+")
+_PERSON_EDIT = re.compile(r"/api/v2/access/humans/[^/]+")
 # "card": a send outside the company as the person, or money spent past its caps. The turn puts it on a Confirm card
 # and the person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
 CARD = [
@@ -769,7 +769,7 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/bots/[^/]+/(archive|definition|owners|co-owners|updates|goals)"),
         ("POST", r"/api/v2/bots/[^/]+/(assignment|placement)"),
         ("POST", r"/api/v2/credentials/[^/]+/grants"),
-        ("POST", r"/api/v2/(?:people|humans)/[^/]+"),
+        ("POST", r"/api/v2/humans/[^/]+"),
         ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
         ("PUT", r"/api/v2/providers"),
         ("PATCH", r"/api/v2/files/[^/]+"),
@@ -812,7 +812,7 @@ _PROPOSABLE_AGENT_OPS = [
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
-        ("DELETE", r"/api/v2/(?:people|humans)/[^/]+"),
+        ("DELETE", r"/api/v2/humans/[^/]+"),
         ("POST", r"/api/v2/settings/turn-levels"),
         ("POST", r"/api/v2/me/tokens/[^/]+/revoke"),
         ("POST", r"/api/v2/bots/[^/]+/budget"),
@@ -1146,7 +1146,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/automations/([^/]+)/versions/(\d+)", lambda g: f"Delete version {g[1]} of " + automation(c, g[0])),
         (
-            r"/api/v2/(?:people|humans)/([^/]+)",
+            r"/api/v2/humans/([^/]+)",
             lambda g: (
                 f"Delete {who('human:' + g[0])} from the team for good"
                 if method == "DELETE"
@@ -1154,7 +1154,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             ),
         ),
         (
-            r"/api/v2/access/(?:people|humans)",
+            r"/api/v2/access/humans",
             lambda g: (
                 f"Add {body.get('name') or body.get('email', '')} ({body.get('email', '')}) "
                 "to the roster, and let them sign in"

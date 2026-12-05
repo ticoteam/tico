@@ -47,6 +47,8 @@ KEYS = ("turns_per_hour", "turns_per_day")
 DEFAULTS = {"turns_per_hour": 300, "turns_per_day": 2500}
 WINDOWS = (("hour", "turns_per_hour", 3600, "hour"), ("day", "turns_per_day", 86400, "day"))
 TEAM_KEY = "turn-budget-defaults"
+RUNAWAY_ACTION = "runaway"
+_KEY_TO_WINDOW = {"turns_per_hour": "hr", "turns_per_day": "day"}
 
 
 class BotBudget(Contract):
@@ -74,11 +76,14 @@ def _whole(value):
 
 
 def team(c):
-    """The team defaults: what the owner or an admin saved, over DEFAULTS."""
-    from .repositories import metadata
-
-    stored = metadata(c, TEAM_KEY)
-    return {key: (_whole(stored.get(key)) if _whole(stored.get(key)) is not None else DEFAULTS[key]) for key in KEYS}
+    """The team defaults: stored in `limit_overrides` under ('company', 'runaway'), over DEFAULTS."""
+    rows = RL.get_overrides(c, "company", RUNAWAY_ACTION)
+    out = {}
+    for key in KEYS:
+        win = _KEY_TO_WINDOW[key]
+        val = _whole(rows[win]["ceiling"]) if win in rows else None
+        out[key] = val if val is not None else DEFAULTS[key]
+    return out
 
 
 def own(declared):
@@ -87,10 +92,51 @@ def own(declared):
     return {key: _whole(declared.get(key)) for key in KEYS}
 
 
-def limits(c, declared):
-    """The limits in force for a bot with this config: its own value, else the team's. 0 is no limit."""
-    mine, shared = own(declared), team(c)
+def own_for_bot(c, bot, declared=None):
+    """The bot's own runaway overrides from `limit_overrides` ('bot:<slug>', 'runaway'), falling back to `declared`."""
+    rows = RL.get_overrides(c, scope(bot), RUNAWAY_ACTION)
+    fallback = own(declared) if declared is not None else {key: None for key in KEYS}
+    out = {}
+    for key in KEYS:
+        win = _KEY_TO_WINDOW[key]
+        if win in rows:
+            out[key] = _whole(rows[win]["ceiling"])
+        else:
+            out[key] = fallback[key]
+    return out
+
+
+def limits(c, declared, *, bot=None):
+    """The limits in force for a bot: its own override (`limit_overrides` / declared), else the team's. 0 is no limit."""
+    mine = own_for_bot(c, bot, declared) if bot else own(declared)
+    shared = team(c)
     return {key: mine[key] if mine[key] is not None else shared[key] for key in KEYS}
+
+
+def sync_team_overrides(c, values, actor):
+    """Mirror legacy `turn-budget-defaults` writes (e.g. startup cutover) into `limit_overrides`."""
+    for key in KEYS:
+        if key not in (values or {}):
+            continue
+        win = _KEY_TO_WINDOW[key]
+        val = values[key]
+        if val is None:
+            RL.clear_override(c, "company", RUNAWAY_ACTION, win, actor=actor)
+        else:
+            RL.set_override(c, "company", RUNAWAY_ACTION, win, int(val), actor)
+
+
+def sync_bot_overrides(c, bot, values, actor):
+    """Mirror legacy `bot_settings` runaway writes (e.g. startup cutover) into `limit_overrides`."""
+    for key in KEYS:
+        if key not in (values or {}):
+            continue
+        win = _KEY_TO_WINDOW[key]
+        val = values[key]
+        if val is None:
+            RL.clear_override(c, scope(bot), RUNAWAY_ACTION, win, actor=actor)
+        else:
+            RL.set_override(c, scope(bot), RUNAWAY_ACTION, win, int(val), actor)
 
 
 # The bot's last release from a budget hold: its count starts over there.
@@ -130,7 +176,6 @@ def charge(c, job, message, attempt_id, task_id=None, now_ms=None):
         attempt_id,
         wants,
         person=person,
-        overrides={RUN: {"hr": 0, "day": 0}},
         now_ms=now_ms,
     )
 
@@ -142,6 +187,7 @@ def _shape(row):
         return {}
     details = _declared(row["details"])
     return {
+        "hold_id": str(row["id"]),
         "bot": row["holdable_id"],
         "held_at": row["created_at"],
         "window": details.get("window") or "hour",
@@ -189,7 +235,7 @@ def enforce(c, settings, job, message, now=None):
     declared = _declared(row["config"] if row else None)
     # The team's defaults are read here: one failure there is every bot's, not this one's.
     with shared_check("team"):
-        cap = limits(c, declared)
+        cap = limits(c, declared, bot=bot)
     now = now or H.now()
     seen = counts(c, bot, now)
     for window, key, _, _ in WINDOWS:
@@ -265,9 +311,14 @@ def words(c, bot):
     return get(c, bot).get("reason") or ""
 
 
-def release(c, actor, bot, how=None):
+def release(c, actor, bot, how=None, *, hold_id=None):
     """Lift the hold; the count starts over from now. `how` is "raised" for a budget raised above the count, else a
-    person's (or a bot's, Agent Ops') release. Answers whether the bot was held."""
+    person's (or a bot's, Agent Ops') release. When `hold_id` is passed, only releases if the currently open runaway
+    hold matches `hold_id` so a stale UI click never releases a newer incident. Answers whether the bot was held."""
+    if hold_id is not None:
+        current = holds.get(c, holds.RUNAWAY, "bot", bot)
+        if not current or str(current["id"]) != str(hold_id):
+            return False
     ended = holds.release(
         c,
         holds.RUNAWAY,
@@ -299,8 +350,8 @@ def view(c, bot, config):
     now = H.now()
     return {
         "bot": bot,
-        **limits(c, declared),
-        "own": own(declared),
+        **limits(c, declared, bot=bot),
+        "own": own_for_bot(c, bot, declared),
         "team": team(c),
         "runs": counts(c, bot, now),
         "held": (
@@ -338,13 +389,16 @@ def set_bot(admin, c, who, bot, body, undo_change_id=None):
     from .store import encode
 
     declared = _declared(config["config"])
-    before = own(declared)
+    before = own_for_bot(c, bot, declared)
     after = {key: (getattr(body, key) if key in body.model_fields_set else before[key]) for key in KEYS}
     for key in KEYS:
+        win = _KEY_TO_WINDOW[key]
         if after[key] is None:
             declared.pop(key, None)
+            RL.clear_override(c, scope(bot), RUNAWAY_ACTION, win, actor=who.actor)
         else:
             declared[key] = after[key]
+            RL.set_override(c, scope(bot), RUNAWAY_ACTION, win, int(after[key]), who.actor)
     BS.write(c, bot, declared)
     c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
     admin.record(c, who.actor, bot, "turn_budget", before, after)
@@ -363,23 +417,27 @@ def _release_if_room(c, actor, bot, declared):
     state = get(c, bot)
     if not state.get("held_at"):
         return False
-    cap = limits(c, declared)[next(key for window, key, _, _ in WINDOWS if window == state["window"])]
+    cap = limits(c, declared, bot=bot)[next(key for window, key, _, _ in WINDOWS if window == state["window"])]
     runs = counts(c, bot)[state["window"]]
     return release(c, actor, bot, "raised") if not cap or runs < cap else False
 
 
 def set_team(c, actor, body):
-    """Save the team defaults (owner and admins; the route checks). Answers the defaults now in force."""
+    """Save the team defaults (owner and admins; the route checks) into `limit_overrides`. Answers defaults in force."""
     from .repositories import metadata, save_metadata
 
     stored = metadata(c, TEAM_KEY)
     before = team(c)
     for key in KEYS:
         if key in body.model_fields_set:
-            if getattr(body, key) is None:
+            win = _KEY_TO_WINDOW[key]
+            val = getattr(body, key)
+            if val is None:
                 stored.pop(key, None)
+                RL.clear_override(c, "company", RUNAWAY_ACTION, win, actor=actor)
             else:
-                stored[key] = getattr(body, key)
+                stored[key] = val
+                RL.set_override(c, "company", RUNAWAY_ACTION, win, int(val), actor)
     save_metadata(c, TEAM_KEY, stored)
     after = team(c)
     freed = []

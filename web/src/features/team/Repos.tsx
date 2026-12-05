@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useAction } from '@/actions';
 import { Button } from '@/kit/Button';
@@ -50,6 +51,11 @@ export function ReposSection({ slug, name }: { slug: string; name: string }) {
             {LEVEL[r.access ?? 'write']}
           </LabelValue>
         ))}
+        <LabelValue label="Permissions">
+          <Link to="/permissions" search={{ tab: 'people', actor: `bot:${slug}` }}>
+            Manage in Permissions
+          </Link>
+        </LabelValue>
       </Facts>
       {editing && (
         <ReposDialog

@@ -115,7 +115,7 @@ off) happen at once, and each can be undone from Settings > Bots history.
   It is their Assistant's job with their inbox's Message automation ("<Name>'s inbox", trigger `message` on the
   mailbox): tell them to ask their Assistant to set up their inbox, and stop.
 - "Read a different mailbox" or "that's not my address" on an existing message bot: as them,
-  `tico api POST access/people/<person id> '{"inbox_bot": "<bot>", "mailbox": "<address>"}'`.
+  `tico api POST access/humans/<person id> '{"inbox_bot": "<bot>", "mailbox": "<address>"}'`.
   Change the `Mailbox:` line in its `AGENTS.md`
   and its `gmail` identity in `bot.yaml` to match.
 - Anything else in the app: `tico api GET <path>`, or `tico api POST <path> '{json}'` (PUT, PATCH and DELETE the same way), as them, with their rights.

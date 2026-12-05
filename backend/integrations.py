@@ -511,7 +511,6 @@ def integration(request: Request, service: str, deps: Injected):
 
 
 @router.get("/api/v2/tools/{service}/queries")
-@router.get("/api/v2/integrations/{service}/queries", deprecated=True)  # rc.1 CLI (dbquery)
 def queries(request: Request, service: str, term: str = "", id: str | None = None):
     """The catalog search `tico tool query-search` does, served so every client reads alike."""
     from clients.hubtools import query_search

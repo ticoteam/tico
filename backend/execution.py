@@ -136,8 +136,6 @@ from .execution_retry_facts import (
     reported_planned_drain as reported_planned_drain,
     computer_missed as computer_missed,
     wait_unstarted as wait_unstarted,
-    PRIVATE_COPY_FAILURE as PRIVATE_COPY_FAILURE,
-    private_copy_failed as private_copy_failed,
     quiet_recheck as quiet_recheck,
     turn_wrote as turn_wrote,
     check_unanswered as check_unanswered,

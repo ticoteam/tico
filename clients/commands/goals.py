@@ -64,8 +64,8 @@ def goal_read_back(api, args):
     writes=True,
 )
 def goal_save(api, args):
-    path = args["path"]
-    if args["method"] != "POST" or not re.fullmatch(r"/api/v2/(?:goal-)?proposals/turned-down", path):
+    # Playbooks cloned before the rename still name /api/v2/goal-proposals/turned-down: taken, sent as the canonical path.
+    if args["method"] != "POST" or not re.fullmatch(r"/api/v2/(?:goal-)?proposals/turned-down", args["path"]):
         raise ValueError("path must be /api/v2/proposals/turned-down")
     if not args.get("on_behalf_of"):
         raise ValueError("cite the owner's message with on_behalf_of")
@@ -75,7 +75,7 @@ def goal_save(api, args):
         raise ValueError("body must be a JSON object") from None
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
-    return _asked(api, args).post(path.removeprefix("/api/v2/"), body, key=_key(args))
+    return _asked(api, args).post("proposals/turned-down", body, key=_key(args))
 
 
 @tool(
@@ -604,9 +604,7 @@ def proposal_list(api, args):
 )
 def proposal_decide(api, args):
     body = {"decision": args["decision"], "note": args.get("note") or ""}
-    # The rc.1 spelling for an on-behalf-of decide (the frozen fixture pins it); the server serves both.
-    path = "goal-proposals" if args.get("on_behalf_of") else "proposals"
-    return _asked(api, args).post(f"{path}/{args['id']}/decide", body, key=_key(args))["proposal"]
+    return _asked(api, args).post(f"proposals/{args['id']}/decide", body, key=_key(args))["proposal"]
 
 
 # ----------------------------------------------------------------------------- the `tico goal` commands

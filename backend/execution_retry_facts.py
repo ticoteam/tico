@@ -62,8 +62,6 @@ __all__ = [
     "reported_planned_drain",
     "computer_missed",
     "wait_unstarted",
-    "PRIVATE_COPY_FAILURE",
-    "private_copy_failed",
     "quiet_recheck",
     "turn_wrote",
     "check_unanswered",
@@ -889,22 +887,6 @@ def recorded_tools(c: Any, attempt_id: Any, events: Any = None):
         call["summary"] = str(p.get("summary") or call["summary"])[:120]
         call["status"] = str(p.get("status") or p.get("state") or call["status"])
     return list(calls.values())
-
-
-# An older runner can still report this for a private-lane attempt leased before the hub upgraded.
-PRIVATE_COPY_FAILURE = "private_checkout"
-
-
-def private_copy_failed(c: Any, attempt_id: Any):
-    E = _E()
-    return (
-        c.execute(
-            "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind='diagnostic' "
-            "AND json_extract(payload,'$.code')=? LIMIT 1",
-            (attempt_id, E.PRIVATE_COPY_FAILURE),
-        ).fetchone()
-        is not None
-    )
 
 
 def hop_failed(c: Any, attempt_id: Any, result: Any, began: Any, ended: Any):
