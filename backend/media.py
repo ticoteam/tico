@@ -345,6 +345,8 @@ def effective_audience(meta):
     """The explicit participant restriction wins over a historical private:false flag."""
     if meta.get("audience") == "participants":
         return "participants"
+    if str(meta.get("audience") or "").strip().lower() in ("company", "team"):
+        return "team"
     return "private" if meta.get("private") else "team"
 
 
@@ -353,31 +355,28 @@ def shared_meeting(record, who):
 
     Typed notes are never shared: they are one person's own material. Attendees are the calendar
     snapshot's invitees and the participants an importer named; an importer can write any
-    spelling, so compare without case.
+    spelling, so compare without case. `guest:<email>` principals are scoped strictly to Meetings.
     """
-    meta = record["metadata"]
-    if record.get("review_state", "live") != "live":
-        return False
-    if meta.get("kind") != "meeting":
-        return False
-    email = (who.email or "").lower()
-    audience = effective_audience(meta)
-    if audience == "participants":
-        return bool(email) and email in {str(a).strip().lower() for a in meta.get("audience_emails") or []}
-    if audience == "team":
-        return True
-    attendees = [
-        *((meta.get("calendar") or {}).get("attendees") or []),
-        *(p.get("email", "") for p in meta.get("participants") or [] if isinstance(p, dict)),
-    ]
-    return bool(email) and any(str(a).strip().lower() == email for a in attendees)
+    from . import visibility
+
+    return visibility.saved_meeting_readable(record, who)
 
 
 def authorized(c, who, rid, *, include_deleted=False, write=False):
+    from . import visibility
+
+    def _grant(rec):
+        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
+        # `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids
+        # deadlocking when called inside `store.mutate()`.
+        if not write and (rec.get("metadata") or {}).get("source") == "granola" and getattr(who, "attempt_id", ""):
+            visibility.taint_assistant_turn(c, who, source="granola")
+        return rec
+
     if who.role == "bot" and not write:
         from .context_search import readable
 
-        return readable(c, who, rid)
+        return _grant(readable(c, who, rid))
     record = calls().meeting(c, rid)
     if not record:
         raise Problem("not_found", "Note or meeting not found", 404)
@@ -387,9 +386,13 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
     if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
-        return record
-    if not write and who.role in ("human", "owner") and shared_meeting(record, who):
-        return record
+        return _grant(record)
+    if (
+        not write
+        and (who.role in ("human", "owner", "guest") or visibility.is_guest_actor(who.actor))
+        and shared_meeting(record, who)
+    ):
+        return _grant(record)
     raise Problem("forbidden", "This source belongs to another person", 403)
 
 
@@ -1230,6 +1233,8 @@ def edit(request: Request, rid: str, body: Edit, deps: Injected):
             if not body.private:
                 meta.pop("audience", None)
                 meta.pop("audience_emails", None)
+            elif str(meta.get("audience") or "").strip().lower() in ("company", "team"):
+                meta.pop("audience", None)
         save(c, meta)
         c.execute("UPDATE media_control SET version=version+1 WHERE meeting_id=?", (rid,))
         return view(c, request.state.identity, rid, auth=auth)

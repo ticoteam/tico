@@ -101,6 +101,8 @@ def test_the_queue_asks_one_bot_at_a_time_and_moves_on_when_it_posts(api):
 
 
 def test_update_requests_are_read_only_by_their_parties(api):
+    from dataclasses import replace
+
     store, auth = api.app.state.store, api.app.state.auth
     with store.transaction() as c:
         recipient = bot_id(c, "ops")
@@ -108,10 +110,13 @@ def test_update_requests_are_read_only_by_their_parties(api):
         row = c.execute("SELECT * FROM update_queue WHERE bot=?", (recipient,)).fetchone()
         message = updates.send_request(c, row)
         owner = auth.owner_identity(c)
+        # Guard S4: synthetic owner_identity (direct_human=False) never gets Owner chain read on a non-participant DM.
+        assert threads.readable(c, threads.viewer(auth, owner), message["conversation_id"]) is False
+        owner_browser = replace(owner, via_proxy=True, direct_human=True)
         people = [
-            owner,
-            Identity("human:ben", "human", "ben@acme.example"),
-            Identity("human:cara", "human", "cara@acme.example"),
+            owner_browser,
+            Identity("human:ben", "human", "ben@acme.example", via_proxy=True, direct_human=True),
+            Identity("human:cara", "human", "cara@acme.example", via_proxy=True, direct_human=True),
         ]
         bots = [Identity(H.bot_actor(bot["id"]), "bot", agent="standing") for bot in H.bots(c)]
         expected = {owner.actor, H.bot_actor(recipient)}

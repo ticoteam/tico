@@ -6,7 +6,7 @@
     },
     "conversation": {
       "archived_at": null,
-      "audience": null,
+      "audience": "personal",
       "audience_group_id": null,
       "closed_at": null,
       "connection_id": "",
@@ -31,6 +31,7 @@
         "bot:ops"
       ],
       "path": "/<conversation>/",
+      "personal_tainted": 0,
       "pinned_for_everyone_at": null,
       "retention_days": null,
       "room_key": "ops",

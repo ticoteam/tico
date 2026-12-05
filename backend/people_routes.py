@@ -28,6 +28,7 @@ from . import views
 from . import api_routing
 from .api_contract import api_v2, error
 from .api_answers.conversations import ConversationList, MessagePage
+from .auth import not_in_person
 from .deps import Injected
 
 
@@ -136,6 +137,8 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
             )
         if not may_edit_person(c, who, pid, deps.auth):
             raise Problem("forbidden", "You cannot edit this person's profile", 403)
+        old_boss = str(person.get("reports_to") or "")
+        changing_boss = body.reports_to is not None and body.reports_to.strip() != old_boss
         if body.reports_to is not None:
             boss = body.reports_to.strip()
             if boss == pid:
@@ -149,16 +152,19 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     raise Problem("hierarchy", "A person cannot report to someone below them", 422)
                 seen.add(at)
                 at = str((P.person(at, roster) or {}).get("reports_to") or "")
-            # A manager may move their own reports, and may move them only under people they manage.
-            if (
-                who.role != "owner"
-                and boss
-                and not deps.auth.manages(c, who, "person", boss)
-                and H.actor_id(who.actor) != boss
-            ):
-                raise Problem("forbidden", "You can only move people under yourself or your own reports", 403)
-            if who.role != "owner" and not boss:
-                raise Problem("forbidden", "Only the owner puts someone at the top of the chart", 403)
+            if changing_boss:
+                # Guard S2: human `reports_to` changes grant org-chain read authority, so only Owner/Admin may make
+                # them (and bots/delegated turns require a Confirm card).
+                if caller.role == "bot" or not_in_person(who, tap=True):
+                    raise Problem(
+                        "forbidden",
+                        "Changing who a person reports to requires a Confirm card from an owner or Admin",
+                        403,
+                    )
+                if not ((who.role == "owner" or deps.auth.bot_admin(who)) and not who.support):
+                    raise Problem("forbidden", "Only the owner or an Admin can change who a person reports to", 403)
+                if who.role != "owner" and not boss:
+                    raise Problem("forbidden", "Only the owner puts someone at the top of the chart", 403)
         login = body.github.strip().lstrip("@").lower() if body.github is not None else None
         # A review request names one login (backend/github.py), so two people never share one.
         if login and any(
@@ -223,6 +229,18 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     "left": bool(body.left),
                 },
             )
+            if changing_boss:
+                new_boss = body.reports_to.strip() if body.reports_to is not None else ""
+                Access.record_reports_to_change(
+                    c,
+                    actor=who.actor,
+                    pid=pid,
+                    old_boss=old_boss,
+                    new_boss=new_boss,
+                    roster=roster,
+                    via=who.via or None,
+                    assistant_bot=deps.settings.assistant_bot,
+                )
             if body.on_behalf_of:  # a delegated edit (fresh_identity rebuilds even a direct caller)
                 H.event(
                     c,

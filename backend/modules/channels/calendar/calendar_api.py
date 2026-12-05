@@ -863,6 +863,33 @@ def _sorted(occurrences: list[Row]) -> list[Row]:
     return sorted(occurrences, key=lambda o: (_occ_start(o), str(o.get("occurrence_id"))))
 
 
+def _personal_calendar_refs(c: Any, cals: list[Row], viewer: str | None = None) -> list[str]:
+    """Calendars among `cals` backed by a personal integration (`kind=personal` mailbox or personal Google)."""
+    from backend import visibility
+
+    refs: list[str] = []
+    for cal in cals:
+        ctype = cal.get("type")
+        email = str(cal.get("email") or "").strip().lower()
+        if ctype == "human" and (cal.get("home") == "google" or visibility.mailbox_is_personal(c, email)):
+            refs.append(str(cal.get("ref") or email))
+        elif ctype == "google" and (
+            visibility.mailbox_is_personal(c, email or str(cal.get("id") or ""))
+            or (viewer and visibility.mailbox_is_personal(c, viewer))
+        ):
+            refs.append(str(cal.get("ref") or cal.get("id") or ""))
+    return refs
+
+
+def _taint_personal_calendar(store: Any, who: Any, refs: list[str]) -> None:
+    """Guard S1: reading a personal calendar during an Assistant turn permanently taints that conversation."""
+    if not refs or not getattr(who, "attempt_id", ""):
+        return
+    from backend import visibility
+
+    visibility.taint_assistant_turn(store, who, source="personal_calendar")
+
+
 # ----------------------------------------------------------------------------- the read
 def _gather(
     store: Any,
@@ -875,10 +902,12 @@ def _gather(
     group: bool = False,
 ) -> Row:
     now = datetime.now(timezone.utc)
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, refs)
         viewer = _viewer_google(c, caller)
+        personal_refs = _personal_calendar_refs(c, cals, viewer)
         people = _people_map(c)
         found: list[Row] = []
         sources: list[Row] = []
@@ -891,7 +920,11 @@ def _gather(
                     else:
                         sources.append({**source, "ref": cal["ref"], "calendar": _obj(cal)})
                 if cal["type"] == "bot":
+                    from backend import visibility
+
                     for host in _bot_hosts(c, cal["id"]):
+                        if visibility.mailbox_is_personal(c, host):
+                            personal_refs.append("google:" + str(host).strip().lower())
                         sources.append(
                             {
                                 "as": host,
@@ -945,7 +978,8 @@ def _gather(
         }
         if month_counts is not None:
             answer["month_counts"] = month_counts
-        return answer
+    _taint_personal_calendar(store, who, personal_refs)
+    return answer
 
 
 # ----------------------------------------------------------------------------- search
@@ -998,6 +1032,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
     run_words = any(k in tokens for k in ("automation", "trigger", "longer", "bot")) or tokens.get("kind") == ["run"]
     text = " ".join(words)
     partial = False
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, who_refs)
@@ -1028,6 +1063,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                 if run_lo < run_hi:
                     found += _run_hits(c, bots, run_lo, run_hi, now, words, tokens)
         sources: list[Row] = []
+        extra_google_cals: list[Row] = []
         if text and kinds & {"event", "away"}:
             for cal in cals:
                 if cal["home"] == "google":
@@ -1048,6 +1084,8 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                     if cid in named or (item.get("primary") and viewer in named):
                         continue
                     named.add(cid)
+                    gcal_row = _google(cid, item.get("name"))
+                    extra_google_cals.append(gcal_row)
                     sources.append(
                         {
                             "as": viewer,
@@ -1055,15 +1093,33 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                             "mode": "events",
                             "ref": "google:" + cid,
                             "q": text,
-                            "calendar": _obj(_google(cid, item.get("name"))),
+                            "calendar": _obj(gcal_row),
                             "limit": 50,
                         }
                     )
+        # Guard S1 + Blocker 3: classify personal calendars AFTER adding personal Google sources too!
+        personal_refs = _personal_calendar_refs(c, [*cals, *extra_google_cals], viewer)
+        if not personal_refs and viewer and sources:
+            from backend import visibility
+
+            if visibility.mailbox_is_personal(c, viewer):
+                personal_refs = ["google:" + viewer]
         sources = sources[:SEARCH_CALENDARS]
         meeting_sources: list[Row] = []
         if words and "event" in kinds:
             meeting_hits, meeting_sources = _meeting_hits(c, who, caller, viewer, words)
             found += meeting_hits
+            if meeting_sources and not personal_refs:
+                from backend import visibility
+
+                for ms in meeting_sources:
+                    as_addr = str(ms.get("as") or "").strip().lower()
+                    cid_addr = str(ms.get("calendar_id") or "").strip().lower()
+                    if (as_addr and visibility.mailbox_is_personal(c, as_addr)) or (
+                        cid_addr and visibility.mailbox_is_personal(c, cid_addr)
+                    ):
+                        personal_refs.append("google:" + (as_addr or cid_addr))
+                        break
         remaining = max(0.0, SEARCH_SECONDS - (clock.monotonic() - began))
         google, google_errors, partial = _run_google(store, sources + meeting_sources, lo, hi, people, remaining)
         errors += google_errors
@@ -1080,6 +1136,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
         merged.sort(key=lambda o: abs((_occ_start(o) - now).total_seconds()))
         merged = merged[:SEARCH_LIMIT]
     elapsed = int((clock.monotonic() - began) * 1000)
+    _taint_personal_calendar(store, who, personal_refs)
     with store.transaction() as c:
         # Latency and empty answers per search (decision 4: no Google index until the numbers say otherwise).
         H.event(
@@ -1223,6 +1280,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
     lo = lo.replace(second=0, microsecond=0)
     lo += timedelta(minutes=(-lo.minute) % 15)
     hi = lo + _span(within)
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, refs)
@@ -1233,6 +1291,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                     if not allowed:
                         raise Problem("book_rule", reason, 403)
         viewer = _viewer_google(c, caller)
+        personal_refs = _personal_calendar_refs(c, cals, viewer)
         busy: list[tuple[datetime, datetime]] = []
         open_hours: list[list[tuple[datetime, datetime]]] = []
         google_ids: dict[str, Row] = {}
@@ -1270,6 +1329,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                         errors.append({"ref": google_ids[cid]["ref"], "reason": "Google Calendar would not say when"})
                         continue
                     busy += [(_instant(a, "start"), _instant(b, "end")) for a, b in answered[cid]]
+    _taint_personal_calendar(store, who, personal_refs)
     if errors:
         # A calendar whose busy times are unknown would make every slot a guess.
         return {"slots": [], "errors": errors}
@@ -1615,9 +1675,19 @@ def _one_occurrence(c: Any, auth: Any, who: Any, occurrence_id: str) -> Row:
             raise gone
         return _decorate(c, auth, who, caller, [occ])[0]
     cal = _google(parsed["calendar_id"])
-    source = _google_source(c, who, caller, _viewer_google(c, caller), cal)
+    viewer = _viewer_google(c, caller)
+    source = _google_source(c, who, caller, viewer, cal)
     if "error" in source:
         raise gone
+    # Guard S1 + Blocker 3: taint Assistant turn before returning a personal Google calendar occurrence.
+    if getattr(who, "attempt_id", ""):
+        from backend import visibility
+
+        personal_refs = _personal_calendar_refs(c, [cal], viewer)
+        if not personal_refs and visibility.mailbox_is_personal(c, str(source.get("as") or "")):
+            personal_refs = [str(cal.get("ref") or cal.get("id") or "")]
+        if personal_refs:
+            visibility.taint_assistant_turn(c, who, source="personal_calendar")
     try:
         occ = cast(
             Row,
@@ -2085,14 +2155,25 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
                     }
                 )
         errors: list[Row] = []
+        listed_google: list[Row] = []
         if viewer:
             try:
                 for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
                     if item.get("primary"):
                         continue
-                    add(_google(str(item["id"]), item.get("name")), "google")
+                    gcal_row = _google(str(item["id"]), item.get("name"))
+                    listed_google.append(gcal_row)
+                    add(gcal_row, "google")
             except Problem as refused:
                 errors.append({"ref": "google:" + viewer, "reason": refused.detail})
+        personal_refs = _personal_calendar_refs(c, listed_google, viewer) if listed_google else []
+        if not personal_refs and listed_google and viewer:
+            from backend import visibility
+
+            if visibility.mailbox_is_personal(c, viewer):
+                personal_refs = ["google:" + viewer]
+    # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
+    _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}
 
 

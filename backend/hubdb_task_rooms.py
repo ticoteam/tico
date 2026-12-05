@@ -95,7 +95,8 @@ def _task_room(conn: Any, row: Any, parties: Any):
     H = _H()
     room = H.new_id()
     conn.execute(
-        "INSERT INTO conversations(id,kind,subject,participants,created_at,scope,task_id) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO conversations(id,kind,subject,participants,created_at,scope,audience,task_id) "
+        "VALUES(?,?,?,?,?,?,'task',?)",
         (room, "task", row["title"], H._dump(parties), H.now(), "task", row["id"]),
     )
     conn.execute("UPDATE tasks SET conversation_id=? WHERE id=?", (room, row["id"]))

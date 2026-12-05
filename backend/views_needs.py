@@ -338,6 +338,26 @@ def needs_items(
         {**it, "snoozable": may and it["kind"] in ask_snoozes.SNOOZABLE}
         for it in sorted(items + taskless, key=V.needs_key)
     ]
+    if getattr(who, "direct_human", False) and out:
+        from . import visibility
+
+        seen_tids: list[str] = []
+        for it in out:
+            if it.get("task_id"):
+                seen_tids.append(str(it["task_id"]))
+            raw_tids = it.get("task_ids")
+            if isinstance(raw_tids, (list, tuple)):
+                for t_id in raw_tids:
+                    seen_tids.append(str(t_id))
+        chain_entries = []
+        for tid in dict.fromkeys(seen_tids):
+            trow = H.task_untagged(c, tid)
+            if trow and visibility.task_chain_only(c, auth, who, trow):
+                chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
+        if chain_entries:
+            visibility.record_chain_reads(
+                getattr(auth, "store", None), c, visibility.viewer_for(c, auth, who), chain_entries
+            )
     return V.group_tasks(out)
 
 

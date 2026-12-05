@@ -16,8 +16,15 @@ export type TicoPower = Omit<TicoInfo, 'room_id'>;
 export const ticoPowerQuery = queryOptions({
   queryKey: ['tico', 'power'] as const,
   queryFn: async (): Promise<TicoPower> => {
-    const { available, bot, can_turn_on, state } = await readTicoInfo();
-    return { available, bot, can_turn_on, state };
+    const { available, bot, can_turn_on, state, personal_tainted, visibility_label } = await readTicoInfo();
+    return {
+      available,
+      bot,
+      can_turn_on,
+      state,
+      ...(personal_tainted !== undefined && { personal_tainted }),
+      ...(visibility_label !== undefined && { visibility_label }),
+    };
   },
 });
 
@@ -33,6 +40,14 @@ onRefetch<{ bot?: string; status?: { bot_state?: string | null } | null }>('bots
   return queryClient.getQueryData(ticoRoomQuery.queryKey)
     ? [ticoPowerQuery.queryKey]
     : [ticoPowerQuery.queryKey, ticoRoomQuery.queryKey];
+});
+
+// Guard S1/S3: when the open Assistant room changes (e.g. becomes personal_tainted), refresh the visibility chip live.
+onRefetch<{ thread_id?: string; id?: string }>('threads', (e) => {
+  const roomId = queryClient.getQueryData(ticoRoomQuery.queryKey);
+  const tid = e.thread_id ?? e.id;
+  if (!roomId || !tid || tid !== roomId) return [];
+  return [ticoPowerQuery.queryKey, ticoRoomQuery.queryKey];
 });
 
 /** Turns Tico on; resolves with its state ('active', or 'planned' when it still needs a computer). */

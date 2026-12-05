@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
+import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, visibilityText, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
@@ -46,6 +46,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   // Under the name, a task's own chat says which task (unless the head already names it by the task); an agent's main
   // chat has no line.
   const session: Session | undefined = t.task_id && name !== title ? { task: String(t.task_id), title } : undefined;
+  const visibility = visibilityText(t);
   return (
     <Conversation
       key={t.id}
@@ -55,6 +56,8 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       title={name}
       actor={actor}
       session={session}
+      visibility={visibility ?? undefined}
+      tainted={Boolean(t.personal_tainted)}
       status={tasksOf && <StatusDots who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}

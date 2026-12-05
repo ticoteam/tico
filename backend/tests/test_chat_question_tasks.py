@@ -103,23 +103,37 @@ def settled(api, task_id):
 
 
 def test_a_manager_who_may_not_read_the_chat_reads_no_word_of_the_question_on_its_task(ruled):
-    """The bot's manager reads the bot's private tasks, never its direct chats: the task names the person, not the
-    question, and its wait, chat and context carry none of the words."""
+    """When the bot's manager cannot read the direct chat (e.g. Guard S1 personal-tainted), they still read the bot's
+    private task (via a live browser session under Guard S4), and the task names the person, never the question —
+    its wait, chat and context carry none of the words."""
+    from backend.auth import Identity
+
     api, _ = ruled
     as_member(api, "ben@acme.example")
+    api.app.state.store.settings.test_identities["ben-browser"] = Identity(
+        "human:ben", "human", "ben@acme.example", via_proxy=True, direct_human=True
+    )
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     r = api.post("/api/v2/questions", json={"to": "cara", "text": ASKED}, headers=headers("ops-test"))
     assert r.status_code == 200, r.text
     said = r.json()
     task_id = said["task_id"]
+    # Guard S4: non-browser API token never gets manager chain read on the chat or the private task.
     assert api.get(f"/api/v2/threads/{said['conversation_id']}", headers=headers("ben-test")).status_code == 404
-    seen = api.get(f"/api/v2/tasks/{task_id}", headers=headers("ben-test"))
+    assert api.get(f"/api/v2/tasks/{task_id}", headers=headers("ben-test")).status_code == 404
+    # Wave 1a-3: untainted bot DM is readable by the bot's manager in a live browser session;
+    # tainting the chat (Guard S1) closes the chat to Ben while keeping his manager read on the bot's task.
+    assert api.get(f"/api/v2/threads/{said['conversation_id']}", headers=headers("ben-browser")).status_code == 200
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET personal_tainted=1 WHERE id=?", (said["conversation_id"],))
+    assert api.get(f"/api/v2/threads/{said['conversation_id']}", headers=headers("ben-browser")).status_code == 404
+    seen = api.get(f"/api/v2/tasks/{task_id}", headers=headers("ben-browser"))
     assert seen.status_code == 200, "the manager reads the bot's task"
     for path in ("", "/comments", "/asks", "/context", "/questions"):
-        r = api.get(f"/api/v2/tasks/{task_id}{path}", headers=headers("ben-test"))
+        r = api.get(f"/api/v2/tasks/{task_id}{path}", headers=headers("ben-browser"))
         assert "launch note" not in r.text.lower(), path
-    assert "launch note" not in str(needs(api, "ben-test")).lower()
+    assert "launch note" not in str(needs(api, "ben-browser")).lower()
     assert sql(api, "SELECT title, body FROM tasks WHERE id=?", (task_id,)) == [
         {"title": "A question for Cara", "body": ""}
     ]

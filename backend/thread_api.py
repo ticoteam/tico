@@ -73,11 +73,19 @@ def require_message_read(c, auth, who, row):
 
 
 def _room_decides(c, who, row):
-    """Whether the message's room decides whether `who` reads it: always, except a legacy conversation's sender or
-    addressee who is a bot."""
-    native = bool((H.conversation(c, row["conversation_id"]) or {}).get("audience"))
+    """Whether the message's room decides whether `who` reads it: always, except a bot reading a message it sent or was
+    directly addressed in a non-native room (a bot's keyed personal/shared chat or a legacy participants chat, never an
+    Assistant/Strategy room or a native thread where removing the bot revokes access)."""
+    conv = H.conversation(c, row["conversation_id"]) or {}
+    aud = conv.get("audience")
+    rkey = conv.get("room_key") or ""
+    legacy_room = (
+        not aud
+        or aud in ("shared", "participants")
+        or (aud == "personal" and bool(rkey) and rkey not in ("assistant", "strategy"))
+    )
     party = row.get("recipient_id") == who.actor or row.get("sender_id") == who.actor
-    return not (who.role == "bot" and party and not native)
+    return not (who.role == "bot" and party and legacy_room and who.actor != H.assistant_actor(c))
 
 
 def readable_messages(c, auth, who, rows):
@@ -336,7 +344,7 @@ def _bot_across(c, v, thread_id, members=None):
     if row is None or row.get("parent_id"):
         return None
     audience = threads.audience_of(row)
-    if audience == "home":
+    if audience in threads.HOME_AUDIENCES:
         owner = str(threads.home_owner(row) or "")
         return owner if owner.startswith("bot:") else None
     if audience in ("personal", "participants"):

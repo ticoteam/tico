@@ -58,7 +58,8 @@ from . import people as P
 from . import read_cache
 from .store import H, Problem
 
-AUDIENCES = ("company", "team", "members", "task", "home", "personal", "participants", "meeting", "entity")
+AUDIENCES = ("company", "team", "members", "task", "home", "shared", "personal", "participants", "meeting", "entity")
+HOME_AUDIENCES = ("home", "shared")
 PRIVATE_AUDIENCES = ("members", "personal", "participants", "meeting", "entity")
 PUBLIC_AUDIENCES = ("company", "team")
 # refs keys that cannot name a private task, a meeting or another message: a message carrying only these skips the
@@ -165,31 +166,6 @@ _FIRST_HUMAN = (
 _PARTICIPANTS = "json_each(CASE WHEN json_valid({r}.participants) THEN {r}.participants END)"
 
 
-# rooms.room_bot as SQL over a row named {r}: a shared room's key names its bot, any other room its first bot.
-_LEGACY_ROOM_BOT = (
-    "(CASE WHEN {r}.scope='shared' AND COALESCE({r}.room_key,'')<>'' "
-    "THEN substr({r}.room_key,1,instr({r}.room_key||':',':')-1) "
-    "ELSE (SELECT substr(value,5) FROM json_each(CASE WHEN json_valid({r}.participants) "
-    "THEN {r}.participants END) WHERE value LIKE 'bot:%' LIMIT 1) END)"
-)
-
-
-def _derived_audience(r):
-    """The audience a conversation written before threads (or by a writer that sets none) has, as SQL."""
-    return (
-        f"CASE WHEN substr(COALESCE({r}.room_key,''),1,{len(_MEETING_PREFIX)})='{_MEETING_PREFIX}' THEN 'meeting' "
-        f"WHEN {r}.scope='personal' THEN 'personal' WHEN {r}.scope='shared' THEN 'home' "
-        f"WHEN {r}.kind='task' AND {r}.task_id IS NOT NULL THEN 'task' ELSE 'participants' END"
-    )
-
-
-def _derived_owner(r):
-    return (
-        f"CASE WHEN {r}.scope='shared' AND COALESCE({r}.room_key,'')<>'' THEN 'bot:'||{_ROOM_BOT.format(r=r)} "
-        f"WHEN {r}.scope='personal' THEN {_FIRST_HUMAN.format(r=r)} END"
-    )
-
-
 def _backfill_sql(r):
     """SQL: a message written as history (`refs.import`, `refs.replay`), or moved into a Home from a room
     (`refs.moved_home`, backend/bot_home_merge.py): never unread."""
@@ -252,20 +228,9 @@ def thread_row(c: Any, thread_or_id: Any):
 
 
 def audience_of(row: Any):
-    """The stored audience, or the one its legacy columns imply (a row read before its trigger ran, a test row)."""
+    """The thread's stored audience, defaulting fail-closed to narrowest `'participants'`."""
     found = (row or {}).get("audience")
-    if found in AUDIENCES:
-        return found
-    room = str(row.get("room_key") or "")
-    if room.startswith(_MEETING_PREFIX):
-        return "meeting"
-    if row.get("scope") == "personal":
-        return "personal"
-    if row.get("scope") == "shared":
-        return "home"
-    if row.get("kind") == "task" and row.get("task_id"):
-        return "task"
-    return "participants"
+    return found if found in AUDIENCES else "participants"
 
 
 def root_of(c: Any, row: Any):
@@ -277,12 +242,8 @@ def root_of(c: Any, row: Any):
 
 
 def home_owner(row: Any):
-    """The actor whose Home this is (a shared room's bot for a row its trigger has not stamped)."""
-    owner = row.get("owner_id")
-    if owner:
-        return owner
-    room = str(row.get("room_key") or "")
-    return "bot:" + room.split(":", 1)[0] if row.get("scope") == "shared" and room else None
+    """The actor whose Home or shared room this is (`conversations.owner_id`)."""
+    return (row or {}).get("owner_id")
 
 
 def personal_owner(row):
@@ -339,6 +300,8 @@ class Viewer:
         self.actor = str(getattr(who, "actor", "") or "")
         self.role = str(getattr(who, "role", "") or "")
         self._chain = self._hidden = self._shared = self._admin = self._tasks = self._standing = self._known = None
+        self._vis = None
+        self._open_groups = None
         self._backfill = self._many_deliveries = None
         self._threads = {}
         self._legacy = {}
@@ -386,6 +349,14 @@ class Viewer:
                 own = ""
             self._chain = list(P.group_chain(own, roster) or ([own] if own else []))
         return self._chain
+
+    def open_groups(self, c):
+        """Groups whose Read visibility is `Everyone` (aligned with `team` threads)."""
+        if self._open_groups is None:
+            from . import teammate_access
+
+            self._open_groups = teammate_access.open_group_ids(c)
+        return self._open_groups
 
     def member_names(self, c):
         """The `thread_members.actor` values that name this viewer: itself and its groups."""
@@ -450,6 +421,14 @@ class Viewer:
 
             self._admin = teammate_access.is_admin(c, self.who, self.auth)
         return self._admin
+
+    def vis(self, c):
+        """Canonical `visibility.Viewer` snapshot for this request."""
+        if self._vis is None or self._vis.c is not c:
+            from . import visibility
+
+            self._vis = visibility.viewer_for(c, self.auth, self.who)
+        return self._vis
 
 
 def _group_ids(c: Any):
@@ -558,6 +537,37 @@ def _legacy_reader(c, v, thread_id):
     return bool(found) and bool(v.shared_slugs(c, sorted(found["slugs"])))
 
 
+def chain_only(c: Any, v: Any, row: Any) -> bool:
+    """Whether `v` reads this private Tico-native thread SOLELY via org-chain / Owner / Admin authority (Guard S3)."""
+    from . import visibility
+
+    v = viewer(None, v)
+    row = thread_row(c, row)
+    if row is None or not v.is_person or not v.vis(c).direct_human:
+        return False
+    root = root_of(c, row) or row
+    audience = audience_of(root)
+    if audience == "task":
+        tid = row.get("task_id") or root.get("task_id")
+        if not tid:
+            return False
+        trow = H.task_untagged(c, tid)
+        return bool(trow and visibility.task_chain_only(c, v.auth, v.who, trow))
+    if audience not in ("personal", "members", "participants"):
+        return False
+    if audience == "members":
+        normal = _is_member(c, v, root["id"])
+    elif audience == "personal":
+        key = root.get("room_key") or ""
+        normal = (
+            (bool(key) and v.actor == personal_owner(root))
+            or (key in ("", "assistant") and _is_member(c, v, root["id"]))
+        ) and not _strategy_refused(v, root)
+    else:
+        normal = _participates(v.actor, root)
+    return not normal and visibility.thread_chain_readable(c, v.vis(c), root)
+
+
 def denial(c: Any, v: Any, row: Any):
     """None when the viewer reads this thread, else (status, code, message) for why not: always a 404, since an
     unreadable thread is never confirmed to exist. The one Python rendering of C1; `readable`, `require` and
@@ -592,11 +602,9 @@ def denial(c: Any, v: Any, row: Any):
     task_id = row.get("task_id") or root.get("task_id")
     if task_id and not _task_readable(c, v, task_id):
         return _MISSING
-    if root.get("audience") not in AUDIENCES:
-        return _legacy_denial(c, v, row, root, index, task_id)
     audience = audience_of(root)
     if audience == "task":
-        return None
+        return None if task_id else _MISSING
     if audience == "entity":
         return None if v.is_person and _entity_readable(c, v, root) else _MISSING
     if v.is_bot:
@@ -607,54 +615,37 @@ def denial(c: Any, v: Any, row: Any):
     if audience in ("meeting", "company"):
         return None
     if audience == "team":
-        return None if v.role == "owner" or root.get("audience_group_id") in v.chain(c) else _MISSING
+        gid = root.get("audience_group_id")
+        return None if v.role == "owner" or gid in v.chain(c) or (gid and gid in v.open_groups(c)) else _MISSING
+    from . import visibility
+
     if audience == "members":
-        return None if _is_member(c, v, root["id"]) else _MISSING
+        return None if _is_member(c, v, root["id"]) or visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
     if audience == "home":
         if v.can_read_home(c, home_owner(root)):
             return None
         # A migrated Home also opens (its root only) to its shared room's old readers, for that history alone.
         return None if row["id"] == root["id"] and _legacy_reader(c, v, root["id"]) else _MISSING
-    if audience == "personal":
-        # A DM reads by its membership, so whoever leaves it stops reading, its starter too. A special room (room_key: a
-        # bot's personal chat, Strategy) has no member rows and stays its owner's.
-        owns = bool(root.get("room_key")) and v.actor == personal_owner(root)
-        if not owns and not _is_member(c, v, root["id"]):
-            return _MISSING
-        return _MISSING if _strategy_refused(v, root) else None
-    # participants
-    return None if v.role == "owner" or _participates(v.actor, root) else _MISSING
-
-
-def _legacy_denial(c, v, row, root, index, task_id):
-    """C1 for a thread whose root predates threads (or was written by a legacy writer): its audience is not stored, so
-    the rules it was read by before threads still decide, exactly (spec section 4: every existing conversation keeps
-    its reader set). Shared rooms read their members live (rooms.shared_member_ids). A sub-thread of such a root
-    reads as its root, except that a run's grant on any thread of the tree counts. `denial` has already refused a
-    task the viewer may not read."""
-    from . import rooms
-
-    if task_id and root.get("kind") == "task":
-        return None
-    if v.is_bot:
-        from .auth import _own_ask_to_a_person
-
-        if v.runner_turn:
-            grant = _bot_grant(c, v, row)
-        else:
-            grant = _participates(v.actor, root) or _room_bot_is(root, v.actor)
-        return None if grant or _own_ask_to_a_person(v.who, row) else _MISSING
-    if not v.is_person:
-        return _MISSING
-    if index.bound_conversation(root["id"]):
-        return None
-    scope = root.get("scope") or "direct"
-    if scope == rooms.PERSONAL:
-        return None if v.actor == personal_owner(root) and not _strategy_refused(v, root) else _MISSING
-    if scope == rooms.SHARED:
-        bot = rooms.room_bot(root)
+    if audience == "shared":
+        bot = H.actor_id(home_owner(root) or "")
         return None if bot and v.shared_slugs(c, [bot]) else _MISSING
-    return None if v.role == "owner" or _participates(v.actor, root) else _MISSING
+    if audience == "personal":
+        # A keyed personal room (a bot's 1:1 personal chat, Strategy) is strictly its owner's (ignoring stray
+        # thread_members rows), except an Assistant room (`room_key='assistant'`) which also honors explicit
+        # thread_members (when no private call is active); a DM (no room_key) reads by its membership.
+        # Untainted personal rooms & DMs also admit direct-human org-chain managers, Admins, and Owner (Guards S1-S4/S11).
+        key = root.get("room_key") or ""
+        normal = (bool(key) and v.actor == personal_owner(root)) or (
+            key in ("", "assistant") and _is_member(c, v, root["id"])
+        )
+        if normal and not _strategy_refused(v, root):
+            return None
+        return None if visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
+    # participants: Guard S4 — never admit bare `role == "owner"` without `direct_human=True`;
+    # untainted chain reads (including Owner/Admin browser sessions) go through `thread_chain_readable`.
+    if root.get("personal_tainted"):
+        return None if _participates(v.actor, root) else _MISSING
+    return None if _participates(v.actor, root) or visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
 
 
 def _bot_denial(c, v, row, root, audience):
@@ -672,6 +663,16 @@ def _bot_denial(c, v, row, root, audience):
 
 
 def _bot_standing(c, v, root, audience):
+    if audience == "shared":
+        return (not v.runner_turn) and (_participates(v.actor, root) or home_owner(root) == v.actor)
+    if audience == "personal":
+        if v.runner_turn:
+            return (not root.get("room_key")) and _is_member(c, v, root["id"])
+        return (
+            (_participates(v.actor, root) or _room_bot_is(root, v.actor))
+            if root.get("room_key")
+            else (_is_member(c, v, root["id"]) or _participates(v.actor, root))
+        )
     if audience == "company":
         return v.runner_turn or _participates(v.actor, root)
     if audience == "team":
@@ -701,13 +702,15 @@ def audience_has(c: Any, thread: Any, actor: Any, *, viewer_: Any = None):
     # A meeting's chat reaches the bots in it (live_privacy decides who reads the meeting).
     if audience == "meeting":
         return _room_bot_is(root, actor)
-    if audience in ("members", "personal") and _is_member(c, v, root["id"]):
+    if audience == "members" and _is_member(c, v, root["id"]):
         return True
     if audience == "personal":
-        return _room_bot_is(root, actor)
+        return _room_bot_is(root, actor) if root.get("room_key") else _is_member(c, v, root["id"])
     if audience == "home":
         owner = home_owner(root)
         return owner == actor or v.can_read_home(c, owner)
+    if audience == "shared":
+        return home_owner(root) == actor
     if audience == "company":
         return True
     if audience == "team":
@@ -938,6 +941,17 @@ def require(c: Any, v: Any, thread_id: Any, *, write: Any = False):
         raise Problem("not_found", "Thread not found", 404)
     if write and not can_post(c, v, row):
         raise Problem("forbidden", "You can read this thread but not post in it", 403)
+    if chain_only(c, v, row):
+        from . import visibility
+
+        root = root_of(c, row) or row
+        visibility.record_chain_read(
+            getattr(v.auth, "store", None),
+            c,
+            v.vis(c),
+            "thread:" + row["id"],
+            target_owner=root.get("owner_id"),
+        )
     return row
 
 
@@ -949,7 +963,7 @@ def can_post(c: Any, v: Any, thread: Any):
     root = root_of(c, row)
     if row.get("archived_at") or root.get("archived_at") or row.get("closed_at"):
         return False
-    if audience_of(root) == "home":
+    if audience_of(root) in HOME_AUDIENCES:
         from . import teammate_access
 
         owner = home_owner(root)
@@ -961,6 +975,28 @@ def can_post(c: Any, v: Any, thread: Any):
             return False
     if audience_of(root) == "meeting":
         return False
+    # Guard S4/S11 + Blocker 2: org-chart / Owner / Admin chain-only access is strictly READ-ONLY (including task threads).
+    if chain_only(c, v, row):
+        return False
+    # Should-fix 6: Group Write policy governs posting for ALL humans (members & non-members alike) on `team` threads.
+    if audience_of(root) == "team" and v.is_person:
+        gid = root.get("audience_group_id")
+        if gid:
+            from . import teammate_access
+
+            try:
+                if not teammate_access.can(c, v.who, "write", "group:" + gid, auth=v.auth):
+                    return False
+            except (ValueError, KeyError, Problem):
+                return False
+    if (
+        audience_of(root) == "personal"
+        and root.get("room_key")
+        and v.is_person
+        and v.actor != personal_owner(root)
+        and not (root.get("room_key") == "assistant" and _is_member(c, v, root["id"]))
+    ):
+        return False
     return True
 
 
@@ -970,11 +1006,14 @@ def can_manage(c, v, thread):
     if row is None or denial(c, v, row) is not None:
         return False
     root = root_of(c, row) or row  # a thread's root is never None
+    # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY (never grants manage/audience mutations).
+    if chain_only(c, v, row):
+        return False
     if v.is_person and v.admin(c):
         return True
-    if root.get("owner_id") == v.actor and audience_of(root) != "home":
+    if root.get("owner_id") == v.actor and audience_of(root) not in HOME_AUDIENCES:
         return True
-    if audience_of(root) == "home":
+    if audience_of(root) in HOME_AUDIENCES:
         from . import teammate_access
 
         owner = home_owner(root)
@@ -992,7 +1031,7 @@ def prime_owners(c, v, roots):
     root the viewer started are decided before that check, so they are not read."""
     if read_cache.cache(c) is None:
         return
-    ids = [r["id"] for r in roots if audience_of(r) != "home" and r.get("owner_id") != v.actor]
+    ids = [r["id"] for r in roots if audience_of(r) not in HOME_AUDIENCES and r.get("owner_id") != v.actor]
     found = set()
     for part in H.chunks(list(dict.fromkeys(ids))):
         found.update(
@@ -1138,67 +1177,77 @@ def readable_sql(
             f"WHERE value={me}) AND (SELECT count(*) FROM {part_each} "
             f"WHERE value LIKE 'human:%')=1)"
         )
-        terms = f"({grant} OR {own_ask} OR ({x}kind='task' AND {x}task_id IS NOT NULL))"
         slug = _q(H.actor_id(v.actor))
+        room_bot = (
+            "(SELECT substr(value,5) FROM json_each("
+            "CASE WHEN json_valid(r.participants) AND json_type(r.participants)='array' THEN r.participants END"
+            ") WHERE value LIKE 'bot:%' LIMIT 1)"
+        )
         hidden = v.hidden_read(c)
         home_bot = (
             f"(r.owner_id IS NOT NULL AND r.owner_id NOT IN {_qlist(sorted(hidden))})" if hidden is not None else "0"
         )
         participant = _participant_sql("r", me)
         if internal:
-            # An internal bot reads a legacy root (no stored audience) only by its turn's grant (_legacy_denial);
-            # beyond that it reads company threads and its own group's team threads, as a person in its seat.
+            # An internal bot reads company threads and its own group's team threads; shared rooms and keyed personal
+            # rooms stay turn-grant only, and unkeyed personal DMs require explicit thread_members membership.
             standing = (
-                f"r.audience IS NOT NULL AND ({participant} OR r.audience='company' OR "
-                f"(r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))}))"
+                f"(COALESCE(r.audience,'participants') NOT IN ('shared','personal') AND {participant}) "
+                f"OR r.audience='company' "
+                f"OR (r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))})"
+            )
+            personal_term = (
+                f"(r.audience='personal' AND COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)})"
             )
         else:
-            # A legacy root reads as _legacy_denial: a participant, or the room's bot.
-            standing = f"{participant} OR (r.audience IS NULL AND {_LEGACY_ROOM_BOT.format(r='r')}={slug})"
+            standing = f"{participant} OR (r.audience='shared' AND r.owner_id={me})"
+            personal_term = (
+                f"(r.audience='personal' AND ((COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)}) "
+                f"OR (COALESCE(r.room_key,'')<>'' AND {room_bot}={slug})))"
+            )
         terms = (
-            f"({terms} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
-            f"{standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
-            f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)}) "
-            f"OR (r.audience='personal' AND {_LEGACY_ROOM_BOT.format(r='r')}={slug})))"
+            f"({grant} OR {own_ask} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
+            f"(r.task_id IS NULL OR r.task_id IN ({tasks})) AND (r.audience<>'task' OR r.task_id IS NOT NULL) AND ("
+            f"r.audience='task' OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
+            f"OR (r.audience='members' AND {_member_sql_term(t, 'r', names)}) "
+            f"OR {personal_term})))"
         )
         return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"
     person = v.is_person
     homes = only is None or "home" in only
-    legacies = only is None or None in only or "home" in only
+    shared_needed = only is None or "shared" in only or "home" in only
     chain = _qlist(v.chain(c)) if person else "()"
     hidden = v.hidden_read(c) if (person or v.is_bot) and homes else None
     r = "rd" if per_row else "r"  # the root's alias: one a caller's own row (often `r`) never has, when correlated
-    owner_sql = f"COALESCE({r}.owner_id,{_derived_owner(r)})"
-    home = f"{owner_sql} IS NOT NULL AND {owner_sql} NOT IN {_qlist(sorted(hidden))}" if hidden is not None else "0"
+    home = f"{r}.owner_id IS NOT NULL AND {r}.owner_id NOT IN {_qlist(sorted(hidden))}" if hidden is not None else "0"
     member = _member_sql_term(t, r, names)
     meeting_term = meeting(f"{r}.id") if meeting else "0"
     entity_term = entity_scope(c, v, r, t) if entity else "0"
-    participant = "1" if owner else _participant_sql(r, me)
     strategy = _strategy_sql(r, owner)
-    # A legacy root (no stored audience) reads as _legacy_denial: by scope, with shared rooms' members read live. A task
-    # room is read before its scope: in a CASE, so its participants (a JSON array per room) are never parsed for it.
-    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and legacies else []
+    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and shared_needed else []
     first_human = _FIRST_HUMAN.format(r=r)
-    legacy = (
-        f"(CASE WHEN {r}.kind='task' AND {r}.task_id IS NOT NULL THEN 1 ELSE "
-        f"CASE COALESCE({r}.scope,'direct') WHEN 'personal' THEN COALESCE({r}.owner_id,{first_human})={me} "
-        f"AND {strategy} "
-        f"WHEN 'shared' THEN {_LEGACY_ROOM_BOT.format(r=r)} IN {_qlist(shared)} ELSE {participant} END END)"
-    )
+    task_root = f"{r}.task_id IS NOT NULL" if per_row else f"({r}.task_id IS NOT NULL AND {r}.task_id IN ({tasks}))"
+    from . import visibility
+
+    chain_sql = visibility.thread_chain_sql(c, v.vis(c), r, t)
+    direct_participant = _participant_sql(r, me)
+    open_groups = _qlist(sorted(v.open_groups(c))) if person else "()"
+    team_term = "1" if owner else f"({r}.audience_group_id IN {chain} OR {r}.audience_group_id IN {open_groups})"
     root = (
-        f"CASE WHEN {r}.audience IS NULL THEN {legacy} ELSE CASE {r}.audience "
+        f"CASE COALESCE({r}.audience,'participants') "
         f"WHEN 'company' THEN {1 if person else 0} "
-        f"WHEN 'team' THEN {'1' if owner else (f'{r}.audience_group_id IN ' + chain)} "
-        f"WHEN 'members' THEN {member} "
-        f"WHEN 'task' THEN {r}.task_id IS NOT NULL "
+        f"WHEN 'team' THEN {team_term} "
+        f"WHEN 'members' THEN ({member} OR {chain_sql}) "
+        f"WHEN 'task' THEN {task_root} "
         f"WHEN 'home' THEN {home} "
-        f"WHEN 'personal' THEN ((COALESCE({r}.room_key,'')<>'' AND COALESCE({r}.owner_id,{first_human})={me}) "
-        f"OR {member}) "
-        f"AND {strategy} "
-        f"WHEN 'participants' THEN {participant} "
+        f"WHEN 'shared' THEN substr(COALESCE({r}.owner_id,''),5) IN {_qlist(shared)} "
+        f"WHEN 'personal' THEN ((((COALESCE({r}.room_key,'')<>'' AND COALESCE({r}.owner_id,{first_human})={me}) "
+        f"OR (COALESCE({r}.room_key,'') IN ('','assistant') AND {member})) AND {strategy}) OR {chain_sql}) "
+        f"WHEN 'participants' THEN (CASE WHEN COALESCE({r}.personal_tainted,0)<>0 THEN {direct_participant} "
+        f"ELSE ({direct_participant} OR {chain_sql}) END) "
         f"WHEN 'meeting' THEN {meeting_term} "
-        f"WHEN 'entity' THEN ({entity_term}) ELSE 0 END END"
+        f"WHEN 'entity' THEN ({entity_term}) ELSE 0 END"
     )
     if not person or not v.in_good_standing(c):
         return "0"
@@ -1272,14 +1321,18 @@ def readable_ids(c, v, ids):
         part = ids[start : start + 500]
         marks = ",".join("?" * len(part))
         rows = c.execute(
-            f"SELECT x.id, COALESCE(r.audience,{_derived_audience('r')}) AS audience, x.task_id, "
+            f"SELECT x.id, COALESCE(r.audience,'participants') AS audience, x.task_id, "
             f"r.audience AS stored, x.audience AS own "
             f"FROM conversations x JOIN conversations r ON r.id=COALESCE(x.root_id,x.id) "
             f"WHERE x.id IN ({marks})",
             part,
         ).fetchall()
         # The terms only these rows can take (an id missing here is decided by nothing below).
-        only = {r["stored"] for r in rows} | {"home" for r in rows if r["own"] == "home"} if c.in_transaction else None
+        only = (
+            {r["stored"] or "participants" for r in rows} | {"home" for r in rows if r["own"] == "home"}
+            if c.in_transaction
+            else None
+        )
         candidates = {
             r["id"]
             for r in c.execute(

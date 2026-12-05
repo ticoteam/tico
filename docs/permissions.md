@@ -91,18 +91,19 @@ Whoever manages someone always has all three levels and edits their access: **Ac
 A group names the **people and bots** in it and in the groups nested in it. That holds in every audience: a bot in
 Contracts, nested under Legal, is in an audience that names Legal, for a bot, a person or a group.
 
-Hidden means hidden: someone you may not see is left out of the chart (the ones under them hang from the nearest
-shown row above), the people and group lists, the @ picker, the group choices of an Access editor and the card picker,
-report order, the bots' rows (`/api/employees`, `/api/v2/bots`, a bot's detail and `/api/v2/org`: operator, owners,
-users, team, department and who they report to), messages and tasks in answers and the event stream (`from_actor`,
-`to_actor`, a conversation's participants, a task's `owner`, `requester`, `closed_by`, `origin_actor` and
-`from_person`, which read `""`), the stream's actors, and `tico sql` (`humans` rows, `humans.teams`, `bot_config`'s
-`team`, `operator`, `reports_to`, owner lists, `created_by` and the same keys in `bot_settings.extra`,
-`conversations.participants`, `messages.sender_id` and `to_actor`, `tasks.owner_id`, `requester` and `closed_by`,
-and the `actor` of `events` and of a task's `history_events` rows, which read `''`), and their page, photo and access answer the same
-`404` as someone who does not exist. A hidden group's people and bots are shown under the nearest group above it.
-Inside a conversation you are in, and on a task you own or asked for, everyone in it stays known to you. The owner,
-the admins and whoever manages them always see them.
+Active people and active groups are always visible on the org chart (`see` is always Everyone for active humans and
+groups; offboarded people with `hidden=1` stay off the org chart, and Private bots stay hidden from unauthorized
+callers). Groups simplify to one visibility setting for their content and team threads: **Everyone** or **Members only**
+(or custom when a legacy named Read audience is stored).
+
+Hidden means hidden (for Private bots and offboarded people): a Private bot you may not see is left out of the chart
+(the ones under it hang from the nearest shown row above), the bot lists, the @ picker, report order, the bots' rows
+(`/api/employees`, `/api/v2/bots`, a bot's detail and `/api/v2/org`: operator, owners, users, team, department and who
+they report to), messages and tasks in answers and the event stream (`from_actor`, `to_actor`, a conversation's
+participants, a task's `owner`, `requester`, `closed_by`, `origin_actor` and `from_person`, which read `""`), the
+stream's actors, and `tico sql`, and its page and access answer the same `404` as one that does not exist. Inside a
+conversation you are in, and on a task you own or asked for, everyone in it stays known to you. The owner, the admins
+and whoever manages a Private bot always see it.
 
 Deleting a group deletes its access, and takes it out of every other audience that named it, so a group made later
 with the same id starts from the defaults; the old values stay in the audit log.

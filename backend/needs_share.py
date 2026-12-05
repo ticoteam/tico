@@ -103,12 +103,15 @@ def items(
     at = mark(c)
     if at is None:
         return _counted(alone)
+    from . import visibility
+
     key: Key = (
         c.store_token,
         getattr(c, "pool_file", None),
         viewer,
         snoozed,
         at,
+        visibility.acl_epoch(c),
         wakes() if wakes is not None else None,
     )
     now = clock()

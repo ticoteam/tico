@@ -370,6 +370,7 @@ def meetings_search(
     if since and until and since > until:
         raise Problem("dates", "since must be on or before until", 422)
     words, found, wanted = terms(q), [], offset + limit + 1
+    saw_granola = False
     # One snapshot: every access decision and every row returned come from the same moment.
     with (
         store.read_transaction() as c,
@@ -401,6 +402,8 @@ def meetings_search(
             if len(found) < offset:  # a hit before the page is counted, not sent: no excerpt is made for it
                 found.append(None)
                 continue
+            if meta.get("source") == "granola":
+                saw_granola = True
             passages = [
                 {
                     "text": excerpt(t.get("text", ""), words),
@@ -414,6 +417,11 @@ def meetings_search(
             found.append({**meeting_info(row), "excerpt": excerpt(body, words), "passages": passages})
             if len(found) >= wanted:
                 break
+    # Guard S1 + Blocker 3: taint Assistant turn before returning Granola excerpts from meeting search.
+    if saw_granola and getattr(who, "attempt_id", ""):
+        from . import visibility
+
+        visibility.taint_assistant_turn(store, who, source="granola")
     return {
         "results": found[offset : offset + limit],
         "next_offset": offset + limit if len(found) > offset + limit else None,
@@ -444,11 +452,17 @@ def transcript(
     auth.domain(who)
     with store.read() as c:
         row = readable(c, who, id, auth=auth)
+        is_granola = (row.get("metadata") or {}).get("source") == "granola"
         text = (row["notes"] or "") if notes else transcript_text(row)
-        return {
+        out = {
             **meeting_info(row),
             "text": text[offset : offset + limit],
             "offset": offset,
             **({"notes": (row["notes"] or "")[:50000]} if offset == 0 else {}),
             "next_offset": offset + limit if offset + limit < len(text) else None,
         }
+    if is_granola and getattr(who, "attempt_id", ""):
+        from . import visibility
+
+        visibility.taint_assistant_turn(store, who, source="granola")
+    return out
