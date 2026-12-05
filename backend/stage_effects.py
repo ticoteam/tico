@@ -128,7 +128,7 @@ def notes_on_the_way_in(conn: "sqlite3.Connection", task: Row, *, to: str | None
 
 def _sent_back(conn: "sqlite3.Connection", task: Row) -> str:
     """Why the task just came back into this stage, as the one who moved it back said it ("Not validated: the row is
-    still clipped", validate_gate), naming the stage it came from; "" when it did not come back."""
+    still clipped"), naming the stage it came from; "" when it did not come back."""
     from . import task_engine
 
     found = conn.execute(

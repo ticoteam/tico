@@ -359,18 +359,6 @@ def jev_verdicts(ctx: Context) -> tuple[str | None, bool]:
     return f"Decision model gave {given} verdicts", False
 
 
-def idea_checks(ctx: Context) -> tuple[str | None, bool]:
-    # Jev's duplicate check on ideas filed into Product's Ideas (backend/idea_checks.py): one call for up to 20 owed
-    # ideas, made with no transaction held, the outcomes recorded in one short write.
-    from . import idea_checks as IC
-
-    at = ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    checked = IC.run(ctx.store, at)
-    if not checked:
-        return None, True
-    return f"Decision model checked {checked} ideas", False
-
-
 def related_input(ctx: Context) -> tuple[str | None, bool]:
     # Related input (backend/related_input.py): Jev scores the bots a task at a Related input stage touches, with no
     # transaction held, the picks are asked once each, and a stage whose comments are in or whose time ran out is met.
@@ -559,16 +547,6 @@ STEPS = [
         None,
         jev_verdicts,
         failure="jev_verdicts",
-        capture="scheduler",
-        lane=MODELS,
-    ),
-    Step(
-        "idea_checks",
-        "Decision model's idea check",
-        "due",
-        None,
-        idea_checks,
-        failure="idea_checks",
         capture="scheduler",
         lane=MODELS,
     ),

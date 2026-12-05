@@ -306,8 +306,6 @@ def judged_against(conn: "sqlite3.Connection", row: Row, requirement: Row) -> tu
     if settings.get("with_release"):
         context["release"] = release_tags(conn, row["id"])
     rules: list[str] = []
-    # Tico's QA check is also judged against the task's recorded reviews (task #6060). They are read when the page is
-    # judged, not kept here: page_verdicts.context_now adds them to the key.
     return rubric, context, rules
 
 

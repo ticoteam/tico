@@ -294,7 +294,6 @@ class TaskRequirementEarlier(TypedDict):
     source: NotRequired[list[str]]
     removed: NotRequired[bool]
     label: NotRequired[str]
-    checks: NotRequired[list[str]]
 
 
 @answer
@@ -335,7 +334,6 @@ class TaskRequirement(TypedDict):
     shows: list[str]
     page: NotRequired[TaskRequirementPage]
     earlier: NotRequired[TaskRequirementEarlier]
-    checks: NotRequired[list[str]]
     approval: NotRequired[TaskRequirementApproval]
     answer: TaskRequirementAnswer | None
     may: list[Literal["done", "ok", "no", "give", "undo", "withdraw"]]

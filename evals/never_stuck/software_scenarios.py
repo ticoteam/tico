@@ -60,12 +60,11 @@ def covered() -> set[int]:
 def idea_to_done(r: SoftRig) -> None:
     from backend import task_engine as E
 
-    # 1. A person files the request: once Jev's duplicate check answered, it goes into Spec by itself on the next pass.
-    #    The PM attaches a spec, Jev passes it, a person OKs it.
+    # 1. A person files the request: it goes into Spec by itself on the next pass. The PM attaches a spec, Jev passes
+    #    it, a person OKs it.
     p = r.idea("Export to CSV")
     r.at(p, "Ideas")
-    expect([s for s, _ in r.waits(p)] == ["jev"], f"a person's request in Ideas waits on {r.waits(p)}, not Jev")
-    r.jev()
+    expect([s for s, _ in r.waits(p)] == ["room"], f"a person's request in Ideas waits on {r.waits(p)}, not room")
     r.check()
     r.at(p, "Spec")
     expect(r.owner(p) == PM, f"Spec's owner is {r.owner(p)}")
@@ -334,9 +333,12 @@ def spec_full(r: SoftRig) -> None:
     pid = r.preset(PRODUCT)["id"]
     with r.w.tx() as c:  # the preset gives Spec 20; a limit of 2 keeps the case small
         c.execute("UPDATE stages SET task_limit=2 WHERE pipeline_id=? AND name='Spec'", (pid,))
-    ideas = [r.idea(f"Idea {i}") for i in range(1, 4)]  # a person's: not snoozed
-    brief = r.idea("The PM's own brief", by=PM)  # filed snoozed: it waits for a person
-    r.jev()
+    ideas = []
+    for i in range(1, 4):  # a person's: not snoozed, a second apart so oldest first is their order
+        ideas.append(r.idea(f"Idea {i}"))
+        r.w.shift(1)
+    brief = r.idea("The PM's own brief", by=PM)
+    r.ok(ANA, lambda c: E.snooze(c, brief, ANA), "a person holds the PM's own brief")
     r.check()
     for p in ideas[:2]:
         r.at(p, "Spec")

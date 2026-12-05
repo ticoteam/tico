@@ -837,29 +837,21 @@ def test_a_build_reads_its_candidates_without_their_bodies(api):
 def test_a_build_works_out_each_pinned_pages_key_once_and_reads_each_rubric_once(api, monkeypatch):
     """CPU, not statements (task #6168, sent back from Validate at p95 1,148 ms): one build works out the key a pinned
     page is judged under now once a pin (page_verdicts.key_now; priming the pages and reading each standing asked it
-    twice), and matches each distinct rubric against Tico's checks once (pipeline_judges.check_of re-read every preset
-    text for each of ~450 asks a build). More pages add no rubric parse; a write gives the next build keys of its own."""
+    twice). A write gives the next build keys of its own."""
     from backend import page_verdicts as PV
-    from backend import pipeline_judges as PJ
 
     store = company(api, pages=4, questions=0, idle=0)
-    PJ._split_text.cache_clear()
-    counts = {"hash": 0, "texts": 0}
-    rubric_hash, known_texts = PV.rubric_hash, PJ._known_texts
+    counts = {"hash": 0}
+    rubric_hash = PV.rubric_hash
 
     def counted_hash(*a, **kw):
         counts["hash"] += 1
         return rubric_hash(*a, **kw)
 
-    def counted_texts():
-        counts["texts"] += 1
-        return known_texts()
-
     monkeypatch.setattr(PV, "rubric_hash", counted_hash)
-    monkeypatch.setattr(PJ, "_known_texts", counted_texts)
 
     def one_build():
-        counts.update(hash=0, texts=0)
+        counts.update(hash=0)
         items, _ = build(api, ANA, "snapshot")
         return items, dict(counts)
 
@@ -867,11 +859,9 @@ def test_a_build_works_out_each_pinned_pages_key_once_and_reads_each_rubric_once
         pins = c.execute("SELECT count(*) FROM requirement_pages WHERE replaced_at IS NULL").fetchone()[0]
     first, few = one_build()
     assert 0 < few["hash"] <= pins, (few, pins)
-    assert few["texts"] <= 3, few  # Spec page, Review page's "Reviewed", and a name: each parsed once
     more(store, pages=8, questions=0, idle=0, start=4)
     with store.read() as c:
         pins = c.execute("SELECT count(*) FROM requirement_pages WHERE replaced_at IS NULL").fetchone()[0]
     second, many = one_build()
     assert 0 < many["hash"] <= pins, (many, pins)
-    assert many["texts"] == 0, many  # the same rubrics: nothing parsed again
     assert len(second) > len(first)

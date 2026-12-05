@@ -292,8 +292,7 @@ def test_jevs_unsure_wakes_the_manager_with_the_line_not_the_bot(store, seeded, 
         'The decision model is unsure of "Spec page": you decide it, as the pipeline\'s manager' in asked
         and R.DECIDE in asked
     )
-    # A one-sentence rubric is its own only item and is named (task #614); the line still says what to decide.
-    assert 'Can\'t tell if it meets: "Says what done looks like"' in asked
+    assert "Says what done looks like" not in asked, "the requirement's name, never its rubric"
 
 
 def test_unsure_goes_to_a_person_when_no_manager_bot_can_decide(c, store):
@@ -1419,52 +1418,20 @@ def test_the_same_page_on_two_tasks_is_judged_for_each_task(store, seeded, monke
     assert sorted(state["work"]["title"] for state in calls) == ["Billing spec", "Importer spec"]
 
 
-def test_jevs_send_back_wakes_the_bot_owner_with_the_reasons(store, seeded, monkeypatch):
+def test_jevs_send_back_wakes_the_bot_owner_naming_the_requirement_and_never_the_page(store, seeded, monkeypatch):
+    """The send-back goes to the task's owner, who may not be able to read the page: it names the requirement and the
+    verdict, and neither the page's own words nor the model's."""
+
     def build(c):
         _pipeline(c)
         row = _task(c)
-        _attach(c, row, "page:" + _page(c, store)[0])
+        _attach(c, row, "page:" + _page(c, store, "<h1>Spec</h1><p>Private launch figures: 40 seats.</p>")[0])
         X.settled(c)
         return row
 
     row = seeded(build)
-    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05, [], reason="No scope"))
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05, [], reason="Read: Private launch figures: 40 seats."))
     V.run(store, H.shift(H.now(), seconds=1))
-    with store.read() as r:
-        bodies = [
-            m[0]
-            for m in r.execute(
-                "SELECT body FROM messages WHERE recipient_id=? AND wake_key LIKE ?", (WRITER, row["id"] + ":%:jev:%")
-            )
-        ]
-        assert _standing(r, row).line == "Decision model sent it back: No scope"
-    assert len(bodies) == 1 and 'Decision model sent back "Spec page": No scope' in bodies[0]
-
-
-def test_a_review_page_sent_back_names_the_unmet_rubric_item_on_the_task_and_in_the_send_back(
-    store, seeded, monkeypatch
-):
-    """Task #614: on the shipped Review rubric, the line the task shows to leave the stage and the message that sends
-    the page back both name the part Jev finds missing, not only 'Doesn't meet'. Since task #3451 that rubric is asked
-    as its parts, so the reason is the part's own line."""
-    from backend import pipeline_settings as PS
-
-    def build(c):
-        _pipeline(c, page_settings={"rubric": PS.REVIEW_RUBRIC})
-        row = _task(c)
-        _attach(c, row, "page:" + _page(c, store)[0])
-        X.settled(c)
-        return row
-
-    def ask(model, state, questions, label):
-        answers = {q: {"noul": {"met": 0.05, "part_maker": 0.05}.get(q, 0.95)} for q in questions if q != PJ.READ}
-        answers[PJ.READ] = {"choice": PJ.NO_LINE, "confidence": 0.9}
-        return PJ._read({"answers": answers, "model": "tico-decide-low"}, list(questions), model)
-
-    row = seeded(build)
-    monkeypatch.setattr(PJ, "ENGINE", ask)
-    V.run(store, H.shift(H.now(), seconds=1))
-    item = "The page doesn't name the model that built the change, or the second review is by the builder's maker."
     with store.read() as r:
         bodies = [
             m[0]
@@ -1473,14 +1440,14 @@ def test_a_review_page_sent_back_names_the_unmet_rubric_item_on_the_task_and_in_
             )
         ]
         line = _standing(r, row).line
-    assert line == "Decision model sent it back: " + item, line
-    assert len(bodies) == 1 and item in bodies[0], bodies
+    assert line == 'Decision model sent it back: Doesn\'t meet "Spec page".', line
+    assert len(bodies) == 1 and 'Decision model sent back "Spec page": Doesn\'t meet "Spec page".' in bodies[0]
+    assert "Private launch" not in line + bodies[0]
 
 
 def test_jev_with_no_words_of_its_own_still_gives_every_verdict_a_reason(store, seeded, monkeypatch):
     """Jev answers a probability and no prose (Acme, Nov 11: three Review pages "Jev is unsure" with nothing after it).
-    The verdict, its history line and the standing the manager reads all name the requirement, and a rubric of one
-    sentence as its only item (task #614)."""
+    The verdict, its history line and the standing the manager reads all name the requirement."""
 
     def build(c):
         _pipeline(c, page_settings={"rubric": "Says what done looks like"})
@@ -1500,8 +1467,8 @@ def test_jev_with_no_words_of_its_own_still_gives_every_verdict_a_reason(store, 
                 (row["id"],),
             )
         ]
-    said = 'Can\'t tell if it meets "Spec page". Can\'t tell if it meets: "Says what done looks like"'
-    assert line == f"{R.DECIDE} Decision model is unsure: {said}.", line
+    said = 'Can\'t tell if it meets "Spec page".'
+    assert line == f"{R.DECIDE} Decision model is unsure: {said}", line
     assert notes == [said], notes
 
 
@@ -1771,8 +1738,6 @@ class RawJev:
         self.ps, self.drop, self.fail, self.calls = ps or {}, drop, fail, []
 
     def answer(self, one, own):
-        if own == PJ.READ:  # the page line the answer rests on (task #614)
-            return {"type": "choice", "choice": PJ.NO_LINE, "confidence": 0.9}
         requirement = one["requirement"] if own == "met" else one["requirements"]["requirement" + own[3:]]
         return {"type": "noul", "noul": self.ps.get(requirement["rubric"], 0.95)}
 
@@ -1858,7 +1823,7 @@ def test_as_shipped_one_page_on_three_requirements_is_three_calls_as_before(stor
     monkeypatch.setattr(PJ, "ASK", jev)
     assert PJ.SAME_PAGE is False
     assert V.run(store, H.shift(H.now(), seconds=1)) == 3
-    assert [call["questions"] for call in jev.calls] == [["met", PJ.READ]] * 3
+    assert [call["questions"] for call in jev.calls] == [["met"]] * 3
 
 
 def _five(c, store):
@@ -1891,7 +1856,7 @@ def test_five_pages_at_one_per_call_are_five_calls_as_before(store, seeded, monk
     jev = RawJev()
     monkeypatch.setattr(PJ, "ASK", jev)
     assert V.run(store, H.shift(H.now(), seconds=1)) == 5
-    assert len(jev.calls) == 5 and all(call["questions"] == ["met", PJ.READ] for call in jev.calls)
+    assert len(jev.calls) == 5 and all(call["questions"] == ["met"] for call in jev.calls)
     assert all("requirement" in call["state"] for call in jev.calls)
 
 
@@ -1923,7 +1888,7 @@ def test_a_page_whose_answer_is_missing_in_a_group_is_asked_again_alone(store, s
     monkeypatch.setattr(PJ, "ASK", jev)
     assert V.run(store, H.shift(H.now(), seconds=1)) == 5
     assert len(jev.calls) == 2
-    assert "Page 2:" in jev.calls[1]["state"]["attachment"]["text"] and jev.calls[1]["questions"] == ["met", PJ.READ]
+    assert "Page 2:" in jev.calls[1]["state"]["attachment"]["text"] and jev.calls[1]["questions"] == ["met"]
     assert all(v["verdict"] == "met" for v in _verdicts(store).values())
 
 
@@ -1965,12 +1930,12 @@ def _shipped(name):
     return getattr(PS, name)
 
 
-def _parts(ps):
-    """Jev (pipeline_judges.ENGINE) answering each part it is asked with ps[key], 0.95 when not named."""
+def _answering(p):
+    """Jev (pipeline_judges.ENGINE) answering its one question at p."""
 
     def ask(model, state, questions, label):
-        answers = {qid: {"noul": ps.get(qid.removeprefix("part_"), 0.95)} for qid in questions}
-        return PJ._read({"answers": answers, "model": "tico-decide-low"}, list(questions), model)
+        answers = {qid: {"noul": p} for qid in questions}
+        return PJ._read({"answers": answers, "model": "tico-decide-low"}, "met", model)
 
     return ask
 
@@ -1987,8 +1952,8 @@ def _jev_lines(r, row):
 
 
 @pytest.mark.parametrize("rubric", ["SPEC_RUBRIC", "QA_RUBRIC"])
-@pytest.mark.parametrize("ps", [{}, {"goal": 0.4, "built": 0.4}], ids=["every part yes", "a part unsure"])
-def test_a_page_a_person_oks_shows_nothing_from_jev_unless_a_part_is_missing(store, seeded, monkeypatch, rubric, ps):
+@pytest.mark.parametrize("p", [0.95, 0.4], ids=["met", "unsure"])
+def test_a_page_a_person_oks_shows_nothing_from_jev_unless_it_is_not_met(store, seeded, monkeypatch, rubric, p):
     def build(c):
         _pipeline(c, page_settings={"rubric": _shipped(rubric)}, who_oks="people_only")
         row = _task(c)
@@ -1996,7 +1961,7 @@ def test_a_page_a_person_oks_shows_nothing_from_jev_unless_a_part_is_missing(sto
         return row
 
     row = seeded(build)
-    monkeypatch.setattr(PJ, "ENGINE", _parts(ps))
+    monkeypatch.setattr(PJ, "ENGINE", _answering(p))
     assert V.run(store, H.shift(H.now(), seconds=1)) == 1
     with store.read() as r:
         standing = _standing(r, row)
@@ -2007,26 +1972,26 @@ def test_a_page_a_person_oks_shows_nothing_from_jev_unless_a_part_is_missing(sto
         assert "Jev" not in json.dumps(view.get("to_leave")), view.get("to_leave")
 
 
-def test_a_spec_page_missing_a_part_goes_to_the_person_with_that_line_not_back_to_the_bot(store, seeded, monkeypatch):
+def test_a_spec_page_not_met_goes_to_the_person_with_its_line_not_back_to_the_bot(store, seeded, monkeypatch):
     """Jev's verdict on a spec predicts nothing a person decides, so it never gates a Spec page: the person sees the one
     line, and the bot that wrote it is not sent back."""
 
     def build(c):
-        _pipeline(c, page_settings={"rubric": _shipped("SPEC_RUBRIC")}, who_oks="people_only")
+        _pipeline(c, page_settings={"rubric": _shipped("SPEC_RUBRIC"), "document": "Spec"}, who_oks="people_only")
         row = _task(c)
         _attach(c, row, "page:" + _page(c, store)[0])
         X.settled(c)
         return row
 
     row = seeded(build)
-    monkeypatch.setattr(PJ, "ENGINE", _parts({"out_of_scope": 0.05}))
+    monkeypatch.setattr(PJ, "ENGINE", _answering(0.05))
     V.run(store, H.shift(H.now(), seconds=1))
     with store.read() as r:
         standing = _standing(r, row)
-        assert (standing.state, standing.line) == (R.WAITING, "Spec page")
-        assert standing.notices == ("Decision model: No out-of-scope list found.",)
+        assert (standing.state, standing.line) == (R.WAITING, "Spec")
+        (said,) = _jev_lines(r, row)
+        assert said.startswith("Doesn't meet") and standing.notices == ("Decision model: " + said,)
         assert standing.on != WRITER
-        assert _jev_lines(r, row) == ["No out-of-scope list found."]
         sent = r.execute(
             "SELECT 1 FROM messages WHERE recipient_id=? AND wake_key LIKE ?", (WRITER, row["id"] + ":%:jev:%")
         ).fetchall()
@@ -2066,16 +2031,14 @@ def _jev_wakes(r, row, who):
 
 def test_unsure_on_a_bots_stage_wakes_the_manager_once_per_version_and_not_the_pages_bot(store, seeded, monkeypatch):
     row, fid = seeded(lambda c: _validate(c, store))
-    monkeypatch.setattr(PJ, "ENGINE", _parts({"version": 0.35}))
+    monkeypatch.setattr(PJ, "ENGINE", _answering(0.35))
     assert V.run(store, H.shift(H.now(), seconds=1)) == 1
     with store.read() as r:
         standing = _standing(r, row)
         assert (standing.state, standing.on) == (R.WAITING, "bot:manager")
-        assert (
-            standing.line == f"{R.DECIDE} Decision model is unsure: Can't tell if the version production runs is named."
-        )
+        assert standing.line.startswith(f"{R.DECIDE} Decision model is unsure: Can't tell if it meets"), standing.line
         (asked,) = _jev_wakes(r, row, "bot:manager")
-        assert "Can't tell if the version production runs is named." in asked
+        assert "Can't tell if it meets" in asked
         assert _shipped("VALIDATE_RUBRIC") not in asked, "the line, never the whole check"
         assert _jev_wakes(r, row, WRITER) == [], "the page's own bot is not woken to rewrite it"
     # Judged again at the same version (as at release: an open unsure is judged once more): no new wake.
@@ -2087,17 +2050,14 @@ def test_unsure_on_a_bots_stage_wakes_the_manager_once_per_version_and_not_the_p
         assert _jev_wakes(r, row, WRITER) == []
 
 
-def test_a_part_that_is_no_on_a_bots_stage_still_goes_back_to_the_pages_bot(store, seeded, monkeypatch):
+def test_a_page_not_met_on_a_bots_stage_still_goes_back_to_the_pages_bot(store, seeded, monkeypatch):
     row, _fid = seeded(lambda c: _validate(c, store))
-    monkeypatch.setattr(PJ, "ENGINE", _parts({"shown": 0.05}))
+    monkeypatch.setattr(PJ, "ENGINE", _answering(0.05))
     V.run(store, H.shift(H.now(), seconds=1))
     with store.read() as r:
         standing = _standing(r, row)
         assert (standing.state, standing.on) == (R.NOT_MET, WRITER)
-        assert (
-            standing.line
-            == "Decision model sent it back: Doesn't say what was run or looked at in production and what it gave."
-        )
+        assert standing.line.startswith("Decision model sent it back: Doesn't meet"), standing.line
         (told,) = _jev_wakes(r, row, WRITER)
-        assert "Doesn't say what was run or looked at in production" in told
+        assert "Doesn't meet" in told
         assert _jev_wakes(r, row, "bot:manager") == []

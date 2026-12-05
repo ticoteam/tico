@@ -107,6 +107,17 @@ def test_a_snooze_someone_else_set_or_a_task_still_missing_something_stays(c):
         assert _stage(c, task_id) == "Build" and E.task(c, task_id).get("snooze")
 
 
+def test_a_legacy_filed_snooze_waits_for_a_person_after_an_upgrade(c):
+    """A snooze marked filed (a bot's idea parked for a person's go-ahead) stays when its stage is met: neither the
+    never-stuck pass nor finished checks end it."""
+    task_id = _snoozed_and_ready(c)
+    c.execute("UPDATE snoozes SET filed=1 WHERE task_id=? AND ended_at IS NULL", (task_id,))
+    assert not E.own_snooze(E.task(c, task_id))
+    assert NS.check(c)["snoozes_ended"] == 0
+    assert not E.move_on_past_own_snooze(c, task_id, "Everything this stage asks is met")
+    assert _stage(c, task_id) == "Build" and E.task(c, task_id).get("snooze")
+
+
 def test_a_refused_automatic_move_keeps_the_snooze_and_is_logged(c, monkeypatch, caplog):
     task_id = _snoozed_and_ready(c)
 

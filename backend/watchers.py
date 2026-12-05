@@ -173,8 +173,7 @@ def _note(c, task, text):
 
 def _resume(c, bot, task):
     """End the snooze the watcher's own bot put the task under, so the wake that follows can start its run: "resumed".
-    Anyone else's snooze (a person's, another bot's), a bot's idea filed for a person (idea_checks.filed_snooze) and a
-    customer wait stay: "kept", and the event is a note on the task. "awake" when it was not snoozed."""
+    Anyone else's snooze (a person's, another bot's), a filed snooze and a customer wait stay: "kept", and the event is a note on the task. "awake" when it was not snoozed."""
     from . import task_engine as E
 
     snooze = (E.task(c, task["id"]) or {}).get("snooze")

@@ -21,9 +21,9 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from . import hubdb_core, idea_checks, stage_effects, stage_pick, task_effects
+from . import hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
-from . import task_depends, task_wakes, validate_gate
+from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
 
 if TYPE_CHECKING:
@@ -1189,9 +1189,6 @@ def enter(
         stage_rules.record(conn, task_id, ruled, unable, SYSTEM, data={"owner": owner_for(first, assignee) or ""})
     if above:
         _drop_stale(conn, str(parent))  # the parent waits on it now: its owner's queued wake for the parent goes
-    if idea_checks.is_ideas(first):
-        # Product's Ideas: the duplicate check is owed, and a bot's own idea is snoozed in this same write.
-        idea_checks.filed(conn, _task(conn, task_id), by, ts)
     _owned(conn, row, _task(conn, task_id), by)
     entered = _task(conn, task_id)
     lead = stage_effects.enter(conn, entered, by)
@@ -2270,8 +2267,6 @@ def advance(conn: "sqlite3.Connection", task_id: str) -> Row | None:
         unmet = []
     if not target or unmet or not has_room(conn, target, task_row=row) or shut_out(conn, row, target):
         return None
-    if idea_checks.holds(conn, row):
-        return None  # Jev's duplicate check comes first (idea_checks), for WAIT_S at most
     from . import stage_skips
 
     if stage_skips.holds(conn, row):
@@ -2298,12 +2293,12 @@ def log_refused_move(task_id: str, to: str, refused: Exception) -> None:
 
 
 def own_snooze(row: Row) -> bool:
-    """The task's snooze is one its owner bot set on its own task: how it waits for something (its PR's checks). A bot's
-    idea filed snoozed into Product's Ideas is not: it waits for a person's go-ahead, never for checks, so nothing
-    automatic ends it (idea_checks.filed)."""
+    """The task's snooze is one its owner bot set on its own task: how it waits for something (its PR's checks). A
+    snooze marked filed (an idea a bot parked for a person's go-ahead, from before ideas were checked by hand) is not:
+    it waits for a person, so nothing automatic ends it."""
     snooze: Row = row.get("snooze") or {}
     owner = row.get("owner_id")
-    if snooze.get("wait_thread_id") or idea_checks.filed_snooze(snooze or None):
+    if snooze.get("wait_thread_id") or snooze.get("filed"):
         return False
     return bool(snooze) and snooze.get("by_id") == owner and is_bot(owner)
 
@@ -2652,8 +2647,7 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({every})", ids)
     conn.execute(f"DELETE FROM snoozes WHERE task_id IN ({marks})", ids)
     conn.execute(f"UPDATE task_wait_spans SET closed_at=? WHERE closed_at IS NULL AND task_id IN ({marks})", (ts, *ids))
-    conn.execute(f"DELETE FROM idea_checks WHERE task_id IN ({marks})", ids)  # an owed check is for this visit
-    conn.execute(f"DELETE FROM related_inputs WHERE task_id IN ({marks})", ids)  # likewise Jev's related bots
+    conn.execute(f"DELETE FROM related_inputs WHERE task_id IN ({marks})", ids)  # Jev's related bots are for this visit
     conn.execute(f"DELETE FROM task_verdicts WHERE task_id IN ({marks})", ids)  # and the decision model's verdicts
     conn.execute(f"DELETE FROM task_verdict_wakes WHERE task_id IN ({marks})", ids)
     conn.execute(f"DELETE FROM stage_skips WHERE task_id IN ({marks})", ids)  # and its skips: a restore starts clean
@@ -2902,7 +2896,6 @@ def snooze(
     if not customer_wait:
         _take_snooze(conn, by, row, snooze_id)
     if row.get("snooze"):
-        _filed_needs_a_person(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
     conn.execute(
         "INSERT INTO snoozes (id, task_id, visit_id, by_id, why, until_at, created_at, "
@@ -2914,20 +2907,6 @@ def snooze(
     H.event(conn, by, "task.snoozed", task_id, {"until": until, "why": why or "", "stage": row["stage_id"]})
     _sync_wait(conn, task_id)
     return _task(conn, task_id)
-
-
-def _filed_needs_a_person(conn: "sqlite3.Connection", row: Row, by: str) -> None:
-    """A bot's idea filed snoozed into Product's Ideas (idea_checks.filed) starts only once a person said so: a bot
-    ends or replaces that snooze only after a person spoke on the idea since it was filed (idea_checks.person_said_go).
-    A person's own unsnooze, and Tico's, are not held."""
-    if is_bot(by) and idea_checks.filed_snooze(row.get("snooze")) and not idea_checks.person_said_go(conn, row):
-        _refuse(
-            conn,
-            by,
-            "idea_filed_snoozed",
-            "A bot's idea stays snoozed until a person says it should go on. Ask the person on the task.",
-            row["id"],
-        )
 
 
 def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoReturn:
@@ -3047,7 +3026,6 @@ def unsnooze(
             return row
         if not is_human(by):
             _keep_customer_wait(conn, row, by)
-    _filed_needs_a_person(conn, row, by)
     return _resume_snooze(conn, row, by, why, consequence)
 
 
@@ -3158,9 +3136,7 @@ def add_requirement(
     about the task's own work (backend/person_asks.py), taken back once nothing else holds the task (`advance`), so it
     never holds it alone. The task does not leave the stage until it is answered, withdrawn or pushed past. A bot has
     one open per task: asking again replaces it (C15, `_replace_open`), except an OK bound to an action, which stands
-    beside it. A bot does not ask an OK in Product's Validate
-    that is not an OK of its passed proof page (validate_gate; `for_action`: an OK bound to an action, task_asks.ask_ok,
-    is that action's own)."""
+    beside it."""
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
@@ -3189,7 +3165,6 @@ def add_requirement(
         if page:
             _refuse(conn, by, "task_requirement", f"{page} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
     if not for_action:
-        shows = validate_gate.check_ask(conn, row, by, person, shows)
         if is_bot(by) and not shows_a_file(conn, by, shows):
             # A bot's OK that is not bound to an action approves something it shows: a page or a file it may read. A
             # bare "OK?", or one that shows only a link, is a question.

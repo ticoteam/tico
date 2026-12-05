@@ -115,22 +115,10 @@ def make_page(world: World, author: str, text: str, page: Page | None = None) ->
 
 # ----------------------------------------------------------------------------- the server's Heartbeat steps
 def jev_step(world: World) -> int:
-    """`jev_verdicts` (track B): Jev judges the pages owed a verdict; then `idea_checks`, the duplicate check on ideas
-    filed into Product's Ideas, where the rig's Jev finds every idea new."""
-    from backend import idea_checks as IC
+    """`jev_verdicts` (track B): Jev judges the pages owed a verdict."""
     from backend import page_verdicts as PV
 
-    def new(state: dict[str, Any], questions: dict[str, Any], label: str) -> dict[str, Any]:
-        return {
-            "answers": {q: {"choice": "new" if q.startswith("same") else "none", "confidence": 0.99} for q in questions}
-        }
-
-    was, IC.ENGINE = IC.ENGINE, new
-    try:
-        checked = int(IC.run(world.store, world.now()))
-    finally:
-        IC.ENGINE = was
-    return int(PV.run(world.store, world.now())) + checked
+    return int(PV.run(world.store, world.now()))
 
 
 def reread_step(world: World, github: RigGitHub) -> int:

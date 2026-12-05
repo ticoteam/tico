@@ -84,23 +84,20 @@ def _setup(store, who_oks="none", person=None, pages=(QA, SPEC)):
     return row, pinned
 
 
-def _engine(calls, low=()):
-    """Jev: every part of a check is there (0.95) except the part keys in `low` (0.05). Each call's asked part keys go in
-    `calls`."""
+def _engine(calls, p=0.95):
+    """Jev answering p. Each call's page and asked question ids go in `calls`."""
 
     def ask(model, state, questions, label):
-        keys = sorted(q.removeprefix("part_") for q in questions if q.startswith("part_"))
-        calls.append((state["attachment"]["source"], keys))
-        parts = {key: (0.05 if key in low else 0.95) for key in keys}
-        return {"p": min(parts.values(), default=0.95), "parts": parts, "model": model, "cost_usd": 0.01}
+        calls.append((state["attachment"]["source"], sorted(questions)))
+        return {"p": p, "model": model, "cost_usd": 0.01}
 
     return ask
 
 
-def _jev(store, monkeypatch, low=()):
+def _jev(store, monkeypatch, p=0.95):
     """Two beats of the Jev step: the first owes what a changed check made stale, the second judges it."""
     calls = []
-    monkeypatch.setattr(PJ, "ENGINE", _engine(calls, low))
+    monkeypatch.setattr(PJ, "ENGINE", _engine(calls, p))
     for _ in range(2):
         V.run(store, H.shift(H.now(), seconds=1))
     return calls
@@ -113,10 +110,9 @@ def _standing(store, row, name):
         return found.state, found.on, found.line
 
 
-def _tighten(monkeypatch, check="qa"):
-    """A part added to one of Tico's checks: what a deploy that changes the check's questions does."""
-    extra = PJ.Part("canary", "says how the change was canaried", "No canary found.", "Can't tell the canary.")
-    monkeypatch.setitem(PJ.CHECKS, check, (*PJ.CHECKS[check], extra))
+def _tighten(monkeypatch):
+    """A stricter bar: what a deploy that changes how answers are scored does."""
+    monkeypatch.setattr(PJ, "MET_AT", 0.97)
 
 
 def _verdicts(store, page):
@@ -134,51 +130,38 @@ PASSED = (R.MET, None, "Decision model passed it")
 CHECKING = (R.WAITING, R.JEV, "Decision model is checking")
 
 
-def test_the_key_moves_with_the_checks_questions_and_scoring_and_with_nothing_else():
-    """The key of a check is the same whenever its questions and scoring are; a part, a part's bar, the check's bar
-    or the shared question set changes it; another check's change leaves it."""
+def test_the_key_moves_with_the_rubric_questions_and_scoring_and_with_nothing_else():
+    """The key is the same whenever the rubric, the questions and the scoring are; the rubric's text, the bar or the
+    shared question set changes it."""
     qa = V.rubric_hash(S.QA_RUBRIC, {"task": "t"})
     assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) == qa, "deterministic"
-    spec = V.rubric_hash(S.SPEC_RUBRIC, {"task": "t"})
+    assert V.rubric_hash(S.SPEC_RUBRIC, {"task": "t"}) != qa, "another rubric"
     mp = pytest.MonkeyPatch()
     try:
-        _tighten(mp, "qa")
-        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "a part added"
-        assert V.rubric_hash(S.SPEC_RUBRIC, {"task": "t"}) == spec, "another check keeps its key"
+        _tighten(mp)
+        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "the bar"
     finally:
         mp.undo()
-    assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) == qa, "back to the same questions, the same key"
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setitem(PJ.BARS, "qa", (0.7, PJ.NOT_MET_AT))
-        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "the check's bar"
-    with pytest.MonkeyPatch.context() as mp:
-        first = PJ.CHECKS["qa"][0]
-        stricter = PJ.Part(first.key, first.ask, first.missing, first.unclear, first.found, first.needs, 0.9)
-        mp.setitem(PJ.CHECKS, "qa", (stricter, *PJ.CHECKS["qa"][1:]))
-        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "a part's own bar"
+    assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) == qa, "back to the same scoring, the same key"
     with pytest.MonkeyPatch.context() as mp:
         _reword(mp)
-        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "the shared question every part is built from"
+        assert V.rubric_hash(S.QA_RUBRIC, {"task": "t"}) != qa, "the shared question"
         assert V.rubric_hash("A rubric of our own.", {"task": "t"}) != V.rubric_hash(
             "A rubric of our own.", {"task": "t"}, questions=""
         )
 
 
-def test_tightening_a_check_replaces_an_old_pass_with_one_new_verdict(store, monkeypatch):
-    row, pinned = _setup(store)
+def test_tightening_the_bar_replaces_an_old_pass_with_one_new_verdict(store, monkeypatch):
+    row, pinned = _setup(store, pages=(QA,))
     _jev(store, monkeypatch)
     assert _standing(store, row, QA) == PASSED
-    assert _standing(store, row, SPEC) == PASSED
 
     _tighten(monkeypatch)
     assert _standing(store, row, QA) == CHECKING, "the old pass no longer holds, with no edit or attach"
-    assert _standing(store, row, SPEC) == PASSED, "an unchanged check keeps its result"
-    calls = _jev(store, monkeypatch, low=("canary",))
-    assert calls == [
-        (f"page:{pinned[QA]['file_id']}@{pinned[QA]['version']}", sorted([p.key for p in PJ.CHECKS["qa"]]))
-    ], "one call, for the changed check only, asked the new part"
-    state, on, line = _standing(store, row, QA)
-    assert (state, on) == (R.NOT_MET, WRITER) and "No canary found." in line
+    calls = _jev(store, monkeypatch, p=0.05)
+    assert [ref for ref, _ in calls] == [f"page:{pinned[QA]['file_id']}@{pinned[QA]['version']}"], "one call"
+    state, on, _line = _standing(store, row, QA)
+    assert (state, on) == (R.NOT_MET, WRITER)
     old, new = _verdicts(store, pinned[QA])
     assert old["verdict"] == "met" and new["verdict"] == "not_met", "the old verdict is kept as it was"
     with store.read() as c:
@@ -190,11 +173,10 @@ def test_reverting_a_check_never_reuses_the_stricter_verdict(store, monkeypatch)
     with pytest.MonkeyPatch.context() as strict:
         _tighten(strict)
         row, pinned = _setup(store, pages=(QA,))
-        _jev(store, monkeypatch, low=("canary",))
+        _jev(store, monkeypatch, p=0.05)
         assert _standing(store, row, QA)[0] == R.NOT_MET
-    assert _standing(store, row, QA) == CHECKING, "the stricter send-back does not hold under the looser check"
-    calls = _jev(store, monkeypatch, low=("canary",))
-    assert [keys for _ref, keys in calls] == [sorted(p.key for p in PJ.CHECKS["qa"])]
+    assert _standing(store, row, QA) == CHECKING, "the stricter send-back does not hold under the looser bar"
+    assert len(_jev(store, monkeypatch)) == 1
     assert _standing(store, row, QA) == PASSED
 
 
@@ -203,7 +185,7 @@ def test_going_back_to_the_same_questions_reuses_the_verdict_given_under_them(st
     _jev(store, monkeypatch)
     with pytest.MonkeyPatch.context() as strict:
         _tighten(strict)
-        _jev(store, monkeypatch, low=("canary",))
+        _jev(store, monkeypatch, p=0.05)
         assert _standing(store, row, QA)[0] == R.NOT_MET
     assert _standing(store, row, QA) == PASSED, "the verdict given under these exact questions stands"
     assert _jev(store, monkeypatch) == [], "and no call is made"
@@ -218,10 +200,10 @@ def test_evaluating_again_and_again_owes_one_verdict_per_key(store, monkeypatch)
     for _ in range(3):
         V.run(store, H.shift(H.now(), seconds=1))
         _standing(store, row, QA)
-    owed = [v for v in _verdicts(store, pinned[QA]) if v["verdict"] is None]
-    assert len(owed) == 1, "one verdict owed for the new key, retried on the queue's own back-off"
-    assert owed[0]["tries"] == 1
-    assert len(_verdicts(store, pinned[SPEC])) == 1, "the unchanged check owes nothing"
+    for name in (QA, SPEC):
+        owed = [v for v in _verdicts(store, pinned[name]) if v["verdict"] is None]
+        assert len(owed) == 1, "one verdict owed for the new key, retried on the queue's own back-off"
+        assert owed[0]["tries"] == 1
 
 
 def test_a_pin_from_before_the_fingerprint_is_checked_again_once(store, monkeypatch):
@@ -253,14 +235,8 @@ def test_a_left_visit_and_a_persons_ok_stay_as_they_were(store, monkeypatch):
     with store.transaction() as c:
         A.answer(c, row["id"], rid, BEN, "ok", "Looks right")
     assert _standing(store, row, QA)[0] == R.MET
-    with store.read() as c:
-        assert V.checks_of(c, pinned[QA]["file_id"], pinned[QA]["version"]), "a pass shows the parts it was asked"
     _tighten(monkeypatch)
     assert _standing(store, row, QA)[0] == R.MET, "the person's OK stands"
-    with store.read() as c:
-        assert V.checks_of(c, pinned[QA]["file_id"], pinned[QA]["version"]) == [], (
-            "an old pass is not shown as passing a part added since"
-        )
     with store.transaction() as c:
         E.move(c, row["id"], "eng-done", ANA, why="Shipped")
         visit = H._one(c, "SELECT * FROM visits WHERE id=?", (pinned[QA]["visit_id"],))
@@ -271,7 +247,7 @@ def test_a_left_visit_and_a_persons_ok_stay_as_they_were(store, monkeypatch):
 
 
 def _reword(monkeypatch):
-    """The shared question every part is built from, reworded: a change to every check's questions, not its scoring."""
+    """The shared question reworded: a change to every rubric's questions, not its scoring."""
     shared = PJ.J.load_set(PJ.QUESTION_SET)
     reworded = {**shared, "questions": {"met": {**shared["questions"]["met"], "instructions": "Reworded."}}}
     monkeypatch.setattr(PJ.J, "load_set", lambda name, *a, **k: reworded)
@@ -344,26 +320,8 @@ def test_a_rollback_before_the_pending_verdict_was_given_is_judged_at_once(store
         _tighten(strict)
         V.run(store, H.shift(H.now(), seconds=1))
     assert len(_verdicts(store, pinned[QA])) == 2, "the first key put off, the stricter one owed"
-    calls = _jev(store, monkeypatch)
-    assert [keys for _ref, keys in calls] == [sorted(p.key for p in PJ.CHECKS["qa"])]
+    assert len(_jev(store, monkeypatch)) == 1
     assert _standing(store, row, QA) == PASSED
-
-
-def test_an_ok_shows_the_parts_of_the_check_its_pass_was_judged_by(store, monkeypatch):
-    """A requirement edited to another check after its page passed: the pass, judged by the pinned rubric, still shows
-    that rubric's parts, never parts of the check the requirement has now."""
-    row, pinned = _setup(store, pages=(QA,))
-    _jev(store, monkeypatch)
-    page = pinned[QA]
-    qa = [part.found for part in PJ.CHECKS["qa"] if part.found]
-    with store.transaction() as c:
-        assert V.checks_of(c, page["file_id"], page["version"]) == qa
-        c.execute(
-            "UPDATE requirements SET settings=json_set(settings, '$.rubric', ?) WHERE id=?",
-            (S.SPEC_RUBRIC, page["requirement_id"]),
-        )
-    with store.read_transaction() as c:
-        assert V.checks_of(c, page["file_id"], page["version"]) == qa
 
 
 def test_a_review_passed_on_its_recheck_still_counts_as_the_review_of_its_commit(company):

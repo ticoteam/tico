@@ -648,7 +648,9 @@ def test_the_product_manager_is_not_told_when_spec_has_room(c):
     _team(c)
     _answers(c, software="yes")
     _pair(c)
-    ideas = [X.new_task(c, "bot:pm", f"Idea {n}", "product") for n in range(4)]  # its own briefs: held by hand
+    ideas = [X.new_task(c, "bot:pm", f"Idea {n}", "product") for n in range(4)]
+    for idea in ideas:
+        E.snooze(c, idea["id"], ANA)  # its own briefs, held by a person
     X.settled(c)
     N.check(c)
     N.check(c)
@@ -660,7 +662,8 @@ def test_the_product_manager_is_not_told_when_spec_has_room(c):
     N.check(c)
     N.check(c)
     assert _room_messages(c) == 0
-    assert [E.task(c, idea["id"])["stage_id"] for idea in ideas] == ["product-ideas", "product-spec"] + [
+    # The one moved back is no longer snoozed: it goes on into Spec by itself, as any idea with room does.
+    assert [E.task(c, idea["id"])["stage_id"] for idea in ideas] == ["product-spec", "product-spec"] + [
         "product-ideas"
     ] * 2
     assert N.rules_hold(c) == []
@@ -673,28 +676,23 @@ def _ideas_moves(c):
     }
 
 
-def test_ideas_move_into_spec_by_themselves_and_a_bots_own_idea_waits_snoozed(c):
-    """Ideas: say it once (#227): with Spec's limit at 2, two ideas filed at once both go in once Jev checked them; the
-    third waits for room, named as room, and goes in first when a slot frees. A bot's own idea is filed snoozed and
-    stays. Nobody is sent a "Spec has room" notice."""
+def test_ideas_move_into_spec_by_themselves_as_spec_has_room(c):
+    """Ideas is an ordinary stage: with Spec's limit at 2, two ideas filed at once both go in; the third waits for room,
+    named as room, and goes in first when a slot frees. Nobody is sent a "Spec has room" notice."""
     _team(c)
     _answers(c, software="yes")
     _pair(c)
     c.execute("UPDATE stages SET task_limit=2 WHERE id='product-spec'")  # a full Spec, whatever the preset's limit
     asked = [X.new_task(c, ANA, f"Request {n}", "product") for n in range(3)]
-    brief = X.new_task(c, "bot:pm", "Brief", "product")
     X.settled(c)
-    X.ideas_checked(c)
     assert N.check(c)["moved"] == 2
     assert _ideas_moves(c) == {
         "Request 0": "product-spec",
         "Request 1": "product-spec",
         "Request 2": "product-ideas",
-        "Brief": "product-ideas",
     }
     (wait,) = W.of(c, E.task(c, asked[2]["id"]))
     assert (wait.state, wait.line) == (W.ROOM, "No room in Spec")
-    assert W.of(c, E.task(c, brief["id"]))[0].state == W.SNOOZED
     moved = E.task(c, asked[0]["id"])
     assert moved["owner_id"] == "bot:pm" and X.wakes(c, moved["id"], "bot:pm")  # its owner is told at once
     E.move(c, asked[0]["id"], E.CLOSED, ANA, "Not this month")
@@ -702,7 +700,6 @@ def test_ideas_move_into_spec_by_themselves_and_a_bots_own_idea_waits_snoozed(c)
     assert _ideas_moves(c) == {
         "Request 1": "product-spec",
         "Request 2": "product-spec",  # the freed slot went to the waiting request
-        "Brief": "product-ideas",
     }
     assert c.execute("SELECT COUNT(*) FROM messages WHERE wake_key LIKE 'room:%'").fetchone()[0] == 0
     assert N.rules_hold(c) == []

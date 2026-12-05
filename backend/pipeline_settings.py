@@ -161,7 +161,6 @@ def _people_only(requirement: Row) -> Row:
 # it read; its non-blocking notes need no file:line.
 # Task #3970 (Chris, Nov 26, on #2913 and #3588): the second review needs only a different maker from the model that
 # built the change, and the page names that model; the text Tico Team's Engineering Review stage runs, word for word.
-# What a page with no blocking findings needs is asked in the findings part (pipeline_judges.CHECKS["two_reviews"]).
 REVIEW_RUBRIC = (
     "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names "
     "the model that built the change: the second review's model is by a different maker than the builder's (it may "
@@ -190,7 +189,7 @@ _REVIEW_RUBRIC_BEFORE_DESCRIPTION = (
     "and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters. "
     "Skip style nits and diff summaries. Say when there are no findings."
 )
-# Every text the combined Review rubric has shipped with: asked as pipeline_judges.CHECKS["two_reviews"].
+# Every text the combined Review rubric has shipped with.
 COMBINED_REVIEW_RUBRICS = (
     REVIEW_RUBRIC,
     _REVIEW_RUBRIC_BEFORE_BUILDER,
@@ -424,7 +423,7 @@ PRESETS["product"] = {
             "product-ideas",
             "Ideas",
             IDEAS_PURPOSE,
-            [],  # nothing to approve: a person or the owner moves an idea to Spec (backend/idea_checks.py)
+            [],  # nothing to approve: a person or the owner moves an idea to Spec
             by_hand=True,
         ),
         _stage(
@@ -464,7 +463,7 @@ PRESETS["product"] = {
 # one session; the reviewers, the QA Owner and the Release Owner hold their stages as on Engineering. A feature starts as
 # a chat and its first approval is the Spec (no pitch, Nov 16). Any person approves the Spec and the Release report
 # (people only, nobody named), and a bot never does.
-IDEAS_STAGE = "product-ideas"  # the pair's Ideas, and the Pitch stage Product had until Nov 16 (idea_checks)
+IDEAS_STAGE = "product-ideas"  # the pair's Ideas, and the Pitch stage Product had until Nov 16
 # Related input (backend/related_input.py): Jev picks 1 to 2 bots over the bar, each adds one round of comments to the
 # spec page; it never blocks and moves on after 4 hours.
 RELATED_INPUT = "related_input"
@@ -2053,41 +2052,6 @@ def _tell_owner_and_manager(conn: "sqlite3.Connection", by: str, after: Row, tex
             )
         except _h().Refused:  # pragma: no cover - one who can't be reached (left, retired) never stops the save
             continue
-
-
-NEAR_BAR = (
-    "The {line} bar on {stage} is close to Tico's {bar} bar but not the same, so it is now judged as one whole question, "
-    "not as Tico's {parts} calibrated parts. To keep the calibrated check, save Tico's text for this bar: tico "
-    "requirement update {requirement} --rubric {text}"
-)
-
-
-def near_bar_notes(record: Row) -> list[str]:
-    """What a save says, and never refuses, about each page bar that is close to one of Tico's bars but not the same
-    (pipeline_judges.near_bar): it is judged whole from now on, and how to put Tico's text back. Nothing is changed."""
-    from . import pipeline_judges as PJ
-
-    notes: list[str] = []
-    for stage in cast("list[Row]", record.get("stages") or []):
-        for req in cast("list[Row]", stage.get("requirements") or []):
-            if req.get("kind") != "page":
-                continue
-            settings = cast(Row, req.get("settings") or {})
-            near = PJ.near_bar(settings.get("rubric"))
-            if near is None:
-                continue
-            check = near[0]
-            notes.append(
-                NEAR_BAR.format(
-                    line=req.get("line") or "page",
-                    stage=stage.get("name") or "a stage",
-                    bar=PJ.BAR_NAMES[check],
-                    parts=len(PJ.CHECKS[check]),
-                    requirement=req.get("id") or "<requirement>",
-                    text=json.dumps(near[1], ensure_ascii=False),
-                )
-            )
-    return notes
 
 
 def retire(

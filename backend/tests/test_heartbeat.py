@@ -46,7 +46,6 @@ ORDER = [
     "jira_items",
     "close_items",
     "jev_verdicts",
-    "idea_checks",
     "related_input",
     "task_verdicts",
     "monitors",
@@ -548,7 +547,6 @@ LANES = {
     "call_sweeps": HB.CALLS,
     "call_prep": HB.CALLS,
     "jev_verdicts": HB.MODELS,
-    "idea_checks": HB.MODELS,
     "related_input": HB.MODELS,
     "task_verdicts": HB.MODELS,
     "monitors": HB.MODELS,
@@ -608,7 +606,7 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
         assert ran.count("deferred") == 6 and ran.count("run_housekeeping") == 6
         assert calls.running and models.running and calls.passes == 0 and models.passes == 0, "one stuck pass each"
         assert "call_prep" not in ran, "behind its own lane's stuck sweep only"
-        assert ran.count("jev_verdicts") == 1 and ran.count("idea_checks") == 1, "ahead of the stuck call, once"
+        assert ran.count("jev_verdicts") == 1, "ahead of the stuck call, once"
         assert gh_ran.wait(5), "GitHub's lane ran while both other lanes stayed held"
         assert ran.count("github_sync") >= 1, "GitHub's lane is not held up by either"
     finally:
@@ -641,7 +639,6 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
             "call_sweeps",
             "call_prep",
             "jev_verdicts",
-            "idea_checks",
             "related_input",
             "task_verdicts",
             "monitors",
@@ -762,17 +759,14 @@ def test_a_dead_worker_hands_the_release_check_back_to_the_loops_rest_pass():
 
 
 def test_the_decision_model_steps_name_what_they_checked(monkeypatch):
-    """The page verdict and idea check steps say how many they checked, in the Decision model's name."""
+    """The page verdict steps say how many they checked, in the Decision model's name."""
     from types import SimpleNamespace
 
-    from backend import idea_checks as IC
     from backend import page_verdicts as PV
 
     ctx = SimpleNamespace(at=datetime(2026, 11, 16, tzinfo=timezone.utc), store=None)
     monkeypatch.setattr(PV, "run", lambda store, at: 2)
-    monkeypatch.setattr(IC, "run", lambda store, at: 3)
     assert HB.jev_verdicts(ctx) == ("Decision model gave 2 verdicts", False)
-    assert HB.idea_checks(ctx) == ("Decision model checked 3 ideas", False)
     from backend import task_verdicts as TV
 
     monkeypatch.setattr(TV, "run", lambda store, at: 4)
