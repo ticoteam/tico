@@ -195,16 +195,20 @@ def test_default_starred_tag_seeded_and_never_widens_private_file_access(api):
     cara_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers("cara-test"))
     assert [f["id"] for f in cara_search.json()["results"]] == [shown]
     assert hidden not in cara_search.text and "private-star.html" not in cara_search.text
+    outsider_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers(outsider))
+    assert [f["may_write"] for f in outsider_search.json()["results"]] == [False]
+    ops_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers(ops)).json()["results"]
+    assert {f["id"]: f["may_write"] for f in ops_search} == {hidden: True, shown: True}
 
     ben_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("ben-test")).json()["files"]
     assert sorted(f["id"] for f in ben_files) == sorted([hidden, shown])
     assert info(api, shown, ops)["links"] is not None
 
 
-def test_a_teams_own_older_starred_tag_keeps_its_privacy(api):
+def test_a_teams_own_older_starred_tag_keeps_its_privacy_and_stars_still_work(api):
     with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM tags WHERE key='starred'")
-    post(api, "tags", {"key": "starred", "markdown": "Board shortlist"}, "ben-test")
+        c.execute("DELETE FROM tags WHERE kind='builtin'")
+    legacy = post(api, "tags", {"key": "starred", "markdown": "Board shortlist"}, "ben-test")["tag"]
     post(
         api,
         "tasks",
@@ -219,3 +223,38 @@ def test_a_teams_own_older_starred_tag_keeps_its_privacy(api):
         listed = api.get("/api/v2/tags", headers=headers(token))
         assert any(t["key"] == "starred" for t in listed.json()["tags"]) is shown, token
         assert ("Board shortlist" in listed.text) is shown, token
+    tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    builtin = next(t for t in tags if t["kind"] == "builtin")
+    assert builtin["key"] != "starred" and builtin["label"] == "Starred"
+
+    ops = bot(api, "ops")
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    fid = page(api, ops, "starred-page.html", public)
+    assert tag(api, fid, ops, add=[builtin["key"]]).json()["tags"] == [
+        {"id": builtin["id"], "key": builtin["key"], "label": "Starred"}
+    ]
+    listed = api.get("/api/v2/files", params={"tag": builtin["key"]}, headers=headers("cara-test")).json()["files"]
+    assert [f["id"] for f in listed] == [fid]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM file_tags WHERE tag_id=?", (legacy["id"],)).fetchone()[0] == 0
+        assert c.execute("SELECT version FROM tags WHERE id=?", (legacy["id"],)).fetchone()[0] == legacy["version"]
+
+
+def test_a_page_too_big_for_the_list_budget_still_holds_one_file_and_moves_on(api, monkeypatch):
+    from backend import file_library
+
+    ops = bot(api, "ops")
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    made = {page(api, ops, f"budget-{n}.html", public) for n in range(3)}
+    by_limit = api.get("/api/v2/files", params={"limit": 1}, headers=headers("cara-test")).json()
+    assert len(by_limit["files"]) == 1 and by_limit["has_more"]
+    monkeypatch.setattr(file_library, "LIST_BYTES", 1)
+    seen, cursor = [], ""
+    for _ in range(5):
+        got = api.get("/api/v2/files", params={"cursor": cursor}, headers=headers("cara-test")).json()
+        assert len(got["files"]) == 1, got
+        seen.append(got["files"][0]["id"])
+        if not got["has_more"]:
+            break
+        cursor = got["next_cursor"]
+    assert set(seen) == made and len(seen) == 3

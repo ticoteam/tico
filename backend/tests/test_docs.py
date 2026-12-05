@@ -1,6 +1,6 @@
 """Docs: internal docs (versions, locks, import, search) and linked docs (docs/docs.md)."""
 
-from backend.tests.helpers.api import assign, claim, ready, runner
+from backend.tests.helpers.api import assign, claim, headers, ready, runner
 from backend import bot_settings as BS
 from backend.tests.helpers.docs import ANA, BEN, CARA, call, make
 
@@ -118,6 +118,21 @@ def test_starring_a_doc_persists_without_bumping_version_and_respects_lock(api):
     assert [r["id"] for r in found] == [doc["id"]]
 
 
+def test_an_edit_retried_from_before_starred_existed_matches_its_first_request(api):
+    from backend.store import digest, encode
+    from backend.docs import DocEdit
+
+    doc = make(api)
+    key, body = "doc-edit-retry-1", {"version": doc["version"], "title": "Refunds"}
+    url = "/api/v2/docs/" + doc["id"]
+    assert api.patch(url, json=body, headers=headers(ANA, key)).status_code == 200
+    legacy = DocEdit(**body).model_dump(exclude={"starred"})
+    with api.app.state.store.transaction() as c:  # the key as a release before `starred` saved it
+        c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(legacy)), key))
+    again = api.patch(url, json=body, headers=headers(ANA, key))
+    assert again.status_code == 200, again.text
+
+
 def test_search_ranks_internal_docs_and_lists_linked_docs_beside_them(api):
     make(api, "Pricing and plans", "Starter is $35 a month. Growth is $79.", path="sales/pricing.md")
     make(api, "Refund policy", "Refunds happen within 30 days. Pricing questions go to sales.")
@@ -142,6 +157,12 @@ def test_search_ranks_internal_docs_and_lists_linked_docs_beside_them(api):
     assert set(linked) == {"type", "id", "title", "url", "kind", "description", "score"} and linked["kind"] == "website"
     assert [h["title"] for h in hits if h["type"] == "internal"] == ["Pricing and plans", "Refund policy"]
     assert call(api, "GET", "docs/search", params={"q": "pric"})["results"]  # a word being typed
+    # One side only, kept before the limit: a limit of one still finds the side asked for.
+    for only, kind in (("internal", "internal"), ("external", "linked")):
+        one = call(api, "GET", "docs/search", params={"q": "pricing", "only": only, "limit": 1})["results"]
+        assert [h["type"] for h in one] == [kind], only
+    for params in ({"source_id": "any"}, {"only": "external"}):
+        call(api, "GET", "docs/search", params={"q": "pricing", "starred": "true", **params}, expected=422)
     # A question in a sentence still finds what answers it (any meaningful word, best first).
     sentence = call(api, "GET", "docs/search", params={"q": "how do we handle a refund request"})["results"]
     assert sentence[0]["title"] == "Refund policy"

@@ -29,6 +29,7 @@ import {
   docsListQuery,
   docsSearchQuery,
   fileQuery,
+  docsScope,
   fileSearchQuery,
   filesExtra,
   filesQuery,
@@ -117,18 +118,20 @@ function relationIcon(target: string) {
   return 'link' as const;
 }
 
-function sortTagsWithStarredFirst<T extends { key: string; label?: string }>(list: readonly T[]): T[] {
-  return [...list].sort((a, b) => {
-    if (a.key === 'starred' && b.key !== 'starred') return -1;
-    if (b.key === 'starred' && a.key !== 'starred') return 1;
-    return (a.label || a.key).localeCompare(b.label || b.key);
-  });
+function sortTagsWithStarredFirst<T extends { key: string; label?: string; kind?: string }>(list: readonly T[]): T[] {
+  return [...list].sort((a, b) => Number(b.kind === 'builtin') - Number(a.kind === 'builtin') || (a.label || a.key).localeCompare(b.label || b.key));
+}
+
+/** The built-in Starred tag's key. It is told by its kind, never its key: a team's own older tag may be keyed `starred`
+    (migrations/20261205181910_starred_tag.sql). None until the tags are read. */
+function useStarKey() {
+  return useQuery({ ...tagsQuery, select: (tags) => tags.find((t) => t.kind === 'builtin')?.key }).data;
 }
 
 /** Whether any of `texts` holds `needle` (lower case); no needle holds everywhere. */
 const matches = (needle: string, ...texts: string[]) => !needle || texts.some((t) => t.toLowerCase().includes(needle));
 
-const tagDisplay = (t: { key: string; label?: string }) => (t.key === 'starred' ? t.label || 'Starred' : t.key);
+const tagDisplay = (t: { key: string; label?: string; kind?: string }) => (t.kind === 'builtin' ? t.label || 'Starred' : t.key);
 
 export function FilesPage({ search }: { search: FilesSearch }) {
   if (search.file) return <FileOrPage id={search.file} search={search} />;
@@ -160,8 +163,10 @@ function FilesList({ search }: { search: FilesSearch }) {
   const isDocKind = kind === 'doc';
   const isExternalKind = kind === 'external';
   const extra = filesExtra(search);
+  const starKey = useStarKey();
+  const starTag = !!tag && tag === starKey;
   // Docs carry no writer, link or staleness, and of the tags only the star.
-  const docsFit = (kind === '' || isDocKind) && !linked && !writer && !stale && (!tag || tag === 'starred');
+  const docsFit = (kind === '' || isDocKind) && !linked && !writer && !stale && (!tag || starTag);
 
   const filesEnabled = !searching && !isDocKind && !isExternalKind;
   const docsEnabled = !searching && docsFit;
@@ -174,7 +179,7 @@ function FilesList({ search }: { search: FilesSearch }) {
   const sources = useQuery({ ...sourcesQuery, enabled: sourcesEnabled });
 
   const foundFiles = useQuery({ ...fileSearchQuery(search.q ?? '', kind, tag, extra), enabled: fileSearchEnabled });
-  const foundDocs = useQuery({ ...docsSearchQuery(query, tag === 'starred'), enabled: docSearchEnabled });
+  const foundDocs = useQuery({ ...docsSearchQuery(query, docsScope(kind, starTag)), enabled: docSearchEnabled });
 
   const me = useQuery(meQuery).data;
   const owner = me?.role === 'owner';
@@ -203,8 +208,8 @@ function FilesList({ search }: { search: FilesSearch }) {
     [docsEnabled, docs],
   );
   const filteredDocRows = useMemo(
-    () => allDocRows.filter((d) => (tag !== 'starred' || d.starred) && matches(matching, d.title, d.path)),
-    [tag, allDocRows, matching],
+    () => allDocRows.filter((d) => (!starTag || d.starred) && matches(matching, d.title, d.path)),
+    [starTag, allDocRows, matching],
   );
   const sourceRows = useMemo(
     () => (sourcesEnabled && !faultHides(sources) && Array.isArray(sources.data?.sources) ? sources.data.sources : []),
@@ -212,10 +217,7 @@ function FilesList({ search }: { search: FilesSearch }) {
   );
 
   const fileSearchResults = fileSearchEnabled && !hideSearchFiles ? foundFiles.data?.results : undefined;
-  const docSearchResults =
-    docSearchEnabled && !hideSearchDocs
-      ? foundDocs.data?.filter((h) => (isExternalKind ? h.type === 'external' || h.type === 'linked' : isDocKind ? h.type === 'internal' : true))
-      : undefined;
+  const docSearchResults = docSearchEnabled && !hideSearchDocs ? foundDocs.data : undefined;
 
   // Known writers and link targets from directory + loaded rows for filter menus.
   const writersMap = useMemo(() => {
@@ -250,7 +252,7 @@ function FilesList({ search }: { search: FilesSearch }) {
       ...fileRows.map((f): UnifiedRow => ({
         kind: 'file',
         at: f.last_activity_at,
-        starred: !!f.tags?.some((t) => t.key === 'starred'),
+        starred: !!f.tags?.some((t) => t.key === starKey),
         f,
       })),
       ...filteredDocRows.map((d): UnifiedRow => ({
@@ -261,7 +263,7 @@ function FilesList({ search }: { search: FilesSearch }) {
       })),
     ].sort((a, b) => (b.at || '').localeCompare(a.at || ''));
 
-    const showStarredGroup = !tag || tag === 'starred';
+    const showStarredGroup = !tag || starTag;
     const starredRows = showStarredGroup ? unified.filter((r) => r.starred) : [];
     const restRows = showStarredGroup ? unified.filter((r) => !r.starred) : unified;
 
@@ -285,7 +287,7 @@ function FilesList({ search }: { search: FilesSearch }) {
       { k: 'head' as const, name, n: openEnded ? undefined : list.length },
       ...(folded.has(name) ? [] : list.map((row) => ({ k: 'row' as const, row }))),
     ]);
-  }, [isExternalKind, sourceRows, fileRows, filteredDocRows, tag, now, folded, files.hasNextPage, docs.hasNextPage, kind]);
+  }, [isExternalKind, sourceRows, fileRows, filteredDocRows, tag, starKey, starTag, now, folded, files.hasNextPage, docs.hasNextPage, kind]);
 
   const fold = (name: string) => {
     const next = new Set(folded);
@@ -374,9 +376,14 @@ function FilesList({ search }: { search: FilesSearch }) {
   const searchCount = (fileSearchResults?.length ?? 0) + (docSearchResults?.length ?? 0);
   const searchPending = (fileSearchEnabled && foundFiles.isPending) || (docSearchEnabled && !fileSearchEnabled && foundDocs.isPending);
   const moreToLoad = (filesEnabled && files.hasNextPage) || (docsEnabled && docs.hasNextPage);
+  const nextFailed = files.isFetchNextPageError || docs.isFetchNextPageError;
   const loadMore = () => {
     if (filesEnabled && files.hasNextPage && !files.isFetchingNextPage) void files.fetchNextPage();
     if (docsEnabled && docs.hasNextPage && !docs.isFetchingNextPage) void docs.fetchNextPage();
+  };
+  // Reaching the end loads on; after a failed page only Try again does, or the last row in view would ask forever.
+  const reachEnd = () => {
+    if (!nextFailed) loadMore();
   };
 
   const addMenu = (
@@ -457,7 +464,7 @@ function FilesList({ search }: { search: FilesSearch }) {
         more={
           <Menu trigger={<IconButton icon="more" label="More" />}>
             <MenuItem label="Templates" on={tag === 'template'} onSelect={() => list({ tag: tag === 'template' ? undefined : 'template', archived: undefined })} />
-            <MenuItem label="Show archived" on={archived} onSelect={() => list({ archived: !archived || undefined, q: undefined })} />
+            {!isExternalKind && <MenuItem label="Show archived" on={archived} onSelect={() => list({ archived: !archived || undefined, q: undefined })} />}
             <MenuItem label="Import a file" onSelect={() => importInput.current?.click()} />
             <MenuItem label="Connect source" onSelect={() => setSourceOpen(true)} />
           </Menu>
@@ -470,25 +477,32 @@ function FilesList({ search }: { search: FilesSearch }) {
         sections={
           searching ? (
             <Section name="Found" count={searchPending ? undefined : searchCount}>
-              {fileSearchResults?.map((f) => (
-                <Row key={`file:${f.id}`} className="lrow frow" title={f.title} href={fileHref(search, f.id)} target={`file:${f.id}`}>
-                  <span className="lead" title={f.library_kind}>
-                    <KindGlyph kind={f.library_kind} />
-                  </span>
-                  <span className="row-title">{f.title}</span>
-                  <span className="row-tags">
-                    {f.tags
-                      ?.filter((t) => t.key !== 'starred')
-                      .map((t) => (
-                        <span key={t.id} className="tag">
-                          {t.label || t.key}
-                        </span>
-                      ))}
-                  </span>
-                  <Face actor={f.bot} name={f.bot_name} />
-                  {f.updated_at ? <Ago at={f.updated_at} className="row-age" /> : <span />}
-                </Row>
-              ))}
+              {fileSearchResults?.map((f) => {
+                const starred = !!f.tags?.some((t) => t.key === starKey);
+                return (
+                  <div key={`file:${f.id}`} className="star-row">
+                    <Row className="lrow frow has-star" title={f.title} href={fileHref(search, f.id)} target={`file:${f.id}`}>
+                      <span className="lead" title={f.library_kind}>
+                        <KindGlyph kind={f.library_kind} />
+                      </span>
+                      <span className="row-title">{f.title}</span>
+                      <span className="row-tags">
+                        {f.tags
+                          ?.filter((t) => t.key !== starKey)
+                          .map((t) => (
+                            <span key={t.id} className="tag">
+                              {t.label || t.key}
+                            </span>
+                          ))}
+                      </span>
+                      <Face actor={f.bot} name={f.bot_name} />
+                      {f.updated_at ? <Ago at={f.updated_at} className="row-age" /> : <span />}
+                      <span />
+                    </Row>
+                    {f.may_write && starKey && <FileStar file={f.id} title={f.title} starKey={starKey} starred={starred} />}
+                  </div>
+                );
+              })}
               {docSearchResults?.map((hit) => (
                 <DocHitLine key={`doc:${hit.type}:${hit.id}`} hit={hit} />
               ))}
@@ -497,6 +511,7 @@ function FilesList({ search }: { search: FilesSearch }) {
               {hideSearchDocs && <ReadFault what="The docs search" reads={[foundDocs]} />}
             </Section>
           ) : items.length ? (
+            <>
             <VirtualList
               className="lib-vl"
               label="Files"
@@ -504,18 +519,20 @@ function FilesList({ search }: { search: FilesSearch }) {
               getKey={(it) => (it.k === 'head' ? `head:${it.name}` : `${it.row.kind}:${it.row.kind === 'file' ? it.row.f.id : it.row.kind === 'doc' ? it.row.d.id : it.row.s.id}`)}
               estimateSize={36}
               measure
-              onReachEnd={loadMore}
+              onReachEnd={reachEnd}
               renderItem={(it) => {
                 if (it.k === 'head') return <SectionHead name={it.name} count={it.n} open={!folded.has(it.name)} onToggle={() => fold(it.name)} />;
                 const { row } = it;
-                if (row.kind === 'file') return <FileLine f={row.f} href={fileHref(search, row.f.id)} starred={row.starred} />;
+                if (row.kind === 'file') return <FileLine f={row.f} href={fileHref(search, row.f.id)} starred={row.starred} starKey={starKey} />;
                 if (row.kind === 'doc') return <DocItemLine d={row.d} archived={archived} canStar={!archived && !row.d.id.startsWith('tmp:') && (owner || !row.d.locked)} />;
                 return <SourceItemLine s={row.s} selected={row.s.id === search.panel} />;
               }}
             />
+            {nextFailed && <More onClick={loadMore}>Try again</More>}
+            </>
           ) : moreToLoad ? (
             // a page can hold no row this person may see and still have more after it
-            <More onClick={loadMore}>{files.isFetchNextPageError || docs.isFetchNextPageError ? 'Try again' : 'Load more'}</More>
+            <More onClick={loadMore}>{nextFailed ? 'Try again' : 'Load more'}</More>
           ) : (
             <Empty title={tag ? `No files tagged ${tag}` : `No ${kindName?.toLowerCase() ?? 'files'}`} />
           )
@@ -545,8 +562,19 @@ function StarToggle({ title, starred, onToggle }: { title: string; starred: bool
 
 /* The star sits beside the row's link, over the row's last (empty) track, never inside the link: two controls, two
    keyboard stops (library.css .star-row). */
-function FileLine({ f, href, starred }: { f: FileRow; href: string; starred: boolean }) {
-  const nonStarTags = (f.tags ?? []).filter((t) => t.key !== 'starred');
+/** A file's star: the built-in Starred tag on or off. */
+function FileStar({ file, title, starKey, starred }: { file: string; title: string; starKey: string; starred: boolean }) {
+  return (
+    <StarToggle
+      title={title}
+      starred={starred}
+      onToggle={() => void press('files.tag', { file, tag: starKey, on: !starred }, starred ? 'Not unstarred' : 'Not starred')}
+    />
+  );
+}
+
+function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; starred: boolean; starKey: string | undefined }) {
+  const nonStarTags = (f.tags ?? []).filter((t) => t.key !== starKey);
   const relLinks = (f.links ?? []).filter((l) => !(f.task_id && l.target === `task:${f.task_id}`)).slice(0, 2);
   return (
     <div className="star-row">
@@ -578,13 +606,7 @@ function FileLine({ f, href, starred }: { f: FileRow; href: string; starred: boo
         <Ago at={f.last_activity_at} className="row-age" />
         <span />
       </Row>
-      {f.may_write && (
-        <StarToggle
-          title={f.title}
-          starred={starred}
-          onToggle={() => void press('files.tag', { file: f.id, tag: 'starred', on: !starred }, starred ? 'Not unstarred' : 'Not starred')}
-        />
-      )}
+      {f.may_write && starKey && <FileStar file={f.id} title={f.title} starKey={starKey} starred={starred} />}
     </div>
   );
 }
@@ -747,7 +769,8 @@ function FilePage({ id, file, search }: { id: string; file: BotFile; search: Fil
   const me = useQuery(meQuery);
   // A task's file at its current version, to a person: a PDF offers Sign (the server checks the rest).
   const signable = !!file.task_id && !older && (me.data?.role === 'person' || me.data?.role === 'owner');
-  const starred = !!file.tags?.some((t) => t.key === 'starred');
+  const starKey = useStarKey();
+  const starred = !!file.tags?.some((t) => t.key === starKey);
   const links: readonly PageLinkView[] = file.links ?? [];
 
   return (
@@ -782,13 +805,7 @@ function FilePage({ id, file, search }: { id: string; file: BotFile; search: Fil
       }
       actions={
         <>
-          {file.may_edit && (
-            <StarToggle
-              title={file.title}
-              starred={starred}
-              onToggle={() => void press('files.tag', { file: id, tag: 'starred', on: !starred }, starred ? 'Not unstarred' : 'Not starred')}
-            />
-          )}
+          {file.may_edit && starKey && <FileStar file={id} title={file.title} starKey={starKey} starred={starred} />}
           {!unavailable && <FileGet url={url} link={linkOf(file)} />}
           {file.may_edit && <FileMore id={id} on={file.tags ?? []} />}
         </>

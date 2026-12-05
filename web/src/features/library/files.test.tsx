@@ -16,16 +16,25 @@ import { viewing } from './viewing';
 /* Files: the list, one file and its versions, and a file opened from a task or a chat. What a person sees and presses,
    and what is sent. Made-up files only. */
 
-// jsdom lays nothing out, so the virtual list would draw no rows: here it draws them all (its own tests cover the rest).
-vi.mock('@/kit/VirtualList', () => ({
-  VirtualList: <T,>({ items, getKey, renderItem, label }: { items: readonly T[]; getKey: (t: T) => string; renderItem: (t: T, i: number) => ReactNode; label?: string }) => (
-    <div role="list" aria-label={label}>
-      {items.map((t, i) => (
-        <div key={getKey(t)}>{renderItem(t, i)}</div>
-      ))}
-    </div>
-  ),
-}));
+// jsdom lays nothing out, so the virtual list would draw no rows: here it draws them all (its own tests cover the rest),
+// and so its last row is always in view: it asks for the next page as the real one does then.
+vi.mock('@/kit/VirtualList', async () => {
+  const { useEffect } = await import('react');
+  return {
+    VirtualList: <T,>({ items, getKey, renderItem, label, onReachEnd }: { items: readonly T[]; getKey: (t: T) => string; renderItem: (t: T, i: number) => ReactNode; label?: string; onReachEnd?: () => void }) => {
+      useEffect(() => {
+        if (items.length) onReachEnd?.();
+      }, [items.length, onReachEnd]);
+      return (
+        <div role="list" aria-label={label}>
+          {items.map((t, i) => (
+            <div key={getKey(t)}>{renderItem(t, i)}</div>
+          ))}
+        </div>
+      );
+    },
+  };
+});
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
@@ -241,7 +250,7 @@ describe('tags, metadata and made from', () => {
     const sent = serve(() => ({ files: [file({ title: 'Tagged ad' })], has_more: false, next_cursor: null }));
     const router = at('/library/files?tag=client%3Aacme', <FilesPage search={{ tag: 'client:acme' }} />);
     expect(await screen.findByText('Tagged ad')).toBeTruthy();
-    expect(sent[0]?.url).toBe('/api/v2/files?limit=100&tag=client%3Aacme');
+    expect(sent.filter((s) => s.url.startsWith('/api/v2/files')).map((s) => s.url)).toEqual(['/api/v2/files?limit=100&tag=client%3Aacme']);
     fireEvent.click(screen.getByRole('button', { name: 'Clear client:acme' }));
     await waitFor(() => expect(router.state.location.search).not.toHaveProperty('tag'));
   });
@@ -410,8 +419,10 @@ describe('a picture sent only as a download, shown in two places', () => {
 describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
   it('shows Starred group first above Today/Earlier and supports 1-click star toggle on files and docs', async () => {
     const now = new Date().toISOString();
+    // a team's own older tag keyed `starred` is an ordinary tag: the built-in one is told by its kind
+    const builtin = { id: 't-star', key: 'starred-1a2b', label: 'Starred', kind: 'builtin' };
     const sent = serve((url, method) => {
-      if (url.includes('/api/v2/tags')) return { tags: [{ id: 't-star', key: 'starred', label: 'Starred' }] };
+      if (url.includes('/api/v2/tags')) return { tags: [{ id: 't-old', key: 'starred', label: 'Shortlist', kind: '' }, builtin] };
       if (url.includes('/api/v2/doc-sources')) return { sources: [], next_cursor: null };
       if (url.includes('/api/v2/docs') && method === 'GET') {
         return {
@@ -426,12 +437,13 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
         return { doc: { id: 'doc-2', path: 'notes.md', title: 'Team notes', body: '', updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', created_by_id: 'human:me', created_at: now, created_by_name: 'Me', locked: false, starred: true, archived: false, version: 1 } };
       }
       if (url.includes('/api/v2/files/f2/tags') && method === 'POST') {
-        return { file: 'f2', tags: [{ id: 't-star', key: 'starred', label: 'Starred' }] };
+        return { file: 'f2', tags: [{ id: 't-star', key: 'starred-1a2b', label: 'Starred' }] };
       }
       if (url.includes('/api/v2/files')) {
         return {
           files: [
-            file({ id: 'f1', title: 'Pinned brief', last_activity_at: now, tags: [{ id: 't-star', key: 'starred', label: 'Starred' }], may_write: true }),
+            file({ id: 'f1', title: 'Pinned brief', last_activity_at: now, tags: [{ id: 't-star', key: 'starred-1a2b', label: 'Starred' }], may_write: true }),
+            file({ id: 'f3', title: 'Old shortlist', last_activity_at: now, tags: [{ id: 't-old', key: 'starred', label: 'Shortlist' }], may_write: true }),
             file({ id: 'f2', title: 'Draft report', last_activity_at: now, tags: [], may_write: true }),
           ],
           has_more: false,
@@ -448,8 +460,12 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
     expect(headings.some((h) => h?.includes('Starred'))).toBe(true);
     expect(headings.findIndex((h) => h?.includes('Starred'))).toBeLessThan(headings.findIndex((h) => h?.includes('Today')));
 
+    expect(screen.getByRole('button', { name: 'Unstar Pinned brief' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Star Old shortlist' })).toBeTruthy();
+    expect(within(list).getByText('Shortlist')).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: 'Star Draft report' }));
-    await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/files/f2/tags') && s.method === 'POST')).toBe(true));
+    await waitFor(() => expect(sent.find((s) => s.url.includes('/api/v2/files/f2/tags') && s.method === 'POST')?.body).toEqual({ add: ['starred-1a2b'] }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Star Team notes' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/docs/doc-2') && s.method === 'PATCH')).toBe(true));
@@ -471,6 +487,43 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }));
     await waitFor(() => expect(sent.find((s) => s.method === 'PATCH')).toMatchObject({ url: '/api/v2/docs/d1', body: { version: 2, archived: false } }));
+  });
+
+  it('reads a doc search scoped to the kind and the star on the server, and stars a writable file found', async () => {
+    const builtin = { id: 't-star', key: 'starred-1a2b', label: 'Starred', kind: 'builtin' };
+    const sent = serve((url) => {
+      if (url.includes('/api/v2/tags')) return { tags: [builtin] };
+      if (url.includes('/api/v2/docs/search')) return { results: [{ type: 'internal', id: 'd1', path: 'plan.md', title: 'Starred plan', section: '', anchor: '', excerpt: '', score: 1 }] };
+      return { results: [{ id: 'f1', title: 'Plan sheet', library_kind: 'document', tags: [], may_write: true }] };
+    });
+    at('/library/files?kind=doc&tag=starred-1a2b&q=plan', <FilesPage search={{ kind: 'doc', tag: 'starred-1a2b', q: 'plan' }} />);
+    expect(await screen.findByText('Starred plan')).toBeTruthy();
+    expect(sent.filter((s) => s.url.includes('/docs/search')).map((s) => s.url)).toEqual(['/api/v2/docs/search?q=plan&limit=30&only=internal&starred=true']);
+    cleanup();
+    queryClient.removeQueries({ queryKey: ['docs'] });
+    at('/library/files?q=plan', <FilesPage search={{ q: 'plan' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Star Plan sheet' }));
+    await waitFor(() => expect(sent.find((s) => s.method === 'POST')).toMatchObject({ url: '/api/v2/files/f1/tags', body: { add: ['starred-1a2b'] } }));
+  });
+
+  it('asks for a failed next page again only when Try again is pressed', async () => {
+    let second = 0;
+    serve((url) => {
+      if (url.includes('/api/v2/tags')) return { tags: [] };
+      if (url.includes('/doc-sources')) return { sources: [] };
+      if (url.includes('cursor=c2')) {
+        second++;
+        return new Response(null, { status: 500 });
+      }
+      return { files: [file({ title: 'First page file' })], has_more: true, next_cursor: 'c2' };
+    });
+    at('/library/files?kind=document', <FilesPage search={{ kind: 'document' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(second).toBe(2));
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(second).toBe(2);
   });
 
   it('shows relations in FilePage side facts', async () => {

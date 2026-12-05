@@ -49,11 +49,6 @@ LOG = logging.getLogger("tico.files")
 LIST_MAX = 100
 SEARCH_MAX = 50
 LIST_BYTES = 256 * 1024  # a page of the list stops here, whatever its limit
-# What a file's tags cost a list row at most: each {id, key, label}, readable or not.
-TAG_BYTES_SQL = (
-    "SELECT COALESCE(SUM(80 + (length(t.key) + length(t.label)) * 2), 0) FROM file_tags ft JOIN tags t ON t.id=ft.tag_id "
-    "WHERE ft.file_id=?"
-)
 SCAN_CHUNK = 200
 SCAN_MAX = 5000  # rows one list or search looks at before it answers with a cursor
 READ_MAX = 5 * 1024 * 1024  # bytes read to index one version
@@ -149,11 +144,10 @@ def decode_cursor(cursor, key):
         raise Problem("validation", "That cursor is not valid", 422) from exc
 
 
-def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_key):
+def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
     """(rows, next cursor): the newest `bot_files` rows (aliased `f`) matching `where` that `keep` accepts, at most
     `limit`, looked at in chunks. After SCAN_MAX rows it answers with what it has and a cursor where it stopped, so a
-    list of files the viewer mostly may not see stays bounded and still pages on. `budget(row)` may stop a page early
-    (bytes), returning False for the row that would not fit."""
+    list of files the viewer mostly may not see stays bounded and still pages on."""
     from .files import prime_visible
 
     out, last, scanned = [], None, 0
@@ -175,10 +169,8 @@ def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_k
         prime_visible(c, batch)
         for r in batch:
             if keep(r):
-                if len(out) == limit or (budget and not budget(r)):
-                    return out, encode_cursor(
-                        out[-1]["last_activity_at"], out[-1]["id"], cursor_key
-                    ) if out else encode_cursor(last["last_activity_at"], last["id"], cursor_key) if last else None
+                if len(out) == limit:
+                    return out, encode_cursor(out[-1]["last_activity_at"], out[-1]["id"], cursor_key)
                 out.append(r)
             last = r
         scanned += len(batch)
@@ -493,13 +485,7 @@ class Library:
                 else:
                     where.append("0")
             cache, caches = {}, {"task": {}, "repo": {}, "pin_places": pin_places}
-            spent = [0]
-
-            def budget(r):
-                # About what the row costs on the wire, its tags included; the page ends before the one that would pass
-                # the cap.
-                spent[0] += 900 + len(r["title"] or "") * 2 + c.execute(TAG_BYTES_SQL, (r["id"],)).fetchone()[0]
-                return spent[0] <= LIST_BYTES
+            cursor_key = visuals.key_for(self.app, self.store.settings)
 
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
                 page_sql, page_args = [], []
@@ -516,11 +502,19 @@ class Library:
                     limit,
                     cursor,
                     lambda r: self.files.visible(c, who, r, cache),
-                    budget,
-                    cursor_key=visuals.key_for(self.app, self.store.settings),
+                    cursor_key=cursor_key,
                 )
-            page_links.prime(c, rows)
             tags_by_file = file_details.tags_of(c, who, [r["id"] for r in rows])
+            # About what each row costs on the wire, the tags this reader sees included: the page ends before the row
+            # that would pass the cap, and always holds one, so its cursor moves on.
+            spent = 0
+            for n, r in enumerate(rows):
+                spent += 900 + len(r["title"] or "") * 2 + len(json.dumps(tags_by_file[r["id"]]))
+                if n and spent > LIST_BYTES:
+                    rows = rows[:n]
+                    nxt = encode_cursor(rows[-1]["last_activity_at"], rows[-1]["id"], cursor_key)
+                    break
+            page_links.prime(c, rows)
             known = names.lookup(c, {"bot:" + r["bot_id"] for r in rows})
             files = [self.row_view(c, who, r, caches, known, tags=tags_by_file.get(r["id"], [])) for r in rows]
             known.update(names.lookup(c, {f["actor"] for f in files if f.get("actor")}))
@@ -607,6 +601,7 @@ class Library:
                         "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
                         "tags": tags_by_file.get(r["id"], []),
+                        "may_write": page_links.may_write(c, self.auth, who, r),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
                     }

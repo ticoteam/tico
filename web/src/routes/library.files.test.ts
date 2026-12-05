@@ -54,6 +54,12 @@ it('warms docs for kind=doc and external sources for kind=external', async () =>
   qc.clear();
 });
 
+it('drops the filters External cannot take, archived included, before the loader or the page reads', () => {
+  const parse = Route.options.validateSearch as (raw: Record<string, unknown>) => unknown;
+  expect(parse({ kind: 'external', archived: '1', tag: 'bug', writer: 'bot:ops', q: 'plan' })).toEqual({ kind: 'external', q: 'plan' });
+  expect(parse({ kind: 'image', stale: '1', archived: '1' })).toEqual({ kind: 'image', archived: 1 });
+});
+
 it('redirects /library/pages and /library/docs cleanly to /library/files preserving query params', () => {
   const catchRedirect = (fn: () => unknown) => {
     try {
@@ -71,6 +77,13 @@ it('redirects /library/pages and /library/docs cleanly to /library/files preserv
 
   const docsList = catchRedirect(() => DocsRoute.options.beforeLoad!({ search: { q: 'handbook', archived: 1 } } as never));
   expect(docsList?.options).toMatchObject({ to: '/library/files', replace: true, search: { kind: 'doc', q: 'handbook', archived: 1 } });
+
+  // a thread's link keeps its chat beside the page, and a task open over it stays open
+  const thread = { chat: 'agent:ops', via: 'thread', task: '12' };
+  const fromThread = catchRedirect(() => PagesRoute.options.beforeLoad!({ search: { file: 'file-abc', ...thread } } as never));
+  expect(fromThread?.options?.search).toEqual({ file: 'file-abc', ...thread });
+  const docsFromThread = catchRedirect(() => DocsRoute.options.beforeLoad!({ search: { q: 'handbook', ...thread } } as never));
+  expect(docsFromThread?.options?.search).toEqual({ kind: 'doc', q: 'handbook', ...thread });
 
   const sourcesList = catchRedirect(() => DocsRoute.options.beforeLoad!({ search: { tab: 'sources', panel: 'src-1' } } as never));
   expect(sourcesList?.options).toMatchObject({ to: '/library/files', replace: true, search: { kind: 'external', panel: 'src-1' } });

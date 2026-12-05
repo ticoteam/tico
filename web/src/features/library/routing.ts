@@ -7,6 +7,7 @@ import {
   contactsQuery,
   docQuery,
   docsListQuery,
+  docsScope,
   docsSearchQuery,
   externalDocAtQuery,
   externalDocQuery,
@@ -24,6 +25,7 @@ import {
   toolsQuery,
   typesQuery,
 } from './queries';
+import { tagsQuery } from '@/features/tasks/exports';
 import type { ContactsSearch, DocsSearch, FilesSearch, SkillsSearch, ToolsSearch } from './search';
 import { viewing } from './viewing';
 
@@ -86,7 +88,9 @@ export const loadFiles = (
   // Archived items are matched in the list itself: the searches leave them out.
   if (s.q && s.q.trim().length > 1 && !archived) {
     if (kind !== 'doc' && kind !== 'external') void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag, extra));
-    if (kind === '' || kind === 'doc' || kind === 'external') void qc.prefetchQuery(docsSearchQuery(s.q.trim(), tag === 'starred'));
+    // the built-in Starred tag by its kind, as the page tells it (FilesPage useStarKey), from the tags already read
+    const starKey = qc.getQueryData(tagsQuery.queryKey)?.find((t) => t.kind === 'builtin')?.key;
+    if (kind === '' || kind === 'doc' || kind === 'external') void qc.prefetchQuery(docsSearchQuery(s.q.trim(), docsScope(kind, !!tag && tag === starKey)));
     return;
   }
   if (kind === 'external') return qc.ensureQueryData(sourcesQuery);

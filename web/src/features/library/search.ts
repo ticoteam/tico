@@ -50,8 +50,8 @@ export interface FilesSearch {
   v?: number;
   vs?: number;
 }
-// Outside sources carry no tags, links or writers, and only pages go stale: a filter a kind cannot take is dropped, so
-// neither the read nor its chip claims it.
+// Outside sources carry no tags, links, writers or archive, and only pages go stale: a filter a kind cannot take is
+// dropped, so neither the read nor its chip claims it.
 export const filesSearch = (raw: Record<string, unknown>): FilesSearch => {
   const kind = str(raw.kind);
   const external = kind === 'external';
@@ -62,7 +62,7 @@ export const filesSearch = (raw: Record<string, unknown>): FilesSearch => {
     linked: external ? undefined : str(raw.linked),
     writer: external ? undefined : str(raw.writer),
     stale: kind && kind !== 'page' ? undefined : flag(raw.stale),
-    archived: flag(raw.archived),
+    archived: external ? undefined : flag(raw.archived),
     panel: str(raw.panel),
     upload: str(raw.upload),
     file: str(raw.file),

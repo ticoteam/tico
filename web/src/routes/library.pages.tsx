@@ -18,11 +18,13 @@ const validateSearch = z.object({
   vs: version,
 });
 
-// Pages are now part of Library › Files; keep a 1-hop redirect so bookmarks and links never break.
+// Pages are now part of Library › Files; keep a 1-hop redirect so bookmarks and links never break. The shell's own words
+// (a chat beside it, `via=thread`, a task open over it) come along.
 export const Route = createFileRoute('/library/pages')({
   validateSearch,
   beforeLoad: ({ search }) => {
-    const next: FilesSearch = {};
+    const { q: _q, writer: _w, linked: _l, kind: _k, stale: _s, tag: _t, archived: _a, file: _f, v: _v, vs: _vs, ...shell } = search as Record<string, unknown>;
+    const next: FilesSearch = { ...shell };
     if (search.file) {
       next.file = search.file;
       if (search.v) next.v = search.v;

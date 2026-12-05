@@ -284,12 +284,14 @@ export function lockDoc(id: string, version: number, locked: boolean) {
   });
 }
 
-/* A doc's star writes, one at a time: a star does not move the version, so two sent at once could land in either order
-   and the last click would not win. */
+/* A doc's star writes, one at a time per doc and session: a star does not move the version, so two sent at once could
+   land in either order and the last click would not win. */
 const stars = new Map<string, Promise<unknown>>();
 
 /** Star or unstar a doc so it shows in the Library Starred group. */
 export function starDoc(id: string, version: number, starred: boolean) {
+  const epoch = sessionEpoch();
+  const queue = `${epoch}:${id}`;
   return write<InternalDocResult>({
     key: [['docs', 'detail', id], docsListQuery.queryKey],
     optimistic: (cur: Doc | DocPages | undefined) => {
@@ -298,11 +300,15 @@ export function starDoc(id: string, version: number, starred: boolean) {
       return { ...cur, starred };
     },
     send: (idempotencyKey) => {
-      const sent = (stars.get(id) ?? Promise.resolve())
+      const sent = (stars.get(queue) ?? Promise.resolve())
         .catch(() => undefined)
-        .then(() => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, starred } }, { idempotencyKey }));
-      stars.set(id, sent);
-      void sent.finally(() => stars.get(id) === sent && stars.delete(id)).catch(() => undefined);
+        .then(() => {
+          // signed out (or in as someone else) while it waited: never send it under the session there is now
+          if (sessionEpoch() !== epoch) throw new Error('Signed out before this star was sent');
+          return operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, starred } }, { idempotencyKey });
+        });
+      stars.set(queue, sent);
+      void sent.finally(() => stars.get(queue) === sent && stars.delete(queue)).catch(() => undefined);
       return sent;
     },
     // only the star: a body saved meanwhile stays as it is
@@ -1939,10 +1945,20 @@ export const checkLetters = () =>
 export type DocHit = DocsSearchResults['results'][number];
 
 /** The team's docs by their words, best first (GET /api/v2/docs/search; the old Docs page's search box). */
-export const docsSearchQuery = (words: string, starred = false) =>
+/** Which docs a Files search reads: Docs the team's own, External the outside and linked ones, and the Starred tag
+    the starred team docs. */
+export const docsScope = (kind: string, starred: boolean) => ({
+  only: kind === 'doc' ? ('internal' as const) : kind === 'external' ? ('external' as const) : undefined,
+  starred,
+});
+
+/** `only` keeps the team's own docs or the outside and linked ones, and `starred` the starred team docs, before the
+    server's limit. */
+export const docsSearchQuery = (words: string, { only, starred }: { only?: 'internal' | 'external'; starred?: boolean } = {}) =>
   queryOptions({
-    queryKey: starred ? ['docs', 'search', words, 'starred'] : ['docs', 'search', words],
-    queryFn: ({ signal }) => operation('GET /api/v2/docs/search', { query: { q: words, limit: 30, starred: starred || undefined } }, { signal }).then((r) => r.results),
+    queryKey: ['docs', 'search', words, ...(only ? [only] : []), ...(starred ? ['starred'] : [])],
+    queryFn: ({ signal }) =>
+      operation('GET /api/v2/docs/search', { query: { q: words, limit: 30, only, starred: starred || undefined } }, { signal }).then((r) => r.results),
     enabled: /\w/.test(words),
   });
 

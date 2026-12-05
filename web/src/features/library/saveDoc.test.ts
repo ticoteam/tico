@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { clearHeld, connectionChanged } from '@/data/held';
-import { docQuery, docVersionsQuery, restoreDoc, saveDoc, type Doc } from './queries';
+import { docQuery, docVersionsQuery, restoreDoc, saveDoc, starDoc, type Doc } from './queries';
 
 /* FV-17 bug 5: saving a doc while an earlier save of it is still on the wire. The cache never shows a version the
    server has not given, saves of one doc go out one at a time, a save made on the version our own earlier save moved
@@ -186,5 +186,36 @@ describe('saveDoc', () => {
     await restored;
     await turns();
     expect(queryClient.getQueryState(versions)?.isInvalidated).toBe(false);
+  });
+});
+
+describe('starDoc', () => {
+  it('sends stars one at a time, so the last click wins, and settles only the star into a newer doc', async () => {
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const star = starDoc('d1', 3, true);
+    const unstar = starDoc('d1', 3, false);
+    await turns();
+    expect(patches().map((p) => p.body)).toEqual([{ version: 3, starred: true }]);
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(4, { body: 'Newer text' }));
+    patches()[0]!.answer(200, { doc: doc(3, { starred: true }) });
+    await star;
+    expect(shown()).toMatchObject({ version: 4, body: 'Newer text', starred: true });
+    await turns();
+    expect(patches().map((p) => p.body)).toEqual([{ version: 3, starred: true }, { version: 3, starred: false }]);
+    patches()[1]!.answer(200, { doc: doc(3, { starred: false }) });
+    await unstar;
+  });
+
+  it('never sends a queued star after a sign-out, under whoever is signed in then', async () => {
+    queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
+    const first = starDoc('d1', 3, true);
+    const second = starDoc('d1', 3, false);
+    await turns();
+    clearHeld(); // signed out while the first star was on the wire
+    patches()[0]!.answer(200, { doc: doc(3, { starred: true }) });
+    await first;
+    await expect(second).rejects.toBeTruthy();
+    await turns();
+    expect(patches()).toHaveLength(1);
   });
 });
