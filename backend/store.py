@@ -844,6 +844,14 @@ def _pooled(base):
 WRITE_WAIT = 10
 
 
+class StoreClosed(sqlite3.ProgrammingError):
+    """A worker fenced to a run of the store (Store.fenced) asked for a connection after that run closed."""
+
+
+# Each thread's fence (Store.fenced): (the store's token, the run of it the thread belongs to), or unset.
+_FENCE = threading.local()
+
+
 class WriterGate:
     """FIFO admission: a scheduler opening its next transaction goes behind already waiting requests."""
 
@@ -910,6 +918,9 @@ class Store:
         self.pooled = _pooled(self.factory)
         self.pool, self.pool_file, self.pool_lock = [], None, threading.Lock()
         self.pool_age = 0  # retire_pool's count, part of the pool's identity
+        # Which run of the store this is: close() moves it on, so a worker fenced to an earlier run (`fenced`) opens no
+        # connection to the store a later start reopened.
+        self.epoch = 0
         # This store's own, on each connection it hands out: what a list kept for its readers is keyed by
         # (backend/needs_share.py). A file's device and inode are not enough: a new file can take a deleted one's.
         self.token = object()
@@ -1217,6 +1228,7 @@ class Store:
         """Closes the store's idle read connections now, as the finalizer does once the store is freed. A connection
         still in use is closed when _give receives it, since the finalizer is no longer alive."""
         with self.pool_lock:
+            self.epoch += 1
             self._pool_finalizer()
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
@@ -1225,6 +1237,30 @@ class Store:
             from . import store_hooks
 
             store_hooks.closed(self)  # the hooks this store bound go with it (backend/store_hooks.py)
+
+    def fence(self):
+        """This run of the store, for a worker started now to carry onto its thread (`fenced`)."""
+        with self.pool_lock:
+            return self.epoch
+
+    def thread_fence(self):
+        """The run of this store the calling thread is fenced to, or None: for a thread it starts to carry on."""
+        bound = getattr(_FENCE, "bound", None)
+        return bound[1] if bound is not None and bound[0] is self.token else None
+
+    @contextmanager
+    def fenced(self, epoch):
+        """While inside, the calling thread opens no connection of this store once the run `epoch` (`fence`) has closed:
+        it gets StoreClosed instead. A background worker the way out could not wait for (backend/lifespan_workers.py's
+        deadline) must not reach the store a later start opened: a connection it opened while the next start's
+        migration preflight held the file read-only kept that start from writing (#6521). None fences nothing."""
+        before = getattr(_FENCE, "bound", None)
+        if epoch is not None:
+            _FENCE.bound = (self.token, epoch)
+        try:
+            yield
+        finally:
+            _FENCE.bound = before
 
     @contextmanager
     def read(self):
@@ -1277,8 +1313,12 @@ class Store:
             self.burst_rehome = enabled
 
     def _take(self):
+        bound = getattr(_FENCE, "bound", None)
+        fence = bound[1] if bound is not None and bound[0] is self.token else None
         while True:
             with self.pool_lock:
+                if fence is not None and fence != self.epoch:
+                    raise StoreClosed("this worker's run of the store has closed")
                 identity = (self._file(), self.pool_age)
                 if identity != self.pool_file:
                     # A restored or replaced database file, or retire_pool: connections opened before are not reused.
@@ -1309,6 +1349,13 @@ class Store:
                     self.row_cache = RowCache()
                 else:
                     c = self.pool.pop(self._warmest()) if self.pool else None
+                    if c is None and fence is not None:
+                        # A fenced worker opens its connection under the lock close() takes: it is opened before the
+                        # run closes, or refused above, never after.
+                        c = self.connect(factory=self.pooled, check_same_thread=False)
+                        if self._file() != identity[0]:
+                            c.close()
+                            continue
                 policy, burst = self.plan_exit_policy, self.burst_rehome
             if c is None:
                 c = self.connect(factory=self.pooled, check_same_thread=False)

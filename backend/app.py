@@ -475,6 +475,15 @@ def _forget_loops(app, loops):
         app.state.loops = None
 
 
+def _forget_maintenance(app, store, runs):
+    """After the way out drained `runs`: app.state stops naming them, and Maintenance stops launching into them."""
+    from . import maintenance
+
+    maintenance.release(store, runs)
+    if getattr(app.state, "maintenance", None) is runs:
+        app.state.maintenance = None
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -488,6 +497,15 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         from . import lifespan_workers
 
         lifespan_workers.forget(store)  # every worker starts again below: a death recorded before no longer holds
+        # Maintenance runs, the schedule's and Run now's, are this run's from here (backend/maintenance.py `Runs`): the way
+        # out stops them and waits for each before the store closes, so none reaches the store the next start opens.
+        from . import maintenance
+
+        maintenance_runs = maintenance.own(store)
+        app.state.maintenance = maintenance_runs
+        workers.on_stop("maintenance", maintenance_runs.stop)
+        workers.task("maintenance", maintenance_runs.drained())
+        workers.on_exit("maintenance", lambda: _forget_maintenance(app, store, maintenance_runs))
         # A cloud agent request a stopped process left filing is released before any request is served.
         from . import cloud_agents
 
@@ -998,6 +1016,7 @@ def _install_request_guard(
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
     app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
+    app.state.maintenance = None  # the running lifespan's Maintenance runs (backend/maintenance.py `Runs`)
     app.state.timing = Timing()
     app.state.timing.recorder = recorder
     app.state.flight = recorder

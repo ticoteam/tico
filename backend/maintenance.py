@@ -20,10 +20,12 @@ A step is a module in backend/maintenance_steps/ exposing run(c, ctx) -> dict. T
 A step-only Run now does not hold its schedule bucket: the bucket's full run still starts.
 """
 
+import asyncio
 import json
 import logging
 import threading
-from contextlib import contextmanager
+import weakref
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, time, timedelta, timezone
 
 from fastapi import Request
@@ -296,24 +298,128 @@ def run_now(store, auth, actor, step=None, wait=False, key=None):
     return get_run(store, run_id), started
 
 
+class Runs:
+    """The Maintenance runs of one run of the server's lifespan (backend/app.py `_lifespan`): each run the schedule or
+    Run now starts while the server runs is a thread this owns. The way out stops it (`stop`: no run starts after, and
+    a live run starts no further step) and its worker (`drained`) waits for every run's thread before the store closes.
+    A thread still running past the way out's deadline is fenced to the run of the store it started in (Store.fenced):
+    it opens no connection once the store has closed, so it never reaches a store a later start reopened (#6521)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.live = set()  # one Event per running thread, set as it ends
+        self.stopping = threading.Event()  # read by each run's thread before its next step
+        self.way_out = asyncio.Event()  # what `drained` waits for, on the event loop
+
+    def launch(self, store, work, *args):
+        """Runs `work(*args)` on a thread this owns, fenced to the store's current run. False, and nothing runs, once
+        the way out has stopped it."""
+        with self.lock:
+            if self.stopping.is_set():
+                return False
+            ended = threading.Event()
+            self.live.add(ended)
+        epoch = store.fence()
+
+        def run():
+            try:
+                with store.fenced(epoch):
+                    work(*args)
+            finally:
+                with self.lock:
+                    self.live.discard(ended)
+                ended.set()
+
+        try:
+            threading.Thread(target=run, name="maintenance-run", daemon=True).start()
+        except BaseException:
+            with self.lock:
+                self.live.discard(ended)
+            raise
+        return True
+
+    def stop(self):
+        """The way out's stop, on the event loop: no run starts after it, and a live one starts no further step."""
+        self.stopping.set()
+        self.way_out.set()
+
+    def running(self):
+        with self.lock:
+            return list(self.live)
+
+    async def drained(self):
+        """The lifespan's worker: once stopped, it ends when every run this started has ended. The way out's deadline
+        cancels it; a run left behind then is fenced (above)."""
+        from . import lifespan_workers
+
+        await self.way_out.wait()
+        while pending := self.running():
+            await lifespan_workers.wait_events(pending, lifespan_workers.SHUTDOWN_SECONDS)
+
+
+# The running lifespans' owners, per store, newest last (a test can run one app's lifespan inside another).
+_OWNERS = weakref.WeakKeyDictionary()
+_OWNERS_LOCK = threading.Lock()
+
+
+def own(store):
+    """A run of the lifespan takes ownership of the store's Maintenance runs until `release`."""
+    runs = Runs()
+    with _OWNERS_LOCK:
+        _OWNERS.setdefault(store, []).append(runs)
+    return runs
+
+
+def release(store, runs):
+    """After the way out has drained `runs`: a run started after that (outside any lifespan, as a test does) runs on a
+    thread of its own again."""
+    with _OWNERS_LOCK:
+        owners = _OWNERS.get(store, [])
+        if runs in owners:
+            owners.remove(runs)
+
+
+def _owner(store):
+    with _OWNERS_LOCK:
+        owners = _OWNERS.get(store)
+        return owners[-1] if owners else None
+
+
 def _start(store, auth, run_id, only, wait):
     if wait:
         _execute(store, auth, run_id, only)
         return
-    threading.Thread(target=_execute, args=(store, auth, run_id, only), name="maintenance-run", daemon=True).start()
+    runs = _owner(store)
+    if runs is None:
+        # Outside the lifespan (a test, a script): no way out to drain it.
+        threading.Thread(target=_execute, args=(store, auth, run_id, only), name="maintenance-run", daemon=True).start()
+        return
+    # The launch reads `_execute` when its thread runs it, as the thread above does.
+    if not runs.launch(store, lambda: _execute(store, auth, run_id, only, stopping=runs.stopping.is_set)):
+        _finish(store, run_id, {}, STOPPING)
 
 
-def _execute(store, auth, run_id, only=None):
+STOPPING = "ServerStopping"  # a run the way out stopped: "Stopped: ServerStopping"
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _execute(store, auth, run_id, only=None, stopping=None):
     tally, error = {}, None
     try:
-        _steps(store, auth, run_id, only, tally)
+        _steps(store, auth, run_id, only, tally, stopping)
+    except _Stopped:
+        LOG.warning("maintenance run %s stopped with the server; its remaining steps do not start", run_id)
+        error = STOPPING
     except Exception as exc:
         LOG.exception("maintenance run %s stopped", run_id)
         error = type(exc).__name__
     _finish(store, run_id, tally, error)
 
 
-def _steps(store, auth, run_id, only, tally):
+def _steps(store, auth, run_id, only, tally, stopping=None):
     from .judge import budget_cap
 
     now = H.now()
@@ -339,6 +445,8 @@ def _steps(store, auth, run_id, only, tally):
         key: steps[key]["cursor_at"] or H.shift(now, days=-WINDOW_BACK.days) for key in names if plan[key][0] == "run"
     }
     for key in names:
+        if stopping is not None and stopping():
+            raise _Stopped
         if not _claimed(store, run_id):
             LOG.warning("maintenance run %s was recovered; its remaining steps do not start", run_id)
             return
@@ -388,10 +496,12 @@ def _still_pending(c, row_id):
 def heartbeat(store, run_id, row_id):
     """Keep a claimed step alive while its model calls run outside a write transaction."""
     stopped = threading.Event()
+    # Its run's fence (Runs.launch) holds on this thread too: a beat never reaches a store a later start reopened.
+    fence = store.thread_fence() if hasattr(store, "thread_fence") else None
 
     def beat():
         while not stopped.wait(HEARTBEAT_SECONDS):
-            with store.transaction() as c:
+            with store.fenced(fence) if fence is not None else nullcontext(), store.transaction() as c:
                 if not _still_pending(c, row_id):
                     return
                 c.execute("UPDATE maintenance_runs SET heartbeat_at=? WHERE id=?", (H.now(), run_id))
