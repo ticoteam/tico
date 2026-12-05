@@ -414,7 +414,8 @@ lists all of them. The list is never empty for an open task. Each state's look i
 
 1. **Snoozed**
    - Starts: Someone snoozes it.
-   - Ends: The date arrives, or anyone unsnoozes it (a bot's own idea, filed snoozed: only a person).
+   - Ends: The date arrives, or anyone unsnoozes it (an idea a bot filed snoozed before ideas were checked by hand:
+     only a person).
    - If not: With no end date it stays until a person brings it back.
 2. **A person's turn**
    - Starts: A requirement names them, a bot asks them, the task is theirs, or the ladder reached them.
@@ -434,7 +435,8 @@ lists all of them. The list is never empty for an open task. Each state's look i
    - Asked: every rubric, a preset's line or a team's own, is asked the same way: one question about the
      requirement, the work (with any commits or release it is judged against) and the page, in one call
      (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.75 or more, not met at 0.2 or less, unsure
-     between. The reason is one line naming the requirement and the page line the answer rests on, never a probability.
+     between. The reason is one line naming the requirement and the verdict, never a probability or the page's own
+     words: the person it goes to may not be able to read the page.
    - Ends: Pass: met, or on to the person's OK. Fail: the bot's turn, with the reason; on a page a person OKs
      anyway, a second fail in the same visit is that person's to decide. A Spec a person approves is never sent back
      by the decision model: its reason goes to the person beside the approval. Unsure: on a page a person OKs anyway (people only, or naming
@@ -577,7 +579,8 @@ change), but the note is handed on, so the next stage and the person who OKs QA 
   checks passed and Review 1 unlimited, showing "Moving to Review 1", until a person moved them.*
 - Run now on a snoozed task ends the snooze, in the name of whoever pressed it, as Wake does.
 - A bot should give an end date. With none, the task shows "Snoozed" and the manager bot is told once (C1). A bot's own
-  idea in Product's Ideas is filed snoozed, and only a person ends that snooze (Ideas: say it once).
+  idea filed snoozed in Product's Ideas by an older version keeps that snooze until a person ends it: nothing automatic
+  ends it.
 - A pipeline limits a bot's snoozes: `max_snoozes` in one stage (3 when unset) and `max_snooze_hours`, how far off its
   end may be (no limit when unset; under a limit a bot's snooze needs an end). A bot's snooze past either is refused,
   never shortened, before any org rule check of its words, with what to do instead: "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a

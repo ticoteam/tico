@@ -382,8 +382,10 @@ def test_every_verdict_carries_a_reason_even_when_the_model_gives_none(tmp_path)
         "unsure": 'Can\'t tell if it meets "Shows the page live".',
         "not_met": 'Doesn\'t meet "Shows the page live".',
     }
-    kept = P.judge_once(c, REQ, ATTACHMENT, settings=settings, engine=_engine(0.5, reason="No scope line"))
-    assert kept["reason"] == "No scope line", "a model's own reason is kept"
+    said = P.judge_once(c, REQ, ATTACHMENT, settings=settings, engine=_engine(0.5, reason="Quoted: secret plan"))
+    assert said["reason"] == 'Can\'t tell if it meets "Shows the page live".', (
+        "a model's own words never reach a reason"
+    )
 
 
 def test_no_evidence_is_not_met_even_over_the_cap(tmp_path, monkeypatch):
@@ -425,37 +427,53 @@ def test_the_judge_is_shown_what_a_page_is_judged_against():
     assert "context" not in P._state(REQ, _work_fields())["work"]
 
 
-def _answering(p, asked=None, read=None):
-    """The model answering every probability question at p and, when asked, the page line its answer rests on (P.READ),
-    as live_engine reads it."""
+def _answering(p, asked=None, extra=None):
+    """The model answering the `met` question at p, as live_engine reads it; `extra` answers any other question a
+    company's copy of the set adds."""
 
     def ask(model, state, questions, label):
         if asked is not None:
             asked.append(questions)
-        answers = {qid: {"noul": p} for qid in questions if qid != P.READ}
-        if read is not None and P.READ in questions:
-            answers[P.READ] = {"choice": read, "confidence": 0.9}
-        return P._read({"answers": answers, "model": "tico-decide-low"}, list(questions), model)
+        answers = {qid: dict(extra or {"noul": p}) for qid in questions if qid != "met"}
+        answers["met"] = {"noul": p}
+        return P._read({"answers": answers, "model": "tico-decide-low"}, "met", model)
 
     return ask
 
 
 def test_a_preset_rubric_and_a_teams_own_are_asked_the_same_one_question():
-    """Every rubric is judged the same way: the one `met` question and the page line it rests on, never a preset's own
-    parts. A refusal names the requirement and quotes the line the model read."""
+    """Every rubric is judged the same way: the one `met` question, never a preset's own parts. A refusal names the
+    requirement and never repeats the page: the person it goes to may not be able to read it."""
     from backend import pipeline_settings as PS
 
     page = {**ATTACHMENT, "text": "<h1>Launch</h1><p>Live at acme.example since Monday.</p><p>Signed off: not yet.</p>"}
     for rubric in (PS.SPEC_RUBRIC, PS.REVIEW_RUBRIC, PS.QA_RUBRIC, "Shows the page live. Names who signed it off."):
         asked = []
         req = {"id": "r", "name": "Launch page", "rubric": rubric}
-        refused = P.judge_once(None, req, page, engine=_answering(0.1, asked, read="L2"))
-        assert sorted(asked[-1]) == ["met", P.READ], rubric
+        refused = P.judge_once(None, req, page, engine=_answering(0.1, asked))
+        assert sorted(asked[-1]) == ["met"], rubric
         assert refused["verdict"] == "not_met" and refused["failed_parts"] == [P.WHOLE]
-        assert refused["reason"] == 'Doesn\'t meet "Launch page". Read: "Signed off: not yet."'
+        assert refused["reason"] == 'Doesn\'t meet "Launch page".'
         assert P._state(req, page)["requirement"]["rubric"] == rubric, "the judge reads the rubric as written"
-    passed = P.judge_once(None, req, page, engine=_answering(0.9, read="L1"))
+    passed = P.judge_once(None, req, page, engine=_answering(0.9))
     assert (passed["verdict"], passed["reason"], passed["failed_parts"]) == ("met", 'Meets "Launch page".', [])
+
+
+def test_a_question_a_company_adds_to_the_set_does_not_break_reading_met(monkeypatch):
+    """A company's copy of the set may add a choice question: only `met` decides, so its answer is not a shape error."""
+    shared = P._shared()
+    added = {**shared, "questions": {**shared["questions"], "area": {"type": "choice", "choices": ["a", "b"]}}}
+    monkeypatch.setattr(P, "_shared", lambda: added)
+    asked = []
+    result = P.judge_once(None, REQ, ATTACHMENT, engine=_answering(0.9, asked, extra={"choice": "a", "confidence": 1}))
+    assert sorted(asked[-1]) == ["area", "met"]
+    assert result["verdict"] == "met"
+
+
+def test_a_blank_page_is_one_the_judge_cannot_see():
+    """A page whose text is only whitespace is unreadable, never judged met on nothing."""
+    result = P.judge_once(None, REQ, {**ATTACHMENT, "text": "  \n\t "}, engine=_answering(0.95))
+    assert result["verdict"] == "unsure"
 
 
 def test_no_verdict_says_a_probability_or_the_whole_rubric():
@@ -491,5 +509,5 @@ def test_the_grouped_jev_step_asks_one_question_a_page_and_reads_it(monkeypatch)
     monkeypatch.setattr(P.judge, "over_spend_cap", lambda c, s: None)
     spec = {"id": "req-spec", "name": "Spec page", "rubric": PS.SPEC_RUBRIC, "pipeline_id": None}
     (result,) = P.judge_many(Store(), [(spec, ATTACHMENT)])
-    assert calls == [["met", P.READ]]
+    assert calls == [["met"]]
     assert (result["verdict"], result["cost_usd"]) == ("not_met", 0.001)

@@ -2279,10 +2279,12 @@ def log_refused_move(task_id: str, to: str, refused: Exception) -> None:
 
 
 def own_snooze(row: Row) -> bool:
-    """The task's snooze is one its owner bot set on its own task: how it waits for something (its PR's checks)."""
+    """The task's snooze is one its owner bot set on its own task: how it waits for something (its PR's checks). A
+    snooze marked filed (an idea a bot parked for a person's go-ahead, from before ideas were checked by hand) is not:
+    it waits for a person, so nothing automatic ends it."""
     snooze: Row = row.get("snooze") or {}
     owner = row.get("owner_id")
-    if snooze.get("wait_thread_id"):
+    if snooze.get("wait_thread_id") or snooze.get("filed"):
         return False
     return bool(snooze) and snooze.get("by_id") == owner and is_bot(owner)
 

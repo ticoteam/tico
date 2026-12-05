@@ -3,8 +3,8 @@
 
 `judge_once` is the seam. Every rubric, a preset's line or a team's own, is asked the same way: the question set's one
 `met` question (QUESTION_SET) about the requirement, the work and the attachment, read on one bar (MET_AT, NOT_MET_AT)
-as met, not met or unsure. Beside it the same call asks which line of the page the answer rests on (READ), so a verdict
-that is not met says what the model read, in one line, never a probability. A call that did not give an answer (an
+as met, not met or unsure. The reason names the requirement and the verdict, never a probability and never the page's
+own words: whoever reads a verdict may not be allowed to read the page. A call that did not give an answer (an
 error, a timeout, an answer that cannot be read, no model, the team's Decide cap) is not a verdict: it is `failed`, with
 what went wrong as its reason, and the caller retries it (page_verdicts). Nothing unsure or failed passes work.
 
@@ -16,11 +16,9 @@ Decide cap. The model is never asked while a write transaction is open.
 """
 
 import hashlib
-import html
 import json
 import logging
 import math
-import re
 import sqlite3
 from typing import Any, TYPE_CHECKING, cast
 
@@ -57,12 +55,6 @@ QUESTION_SET = "pipeline-requirement"
 # company or pipeline stores its own.
 MET_AT, NOT_MET_AT = 0.75, 0.2
 REASON_BYTES = 500
-# The page line the model's answer rests on: asked in the same call as the verdict, as a choice of the page's first
-# LINES_OFFERED lines (`page_lines`), each offered up to LINE_CHARS, or NO_LINE.
-READ = "read"
-NO_LINE = "none"
-LINES_OFFERED = 80
-LINE_CHARS = 140
 # How much of the evidence's text and the task's spec the model is sent: together under half of its state limit
 # (clients/judge.py MAX_STATE_CHARS), so a page a bot writes is read whole. A longer text is cut and flagged truncated.
 TEXT_CHARS = 40_000
@@ -125,53 +117,6 @@ def _probability(value: object) -> float | None:
     except ValueError:
         return None
     return min(1.0, max(0.0, score)) if math.isfinite(score) else None
-
-
-def page_lines(text: object) -> list[str]:
-    """The lines of a page's text the model may pick as what its answer rests on: an HTML page's text without its tags,
-    one line per block of eight characters or more, the first LINES_OFFERED, each cut to LINE_CHARS."""
-    if not isinstance(text, str) or not text.strip():
-        return []
-    if "<" in text and ">" in text:
-        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", "\n", text)
-        text = html.unescape(re.sub(r"<[^>]+>", "\n", text))
-    out: list[str] = []
-    for raw in text.splitlines():
-        line = _words(raw)
-        if len(line) < 8:
-            continue
-        out.append(line if len(line) <= LINE_CHARS else line[: LINE_CHARS - 1].rstrip() + "…")
-        if len(out) == LINES_OFFERED:
-            break
-    return out
-
-
-def _read_question(lines: list[str]) -> dict[str, Any]:
-    """Which one line of the page the model's answer rests on (L1 the first of `page_lines`), or NO_LINE."""
-    return {
-        "type": "choice",
-        "instructions": (
-            "Pick the one line of `attachment.text` your answer on whether the `attachment` meets "
-            "`requirement.rubric` rests on most. When it does not meet the rubric, or you can't tell, pick the line "
-            "where the part of the rubric least met falls short, or should be and isn't clear; when it meets it, the "
-            f"line that shows that best. Each option quotes one line of the attachment. Pick `{NO_LINE}` when no line "
-            "bears on it."
-        ),
-        "criteria": {
-            **{f"L{n}": line for n, line in enumerate(lines, start=1)},
-            NO_LINE: "No line of the attachment bears on it.",
-        },
-    }
-
-
-def _seen(pick: object, text: object) -> str:
-    """The page line the model picked, quoted, or that it found none bearing on it; empty with no valid pick."""
-    if pick == NO_LINE:
-        return "Read: no line of the page bears on it."
-    lines = page_lines(text)
-    if isinstance(pick, str) and re.fullmatch(r"L[1-9][0-9]*", pick) and int(pick[1:]) <= len(lines):
-        return f"Read: {json.dumps(lines[int(pick[1:]) - 1], ensure_ascii=False)}"
-    return ""
 
 
 def excerpt(text: str | None) -> tuple[str | None, bool]:
@@ -278,18 +223,12 @@ def _shared() -> dict[str, Any]:
     return cast("dict[str, Any]", found)
 
 
-def _questions(lines: list[str] | None = None, shared: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The question set's questions, and on a page with text also which line the answer rests on (READ)."""
-    asked: dict[str, Any] = (shared if shared is not None else _shared())["questions"]
-    return {**asked, **({READ: _read_question(lines)} if lines else {})}
+def _questions(shared: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The question set's questions: every requirement is asked them the same way (the rubric is in the state). Only
+    `met` decides; a question a company's copy of the set adds is asked and not read."""
+    return dict((shared if shared is not None else _shared())["questions"])
 
 
-def _asked(rubric: object, text: object = None, shared: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The questions any requirement is asked about a page with this text. `rubric` is in the state, not the questions."""
-    return _questions(page_lines(text), shared)
-
-
-_ANY_LINE = ["(a line of the page)"]  # `fingerprint`'s stand-in for the page's own lines, already in the verdict's key
 UNREADABLE = "unreadable"  # `fingerprint` of a question set that cannot be read
 MOVED = "The decision model's questions changed after this verdict was owed"
 
@@ -311,7 +250,7 @@ def fingerprint(rubric: object, shared: dict[str, Any] | None = None) -> str:
     verdict. A question set that cannot be read is its own digest: every call fails too, and is retried."""
     try:
         shared = shared if shared is not None else _shared()
-        asked = _questions(_ANY_LINE, shared)
+        asked = _questions(shared)
     except (JudgeError, OSError, ValueError):
         return UNREADABLE
     held = {
@@ -344,21 +283,17 @@ def raw_engine(store: "Store") -> "Callable[[dict[str, Any], dict[str, Any], str
     return ask
 
 
-def _read(result: dict[str, Any], qid: str | list[str], model: str, cost: object = None) -> dict[str, Any]:
-    """The engine's answer as judge_once's engines give it: {p, read?, reason, provider, model, cost_usd, latency_ms}.
-    Raises JudgeError("shape") when an asked question has no probability."""
+def _read(result: dict[str, Any], qid: str, model: str, cost: object = None) -> dict[str, Any]:
+    """The engine's answer to the `qid` question as judge_once's engines give it: {p, reason, provider, model, cost_usd,
+    latency_ms}. Any other answer (a question a company's copy of the set adds) is not read. Raises JudgeError("shape")
+    when `qid` has no probability."""
     answers: Any = result.get("answers")
-    found: dict[str, Any] = cast("dict[str, Any]", answers) if isinstance(answers, dict) else {}
-    asked = [one for one in ([qid] if isinstance(qid, str) else qid) if one != READ]
-    got = [
-        _probability((found.get(one) or {}).get("noul") if isinstance(found.get(one), dict) else None) for one in asked
-    ]
-    if not got or any(p is None for p in got):
+    answer: Any = cast("dict[str, Any]", answers).get(qid) if isinstance(answers, dict) else None
+    p = _probability(cast("dict[str, Any]", answer).get("noul") if isinstance(answer, dict) else None)
+    if p is None:
         raise JudgeError("shape", "the decision model's answer has no probability")
-    pick: Any = (found.get(READ) or {}).get("choice") if isinstance(found.get(READ), dict) else None
     return {
-        "p": min(cast("list[float]", got)),
-        **({"read": pick} if isinstance(pick, str) and pick else {}),
+        "p": p,
         "reason": "",
         "provider": result.get("provider") or "",
         "model": result.get("model") or MODELS[model],
@@ -373,7 +308,7 @@ def live_engine(store: "Store") -> "Callable[[str, dict[str, Any], dict[str, Any
     ask = raw_engine(store)
 
     def engine(model: str, state: dict[str, Any], questions: dict[str, Any], label: str) -> dict[str, Any]:
-        return _read(ask(state, questions, label), list(questions), model)
+        return _read(ask(state, questions, label), "met", model)
 
     return engine
 
@@ -462,7 +397,7 @@ def _ask(
         return moved
     state = _state(requirement, attachment)
     try:
-        result = engine(base["model"], state, _asked(None, state["attachment"].get("text"), shared), QUESTION_SET)
+        result = engine(base["model"], state, _questions(shared), QUESTION_SET)
     except Exception as exc:  # noqa: BLE001 - any error in the call is a judge failure, retried, never a verdict
         return _call_failed(base, exc)
     return _finish(base, requirement, attachment, state, result)
@@ -483,17 +418,14 @@ def _finish(
     state: dict[str, Any],
     result: dict[str, Any],
 ) -> dict[str, Any]:
-    """The verdict from the engine's answer about one pair, `state` being what the call was shown."""
+    """The verdict from the engine's answer about one pair, `state` being what the call was shown. The reason is Tico's
+    own line naming the requirement (`reason_for`), never words from the model or the page: a task's owner reads it
+    whether or not they may read the page."""
     p = _probability(result.get("p"))
     if p is None:
         return _failed(base, "The judge's answer could not be read")
     verdict = verdict_of(p)
-    said = _words(result.get("reason"))
-    reason = said or reason_for(verdict, str(requirement.get("name") or ""))
-    if verdict != "met" and not said:
-        seen = _seen(result.get("read"), state["attachment"].get("text"))
-        reason = f"{reason} {seen}" if seen else reason
-    reason = reason[:REASON_BYTES]
+    reason = reason_for(verdict, str(requirement.get("name") or ""))[:REASON_BYTES]
     if _cannot_see(attachment, state):
         # Enforced here, not only in the prompt: a model that says met on text it was not all shown is still unsure.
         verdict, p, reason = "unsure", 0.5, _cannot_see_why(attachment, state)
@@ -581,7 +513,7 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
             seen = json.dumps([states[n]["work"], states[n]["attachment"]], sort_keys=True, default=str)
             pages.setdefault(seen, []).append(n)
     items: list[DG.Item] = []
-    holds: list[list[tuple[int, str | list[str]]]] = []  # for each item, each pair's place and question ids
+    holds: list[list[tuple[int, str]]] = []  # for each item, each pair's place and its `met` question id
     for members in pages.values():
         merged = _page_item([states[n] for n in members], shared) if SAME_PAGE and len(members) > 1 else None
         if merged is not None:
@@ -589,9 +521,8 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
             holds.append([(n, qid) for n, qid in zip(members, merged[2], strict=True)])
             continue
         for n in members:
-            asked = _asked(None, states[n]["attachment"].get("text"), shared)
-            items.append((states[n], asked))
-            holds.append([(n, list(asked))])
+            items.append((states[n], _questions(shared)))
+            holds.append([(n, "met")])
     for k, run in enumerate(DG.packs(items, GROUP)):
         if k:  # the cap is read again before every call after the first
             with store.read() as c:
@@ -621,19 +552,19 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
 def _cannot_see_why(attachment: dict[str, Any], state: dict[str, Any]) -> str:
     """Too long (with the most it may be, in thousands of characters), or no text Tico can read."""
     evidence = state["attachment"]
-    if evidence["text"] is None:
+    if not str(evidence["text"] or "").strip():
         return CANNOT_SEE
     what = "page" if str(attachment.get("source") or "").startswith("page:") else "evidence"
     return TOO_LONG.format(what=what, chars=max(1000, len(evidence["text"]) // 1000 * 1000))
 
 
 def _cannot_see(attachment: dict[str, Any], state: dict[str, Any]) -> bool:
-    """Whether the judge was not shown all of the evidence (no text, or text cut): such evidence never passes on the
-    model's word. An attachment with no id is no evidence row, not unreadable evidence."""
+    """Whether the judge was not shown all of the evidence (no text, blank text, or text cut): such evidence never passes
+    on the model's word. An attachment with no id is no evidence row, not unreadable evidence."""
     if not attachment.get("id"):
         return False
     evidence = state["attachment"]
-    return evidence["text"] is None or bool(evidence["truncated"])
+    return not str(evidence["text"] or "").strip() or bool(evidence["truncated"])
 
 
 def read_prefix(blobs: Any, digest: str) -> bytes:

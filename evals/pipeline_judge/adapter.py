@@ -143,7 +143,7 @@ def pipeline_engine(ask, name):
     def engine(model, state, questions, label):
         result = ask(state, questions, label)
         return {
-            **P._read(result, list(questions), model, cost_usd(name, result.get("usage"))),
+            **P._read(result, "met", model, cost_usd(name, result.get("usage"))),
             "provider": result.get("provider") or J.GATEWAY_PROVIDER,
         }
 
