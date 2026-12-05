@@ -7,15 +7,18 @@ Work under the lock is counted in SQLite VM instructions, not seconds, so the bo
 """
 
 import json
+import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from backend.tests.helpers.api import post  # noqa: F401
+from backend import release_schedule_routes as RS
 from backend import routines
 from backend.scheduler import Scheduler, stamp
 from backend.store import H
+from backend.tests.helpers import engine as X
 
 AT = datetime(2026, 9, 10, 17, 0, tzinfo=timezone.utc)  # 10:00 Pacific: the default release hour (release_hour.py)
 TASKS = 40000
@@ -26,9 +29,31 @@ STEP = 1000
 BOUND = 250
 
 
+SHIP = (
+    {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
+    {
+        "name": "Ship",
+        "owner": "assignee",
+        "requirements": [{"kind": "item", "source": "github", "condition": "in_release"}],
+    },
+)
+
+
+def release_waiter(c):
+    """The Release Owner (ops), the 10:00 release hour, and one task built and waiting in Ship for a release."""
+    X.bot(c, "ops")
+    X.pipeline(c, "ship", "Shipping", SHIP)
+    waiter = X.new_task(c, X.ANA, "Fix the login loop", "ship", assignee="bot:ops")
+    X.say_done(c, waiter)
+    X.E.move(c, waiter["id"], X.E.NEXT, "bot:ops", seen_version=X.E.task(c, waiter["id"])["version"])
+    RS.save(c, X.ANA, {"on": True, "times": ["10:00"], "bot": "ops"})
+    return waiter["id"]
+
+
 def seed(store):
-    """Many wide finished and live tasks, a few hundred with due dates that keep coming back, and many
-    routines not yet due."""
+    """Many wide live tasks in no stage, a few hundred with due dates that keep coming back, one task waiting in a stage
+    for a release, and many routines not yet due. With every other task in no stage, ANALYZE says a stage matches every
+    task: the statistics under which SQLite 3.45 scans tasks_stage for an equality (RS.IN_STAGE)."""
     body = "x" * 2000
     rows = []
     for i in range(TASKS):
@@ -59,6 +84,7 @@ def seed(store):
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
             rows,
         )
+        release_waiter(c)
         for i in range(ROUTINES):  # each moves to its schedule automation
             routine(c, f"r{i}", f"Routine {i}")
         c.execute("UPDATE bots SET state='paused' WHERE slug='finance'")
@@ -126,6 +152,7 @@ def test_tick_holds_the_write_lock_only_briefly_per_step(api, monkeypatch):
     assert not result["failures"]
     assert seen, "the tick writes its health row"
     assert SLOT in release_slots(store), "the release hour did not fire in the timed tick"
+    assert release_slots(store)[SLOT]["tasks"] == 1, "the release hour missed the task waiting for a release"
     worst = max(seen, key=lambda e: e["steps"])
     print(
         f"tick {tick_ms:.0f} ms, {len(seen)} write transactions, longest hold {max(e['ms'] for e in seen):.0f} ms, "
@@ -139,6 +166,63 @@ def test_tick_holds_the_write_lock_only_briefly_per_step(api, monkeypatch):
 
 def plan(c, sql, *args):
     return " | ".join(row[-1] for row in c.execute("EXPLAIN QUERY PLAN " + sql, args))
+
+
+def test_the_release_hour_reads_only_release_stages_when_every_task_is_in_general(api):
+    """A real hub puts every new task in General: 40,000 open there, one waiting in Ship for a release. Reading what
+    waits for a release (RS.pending, under the scheduler's write lock at the release hour) seeks the release stage; it
+    never steps through General's open tasks, as the read did before (320k instructions on SQLite 3.54.1)."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        waiter = release_waiter(c)
+        # Placed as task_engine.enter places a new task, in General's first stage. These rows are only for the query
+        # planner and the read, so the insert trigger is set aside for them and put back in the same transaction.
+        [sql] = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='tasks_enter_only'").fetchone()
+        c.execute("DROP TRIGGER tasks_enter_only")
+        c.executemany(
+            "INSERT INTO tasks(id,title,requester_id,owner_id,status,pipeline_id,stage_id,created_at,updated_at) "
+            "VALUES(?,?,'human:ana','bot:assistant','open','general','general-todo',?,?)",
+            [(str(uuid.uuid4()), f"Task {i}", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z") for i in range(TASKS)],
+        )
+        c.execute(sql)
+    with closing(sqlite3.connect(store.settings.db_path)) as c:
+        c.execute("ANALYZE tasks")
+        c.execute("ANALYZE requirements")
+        c.commit()
+    with closing(sqlite3.connect(store.settings.db_path)) as c:  # a connection reads sqlite_stat1 when it opens
+        found = plan(c, RS.IN_STAGE, "ship-ship")
+        assert found.startswith("SEARCH tasks USING INDEX tasks_stage"), (sqlite3.sqlite_version, found)
+        steps = [0]
+
+        def tick():
+            steps[0] += 1
+            return 0
+
+        c.set_progress_handler(tick, STEP)
+        assert RS.pending(c) == [waiter]
+        c.set_progress_handler(None, 0)
+    assert steps[0] < 10, (sqlite3.sqlite_version, steps[0] * STEP)
+
+
+def test_a_release_stage_is_sought_when_every_task_sits_in_one_stage(api):
+    """ANALYZE on a hub whose open tasks all sit in one stage says a stage matches every row; SQLite 3.45 then scans
+    all of tasks_stage for an equality on it. The release hour's read of a stage still seeks it (RS.IN_STAGE)."""
+    store = api.app.state.store
+    with closing(sqlite3.connect(store.settings.db_path)) as c:
+        c.execute("ANALYZE tasks")  # makes sqlite_stat1
+        c.execute("DELETE FROM sqlite_stat1 WHERE tbl='tasks'")
+        c.executemany(
+            "INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES('tasks', ?, ?)",
+            [("tasks_stage", "40000 40000 40000"), ("sqlite_autoindex_tasks_1", "40000 1")],
+        )
+        c.commit()
+    with closing(sqlite3.connect(store.settings.db_path)) as c:  # a connection reads sqlite_stat1 when it opens
+        assert c.execute("SELECT stat FROM sqlite_stat1 WHERE idx='tasks_stage'").fetchone() == ("40000 40000 40000",)
+        found = plan(c, RS.IN_STAGE, "ship-ship")
+    assert found.startswith("SEARCH tasks USING INDEX tasks_stage"), (
+        sqlite3.sqlite_version,
+        found,
+    )
 
 
 def test_split_tick_still_fires_each_occurrence_once(api):
