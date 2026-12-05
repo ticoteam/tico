@@ -273,9 +273,9 @@ def test_graph_reads_share_market_permissions_and_hide_inactive_entities(api):
     with api.app.state.store.transaction() as c:
         for name in ('Self', 'Neighbor', 'Retired', 'Merged'):
             M.create_entity(c, M.SEED_ACTOR, type='organization', name=name, entity_id=f'company/{name.lower()}')
-        M.create_edge(c, M.SEED_ACTOR, src='company/self', dst='company/neighbor', rel='employs')
-        M.create_edge(c, M.SEED_ACTOR, src='company/self', dst='company/retired', rel='employs')
-        M.create_edge(c, M.SEED_ACTOR, src='company/merged', dst='company/self', rel='employs')
+        M.create_edge(c, M.SEED_ACTOR, src='company/neighbor', dst='company/self', rel='works_at')
+        M.create_edge(c, M.SEED_ACTOR, src='company/retired', dst='company/self', rel='works_at')
+        M.create_edge(c, M.SEED_ACTOR, src='company/self', dst='company/merged', rel='works_at')
         M.create_edge(c, M.SEED_ACTOR, src='company/self', dst='company/neighbor', rel='formerly', until='2000-01-01')
         c.execute("UPDATE entities SET status='retired' WHERE id='company/retired'")
         c.execute("UPDATE entities SET status='merged' WHERE id='company/merged'")
@@ -296,8 +296,8 @@ def test_graph_and_entity_pages_are_bounded_and_focus_works_beyond_the_first_pag
         for i in range(12):
             for j in range(12):
                 if i != j:
-                    M.create_edge(c, M.SEED_ACTOR, src=f'company/n{i}', dst=f'company/n{j}', rel='employs')
-        M.create_edge(c, M.SEED_ACTOR, src='company/n15', dst='company/n0', rel='employs')
+                    M.create_edge(c, M.SEED_ACTOR, src=f'company/n{j}', dst=f'company/n{i}', rel='works_at')
+        M.create_edge(c, M.SEED_ACTOR, src='company/n0', dst='company/n15', rel='works_at')
         M.update_entity(c, M.SEED_ACTOR, 'company/n15', aliases=['Élan'])
     body = get(api, 'market/graph?focus=company/n0&limit=10')
     assert len(body['entities']) == 10 and body['entities'][0]['id'] == 'company/n0'
