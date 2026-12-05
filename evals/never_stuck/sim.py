@@ -2,9 +2,9 @@
 checks after every step, and one seeded run (`run_seed`).
 
 A step: the clock moves on, the computer ends, renews or cuts off its runs and takes the wakes queued for bots that can
-run, the people act on their Needs you, the faults strike, and one pass of the real never-stuck check runs. Then the
-seven rules are checked (`never_stuck.rules_hold`), every open task must wait on something, and no task may have used
-more than 7 bot runs without a change before a person was asked.
+run, the people act on their Needs you or their own tasks, the faults strike, and one pass of the real never-stuck
+check runs. Then the seven rules are checked (`never_stuck.rules_hold`), every open task must wait on something, and no
+task may have used more than 7 bot runs without a change before a person was asked.
 
 At the end the faults stop and the bots only stop early. The clock runs on until nothing is due, and every task must be
 Done, Closed, Snoozed, in a by-hand stage, a person's turn or with its bot (told of its turn: whether it stalled is its
@@ -660,16 +660,42 @@ class Sim:
                 )
 
     # ------------------------------------------------------------------ people
-    def people_act(self) -> None:
+    def person_items(self, person: str) -> list[dict[str, Any]]:
         from backend import waiting_on as W
 
+        def read(c: sqlite3.Connection) -> list[dict[str, Any]]:
+            items = W.needs(c, person)
+            # A task to share is already in Needs you. Keep one task entry even if there are several ways to act on it.
+            listed = {item["task_id"] for item in items if item["kind"] == "task"}
+            for task, waits in W.waiting_on_many(c, open_ids(c)).items():
+                if task in listed or any(wait.state == W.SNOOZED for wait in waits):
+                    continue
+                work = [
+                    wait
+                    for wait in waits
+                    if wait.state == W.PERSON and wait.who == person and not wait.ask and not wait.share
+                ]
+                if work:
+                    items.append(
+                        {
+                            "kind": "task",
+                            "task_id": task,
+                            "line": work[0].line,
+                            "since": min(wait.since or "" for wait in work),
+                        }
+                    )
+            # Keep the oldest-first order for seeded choices across both readers.
+            return sorted(items, key=lambda item: (item["since"] or "", item.get("task_id") or "", item["line"]))
+
+        return self.world.read(read)
+
+    def people_act(self) -> None:
         if self.draining:
             return
         for person in PEOPLE:
             if self.rng.random() >= self.person_rate[person]:
                 continue
-            # Their Needs you, and the tasks whose work is theirs (in Tasks): a person works both.
-            items = self.world.read(lambda c, person=person: W.needs(c, person, own_work=True))
+            items = self.person_items(person)
             if person == ANA:
                 items = items + [{"kind": "by_hand", "task_id": t} for t in self.by_hand_tasks()]
             if not items:

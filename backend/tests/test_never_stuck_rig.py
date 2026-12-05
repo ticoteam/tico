@@ -55,6 +55,29 @@ def test_seed(seed: int) -> None:
     assert report["runs"] > 0 and report["most_unchanged_runs"] <= 7
 
 
+def test_sim_people_can_act_on_asks_and_own_work() -> None:
+    from backend import question_marks
+
+    with world.World(1) as w:
+        rig = SC.Rig(w)
+        own = rig.task(world.CARA, "Draft a plan")
+        snoozed = rig.task(world.CARA, "Write the notes")
+        asked = rig.task(world.BEN, "Review the plan", assignee=world.WRITER)
+        rig.ok(
+            world.CARA,
+            lambda c: task_engine.snooze(c, snoozed, world.CARA, "Later today", None),
+            "snooze Cara's task",
+        )
+        rig.ok(
+            world.WRITER,
+            lambda c: question_marks.ask(c, world.WRITER, asked, world.CARA, "Is the plan ready?", checked=False),
+            "ask Cara a question",
+        )
+
+        items = sim.Sim(w, 1).person_items(world.CARA)
+        assert sorted((item["kind"], item["task_id"]) for item in items) == [("question", asked), ("task", own)]
+
+
 @pytest.mark.parametrize("queued", [False, True], ids=["runs-ended", "wakes-queued"])
 def test_one_pass_reads_as_many_statements_over_a_thousand_idle_tasks_as_over_a_hundred(queued: bool) -> None:
     """Cost: a pass reads what it needs for every open task together, in a fixed number of statements, not a few
