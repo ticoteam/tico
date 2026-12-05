@@ -275,6 +275,7 @@ def test_pin_positions_are_dense_and_headers_do_not_name_hidden_items(api):
         fid = page(api, attempt, name=f"pinned-{i}.html", title=f"Pinned page {i}").json()["page"]["file_id"]
         response = api.patch("/api/v2/files/" + fid, json={"promote": True}, headers=headers("ben-test"))
         assert response.status_code == 200, response.text
+        edit(api, fid, {"everyone": True})
         ids.append(fid)
     for fid in ids:
         post(api, "pins", {"place": "bot:ops", "item": "page:" + fid})

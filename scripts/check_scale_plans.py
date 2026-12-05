@@ -689,6 +689,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--fast", action="store_true", help="a fifth of the size")
     parser.add_argument("--db", type=Path, help="build the database here and keep it")
     args = parser.parse_args(argv)
+    # CI's SQLite step (.github/actions/sqlite) names the release it linked; these plans are that planner's.
+    from backend.tests.helpers import sqlite_pin
+
+    if problem := sqlite_pin.problem():
+        parser.error(problem)
     with tempfile.TemporaryDirectory() as tmp:
         path = args.db or Path(tmp) / "scale.sqlite"
         if path.exists():

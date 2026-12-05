@@ -92,6 +92,11 @@ jobs:
         env:
           CANDIDATE: ${{ needs.alarm.outputs.candidate }}
         run: git worktree add --detach --force "$RUNNER_TEMP/red" "$CANDIDATE"
+      # Python's sqlite3 on the SQLite the images ship: the red candidate's pin, built by this workflow's
+      # action; a candidate without a pin fails here.
+      - uses: ./.github/actions/sqlite
+        with:
+          versions: ${{ runner.temp }}/red/docker/versions.env
       - name: Install the candidate's dependencies (five minutes per attempt, one retry)
         timeout-minutes: 11
         run: cd "$RUNNER_TEMP/red" && bash scripts/ci_install.sh python

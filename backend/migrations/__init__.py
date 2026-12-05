@@ -72,6 +72,8 @@ CUTOVER_PREREQUISITES = {
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
     "20261204205528_update_queue_batch_id": ("20261204013906_update_queue_asked_at.sql",),
+    # `pages.own_permissions` goes after `pages_live`'s `live`/`live_version`, whichever runs first.
+    "20261204223000_pages_own_permissions": ("20261125060624_pages_live.sql",),
     # Wave 3a drops `credential_grants.parent_id` and alters `credentials`/`access_requests` after earlier cutovers.
     "20261204233500_permissions_w3a_vault_reach_requests": (
         "20261117012717_create_access_requests.sql",

@@ -2436,6 +2436,15 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     *_domain_routes(
         'caller',
+        'confirm',
+        'Pages own-permissions (in-person human maintainer confirmation)',
+        (
+            ('POST', r"pages/[^/]+/convert"),
+            ('POST', r"pages/[^/]+/share"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
         'direct',
         'Pages & page data',
         (
@@ -2446,6 +2455,7 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
             ('POST', r"pages/[^/]+/app/act"),
             ('POST', r"pages/[^/]+/duplicate"),
             ('POST', r"pages/[^/]+/links"),
+            ('POST', r"pages/[^/]+/request-access"),
             ('PUT', r"pages/[^/]+/data/[^/]+/[^/]+"),
         ),
     ),

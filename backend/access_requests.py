@@ -190,8 +190,8 @@ def _repository(c: Any, ref: Any) -> Any:
 def _page_row(c: Any, fid: Any) -> Any:
     """Active (non-deleted, non-archived) page joined with bot_files (columns required by files.file_visible), or None."""
     return c.execute(
-        "SELECT f.id, f.bot_id, f.scope, f.task_id, f.title, f.state, f.archived, p.audience, "
-        "p.archived AS page_archived "
+        "SELECT f.id, f.bot_id, f.scope, f.task_id, f.conversation_id, f.title, f.state, f.archived, p.audience, "
+        "p.own_permissions, p.archived AS page_archived "
         "FROM pages p JOIN bot_files f ON f.id=p.file_id "
         "WHERE p.file_id=? AND f.state<>'deleted' AND p.archived=0 AND f.archived=0",
         (str(fid or ""),),
@@ -205,8 +205,8 @@ def _pages(c: Any, who: Any, ref: Any, by_id: bool, auth: Any) -> list[Any]:
         return []
     files_mod = _mod("files")
     rows = c.execute(
-        "SELECT f.id, f.bot_id, f.scope, f.task_id, f.title, f.state, f.archived, p.audience, "
-        "p.archived AS page_archived "
+        "SELECT f.id, f.bot_id, f.scope, f.task_id, f.conversation_id, f.title, f.state, f.archived, p.audience, "
+        "p.own_permissions, p.archived AS page_archived "
         "FROM pages p JOIN bot_files f ON f.id=p.file_id "
         "WHERE f.state<>'deleted' AND p.archived=0 AND f.archived=0 AND (f.id=? OR lower(f.title)=lower(?)) "
         "ORDER BY f.id",
@@ -751,7 +751,13 @@ def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, A
                 "bots": [*list(aud.get("bots") or []), bot_id],
             }
             pages_mod.apply_audience(
-                c, auth, who, page, json.dumps(after, sort_keys=True, separators=(",", ":")), settle=False
+                c,
+                auth,
+                who,
+                page,
+                json.dumps(after, sort_keys=True, separators=(",", ":")),
+                settle=False,
+                preserve_own=True,
             )
             added_bot = True
             ev = c.execute(
@@ -1359,6 +1365,7 @@ def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
                             page,
                             json.dumps(after, sort_keys=True, separators=(",", ":")),
                             settle=False,
+                            preserve_own=True,
                         )
     else:
         bot, org = H.actor_id(row["subject"]), _org(c)
