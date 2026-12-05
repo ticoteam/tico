@@ -302,7 +302,10 @@ def may_remove(who, added_by, *, manages=False):
 
 
 def adder_may_remove(c, who, row, admins, auth):
-    """The extra removal right in the vault, where a credential can have a tool or be stored on its own."""
+    """The extra removal right in the vault, where a credential can have a tool or be stored on its own.
+    A member-stored credential (`member_stored=1`) keeps its original adder's delete right across rotation unless
+    its tool is hidden by an Only-listed audience; a company credential (`member_stored=0`) requires the tool to
+    be visible (`api_tools.visible`), so a demoted admin cannot remove company tool keys they can no longer see."""
     from . import api_tools
 
     if not may_remove(who, row['created_by']):
@@ -312,7 +315,9 @@ def adder_may_remove(c, who, row, admins, auth):
     tool = c.execute('SELECT * FROM tools WHERE id=?', (row['tool_id'],)).fetchone()
     if tool is None:
         return True
-    return api_tools.audience_of(tool) is None or api_tools.visible(c, who, tool, admins, auth)
+    if api_tools.visible(c, who, tool, admins, auth):
+        return True
+    return bool(row['member_stored']) and api_tools.audience_of(tool) is None
 
 
 def has_removable_loose_key(c, who):

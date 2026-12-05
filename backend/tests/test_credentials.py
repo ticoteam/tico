@@ -115,9 +115,7 @@ def test_a_company_credential_is_never_its_adders_and_a_members_own_ends_when_ro
     settings.credential_admins = ('ana@acme.example', 'ben@acme.example')
     for cid in (company, carded):
         post(api, f'credentials/{cid}/grants', {'subject': 'bot:cpo'}, 'cara-test', expected=403)
-    # As original adder she sees only remove-only rows (never revealable, never grantable, no grants listed).
-    demoted_list = get(api, 'credentials', 'cara-test')['credentials']
-    assert all(r.get('remove_only') and not r['can_reveal'] and r['grants'] == [] for r in demoted_list)
+    get(api, 'credentials', 'cara-test', expected=403)
     # Storing under the same variable is a new credential of hers; the company's value is never overwritten.
     again = member_stores(api, 'cpo', 'GITHUB_TOKEN', 'member-own-value-123456')
     assert again['id'] != company and not again['replaced']
