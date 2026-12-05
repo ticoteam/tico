@@ -72,6 +72,15 @@ CUTOVER_PREREQUISITES = {
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
     "20261204205528_update_queue_batch_id": ("20261204013906_update_queue_asked_at.sql",),
+    # Wave 3a drops `credential_grants.parent_id` and alters `credentials`/`access_requests` after earlier cutovers.
+    "20261204233500_permissions_w3a_vault_reach_requests": (
+        "20261117012717_create_access_requests.sql",
+        "20261118025617_credential_expires_source.py",
+        "20261122042140_delegated_grants_at_most_their_parent.sql",
+        "20261122220441_agent_subscriptions.py",
+    ),
+    # Wave 3b appends `tasks.delegation_origin` after `task_routine`'s column, whichever runs first.
+    "20261204235000_permissions_w3b_rules_and_delegation_origin": ("20261130232612_task_routine.sql",),
     # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
     "20261204081402_universal_rate_limits": (
         "20261117061834_holds_runaway.sql",
