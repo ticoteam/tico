@@ -353,7 +353,7 @@ export const openMarket = defineAction({
   id: 'market.open',
   title: 'Open Market or one of its panels',
   kind: 'view',
-  input: z.strictObject({ panel: z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(segment:\S+|player:\S+|definition|briefing)$/), z.describe('segment:<id>, player:<id>, definition or briefing'))) }),
+  input: z.strictObject({ panel: z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(?:(?:segment|player):.*\S.*|definition|briefing)$/), z.describe('segment:<id>, player:<id>, definition or briefing'))) }),
   run: ({ router }, { panel }) => go(router, MARKET, panel ? { panel } : {}),
   did: ({ panel }) => (panel ? 'Opened it on Market' : 'Opened Market'),
   target: ({ panel }) => (panel ? { kind: 'panel', id: panel } : { kind: 'page', id: MARKET }),

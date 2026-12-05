@@ -101,61 +101,62 @@ export function MarketPage({ search, watches }: { search: { panel?: string }; wa
       figures={!blank && figures.length > 0 && <FiguresStrip figures={figures} label="Market figures" />}
       chart={!blank && daily.length > 1 && <PostsChart daily={daily} />}
       widgets={
-        failed ? (
-          <>
+        <>
+          {failed ? (
             <p className="none">
               <ReadFault what="Market" reads={[spend, brief]} inline />
             </p>
-            {watches}
-          </>
-        ) : blank ? (
-          <>
-            {owner ? setup.data && <SetUp setup={setup.data} /> : <p className="none">Nothing here yet</p>}
-            {watches}
-          </>
-        ) : (
-          <>
-            {segs.length > 0 && <Segments segs={segs} open={seg?.id} />}
-            {items.length > 0 && (
-              <Section name="Changes" count={items.length} target="market:changes">
-                {items.map((it, i) => (
-                  <PanelLink key={i} panel="briefing" className="row chg2">
-                    <span className="row-title">{it.text}</span>
-                    <span className="row-age">{brief.data?.briefing?.created_at ? fmtAge(brief.data.briefing.created_at) : ''}</span>
-                  </PanelLink>
-                ))}
-              </Section>
-            )}
-            <Chain chain={chain.data} money={money(spend.data)} />
-            {players.length > 0 && (
-              <Section name="Organizations" count={players.length}>
-                <Table label="Organizations">
-                  <thead>
-                    <tr>
-                      <Th>Organization</Th>
-                      <Th>Sells</Th>
-                      <Th num>Yearly sales</Th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {players.map((p, i) => {
-                      const sales = p.figures?.find((f) => f.metric === 'revenue' && typeof f.value === 'number')?.value;
-                      return (
-                        <Tr key={`${p.entity_id ?? p.name}:${i}`} className={p.us ? 'is-us' : undefined} linked={!!p.entity_id} selected={kind === 'player' && p.entity_id === ref}>
-                          <Td>{p.entity_id ? <PanelLink panel={`player:${p.entity_id}`}>{p.name}</PanelLink> : p.name}</Td>
-                          <td className="dim">{p.sells}</td>
-                          <Td num>{typeof sales === 'number' ? usdShort(sales) : ''}</Td>
-                        </Tr>
-                      );
-                    })}
-                  </tbody>
-                </Table>
-              </Section>
-            )}
-            <BuyersSay posts={posts.data?.recent ?? []} />
-            {watches}
-          </>
-        )
+          ) : blank ? (
+            owner ? (
+              setup.data && <SetUp setup={setup.data} />
+            ) : (
+              <p className="none">Nothing here yet</p>
+            )
+          ) : (
+            <>
+              {segs.length > 0 && <Segments segs={segs} open={seg?.id} />}
+              {items.length > 0 && (
+                <Section name="Changes" count={items.length} target="market:changes">
+                  {items.map((it, i) => (
+                    <PanelLink key={i} panel="briefing" className="row chg2">
+                      <span className="row-title">{it.text}</span>
+                      <span className="row-age">{brief.data?.briefing?.created_at ? fmtAge(brief.data.briefing.created_at) : ''}</span>
+                    </PanelLink>
+                  ))}
+                </Section>
+              )}
+              <Chain chain={chain.data} money={money(spend.data)} />
+              {players.length > 0 && (
+                <Section name="Organizations" count={players.length}>
+                  <Table label="Organizations">
+                    <thead>
+                      <tr>
+                        <Th>Organization</Th>
+                        <Th>Sells</Th>
+                        <Th num>Yearly sales</Th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {players.map((p, i) => {
+                        const sales = p.figures?.find((f) => f.metric === 'revenue' && typeof f.value === 'number')?.value;
+                        return (
+                          <Tr key={`${p.entity_id ?? p.name}:${i}`} className={p.us ? 'is-us' : undefined} linked={!!p.entity_id} selected={kind === 'player' && p.entity_id === ref}>
+                            <Td>{p.entity_id ? <PanelLink panel={`player:${p.entity_id}`}>{p.name}</PanelLink> : p.name}</Td>
+                            <td className="dim">{p.sells}</td>
+                            <Td num>{typeof sales === 'number' ? usdShort(sales) : ''}</Td>
+                          </Tr>
+                        );
+                      })}
+                    </tbody>
+                  </Table>
+                </Section>
+              )}
+              <BuyersSay posts={posts.data?.recent ?? []} />
+            </>
+          )}
+          {/* one place in every state, so the market's reads settling never remount the watches (an open dialog) */}
+          {watches}
+        </>
       }
       panel={
         seg ? (

@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { MarketPage } from '@/features/company/exports';
 import { loadMarket, marketSearch } from '@/features/company/routing';
-import { ListeningPage, WatchesSection } from '@/features/routines/exports';
+import { ListeningPage, WatchesSection, type ListeningSearch } from '@/features/routines/exports';
 import { loadListening, validateListeningSearch, watchesQuery } from '@/features/routines/routing';
 import { pageSearch } from '@/lib';
 
@@ -10,7 +10,17 @@ import { pageSearch } from '@/lib';
    match), and `?q=` searches the watches. Company and Routines meet only here: Routines imports Company, so Company
    takes the watches as a slot and never imports Routines. */
 export const Route = createFileRoute('/company/market')({
-  validateSearch: (s: Record<string, unknown>) => ({ ...marketSearch(s), ...validateListeningSearch(s) }),
+  // The router lays what this returns over the address's own values, so a word it refuses is cleared by name: a
+  // `?watch=true` or `?panel=42` the address parsed as JSON never reaches the page.
+  validateSearch: (s: Record<string, unknown>): { panel?: string } & ListeningSearch => ({
+    panel: undefined,
+    watch: undefined,
+    tab: undefined,
+    match: undefined,
+    q: undefined,
+    ...marketSearch(s),
+    ...validateListeningSearch(s),
+  }),
   loaderDeps: ({ search: { watch, tab } }) => ({ watch, tab }),
   loader: ({ context: { queryClient }, deps }) => {
     if (deps.watch) return loadListening(queryClient, deps);

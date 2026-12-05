@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRootRouteWithContext, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, run } from '@/actions';
 import { queryClient } from '@/data';
@@ -360,11 +360,36 @@ describe("Market's address", () => {
     expect(list.state.location.search).toEqual({ q: 'raised' });
   });
 
-  it("Strategy's old Market tab opens Market with its panel", async () => {
+  it("Strategy's old Market tab opens Market with its panel, an id with spaces included", async () => {
     record();
     const router = app('/company/strategy/market?panel=segment:s1');
     await waitFor(() => expect(router.state.location.pathname).toBe('/company/market'));
     expect(router.state.location.search).toEqual({ panel: 'segment:s1' });
+    const spaced = app(`/company/strategy/market?panel=${encodeURIComponent('segment:seed market')}`);
+    await waitFor(() => expect(spaced.state.location.pathname).toBe('/company/market'));
+    expect(spaced.state.location.search).toEqual({ panel: 'segment:seed market' });
+  });
+
+  it('both old addresses keep the thread beside the page and an open task through the redirect', async () => {
+    record();
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    const thread = 'chat=thread%3Ath1&via=thread&task=12';
+    const listening = app(`/company/listening?watch=w1&match=m1&${thread}`);
+    await waitFor(() => expect(listening.state.location.pathname).toBe('/company/market'));
+    expect(listening.state.location.search).toEqual({ watch: 'w1', match: 'm1', chat: 'thread:th1', via: 'thread', task: 12 });
+    cleanup();
+    const strategy = app(`/company/strategy/market?panel=definition&v=2&${thread}`);
+    await waitFor(() => expect(strategy.state.location.pathname).toBe('/company/market'));
+    expect(strategy.state.location.search).toEqual({ panel: 'definition', chat: 'thread:th1', via: 'thread', task: 12 });
+  });
+
+  it('clears a word the address parsed as something other than text, and draws Market', async () => {
+    record();
+    queryClient.setQueryData(watchesQuery.queryKey, [watch()]);
+    const router = app('/company/market?watch=true&panel=42&tab=sources&match=7');
+    expect(await screen.findByRole('region', { name: 'Watches' })).toBeTruthy();
+    expect(router.state.matches.find((m) => m.routeId === '/company/market')?.search).toEqual({});
+    expect(screen.getByRole('heading', { level: 1, name: 'Market' })).toBeTruthy();
   });
 
   it('?watch= opens that watch and its match in place of the market', async () => {

@@ -1,6 +1,6 @@
 import { createRootRoute } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { appHref, startAddress } from './router';
+import { appHref, scrollKey, startAddress } from './router';
 
 // the router module only; the app's pages are not needed to test where it starts
 vi.mock('@/routeTree.gen', () => ({ routeTree: createRootRoute() }));
@@ -72,5 +72,16 @@ describe('the address the app starts at', () => {
     expect(window.history.length).toBe(before);
     expect(router.state.location.href).not.toContain(CODE);
     window.history.replaceState(null, '', '/');
+  });
+});
+
+describe('where a page keeps its scroll place', () => {
+  it('keeps one place per page, whatever its search, and one for each watch opened over Market', () => {
+    expect(scrollKey({ pathname: '/company/finance', search: { tab: 'budgets' } })).toBe('/company/finance');
+    expect(scrollKey({ pathname: '/company/market', search: { panel: 'definition', q: 'seed' } })).toBe('/company/market');
+    expect(scrollKey({ pathname: '/company/market', search: { watch: 'w1', match: 'm1' } })).toBe('/company/market?watch=w1');
+    // the address parses a numeric id as a number; it is the same watch
+    expect(scrollKey({ pathname: '/company/market', search: { watch: 42 } })).toBe('/company/market?watch=42');
+    expect(scrollKey({ pathname: '/company/market', search: { watch: true } })).toBe('/company/market');
   });
 });

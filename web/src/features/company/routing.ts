@@ -44,8 +44,9 @@ export function loadMarket(qc: QueryClient) {
   void qc.prefetchQuery(marketSpendQuery);
   void qc.prefetchQuery(marketBriefingQuery);
 }
-const PANEL = /^(segment:\S+|player:\S+|definition|briefing)$/;
-/** Market's `?panel=`: a segment, an organization's note, the definition or the week's briefing. */
+/** A segment's or an organization's id may hold spaces (backend models_goals.py): any id with one non-space in it. */
+const PANEL = /^(?:(?:segment|player):.*\S.*|definition|briefing)$/;
+/** Market's `?panel=`: a segment, an organization's note, the definition or the week's briefing, at most 200 long. */
 export const marketSearch = (s: Record<string, unknown>): { panel?: string } => {
   const panel = text(s.panel);
   return panel && PANEL.test(panel) ? { panel } : {};

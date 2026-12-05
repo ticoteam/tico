@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import {
@@ -212,6 +212,30 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     show(<MarketPage search={{}} watches={watches} />, at());
     expect(await screen.findByText(/Market didn't load/)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Watches' })).toBeTruthy();
+  });
+
+  it('keeps the watches mounted, an open dialog included, when the market turns out never set up', async () => {
+    let answer: (r: Reply) => void = () => {};
+    serve((url) => (url.includes('/api/v2/market/entities') ? new Promise<Reply>((r) => (answer = r)) : nothing()));
+    queryClient.setQueryData(marketSpendQuery.queryKey, { segments: [] });
+    queryClient.setQueryData(marketBriefingQuery.queryKey, { briefing: null });
+    function Watches() {
+      const [open, setOpen] = useState(false);
+      return (
+        <section aria-label="Watches">
+          <button type="button" onClick={() => setOpen(true)}>
+            Add watch
+          </button>
+          {open && <p>Adding a watch</p>}
+        </section>
+      );
+    }
+    show(<MarketPage search={{}} watches={<Watches />} />, at());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add watch' }));
+    expect(screen.getByText('Adding a watch')).toBeTruthy();
+    await act(async () => answer({ status: 200, body: { total: 0, entities: [] } }));
+    expect(await screen.findByText('Nothing here yet')).toBeTruthy();
+    expect(screen.getByText('Adding a watch')).toBeTruthy();
   });
 
   it('opens a segment: its size, estimates and organizations; the owner accepts an estimate', async () => {
