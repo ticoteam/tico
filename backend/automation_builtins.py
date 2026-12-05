@@ -51,7 +51,7 @@ def _AU() -> Any:
 # With a Librarian on the team, `Market briefing` (daily at 07:00 team time: the Librarian's turn writes it and
 # `post_update` posts it to Market and Updates). The top of the org pauses it; nobody deletes it. It stands down while
 # the team's own Librarian automation does the same work (`_stands_down`), and starts paused while a Librarian
-# briefing routine still runs (the converter adopts that routine into it). `Market listening` is not a built-in: it
+# briefing routine still runs. `Market listening` is not a built-in: it
 # is made once (`ensure_listening`) and is its owner's to change or delete.
 BUILTINS = ()
 
@@ -98,8 +98,8 @@ def briefing_flow(cron: Any = "0 7 * * *", tz: Any = None, prompt: Any = BRIEFIN
 
 
 def is_briefing_routine(row: Any):
-    """A Librarian routine that writes the market briefing on a schedule: the built-in does that now, so the
-    converter adopts it (backend/redesign_migration.py) and, while it is live, the built-in starts paused."""
+    """A Librarian routine that writes the market briefing on a schedule: the built-in does that now, so a new one
+    becomes it (routines.create) and, while an old one is live, the built-in starts paused."""
     AU = _AU()
     words = f"{row['title'] or ''} {row['routine_key'] or ''}".lower()
     return row["bot"] == AU.LIBRARIAN and not row["event_name"] and "briefing" in words
@@ -292,15 +292,13 @@ def _health_mirror(owner: Any, bot: Any) -> Any:
 
 
 def sync_system_mirrors(c: Any) -> Any:
-    """Keep the read-only mirrors (redesign_migration `_builtins`) in step with what Tico runs, in the caller's write.
-    The cutover made them once; this keeps them right after it, on every automations tick:
-    - a system job (system_routines.JOBS) with no mirror gets one, of the cutover's shape, owner and id scheme, marked
-      in `redesign_migrated` as the cutover marks it, and so does the Health Monitor once its bot is back (restored
-      after it was archived). Only once the cutover is done and has a person to own it (`owner_wait` is `catch_up`'s);
-    - a mirror of a job no longer in JOBS, a second mirror
-      of one job, and the Health Monitor's once its bot is gone or archived are retired as a delete retires an
-      automation (`remove`): off, soft-deleted, their unfinished runs skipped; their runs stay as history. A mark that
-      named a retired twin names the one kept, so the cutover report does not call the job deleted;
+    """Keep the read-only mirrors (redesign_migration `_mirror`) in step with what Tico runs, in the caller's write, on
+    every automations tick (its first pass runs at startup):
+    - a system job (system_routines.JOBS) with no mirror gets one, owned by the top of the org, and so does the Health
+      Monitor while its bot is there (restored after it was archived). Only once a person is there to own them;
+    - a mirror of a job no longer in JOBS, a second mirror of one job, and the Health Monitor's once its bot is gone
+      or archived are retired as a delete retires an automation (`remove`): off, soft-deleted, their unfinished runs
+      skipped; their runs stay as history;
     - a job's mirror whose name or words are not the job's takes the job's; the Health Monitor's takes its bot's
       on/off.
     A job that cannot run on this install keeps its mirror: the reads hide it (automation_overview `hidden_jobs`).
@@ -311,27 +309,14 @@ def sync_system_mirrors(c: Any) -> Any:
     from . import automation_overview as AO, redesign_migration as M, system_routines as SR
 
     done = {"made": cast("list[Any]", []), "retired": cast("list[Any]", []), "renamed": cast("list[Any]", [])}
-    try:
-        record = cast(Any, M).state(c)
-    except Exception:  # noqa: BLE001 - a database from before the converter
-        return done
-    if record.get("state") != "done":
-        return done
     health = AU.H.bot(c, AU.H.HEALTH_MONITOR)
     health = dict(health) if health and health["state"] != "archived" else None
-    jobs, retire, twins, health_mirror = (
-        cast("dict[Any, Any]", {}),
-        cast("list[Any]", []),
-        cast("dict[Any, Any]", {}),
-        cast(Any, None),
-    )
+    jobs, retire, health_mirror = cast("dict[Any, Any]", {}), cast("list[Any]", []), cast(Any, None)
     for row in c.execute(AU.MIRRORS_SQL).fetchall():
         flow = AU.flow_of(row)
         name = str((flow.get("trigger") or cast("dict[Any, Any]", {})).get("name") or "")
         if name.startswith(cast(Any, AO).JOB_PREFIX):
             key = name[len(cast(Any, AO).JOB_PREFIX) :]
-            if key in jobs:
-                twins[row["id"]] = jobs[key][0]["id"]
             if key not in cast(Any, SR).BY_KEY or key in jobs:
                 retire.append(row)
             else:
@@ -374,8 +359,6 @@ def sync_system_mirrors(c: Any) -> Any:
 
     def retire_one(row: Any):
         AU.remove(c, AU.H.TICO_ACTOR, row, via=AU.MIRROR_VIA)
-        if row["id"] in twins and AU.H._has_table(c, "redesign_migrated"):
-            c.execute("UPDATE redesign_migrated SET automation=? WHERE automation=?", (twins[row["id"]], row["id"]))
 
     def update(row: Any, flow: Any, changed: Any):
         if step(
@@ -400,20 +383,17 @@ def sync_system_mirrors(c: Any) -> Any:
             update(row, flow, {**flow, "enabled": on, "controls": controls})
     missing = [job for job in cast(Any, SR).JOBS if job.key not in jobs and not waiting("make:job:" + job.key)]
     lost_health = bool(health and not health_mirror and not waiting("make:health"))
-    if not (missing or lost_health) or record.get("owner_wait"):
+    if not (missing or lost_health):
         return done  # the usual tick: one read, nothing to write
     who = cast(Any, M).system_who(c)
     owner = cast(Any, M)._owner_person(who)
     if not owner:
-        return done
-    mid = record.get("migration") or "mig_" + AU.H.new_id()
+        return done  # nobody to own them yet: made once the first person is there
     cfg = cast(Any, SR).config(c) if missing else cast("dict[Any, Any]", {})
 
-    def make(what: Any, flow: Any, kind: Any, ident: Any, title: Any):
+    def make(what: Any, flow: Any):
         def work():
-            made = cast(Any, M)._save(c, who, flow)
-            cast(Any, M)._mark(c, kind, ident, mid, made, title=title)
-            done["made"].append(made)
+            done["made"].append(cast(Any, M)._save(c, who, flow, via=AU.MIRROR_VIA))
 
         step(what, work)
 
@@ -423,13 +403,7 @@ def sync_system_mirrors(c: Any) -> Any:
         flow = cast(Any, M)._mirror(
             job.name, owner, "job." + job.key, controls, {"kind": "system_job", "id": oid}, job.what
         )
-        make("make:job:" + job.key, flow, "system_job", oid, job.name)
+        make("make:job:" + job.key, flow)
     if lost_health:
-        make(
-            "make:health",
-            AU._health_mirror(owner, health),
-            "health_monitor",
-            "bot:" + AU.H.HEALTH_MONITOR,
-            "Health Monitor",
-        )
+        make("make:health", AU._health_mirror(owner, health))
     return done

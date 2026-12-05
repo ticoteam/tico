@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import automations
-from backend import redesign_migration as M
 from backend import system_routines as SR
 from backend.scheduler import Scheduler
 from backend.store import H
@@ -22,20 +21,22 @@ from backend.tests.helpers.api import get  # noqa: F401
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 
 
-def test_nothing_is_made_before_the_cutover_is_done(api):
+def test_nothing_is_made_while_nobody_owns_the_install(api, monkeypatch):
+    sync(api)  # whatever the start left, settled
     with db(api).transaction() as c:
         c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.thread_rank'")
-        c.execute("UPDATE registry_metadata SET value=json_set(value,'$.state','running') WHERE key=?", (M.CUTOVER,))
+    monkeypatch.setattr(automations, "top_person", lambda c: None)
     assert sync(api) == {"made": [], "retired": [], "renamed": []}
     assert live(api, "tico.builtin.job.thread_rank") == []
+    monkeypatch.undo()
+    (made,) = sync(api)["made"]
+    assert live(api, "tico.builtin.job.thread_rank") == [made]
 
 
 def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api, monkeypatch, caplog):
     # the sync makes missing mirrors retires dead ones and a second pass changes nothing
     sync(api)  # whatever the start left, settled
-    with db(api).read() as c:
-        assert M.state(c)["state"] == "done" and not M.state(c).get("owner_wait"), "the cutover ran at start"
-    with db(api).transaction() as c:  # a job added after this install converted
+    with db(api).transaction() as c:  # a job added after this install's mirrors were made
         c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.thread_rank'")
     still_wanted = dead_mirror(
         api, "Still wanted", "job.still_wanted", {"kind": "system_job", "id": "job:still_wanted"}
@@ -60,11 +61,6 @@ def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api,
     for aid in (still_wanted, exceptions, health, twin):
         assert rows[aid][2] and rows[aid][3] == 0, "soft-deleted and off, as a delete retires an automation"
     assert len(live(api, "tico.builtin.job.goal_colours")) == 1, "the first mirror of a job stays"
-    with db(api).read() as c:
-        mark = c.execute(
-            "SELECT automation FROM redesign_migrated WHERE kind='system_job' AND id='job:thread_rank'"
-        ).fetchone()
-    assert mark["automation"] == made, "marked as the cutover marks a mirror"
 
     # Every job has exactly one live mirror, and nothing else is a job mirror.
     names = [t for t, _, deleted, _ in mirrors(api).values() if not deleted and t.startswith("tico.builtin.job.")]
@@ -92,30 +88,12 @@ def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api,
             )
     (made,) = sync(api)["made"]
     assert live(api, "tico.builtin.health") == [made]
-    with db(api).read() as c:
-        mark = c.execute(
-            "SELECT automation FROM redesign_migrated WHERE kind='health_monitor' AND id='bot:health-monitor'"
-        ).fetchone()
-    assert mark["automation"] == made
     with db(api).transaction() as c:
         c.execute("UPDATE bots SET state='paused' WHERE id=?", (H.HEALTH_MONITOR,))
     assert sync(api)["renamed"] == [made] and mirrors(api)[made][3] == 0
     with db(api).transaction() as c:
         c.execute("UPDATE bots SET state='archived' WHERE id=?", (H.HEALTH_MONITOR,))
     assert sync(api)["retired"] == [made]
-    # retiring a twin points the cutover mark at the mirror kept
-    (kept,) = live(api, "tico.builtin.job.goal_colours")
-    twin = dead_mirror(api, "Goal colours", "job.goal_colours", {"kind": "system_job", "id": "job:goal_colours"})
-    with db(api).transaction() as c:
-        c.execute(
-            "UPDATE redesign_migrated SET automation=? WHERE kind='system_job' AND id='job:goal_colours'", (twin,)
-        )
-    assert sync(api)["retired"] == [twin]
-    with db(api).read() as c:
-        mark = c.execute("SELECT automation FROM redesign_migrated WHERE kind='system_job' AND id='job:goal_colours'")
-        report = {(i["kind"], i["id"]): i for i in M.inventory(c)}
-        assert mark.fetchone()["automation"] == kept
-    assert report[("system_job", "job:goal_colours")]["state"] == "on", "the report names the live mirror"
     # a mirror that cannot be written waits an hour and warns once
     gone = dead_mirror(api, "Old job", "job.no_such_job", {"kind": "system_job", "id": "job:no_such_job"})
     clock, real = [1000.0], automations.remove
