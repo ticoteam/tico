@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { answerLine, jumpTo, RuleCheck } from '@/conversation';
-import { queryClient, useActors } from '@/data';
+import { queryClient } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -214,7 +215,7 @@ const FROM_KINDS = [
 type FromKind = (typeof FROM_KINDS)[number]['value'];
 
 function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside: boolean; onDone: () => void; onClose: () => void }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const sources = useQuery({ ...ruleSourcesQuery, enabled: outside }).data ?? [];
   const [text, setText] = useState(rule?.text ?? '');
   const [broken, setBroken] = useState<'block' | 'escalate' | 'warn'>(rule?.if_broken ?? 'block');

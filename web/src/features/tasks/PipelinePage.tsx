@@ -2,7 +2,7 @@ import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-quer
 import { useRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import { reasonIn, useAction } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { leaveWords, RULE_TEXT_MAX, skipRuleOn, StageRules, stageRulesQuery, wireWords, type SkipDraft, type StageEdits } from '@/features/routines/exports';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
@@ -167,7 +167,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   const edit = useAction('tasks.editPipeline');
   const onClose = () => (backPipe ? void edit.run({ pipeline, open: false }) : void router.navigate({ to: '/tasks' }));
   const factories = useQuery(factoryChoicesQuery).data;
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
   const qc = useQueryClient();
