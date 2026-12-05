@@ -197,35 +197,35 @@ def test_the_send_says_which_ways_a_reader_may_deliver(api):
 @pytest.mark.parametrize("way", ["steer", "queue"])
 def test_only_someone_on_the_task_may_wake_its_bot(api, way):
     machine, tid = world(api)
-    # Ben is not on Ana's task: he may not write to its agent's session.
-    cd = get(api, f"tasks/{tid}", "ben-test")["comment_delivery"]
+    # Cara can read Ana's task, but cannot write to its agent's session.
+    cd = get(api, f"tasks/{tid}", "cara-test")["comment_delivery"]
     assert cd["default"] == "defer" and cd["default_for"] == "never" and cd["steer"] is False and cd["queue"] is False
     r = api.post(
         f"/api/v2/tasks/{tid}/comments",
         json={"text": "Do mine first.", "delivery": way, "to": OPS},
-        headers=headers("ben-test"),
+        headers=headers("cara-test"),
     )
     assert r.status_code == 403 and "delivery" in r.text, r.text
     assert all(c["body"] != "Do mine first." for c in get(api, f"tasks/{tid}")["comments"])
     r = api.post(
-        f"/api/v2/tasks/{tid}/comments", json={"text": "When you can.", "to": OPS}, headers=headers("ben-test")
+        f"/api/v2/tasks/{tid}/comments", json={"text": "When you can.", "to": OPS}, headers=headers("cara-test")
     )
     assert r.status_code == 403, r.text
-    # His plain comment is in the log and wakes nobody.
-    held = post(api, f"tasks/{tid}/comments", {"text": "When you can."}, token="ben-test")
+    # Her plain comment is in the log and wakes nobody.
+    held = post(api, f"tasks/{tid}/comments", {"text": "When you can."}, token="cara-test")
     assert held["woke"] is False and "sent_as" not in held
 
 
 def test_only_someone_on_the_task_may_set_its_goal(api):
     machine, tid = world(api)
     cid = get(api, f"tasks/{tid}")["task"]["conversation_id"]
-    # Ben can read the task and write its bot, but he is not on it: the send offers no goal, and a goal comment
+    # Cara can read the task and write to its bot, but she is not on the task: the send offers no goal, and a goal comment
     # is refused.
-    assert get(api, f"tasks/{tid}", "ben-test")["comment_delivery"]["goal"] is False
+    assert get(api, f"tasks/{tid}", "cara-test")["comment_delivery"]["goal"] is False
     r = api.post(
         f"/api/v2/tasks/{tid}/comments",
         json={"text": "Drop the billing work.", "delivery": "goal"},
-        headers=headers("ben-test"),
+        headers=headers("cara-test"),
     )
     assert r.status_code == 403 and "delivery" in r.text, r.text
     assert all(c["body"] != "Drop the billing work." for c in get(api, f"tasks/{tid}")["comments"])
@@ -238,7 +238,7 @@ def test_the_goal_route_sets_no_task_sessions_goal_for_someone_off_the_task(api)
     r = api.post(
         f"/api/v2/conversations/{cid}/goal",
         json={"action": "set", "objective": "Drop the billing work."},
-        headers=headers("ben-test"),
+        headers=headers("cara-test"),
     )
     assert r.status_code == 403, r.text
     assert get(api, f"conversations/{cid}/goal")["goal"] is None
