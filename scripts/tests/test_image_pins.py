@@ -158,11 +158,59 @@ def test_every_ci_python_that_opens_a_database_runs_the_images_sqlite():
             }
             if refs - {'', '${{ github.workflow_sha }}'}:
                 assert uses[0] == './validation-control/.github/actions/sqlite', f'{path.name} {name}'
+            sparse = [
+                s for s in steps if (s.get('with') or {}).get('sparse-checkout') and 'validation-control' in str(s)
+            ]
+            if sparse:  # the workflow's action and script only, removed before the job's own steps see the tree
+                at = next(i for i, s in enumerate(steps) if s.get('uses', '').endswith('/actions/sqlite'))
+                assert steps[at + 1].get('run') == 'rm -rf validation-control', f'{path.name} {name}'
     assert NO_SQLITE_JOBS <= seen, sorted(NO_SQLITE_JOBS - seen)
     action = (ROOT / '.github/actions/sqlite/action.yml').read_text()
     assert 'SQLITE_SH: ${{ github.action_path }}/../../../docker/sqlite.sh' in action
     assert '"$SQLITE_SH" build' in action and '"$SQLITE_SH" use' in action and '" install' not in action
     assert '${TICO_VERSIONS_ENV:-/tmp/versions.env}' in SQLITE_SH
+    assert '. "$versions"' not in SQLITE_SH and '. "${TICO_VERSIONS_ENV' not in SQLITE_SH  # read, never sourced (root)
+
+
+@pytest.mark.parametrize(
+    'pin',
+    [
+        '',
+        'SQLITE_VERSION=3.54.1\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\n',
+        'SQLITE_VERSION=3.54\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\nSQLITE_SHA3_256=' + '0' * 64 + '\n',
+        'SQLITE_VERSION=$(id)\nSQLITE_ID=3540100\nSQLITE_YEAR=2026\nSQLITE_SHA3_256=' + '0' * 64 + '\n',
+    ],
+)
+def test_sqlite_sh_refuses_a_pin_file_without_a_well_formed_pin(tmp_path, pin):
+    """An old commit's or a broken versions.env fails at once, naming the file, instead of yielding a cache key."""
+    import subprocess
+
+    versions = tmp_path / 'versions.env'
+    versions.write_text(pin)
+    out = subprocess.run(
+        ['sh', str(ROOT / 'docker/sqlite.sh'), 'key'],
+        env={'PATH': '/usr/bin:/bin', 'TICO_VERSIONS_ENV': str(versions)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 1 and not out.stdout, out
+    assert f'{versions} needs SQLITE_VERSION' in out.stderr
+
+
+@pytest.mark.skipif(not Path('/etc/os-release').exists(), reason='the cache key names a Linux release')
+def test_sqlite_sh_keys_a_build_by_os_cpu_script_and_pin():
+    import subprocess
+
+    out = subprocess.run(
+        ['sh', str(ROOT / 'docker/sqlite.sh'), 'key'],
+        env={'PATH': '/usr/bin:/bin', 'TICO_VERSIONS_ENV': str(ROOT / 'docker/versions.env')},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert re.fullmatch(r'tico-sqlite-[a-z0-9.]+-[a-z0-9_]+-[0-9a-f]{16}', out.stdout.strip())
 
 
 def test_only_mains_warmer_saves_the_sqlite_build_for_both_cpus():
@@ -174,6 +222,7 @@ def test_only_mains_warmer_saves_the_sqlite_build_for_both_cpus():
     cached = [step for step in action['runs']['steps'] if 'actions/cache' in step.get('uses', '')]
     assert [step['uses'].split('@')[0] for step in cached] == ['actions/cache/restore']
     assert cached[0]['with']['path'] == SQLITE_CACHE
+    assert cached[0]['id'] == 'cache' and 'steps.cache.outputs.cache-hit' in str(action)  # a miss starts clean
     savers = []
     for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
         for name, job in (yaml.safe_load(path.read_text())['jobs'] or {}).items():

@@ -219,8 +219,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
-      # Python's sqlite3 on the SQLite the images ship (the spec generator migrates a database): this commit's pin,
-      # built by the workflow's own action and script (a sparse checkout), so an older tag still gets it.
+      # Python's sqlite3 on the SQLite the images ship (the spec generator migrates a database): the tag's pin, built
+      # by the workflow's own action and script (a sparse checkout, removed after); a tag without a pin fails here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
@@ -231,6 +231,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./validation-control/.github/actions/sqlite
+      - run: rm -rf validation-control
       - name: Generate the API spec from the tag
         run: |
           python3 -m venv "$RUNNER_TEMP/spec-venv"

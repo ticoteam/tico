@@ -3,9 +3,10 @@
 # runner's own SQLite (Ubuntu 24.04's 3.45.1, /usr/bin/sqlite3) is left as it is. An older planner picks other plans: a
 # release-gate plan test passed on 3.54.1 and failed on 3.45.1. Use it after actions/setup-python. It fails unless that
 # Python then reports the pin, and sets TICO_SQLITE_VERSION, which conftest.py and scripts/check_scale_plans.py check
-# in the interpreter that runs the tests.
-# Restore only: pr-cache.yml's sqlite job on main is the one writer of this cache, for x64 and arm64. A miss builds
-# here (about a minute) and saves nothing, so no pull request or dispatched run can put a library in the cache.
+# in the interpreter that runs the tests. A versions.env without a well-formed SQLITE_* pin fails the job.
+# Restore only: pr-cache.yml's sqlite job on main is the one writer of this cache (the build and its patchelf), for
+# x64 and arm64. A miss builds here (about a minute) and saves nothing, so no pull request or dispatched run can put a
+# library in the cache. RunsOn VMs (extras=s3-cache) read RunsOn's own cache, so they may build on every run.
 name: SQLite
 description: Python's sqlite3 on the SQLite the images ship (docker/versions.env), not the runner's
 inputs:
@@ -22,9 +23,11 @@ runs:
         VERSIONS: ${{ inputs.versions }}
       run: |
         case $VERSIONS in /*) ;; *) VERSIONS="$GITHUB_WORKSPACE/$VERSIONS" ;; esac
-        echo "versions=$VERSIONS" >> "$GITHUB_OUTPUT"
-        echo "key=$(TICO_VERSIONS_ENV="$VERSIONS" sh "$SQLITE_SH" key)" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        key=$(TICO_VERSIONS_ENV="$VERSIONS" sh "$SQLITE_SH" key)
+        [[ $key =~ ^tico-sqlite-[a-z0-9.]+-[a-z0-9_]+-[0-9a-f]{16}$ ]] || { echo "::error::bad SQLite cache key '$key'"; exit 1; }
+        printf 'versions=%s\nkey=%s\n' "$VERSIONS" "$key" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/tico-sqlite
         key: ${{ steps.key.outputs.key }}
@@ -32,7 +35,15 @@ runs:
       env:
         SQLITE_SH: ${{ github.action_path }}/../../../docker/sqlite.sh
         TICO_VERSIONS_ENV: ${{ steps.key.outputs.versions }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
-        [ -f ~/.cache/tico-sqlite/libsqlite3.so.0 ] || sh "$SQLITE_SH" build ~/.cache/tico-sqlite
+        if [ "$HIT" != true ]; then
+          # Nothing restored for this key: whatever is in the folder is not this pin's build.
+          rm -rf ~/.cache/tico-sqlite
+          sh "$SQLITE_SH" build ~/.cache/tico-sqlite
+          sh "$SQLITE_SH" tools ~/.cache/tico-sqlite
+        fi
         sh "$SQLITE_SH" use ~/.cache/tico-sqlite
-        echo "TICO_SQLITE_VERSION=$(sed -n 's/^SQLITE_VERSION=//p' "$TICO_VERSIONS_ENV")" >> "$GITHUB_ENV"
+        version=$(sed -n 's/^SQLITE_VERSION=//p' "$TICO_VERSIONS_ENV")
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad SQLITE_VERSION '$version' in $TICO_VERSIONS_ENV"; exit 1; }
+        printf 'TICO_SQLITE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"

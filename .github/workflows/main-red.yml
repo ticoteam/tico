@@ -92,7 +92,8 @@ jobs:
         env:
           CANDIDATE: ${{ needs.alarm.outputs.candidate }}
         run: git worktree add --detach --force "$RUNNER_TEMP/red" "$CANDIDATE"
-      # Python's sqlite3 on the SQLite the images ship: the red candidate's pin, built by this workflow's action.
+      # Python's sqlite3 on the SQLite the images ship: the red candidate's pin, built by this workflow's
+      # action; a candidate without a pin fails here.
       - uses: ./.github/actions/sqlite
         with:
           versions: ${{ runner.temp }}/red/docker/versions.env

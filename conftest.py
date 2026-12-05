@@ -110,16 +110,12 @@ def _unix_socket_bind_outside_tmp_path(config):
 
 def _sqlite_is_the_ci_pin():
     """CI's SQLite step (.github/actions/sqlite) sets TICO_SQLITE_VERSION to the pin it linked: a test interpreter on any
-    other SQLite stops here, before a plan test fails for its planner."""
-    want = os.environ.get("TICO_SQLITE_VERSION")
-    if want:
-        import sqlite3
+    other SQLite, or a set but empty pin, stops here, before a plan test fails for its planner."""
+    from backend.tests.helpers import sqlite_pin
 
-        if sqlite3.sqlite_version != want:
-            raise pytest.UsageError(
-                f"{sys.executable} runs SQLite {sqlite3.sqlite_version}, not {want} (TICO_SQLITE_VERSION): "
-                "run .github/actions/sqlite after setup-python, before the venv is made"
-            )
+    problem = sqlite_pin.problem()
+    if problem:
+        raise pytest.UsageError(problem)
 
 
 def pytest_configure(config):

@@ -25,3 +25,13 @@ def test_python_runs_the_pinned_sqlite_or_newer():
         "and its plan tests expect that planner. In CI, add .github/actions/sqlite after setup-python; on a dev "
         "machine, use a Python whose sqlite3 links a newer SQLite (Homebrew's python links Homebrew's sqlite)."
     )
+
+
+def test_ci_holds_the_test_interpreter_to_the_exact_pin_and_refuses_an_empty_one():
+    from backend.tests.helpers import sqlite_pin
+
+    assert sqlite_pin.problem({}, have="3.45.1") is None  # off CI: the floor above applies
+    assert sqlite_pin.problem({"TICO_SQLITE_VERSION": "3.54.1"}, have="3.54.1") is None
+    assert "not 3.54.1" in sqlite_pin.problem({"TICO_SQLITE_VERSION": "3.54.1"}, have="3.55.0")
+    assert "set but empty" in sqlite_pin.problem({"TICO_SQLITE_VERSION": ""}, have="3.54.1")
+    assert "set but empty" in sqlite_pin.problem({"TICO_SQLITE_VERSION": " "}, have="3.54.1")
