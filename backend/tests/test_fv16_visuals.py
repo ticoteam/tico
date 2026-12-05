@@ -153,7 +153,7 @@ def test_a_visual_is_refused_when_the_access_list_changes_between_adopting_it_an
 
 
 def test_access_taken_away_between_the_first_read_and_the_live_fill_is_honoured(api, monkeypatch):
-    """The task is made private (Cara no longer reads it) after the route's first read and before it fills the live
+    """The page is restricted (Cara no longer reads it) after the route's first read and before it fills the live
     tags in a read of its own: the second read checks Cara again and refuses."""
     tid, fid = shared_page(api)
     assert view(api, fid, "cara").status_code == 200
@@ -162,6 +162,7 @@ def test_access_taken_away_between_the_first_read_and_the_live_fill_is_honoured(
     def revoked_meanwhile(text):
         with api.app.state.store.transaction() as c:
             c.execute("UPDATE tasks SET private=1, requester_id='human:ben' WHERE id=?", (tid,))
+            c.execute("UPDATE pages SET audience=? WHERE file_id=?", (json.dumps({"people": ["ben"]}), fid))
         return real(text)
 
     monkeypatch.setattr(V, "has_live", revoked_meanwhile)

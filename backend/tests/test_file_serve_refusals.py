@@ -63,8 +63,9 @@ def test_each_refusal_logs_its_check_and_answers_the_same_404(api, caplog, monke
 
     refused(api, caplog, fid, 99, OWNER, "no_version", "This file has no stored copy to open")
 
-    # A page whose run Cara has no part in: its blob is fenced by the page's own visibility, and the line names the
-    # run that made it and whether that run is still live.
+    # Pre-migration inherited page (`audience=None`): Cara is refused by the page's container scope (`blob_fence`),
+    # and the log line names the run that made it and whether that run is still live.
+    edit(api, fid, None, token=OWNER)
     line = refused(api, caplog, fid, 1, REQUESTER, "blob_fence")
     assert (line["actor"], line["role"], line["attempt"]) == ("human:cara", "human", ops["id"])
     assert (line["attempt_state"], line["attempt_running"]) == ("leased", True)
@@ -114,6 +115,7 @@ def test_each_refusal_logs_its_check_and_answers_the_same_404(api, caplog, monke
 def test_a_refusal_log_line_holds_no_page_text_or_token(api, caplog):
     _, _, ops = setup_attempt(api)
     fid = published(api, ops)
+    edit(api, fid, None, token=OWNER)
     line = refused(api, caplog, fid, 1, REQUESTER, "blob_fence")
     text = encode(line) + "".join(r.getMessage() for r in caplog.records)
     assert "Acme weekly review" not in text and "42 deals" not in text

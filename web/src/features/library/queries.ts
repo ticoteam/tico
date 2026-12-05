@@ -2074,6 +2074,18 @@ export function changePage(id: string, change: { archived: boolean } | { audienc
   return operation('PATCH /api/v2/pages/{fid}', { path: { fid: id }, body: change }, { idempotencyKey: crypto.randomUUID() });
 }
 
+export function convertPage(id: string) {
+  return operation('POST /api/v2/pages/{fid}/convert', { path: { fid: id } }, { idempotencyKey: crypto.randomUUID() });
+}
+
+export function sharePage(id: string, target: string) {
+  return operation('POST /api/v2/pages/{fid}/share', { path: { fid: id }, body: { target } }, { idempotencyKey: crypto.randomUUID() });
+}
+
+export function requestPageAccess(id: string, body: { target?: string; why?: string } = {}) {
+  return operation('POST /api/v2/pages/{fid}/request-access', { path: { fid: id }, body }, { idempotencyKey: crypto.randomUUID() });
+}
+
 export function deleteLibraryPage(id: string) {
   return operation('DELETE /api/v2/files/{fid}', { path: { fid: id } }, { idempotencyKey: crypto.randomUUID() });
 }

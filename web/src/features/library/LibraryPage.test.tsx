@@ -5,7 +5,9 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configQuery, queryClient } from '@/data';
 import { pageVersionQuery } from '@/features/task/routing';
+import { agentsQuery, groupsQuery, peopleQuery } from '@/features/team/routing';
 import { LibraryPage } from './LibraryPage';
+import { PageActionDialog } from './PageActionDialog';
 import { fileVersionsQuery, libraryPageQuery } from './queries';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -120,5 +122,229 @@ describe('LibraryPage sandbox', () => {
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Latest' }));
       await waitFor(() => expect(router.state.location.search).toEqual({ file: 'p1' }));
     });
+  });
+
+  it('shows Same as <container> and a one-click Convert button for pre-migration pages', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_convert: true,
+      can_share: true,
+      page: {
+        ...shown.page,
+        file_id: 'p1',
+        audience: null,
+        audience_mode: 'inherit',
+        audience_container: { kind: 'bot', id: 'legal-desk', label: 'Legal desk' },
+      },
+    } as never);
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' });
+      return new Response(
+        JSON.stringify({
+          converted: true,
+          can_manage: true,
+          can_share: true,
+          can_convert: false,
+          can_request_access: false,
+          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed', audience: { everyone: false, people: ['ben'], teams: [], bots: [] } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    expect(await screen.findByText('Same as Legal desk')).toBeTruthy();
+    const convertBtn = screen.getByRole('button', { name: 'Convert' });
+    fireEvent.click(convertBtn);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/convert') && c.method === 'POST')).toBe(true),
+    );
+  });
+
+  it('offers one-click Share with participants when share_offer.can_share is true', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_share: true,
+      can_request_access: false,
+      share_offer: { target: 'task:t1', missing_count: 2, can_share: true, can_request_access: false },
+      page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+    } as never);
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+      return new Response(
+        JSON.stringify({
+          target: 'task:t1',
+          added: { people: ['cara'], teams: [], bots: [] },
+          can_manage: true,
+          can_share: true,
+          can_convert: false,
+          can_request_access: false,
+          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const shareBtn = await screen.findByRole('button', { name: 'Share (2)' });
+    fireEvent.click(shareBtn);
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) => c.url.includes('/api/v2/pages/p1/share') && c.method === 'POST' && c.body?.includes('task:t1'),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('offers Request access for non-maintainers and calls request-access', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_manage: false,
+      can_share: false,
+      can_request_access: true,
+      page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+    } as never);
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' });
+      return new Response(
+        JSON.stringify({ requested: true, can_share: false, can_request_access: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const reqBtn = await screen.findByRole('button', { name: 'Request access' });
+    fireEvent.click(reqBtn);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/request-access') && c.method === 'POST')).toBe(true),
+    );
+    expect(await screen.findByRole('button', { name: 'Access requested' })).toBeTruthy();
+  });
+
+  it('shows Same as <container> and Convert in PageActionDialog for a pre-migration inherited Listed page', async () => {
+    queryClient.setQueryData(agentsQuery.queryKey, [] as never);
+    queryClient.setQueryData(peopleQuery.queryKey, [] as never);
+    queryClient.setQueryData(groupsQuery.queryKey, [] as never);
+    const shown = {
+      page: {
+        file_id: 'p1',
+        title: 'Legacy Listed',
+        bot_id: 'legal',
+        bot_name: 'Legal desk',
+        version: 1,
+        updated_at: '2026-11-01T00:00:00Z',
+        updated_by: 'human:ben',
+        cadence: 'none',
+        as_of: null,
+        stale_days: null,
+        replaced_by_id: null,
+        archived: false,
+        task_id: null,
+        src: null,
+        audience_mode: 'inherit',
+        audience_container: { kind: 'bot', id: 'legal', label: 'Legal desk' },
+        audience: { everyone: false, people: ['ben'], teams: [], bots: [] },
+      },
+      can_manage: true,
+      can_convert: true,
+      can_share: true,
+    } as never;
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' });
+      if (String(url).includes('/convert')) {
+        return new Response(
+          JSON.stringify({
+            converted: true,
+            can_manage: true,
+            can_share: true,
+            can_convert: false,
+            can_request_access: false,
+            page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ people: [], groups: [], bots: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/Follows Legal desk until converted/)).toBeTruthy();
+    const convertBtn = screen.getByRole('button', { name: 'Convert' });
+    fireEvent.click(convertBtn);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/convert') && c.method === 'POST')).toBe(true),
+    );
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Convert' })).toBeNull());
+  });
+
+  it('persists owned Listed permissions when saving a pre-migration inherited Listed page as Only listed', async () => {
+    queryClient.setQueryData(agentsQuery.queryKey, [] as never);
+    queryClient.setQueryData(peopleQuery.queryKey, [] as never);
+    queryClient.setQueryData(groupsQuery.queryKey, [] as never);
+    const shown = {
+      page: {
+        file_id: 'p1',
+        title: 'Legacy Listed',
+        bot_id: 'legal',
+        bot_name: 'Legal desk',
+        version: 1,
+        updated_at: '2026-11-01T00:00:00Z',
+        updated_by: 'human:ben',
+        cadence: 'none',
+        as_of: null,
+        stale_days: null,
+        replaced_by_id: null,
+        archived: false,
+        task_id: null,
+        src: null,
+        audience_mode: 'inherit',
+        audience_container: { kind: 'bot', id: 'legal', label: 'Legal desk' },
+        audience: { everyone: false, people: ['ben'], teams: [], bots: [] },
+      },
+      can_manage: true,
+      can_convert: true,
+      can_share: true,
+    } as never;
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+      return new Response(
+        JSON.stringify({
+          page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Only listed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.url.includes('/api/v2/pages/p1') &&
+            c.method === 'PATCH' &&
+            c.body?.includes('"people":["ben"]'),
+        ),
+      ).toBe(true),
+    );
   });
 });
