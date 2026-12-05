@@ -177,3 +177,14 @@ def test_the_bots_window_is_kept_for_a_task_without_one(api):
         BS.write(c, "ops", config)
     filed(api, model="claude-haiku-5-5", effort="low")
     assert claim(api, machine)["config"]["compact_at"] == 800_000
+
+
+def test_clearing_a_fallback_saved_on_a_retired_harness_deletes_it(api):
+    """A fallback saved on Grok Build reads as none, but None still clears what is stored, not "already selected"."""
+    ops_on_sonnet(api)
+    with api.app.state.store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "fallback": {"harness": "grok", "model": "grok-4.6"}})
+    set_fallback(api, None)
+    with api.app.state.store.read() as c:
+        assert "fallback" not in BS.read(c, "ops")
+    set_fallback(api, None, expected=409)

@@ -625,7 +625,8 @@ def with_compact_default(config):
 #              272000 of $2.00 in / $0.10 cached / $7.50 out per 1M. A citation only: it changes no rate here.
 #              gpt-6.2-sol ($2 / $0.10 / $10) and gpt-6.2-astra ($8 / $0.40 / $40) read 2026-11-17 from their
 #              model pages (short context; long-context rates, as for gpt-6.1-sol and gpt-6-astra, are not modelled)
-#   Google     ai.google.dev/gemini-api/docs/pricing (paid standard; $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01)
+#   Google     ai.google.dev/gemini-api/docs/pricing (paid standard): gemini-4-neon $3 / $0.15 / $15, gemini-4-hydrogen
+#              $1.50 / $0.075 / $7.50; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
 #   xAI        docs.x.ai/developers/models (prompts under 200k)
 #   pi models  OpenRouter's public model list, openrouter.ai/api/v1/models (what the pi runtime is billed)
 #              minimax-m3.1-flash (2026-11-19, ticoteam/tico-services#377): $0.15 in / $0.015 cached /
@@ -684,6 +685,8 @@ PRICES = _Priced(
         "gpt-5.6-sol": (4.0, 0.40, 20.0),
         "gpt-5.6-terra": (2.0, 0.20, 12.0),
         "gpt-5.6-luna": (0.20, 0.02, 1.20),
+        "gemini-4-neon": (3.0, 0.15, 15.0),
+        "gemini-4-hydrogen": (1.5, 0.075, 7.5),
         "gemini-3.8-flash": (0.75, 0.075, 3.75),  # retired with the Gemini CLI: priced for runs already on it
         "grok-4.6": (2.0, 0.50, 6.0),  # retired with Grok Build: priced for runs already on it
         "deepseek-v4.1-flash": (0.30, 0.006, 1.20),
@@ -959,6 +962,11 @@ RETIRED_MODELS = frozenset(
 )
 
 
+# Providers whose only CLI was retired (Grok Build, Cursor, GitHub Copilot). A saved enabled list drops them as it reads
+# (`load`), and so does the environment's first-boot seed, so an old `TICO_ENABLED_PROVIDERS` never stops the server.
+RETIRED_PROVIDERS = frozenset({"xai", "cursor", "github"})
+
+
 def retired_default(runtime, model):
     return str(runtime or "") in RETIRED_RUNTIMES or str(model or "") in RETIRED_MODELS
 
@@ -1002,7 +1010,9 @@ def current_entry(entry):
 
 def env_seed(settings):
     """What the environment asks for on first boot; empty when it asks for nothing."""
-    enabled = normalize_enabled(getattr(settings, "enabled_providers", ()))
+    asked = getattr(settings, "enabled_providers", ())
+    items = asked.split(",") if isinstance(asked, str) else list(asked or ())
+    enabled = normalize_enabled([item for item in items if str(item).strip().lower() not in RETIRED_PROVIDERS])
     runtime, model = getattr(settings, "default_runtime", ""), getattr(settings, "default_model", "")
     if retired_default(runtime, model):
         runtime, model = "", ""

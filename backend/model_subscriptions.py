@@ -1814,10 +1814,12 @@ def _may_manage_provider(auth, who, sub):
     )
 
 
-def _manage_provider(c, auth, who, sid):
+def _manage_provider(c, auth, who, sid, *, retired=False):
+    """The provider `who` may manage, or a Problem. With `retired`, a row of a retired kind (`cursor_key`) too: reads
+    leave it out, but its owner or an admin can still delete it."""
     _reader(who)
     auth.sync_access(c)
-    sub = row(c, sid)
+    sub = row(c, sid) or (_retired_row(c, "id", sid) if retired else None)
     if not sub:
         raise Problem("not_found", "Subscription not found", 404)
     if not _may_manage_provider(auth, who, sub):
@@ -3622,7 +3624,7 @@ def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
     who = request.state.identity
 
     def work(c):
-        _manage_provider(c, auth, who, sid)
+        _manage_provider(c, auth, who, sid, retired=True)
         return remove(c, settings, who, sid, confirm, auth=auth)
 
     return mutate(request, Empty(), work)

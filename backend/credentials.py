@@ -25,6 +25,7 @@ from pydantic import ConfigDict, Field, SecretStr
 
 from . import api_routing
 from . import providers
+from .harnesses import RETIRED_RUNTIMES
 from . import tool_access as TA
 from . import tool_services
 from .auth import validate_identity
@@ -1993,7 +1994,9 @@ def model_credentials(request: Request, runtime: str, deps: Injected, login: str
     names = providers.MODEL_KEYS.get(runtime)
     if who.role != 'runner':
         raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
-    if not names:
+    # A retired runtime (Cursor) hands out no key, but an older runner still polls it: it reads `clear_key` from the
+    # same reply, so a key removed since is dropped from its cache instead of the poll failing first.
+    if not names and runtime not in RETIRED_RUNTIMES:
         raise Problem('runtime', 'That runtime has no key or token to sign in with', 422)
     from .model_subscriptions import keys_for
 

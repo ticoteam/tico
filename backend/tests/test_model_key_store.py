@@ -224,6 +224,22 @@ def test_a_moved_key_reads_from_the_vault_and_a_new_computer_gets_none_by_itself
         assert not c.execute("SELECT 1 FROM credentials WHERE id=? AND ciphertext IS NOT NULL", (team,)).fetchone()
 
 
+def test_an_older_runner_polling_a_retired_runtime_reads_its_pending_clear_key(environment):
+    """A 0.6.450 runner still polls the Cursor key it cached. Once that key was removed (clear_key), the poll answers
+    with clear_key, not a refusal of the retired runtime, so the runner drops its copy; with nothing pending it gets an
+    empty list."""
+    from types import SimpleNamespace
+
+    from backend.model_login import mark_key_cleared
+
+    api = setup(environment)
+    machine = computer(api, "Alpha", beat=False)
+    assert fetch(api, machine, runtime="cursor") == {"credentials": []}
+    with api.app.state.store.transaction() as c:
+        mark_key_cleared(c, SimpleNamespace(actor="human:ana"), machine["runner_id"], "cursor")
+    assert fetch(api, machine, runtime="cursor") == {"credentials": [], "signed_out": True, "clear_key": True}
+
+
 RETIRED_KINDS = [("meta_key", "musecode"), ("cursor_key", "cursor")]
 
 
@@ -259,6 +275,10 @@ def test_a_key_saved_for_a_retired_tool_reads_as_absent(environment, kind, runti
     pick(api, "mailer", "codex", retired["id"], kind="key", token=TOKEN, expected=404)
     chosen = pick(api, "mailer", "codex", current["id"], kind="key", token=TOKEN)["subscriptions"]["codex"]
     assert chosen["subscription_id"] == current["id"]
+    # Its owner or an admin still removes it by its id, though no list shows it.
+    call(api, "DELETE", f"model-subscriptions/{retired['id']}?confirm=true")
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM model_subscriptions WHERE id=?", (retired["id"],)).fetchone()
 
 
 @pytest.mark.parametrize("kind, runtime", RETIRED_KINDS)

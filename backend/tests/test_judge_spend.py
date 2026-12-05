@@ -44,6 +44,18 @@ def test_a_calls_cost_is_the_providers_own_figure_else_its_tokens_at_list_price(
     assert B.cost_usd(settings, "a-model-with-no-price", {"output_tokens": 1_000_000}) == 50.0
 
 
+@pytest.mark.parametrize(
+    "model,rates", [("gemini-4-neon", (3.0, 0.15, 15.0)), ("gemini-4-hydrogen", (1.5, 0.075, 7.5))]
+)
+def test_a_gemini_4_call_is_metered_at_its_list_price_not_the_ceiling(tmp_path, model, rates):
+    """Google's recommended model drafts updates on a Google-only company (updates.own_model): its calls count at
+    Google's list price, never at the unknown-model ceiling."""
+    settings = Settings(db_path=tmp_path / "hub.db")
+    usage = {"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    assert B.priced(settings, model)
+    assert B.cost_usd(settings, model, usage) == round(sum(rates), 6)
+
+
 def test_a_terra_call_at_272000_prompt_tokens_is_priced_at_the_long_tier_as_one_request(tmp_path):
     settings = Settings(db_path=tmp_path / "hub.db")
     # The long-prompt tier starts at 272,000 prompt tokens: 271,999 is still the standard rate.

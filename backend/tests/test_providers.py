@@ -1,6 +1,7 @@
 """The provider choice (backend/providers.py): stored, revisioned, seeded from the environment,
 and the only thing that decides a bot's runtime and model when the bot names none."""
 
+import json
 import re
 from types import SimpleNamespace
 from pathlib import Path
@@ -582,3 +583,17 @@ def test_a_choice_saved_on_a_retired_cli_reads_as_none(runtime, model):
     assert P.env_seed(seed)["runtime"] == "claude"
     company = P._record({"enabled": ["anthropic"], "runtime": "claude", "model": "claude-opus-5-5"})
     assert "fallback" not in P.fill(company, {"runtime": "claude", "fallback": {"harness": runtime, "model": model}})
+
+
+@pytest.mark.parametrize("asked", ["openai,cursor", "xai,openai,github", ["cursor", "openai"]])
+def test_an_environment_naming_a_retired_provider_still_seeds_the_company(asked):
+    """`TICO_ENABLED_PROVIDERS` from before xAI, Cursor and GitHub were retired seeds the providers still offered on
+    first boot instead of stopping database initialization."""
+    import sqlite3
+
+    seed = SimpleNamespace(enabled_providers=asked, default_runtime="", default_model="", models_preset="")
+    assert P.env_seed(seed) == {"enabled": ["openai"], "runtime": "codex", "model": P.recommended("openai")["id"]}
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT)")
+    assert P.seed_from_env(c, seed, "2026-12-04T00:00:00Z") is True
+    assert json.loads(c.execute("SELECT value FROM registry_metadata").fetchone()[0])["enabled"] == ["openai"]

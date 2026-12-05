@@ -93,6 +93,38 @@ def test_a_parents_turn_after_the_check_keeps_the_bots_own_session(api):
 
 
 @pytest.mark.parametrize(
+    "runtime, model", [("grok", "grok-4.6"), ("cursor", "cursor-auto"), ("gemini", "gemini-3.8-flash")]
+)
+def test_a_check_saved_on_a_retired_cli_runs_on_the_bots_own_model(api, runtime, model):
+    """A check filed before its CLI was retired is not pinned to a runtime no computer starts any more: its turn runs
+    on the bot's own model, with the bot's own fallback, instead of waiting forever for that CLI."""
+    machine, parent, turn = parent_turn(api)
+    sub = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Review PR 702",
+            "body": "Read it.",
+            "check_model": "antigravity",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    finish(api, machine, turn)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE task_check_models SET runtime=?,model=?,harness=? WHERE task_id=?",
+            (runtime, model, runtime, sub["id"]),
+        )
+        assert check_models.of(c, sub["id"], "ops") is None
+    check = claim(api, machine)
+    assert check["task"]["id"] == sub["id"]
+    assert (check["config"]["runtime"], check["config"]["model"]) == ("claude", "claude-sonnet-5-5")
+    assert check["config"].get("fallback") != {"off": True}
+
+
+@pytest.mark.parametrize(
     "body, status, words",
     [
         ({"check_model": "pi"}, 422, "enabled"),  # the company has not enabled that provider
