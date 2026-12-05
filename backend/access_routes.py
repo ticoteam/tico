@@ -11,7 +11,7 @@ from . import access as Access
 from .store import H
 from . import models as M
 from .store import Problem
-from .auth import OPERATOR_SQL
+from .auth import OPERATOR_SQL, not_in_person
 from fastapi import Request
 from . import api_routing
 from . import key_grants
@@ -331,7 +331,7 @@ def access_person_add(request: Request, body: M.AccessPersonAdd, deps: Injected)
         if reports_to:
             if not ((who.role == "owner" or auth.bot_admin(who)) and not who.support):
                 raise Problem("forbidden", "Only the owner or an Admin can set who a person reports to", 403)
-            if caller.role == "bot" or (who.via and not who.confirmed):
+            if caller.role == "bot" or not_in_person(who, tap=True):
                 raise Problem(
                     "forbidden",
                     "Setting who a person reports to requires a Confirm card from an owner or Admin",

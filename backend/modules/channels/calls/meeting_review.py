@@ -163,7 +163,7 @@ def _apply(c, auth, who, rid, action, private=None, send_to=None, audience=None)
     if action == 'approve':
         # Blocker 11: when approving without an explicit override, preserve a private live meeting's
         # `participants` audience (refreshing `audience_emails` with humans + guests) instead of widening!
-        if audience is None and private is None and media.effective_audience(meta) == 'participants':
+        if audience is None and private is not False and media.effective_audience(meta) == 'participants':
             audience = 'participants'
         set_audience(c, who, rid, record, meta, audience)
     media.save(c, meta, readable=record['transcript_readable'])

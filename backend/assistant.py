@@ -2209,9 +2209,13 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
     ]
     info = availability(c, settings, who)
     earlier = earlier_chat(c, settings, who)
+    from . import visibility
+
     return {
         **info,
         "room_id": room["id"] if room else None,
+        "personal_tainted": bool(room.get("personal_tainted")) if room else False,
+        "visibility_label": visibility.thread_visibility_label(room) if room else None,
         "messages": snap["messages"],
         "has_more": snap["has_more"],
         "next_before": snap["next_before"],

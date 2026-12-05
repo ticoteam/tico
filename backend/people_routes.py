@@ -28,6 +28,7 @@ from . import views
 from . import api_routing
 from .api_contract import api_v2, error
 from .api_answers.conversations import ConversationList, MessagePage
+from .auth import not_in_person
 from .deps import Injected
 
 
@@ -154,7 +155,7 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
             if changing_boss:
                 # Guard S2: human `reports_to` changes grant org-chain read authority, so only Owner/Admin may make
                 # them (and bots/delegated turns require a Confirm card).
-                if caller.role == "bot" or (who.via and not who.confirmed):
+                if caller.role == "bot" or not_in_person(who, tap=True):
                     raise Problem(
                         "forbidden",
                         "Changing who a person reports to requires a Confirm card from an owner or Admin",

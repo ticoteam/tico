@@ -746,6 +746,9 @@ def _unshow(api, call_id, token):
 
 
 def test_a_shown_file_needs_its_presenter_to_read_it_and_names_nothing_to_a_viewer_who_cannot(meet):
+    meet.app.state.store.settings.test_identities["ana-browser"] = Identity(
+        "human:ana", "owner", "ana@acme.example", via_proxy=True, direct_human=True
+    )
     _, ben_file, version = task_with_file(meet, private=True, name="plan.html", text="<p>Acme plan</p>")  # Ana, Ben
     _, call_id = _stage_call(meet, "ana-test", "ben-test", "cara-test")
 
@@ -758,7 +761,9 @@ def test_a_shown_file_needs_its_presenter_to_read_it_and_names_nothing_to_a_view
     seen = shown.json()["stage"]
     assert seen["kind"] == "file" and seen["by"] == "human:ben"
     assert seen["file_id"] == ben_file and seen["version"] == version and seen["title"]
-    assert _stage(meet, call_id, "ana-test")["file_id"] == ben_file
+    # Guard S4: Owner reads Ben's private task file via a live browser session (direct_human=True), not an API token.
+    assert _stage(meet, call_id, "ana-browser")["file_id"] == ben_file
+    assert _stage(meet, call_id, "ana-test")["no_access"] is True
     hidden = _stage(meet, call_id, "cara-test")
     assert hidden["kind"] == "file" and hidden["no_access"] is True
     assert "file_id" not in hidden and "title" not in hidden and "version" not in hidden
@@ -799,6 +804,9 @@ def test_the_newest_stage_write_wins_and_only_its_presenter_or_the_connector_cle
 
 
 def test_a_shown_file_turns_to_no_access_for_a_viewer_who_loses_it_mid_share(meet):
+    meet.app.state.store.settings.test_identities["ana-browser"] = Identity(
+        "human:ana", "owner", "ana@acme.example", via_proxy=True, direct_human=True
+    )
     task_id, file_id, _ = task_with_file(meet, private=False, name="plan.html", text="<p>Acme plan</p>")
     _, call_id = _stage_call(meet, "ana-test", "ben-test", "cara-test")
     assert _show(meet, call_id, "ben-test", kind="file", file_id=file_id).status_code == 200
@@ -809,7 +817,8 @@ def test_a_shown_file_turns_to_no_access_for_a_viewer_who_loses_it_mid_share(mee
 
     hidden = _stage(meet, call_id, "cara-test")
     assert hidden["no_access"] is True and "file_id" not in hidden
-    assert _stage(meet, call_id, "ana-test")["file_id"] == file_id
+    assert _stage(meet, call_id, "ana-browser")["file_id"] == file_id
+    assert _stage(meet, call_id, "ana-test")["no_access"] is True
 
 
 def test_losing_the_thread_removes_the_person_even_when_livekit_does_not_answer(meet):

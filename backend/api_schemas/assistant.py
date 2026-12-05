@@ -25,6 +25,8 @@ SCHEMAS.update(
                 "name": "s",
                 "can_turn_on": "b",
                 "room_id": "n",
+                "personal_tainted": "b",
+                "visibility_label": {"type": ["string", "null"]},
                 "messages": items(ref("Message")),
                 "has_more": "b",
                 "next_before": "n",
