@@ -44,9 +44,10 @@ This page is the shape, who may do what, setup, versions, the fit check, what bo
 
 ## The page
 
-The page is cards, in this order: the summary on top; **Where we play** beside the **Bets**; **Competitors** beside
-**Related news**; then the sections. The owner edits each in place; a × on hover (always shown on a touch screen)
-removes a thing.
+Strategy (`/company/strategy`) has two tabs, Strategy and Brand. The Strategy tab is one board with Growth's numbers:
+the ask line to the Growth Manager and the month's tiles on top, then the strategy as written (who published it and its
+version, the summary, the **Bets**, then the sections), then Growth's channels, trends, retention and KPIs
+([Growth](growth.md)). Where we play is on Market. The team chart is on Alignment (`/company/strategy/org` opens it).
 
 - **Brand.** The Brand strip (name, positioning, colours, voice, never-say) opens the brand book at `#/strategy/brand`.
   The book holds the brand name (when it differs from the company's), the positioning line, voice traits (each with a do
@@ -54,9 +55,9 @@ removes a thing.
   Library Files) and examples. It is versioned on its own and published by the owner; growth-facing bots get it in their
   run context. `tico brand check` runs the cheap checks on a draft (avoided words, naming, `claims.never` phrases) and runs
   no model, so a bot checks claims missing from the allowed list itself.
-- **Growth.** A place of cards (`#/growth`, under Company in the sidebar): each channel's spend, customers and
-  retention by month, the economics, and **Sources**, where each number comes from, linked from the page. Marketing tasks are on the Tasks page, type Marketing.
-  The KPI views (Tree, Loops, Journey) are on the Goals tab. See [Growth](growth.md).
+- **Growth.** On the Strategy tab, under the strategy (`/company/strategy`; `/company/growth` and `#/growth` open it):
+  each channel's spend, customers and retention by month and the economics. Marketing tasks are on the Tasks page, type
+  Marketing. See [Growth](growth.md).
 - **Summary.** At most 400 characters, drafted from the bets and edited by the owner. It is the one line on top and the
   text every bot gets in its run context.
 - **Vision.** Stored, not shown on the page. The Goals page reads it from here and, when it is empty, reads the

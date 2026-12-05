@@ -5,8 +5,8 @@ It is where Tico opens. Strategy, Finance (for those who see it) and Growth sit 
 folds them, kept per browser. Company is one page (`#/home`), with no tabs: the company's figures across the top, then
 the [Floor](#floor). The addresses of the
 views it once had (`#/overview`, `#/overview/floor`, `#/overview/campus`, `#/overview/graph`, `#/overview/factories`)
-open it. The team chart is on Strategy › Org (`#/strategy/org`), goals by teammate on Strategy › Goals and rules by
-teammate on Rules › Company.
+open it. The team chart and goals by teammate are on Alignment (`#/strategy/org` opens it) and rules by teammate on
+Rules › Company.
 
 ## Sidebar cards and pins
 

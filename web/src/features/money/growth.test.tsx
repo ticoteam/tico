@@ -1,17 +1,21 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryHistory, createRootRouteWithContext, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { GrowthPage } from './Growth';
+import { strategyQuery } from '@/features/company/exports';
+import { Route as oldGrowthRoute } from '@/routes/company.growth';
+import { Route as strategyRoute } from '@/routes/company.strategy';
+import { Route as strategyTabRoute } from '@/routes/company.strategy_.$tab';
 import { firstRead, ymOf } from './model';
-import type { GrowthFig, GrowthRead } from './queries';
+import { growthReadQuery, kpisQuery, type GrowthFig, type GrowthRead } from './queries';
 import { validateGrowthSearch } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-/* The Growth board on the one growth read, and a channel beside it. Made-up figures, keys and names only. */
+/* The Growth board on the one growth read, a channel beside it, and the strategy it leads with: Strategy's page as the
+   app's own routes mount it, old Growth and Org addresses included. Made-up figures, keys and names only. */
 type Reply = { status: number; body: unknown };
 const ok = (body: unknown): Reply => ({ status: 200, body });
 const missing: Reply = { status: 404, body: {} };
@@ -23,9 +27,10 @@ const refused = new Set<string>();
 /** What a message to an agent's DM answers: the message and the thread it went to, or a hold. */
 let dmReply: Record<string, unknown> | Promise<Record<string, unknown>> = { id: 'm1', conversation_id: 'dm-gm1', thread_id: 'dm-gm1' };
 
-/** Growth's reads, each replaceable (`path?scope=` for one scope); anything else is not found. Every POST is kept. */
-function serve(over: Record<string, Reply> = {}, urls: URL[] = []) {
-  const base: Record<string, Reply> = {
+/** Growth's reads, each replaceable (`path?scope=` for one scope; a promise answers when it settles); anything else is
+    not found. Every POST is kept. */
+function serve(over: Record<string, Reply | Promise<Reply>> = {}, urls: URL[] = []) {
+  const base: Record<string, Reply | Promise<Reply>> = {
     '/growth/segments': ok({ segments: [] }),
     '/growth/read': ok(READ),
     '/page-owners': ok({ pages: {} }),
@@ -44,14 +49,22 @@ function serve(over: Record<string, Reply> = {}, urls: URL[] = []) {
     }
     urls.push(u);
     const scope = u.searchParams.get('scope');
-    const r = (scope && base[`${path}?scope=${scope}`]) || base[path] || missing;
+    const r = await ((scope && base[`${path}?scope=${scope}`]) || base[path] || missing);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
+/** Strategy's page, Growth's and Org's old addresses and Alignment's place, as the route tree mounts them. */
 function show(at: string) {
-  const Growth = () => <GrowthPage search={validateGrowthSearch(useSearch({ strict: false }))} />;
-  const router = createRouter({ routeTree: createRootRoute({ component: Growth }), history: createMemoryHistory({ initialEntries: [at] }) });
+  const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({ component: Outlet });
+  const alignment = createRoute({ getParentRoute: () => root, path: '/alignment', component: () => <p>Alignment</p> });
+  const routeTree = root.addChildren([
+    strategyRoute.update({ getParentRoute: () => root, id: '/company/strategy', path: '/company/strategy' } as never),
+    oldGrowthRoute.update({ getParentRoute: () => root, id: '/company/growth', path: '/company/growth' } as never),
+    strategyTabRoute.update({ getParentRoute: () => root, id: '/company/strategy_/$tab', path: '/company/strategy/$tab' } as never),
+    alignment,
+  ]);
+  const router = createRouter({ routeTree, context: { queryClient }, history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -134,11 +147,22 @@ function directory(...actors: Actor[]) {
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
 });
+/** The strategy the board leads with. */
+const STRATEGY = {
+  label: 'Strategy',
+  may_edit: false,
+  goals_by_bet: {},
+  health_by_bet: {},
+  current: { n: 3, summary: 'Sell kits to new gardeners.', sections: { serve: '', sell: '', proof: '', now: '', know: '', how: '', not: '', extra: {} }, published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z', bets: [] },
+  bets: [{ id: 'b1', statement: 'Balcony kits', status: 'active' }],
+};
+
 beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
   refused.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+  queryClient.setQueryData(strategyQuery.queryKey, STRATEGY as never);
   directory();
 });
 afterEach(() => {
@@ -196,7 +220,7 @@ describe('Growth on the one read @s400 @s444', () => {
     ];
     directory(GM());
     serve({ '/growth/read': ok(read), '/growth/segments': ok({ segments }), ...OWNED });
-    const router = show('/company/growth?month=2026-10');
+    const router = show('/company/strategy?month=2026-10');
 
     const loud = (await screen.findByText('31% of new customers have no known channel')).closest('[role="status"]') as HTMLElement;
     expect(within(loud).getByText('Cost is off from Finance: 31,200 here, 33,900 there')).toBeTruthy();
@@ -207,8 +231,8 @@ describe('Growth on the one read @s400 @s444', () => {
     expect(within(tiles).getByText('LTV to CAC')).toBeTruthy();
     expect(within(tiles).getByText('3.1 mo payback')).toBeTruthy();
     expect(within(tiles).getByText('Jul cohort of 140')).toBeTruthy();
-    // the scope tabs are not awaited with the read
-    expect(await screen.findByRole('link', { name: 'Alpha' })).toBeTruthy();
+    // the segments are not awaited with the read
+    expect(await screen.findByRole('combobox', { name: 'Segment' })).toBeTruthy();
 
     // Where to bet: the read's ranking, Unknown last and not a link, no spend in a word, what is over budget.
     const table = screen.getByRole('table', { name: 'Channels' });
@@ -235,7 +259,7 @@ describe('Growth on the one read @s400 @s444', () => {
     directory(GM());
     const alpha = { ...READ, scope: 'segment:alpha', segment: { slug: 'alpha', name: 'Alpha', rule: null, value_kind: 'revenue' as const } };
     serve({ ...OWNED, '/growth/read?scope=segment:alpha': ok(alpha), '/growth/segments': ok({ segments: [] }) });
-    show('/company/growth?month=2026-10&segment=alpha');
+    show('/company/strategy?month=2026-10&segment=alpha');
     fireEvent.change(await screen.findByRole('textbox', { name: 'Ask the Growth Manager' }), { target: { value: 'Why is search over?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -245,7 +269,7 @@ describe('Growth on the one read @s400 @s444', () => {
   it('says the channel open in its panel as a pointer, with the segment and month read before anything is awaited @4882-S14', async () => {
     directory(GM());
     serve(OWNED);
-    show('/company/growth?month=2026-10&panel=channel:search');
+    show('/company/strategy?month=2026-10&panel=channel:search');
     fireEvent.change(await screen.findByRole('textbox', { name: 'Ask the Growth Manager' }), { target: { value: 'Why is search over?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -261,7 +285,7 @@ describe('Growth on the one read @s400 @s444', () => {
     try {
       directory(GM());
       serve(OWNED);
-      const router = show('/company/growth?month=2026-10');
+      const router = show('/company/strategy?month=2026-10');
       fireEvent.change(await screen.findByRole('textbox', { name: 'Ask the Growth Manager' }), { target: { value: 'Why is search over?' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
       await waitFor(() => expect(posts).toHaveLength(1));
@@ -280,7 +304,7 @@ describe('Growth on the one read @s400 @s444', () => {
     try {
       directory(GM());
       serve(OWNED);
-      const router = show('/company/growth?month=2026-10');
+      const router = show('/company/strategy?month=2026-10');
       fireEvent.change(await screen.findByRole('textbox', { name: 'Ask the Growth Manager' }), { target: { value: 'Why is search over?' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
       expect(await screen.findByText('Held for a check')).toBeTruthy();
@@ -293,7 +317,7 @@ describe('Growth on the one read @s400 @s444', () => {
 
   it('no segments, no spend, all zeros: the KPIs lead and the funnel folds below', async () => {
     serve({ '/growth/read': ok(empty({ metrics: [kpi('k1', 'Waitlist', 'count', 340), kpi('k2', 'Demo calls', 'count', 12, true), kpi('k3', 'Pilot pipeline', 'usd', 45000)] })) });
-    show('/company/growth?month=2026-10');
+    show('/company/strategy?month=2026-10');
     const kpis = await screen.findByRole('group', { name: 'KPIs' });
     expect(within(kpis).getByText('Waitlist')).toBeTruthy();
     expect(within(kpis).getByText('340')).toBeTruthy();
@@ -331,7 +355,7 @@ describe('Growth on the one read @s400 @s444', () => {
       })),
       '/growth/segments': ok({ segments: [{ slug: 'members', name: 'Members' }] }),
     });
-    show('/company/growth?segment=members&month=2026-10');
+    show('/company/strategy?segment=members&month=2026-10');
     const tiles = await screen.findByRole('group', { name: 'Headline' });
     expect(within(tiles).getByText('Sign-ups')).toBeTruthy();
     expect(within(tiles).getByText('Activated')).toBeTruthy();
@@ -345,24 +369,216 @@ describe('Growth on the one read @s400 @s444', () => {
     expect(within(retention).getByText('12 of 180 old enough')).toBeTruthy();
   });
 
-  it('a segment is its own tab and a channel opens at its address, keeping the segment', async () => {
+  it('a segment is picked beside the month and a channel opens at its address, keeping the segment', async () => {
     serve({ '/growth/segments': ok({ segments: [{ slug: 'alpha', name: 'Alpha', channels: ['search'] }] }), '/growth/read': ok({ ...READ, scope: 'segment:alpha', segment: { slug: 'alpha', name: 'Alpha', rule: null, value_kind: 'revenue' } }) });
-    show('/company/growth?segment=alpha');
-    const tab = await screen.findByRole('link', { name: 'Alpha' });
-    expect(tab.getAttribute('aria-current')).toBe('page');
-    expect(searchOf(screen.getByRole('link', { name: 'All' }).getAttribute('href'))).toEqual({});
+    const router = show('/company/strategy?segment=alpha&panel=channel:search');
+    const pick = await screen.findByRole('combobox', { name: 'Segment' });
+    expect(pick.textContent).toContain('Alpha');
+    // the page's tabs are Strategy's own
+    expect(screen.getAllByRole('link', { name: /^(Strategy|Brand)$/ }).map((a) => a.textContent)).toEqual(['Strategy', 'Brand']);
     const channel = await screen.findByRole('link', { name: 'Search ads' });
     expect(searchOf(channel.getAttribute('href'))).toEqual({ segment: 'alpha', panel: 'channel:search' });
     expect(within(screen.getByRole('group', { name: 'Headline' })).getByText('CAC')).toBeTruthy();
+    // All starts the board clean: the open channel closes
+    fireEvent.click(pick);
+    const all = await screen.findByRole('option', { name: 'All' });
+    fireEvent.pointerDown(all, { pointerType: 'mouse' });
+    fireEvent.click(all);
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
+  it('has no segment picker without segments', async () => {
+    serve();
+    show('/company/strategy?month=2026-10');
+    expect(await screen.findByRole('combobox', { name: 'Month' })).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Segment' })).toBeNull();
   });
 
   it('with nothing read yet says there are no numbers yet', async () => {
     const headline = { ...empty({}).headline, activated_rate: fig(0.4), paid_rate: fig(0.1), kept: fig(null), ltv_cac: fig(null) };
     serve({ '/growth/read': ok(empty({ headline })) });
-    show('/company/growth');
+    show('/company/strategy');
     expect(await screen.findByText('No numbers yet')).toBeTruthy();
     // Sources are set up through the Growth Manager (the Sources tab is gone): with none, nothing to press.
     expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull();
+  });
+});
+
+describe("Strategy's board: the strategy and the numbers stand apart", () => {
+  const blankRead = () => empty({ headline: { ...empty({}).headline, activated_rate: fig(0.4), paid_rate: fig(0.1), kept: fig(null), ltv_cac: fig(null) } });
+
+  it('leads with the strategy, under Strategy and its tabs, before the channels', async () => {
+    serve();
+    show('/company/strategy?month=2026-10');
+    const read = (await screen.findByText('Sell kits to new gardeners.')).closest('article')!;
+    expect(read.className).toContain('read');
+    expect(screen.getByRole('heading', { level: 1, name: 'Strategy' })).toBeTruthy();
+    const table = await screen.findByRole('table', { name: 'Channels' });
+    expect(read.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('no numbers yet leaves the strategy standing, with Set up beside it', async () => {
+    directory(GM());
+    serve({ '/growth/read': ok(blankRead()), ...OWNED });
+    show('/company/strategy');
+    expect(await screen.findByText('No numbers yet')).toBeTruthy();
+    expect(screen.getByText('Sell kits to new gardeners.')).toBeTruthy();
+    expect(screen.getByText('Balcony kits')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
+  });
+
+  it('numbers that failed say so in their place, under the strategy', async () => {
+    serve({ '/growth/read': broken });
+    show('/company/strategy?month=2026-10');
+    expect(await screen.findByText(/^Growth didn't load/)).toBeTruthy();
+    expect(screen.getByText('Sell kits to new gardeners.')).toBeTruthy();
+    expect(screen.queryByRole('table', { name: 'Channels' })).toBeNull();
+  });
+
+  it('numbers closed to the reader leave the strategy alone on the page', async () => {
+    serve({ '/growth/read': { status: 403, body: { detail: 'forbidden' } } });
+    show('/company/strategy?month=2026-10');
+    expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
+    await waitFor(() => expect(queryClient.getQueryState(growthReadQuery(undefined, '2026-10').queryKey)?.status).toBe('error'));
+    expect(screen.queryByText(/didn't load/)).toBeNull();
+    expect(screen.queryByRole('table', { name: 'Channels' })).toBeNull();
+  });
+
+  it('a past version that fails says so in the strategy’s place, and the numbers stay', async () => {
+    serve({ '/strategy/versions/2': broken, '/strategy/versions': ok([{ n: 3 }, { n: 2 }]) });
+    show('/company/strategy?month=2026-10&v=2');
+    expect(await screen.findByText(/^v2 didn't load/)).toBeTruthy();
+    expect(screen.getByRole('table', { name: 'Channels' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Headline' })).toBeTruthy();
+  });
+
+  it('a strategy that fails says so in its place; the numbers and an open channel stay', async () => {
+    queryClient.removeQueries({ queryKey: strategyQuery.queryKey });
+    serve({ '/strategy': broken, '/growth/read?scope=channel:search': ok(CHANNEL) });
+    show('/company/strategy?month=2026-10&panel=channel:search');
+    expect(await screen.findByText(/^Strategy didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('table', { name: 'Channels' })).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: 'Search ads' })).toBeTruthy();
+  });
+
+  it('numbers still on their way never hold the strategy back', async () => {
+    serve({ '/growth/read': new Promise<Reply>(() => {}) });
+    show('/company/strategy?month=2026-10');
+    expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
+    expect(screen.queryByRole('table', { name: 'Channels' })).toBeNull();
+  });
+
+  it('a channel in the address opens from its month even when the board read failed', async () => {
+    serve({ '/growth/read': broken, '/growth/read?scope=channel:search': ok(CHANNEL) });
+    show('/company/strategy?month=2026-10&panel=channel:search');
+    expect(await screen.findByText(/^Growth didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: 'Search ads' })).toBeTruthy();
+  });
+
+  it('a past version asked for on an empty workspace is read, and says why it did not load', async () => {
+    queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
+    serve({ '/growth/read': ok(blankRead()) });
+    show('/company/strategy?v=99');
+    expect(await screen.findByText(/^v99 didn't load/)).toBeTruthy();
+    expect(screen.queryByText('No strategy or numbers yet')).toBeNull();
+  });
+
+  it('with no strategy, no bets and no numbers, says so once', async () => {
+    queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
+    serve({ '/growth/read': ok(blankRead()), '/kpis': ok({ kpis: [] }) });
+    show('/company/strategy');
+    expect(await screen.findByText('No strategy or numbers yet')).toBeTruthy();
+    expect(screen.queryByText('No numbers yet')).toBeNull();
+    expect(screen.queryByText('No strategy yet')).toBeNull();
+  });
+
+  it('KPIs still on their way, or failed, never say there is no strategy or numbers', async () => {
+    queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
+    for (const kpis of [new Promise<Reply>(() => {}), broken]) {
+      serve({ '/growth/read': ok(blankRead()), '/kpis': kpis });
+      show('/company/strategy');
+      expect(await screen.findByText('No numbers yet')).toBeTruthy();
+      expect(screen.queryByText('No strategy or numbers yet')).toBeNull();
+      cleanup();
+      queryClient.removeQueries({ queryKey: kpisQuery.queryKey });
+    }
+  });
+
+  it("a segment's failed read keeps the Segment and Month pickers", async () => {
+    serve({ '/growth/segments': ok({ segments: [{ slug: 'alpha', name: 'Alpha' }] }), '/growth/read?scope=segment:alpha': broken });
+    show('/company/strategy?segment=alpha&month=2026-10');
+    expect(await screen.findByText(/^Growth didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: 'Segment' })).toBeTruthy();
+    expect((await screen.findByRole('combobox', { name: 'Month' })).textContent).toContain('October 2026');
+  });
+
+  it('opening a past version keeps the segment and month on screen and closes the open panel', async () => {
+    serve({
+      '/growth/segments': ok({ segments: [{ slug: 'alpha', name: 'Alpha' }] }),
+      '/growth/read?scope=segment:alpha': ok({ ...READ, scope: 'segment:alpha', segment: { slug: 'alpha', name: 'Alpha', rule: null, value_kind: 'revenue' } }),
+      '/strategy/versions': ok([{ n: 3 }, { n: 2 }]),
+      '/strategy/versions/2': ok({ n: 2, summary: 'Sell kits to gardeners.', sections: STRATEGY.current.sections, bets: [], published_by: 'human:me' }),
+    });
+    const router = show('/company/strategy?segment=alpha&month=2026-10&panel=channel:search');
+    fireEvent.click(await screen.findByRole('button', { name: 'v3' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /v2/ }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ segment: 'alpha', month: '2026-10', v: 2 }));
+    expect(await screen.findByText('Sell kits to gardeners.')).toBeTruthy();
+  });
+
+  it('clears a word the address parsed as something other than text', async () => {
+    serve();
+    const router = show('/company/strategy?segment=42&month=true&panel=7&v=true');
+    expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
+    expect(router.state.matches.find((m) => m.routeId === '/company/strategy')?.search).toEqual({});
+  });
+});
+
+describe("Growth's and Org's old addresses", () => {
+  const SHELL = 'chat=thread%3At1&via=thread';
+
+  it.each([
+    ['/company/growth?segment=rental&month=2026-10&panel=channel:search', { segment: 'rental', month: '2026-10', panel: 'channel:search' }],
+    ['/company/growth?panel=kpi:k1', { panel: 'kpi:k1' }],
+    ['/company/growth?panel=kpi-new', { panel: 'kpi-new' }],
+    ['/company/growth?panel=kpi-new:', { panel: 'kpi-new' }],
+    [`/company/growth?month=2026-10&${SHELL}`, { month: '2026-10', chat: 'thread:t1', via: 'thread' }],
+  ])('%s lands on Strategy in one step, keeping every word', async (at, want) => {
+    serve({ '/growth/read?scope=segment:rental': ok({ ...READ, scope: 'segment:rental' }) });
+    const router = show(at);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/company/strategy'));
+    expect(router.state.location.search).toEqual(want);
+    expect(router.history.length).toBe(1);
+  });
+
+  it('opens the same panel there: a channel, a KPI and Add KPI', async () => {
+    serve({ '/growth/read?scope=segment:rental': ok({ ...READ, scope: 'segment:rental' }), '/kpis/k1': ok({ kpi: { id: 'k1', name: 'Waitlist', unit: '', direction: 'up', owner_id: 'human:me', status: 'none', latest: null }, readings: [], links: [], checkins: [], definitions: [], proposals: [], may_edit: true, may_log: true }) });
+    show('/company/growth?segment=rental&month=2026-10&panel=channel:search');
+    expect(await screen.findByRole('complementary', { name: 'Search ads' })).toBeTruthy();
+    cleanup();
+    show('/company/growth?panel=kpi:k1');
+    expect(await screen.findByRole('complementary', { name: 'Waitlist' })).toBeTruthy();
+    cleanup();
+    show('/company/growth?panel=kpi-new');
+    expect(await screen.findByRole('complementary', { name: 'Add KPI' })).toBeTruthy();
+  });
+
+  it("Strategy's old Org tab lands on Alignment, keeping the team the menu shows and the thread beside it", async () => {
+    serve();
+    const router = show(`/company/strategy/org?team=sales&${SHELL}`);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/alignment'));
+    expect(router.state.location.search).toEqual({ team: 'sales', chat: 'thread:t1', via: 'thread' });
+    expect(router.history.length).toBe(1);
+  });
+
+  it("Strategy's old Goals tab opens a KPI on Strategy, keeping the thread beside it; an unknown tab is not found", async () => {
+    serve();
+    const router = show(`/company/strategy/goals?panel=kpi:k1&${SHELL}`);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/company/strategy'));
+    expect(router.state.location.search).toEqual({ panel: 'kpi:k1', chat: 'thread:t1', via: 'thread' });
+    cleanup();
+    const budget = show('/company/strategy/budget');
+    await waitFor(() => expect(budget.state.matches.some((m) => m.status === 'notFound' || ('globalNotFound' in m && Boolean(m.globalNotFound)))).toBe(true));
   });
 });
 
@@ -397,7 +613,7 @@ describe('Growth panels @s480 @s444', () => {
       '/growth/read': ok({ ...READ, ...month }),
       '/growth/read?scope=channel:search': ok({ ...CHANNEL, ...month }),
     }, urls);
-    show('/company/growth');
+    show('/company/strategy');
     expect((await screen.findByRole('combobox', { name: 'Month' })).textContent).toContain('January 2025');
     fireEvent.click(screen.getByRole('link', { name: 'Search ads' }));
     expect(await screen.findByText('for a new customer, January 2025')).toBeTruthy();
@@ -406,7 +622,7 @@ describe('Growth panels @s480 @s444', () => {
 
   it('a channel opens beside: its budget and spend, its months newest first, its campaigns by name', async () => {
     serve({ '/growth/read?scope=channel:search': ok(CHANNEL) });
-    const router = show('/company/growth?month=2026-10');
+    const router = show('/company/strategy?month=2026-10');
     const link = await screen.findByRole('link', { name: 'Search ads' });
     expect(searchOf(link.getAttribute('href'))).toEqual({ month: '2026-10', panel: 'channel:search' });
     fireEvent.click(link);
@@ -421,7 +637,7 @@ describe('Growth panels @s480 @s444', () => {
 
   it('a channel with no months says so', async () => {
     serve({ '/growth/read?scope=channel:search': ok({ ...CHANNEL, series: [], campaigns: {} }) });
-    show('/company/growth?panel=channel:search');
+    show('/company/strategy?panel=channel:search');
     const panel = await screen.findByRole('complementary', { name: 'Search ads' });
     expect(await within(panel).findByText('No months yet')).toBeTruthy();
   });
@@ -435,7 +651,7 @@ describe('Growth panels @s480 @s444', () => {
       }),
       '/growth/read?scope=channel:search': ok(CHANNEL),
     });
-    show('/company/growth?segment=retail&month=2026-10');
+    show('/company/strategy?segment=retail&month=2026-10');
     fireEvent.click(await screen.findByRole('link', { name: 'Search ads' }));
     const panel = await screen.findByRole('complementary', { name: 'Search ads' });
     expect(await within(panel).findByText('$50', { selector: '.pfig b' })).toBeTruthy();
@@ -443,14 +659,14 @@ describe('Growth panels @s480 @s444', () => {
 
   it('a channel that fails says why; a server error is read again by itself, so no Try again', async () => {
     serve({ '/growth/read?scope=channel:search': broken });
-    show('/company/growth?panel=channel:search');
+    show('/company/strategy?panel=channel:search');
     expect(await screen.findByRole('heading', { name: "This channel didn't load · server error" })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   it('says where its numbers come from, from the read, and draws its cost per customer by month', async () => {
     serve({ '/growth/read': ok(SOURCED) });
-    show('/company/growth?month=2026-10&panel=channel:search');
+    show('/company/strategy?month=2026-10&panel=channel:search');
     const panel = await screen.findByRole('complementary', { name: 'Search ads' });
     await within(panel).findByText('Where this comes from');
     const trace = [...panel.querySelectorAll('.ptrace')].slice(0, 4).map((r) => r.textContent);
@@ -468,7 +684,7 @@ describe('Growth Manager entry @s479 @s483', () => {
   it('has no channel, month, customer or source editor: changes are asked of the Growth Manager @s481 @s482', async () => {
     directory(GM());
     serve(OWNED);
-    show('/company/growth?month=2026-10&panel=channel:search');
+    show('/company/strategy?month=2026-10&panel=channel:search');
     const panel = await screen.findByRole('complementary', { name: 'Search ads' });
     expect(within(panel).getByRole('button', { name: 'Close' })).toBeTruthy();
     expect(within(panel).queryByRole('button', { name: /^(Edit|\+ Month|Save|Add)/ })).toBeNull();
@@ -488,13 +704,13 @@ describe('Growth on a phone', () => {
   it('Retention drops Day 180, which would push the table sideways', async () => {
     const win = { value: 0.5, n: 10, status: 'ok' };
     serve({ '/growth/read': ok({ ...READ, retention: [{ cohort: '2026-05', entered: 20, kept_d30: win, kept_d90: win, kept_d180: win }] }) });
-    show('/company/growth?month=2026-10');
+    show('/company/strategy?month=2026-10');
     expect(heads(await screen.findByRole('table', { name: 'Retention' }))).toEqual(['First order', 'Customers', 'Day 30', 'Day 90']);
   });
 
   it('Channels shows Channel, New and CAC', async () => {
     serve();
-    show('/company/growth?month=2026-10');
+    show('/company/strategy?month=2026-10');
     const table = await screen.findByRole('table', { name: 'Channels' });
     expect(heads(table)).toEqual(['Channel', 'New', 'CAC']);
   });
@@ -515,7 +731,7 @@ describe('A KPI on Growth', () => {
 
   it('opens its panel from its tile, and a reading logged there is shown at once and sent', async () => {
     serve({ '/growth/read': ok(empty({ metrics: [kpi('k1', 'Waitlist', 'count', 340)] })), '/kpis/k1': ok(DETAIL) });
-    const router = show('/company/growth?month=2026-10');
+    const router = show('/company/strategy?month=2026-10');
     const tiles = await screen.findByRole('group', { name: 'KPIs' });
     fireEvent.click(within(tiles).getByRole('button', { name: /Waitlist/ }));
     const panel = await screen.findByRole('complementary', { name: 'Waitlist' });
@@ -533,12 +749,14 @@ describe('A KPI on Growth', () => {
     // Add KPI, on its own or on a goal
     expect(validateGrowthSearch({ panel: 'kpi-new' })).toEqual({ panel: 'kpi-new' });
     expect(validateGrowthSearch({ panel: 'kpi-new:g1' })).toEqual({ panel: 'kpi-new:g1' });
+    // Add KPI on no goal, as an old Goals address writes it
+    expect(validateGrowthSearch({ panel: 'kpi-new:' })).toEqual({ panel: 'kpi-new' });
   });
 
   it('lists every KPI the reader may read that the read does not show, each opening beside the board', async () => {
     const goalKpi = { ...DETAIL.kpi, id: 'k7', name: 'Repeat buyers', unit: '', latest: { ...reading, value: 12 } };
     serve({ '/growth/read': ok({ ...READ, metrics: [kpi('k1', 'Waitlist', 'count', 340)] }), '/kpis': ok({ kpis: [DETAIL.kpi, goalKpi] }), '/kpis/k7': ok({ ...DETAIL, kpi: goalKpi }) });
-    const router = show('/company/growth?month=2026-10');
+    const router = show('/company/strategy?month=2026-10');
     const kpis = await screen.findByRole('region', { name: 'KPIs' });
     const row = (await within(kpis).findByText('Repeat buyers')).closest('tr')!;
     expect(within(row).getByText('12')).toBeTruthy();
@@ -549,7 +767,7 @@ describe('A KPI on Growth', () => {
 
   it('adds a KPI from the KPIs, and opens it once made', async () => {
     serve({ '/kpis': ok({ kpis: [] }), '/kpis/k8': ok({ ...DETAIL, kpi: { ...DETAIL.kpi, id: 'k8', name: 'Repeat buyers' } }) });
-    const router = show('/company/growth?month=2026-10');
+    const router = show('/company/strategy?month=2026-10');
     const kpis = await screen.findByRole('region', { name: 'KPIs' });
     fireEvent.click(within(kpis).getByRole('button', { name: 'Add KPI' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ panel: 'kpi-new' }));
@@ -563,7 +781,7 @@ describe('A KPI on Growth', () => {
   it('a goal picked for a KPI not on it yet links it with the target; a refusal keeps the form open, saying so', async () => {
     const tree = { goals: [{ id: 'g1', title: 'Grow the waitlist', owner_id: 'human:me', parent_id: null, rank: 0, status: null, created_at: '2026-11-01T00:00:00Z', kpis: [], open_tasks: 0 }], owners: {}, unaligned: {}, other_kpis: [], proposals: [] };
     serve({ '/kpis/k1': ok(DETAIL), '/goals/tree': ok(tree) });
-    const router = show('/company/growth?month=2026-10&panel=kpi-edit:k1');
+    const router = show('/company/strategy?month=2026-10&panel=kpi-edit:k1');
     const form = await screen.findByRole('complementary', { name: 'Edit KPI' });
     fireEvent.click(within(form).getByRole('combobox', { name: 'Goal' }));
     const option = await screen.findByRole('option', { name: 'Grow the waitlist' });

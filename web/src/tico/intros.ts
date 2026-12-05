@@ -28,10 +28,6 @@ export const INTROS: Readonly<Record<string, Intro>> = {
     ],
   },
   strategy: { line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
-  growth: {
-    line: 'Every section is an agent and a page.',
-    beats: [AGENT_BAR, { sel: '.pane.page', label: 'Or work on its page' }],
-  },
   products: { line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
   risk: { line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
   market: { line: 'Your market, and what buyers say about it everywhere.', beats: [AGENT_BAR] },
@@ -60,10 +56,6 @@ export const INTROS: Readonly<Record<string, Intro>> = {
     beats: [{ sel: '.pane.page', label: 'Its goal and its work' }],
   },
   teammate: { line: 'Hand work to a person in one tap.' },
-  team: {
-    line: 'Add owners and managers any time. Managers can be people or agents.',
-    beats: [{ sel: '[data-target="org:add"]', label: 'Add owners and managers' }],
-  },
   company: { line: 'Your company at a glance. Each section has its own agent.' },
   pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
   'needs-you': { line: 'Everything that waits on you, in one place.' },
@@ -80,7 +72,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   settings: { line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
 };
 
-const COMPANY = new Set(['strategy', 'growth', 'products', 'risk', 'market', 'finance', 'rules', 'routines', 'usage']);
+const COMPANY = new Set(['strategy', 'products', 'risk', 'market', 'finance', 'rules', 'routines', 'usage']);
 const LIBRARY = new Set(['contacts', 'tools', 'skills', 'files', 'docs', 'pages']);
 const THREAD_TABS = new Set(['catch-up', 'mail', 'messaging']);
 const SINGLE = new Set(['calendar', 'needs-you', 'roadmap', 'learned']);
@@ -97,7 +89,6 @@ export function introKey(path: string): string | null {
       return b === 'edit' ? 'pipeline' : b ? null : 'tasks';
     case 'company':
       if (!a) return 'company';
-      if (a === 'strategy' && b) return b === 'org' ? 'team' : 'strategy';
       return COMPANY.has(a) ? a : null;
     case 'library':
       return !a ? 'docs' : !b && LIBRARY.has(a) ? a : null;

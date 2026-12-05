@@ -12,7 +12,7 @@ import { EmptyRow, GroupRow, Table } from '@/kit/Table';
 import { fmtMoney } from '@/lib';
 import { List, ReadFault, Section, SidePanel } from '@/pagekinds';
 import { Ask, useAsk, useMay } from './dialogs';
-import { FIN, useFinanceHead } from './head';
+import { FIN, GROWTH, useFinanceHead } from './head';
 import { addMonths, budgetDay, budgetGroups, cash, centsOf, monShort, monthName, monthSpan, paceOf, type BudgetLine, type Period } from './model';
 import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, usePhone, usePress, useViewAs } from './parts';
 import { budgetHistoryQuery, budgetsQuery, growthReadQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
@@ -311,7 +311,8 @@ function GrowthBudgets({ ym, phone, narrow }: { ym: string; phone: boolean; narr
   const rows = channels.map((c): Brow => {
     const budget = c.budget ?? 0;
     const left = c.over_budget ? <span className="word-late">{usd(-c.over_budget)}</span> : usd(budget - (c.cost ?? 0));
-    const href = `/company/growth?${new URLSearchParams({ month: ym, panel: `channel:${c.slug}` }).toString()}`;
+    // Growth's numbers are on Strategy's page: the channel opens there for this month
+    const href = `${GROWTH}?${new URLSearchParams({ month: ym, panel: `channel:${c.slug}` }).toString()}`;
     return {
       key: c.slug,
       name: (

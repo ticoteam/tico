@@ -12,7 +12,7 @@ import { ProductsPage } from './ProductsPage';
 import { floorQuery, productsQuery } from './queries';
 import { RiskPage } from './RiskPage';
 import { loadCompany } from './routing';
-import { StrategyPage } from './StrategyPage';
+import { BrandPage } from './StrategyPage';
 
 /* Company: the Floor, the Strategy and Risk tabs' addresses, and Products. Sample data only. */
 
@@ -252,14 +252,11 @@ const tabHrefs = (name: string) =>
 describe('Tabs', () => {
   it('sends every Strategy and Risk tab to an address the app has; an empty Risk list says so', async () => {
     serve((url) => (url.includes('/api/v2/risks') ? ok({ risks: [] }) : ok({ matters: [], next_offset: null })));
-    show(<StrategyPage tab="brand" />, '/company/strategy/brand');
+    show(<BrandPage />, '/company/strategy/brand');
     await screen.findByRole('navigation', { name: 'Strategy pages' });
     const strategy = tabHrefs('Strategy');
-    // Goals are on Alignment now, not a Strategy tab
-    expect(strategy).toHaveLength(4);
-    expect(strategy.some((h) => h.includes('goals'))).toBe(false);
-    // Budget is the agents' spend limits, in Usage (old #/strategy/budget)
-    expect(strategy).toContain('/limits');
+    // Goals and the team chart are on Alignment, Market is its own page, the agents' limits are in Limits
+    expect(strategy).toEqual(['/company/strategy', '/company/strategy/brand']);
     for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);
     cleanup();
     // Risk switches to Disputes in its head, not with a tab row

@@ -115,7 +115,8 @@ export function validateGrowthSearch(raw: Record<string, unknown>): GrowthSearch
   const segment = text(raw.segment, 80);
   if (segment && /^[\w-]+$/.test(segment)) out.segment = segment;
   if (isYm(raw.month)) out.month = raw.month;
-  const panel = text(raw.panel);
+  // Add KPI on no goal, as an old Goals address writes it, is plain Add KPI
+  const panel = text(raw.panel)?.replace(/^kpi-new:$/, 'kpi-new');
   if (panel && GROWTH_PANEL.test(panel)) out.panel = panel;
   return out;
 }

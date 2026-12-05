@@ -94,7 +94,7 @@ function serve() {
 function show(at = '/alignment') {
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({ getParentRoute: () => root, path: '/alignment', validateSearch: alignmentSearch, component: () => <AlignmentPage search={page.useSearch()} /> });
-  const growth = createRoute({ getParentRoute: () => root, path: '/company/growth', component: () => <p>Growth</p> });
+  const growth = createRoute({ getParentRoute: () => root, path: '/company/strategy', component: () => <p>Growth</p> });
   const router = createRouter({ routeTree: root.addChildren([page, growth]), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
@@ -308,6 +308,6 @@ describe('Alignment proposals', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Proposals/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
     const panel = await screen.findByRole('complementary', { name: /Proposals/ });
-    expect(within(panel).getByText('Weekly signups').closest('a')?.getAttribute('href')).toBe('/company/growth?panel=kpi%3Ak1');
+    expect(within(panel).getByText('Weekly signups').closest('a')?.getAttribute('href')).toBe('/company/strategy?panel=kpi%3Ak1');
   });
 });

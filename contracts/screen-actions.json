@@ -5229,27 +5229,6 @@
       }
     },
     {
-      "id": "org.openTeammate",
-      "title": "Open a teammate on the Org chart",
-      "kind": "view",
-      "input": {
-        "type": "object",
-        "properties": {
-          "who": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200,
-            "pattern": "^(human|bot):\\S+$",
-            "description": "human:<id> or bot:<slug>"
-          }
-        },
-        "required": [
-          "who"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "page.filter",
       "title": "Filter the page",
       "kind": "view",

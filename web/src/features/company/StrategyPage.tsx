@@ -1,4 +1,4 @@
-import { useQuery, useSuspenseQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
@@ -10,40 +10,30 @@ import { FoldButton } from '@/kit/SectionHead';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtDate } from '@/lib';
 import { Document, type PageTab, ReadFault } from '@/pagekinds';
-import { spendOf } from './MarketPage';
-import { OrgTab } from './OrgPage';
-import { Face, Go, NameOf, readState, usdShort, useDo } from './parts';
-import { brandProposalsQuery, brandQuery, brandVersionQuery, marketSpendQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type VersionRow } from './queries';
+import { Face, NameOf, readState, useDo } from './parts';
+import { brandProposalsQuery, brandQuery, brandVersionQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type Strategy, type VersionRow } from './queries';
 import type { StrategySections } from '@/api/schema';
 import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
 
-/* Strategy and its tabs, in the mock's order (pages/3-company/company.js strategyPage); Market is its own page. Each tab is its own address
-   under /company/strategy, so Back and a shared link restore it. Budget is the agents' spend limits (company.js
-   budgetBody, old #/strategy/budget): its tab opens Usage's Limits, where a limit is changed. Strategy and Brand keep
-   versions: the version in the head opens a past one (`?v=`). */
+/* Strategy and Brand, each its own address under /company/strategy, so Back and a shared link restore it. Strategy
+   shares its page with Growth's numbers: the route lays `StrategyRead` into Growth's board, under this head, because
+   Growth imports Company and never the other way round. Both keep versions: a past one opens at `?v=`. Market is its
+   own page; the team chart is on Alignment. */
 
 export { STRATEGY_TABS, type StrategyTab };
 export type StrategySearch = { panel?: string; v?: number; edit?: boolean };
 const BASE = '/company/strategy';
 const tab = (t: StrategyTab, label: string): PageTab => ({ label, to: t === 'strategy' ? BASE : `${BASE}/${t}`, target: `tab:${t}` });
-export const strategyTabs: readonly PageTab[] = [
-  tab('strategy', 'Strategy'),
-  tab('org', 'Org'),
-  { label: 'Budget', to: '/limits', target: 'tab:budget' },
-  tab('brand', 'Brand'),
-];
-const head = (t: StrategyTab) => ({ title: 'Strategy', path: t === 'strategy' ? BASE : `${BASE}/${t}`, tabs: strategyTabs, className: 'co' });
+export const strategyTabs: readonly PageTab[] = [tab('strategy', 'Strategy'), tab('brand', 'Brand')];
+/** The head Strategy and Brand share: the name, the tab's address, the two tabs and the class company.css hangs on. */
+export const strategyHead = (t: StrategyTab) => ({ title: 'Strategy', path: t === 'strategy' ? BASE : `${BASE}/${t}`, tabs: strategyTabs, className: 'co' });
 
-export function StrategyPage({ tab: t, search = {} }: { tab: StrategyTab; search?: StrategySearch }) {
-  switch (t) {
-    case 'org':
-      return <OrgTab head={head('org')} search={search} />;
-    case 'brand':
-      return <BrandTab search={search} />;
-    default:
-      return <StrategyTabBody search={search} />;
-  }
+/** The Brand tab: the published book, or its draft being edited. */
+export function BrandPage({ search = {} }: { search?: StrategySearch }) {
+  const b = useSuspenseQuery(brandQuery).data;
+  if (search.edit && b.may_edit) return <BrandEdit key={b.draft?.revision ?? 'new'} brand={b} />;
+  return <BrandBook b={b} search={search} />;
 }
 
 /** The version, and the menu of all of them; the newest opens without `?v=`. Inline, it is the "v3" after the author's
@@ -94,68 +84,95 @@ const paragraphs = (text: string) =>
     .map((p) => p.trim().replace(/^#+\s*/, ''))
     .filter(Boolean);
 
-function StrategyTabBody({ search }: { search: StrategySearch }) {
-  const s = useSuspenseQuery(strategyQuery).data;
+/** No strategy and no bets, once read: with no numbers either, the page says it has nothing yet. */
+export const useNoStrategy = () => useQuery({ ...strategyQuery, select: (s) => !s.current && !s.bets.length }).data === true;
+
+/** The strategy as written, at the reading measure: who published it and its version, the summary, the bets and each
+    part. It and a past version (`v`) are reads with their own states, kept here so they never blank the numbers
+    beside them. */
+export function StrategyRead({ v }: { v?: number }) {
+  const q = useQuery(strategyQuery);
+  if (!q.data)
+    return (
+      <article className="read strategy-read" data-target="strategy:read">
+        {readState(q) === 'loading' ? (
+          <SkeletonRows rows={4} />
+        ) : (
+          <p className="none">
+            <ReadFault what="Strategy" reads={[q]} inline />
+          </p>
+        )}
+      </article>
+    );
+  return <StrategyText s={q.data} v={v} />;
+}
+
+function StrategyText({ s, v: want }: { s: Strategy; v?: number }) {
   const versions = useQuery(strategyVersionsQuery);
   const latest = s.current?.n;
-  const asked = search.v && search.v !== latest ? search.v : undefined;
+  const asked = want && want !== latest ? want : undefined;
   const past = useQuery({ ...strategyVersionQuery(asked ?? 0), enabled: !!asked });
   const shown = asked ?? latest;
   const v = asked ? past.data : s.current;
   const bets = (asked ? (past.data?.bets ?? []) : s.bets).filter((b) => b.status !== 'retired');
   const extra = Object.entries(v?.sections.extra ?? {});
+  const pick = (versions.data?.length ?? 0) > 1 && shown ? <VersionPick rows={versions.data ?? []} shown={shown} action="strategy.openVersion" inline /> : null;
+  if (asked && !past.isSuccess)
+    return (
+      <article className="read strategy-read" data-target="strategy:read">
+        {pick && <div className="read-by">{pick}</div>}
+        {readState(past) === 'loading' ? (
+          <SkeletonRows rows={4} />
+        ) : (
+          <p className="none">
+            <ReadFault what={`v${asked}`} reads={[past]} inline />
+          </p>
+        )}
+      </article>
+    );
   return (
-    <Document
-      {...head('strategy')}
-      // a past version is its own read, with its own states
-      state={asked && !past.isSuccess ? readState(past) : !v && !s.bets.length ? 'empty' : 'ready'}
-      reads={[past]}
-      empty={{ title: 'No strategy yet' }}
-      body={
-        <>
-          {v && (
-            <div className="read-by">
-              <Face id={v.published_by} />
-              <b>
-                <NameOf id={v.published_by} />
-              </b>
-              {(versions.data?.length ?? 0) > 1 ? <VersionPick rows={versions.data ?? []} shown={shown ?? v.n} action="strategy.openVersion" inline /> : <span>v{v.n}</span>}
-              <span className="grow" />
-              {v.published_at && <span className="row-age">{fmtDate(v.published_at)}</span>}
-            </div>
-          )}
-          {(v?.summary || v?.vision) && <p>{v.summary || v.vision}</p>}
-          <WherePlay />
-          {bets.length > 0 && (
-            <Part name="Bets">
-              <ol className="bets">
-                {bets.map((b) => {
-                  // The newest version's goals and health; a past version has none.
-                  const owner = asked ? undefined : s.goals_by_bet?.[b.id]?.[0]?.owner_id;
-                  const health = asked ? undefined : s.health_by_bet?.[b.id];
-                  return (
-                    <li key={b.id} className="bet">
-                      <span>{b.statement}</span>
-                      {b.status === 'proposed' ? <Pill flag>Proposed</Pill> : health === 'red' ? <Pill flag>Behind</Pill> : <span />}
-                      {owner ? <Face id={owner} /> : <span />}
-                    </li>
-                  );
-                })}
-              </ol>
-            </Part>
-          )}
-          {[...PARTS.map(([k, name]) => [k, name, v?.sections[k]] as const), ...extra.map(([k, x]) => [k, x.title, x.body] as const)].map(([k, name, body]) =>
-            typeof body === 'string' && body.trim() ? (
-              <Part key={k} name={name}>
-                {paragraphs(body).map((p, i) => (
-                  <p key={i}>{p}</p>
-                ))}
-              </Part>
-            ) : null,
-          )}
-        </>
-      }
-    />
+    <article className="read strategy-read" data-target="strategy:read">
+      {v && (
+        <div className="read-by">
+          <Face id={v.published_by} />
+          <b>
+            <NameOf id={v.published_by} />
+          </b>
+          {pick ?? <span>v{v.n}</span>}
+          <span className="grow" />
+          {v.published_at && <span className="row-age">{fmtDate(v.published_at)}</span>}
+        </div>
+      )}
+      {!v && !bets.length && <p className="none">No strategy yet</p>}
+      {(v?.summary || v?.vision) && <p>{v.summary || v.vision}</p>}
+      {bets.length > 0 && (
+        <Part name="Bets">
+          <ol className="bets">
+            {bets.map((b) => {
+              // The newest version's goals and health; a past version has none.
+              const owner = asked ? undefined : s.goals_by_bet?.[b.id]?.[0]?.owner_id;
+              const health = asked ? undefined : s.health_by_bet?.[b.id];
+              return (
+                <li key={b.id} className="bet">
+                  <span>{b.statement}</span>
+                  {b.status === 'proposed' ? <Pill flag>Proposed</Pill> : health === 'red' ? <Pill flag>Behind</Pill> : <span />}
+                  {owner ? <Face id={owner} /> : <span />}
+                </li>
+              );
+            })}
+          </ol>
+        </Part>
+      )}
+      {[...PARTS.map(([k, name]) => [k, name, v?.sections[k]] as const), ...extra.map(([k, x]) => [k, x.title, x.body] as const)].map(([k, name, body]) =>
+        typeof body === 'string' && body.trim() ? (
+          <Part key={k} name={name}>
+            {paragraphs(body).map((p, i) => (
+              <p key={i}>{p}</p>
+            ))}
+          </Part>
+        ) : null,
+      )}
+    </article>
   );
 }
 
@@ -172,59 +189,12 @@ function Part({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
-// ---------------------------------------------------------------- the market's rows, as Market shows them
-
-const MARKET = '/company/market';
-
-/** The market's segments, each with its size as Market shows it, ours in bold; a row opens its Market panel. The mock's
-    share column is left out: the server has no number for it (GET /api/v2/market/spend sizes segments, it splits nothing). */
-function WherePlay() {
-  const q = useQuery(marketSpendQuery);
-  const segs = q.data?.segments ?? [];
-  // Nothing to show: no segments yet, or a market closed to this reader. The section is left out, not explained.
-  if ((q.isSuccess && !segs.length) || readState(q) === 'no-access') return null;
-  return (
-    <Part name="Where we play">
-      {q.isSuccess ? (
-        segs.map((s) => {
-          const usd = spendOf(s);
-          return (
-            <Go key={s.id} to={MARKET} search={{ panel: `segment:${s.id}` }} className={s.self ? 'play is-us' : 'play'} data-target={`segment:${s.id}`}>
-              <span className="row-title">{s.name}</span>
-              <span className="row-fig">{usd != null ? usdShort(usd) : <span className="none">Not sized</span>}</span>
-            </Go>
-          );
-        })
-      ) : q.isPending ? (
-        <SkeletonRows rows={3} />
-      ) : (
-        <MarketFault q={q} />
-      )}
-    </Part>
-  );
-}
-
-/** The Market read failed: why. */
-function MarketFault({ q }: { q: UseQueryResult<unknown> }) {
-  return (
-    <p className="play-fault none">
-      <ReadFault what="Market" reads={[q]} inline />
-    </p>
-  );
-}
-
 // ---------------------------------------------------------------- Brand: the published book, in a frame
 
 /** The sections the book shows, in its order. */
 const BOOK = ['name', 'positioning', 'voice', 'tone', 'words', 'naming', 'visual', 'claims'] as const;
 type BookKey = (typeof BOOK)[number];
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
-function BrandTab({ search }: { search: StrategySearch }) {
-  const b = useSuspenseQuery(brandQuery).data;
-  if (search.edit && b.may_edit) return <BrandEdit key={b.draft?.revision ?? 'new'} brand={b} />;
-  return <BrandBook b={b} search={search} />;
-}
 
 function BrandBook({ b, search }: { b: Brand; search: StrategySearch }) {
   const edit = useDo('brand.edit');
@@ -240,7 +210,7 @@ function BrandBook({ b, search }: { b: Brand; search: StrategySearch }) {
   );
   return (
     <Document
-      {...head('brand')}
+      {...strategyHead('brand')}
       framed
       actions={
         <>
@@ -376,7 +346,7 @@ function BrandEdit({ brand }: { brand: Brand }) {
   const claims = body.claims ?? {};
   return (
     <Document
-      {...head('brand')}
+      {...strategyHead('brand')}
       side={suggested.length > 0 ? <BrandRail list={suggested} /> : undefined}
       body={
         <div className="brand-edit">

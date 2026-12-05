@@ -469,7 +469,7 @@ describe('Growth channels and spend limits on Budgets', () => {
     const growth = await screen.findByRole('region', { name: growthName });
     const ads = within(growth).getByRole('link', { name: 'Paid ads' });
     expect(searchOf(ads.getAttribute('href'))).toEqual({ month: ym, panel: 'channel:ads' });
-    expect(new URL(ads.getAttribute('href') ?? '', 'http://x').pathname).toBe('/company/growth');
+    expect(new URL(ads.getAttribute('href') ?? '', 'http://x').pathname).toBe('/company/strategy');
     const adsRow = ads.closest('tr')!;
     expect(within(adsRow).getByText('$1,000.25')).toBeTruthy();
     expect(within(adsRow).getByText('−$0.25').className).toBe('word-late');

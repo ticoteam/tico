@@ -243,6 +243,8 @@ function App() {
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open over Market is Listening's page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
+    // a channel or a KPI open beside Strategy's numbers is Growth's (shell/pageOwner)
+    panel: useLocation({ select: (l) => word((l.search as Record<string, unknown>).panel) }),
   };
   const [, top, a] = at.path.split('/');
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
@@ -335,7 +337,7 @@ function App() {
   // On a phone: whose face the Agent icon shows (the page owner's comes with the bar)
   const chatWho = arrangement === 'agent' ? who : at.chat ? (at.chat === SUPPORT_CHAT ? undefined : bare(at.chat)) : callChat ? bare(callChat) : undefined;
   // Every company page's owner, in the Agent bar beside it (master plan P5): the viewer's own DM with them.
-  const place = pageAt(at.path, at.watch ? `?watch=${encodeURIComponent(at.watch)}` : '');
+  const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}&panel=${encodeURIComponent(at.panel ?? '')}`);
   // the phone's card is set again on any change of the page's address (path and search; a task opened over it is not
   // the page's); the fold stays per page
   const address = useLocation({ select: (l) => `${l.pathname}${JSON.stringify(pageSearch(l.search as Record<string, unknown>))}` });

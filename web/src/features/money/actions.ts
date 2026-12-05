@@ -45,7 +45,8 @@ import { toast } from '@/kit/Toast';
    through the Growth Manager's chat, as in the old app. */
 
 const FIN = '/company/finance';
-const GROWTH = '/company/growth';
+// Growth's numbers are on Strategy's page
+const GROWTH = '/company/strategy';
 const id = z.string().check(z.minLength(1), z.maxLength(200));
 const ym = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/), z.describe('a month, 2026-11'));
 const dollars = z.number().check(z.minimum(0), z.maximum(1_000_000_000));
@@ -501,9 +502,9 @@ export const setSegment = defineAction({
   title: 'Show Growth for all customers or one segment',
   kind: 'view',
   input: z.strictObject({ segment: z.optional(z.string().check(z.minLength(1), z.maxLength(80), z.regex(/^[\w-]+$/), z.describe('a segment slug'))) }),
-  run: ({ router }, { segment }) => go(router, GROWTH, { tab: undefined, segment, panel: undefined }),
+  run: ({ router }, { segment }) => go(router, GROWTH, { segment, panel: undefined }),
   did: () => 'Showed the segment',
-  target: ({ segment }) => ({ kind: 'tab', id: segment ?? 'all' }),
+  target: () => ({ kind: 'range', id: 'segment' }),
 });
 
 export const setMonth = defineAction({
@@ -511,7 +512,7 @@ export const setMonth = defineAction({
   title: 'Show Growth for a month',
   kind: 'view',
   input: z.strictObject({ month: ym }),
-  run: ({ router }, { month }) => go(router, GROWTH, { tab: undefined, month }),
+  run: ({ router }, { month }) => go(router, GROWTH, { month }),
   did: () => 'Showed the month',
   target: () => ({ kind: 'range', id: 'growth' }),
 });
@@ -521,7 +522,7 @@ export const openChannel = defineAction({
   title: 'Open a channel: where its number comes from',
   kind: 'view',
   input: z.strictObject({ channel: id }),
-  run: ({ router }, { channel }) => go(router, GROWTH, { tab: undefined, panel: `channel:${channel}` }),
+  run: ({ router }, { channel }) => go(router, GROWTH, { panel: `channel:${channel}` }),
   did: () => 'Opened the channel',
   target: ({ channel }) => ({ kind: 'channel', id: channel }),
 });
@@ -958,7 +959,7 @@ export const setLine = defineAction({
 
 const kpi = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a KPI id'));
 const goalId = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a goal id'));
-const toKpi = (router: AnyRouter, panel: string) => go(router, GROWTH, { tab: undefined, panel });
+const toKpi = (router: AnyRouter, panel: string) => go(router, GROWTH, { panel });
 
 export const openKpi = defineAction({
   id: 'kpis.open',

@@ -1,6 +1,6 @@
-import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { Kpi } from '@/api/schema';
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { useActor, useDirectory } from '@/data';
 import { fmtMoney } from '@/lib';
 import { Ago } from '@/kit/Ago';
@@ -11,13 +11,15 @@ import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Select } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
+import { Empty } from '@/kit/Empty';
 import { EmptyRow, Table } from '@/kit/Table';
-import { Dashboard, FiguresStrip, Section, type Figure, type PageTab } from '@/pagekinds';
+import { Dashboard, FiguresStrip, ReadFault, Section, type Figure, type PageTab } from '@/pagekinds';
 import { GROWTH } from './head';
 import { ChannelPanel } from './GrowthPanels';
 import { KpiPanels, kpiPanelOf } from './KpiPanels';
 import { axis, count, firstRead, growthMonths, isYm, loudHealth, monShort, monthName, pct, ratio, readDay, statusWord, valueKind } from './model';
-import { ActLink, usePhone, usePress } from './parts';
+import { ActLink, readState, usePhone, usePress } from './parts';
 import { amount } from '@/features/company/exports';
 import {
   growthManager,
@@ -37,15 +39,20 @@ import {
 import { panelOf, type GrowthSearch } from './search';
 
 /* Growth: one read (GET /api/v2/growth/read) for a scope (All or a segment) and a month, read only, as in the old app.
-   Top to bottom: the ask line to the Growth Manager, trust lines when they matter, the headline tiles that fit the
-   company, where to bet (channels), trends, retention, KPIs, and the read's health at the foot. A channel opens beside.
-   Every change is asked of the Growth Manager in its chat. Money here is dollars. */
+   It is Strategy's board now: the route gives it Strategy's head and the strategy itself (`lead`), because Growth
+   imports Company and Company never imports Growth. Top to bottom: the ask line to the Growth Manager, trust lines
+   when they matter, the headline tiles that fit the company, the strategy, where to bet (channels), trends, retention,
+   KPIs, and the read's health at the foot. A channel or a KPI opens beside. The read keeps its own states, so it never blanks the strategy,
+   and every change is asked of the Growth Manager in its chat. Money here is dollars. */
 
 const usd = (v: number | null | undefined, cents = false) => (v == null ? '' : fmtMoney(v, { cents }));
-const head = { title: 'Growth', path: GROWTH, className: 'money' } as const;
 
-export function GrowthPage({ search }: { search: GrowthSearch }) {
-  return <GrowthBoard search={search} />;
+/** The page's head, from the route: its name, address, tabs and class. */
+export interface GrowthHead {
+  title: string;
+  path: string;
+  tabs?: readonly PageTab[];
+  className?: string;
 }
 
 const ARROW: Record<'up' | 'down' | 'flat', string> = { up: '↑', down: '↓', flat: '→' };
@@ -123,37 +130,44 @@ const metricValue = (m: GrowthMetric) => {
   return count(m.value);
 };
 
-function GrowthBoard({ search }: { search: GrowthSearch }) {
+/** The board under `head`, with `lead` (the strategy) first among its sections. `leadEmpty` says the lead has nothing
+    yet: with no numbers either, the page says so once. */
+export function GrowthPage({ search, head, lead, leadEmpty = false }: { search: GrowthSearch; head: GrowthHead; lead?: ReactNode; leadEmpty?: boolean }) {
   const press = usePress();
   const phone = usePhone();
   const segments = useQuery(segmentsQuery);
-  const d = useSuspenseQuery(growthReadQuery(search.segment, search.month)).data;
+  // its own states: a failed or refused read leaves the strategy beside it standing
+  const q = useQuery(growthReadQuery(search.segment, search.month));
+  const d = q.data;
   const owners = useQuery(pageOwnersQuery).data?.pages;
   const manager = useDirectory((dir) => growthManager(owners, dir)) ?? null;
   const segs = segments.data?.segments ?? [];
-  const series = d.series ?? [];
-  const month = d.period;
-  const day = readDay(d.as_of);
-  const asOf = new Date(`${day}T00:00:00`);
-  const months = growthMonths(month, asOf);
+  const series = d?.series ?? [];
+  // the address's month opens a channel even while the board's read is missing
+  const month = d?.period ?? search.month;
+  const day = d ? readDay(d.as_of) : '';
+  // a failed read keeps the address's month on its picker
+  const months = d ? growthMonths(d.period, new Date(`${day}T00:00:00`)) : month ? [month] : [];
   const thisMonth = day.slice(0, 7);
   const open = panelOf(search.panel);
   const opened = open?.[0] === 'channel' ? open[1] : undefined;
   const kpiPanel = kpiPanelOf(search.panel);
   const kpiOpen = kpiPanel?.kid || undefined;
   // Every KPI the reader may read that the read does not show (a goal's own measure): listed under the KPIs.
-  const readable = useQuery(kpisQuery).data?.kpis;
+  const kpis = useQuery(kpisQuery);
+  const readable = kpis.data?.kpis;
 
-  const tiles = tilesOf(d);
+  const tiles = d ? tilesOf(d) : [];
   // Before revenue (every funnel tile 0 or left out), the company's own KPIs lead and the funnel folds below them.
   const funnelBlank = tiles.every((t) => !t.fig.value);
-  const metrics = d.metrics ?? [];
+  const metrics = d?.metrics ?? [];
   const inRead = new Set(metrics.map((m) => m.id));
   const others = (readable ?? []).filter((k) => !inRead.has(k.id));
   const kpisLead = funnelBlank && metrics.length > 0;
-  const anyone = d.channels.some((c) => c.signups > 0 || (c.new_customers ?? 0) > 0);
-  const blank = funnelBlank && !metrics.length && !anyone && !others.length;
-  const loud = loudHealth(d.health);
+  const anyone = !!d?.channels.some((c) => c.signups > 0 || (c.new_customers ?? 0) > 0);
+  const blank = !!d && funnelBlank && !metrics.length && !anyone && !others.length;
+  const loud = d ? loudHealth(d.health) : [];
+  const state = readState(q);
 
   // Past four tiles a trend line leaves no room for the figure: the tiles then show figures alone (finance.js: the four
   // figures lose their trend lines in the narrower page).
@@ -190,43 +204,53 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
       </div>
     );
 
-  // A scope tab starts the board clean: no month, no channel open. No segments, no tabs.
-  const tabs: PageTab[] | undefined = segs.length
-    ? [
-        { label: 'All', to: GROWTH, target: 'tab:all' },
-        ...segs.map((s) => ({ label: s.name, to: GROWTH, target: `tab:${s.slug}`, search: { segment: s.slug } })),
-      ]
-    : undefined;
-  const row = opened ? d.channels.find((c) => c.slug === opened) : undefined;
+  const row = opened ? d?.channels.find((c) => c.slug === opened) : undefined;
+  // Sources are set up through the Growth Manager; with none, there is nothing to press here.
+  const setUp = manager ? (
+    <Button variant="primary" onClick={() => press('growth.askManager', {})}>
+      Set up
+    </Button>
+  ) : undefined;
 
   return (
     <Dashboard
       {...head}
-      state={blank ? 'empty' : 'ready'}
-      empty={{
-        title: 'No numbers yet',
-        // Sources are set up through the Growth Manager; with none, there is nothing to press here.
-        action: manager ? (
-          <Button variant="primary" onClick={() => press('growth.askManager', {})}>
-            Set up
-          </Button>
-        ) : undefined,
-      }}
+      className={[head.className, 'money'].filter(Boolean).join(' ')}
+      // no strategy and no numbers: said once; either alone is said in its own place, beside the other
+      // a pending or failed KPI read is not an empty one
+      state={blank && kpis.isSuccess && leadEmpty ? 'empty' : 'ready'}
+      empty={{ title: 'No strategy or numbers yet', action: setUp }}
       actions={
-        <>
-          <div className="month-pick" data-target="range:growth" data-phone>
-            <Select
-              label="Month"
-              labelHidden
-              options={months.map((m) => ({ value: m, label: m === thisMonth ? `${monthName(m)}, partial` : monthName(m) }))}
-              value={month}
-              onValueChange={(m) => void press('growth.setMonth', { month: m })}
-            />
-            {d.partial && <span className="gr-partial">partial</span>}
-          </div>
-        </>
+        // the pickers outlive a failed read, never a closed one
+        state !== 'no-access' && (segs.length > 0 || !!month) && (
+          <>
+            {/* a scope starts the board clean: no channel open. No segments, no picker. */}
+            {segs.length > 0 && (
+              <div data-target="range:segment" data-phone>
+                <Select
+                  label="Segment"
+                  labelHidden
+                  options={[{ value: '', label: 'All' }, ...segs.map((x) => ({ value: x.slug, label: x.name }))]}
+                  value={search.segment ?? ''}
+                  onValueChange={(v) => void press('growth.setSegment', v ? { segment: v } : {})}
+                />
+              </div>
+            )}
+            {month && (
+              <div className="month-pick" data-target="range:growth" data-phone>
+                <Select
+                  label="Month"
+                  labelHidden
+                  options={months.map((m) => ({ value: m, label: m === thisMonth ? `${monthName(m)}, partial` : monthName(m) }))}
+                  value={month}
+                  onValueChange={(m) => void press('growth.setMonth', { month: m })}
+                />
+                {d?.partial && <span className="gr-partial">partial</span>}
+              </div>
+            )}
+          </>
+        )
       }
-      tabs={tabs}
       figures={
         <div className="gr-top">
           {manager && <Ask />}
@@ -245,19 +269,35 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
       }
       widgets={
         <div className="stack">
-          {kpisLead && figures.length > 0 && (
-            <Section name="Funnel" defaultOpen={false}>
-              {strip(figures, 'Funnel')}
-            </Section>
+          {lead}
+          {/* still reading, failed, or refused: then the numbers are not this reader's and the page is the strategy alone */}
+          {!d ? (
+            state === 'loading' ? (
+              <SkeletonRows rows={4} />
+            ) : state === 'no-access' ? null : (
+              <p className="none">
+                <ReadFault what="Growth" reads={[q]} inline />
+              </p>
+            )
+          ) : blank ? (
+            <Empty title="No numbers yet">{setUp}</Empty>
+          ) : (
+            <>
+              {kpisLead && figures.length > 0 && (
+                <Section name="Funnel" defaultOpen={false}>
+                  {strip(figures, 'Funnel')}
+                </Section>
+              )}
+              <Channels read={d} selected={opened} phone={phone} cac={valueKind(d) !== 'retention'} />
+              <Trends read={d} />
+              <Retention rows={d.retention ?? []} phone={phone} />
+              <Kpis metrics={kpisLead ? metrics.slice(6) : metrics} others={others} selected={kpiOpen} />
+              <HealthFoot health={d.health} quietOnly={loud.length > 0} />
+            </>
           )}
-          <Channels read={d} selected={opened} phone={phone} cac={valueKind(d) !== 'retention'} />
-          <Trends read={d} />
-          <Retention rows={d.retention ?? []} phone={phone} />
-          <Kpis metrics={kpisLead ? metrics.slice(6) : metrics} others={others} selected={kpiOpen} />
-          <HealthFoot health={d.health} quietOnly={loud.length > 0} />
         </div>
       }
-      panel={opened ? <ChannelPanel slug={opened} month={month} row={row} /> : kpiPanel ? <KpiPanels panel={search.panel} /> : null}
+      panel={opened && month ? <ChannelPanel slug={opened} month={month} row={row} /> : kpiPanel ? <KpiPanels panel={search.panel} /> : null}
     />
   );
 }
@@ -364,7 +404,7 @@ function Channels({ read, selected, phone, cac }: { read: GrowthRead; selected?:
                       {c.owner ? <OwnerFace id={c.owner} /> : <span className="gr-noface" aria-hidden="true" />}
                       <ActLink
                         to={GROWTH}
-                        search={{ tab: undefined, panel: `channel:${c.slug}` }}
+                        search={{ panel: `channel:${c.slug}` }}
                         action="growth.openChannel"
                         input={{ channel: c.slug }}
                         className="t-link"
@@ -584,7 +624,7 @@ function Kpis({ metrics, others, selected }: { metrics: readonly GrowthMetric[];
           {metrics.map((m) => (
             <tr key={m.id} className={m.id === selected ? 'is-selected' : m.estimate ? 'is-quiet' : undefined} data-target={`kpi:${m.id}`}>
               <td className="t-name">
-                <ActLink to={GROWTH} search={{ tab: undefined, panel: `kpi:${m.id}` }} action="kpis.open" input={{ kpi: m.id }} className="t-link">
+                <ActLink to={GROWTH} search={{ panel: `kpi:${m.id}` }} action="kpis.open" input={{ kpi: m.id }} className="t-link">
                   {m.name}
                 </ActLink>
                 {m.estimate && <span className="gr-est">estimate</span>}
@@ -595,7 +635,7 @@ function Kpis({ metrics, others, selected }: { metrics: readonly GrowthMetric[];
           {others.map((k) => (
             <tr key={k.id} className={k.id === selected ? 'is-selected' : undefined} data-target={`kpi:${k.id}`}>
               <td className="t-name">
-                <ActLink to={GROWTH} search={{ tab: undefined, panel: `kpi:${k.id}` }} action="kpis.open" input={{ kpi: k.id }} className="t-link">
+                <ActLink to={GROWTH} search={{ panel: `kpi:${k.id}` }} action="kpis.open" input={{ kpi: k.id }} className="t-link">
                   {k.name}
                 </ActLink>
               </td>

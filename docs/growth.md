@@ -1,6 +1,7 @@
 # Growth
 
-Growth (`#/growth`, under Company in the sidebar) is one read-only page over the one read
+Growth is read-only numbers on Strategy's page (`/company/strategy`, under the strategy; `/company/growth` opens it
+keeping the segment, month and open panel, and `#/growth` opens the default Strategy board), over the one read
 ([The core](#the-core-cohort-rows-costs-one-read), `GET /api/v2/growth/read`): what the month brought, what it cost,
 how many stayed, what a customer was worth, each channel, the trends, retention and Growth's KPIs. Everyone signed in
 reads it. Nothing on it is edited: numbers arrive as pushed rows and costs, or by chat with the Growth Manager, and every
@@ -11,8 +12,9 @@ Examples use Acme, a home-cleaning company.
 
 ## The page
 
-The header has **All** and a tab per segment (none without segments) and a **month** picker: the read's months, newest
-first, the last full month by default. The address keeps both (`#/growth?scope=segment:rental&m=2026-09`). Under it:
+The header has a **segment** picker (All and each segment; none without segments) and a **month** picker: the read's
+months, newest first, the last full month by default. The address keeps both
+(`/company/strategy?segment=rental&month=2026-09`). Under the tiles comes the strategy, then:
 
 - **Tiles**: sign-ups, activated, paid, new customers, cost, CAC, kept, then LTV, LTV:CAC and payback for a revenue
   scope, or cost per retained for a retention one. Each shows its verdict against the three months before and, in small
@@ -21,11 +23,12 @@ first, the last full month by default. The address keeps both (`#/growth?scope=s
   channel with no money spent says "no spend" and shows its CAC counting effort.
 - **Trends**: twelve months of sign-ups and new customers as bars, CAC and kept as lines, the picked month marked.
 - **Retention**: the six newest cohorts and the share kept at each window the data has.
-- **KPIs**: Growth's KPIs, each opening on Goals.
+- **KPIs**: Growth's KPIs, each opening its details in a panel beside Strategy on `/company/strategy`.
 - **Health**: Unknown's share, rows with no segment, mismatches, reconciliation and stale sources, in one muted line.
 
 A figure the read has no value for says why in a muted word: too few, not supplied, no spend, not yet, nobody (no one in the cohort). It never reads
-0. The page's chat (the Growth Manager, `#/growth`'s page owner) carries the scope and month on screen with each message.
+0. The ask line to the Growth Manager (the owner of the `growth` page, who also answers in the Agent bar while a channel
+or a KPI is open) carries the scope and month on screen with each message.
 
 ## The numbers
 
