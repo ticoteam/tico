@@ -1,6 +1,4 @@
-//! The thread and turn state pi's JSON lines fill in (hosts/pi.rs reads the lines). The host that ran one harness
-//! process per turn went with Cursor's agent, which now runs on the generic ACP host (hosts/acp_host.rs); pi keeps its
-//! own process pool.
+//! The thread and turn state pi's JSON lines fill in (hosts/pi.rs reads the lines); pi keeps its own process pool.
 
 use serde_json::Value;
 

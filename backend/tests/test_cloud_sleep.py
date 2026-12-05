@@ -111,7 +111,7 @@ def test_a_sleeping_bots_hold_does_not_hide_its_signed_out_check(cloud, company_
     readiness = {
         'schema_version': 1,
         'bots': {'ops': {'ready': True}},
-        'runtimes': {'grok': {'installed': True, 'authenticated': 'missing'}},
+        'runtimes': {'antigravity': {'installed': True, 'authenticated': 'missing'}},
     }
     with cloud.store.transaction() as c:
         check = H.task_create(c, 'bot:ops', 'Check the change', '', 'bot:ops', parent_id=parent['id'], private=False)
@@ -120,9 +120,9 @@ def test_a_sleeping_bots_hold_does_not_hide_its_signed_out_check(cloud, company_
             'bot:ops',
             check['id'],
             {
-                'runtime': 'grok',
-                'model': providers.recommended('xai')['id'],
-                'harness': 'grok',
+                'runtime': 'antigravity',
+                'model': providers.recommended('google')['id'],
+                'harness': 'antigravity',
                 'effort': '',
                 'role': 'check',
             },
@@ -152,7 +152,7 @@ def test_a_sleeping_bots_hold_does_not_hide_its_signed_out_check(cloud, company_
     }
     assert queue['items'][0]['fixes'] == [health._fix(*health.BOT_SETTINGS)]
     if company_stopped:
-        readiness['runtimes']['grok']['authenticated'] = 'ready'
+        readiness['runtimes']['antigravity']['authenticated'] = 'ready'
         with cloud.store.transaction() as c:
             c.execute(
                 'UPDATE runner_states SET readiness=? WHERE runner_id=?', (encode(readiness), computer['runner_id'])

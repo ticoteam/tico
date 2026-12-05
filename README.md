@@ -13,7 +13,7 @@ A small pilot is what has been measured ([sizing](docs/sizing.md)).
 - **Computers run the bots.** A Mac (the native runner) or any Linux or cloud computer (the
   `tico-runner` image) joins with a one-time code, claims work over HTTPS, and runs each bot's run
   in that bot's own git repository. Model sign-ins stay on the computer; granted bot credentials can also come from Tico's encrypted vault.
-- **Harnesses are installed per computer, on demand.** Codex, Claude Code, Gemini CLI, Grok, or a
+- **Harnesses are installed per computer, on demand.** Codex, Claude Code, Antigravity, or a
   multi-provider catch-all; each bot picks one. Humans sign in with built-in Google or Microsoft
   sign-in, and GitHub access comes from a per-team GitHub App scoped to each bot's own repository.
 

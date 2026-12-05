@@ -159,7 +159,7 @@ docker exec -u bot "$runner" sh -c 'git config --global user.name && test -w /ho
 ! docker exec -u bot "$runner" test -w /home/runner/workspace/secrets || fail "the bot user can write legacy secrets"
 
 step "the image holds no model CLI, and the runner reports every harness as not installed"
-for cli in codex claude gemini grok pi; do
+for cli in codex claude agy pi; do
   ! docker exec "$runner" sh -c "command -v $cli" >/dev/null 2>&1 || fail "$cli is baked into the runner image"
 done
 retry 60 codex_absent || fail "the runner did not report its harnesses"

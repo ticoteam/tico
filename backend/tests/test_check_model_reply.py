@@ -5,7 +5,7 @@ done, and the parent's turn found an empty room (a codex review on TIDY, run 8bb
 
 from backend import execution
 from backend.tests.helpers.api import claim, post  # noqa: F401  (api is a fixture)
-from backend.tests.helpers.check_models import GROK, parent_turn, start
+from backend.tests.helpers.check_models import NEON, parent_turn, start
 
 
 TOKENS = {"input_tokens": 30, "output_tokens": 30}
@@ -20,7 +20,7 @@ def filed_check(api):
             "owner": "ops",
             "title": "Review: second opinion",
             "body": "Review the draft email for anything wrong, risky or unclear.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "check_role": "review",
             "parent": parent["id"],
         },
@@ -48,7 +48,7 @@ def start_and_complete(api, machine, turn, text, during=None):
             "outcome": "completed",
             "last_seq": 0,
             "text": text,
-            **({"usage": {**GROK, **TOKENS, "segments": [{**GROK, **TOKENS}]}} if text else {}),
+            **({"usage": {**NEON, **TOKENS, "segments": [{**NEON, **TOKENS}]}} if text else {}),
         },
         machine["token"],
     )
@@ -89,7 +89,7 @@ def test_a_check_that_ends_with_no_reply_says_why_in_its_room(api):
     notes = [m for m in room(api, sub) if m["kind"] == "notice" and "check_unanswered" in (m["refs"] or "")]
     assert len(notes) == 1, room(api, sub)
     assert notes[0]["recipient_id"] == "bot:ops"
-    assert "grok:grok-4.6" in notes[0]["body"] and "no final message" in notes[0]["body"]
+    assert "antigravity:gemini-4-neon" in notes[0]["body"] and "no final message" in notes[0]["body"]
 
 
 def test_a_checks_done_note_counts_as_writing_only_where_its_reply_is_not_asked_for(api):

@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 pub(crate) struct Meter {
     input: i64,
     cached: i64,
-    /// The part of `input` written to the prompt cache (Claude, Cursor and pi report it); 0 from a host that reports
-    /// none (Codex, Gemini, Antigravity).
+    /// The part of `input` written to the prompt cache (Claude and pi report it); 0 from a host that reports
+    /// none (Codex, Antigravity).
     cache_write: i64,
     /// The part of `cache_write` written with the 1-hour TTL, when a host reports the split (Claude); None from one
     /// that does not, so the server guesses it from the sign-in.
@@ -160,7 +160,7 @@ pub(super) fn served(
     Some(part)
 }
 
-/// `subscription` when the runtime is signed in with a plan (ChatGPT, Claude, Cursor, Meta), else `api` (usage.billing_for).
+/// `subscription` when the runtime is signed in with a plan (ChatGPT, Claude), else `api` (usage.billing_for).
 pub fn billing_for(runtime: &str, detail: &str) -> &'static str {
     let lower = detail.to_lowercase();
     let key = Regex::new(r"(?i)api[ _-]?key").unwrap();

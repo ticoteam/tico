@@ -3,7 +3,15 @@ model, and a review handed to a bot set to `review_model: check`, run on another
 
 from backend.store import encode
 from backend.tests.helpers.api import assign, claim, get, post  # noqa: F401
-from backend.tests.helpers.check_models import GROK, check_row, computer, finish, heartbeat, parent_turn
+from backend.tests.helpers.check_models import (
+    NEON,
+    check_row,
+    computer,
+    finish,
+    grant_openrouter,
+    heartbeat,
+    parent_turn,
+)
 from backend.tests.usage_rows import segment
 
 CLAUDE = {"model": "claude-sonnet-5-5", "runtime": "claude", "harness": "claude", "billing": "api"}
@@ -40,15 +48,16 @@ def test_a_check_with_no_model_skips_every_maker_of_the_parents_work(api):
                 encode(
                     {
                         "revision": 1,
-                        "enabled": ["anthropic", "xai", "openai", "cursor"],
+                        "enabled": ["anthropic", "google", "openai", "moonshot"],
                         "runtime": "claude",
                         "model": "claude-sonnet-5-5",
-                        "check_models": ["codex", "claude", "grok", "cursor"],
+                        "check_models": ["codex", "claude", "antigravity", "pi"],
                     }
                 ),
             ),
         )
     computer(api, machine)
+    grant_openrouter(api)
     sub = post(
         api,
         "tasks",
@@ -61,9 +70,9 @@ def test_a_check_with_no_model_skips_every_maker_of_the_parents_work(api):
         },
         turn["token"],
     )
-    assert tuple(check_row(api, sub["id"])) == ("grok", "grok-4.6", "check")
-    # Grok signed out on the bot's computer: the next in order.
-    computer(api, machine, grok="missing")
+    assert tuple(check_row(api, sub["id"])) == ("antigravity", "gemini-4-neon", "check")
+    # Antigravity signed out on the bot's computer: the next in order.
+    computer(api, machine, antigravity="missing")
     later = post(
         api,
         "tasks",
@@ -76,7 +85,7 @@ def test_a_check_with_no_model_skips_every_maker_of_the_parents_work(api):
         },
         turn["token"],
     )
-    assert tuple(check_row(api, later["id"]))[:2] == ("cursor", "cursor-auto")
+    assert tuple(check_row(api, later["id"]))[:2] == ("pi", "kimi-k3")
     # With only the author's provider on, it runs there rather than leaving the review unfiled, and says why.
     with api.app.state.store.transaction() as c:
         c.execute(
@@ -140,7 +149,7 @@ def test_a_review_for_a_bot_set_to_review_on_the_check_model_runs_there_and_says
             "parent": parent["id"],
         },
     )
-    assert tuple(check_row(api, review["id"])) == ("grok", "grok-4.6", "review")
+    assert tuple(check_row(api, review["id"])) == ("antigravity", "gemini-4-neon", "review")
     # Its own top-level work is no review of someone else's: its own model.
     own = post(api, "tasks", {"owner": "cpo", "title": "Write the weekly notes", "body": "As every week."})
     assert check_row(api, own["id"]) is None
@@ -193,21 +202,21 @@ def test_a_review_for_a_bot_set_to_review_on_the_check_model_runs_there_and_says
                 "schema_version": 1,
                 "runtimes": {
                     "claude": {"installed": True, "authenticated": "ready"},
-                    "grok": {"installed": True, "authenticated": "ready"},
+                    "antigravity": {"installed": True, "authenticated": "ready"},
                 },
-                "bots": {"cpo": {"runtime": "grok", "ready": True}},
+                "bots": {"cpo": {"runtime": "antigravity", "ready": True}},
             },
         },
         token=machine["token"],
     )
     run = claim(api, machine)
     while run["task"]["id"] != review["id"]:  # the bot's other two tasks, on its own model
-        assert run["config"]["runtime"] != "grok"
+        assert run["config"]["runtime"] != "antigravity"
         finish(api, machine, run)
         run = claim(api, machine)
     assert run["task"]["id"] == review["id"] and (run["config"]["runtime"], run["config"]["model"]) == (
-        "grok",
-        "grok-4.6",
+        "antigravity",
+        "gemini-4-neon",
     )
     # The parent waits on everything it filed: with the plain review closed, this one is the last.
     post(api, "tasks/" + plain["id"] + "/move", {"to": "closed", "why": "Not needed."})
@@ -215,7 +224,7 @@ def test_a_review_for_a_bot_set_to_review_on_the_check_model_runs_there_and_says
         api,
         machine,
         run,
-        GROK,
+        NEON,
         during=lambda: post(
             api,
             "tasks/" + review["id"] + "/done",
@@ -224,7 +233,7 @@ def test_a_review_for_a_bot_set_to_review_on_the_check_model_runs_there_and_says
         ),
     )
     shown = get(api, "tasks/" + review["id"])
-    assert shown["check_model"]["model"] == "grok-4.6" and shown["runs"][0]["ran_on"]["family"] == "xai"
+    assert shown["check_model"]["model"] == "gemini-4-neon" and shown["runs"][0]["ran_on"]["family"] == "google"
     with api.app.state.store.read() as c:
         notices = [
             r[0]

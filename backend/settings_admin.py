@@ -2034,9 +2034,10 @@ class SettingsAdmin:
                 # Its own window while on the fallback; none is "Same as bot" (providers.with_compact_default).
                 target["compact_at"] = compact
         before = self.snapshot(c, bot, "fallback")
-        if before == target:
-            raise Problem("unchanged", "That fallback is already selected", 409)
         declared = _json(config["config"], {}) or {}
+        # A fallback saved on a retired harness reads as none, but clearing it still deletes what is stored.
+        if before == target and not (target is None and declared.get("fallback")):
+            raise Problem("unchanged", "That fallback is already selected", 409)
         if target is None:
             declared.pop("fallback", None)
         else:

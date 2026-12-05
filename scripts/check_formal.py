@@ -2,9 +2,8 @@
 of their models: on the web, the held-changes queue (web/src/data/held.ts, formal/HeldWrites.tla), the live stream
 (web/src/live/stream.ts, formal/LiveStream.tla) and the call session (web/src/features/calls/session.ts,
 formal/TicoWebCallLifecycle.tla); in the backend, the claim, steer and completion code (formal/ExecutionSteerAndClaim.tla)
-and the Tico Meet call code (formal/TicoMeetCallAccess.tla); in the runner, the Codex hand-off, ACP host and update
-follower (runner-rs, `cargo test fv_trace`) of formal/CodexReleaseHost.tla, AcpHostLifecycle.tla and
-RunnerUpdateDrain.tla. docs/formal-verification.md says what each spec is for and how to read a failure.
+and the Tico Meet call code (formal/TicoMeetCallAccess.tla); in the runner, the Codex hand-off and update
+follower (runner-rs, `cargo test fv_trace`) of formal/CodexReleaseHost.tla and RunnerUpdateDrain.tla. docs/formal-verification.md says what each spec is for and how to read a failure.
 
     python3 scripts/check_formal.py                 every spec, the trace fixtures, and fresh runs of every harness
     python3 scripts/check_formal.py --offline       the same, with an everystate already installed (never npx's download)
@@ -128,8 +127,8 @@ REFUSED_BY_MAIN = {
 }
 # The runner's recorded runs: runner-rs `cargo test fv_trace` with FV_TRACE_DIR set writes each as
 # <Model>-<run>.jsonl (runner-rs/src/fv_trace.rs). Each is (model, run, hidden, {config: the exit it must give}).
-# `hidden` is everystate conform's -hidden: the ACP host's configure() checks and spawns in one call and its stop()
-# signals the group and reaps in one call, so the model's CfgCheck or KillGroup before the observed step is not seen.
+# `hidden` is everystate conform's -hidden: the model steps before the observed one that the run does not show (the
+# turn's end inside release's wait).
 # A race run whose schedule must reach the race is also checked against the model of main before the fix, which must
 # refuse it (20) at that step: a run that main's model allows never got to the race. (20, N) pins the refusal to the
 # run's line N, the race step itself, so a run refused earlier for another reason does not pass for it.
@@ -142,10 +141,6 @@ RUST_TRACES = [
     # TurnEnds1 comes inside release's wait for the interrupted turn, before Park1.
     ("CodexReleaseHost", "interrupt-ends", 1, {"CodexReleaseHost.cfg": 0}),
     ("CodexReleaseHost", "interrupt-timeout", 0, {"CodexReleaseHost.cfg": 0}),
-    ("AcpHostLifecycle", "normal", 1, {"AcpHostLifecycle.cfg": 0}),
-    ("AcpHostLifecycle", "configure-race", 2, {"AcpHostLifecycle.cfg": 0}),
-    ("AcpHostLifecycle", "cancel-answered", 1, {"AcpHostLifecycle.cfg": 0, "AcpHostLifecycle.broken.cfg": (20, 6)}),
-    ("AcpHostLifecycle", "cancel-stuck", 1, {"AcpHostLifecycle.cfg": 0}),
     ("RunnerUpdateDrain", "normal", 0, {"RunnerUpdateDrain.cfg": 0}),
     ("RunnerUpdateDrain", "decide-race", 0, {"RunnerUpdateDrain.cfg": 0, "RunnerUpdateDrain.broken.cfg": (20, 6)}),
     ("RunnerUpdateDrain", "drain", 0, {"RunnerUpdateDrain.cfg": 0}),

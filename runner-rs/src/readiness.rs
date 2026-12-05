@@ -1,6 +1,6 @@
 //! What the heartbeat says about this computer (`runtime_readiness`, `preflight` and `readiness` in
 //! the old Python runner). Only the checks the chat path needs: runtime install, version, sign-in and models for
-//! Claude, Codex, the Gemini CLI, Antigravity, Pi, Cursor and Grok Build, and per bot its repository, AGENT.md and bot.yaml. The server gates claims on these rows.
+//! Claude, Codex, Antigravity and Pi, and per bot its repository, AGENT.md and bot.yaml. The server gates claims on these rows.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -376,15 +376,6 @@ async fn sign_in_state(
                 "unknown",
                 "Authentication cannot be checked without starting the runtime".into(),
             )
-        }
-        "file" => {
-            // The host's login file in the config folder its turns run with.
-            let file_env = env.cloned().unwrap_or_else(crate::env::process_environment);
-            return match crate::hosts::file_signed_in(runtime, &file_env) {
-                Some(true) => ("ready", crate::hosts::file_sign_in_detail(runtime, &file_env).map(String::from).unwrap_or_else(|| status.ready_detail.clone())),
-                None => ("failed", format!("{name} sign-in could not be checked (its login data is unreadable or unrecognized)")),
-                Some(false) => ("missing", missing),
-            };
         }
         _ => {}
     }
@@ -924,7 +915,7 @@ pub async fn preflight(
     computer_logins: bool,
 ) -> Vec<Map<String, Value>> {
     let mut rows = vec![];
-    let grants = crate::hosts::gemini::grant_names();
+    let grants = crate::hosts::grants::grant_names();
     for entry in assignments {
         let bot = text_of(&entry["bot"]);
         let expected = &entry["config"];
@@ -1009,7 +1000,7 @@ pub async fn preflight(
                 || (caps.api_key_in_turn
                     && crate::harness_tools::api_key_env(&runtime)
                         .iter()
-                        .any(|key| crate::hosts::gemini::has_grant(&bot, key)));
+                        .any(|key| crate::hosts::grants::has_grant(&bot, key)));
             if caps.repo_permission_lint && harness_runs {
                 warnings.extend(crate::readiness_extra::deny_warnings(&path));
             }
@@ -1079,7 +1070,7 @@ pub async fn preflight(
             && !(caps.api_key_in_turn
                 && crate::harness_tools::api_key_env(&runtime)
                     .iter()
-                    .any(|key| crate::hosts::gemini::has_grant(&bot, key)))
+                    .any(|key| crate::hosts::grants::has_grant(&bot, key)))
         {
             // A turn's explicit credential grant is independent of its computer's stored subscription login.
             let d = text_of(&status["detail"]);
@@ -1931,21 +1922,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_key_runtime_is_ready_per_bot_by_its_own_grant() {
-        use crate::hosts::gemini::set_credential_names;
-        let config = checkouts(&["has-key", "no-key", "gateway", "g-key", "g-none"]);
+        use crate::hosts::grants::set_credential_names;
+        let config = checkouts(&["has-key", "no-key", "gateway"]);
         let pi_bots = [
             json!({"bot": "has-key", "config": {"runtime": "pi", "harness": "pi", "model": "kimi-k3"}}),
             json!({"bot": "no-key", "config": {"runtime": "pi", "harness": "pi", "model": "kimi-k3"}}),
             json!({"bot": "gateway", "config": {"runtime": "pi", "harness": "pi", "model": "tico-medium-1.0"}}),
         ];
-        let gemini_bots = [
-            json!({"bot": "g-key", "config": {"runtime": "gemini", "harness": "gemini", "model": "gemini-3.7-flash"}}),
-            json!({"bot": "g-none", "config": {"runtime": "gemini", "harness": "gemini", "model": "gemini-3.7-flash"}}),
-        ];
-        // The grants the server sent: one pi bot holds its OpenRouter key, one Gemini bot its Gemini key.
-        set_credential_names(
-            &json!({"has-key": ["OPENROUTER_API_KEY"], "g-key": ["GEMINI_API_KEY"]}),
-        );
+        // The grants the server sent: one pi bot holds its OpenRouter key.
+        set_credential_names(&json!({"has-key": ["OPENROUTER_API_KEY"]}));
         // One bot without its key marks the runtime missing, yet only that bot is not ready.
         // The Tico model needs no key of its own.
         assert_eq!(crate::hosts::bot_key_sign_in("pi", &pi_bots).0, "missing");
@@ -1966,28 +1951,12 @@ mod tests {
             (gateway["ready"].clone(), gateway["problems"].clone()),
             (json!(true), json!([]))
         );
-        // The same for Gemini CLI bots.
-        assert_eq!(
-            crate::hosts::bot_key_sign_in("gemini", &gemini_bots).0,
-            "missing"
-        );
-        let rows = bot_rows(&config, &gemini_bots, "gemini").await;
-        let (g_key, g_none) = (row_of(&rows, "g-key"), row_of(&rows, "g-none"));
-        assert_eq!(
-            (g_key["ready"].clone(), g_key["problems"].clone()),
-            (json!(true), json!([]))
-        );
-        assert_eq!(g_none["ready"], json!(false));
-        assert_eq!(g_none["problems"], json!(["Gemini API key required"]));
-        // Once every bot holds its key, the runtimes and every bot are ready.
+        // Once every bot holds its key, the runtime and every bot are ready.
         set_credential_names(&json!({
-            "has-key": ["OPENROUTER_API_KEY"], "no-key": ["OPENROUTER_API_KEY"],
-            "g-key": ["GEMINI_API_KEY"], "g-none": ["GEMINI_API_KEY"]
+            "has-key": ["OPENROUTER_API_KEY"], "no-key": ["OPENROUTER_API_KEY"]
         }));
         assert_eq!(crate::hosts::bot_key_sign_in("pi", &pi_bots).0, "ready");
-        let pi_rows = bot_rows(&config, &pi_bots, "pi").await;
-        let gemini_rows = bot_rows(&config, &gemini_bots, "gemini").await;
-        for row in pi_rows.iter().chain(gemini_rows.iter()) {
+        for row in bot_rows(&config, &pi_bots, "pi").await.iter() {
             assert_eq!(
                 (row["ready"].clone(), row["problems"].clone()),
                 (json!(true), json!([])),

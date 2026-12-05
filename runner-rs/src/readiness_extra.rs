@@ -52,7 +52,7 @@ pub async fn fetch_grants(client: &Client) {
     let Ok(reply) = client.get("runner-credential-grants").await else {
         return;
     };
-    crate::hosts::gemini::set_credential_names(&reply["bots"]);
+    crate::hosts::grants::set_credential_names(&reply["bots"]);
     let mut rows = HashMap::new();
     for (bot, names) in reply["bots"].as_object().into_iter().flatten() {
         rows.insert(

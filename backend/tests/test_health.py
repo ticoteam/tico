@@ -637,8 +637,8 @@ def test_a_chat_waiting_on_its_own_model_sign_in_says_so_and_other_waits_keep_th
 
 
 def test_an_antigravity_bot_is_not_told_to_sign_in_to_gemini_cli(environment):
-    """The sign-in hint and Health's stuck check judge the bot's own runtime, not its provider's default: an Antigravity
-    bot of a company on Gemini, on a computer where the Gemini sign-in is missing, keeps its own reason and gets no
+    """The sign-in hint and Health's stuck check judge the bot's own runtime: an Antigravity bot of a company on Google,
+    on a computer whose older runner still reports the retired Gemini CLI signed out, keeps its own reason and gets no
     Gemini sign-in fix."""
     import json
 
@@ -648,7 +648,7 @@ def test_an_antigravity_bot_is_not_told_to_sign_in_to_gemini_cli(environment):
         api.put(
             "/api/v2/providers",
             headers=signed_in(),
-            json={"enabled": ["google"], "runtime": "gemini", "expected_revision": revision},
+            json={"enabled": ["google"], "runtime": "antigravity", "expected_revision": revision},
         ).status_code
         == 200
     )

@@ -183,7 +183,7 @@ only active bots and humans, and is checked and capped like any bot when it writ
 
 | | A bot on a computer | A Hermes bot |
 |---|---|---|
-| Harness | `openai`, `claude`, `gemini`, `antigravity`, `grok`, `pi` | `hermes` (or `openclaw`, [the same](openclaw-agents.md)) |
+| Harness | `openai`, `claude`, `antigravity`, `pi` | `hermes` (or `openclaw`, [the same](openclaw-agents.md)) |
 | Model and effort | chosen in Settings | the profile's own, reported by the heartbeat |
 | Where it runs | a computer, chosen in Settings | wherever the profile lives; not tracked |
 | Credential | a 90 s lease per run | one standing credential per bot, made in Settings and revocable there |

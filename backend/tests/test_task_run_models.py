@@ -25,7 +25,7 @@ SONNET_RAN = {
     "effort": "high",
     "billing": "api",
 }
-GROK = {"model": "grok-4.6", "effort": "low", "harness": "grok"}
+NEON = {"model": "gemini-4-neon", "effort": "low", "harness": "antigravity"}
 
 
 def filed(api, title, owner="ops"):
@@ -56,8 +56,8 @@ def test_a_task_runs_on_its_own_model_and_the_bots_other_tasks_keep_theirs(api):
 def test_a_tasks_own_model_that_cannot_run_falls_back_to_the_bots_model_and_says_so(api):
     machine = ops_on_sonnet(api)
     mine = filed(api, "Index the docs")
-    own_model(api, mine["id"], GROK)
-    heartbeat(api, machine, grok="missing")
+    own_model(api, mine["id"], NEON)
+    heartbeat(api, machine, antigravity="missing")
     turn = claim(api, machine)
     assert turn is not None, "never held for the task's own model"
     assert turn["config"]["model"] == "claude-sonnet-5-5"
@@ -65,7 +65,7 @@ def test_a_tasks_own_model_that_cannot_run_falls_back_to_the_bots_model_and_says
     ran = get(api, "tasks/" + mine["id"])["runs"][0]["ran_on"]
     assert ran["segments"][0]["model"] == "claude-sonnet-5-5"
     assert ran["task_model"]["source"] == "fallback"
-    assert "grok-4.6" in ran["task_model"]["note"] and "could not run" in ran["task_model"]["note"]
+    assert "gemini-4-neon" in ran["task_model"]["note"] and "could not run" in ran["task_model"]["note"]
 
 
 def test_a_check_subtask_keeps_its_check_model_over_the_tasks_own_model(api):
@@ -85,7 +85,7 @@ def test_a_check_subtask_keeps_its_check_model_over_the_tasks_own_model(api):
                 "owner": "ops",
                 "title": "Review PR 700 with another model",
                 "body": "Read it.",
-                "check_model": "grok",
+                "check_model": "antigravity",
                 "check_role": "review",
                 "parent": parent["id"],
             },
@@ -97,10 +97,15 @@ def test_a_check_subtask_keeps_its_check_model_over_the_tasks_own_model(api):
     sub = made["sub"]
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    assert (check["config"]["runtime"], check["config"]["model"]) == ("grok", "grok-4.6")
-    finish(api, machine, check, {"model": "grok-4.6", "runtime": "grok", "harness": "grok", "effort": "high"})
+    assert (check["config"]["runtime"], check["config"]["model"]) == ("antigravity", "gemini-4-neon")
+    finish(
+        api,
+        machine,
+        check,
+        {"model": "gemini-4-neon", "runtime": "antigravity", "harness": "antigravity", "effort": "high"},
+    )
     ran = get(api, "tasks/" + sub["id"])["runs"][0]["ran_on"]
-    assert ran["segments"][0]["model"] == "grok-4.6" and ran["task_model"]["source"] == "check"
+    assert ran["segments"][0]["model"] == "gemini-4-neon" and ran["task_model"]["source"] == "check"
 
 
 def test_only_whoever_may_change_the_bots_model_may_set_a_tasks_and_a_bot_never_does(api):
@@ -348,8 +353,8 @@ def test_a_tasks_own_model_falling_back_to_the_bots_task_model_starts_a_side_ses
     machine = ops_on_sonnet(api)
     set_task_model(api, HAIKU)
     mine = filed(api, "Index the docs")
-    own_model(api, mine["id"], GROK)
-    heartbeat(api, machine, grok="missing")
+    own_model(api, mine["id"], NEON)
+    heartbeat(api, machine, antigravity="missing")
     turn = claim(api, machine)
     assert (turn["config"]["model"], turn["config"]["reasoning_effort"]) == ("claude-haiku-5-5", "low")
     # The runner resumes its thread for a runtime unless the turn is marked a fallback: this one ran on another
@@ -357,7 +362,7 @@ def test_a_tasks_own_model_falling_back_to_the_bots_task_model_starts_a_side_ses
     assert turn["config"]["task_model_fallback"] is True
     finish(api, machine, turn, HAIKU_RAN)
     ran = get(api, "tasks/" + mine["id"])["runs"][0]["ran_on"]
-    assert ran["task_model"]["source"] == "fallback" and "grok-4.6" in ran["task_model"]["note"]
+    assert ran["task_model"]["source"] == "fallback" and "gemini-4-neon" in ran["task_model"]["note"]
 
 
 def test_a_routine_step_without_an_effort_runs_at_its_models_default_effort(api):

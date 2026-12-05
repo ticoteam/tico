@@ -413,7 +413,7 @@ def tool_reporting(api, bot='ops'):
 
     with api.app.state.store.transaction() as c:
         config = BS.read(c, bot)
-        config['runtime'] = 'gemini'
+        config.update(runtime='antigravity', harness='antigravity', model='gemini-4-neon')
         BS.write(c, bot, config)
 
 

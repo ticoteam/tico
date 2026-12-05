@@ -35,7 +35,7 @@ def worker(api):
 
 def use_runtime(c, runtime):
     config = {**bot_settings.read(c, runs.BOT), "runtime": runtime, "harness": runtime}
-    if runtime == "gemini":
+    if runtime == "pi":
         config["model"] = next(row["id"] for row in providers.MODEL_CATALOG if runtime in row["harnesses"])
     bot_settings.write(c, runs.BOT, config)
 
@@ -148,7 +148,9 @@ def test_relationship_vault_delivers_only_the_workers_model_grants(api):
         entity = entities.upsert(c, owner.actor, "organization", name="North", match={})["id"]
         wake = runs.enqueue(c, auth, owner, entity, "Summarize")
 
-    model_key = create_credential(api, name="Gemini model key", env="GEMINI_API_KEY", secret="synthetic-model-key")
+    model_key = create_credential(
+        api, name="OpenRouter model key", env="OPENROUTER_API_KEY", secret="synthetic-model-key"
+    )
     tool_key = create_credential(api)
     sponsor_key = create_credential(api, name="Sponsor model key", env="GOOGLE_API_KEY", secret="synthetic-sponsor-key")
     for credential, subject in ((model_key, runs.ACTOR), (tool_key, runs.ACTOR), (sponsor_key, owner.actor)):
@@ -156,16 +158,16 @@ def test_relationship_vault_delivers_only_the_workers_model_grants(api):
 
     machine = worker(api)
     grants = get(api, "runner-credential-grants", machine["token"])["bots"]
-    assert grants[runs.BOT] == ["GEMINI_API_KEY"]
+    assert grants[runs.BOT] == ["OPENROUTER_API_KEY"]
     heartbeat(api, machine, runtime="claude")
     with store.transaction() as c:
-        use_runtime(c, "gemini")
+        use_runtime(c, "pi")
     assert_queued(api, machine, wake, "readiness_unknown")
-    heartbeat(api, machine, runtime="gemini", harness="antigravity")
+    heartbeat(api, machine, runtime="pi", harness="antigravity")
     assert_queued(api, machine, wake, "readiness_unknown")
-    heartbeat(api, machine, runtime="gemini", turn_user="bot")
+    heartbeat(api, machine, runtime="pi", turn_user="bot")
     attempt = claim(api, machine, runs.BOT)
-    assert attempt["config"]["runtime"] == "gemini"
+    assert attempt["config"]["runtime"] == "pi"
     assert attempt["credential_vault"] is True
     data = get(api, "credential-runtime", attempt["token"])
     assert set(data) == {"credentials"}
@@ -174,8 +176,8 @@ def test_relationship_vault_delivers_only_the_workers_model_grants(api):
     post(api, f"credentials/{tool_key['id']}/reveal", {}, token=attempt["token"], expected=403)
 
 
-@pytest.mark.parametrize("runtime,key_env", [("gemini", "GEMINI_API_KEY"), ("pi", "OPENROUTER_API_KEY")])
-def test_relationship_claim_waits_for_a_revoked_model_key(api, runtime, key_env):
+def test_relationship_claim_waits_for_a_revoked_model_key(api):
+    runtime, key_env = "pi", "OPENROUTER_API_KEY"
     setup_credentials(api)
     store, auth = api.app.state.store, api.app.state.auth
     with store.transaction() as c:

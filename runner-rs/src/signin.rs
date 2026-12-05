@@ -52,7 +52,7 @@ pub struct Rejection {
 type RefusalKey = (String, String, String, String);
 
 /// Whether `runtime` signs each bot in with that bot's own key grant (its manifest's `sign_in_status.check` is
-/// "bot-key", pi and the Gemini CLI). A provider's refusal of such a key is that bot's, not the runtime's.
+/// "bot-key", as pi's is). A provider's refusal of such a key is that bot's, not the runtime's.
 pub fn bot_keyed(runtime: &str) -> bool {
     crate::harness_tools::caps(runtime).sign_in_status.check == "bot-key"
 }
@@ -931,13 +931,11 @@ mod tests {
 
     #[test]
     fn a_refused_bot_key_stops_only_that_bot_on_a_bot_keyed_runtime() {
-        // pi and the Gemini CLI sign each bot in with its own key grant: one bot's refused key says nothing about the
-        // others', and the runtime's own row (no bot) is not refused.
+        // pi signs each bot in with its own key grant: one bot's refused key says nothing about the others', and the
+        // runtime's own row (no bot) is not refused.
         let dir = projects();
         let sign = SignIn::new(&dir);
-        assert!(
-            bot_keyed("pi") && bot_keyed("gemini") && !bot_keyed("claude") && !bot_keyed("codex")
-        );
+        assert!(bot_keyed("pi") && !bot_keyed("claude") && !bot_keyed("codex"));
         sign.reject("pi", "401 invalid OPENROUTER_API_KEY", None, "signin-alpha");
         assert!(sign.rejection("pi", None, "signin-alpha").is_some());
         assert!(sign.rejection("pi", None, "signin-beta").is_none());

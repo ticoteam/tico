@@ -48,31 +48,9 @@ PROVIDERS = (
     {
         "id": "google",
         "label": "Google",
-        "runtime": "gemini",
-        "runtimes": ("gemini", "antigravity"),
-        "harness": "gemini-cli",
-        "detail": "Gemini CLI, with a Gemini API key in the bot's secrets",
-    },
-    {
-        "id": "xai",
-        "label": "xAI",
-        "runtime": "grok",
-        "harness": "grok",
-        "detail": "Grok Build, xAI's own CLI, signed in with a Grok subscription or an xAI API key",
-    },
-    {
-        "id": "cursor",
-        "label": "Cursor",
-        "runtime": "cursor",
-        "harness": "cursor-agent",
-        "detail": "Cursor's agent CLI, signed in with a Cursor subscription or a CURSOR_API_KEY",
-    },
-    {
-        "id": "github",
-        "label": "GitHub Copilot",
-        "runtime": "copilot",
-        "harness": "copilot",
-        "detail": "GitHub's Copilot CLI, with each bot's own GitHub token (COPILOT_GITHUB_TOKEN) in its secrets",
+        "runtime": "antigravity",
+        "harness": "antigravity",
+        "detail": "Antigravity, Google's agent CLI, signed in with a Google account",
     },
     {
         "id": "deepseek",
@@ -144,7 +122,7 @@ MODEL_KEYS = {
 CATCH_ALL_RUNTIME = next(row["runtime"] for row in PROVIDERS if row.get("catch_all"))
 MODEL_KEY_NAMES = frozenset(name for names in MODEL_KEYS.values() for name in names)
 # Every variable any runtime's CLI reads a model key from, whether computers sign in with it or a bot is granted it
-# (Gemini, pi through OpenRouter, Grok). A key under one of these names is a model key, never a tool's.
+# (pi through OpenRouter). A key under one of these names is a model key, never a tool's.
 RUNTIME_KEY_NAMES = frozenset(
     name for row in manifests.load().values() for name in row["capabilities"].get("api_key_env") or ()
 )
@@ -254,16 +232,6 @@ MODEL_CATALOG = tuple(
             "deprecated": True,
         },
         {
-            "id": "grok-4.6",
-            "context_tokens": 500_000,
-            "label": "grok 4.6",
-            "runtime": "grok",
-            "provider": "xai",
-            "recommended": True,
-            "efforts": ("low", "medium", "high", "xhigh"),
-            "default_effort": "high",
-        },
-        {
             "id": "gemini-4-neon",
             "context_tokens": 1_048_576,
             "label": "gemini 4 neon",
@@ -280,15 +248,6 @@ MODEL_CATALOG = tuple(
             "runtime": "antigravity",
             "provider": "google",
             "efforts": ("low", "medium", "high", "xhigh"),
-            "default_effort": "high",
-        },
-        {
-            "id": "gemini-3.8-flash",
-            "context_tokens": 1_048_576,
-            "label": "gemini 3.8 flash",
-            "runtime": "gemini",
-            "provider": "google",
-            "efforts": ("low", "medium", "high"),
             "default_effort": "high",
         },
         {
@@ -430,26 +389,6 @@ MODEL_CATALOG = tuple(
             "provider": "anthropic",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
-        },
-        # Cursor picks the model itself on `auto`; any other model it offers is named in the bot's config.
-        {
-            "id": "cursor-auto",
-            "label": "cursor auto",
-            "runtime": "cursor",
-            "provider": "cursor",
-            "recommended": True,
-            "efforts": ("as-configured",),
-            "default_effort": "as-configured",
-        },
-        # Copilot picks the model itself on `auto`; any other model the account offers is named in the bot's config.
-        {
-            "id": "copilot-auto",
-            "label": "copilot auto",
-            "runtime": "copilot",
-            "provider": "github",
-            "recommended": True,
-            "efforts": ("as-configured",),
-            "default_effort": "as-configured",
         },
         # Models with no CLI of their own run on pi through OpenRouter (runner-rs/src/hosts/pi.rs maps each
         # id here to its OpenRouter id). The `openrouter` provider serves all of them.
@@ -686,7 +625,8 @@ def with_compact_default(config):
 #              272000 of $2.00 in / $0.10 cached / $7.50 out per 1M. A citation only: it changes no rate here.
 #              gpt-6.2-sol ($2 / $0.10 / $10) and gpt-6.2-astra ($8 / $0.40 / $40) read 2026-11-17 from their
 #              model pages (short context; long-context rates, as for gpt-6.1-sol and gpt-6-astra, are not modelled)
-#   Google     ai.google.dev/gemini-api/docs/pricing (paid standard; $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01)
+#   Google     ai.google.dev/gemini-api/docs/pricing (paid standard): gemini-4-neon $3 / $0.15 / $15, gemini-4-hydrogen
+#              $1.50 / $0.075 / $7.50; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
 #   xAI        docs.x.ai/developers/models (prompts under 200k)
 #   pi models  OpenRouter's public model list, openrouter.ai/api/v1/models (what the pi runtime is billed)
 #              minimax-m3.1-flash (2026-11-19, ticoteam/tico-services#377): $0.15 in / $0.015 cached /
@@ -745,8 +685,10 @@ PRICES = _Priced(
         "gpt-5.6-sol": (4.0, 0.40, 20.0),
         "gpt-5.6-terra": (2.0, 0.20, 12.0),
         "gpt-5.6-luna": (0.20, 0.02, 1.20),
-        "gemini-3.8-flash": (0.75, 0.075, 3.75),
-        "grok-4.6": (2.0, 0.50, 6.0),
+        "gemini-4-neon": (3.0, 0.15, 15.0),
+        "gemini-4-hydrogen": (1.5, 0.075, 7.5),
+        "gemini-3.8-flash": (0.75, 0.075, 3.75),  # retired with the Gemini CLI: priced for runs already on it
+        "grok-4.6": (2.0, 0.50, 6.0),  # retired with Grok Build: priced for runs already on it
         "deepseek-v4.1-flash": (0.30, 0.006, 1.20),
         "deepseek-v4-pro": (0.955, 0.080, 1.911),
         "kimi-k3": (3.0, 0.30, 15.0),
@@ -1004,10 +946,25 @@ def complete_choice(enabled, runtime="", model="", kept=""):
 
 
 # ----------------------------------------------------------------------------- stored choice
-# Muse Code's models, retired with its runtime (harnesses.RETIRED_RUNTIMES). A company default saved or seeded on one
-# reads as no default, so its bots follow the first enabled provider's recommended model instead of a runtime no
-# computer can start.
-RETIRED_MODELS = frozenset({"muse-spark-1.3", "muse-wonder-1.0", "muse-wonder-full-1.0"})
+# The models of the retired runtimes (harnesses.RETIRED_RUNTIMES): Muse Code's, the Gemini CLI's Flash, Grok Build's and
+# Cursor's and Copilot's `auto`. A company default saved or seeded on one reads as no default, so its bots follow the
+# first enabled provider's recommended model instead of a runtime no computer can start.
+RETIRED_MODELS = frozenset(
+    {
+        "muse-spark-1.3",
+        "muse-wonder-1.0",
+        "muse-wonder-full-1.0",
+        "gemini-3.8-flash",
+        "grok-4.6",
+        "cursor-auto",
+        "copilot-auto",
+    }
+)
+
+
+# Providers whose only CLI was retired (Grok Build, Cursor, GitHub Copilot). A saved enabled list drops them as it reads
+# (`load`), and so does the environment's first-boot seed, so an old `TICO_ENABLED_PROVIDERS` never stops the server.
+RETIRED_PROVIDERS = frozenset({"xai", "cursor", "github"})
 
 
 def retired_default(runtime, model):
@@ -1053,7 +1010,9 @@ def current_entry(entry):
 
 def env_seed(settings):
     """What the environment asks for on first boot; empty when it asks for nothing."""
-    enabled = normalize_enabled(getattr(settings, "enabled_providers", ()))
+    asked = getattr(settings, "enabled_providers", ())
+    items = asked.split(",") if isinstance(asked, str) else list(asked or ())
+    enabled = normalize_enabled([item for item in items if str(item).strip().lower() not in RETIRED_PROVIDERS])
     runtime, model = getattr(settings, "default_runtime", ""), getattr(settings, "default_model", "")
     if retired_default(runtime, model):
         runtime, model = "", ""
@@ -1280,7 +1239,7 @@ def _check_row(choice, record):
     runtime, model = text.split(":", 1) if ":" in text else ("", text) if text in MODEL_BY_ID else (text, "")
     runtime, model = runtime.strip(), model.strip()
     if not runtime and not model or ":" in text and not (runtime and model):
-        raise ProviderError("check_model", f"Check model {text!r}: name a runtime such as grok, or runtime:model", 422)
+        raise ProviderError("check_model", f"Check model {text!r}: name a runtime such as codex, or runtime:model", 422)
     if (
         runtime
         and not model
@@ -1487,7 +1446,7 @@ def wanted_runtimes(record):
 
 def default_runtime(record):
     """The one runtime a computer with no bots installs and is signed in on first: the company's default, else the
-    first of its providers' own runtimes by name (a provider's other CLIs, like Google's Antigravity, never win it).
+    first of its providers' own runtimes by name.
     Empty before a provider is chosen."""
     if record["runtime"]:
         return record["runtime"]

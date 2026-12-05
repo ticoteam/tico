@@ -255,13 +255,13 @@ def test_a_tico_check_waits_on_the_gateways_hold_and_takes_its_one_probe(api, mo
     gateway_env(api, monkeypatch)
     at(monkeypatch, HIT)
     machine, parent, turn = parent_turn(api)
-    company(api, "anthropic", "xai", "tico")
+    company(api, "anthropic", "google", "tico")
     report = {
         "schema_version": 1,
         "isolated": True,
         "runtimes": {
             "claude": {"installed": True, "authenticated": "ready"},
-            "grok": {"installed": True, "authenticated": "ready"},
+            "antigravity": {"installed": True, "authenticated": "ready"},
             "pi": {"installed": True, "authenticated": "ready"},
         },
         "bots": {"ops": {"runtime": "claude", "ready": True}},
@@ -276,7 +276,7 @@ def test_a_tico_check_waits_on_the_gateways_hold_and_takes_its_one_probe(api, mo
                 "owner": "ops",
                 "title": f"Check part {n} with a Tico model",
                 "body": "Read the plan.",
-                "check_model": "grok",
+                "check_model": "antigravity",
                 "parent": parent["id"],
             },
             turn["token"],

@@ -3,7 +3,7 @@
 //!
 //! A header may use only its entry's own `env` variable as a `${VAR}` placeholder, filled only from what this
 //! bot was granted for the run; a server whose variable is not granted is left out and named, never sent half
-//! configured. Where the harness reads `${VAR}` itself (Claude Code, Gemini CLI, Codex's env headers) the
+//! configured. Where the harness reads `${VAR}` itself (Claude Code, Codex's env headers) the
 //! placeholder goes through untouched, so no value lands on a command line or in a file.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -598,7 +598,7 @@ pub fn pi_config(servers: &[Value]) -> Map<String, Value> {
     out
 }
 
-/// ACP `mcpServers` for `session/new`, `session/load` and `session/resume` (hosts/acp_host.rs, Antigravity): headers
+/// ACP `mcpServers` for Antigravity's `session/new`, `session/load` and `session/resume` (hosts/antigravity.rs): headers
 /// resolved, since ACP has no placeholders.
 pub fn acp_config(servers: &[Value], env: &Env) -> Vec<Value> {
     servers

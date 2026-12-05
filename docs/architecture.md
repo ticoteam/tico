@@ -25,7 +25,7 @@ starts the conversation.
   | runner    |        | tico-     |       | tico-     |    one-time code
   | (native)  |        | runner    |       | runner    |
   +-----------+        +-----------+       +-----------+
-   harnesses (Codex, Claude Code, Gemini CLI, Grok, catch-all),
+   harnesses (Codex, Claude Code, Antigravity, catch-all),
    local model logins, bot repos, granted run credentials
         |                              |
         v                              v

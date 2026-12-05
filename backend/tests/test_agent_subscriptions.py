@@ -44,7 +44,7 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
     plan = add(api)["id"]
     old_key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
     exact = add(api, "codex_login", codex_file(), name="Exact plan")["id"]
-    orphan = add(api, "cursor_key", "csr-acme-fake-test-key-123456")["id"]
+    orphan = add(api, "openai_key", "sk-acme-orphan-test-key-123456")["id"]
     lost = add(api, name="Former member's plan")["id"]
     with api.app.state.store.transaction() as c:
         c.execute("DROP TABLE agent_subscriptions")
@@ -56,7 +56,10 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
         # A kept vault key follows the computer, with a per-agent grant taking precedence.
         secret(c, "box-key", "OPENAI_API_KEY", "human:ana")
         c.execute("UPDATE model_subscriptions SET credential_id=?,owner_id='' WHERE id=?", ("box-key", old_key))
-        c.execute("UPDATE model_subscriptions SET added_by='bot:ops',owner_id='' WHERE id=?", (orphan,))
+        # A key saved for Cursor, retired since.
+        c.execute(
+            "UPDATE model_subscriptions SET kind='cursor_key',added_by='bot:ops',owner_id='' WHERE id=?", (orphan,)
+        )
         MS._set(c, box["runner_id"], "claude", "", "human:ana", "human:ana")
         MS._set(c, box["runner_id"], "codex", old_key, "human:ana")
         MS._set(c, signed_out["runner_id"], "claude", plan, "human:ana")
@@ -103,8 +106,7 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
         other = paid_by.picks(c, coworker)
         assert other["codex"]["kind"] == "key" and other["codex"]["subscription_id"] == old_key
         assert MS.row(c, old_key)["owner_id"] == "human:ana"
-        assert MS.row(c, orphan)["owner_id"] == ""
-        assert other["cursor"]["subscription_id"] == orphan
+        assert MS.row(c, orphan) is None and "cursor" not in other
         selected = paid_by.picks(c, out)
         assert "claude" not in selected and MS.row(c, lost)
         assert MS.row(c, plan)["owner_id"] == "human:ana"

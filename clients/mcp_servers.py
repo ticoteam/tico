@@ -12,7 +12,7 @@ The only placeholder a header may use is that entry's own `env` variable (`acces
 it is filled only from the environment of this bot's run: what its own secrets, a credential profile and a
 grant from the credential vault put there. Nothing else of the runner's environment is ever read into a
 header. A server whose variable is not in the run is left out and named in `problems`, never sent half
-configured. Where a harness reads `${VAR}` itself (Claude Code, Gemini CLI, Codex's env-based headers) the
+configured. Where a harness reads `${VAR}` itself (Claude Code, Codex's env-based headers) the
 placeholder goes through untouched, so no value is written to a file or a command line.
 
 Pure stdlib, like the rest of clients/.
