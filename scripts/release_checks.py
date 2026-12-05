@@ -523,6 +523,15 @@ def bin_shards(counts, timings, total):
     return groups, loads, unrecorded
 
 
+def slowest_first(files):
+    """A shard's files, the most recorded release seconds first (unrecorded ones last, by name): pytest collects them in
+    this order and xdist hands tests out in collection order, so a file holding a two-minute test starts it at once
+    instead of last, when it would hold the shard's other workers idle (v0.6.457: a 176 s test ran a 1,086 s shard
+    for 425 s on 4 workers). The same tests run; only their order changes."""
+    timings = recorded_timings('release')
+    return sorted(files, key=lambda name: (-timings.get(name, 0.0), name))
+
+
 def recorded_timings(kind):
     """{test file: seconds} recorded for `kind`; empty when the file or kind is missing (shards then balance by
     test count)."""
@@ -775,7 +784,7 @@ def release(args):
             missing = [b for b in NATIVE_BINARIES if not (ROOT / b).exists()]
             if missing and native_test_files(files):
                 raise RuntimeError(f'python shard {shard[0]} has native tests but no release binaries: {missing}')
-            python_cmd += files
+            python_cmd += slowest_first(files)
             name = f'python-{shard[0]}-of-{shard[1]}'
         checks.append(Check(name, python_cmd, logs, test_env, tests=True))
     if runs('product') and built:

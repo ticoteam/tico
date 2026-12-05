@@ -1,29 +1,8 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { BarChart, Funnel, LineChart, Sparkline } from './Chart';
+import { BarChart, LineChart, Sparkline } from './Chart';
 
 describe('Chart', () => {
-  it('draws a funnel whose bars are a share of the first step, with figures in the tabular class', () => {
-    render(
-      <Funnel
-        label="Funnel"
-        steps={[
-          { name: 'Visits', count: 10000 },
-          { name: 'Carts', count: 8420 },
-          { name: 'Orders', count: 322 },
-          { name: 'Reorders', count: 0 },
-        ]}
-      />,
-    );
-    const items = within(screen.getByRole('list', { name: 'Funnel' })).getAllByRole('listitem');
-    const widths = items.map((it) => (it.querySelector('.hbar-track i') as HTMLElement).style.getPropertyValue('--w'));
-    expect(widths).toEqual(['100.0%', '84.2%', '3.2%', '0.0%']);
-    const fig = within(items[1]!).getByText('8,420');
-    expect(fig.className).toBe('row-fig');
-    expect(within(items[2]!).getByText('4%').className).toBe('count');
-    expect(within(items[3]!).getByText('0').className).toBe('row-fig');
-  });
-
   it('draws bars in greys with the last one now and named', () => {
     render(
       <BarChart

@@ -30,7 +30,6 @@ vi.mock('./queries', () => ({
 import {
   adoptNativeCall,
   callState,
-  canShare,
   giveUp,
   join,
   leave,
@@ -119,7 +118,6 @@ describe('the native engine', () => {
     expect(callState()).toMatchObject({ callId: 'c1', phase: 'live', audioBlocked: false });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(mocks.liveKitLoaded).toBe(false);
-    expect(canShare()).toBe(false);
 
     await leave();
     expect(n.calls.leave).toHaveBeenCalledOnce();

@@ -5,7 +5,7 @@ run files is private unless it asks for company-visible. Fictional people only: 
 """
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend import threads
+from backend import limits, threads
 from backend.store import H
 from backend.tests.helpers.api import headers, runner
 from backend.tests.helpers.thread_api import new_thread, say  # noqa: F401
@@ -301,6 +301,10 @@ def test_a_private_run_writes_on_every_route_into_a_company_thread(api):
 
 def test_a_private_run_files_subtasks_with_the_requested_privacy(api):
     row, attempt = private_run(api)
+    # Four bot tasks for Ana here, over her task.for_person limit (3 an hour): this test is about privacy, not pace.
+    with api.app.state.store.transaction() as c:
+        for window in ("hr", "day"):
+            limits.set_override(c, "person:ana", "task.for_person", window, 0, "human:ben")
     ask = {"title": "Check the vendor terms", "body": "Read the terms and say what they cost."}
     # `private: true`: the assignee reads it, the rest of the company does not.
     child = api.post(

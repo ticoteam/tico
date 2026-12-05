@@ -2368,3 +2368,4 @@ def test_a_cancelled_web_journeys_job_is_its_own_failure_never_fail_fast():
     quick = {"conclusion": "cancelled", "started_at": "2026-11-25T10:00:00Z", "completed_at": "2026-11-25T10:05:00Z"}
     assert rt.fail_fast_cancelled({**quick, "name": "python-3"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys"})
+    assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys-2"})

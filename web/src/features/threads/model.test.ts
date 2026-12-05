@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksOf, byDay, conversationsOf, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
+import { asksOf, conversationsOf, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
 
 const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
 const row = (id: string, min: number, extra: Partial<Thread> = {}): Thread => ({
@@ -59,11 +59,6 @@ describe('names', () => {
       ['2', 2, ['1', '2']],
       ['3', 1, ['3']],
     ]);
-  });
-
-  it('groups updates by day, newest day first', () => {
-    const u = (id: string, day: string) => ({ id, bot: 'ops', kind: 'daily', day, created_at: `${day}T09:00:00Z` });
-    expect(byDay([u('a', '2026-01-01'), u('b', '2026-01-02')]).map((g) => g.day)).toEqual(['2026-01-02', '2026-01-01']);
   });
 });
 

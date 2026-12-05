@@ -18,6 +18,7 @@ areas its files touch.
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
 from typing import Any, Protocol
@@ -30,6 +31,9 @@ class Api(Protocol):
 PAGE = 100
 COMMIT_PAGES = 10  # a range of up to 1000 commits; a longer one is cut, and the notes say so
 LIST_PAGES = 5  # the files, reviews, comments and check runs of one pull request
+# Pull requests read side by side (about five GETs each, one after another): the train tags a candidate only after its
+# notes are built, and v0.6.457's took about a minute read one at a time. A few at once stays far from GitHub's limits.
+READERS = 4
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
 SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -257,7 +261,10 @@ def pulls_between(api: Api, base: str, head: str) -> tuple[list[Pull], bool]:
     """The merged pull requests from base (exclusive) to head, and whether the commit range was cut short."""
     commits = paged(api, "compare/%s...%s" % (base, head), key="commits", pages=COMMIT_PAGES)
     shas = {str(commit.get("sha") or "") for commit in commits}
-    loaded = [load(api, number, shas) for number in pr_numbers(commits)]
+    numbers = pr_numbers(commits)
+    with ThreadPoolExecutor(max_workers=READERS) as pool:
+        # In the commits' order; the first failure in that order is raised, as when they were read one at a time.
+        loaded = list(pool.map(lambda number: load(api, number, shas), numbers))
     pulls = [pull for pull in loaded if pull is not None]
     return pulls, len(commits) >= PAGE * COMMIT_PAGES
 

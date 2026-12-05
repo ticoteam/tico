@@ -299,26 +299,6 @@ export function updateRest(u: Update): string {
   return title < 0 ? '' : lines.slice(title + 1).join('\n').trim();
 }
 
-const dayKey = (u: Update) => u.day || u.created_at.slice(0, 10);
-/** The Monday of a day's week ("2026-01-05" for any day Jan 5 to 11). */
-const weekOf = (day: string) => {
-  const d = new Date(`${day}T12:00:00`);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
-/** Newest day (or, `week`, newest week, named by its Monday) first, each group's updates newest first. */
-export function byDay(list: Update[], week = false): { day: string; rows: Update[] }[] {
-  const days = new Map<string, Update[]>();
-  for (const u of list) {
-    const k = week ? weekOf(dayKey(u)) : dayKey(u);
-    days.set(k, [...(days.get(k) ?? []), u]);
-  }
-  return [...days.entries()]
-    .sort(([a], [b]) => (a < b ? 1 : -1))
-    .map(([day, rows]) => ({ day, rows: rows.sort((a, b) => (a.created_at < b.created_at ? 1 : -1)) }));
-}
-
 /** "Today", "Yesterday", else the weekday and date. */
 export function dayLabel(day: string, now = new Date()): string {
   const d = new Date(`${day}T12:00:00`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axis, budgetGroups, centsOf, count, funnelSteps, loudHealth, pnlRange, stepRange } from './model';
+import { axis, budgetGroups, centsOf, count, loudHealth, pnlRange, stepRange } from './model';
 import { readState } from './parts';
 import type { Budget } from './queries';
 import { panelOf, validateFinanceSearch } from './search';
@@ -24,14 +24,6 @@ describe('money model', () => {
     const { groups, spent, amount } = budgetGroups([b('a', 100, 120), b('b', 100, 80), b('c', 100, 40)], [], 50);
     expect(groups[0]!.rows.map((r) => r.flag)).toEqual(['Over', 'Ahead of pace', '']);
     expect([spent, amount]).toEqual([240, 300]);
-  });
-
-  it('builds the funnel from the headline and leaves out steps with no figure', () => {
-    expect(funnelSteps({ signups: { value: 200 }, activated_rate: { value: 0.5 }, new_customers: { value: 20 } })).toEqual([
-      { name: 'Sign-ups', count: 200 },
-      { name: 'Activated', count: 100 },
-      { name: 'New customers', count: 20 },
-    ]);
   });
 
   it('keeps only known address values', () => {

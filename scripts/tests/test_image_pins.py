@@ -114,7 +114,10 @@ def test_the_sqlite_build_keeps_debians_behaviour():
 
 def test_every_python_image_checks_its_sqlite_after_its_own_apt_installs():
     assert 'sqlite.sh install' in stage('python')
-    for name in ('runner', 'server'):
+    for image in ('runner', 'server'):
+        # Each image is its everything-but-the-binary stage (where the apt installs are) plus the binary.
+        name = f'{image}-without-binary'
+        assert re.search(rf'^FROM {name} AS ', f'FROM {stage(image)}', re.M), f'{image} must build on {name}'
         text = stage(name)
         assert re.search(r'^FROM python AS ', f'FROM {text}', re.M), f'{name} must build on the python stage'
         if 'apt-get install' in text:  # an apt upgrade could bring Debian's SQLite back; the check catches it

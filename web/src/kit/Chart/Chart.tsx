@@ -1,4 +1,3 @@
-import type { CSSProperties } from 'react';
 import './Chart.css';
 
 const f1 = (n: number) => n.toFixed(1);
@@ -197,39 +196,5 @@ export function LineChart({ points, width: W = 312, height: H = 124, target, fmt
         </text>
       )}
     </svg>
-  );
-}
-
-export type FunnelStep = { name: string; count: number };
-
-export type FunnelProps = {
-  steps: readonly FunnelStep[];
-  label: string;
-  /** Writes a count; whole numbers with separators by default. */
-  fmt?: (n: number) => string;
-};
-
-/** A funnel: each bar is its share of the first step (at least 2px), so it only narrows; the step-to-step % stays as
-    muted words (aaa-audit-a Top 3). */
-export function Funnel({ steps, label, fmt = (n) => n.toLocaleString('en-US') }: FunnelProps) {
-  const first = steps[0]?.count ?? 0;
-  return (
-    <div className="hbars is-funnel" role="list" aria-label={label}>
-      {steps.map((s, i) => {
-        const share = first > 0 ? (s.count / first) * 100 : 0;
-        const prev = steps[i - 1]?.count ?? 0;
-        const conv = i > 0 && prev > 0 ? `${Math.round((s.count / prev) * 100)}%` : '';
-        return (
-          <div key={s.name} className="hbar" role="listitem">
-            <span className="hbar-name">{s.name}</span>
-            <span className="hbar-track" aria-hidden="true">
-              <i style={{ '--w': `${f1(share)}%` } as CSSProperties} />
-            </span>
-            <span className="row-fig">{fmt(s.count)}</span>
-            <span className="count">{conv}</span>
-          </div>
-        );
-      })}
-    </div>
   );
 }

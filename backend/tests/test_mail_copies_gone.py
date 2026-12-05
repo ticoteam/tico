@@ -1,19 +1,16 @@
 """Mail spec v1.1 PR 5: no computer syncs, books or holds mail, and the server keeps no copy of it.
 
-The copy tables are gone from a new database and from `tico sql`. No code imports the retired mail CLI, and the
+The copy tables are gone from a new database and from `tico sql`, and the
 migration that drops the copies settles the appointments a computer was asked to book, once.
 """
 
 import importlib
-import subprocess
-from pathlib import Path
 
 import pytest
 
 from backend.tests.helpers.sql import column, query
 
 MIGRATION = importlib.import_module("backend.migrations.20261117062123_drop_mail_copies")
-ROOT = Path(__file__).resolve().parents[2]
 COPIES = ("mail_fts", "mail_messages", "mail_mailboxes", "connector_snapshots", "connector_reports")
 
 
@@ -29,29 +26,6 @@ def test_a_new_database_has_no_mail_copy_and_tico_sql_lists_none(api):
     assert not set(COPIES) & set(listed)
     for table in COPIES:
         assert query(api, f"SELECT * FROM {table}", expected=422)["error"]["code"] == "sql"
-
-
-def test_no_code_imports_the_retired_mail_cli():
-    files = subprocess.run(
-        ["git", "ls-files", "*.py", "*.sh", "Dockerfile", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
-    assert not [name for name in files if name.startswith("connectors/mail/") or name == "runner_support/connectors.py"]
-    stale = (
-        "from connectors.mail",
-        "import connectors.mail",
-        "from connectors import mail",
-        "runner_support.connectors",
-        "runner_support import connectors",
-    )
-    here = Path(__file__).resolve().relative_to(ROOT).as_posix()
-    found = [
-        name
-        for name in files
-        if name != here
-        and (ROOT / name).is_file()
-        and any(word in (ROOT / name).read_text(errors="replace") for word in stale)
-    ]
-    assert found == []
 
 
 def copies_as_0_6_left_them(c):

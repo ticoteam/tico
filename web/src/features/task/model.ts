@@ -195,11 +195,6 @@ export function mediaOf(files: TaskFileView[] | undefined): Media[] {
 /** A document the server keeps as a page (its pages read answers for it); a Markdown file is a plain file. */
 export const isPage = (doc: TaskDocument): boolean => doc.kind !== 'markdown';
 
-/** With no tab in the address: what waits on the person, else the first page, else Details. Never the chat. */
-export function defaultTab(tabs: TaskTab[]): string {
-  return (tabs.find((x) => x.mark === 'ask') ?? tabs.find((x) => !x.chat))?.slug ?? DETAILS;
-}
-
 /** An email's OK task, as the server titles it ("Send: <subject> → <first recipient> +n", backend/modules/channels/mail/email_sending.py
     send_title): the subject without "Send:" and its "Re:"/"Fwd:", and who it goes to. Null for any other title. */
 export function sendTitle(title: string): { subject: string; to?: string } | null {

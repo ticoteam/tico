@@ -247,7 +247,7 @@ def test_the_first_turn_after_an_update_starts_fresh_and_recovers_only_its_roots
 def test_the_fresh_root_thread_is_replayed_its_roots_earlier_messages(api, computer):
     _kind, _thread, prompt, _elsewhere = fresh_root_turn(api, computer)
     # The fresh thread is replayed this root's earlier messages inline, oldest first (runner-rs/src/fallback.rs
-    # first_turn_pack). An old runner gives a fresh thread no history; see runner_support/tests/test_old_runner_skew.py.
+    # first_turn_pack).
     assert "ROOM-B note: launch is Tuesday" in prompt, "the fresh thread is replayed this root's earlier messages"
 
 
@@ -286,5 +286,4 @@ def test_a_public_turn_never_carries_a_direct_message_or_legacy_text(api, comput
 @pytest.mark.parametrize("harness", ["claude"])
 def test_a_public_turn_is_replayed_its_threads_public_history(api, computer):
     _kind, prompt, _seen = public_turn(api, computer)
-    # An old runner gives a fresh thread no history; see runner_support/tests/test_old_runner_skew.py.
     assert "PUBLIC-ROOM note: launch is Tuesday" in prompt, "a public turn is replayed its thread's public history"

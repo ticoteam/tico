@@ -6,7 +6,7 @@ export { MailPage, MessagingPage, type MailPageProps, type MessagingPageProps } 
 export type { ChatSheetProps } from './ChatSheet';
 export { LearnedPage } from './LearnedPage';
 export { loadThreads, loadLearned } from './routing';
-export { byDay, dayLabel, updateRest, updateTitle, type Update } from './model';
+export { dayLabel, updateRest, updateTitle, type Update } from './model';
 export type { MenuThreadsProps } from './MenuThreads';
 export type { MessagePickProps } from './MessagePick';
 

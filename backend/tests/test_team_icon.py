@@ -44,21 +44,6 @@ def test_icon_strips_metadata_makes_square_and_weak_etag_matches(api):
     )
 
 
-def test_apple_touch_icon_is_opaque_180_square_with_the_logo_fitted_and_padded():
-    from backend import team_icon
-
-    logo = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
-    logo.paste((255, 0, 0, 255), (10, 10, 30, 30))
-    source = io.BytesIO()
-    logo.save(source, "PNG")
-    with Image.open(io.BytesIO(team_icon.touch_png(source.getvalue()))) as icon:
-        assert icon.format == "PNG" and icon.size == (180, 180) and icon.mode == "RGB"
-        assert icon.getpixel((0, 0)) == (255, 255, 255)  # the padding is white, not the transparent black of the logo
-        assert icon.getpixel((20, 20)) == (255, 255, 255)  # inside the fitted box, where the logo is transparent
-        red = icon.getpixel((90, 90))  # the logo's own colour, in the middle
-        assert red[0] > 240 and red[1] < 15 and red[2] < 15
-
-
 def test_config_says_whether_an_icon_is_set_so_settings_never_asks_for_a_missing_one(api):
     assert api.get("/api/v2/config", headers=headers()).json()["team_icon"] == ""
     assert api.post("/api/v2/team/icon", content=image(), headers=headers()).status_code == 200

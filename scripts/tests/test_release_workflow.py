@@ -1,5 +1,6 @@
 """Optional release jobs carry unchanged apps forward without bypassing failed prerequisites."""
 
+import json
 import os
 import re
 from pathlib import Path
@@ -8,9 +9,11 @@ import subprocess
 import pytest
 import yaml
 
+from scripts import release_increment as increment
+
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-CORE = {"validated", "runner-changes", "release"}
+CORE = {"validated", "release"}
 
 
 def _runs(jobs, name, results, outputs, *, cancelled=False, inherited=(), ref="v0.6.1"):
@@ -57,8 +60,9 @@ def _schedule(*, published=False, dry_run=False, build=True, failures=(), ref="v
         "validated": {
             "published": "true" if published else "false",
             "dry_run": "" if "validated" in failures else str(dry_run).lower(),
+            "build": str(build).lower(),
         },
-        **{name: {"build": str(build).lower()} for name in ("runner-changes", "electron-changes")},
+        "electron-changes": {"build": str(build).lower()},
     }
     results = {}
     for name in JOBS:
@@ -82,11 +86,20 @@ def test_release_build_and_carry_forward_schedules(published):
     results = _schedule(published=published, build=False)
     assert {name for name, result in results.items() if result == "success"} == {
         "validated",
-        "runner-changes",
         "electron-changes",
         "electron-assets",
         *([] if published else ["release"]),
     }
+
+
+def test_only_the_publishing_job_holds_write_tokens_and_it_never_runs_for_a_published_release():
+    """The checks and the Mac decision (which runs the tag's scripts) run read-only; the one job with write tokens needs
+    them and is skipped for a manual rebuild of an already published release."""
+    assert JOBS["validated"]["permissions"] == {"actions": "read", "contents": "read"}
+    assert "needs" not in JOBS["validated"] and "if" not in JOBS["validated"]
+    assert JOBS["release"]["needs"] == "validated"
+    assert JOBS["release"]["if"] == "needs.validated.outputs.published != 'true'"
+    assert {"contents": "write", "packages": "write"}.items() <= JOBS["release"]["permissions"].items()
 
 
 @pytest.mark.parametrize("ref", ["v0.6.0-rc.1"])
@@ -108,16 +121,16 @@ def test_dry_run_and_failed_validation_never_start_optional_jobs():
 @pytest.mark.parametrize(
     ("failed", "blocked"),
     [
+        ("validated", JOBS.keys() - {"validated"}),
         ("release", JOBS.keys() - CORE),
-        ("runner-changes", {"macos", "macos-assets"}),
         ("macos", {"macos-assets"}),
         ("electron-changes", {"electron", "electron-assets"}),
         ("electron", {"electron-assets"}),
     ],
 )
 def test_failed_prerequisites_block_dependents_even_with_outputs(failed, blocked):
-    # A failed job can leave outputs behind. A published rebuild isolates runner-changes from release's own gate.
-    results = _schedule(published=failed != "release", failures={failed})
+    # A failed job can leave outputs behind.
+    results = _schedule(published=failed not in CORE, failures={failed})
     assert results[failed] == "failure"
     assert all(results[name] == "skipped" for name in blocked)
 
@@ -409,10 +422,20 @@ def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it
 
 
 def test_the_train_checks_out_the_whole_tree_it_diffs_and_never_keeps_its_token():
+    """The train diffs main's history and reads the tags; it fetches only those (not every branch's history), with the
+    token passed to that one command, never stored in the checkout."""
     train, _ = _workflow("train.yml")
-    checkout = next(step for step in train["jobs"]["train"]["steps"] if step.get("id") == "checkout")
-    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    steps = train["jobs"]["train"]["steps"]
+    checkout = next(step for step in steps if step.get("id") == "checkout")
+    assert checkout["with"] == {"persist-credentials": False}
     assert "sparse-checkout" not in checkout["with"]
+    fetch = steps[steps.index(checkout) + 1]["run"]
+    assert (
+        "--unshallow" in fetch
+        and "refs/heads/main:refs/remotes/origin/main" in fetch
+        and "refs/tags/*:refs/tags/*" in fetch
+    )
+    assert "git -c" in fetch and "git config" not in fetch
 
 
 def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
@@ -598,11 +621,14 @@ def test_every_validation_opens_the_app_in_a_browser_and_a_red_journey_fails_the
     jobs = ci["jobs"]
     web = jobs["web-journeys"]
     assert web["needs"] == "candidate" and "if" not in web and "continue-on-error" not in web
+    # Split in three by test; the verdict needs every shard (a matrix job's result fails when any shard does).
+    assert web["strategy"]["matrix"]["shard"] == [1, 2, 3] and web["strategy"]["fail-fast"] is False
     assert "runs-on=" in str(web["runs-on"])
     checkout = next(step for step in web["steps"] if "actions/checkout" in step.get("uses", ""))
     assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
     run = next(step for step in web["steps"] if step.get("name") == "The web app's journeys")
     assert run["working-directory"] == "web" and "npm run e2e" in run["run"]
+    assert '--shard="$SHARD"' in run["run"] and run["env"]["SHARD"] == "${{ matrix.shard }}/3"
     assert "web-journeys" in jobs["release-check"]["needs"]
 
 
@@ -620,3 +646,102 @@ def test_every_validation_checks_the_hot_plans_at_scale_and_a_red_one_fails_the_
     assert run["if"] == "steps.has.outputs.check == 'true'" and "scripts/check_scale_plans.py" in run["run"]
     assert "--fast" not in run["run"]
     assert "scale-plans" in jobs["release-check"]["needs"]
+
+
+def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complete_set(tmp_path, monkeypatch):
+    """A rerun of failed jobs uploads reports under the same file names as the attempt before it: extracted together,
+    the earlier attempt's could overwrite the rerun's. Only each shard's latest attempt counts, and nothing is refreshed
+    unless every python and browser shard of the gate reported."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("latest_reports", ROOT / "scripts/ci/latest_reports.py")
+    latest_reports = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(latest_reports)
+
+    def upload(attempt, shard, text):
+        folder = tmp_path / "artifacts" / f"release-junit-7-{attempt}-{shard}"
+        folder.mkdir(parents=True)
+        (folder / f"{shard}-of-2.xml").write_text(text)
+
+    upload(1, "python-1", "first")
+    upload(2, "python-1", "rerun")
+    upload(1, "python-2", "only")
+    upload(1, "browser-1", "browser")
+    matrix = json.dumps(
+        {
+            "include": [
+                {"name": "product", "part": "product"},
+                *({"name": n, "part": n.split("-")[0]} for n in ("python-1", "python-2", "browser-1")),
+            ]
+        }
+    )
+    output = tmp_path / "output"
+    monkeypatch.setenv("MATRIX", matrix)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    assert latest_reports.main([str(tmp_path / "artifacts"), str(tmp_path / "results"), "release-junit-7-"]) == 0
+    assert (tmp_path / "results" / "python-1-of-2.xml").read_text() == "rerun"
+    assert (tmp_path / "results" / "python-2-of-2.xml").read_text() == "only"
+    assert output.read_text() == "complete=true\n"
+
+    # A shard without a report (or no reports at all) leaves the record as it is.
+    assert latest_reports.collect(
+        tmp_path / "artifacts", tmp_path / "r2", "release-junit-7-", matrix.replace("browser-1", "browser-2")
+    ) == ["browser-2"]
+    assert latest_reports.collect(tmp_path / "none", tmp_path / "r3", "release-junit-7-", matrix) == ["every shard"]
+    assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r4", "release-junit-7-", "") == [
+        "the gate's shard list"
+    ]
+
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    steps = jobs["test-timings"]["steps"]
+    download = next(step for step in steps if "download-artifact" in step.get("uses", ""))
+    assert "merge-multiple" not in download["with"]
+    reports = next(step for step in steps if step.get("id") == "reports")
+    assert "latest_reports.py" in reports["run"] and reports["env"]["MATRIX"] == "${{ needs.candidate.outputs.matrix }}"
+    for step in steps[steps.index(reports) + 1 :]:
+        assert step["if"] == "steps.reports.outputs.complete == 'true'", step
+
+
+@pytest.mark.parametrize(
+    ("rustup", "apt", "error"),
+    [
+        (0, 0, None),
+        (1, 0, "Rust 1.99 did not install"),
+        (0, 1, "musl-tools did not install"),
+        (1, 1, "Rust 1.99 did not install"),
+    ],
+)
+def test_the_linux_binaries_step_fails_when_either_side_by_side_install_fails(tmp_path, rustup, apt, error):
+    """bash -e ignores a failure on the left of &&: a failed toolchain install once could leave the step green, and cargo
+    would build on the VM's default toolchain. Both installs run side by side and each one's status is checked."""
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    step = next(step for step in jobs["native-linux"]["steps"] if step.get("name") == "Install Rust and musl")
+    for name, code in (("rustup", rustup), ("sudo", apt)):
+        (tmp_path / name).write_text(f"#!/bin/sh\nexit {code}\n")
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TARGET": "x86_64-unknown-linux-musl"},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == (0 if error is None else 1), done
+    if error:
+        assert f"::error::{error}" in done.stdout
+
+
+def test_the_api_spec_is_generated_outside_the_verdict():
+    """An optional step inside scale-plans shared its timeout with the required check; on its own job, outside
+    release-check's needs, a failed or slow spec cannot fail a validation (release.yml generates it then)."""
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    spec = jobs["api-spec"]
+    assert spec["continue-on-error"] is True and spec["needs"] == "candidate"
+    assert "api-spec" not in jobs["release-check"]["needs"]
+    assert not any("openapi" in str(step) for step in jobs["scale-plans"]["steps"])
+    upload = spec["steps"][-1]
+    assert "upload-artifact" in upload["uses"] and upload["with"]["name"] == "api-spec"
+    # A job timeout is a cancel (continue-on-error does not absorb it); a step timeout is a failure, which it does.
+    slow = [step for step in spec["steps"] if "sqlite" in step.get("uses", "") or "openapi" in step.get("run", "")]
+    assert len(slow) == 2 and all(step["timeout-minutes"] * 2 < spec["timeout-minutes"] for step in slow)
+    # Optional: a failed spec is never one of a failed run's parts to rerun or blame.
+    assert "api-spec" in increment.IGNORED_JOBS
