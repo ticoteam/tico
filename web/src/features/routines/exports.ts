@@ -2,7 +2,25 @@
 export { RoutinesPage, type RoutinesSearch } from './RoutinesPage';
 export { RulesPage, type RulesSearch } from './RulesPage';
 export { ListeningPage, type ListeningSearch } from './ListeningPage';
-export { leaveWords, RULE_TEXT_MAX, skipRuleOn, StageRules, type SkipDraft, type StageEdits, type StageLeave } from './StageRules';
+export { leaveWords, lockedReq, RULE_TEXT_MAX, skipBlocked, skipRuleOn, StageRules, type SkipDraft, type StageEdits, type StageLeave } from './StageRules';
 export { wireWords } from './words';
-export { stageRulesQuery } from './queries';
+export {
+  monitorsInventoryInfiniteQuery,
+  monitorsInventoryQuery,
+  monitorsQuery,
+  placeMonitorsQuery,
+  previewStage,
+  retireMonitor,
+  saveMonitor,
+  stageRulesQuery,
+  type MonitorInventory,
+  type MonitorInventoryRow,
+  type MonitorListing,
+  type MonitorRule,
+  type MonitorSaveFields,
+  type MonitorSaveInput,
+  type PlaceMonitor,
+  type PlaceMonitors,
+  type StagePreviewWatchRuleDraft,
+} from './queries';
 export { loadListening, loadRoutines, loadRules, validateListeningSearch, validateRoutinesSearch, validateRulesSearch } from './load';

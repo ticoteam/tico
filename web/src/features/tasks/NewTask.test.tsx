@@ -62,7 +62,6 @@ const made = (stage = 'build', pipeline = 'eng'): TaskItem => ({
   stage_id: stage,
   owner_id: null,
   labels: [],
-  late: null,
   turn: null,
   updated_at: '2030-01-01T00:00:00Z',
   version: 1,

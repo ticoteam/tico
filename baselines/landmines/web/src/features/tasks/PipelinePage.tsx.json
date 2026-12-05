@@ -1,5 +1,0 @@
-{
-  "web/src/features/tasks/PipelinePage.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

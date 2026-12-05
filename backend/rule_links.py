@@ -159,7 +159,7 @@ def check_as(
     call at most (`CALLS`). A fault of the check itself is recorded as unchecked; the write goes on."""
     try:
         verdict: Any = ORC.check_as(
-            store, primary, principal, sender, via, operation, output, most_calls=CALLS, first_only=True
+            store, primary, principal, sender, via, operation, output, most_calls=CALLS, first_only=True, advisory=True
         )
     except Problem:
         verdict = {"outcome": "unchecked", "error": "check_failed", "rules": []}

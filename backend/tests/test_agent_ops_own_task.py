@@ -240,9 +240,9 @@ def test_agent_ops_own_ask_is_a_plain_ask(api, agent_ops):
 
 
 def test_private_subtask_from_bot_requested_run_is_judged_on_by_default(api, agent_ops):
-    from backend.tests.helpers.ask_ingest import FakeModel, items, calls
+    from backend.tests.helpers.task_creation_rule import PlainDecide
 
-    model = FakeModel(kind="own_work")
+    model = PlainDecide(noul=0.95, reason="Bot's own work")
     api.app.state.judge = model
     _ready(api, agent_ops)
     ops = claim(api, agent_ops, "ops")
@@ -266,15 +266,11 @@ def test_private_subtask_from_bot_requested_run_is_judged_on_by_default(api, age
         },
     )
     assert filed.status_code == 422 and filed.json()["error"]["code"] == "ask_refused", filed.text
-    [item], [call] = items(api), calls(api)
-    assert (item["mode"], item["outcome"], item["would"]) == ("on", "sent_back", "sent_back")
-    # Agent Ops files a task for a bot that asked it as itself (app.create_task): the ask is Agent Ops' own.
-    assert item["asker"] == "bot:botops" and item["ref"] == "" and item["call_id"] == call["id"]
     assert len(model.calls) == 1
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM ask_ingest_settings").fetchone()[0] == 0
         assert not c.execute("SELECT 1 FROM tasks WHERE title='Which mailbox should Ops send from?'").fetchone()
         assert not c.execute("SELECT 1 FROM refusals").fetchone()
+        assert not c.execute("SELECT 1 FROM org_rule_holds").fetchone()
 
 
 # ------------------------------------------------------------------ a bot ends its own task

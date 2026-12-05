@@ -396,7 +396,6 @@ def test_every_filter_the_list_takes_still_answers(api):
         "labels": "area-a",
         "turn": "human:ben",
         "due": "any",
-        "late": "false",
         "after": base64.urlsafe_b64encode(json.dumps([0, 1, "", ""]).encode()).decode().rstrip("="),  # a queue key
         "counts": "stage",
         "exact": "true",

@@ -98,7 +98,6 @@ function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEnt
       title={title}
       href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
       target={`task:${it.number ?? it.id}`}
-      late={it.late}
       pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
       avatar={<Face actor={it.owner_id} />}
       at={it.since}

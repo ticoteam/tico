@@ -336,10 +336,10 @@ def came_from(c: "sqlite3.Connection", ids: list[str]) -> dict[str, dict[str, st
 def brief(c, rows, visible_sql="1", viewer=None):
     """The engine's fields of a list row (docs/dev/pipelines-v3-cutover.md, "The task as JSON", Brief), laid over each
     row in place: `turn` (the headline wait; `running` when a bot's turn is a run going now), `status_line`
-    (`status_line`), `late` (`stage_rule_timers.caught`), `snoozed`, `blocked_by` and
+    (`status_line`), `snoozed`, `blocked_by` and
     `blocks` (the open tasks it depends on and those it blocks, `_dependencies`; only where there are any),
     `pushed_past` (it entered its stage pushed past a requirement), `stuck` (only when the ladder brought it to a
-    person, stuck or late with them: its Needs you card is the stuck card, task #392), `stage_since` (when it
+    person: its Needs you card is the stuck card, task #392), `stage_since` (when it
     entered its stage: its open visit, else when it was filed; a board card's age), `visit_id` (its open visit, only when
     its turn is an ask: Needs you reads that one ask by id) and `on_person` (it waits only on a
     person's OK or answer, so it holds no slot where its stage has a limit). One `H.task_waits` for every row, one
@@ -368,7 +368,6 @@ def brief(c, rows, visible_sql="1", viewer=None):
             stuck.add(r[0])
         if r[1] == "pushed_past":
             pushed.add(r[0])
-    late: dict[str, Any] = {}  # Late retired with stage_rule_marks; field removed with Late UI in Step 6.1
     snoozed = {
         r[0]
         for r in c.execute(
@@ -423,7 +422,6 @@ def brief(c, rows, visible_sql="1", viewer=None):
         row["turn"] = turn
         if turn and turn["ask"] and visits.get(row["id"]):
             row["visit_id"] = visits[row["id"]]  # only on an ask: with it the ask is read by id (waiting_on.ask_id)
-        row["late"] = late.get(row["id"])
         if row["id"] in stuck:
             row["stuck"] = True  # only when true: every list row carries the brief, under its payload budget
         # Blocked wins over a snooze: no list says Snoozed for a blocked task (hubdb.tasks' snoozed filter agrees).

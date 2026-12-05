@@ -689,13 +689,6 @@ def test_a_pipelines_own_fields_change_and_its_manager_is_named_as_the_record_na
     assert body["settings_version"] == 1 and body["stages"] == PIPELINES["pipelines"][0]["stages"]
 
 
-def test_the_snooze_limits_are_set_and_zero_puts_one_back_to_its_default():
-    api = Api()
-    P.pipeline_update(api, {"pipeline": "general", "max_snoozes": 2, "max_snooze_hours": 0})
-    _, body = saved(api)
-    assert (body["max_snoozes"], body["max_snooze_hours"]) == (2, None)
-
-
 def test_save_takes_a_whole_record_from_a_file_as_show_record_prints_it(cli, capsys, tmp_path):
     record = {"pipeline": {**PIPELINES["pipelines"][1], "goal": "Specs", "may_change": True}}
     path = tmp_path / "product.json"

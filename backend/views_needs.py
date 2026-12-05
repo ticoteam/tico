@@ -231,7 +231,6 @@ BRIEF_FIELDS = (
     "requester_id",
     "due_at",
     "turn",
-    "late",
     "snoozed",
     "pushed_past",
 )

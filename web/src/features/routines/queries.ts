@@ -14,6 +14,7 @@ import type {
   StageRuleFields as StageRuleBody,
 } from '@/api/schema';
 import type { RuleBreak } from '@/conversation';
+import type { RuleActionFilter, RuleScope } from './addresses';
 import type { Dest } from './board';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
@@ -509,6 +510,13 @@ export const orgRulesQuery = (status: 'active' | 'suggested') =>
     queryFn: async ({ signal }) => (await operation('GET /api/v2/rules', { query: { status, limit: 100 } }, { signal })).rules as OrgRule[],
   });
 
+/** One organization rule by id (`GET /api/v2/rules/{rule_id}`), for rows past the first 100 or deep links. */
+export const orgRuleQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['rules', 'org', 'one', id] as const,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/rules/{rule_id}', { path: { rule_id: id } }, { signal })) as unknown as OrgRule,
+  });
+
 /** One rule's versions and its holds from the last 30 days the reader may read: the first page of each. */
 export const ruleHistoryQuery = (id: string) =>
   queryOptions({
@@ -578,17 +586,118 @@ export const stageRulesQuery = (status: 'active' | 'suggested') =>
       operation('GET /api/v2/stage-rules', { query: status === 'suggested' ? { status: 'suggested' } : {} }, { signal }),
   });
 
-/** What a stage's unsaved rules would do (POST /api/v2/pipelines/{id}/stages/{sid}/preview): a draft Skip this stage when
-    and a draft decision model check asked of the stage's last few tasks the person may read, beside the saved ones, and
-    how many open tasks a save could move at once. It changes nothing but the company's Decide spend (429 at its cap). */
-export function previewStage(pipeline: string, stage: string, draft: { skip: string; check: string }, signal?: AbortSignal): Promise<StagePreviewAnswer> {
+export interface StagePreviewWatchRuleDraft {
+  id?: string;
+  name?: string;
+  ask?: string;
+  do?: 'wake_owner' | 'tell_manager' | 'leave_alone';
+  timer?: { kind: string; hours: number };
+  cond?: Record<string, unknown>;
+}
+
+/** What a stage's unsaved rules would do (POST /api/v2/pipelines/{id}/stages/{sid}/preview): a draft Skip this stage when,
+    a draft decision model check, and/or draft watch Rules asked of the stage's last few tasks the person may read, beside
+    the saved ones, and how many open tasks a save could move at once. It changes nothing but the company's Decide spend
+    (429 at its cap). */
+export function previewStage(
+  pipeline: string,
+  stage: string,
+  draft: { skip: string; check: string; watchRules?: readonly StagePreviewWatchRuleDraft[] },
+  signal?: AbortSignal,
+): Promise<StagePreviewAnswer> {
   const skip = draft.skip.trim();
   const check = draft.check.trim();
+  const body: {
+    skip_rule: { question: string } | null;
+    check_rubric: string | null;
+    watch_rules?: StagePreviewWatchRuleDraft[] | null;
+    limit: number;
+  } = {
+    skip_rule: skip ? { question: skip } : null,
+    check_rubric: check || null,
+    limit: 5,
+  };
+  if (draft.watchRules !== undefined) {
+    body.watch_rules = draft.watchRules.length ? [...draft.watchRules] : null;
+  }
   return operation(
     'POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview',
-    { path: { pipeline_id: pipeline, stage_id: stage }, body: { skip_rule: skip ? { question: skip } : null, check_rubric: check || null, limit: 5 } },
+    { path: { pipeline_id: pipeline, stage_id: stage }, body },
     { signal },
   );
+}
+
+/** A plain sweep Rule as GET /api/v2/monitors?on=<kind>:<id> returns it (backend/monitors_api.py). */
+export interface MonitorRule {
+  id: string;
+  name: string;
+  status: string;
+  revision: number;
+  pipeline_id: string;
+  stages: string[];
+  target_id: string;
+  timer: { kind: string; hours: number };
+  cond: Record<string, unknown>;
+  then: string;
+  ask: string;
+  do: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
+  reason: string;
+  builtin?: boolean;
+  cost: string;
+  not_acting?: string | null;
+  on_kind: 'task' | 'stage' | 'pipeline' | 'company' | 'system';
+  can_edit: boolean;
+}
+
+export interface MonitorListing {
+  on: string;
+  groups: { level: string; monitors: MonitorRule[] }[];
+  truncated: boolean;
+}
+
+export interface MonitorSaveInput {
+  monitor_id?: string | null;
+  revision?: number | null;
+  name?: string;
+  ask: string;
+  do: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
+  timer: { kind: string; hours: number };
+  cond?: Record<string, unknown>;
+  reason?: string;
+}
+
+export const monitorsQuery = (on: string) =>
+  queryOptions({
+    queryKey: ['monitors', on] as const,
+    queryFn: ({ signal }): Promise<MonitorListing> => api.get<MonitorListing>(`/api/v2/monitors?on=${encodeURIComponent(on)}`, { signal }),
+  });
+
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveInput,
+  opts?: { idempotencyKey?: string },
+): Promise<MonitorRule>;
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveFields,
+  opts?: { idempotencyKey?: string },
+): Promise<PlaceMonitor>;
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveInput | MonitorSaveFields,
+  opts?: { idempotencyKey?: string },
+): Promise<MonitorRule | PlaceMonitor> {
+  const saved = await api.post<MonitorRule | PlaceMonitor>(`/api/v2/monitors/${encodeURIComponent(on)}`, body, opts);
+  void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
+  return saved;
+}
+
+export async function retireMonitor(ruleId: string, revision?: number): Promise<void> {
+  await api.post(`/api/v2/stage-rules/${encodeURIComponent(ruleId)}/retire`, { ...(revision ? { revision } : {}), why: 'Removed from editor' });
+  void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
 }
 
 export const ruleGroupsQuery = queryOptions({
@@ -722,6 +831,8 @@ export interface OrgRuleFields {
   reviewer?: string | null;
   /** Who follows it: Everyone (`*`), or teams, agents and people (`group:<id>`, `bot:<id>`, `human:<id>`). */
   who: string[];
+  /** Internal: where terms accepted by backend/org_rules.py (`kind:ask`, `kind:dm`, `has_outside_members`). */
+  where?: string[];
   /** External: who it is from (a From's id). */
   source_id?: string;
 }
@@ -747,6 +858,7 @@ const orgBody = (f: OrgRuleFields) => ({
   if_broken: f.if_broken,
   reviewer: f.if_broken === 'escalate' ? (f.reviewer ?? null) : null,
   who: someone(scopeOf(f.who)),
+  ...(f.where?.length ? { where: f.where } : {}),
   ...(f.kind === 'external' && f.source_id ? { source_id: f.source_id } : {}),
 });
 
@@ -757,6 +869,7 @@ const orgEdit = (f: OrgRuleFields) => ({
   if_broken: f.if_broken,
   ...(f.if_broken === 'escalate' ? { reviewer: f.reviewer ?? '' } : {}),
   who: someone(scopeOf(f.who)),
+  ...(f.where !== undefined ? { where: f.where } : {}),
   ...(f.kind === 'external' && f.source_id ? { source_id: f.source_id } : {}),
 });
 
@@ -764,21 +877,21 @@ export function addOrgRule(f: OrgRuleFields) {
   const id = tmpId();
   const shown: OrgRule = { id, kind: f.kind, text: f.text, status: 'active', version: 1, can_edit: true, if_broken: f.if_broken, updated_at: now() };
   return write<OrgRule>({
-    key: orgRulesQuery('active').queryKey,
-    optimistic: (list: OrgRule[] | undefined) => list && [...list, shown],
+    key: [orgRulesQuery('active').queryKey, ['rules', 'monitors']],
+    optimistic: (list: OrgRule[] | undefined) => (Array.isArray(list) ? [...list, shown] : list),
     send: (idempotencyKey) => operation('POST /api/v2/rules', { body: orgBody(f) }, { idempotencyKey }) as Promise<OrgRule>,
-    settle: (list: OrgRule[] | undefined, made) => list?.map((r) => (r.id === id ? made : r)),
-    revert: (list: OrgRule[] | undefined) => list?.filter((r) => r.id !== id),
+    settle: (list: OrgRule[] | undefined, made) => (Array.isArray(list) ? list.map((r) => (r.id === id ? made : r)) : list),
+    revert: (list: OrgRule[] | undefined) => (Array.isArray(list) ? list.filter((r) => r.id !== id) : list),
   });
 }
 
 export function updateOrgRule(rule: Pick<OrgRule, 'id' | 'version'>, f: OrgRuleFields) {
   return write<OrgRule>({
-    key: orgRulesQuery('active').queryKey,
-    optimistic: (list: OrgRule[] | undefined) => list?.map((r) => (r.id === rule.id ? { ...r, text: f.text, if_broken: f.if_broken } : r)),
+    key: [orgRulesQuery('active').queryKey, orgRuleQuery(rule.id).queryKey, ['rules', 'monitors']],
+    optimistic: (list: OrgRule[] | undefined) => (Array.isArray(list) ? list.map((r) => (r.id === rule.id ? { ...r, text: f.text, if_broken: f.if_broken } : r)) : list),
     send: (idempotencyKey) =>
       operation('POST /api/v2/rules/{rule_id}', { path: { rule_id: rule.id }, body: { version: rule.version, ...orgEdit(f) } }, { idempotencyKey }) as Promise<OrgRule>,
-    settle: (list: OrgRule[] | undefined, made) => list?.map((r) => (r.id === rule.id ? made : r)),
+    settle: (list: OrgRule[] | undefined, made) => (Array.isArray(list) ? list.map((r) => (r.id === rule.id ? made : r)) : list),
   });
 }
 
@@ -787,9 +900,12 @@ export function updateOrgRule(rule: Pick<OrgRule, 'id' | 'version'>, f: OrgRuleF
 export function decideOrgRule(rule: Pick<OrgRule, 'id' | 'version' | 'status'>, verb: 'retire' | 'accept' | 'skip', who?: string[]) {
   const from = orgRulesQuery(rule.status === 'suggested' ? 'suggested' : 'active').queryKey;
   return write<unknown>({
-    key: verb === 'accept' ? [from, orgRulesQuery('active').queryKey] : from,
+    key:
+      verb === 'accept'
+        ? [from, orgRulesQuery('active').queryKey, orgRuleQuery(rule.id).queryKey, ['rules', 'monitors']]
+        : [from, orgRuleQuery(rule.id).queryKey, ['rules', 'monitors']],
     wait: true,
-    optimistic: (list: OrgRule[] | undefined) => list?.filter((r) => r.id !== rule.id),
+    optimistic: (list: OrgRule[] | undefined) => (Array.isArray(list) ? list.filter((r) => r.id !== rule.id) : list),
     send: (idempotencyKey) => {
       const input = { path: { rule_id: rule.id }, body: { version: rule.version, ...(who?.length ? { who: someone(scopeOf(who)) } : {}) } };
       if (verb === 'retire') return operation('POST /api/v2/rules/{rule_id}/retire', input, { idempotencyKey });
@@ -827,30 +943,31 @@ export function addStageRule(f: StageRuleFields) {
   const shown: StageRule = { id, ...f, pipeline_id: f.pipeline, scope: f.stages.length ? 'stage' : 'pipeline', status: 'active', revision: 1, can_edit: true };
   const key = stageRulesQuery('active').queryKey;
   return write<StageRule>({
-    key,
-    optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: [...cur.items, shown] },
+    key: [key, ['rules', 'monitors']],
+    optimistic: (cur: StageRules | undefined) => (cur && 'items' in cur ? { ...cur, items: [...cur.items, shown] } : cur),
     send: (idempotencyKey) => operation('POST /api/v2/stage-rules', { body: f }, { idempotencyKey }),
-    settle: (cur: StageRules | undefined, made) => cur && { ...cur, items: cur.items.map((r) => (r.id === id ? made : r)) },
-    revert: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.filter((r) => r.id !== id) },
+    settle: (cur: StageRules | undefined, made) => (cur && 'items' in cur ? { ...cur, items: cur.items.map((r) => (r.id === id ? made : r)) } : cur),
+    revert: (cur: StageRules | undefined) => (cur && 'items' in cur ? { ...cur, items: cur.items.filter((r) => r.id !== id) } : cur),
   });
 }
 
 export function updateStageRule(rule: Pick<StageRule, 'id' | 'revision'>, f: StageRuleFields) {
   return write<StageRule>({
-    key: stageRulesQuery('active').queryKey,
-    optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.map((r) => (r.id === rule.id ? { ...r, ...f, pipeline_id: f.pipeline } : r)) },
+    key: [stageRulesQuery('active').queryKey, ['rules', 'monitors']],
+    optimistic: (cur: StageRules | undefined) =>
+      cur && 'items' in cur ? { ...cur, items: cur.items.map((r) => (r.id === rule.id ? { ...r, ...f, pipeline_id: f.pipeline } : r)) } : cur,
     send: (idempotencyKey) =>
       operation('POST /api/v2/stage-rules/{rule_id}', { path: { rule_id: rule.id }, body: { revision: rule.revision, ...f } }, { idempotencyKey }),
-    settle: (cur: StageRules | undefined, made) => cur && { ...cur, items: cur.items.map((r) => (r.id === rule.id ? made : r)) },
+    settle: (cur: StageRules | undefined, made) => (cur && 'items' in cur ? { ...cur, items: cur.items.map((r) => (r.id === rule.id ? made : r)) } : cur),
   });
 }
 
 export function decideStageRule(rule: Pick<StageRule, 'id' | 'revision' | 'status'>, verb: 'retire' | 'accept' | 'skip') {
   const from = stageRulesQuery(rule.status === 'suggested' ? 'suggested' : 'active').queryKey;
   return write<unknown>({
-    key: verb === 'accept' ? [from, stageRulesQuery('active').queryKey] : from,
+    key: verb === 'accept' ? [from, stageRulesQuery('active').queryKey, ['rules', 'monitors']] : [from, ['rules', 'monitors']],
     wait: true,
-    optimistic: (cur: StageRules | undefined) => cur && { ...cur, items: cur.items.filter((r) => r.id !== rule.id) },
+    optimistic: (cur: StageRules | undefined) => (cur && 'items' in cur ? { ...cur, items: cur.items.filter((r) => r.id !== rule.id) } : cur),
     send: (idempotencyKey) => {
       const input = { path: { rule_id: rule.id }, body: { revision: rule.revision } };
       if (verb === 'retire') return operation('POST /api/v2/stage-rules/{rule_id}/retire', input, { idempotencyKey });
@@ -858,6 +975,137 @@ export function decideStageRule(rule: Pick<StageRule, 'id' | 'revision' | 'statu
       return operation('POST /api/v2/stage-rules/{rule_id}/skip', input, { idempotencyKey });
     },
   });
+}
+
+// ---------------------------------------------------------------- unified flat Rules inventory & scoped monitors
+
+export type MonitorEditTarget =
+  | { kind: 'org_rule'; id: string }
+  | { kind: 'stage'; pipeline_id: string; stage_id: string }
+  | { kind: 'pipeline'; pipeline_id: string }
+  | { kind: 'task'; task_id: string }
+  | { kind: 'agent'; bot: string }
+  | { kind: 'system'; id: string }
+  | { kind: 'department'; id: string }
+  | { kind: 'wake_rule'; id: string }
+  | { kind: 'company' };
+
+export interface MonitorInventoryRow {
+  id: string;
+  name: string;
+  where: string;
+  when: string;
+  only_if: string;
+  do: string;
+  action: string;
+  cost: 'free' | 'decision_model' | string;
+  last?: string | null;
+  enabled: boolean;
+  scope: Exclude<RuleScope, 'all'>;
+  source_kind: 'org_rule' | 'stage_rule' | 'wake_rule';
+  revision: number;
+  can_edit: boolean;
+  edit_target: MonitorEditTarget;
+}
+
+export interface MonitorInventory {
+  scope: RuleScope;
+  items: MonitorInventoryRow[];
+  total: number;
+  counts: Record<RuleScope, number>;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export interface MonitorsInventoryParams {
+  scope?: RuleScope;
+  action?: RuleActionFilter;
+  q?: string;
+  who?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function fetchMonitorInventory(
+  { scope = 'all', action = '', q = '', who = '', limit = 50, offset = 0 }: MonitorsInventoryParams,
+  signal?: AbortSignal,
+): Promise<MonitorInventory> {
+  const qs = new URLSearchParams({ scope, limit: String(limit), offset: String(offset) });
+  if (action) qs.set('action', action);
+  if (q.trim()) qs.set('q', q.trim());
+  if (who.trim()) qs.set('who', who.trim());
+  return api.get<MonitorInventory>(`/api/v2/monitors?${qs.toString()}`, { signal });
+}
+
+/** One page of the flat Rules inventory (`GET /api/v2/monitors?scope=...`). */
+export const monitorsInventoryQuery = ({ scope = 'all', action = '', q = '', who = '', limit = 50, offset = 0 }: MonitorsInventoryParams = {}) =>
+  queryOptions({
+    queryKey: ['rules', 'monitors', 'flat', scope, action, q, who, limit, offset] as const,
+    queryFn: ({ signal }) => fetchMonitorInventory({ scope, action, q, who, limit, offset }, signal),
+  });
+
+/** Offset-paginated flat Rules inventory (`GET /api/v2/monitors?scope=...&offset=...`), supporting >200 rules cleanly. */
+export const monitorsInventoryInfiniteQuery = ({ scope = 'all', action = '', q = '', who = '', limit = 50 }: Omit<MonitorsInventoryParams, 'offset'> = {}) =>
+  infiniteQueryOptions({
+    queryKey: ['rules', 'monitors', 'pages', scope, action, q, who, limit] as const,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => fetchMonitorInventory({ scope, action, q, who, limit, offset: pageParam }, signal),
+    getNextPageParam: (last) => (last.has_more ? last.offset + last.items.length : undefined),
+  });
+
+export interface PlaceMonitor {
+  id: string;
+  name: string;
+  status: string;
+  revision: number;
+  pipeline_id?: string | null;
+  stages?: string[];
+  target_id?: string | null;
+  timer?: { kind?: string; hours?: number } | null;
+  cond?: Record<string, unknown> | null;
+  then?: string;
+  ask?: string;
+  do?: string;
+  event?: string;
+  outcome?: string;
+  enabled?: boolean;
+  last?: string | null;
+  source_kind?: string;
+  reason?: string;
+  builtin?: boolean;
+  cost?: string;
+  not_acting?: string | null;
+  on_kind: 'task' | 'stage' | 'pipeline' | 'company' | 'system' | 'bot' | 'floor';
+  can_edit: boolean;
+}
+
+export interface PlaceMonitors {
+  on: string;
+  groups: { level: 'task' | 'stage' | 'pipeline' | 'company' | 'system' | 'bot' | 'floor'; monitors: PlaceMonitor[] }[];
+  truncated: boolean;
+}
+
+/** Scoped Rules watching one place (`GET /api/v2/monitors?on=<kind>:<id>`), grouped narrowest-first. */
+export const placeMonitorsQuery = (on: string) =>
+  queryOptions({
+    queryKey: ['rules', 'monitors', 'on', on] as const,
+    queryFn: ({ signal }) => api.get<PlaceMonitors>(`/api/v2/monitors?on=${enc(on)}`, { signal }),
+  });
+
+export interface MonitorSaveFields {
+  monitor_id?: string;
+  revision?: number;
+  remove?: boolean;
+  name?: string;
+  ask?: string;
+  do?: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
+  event?: string;
+  outcome?: 'wake' | 'note' | 'ignore' | 'ask';
+  enabled?: boolean;
+  timer?: { kind: string; hours: number };
+  cond?: Record<string, unknown>;
+  reason?: string;
 }
 
 /** One party's limits: `*`, `group:<id>`, `bot:<id>`, `human:<id>`. A null value goes back to what it inherits. */

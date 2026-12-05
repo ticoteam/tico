@@ -1401,6 +1401,7 @@ def check(store, auth, settings, support=None):
 # ---------------------------------------------------------------------------------------------------- the routes
 def findings_view(c):
     """Open findings, for the Health page (Settings > Health): a finding waiting on its confirmation run is not listed."""
+    from . import health_monitor
     from .maintenance_steps import check_health
 
     rows = [
@@ -1412,7 +1413,7 @@ def findings_view(c):
         )
     ]
     for row in rows:
-        row["tag"] = check_health.tag_of(row["check_id"])
+        row["tag"] = health_monitor.tag_of(row["check_id"])
         row["task_id"] = check_health.task_of(c, row["signature"])
     agent_ops = (H.bot(c, AGENT_OPS) or {}).get("state") == "active"
     return {"findings": rows, "botops": agent_ops, "reports_without_asking": team_rules.load(c)[RULE]}

@@ -133,12 +133,28 @@ def _own(answers: Row, ids: dict[str, str]) -> Row:
     return {qid: answers[key] for key, qid in ids.items() if key in answers}
 
 
+UNSENT_CODES = frozenset({"budget", "spend_cap", "unconfigured"})
+
+
+def _was_sent(exc: BaseException) -> bool:
+    """Whether `exc` happened after a provider was contacted: a pre-dispatch refusal (`spend_cap`, `budget`,
+    `unconfigured`, or local contract `invalid` with no provider status) never reached a provider and carries no paid
+    attempts, so callers refund their `decide.*` rate-limit hit."""
+    if not isinstance(exc, J.JudgeError):
+        return True
+    if getattr(exc, "paid", None):
+        return True
+    if exc.code in UNSENT_CODES:
+        return False
+    return not (exc.code == "invalid" and not exc.status)
+
+
 def _alone(engine: Engine, item: Item, label: str | None, place: int, calls: list[Call]) -> Reply:
     state, questions = item
     try:
         result: Row = dict(engine(state, questions, label) or {})
     except Exception as exc:  # noqa: BLE001 - the item's own failure, handled by its pass
-        calls.append(Call([place], len(questions), error=exc))
+        calls.append(Call([place], len(questions), error=exc, sent=_was_sent(exc)))
         return exc
     answers: Any = result.get("answers")
     calls.append(Call([place], len(questions), result=result, answers=[answers if isinstance(answers, dict) else {}]))
@@ -208,12 +224,12 @@ def ask_run(
         code: Any = getattr(error, "code", None)
         unreadable = isinstance(error, J.JudgeError) and code in ("shape", "invalid")
         if error is not None and not unreadable:
-            calls.append(Call([where[n] for n in fine], len(questions), error=error))
+            calls.append(Call([where[n] for n in fine], len(questions), error=error, sent=sent and _was_sent(error)))
             for n in fine:
                 replies[n] = error
         elif error is not None:
             # A grouped call that could not be sent or read as a whole: each item is asked on its own, as before.
-            if sent:
+            if sent and _was_sent(error):
                 calls.append(Call([where[n] for n in fine], len(questions), error=error))
             for n in fine:
                 replies[n] = _alone(engine, items[n], label, where[n], calls)

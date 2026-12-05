@@ -1,5 +1,7 @@
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { ApiError } from '@/api/client';
+import { queryClient } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -16,6 +18,7 @@ import { fmtDate } from '@/lib';
 import { toast } from '@/kit/Toast';
 import { FiguresStrip, ReadFault, Section } from '@/pagekinds';
 import { StateBody } from '@/pagekinds';
+import { placeMonitorsQuery, saveMonitor, type PlaceMonitor } from '@/features/routines/exports';
 import { fixHref } from './fixes';
 import { Foot, NO_ACCESS, Verb, Word, act, isForbidden, micros } from './parts';
 import { billingFor, changelogQuery, healthQuery, type BillingMonth, type HealthFix, type SessionWorktrees } from './queries';
@@ -194,7 +197,7 @@ export function Billing() {
   );
 }
 
-const SAY: Record<string, string> = { ok: 'Fine', info: 'Note', warn: 'Look', bad: 'Broken' };
+const SAY: Record<string, string> = { ok: 'Fine', info: 'Note', warn: 'Look', bad: 'Broken', resting: 'Paused', rest: 'Paused' };
 
 /** A link where the new app has the page, else the fix's words. */
 function Fix({ f }: { f: HealthFix }) {
@@ -220,7 +223,9 @@ function checkedWords(at: string | undefined): string {
 }
 
 function CheckRow({ c }: { c: HealthCheck }) {
-  const fine = c.status === 'ok' || c.status === 'info';
+  const s = String(c.status);
+  const fine = s === 'ok' || s === 'info' || s === 'resting' || s === 'rest';
+  const pausedQueue = c.id === 'queue' && s === 'info' && c.summary.toLowerCase().includes('waiting on purpose');
   return (
     <div className={fine ? 'row g-hl' : 'row g-hl is-bad'} title={c.label} data-target={`check:${c.id}`}>
       <span className="row-title">{c.label}</span>
@@ -231,7 +236,7 @@ function CheckRow({ c }: { c: HealthCheck }) {
         </span>
       )}
       <span className="row-state">
-        <Word fine={fine}>{SAY[c.status] ?? c.status}</Word>
+        <Word fine={fine}>{pausedQueue ? 'Paused' : (SAY[s] ?? s)}</Word>
       </span>
     </div>
   );
@@ -292,16 +297,124 @@ function Worktrees({ rows }: { rows: SessionWorktrees[] }) {
   );
 }
 
+/** Plain Rules block on Settings › Health: `On a health warning → Create task for Agent Ops`, editable Only if with revision check, and /limits link. */
+function HealthRules() {
+  const q = useQuery({ ...placeMonitorsQuery('system:health'), retry: false });
+  const rule: PlaceMonitor | undefined = q.data?.groups?.flatMap((g) => g.monitors)[0];
+  const [draft, setDraft] = useState<{ id: string; revision: number; ask: string } | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (q.isPending) return null;
+
+  const startEdit = () => {
+    if (!rule) return;
+    setConflict(null);
+    setDraft({ id: rule.id, revision: rule.revision, ask: rule.ask ?? '' });
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    setBusy(true);
+    setConflict(null);
+    try {
+      await saveMonitor('system:health', {
+        monitor_id: draft.id,
+        revision: draft.revision,
+        ask: draft.ask.trim(),
+        do: 'file',
+      });
+      setDraft(null);
+      toast({ text: 'Saved the rule', kind: 'done' });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const fresh = await queryClient.fetchQuery({ ...placeMonitorsQuery('system:health'), staleTime: 0 }).catch(() => null);
+        const latest = fresh?.groups?.flatMap((g) => g.monitors)[0];
+        const latestAsk = latest?.ask?.trim() || 'Always runs';
+        setConflict(`Someone else updated this rule to "${latestAsk}". Review before saving again.`);
+        if (latest) setDraft({ id: latest.id, revision: latest.revision, ask: draft.ask });
+      } else {
+        toast({ text: "Couldn't save the rule", kind: 'failed' });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shownAsk = rule?.ask?.trim() ?? '';
+
+  return (
+    <Section
+      name="Rules"
+      target="setting:health-rules"
+      actions={
+        <To className="verb" href="/limits">
+          Limits
+        </To>
+      }
+    >
+      {q.isError ? (
+        <p className="row-sub">{"Couldn't load the health rule."}</p>
+      ) : !rule ? (
+        <p className="row-sub">No health rule configured.</p>
+      ) : draft ? (
+        <div className="hl-rule-edit">
+          <div className="hl-rule-top">On a health warning → Create task for Agent Ops</div>
+          {conflict && (
+            <p className="row-sub" role="alert">
+              {conflict}
+            </p>
+          )}
+          <Field
+            label="Only if"
+            area
+            value={draft.ask}
+            onValueChange={(v) => setDraft({ ...draft, ask: v })}
+            placeholder="Optional — leave blank to always run"
+            autoFocus
+          />
+          <div className="hl-rule-acts">
+            <Button
+              variant="quiet"
+              onClick={() => {
+                setConflict(null);
+                setDraft(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" busy={busy} onClick={() => void save()}>
+              Save
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="hl-rule">
+          <div className="hl-rule-main">
+            <span className="hl-rule-top">On a health warning → Create task for Agent Ops</span>
+            <span className={shownAsk ? 'hl-rule-if' : 'hl-rule-if is-free'}>{shownAsk || 'Always runs'}</span>
+          </div>
+          {rule.can_edit && <IconButton icon="edit" size="sm" quiet label="Edit rule" onClick={startEdit} />}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function Health() {
   const health = useQuery(healthQuery);
   const h = health.data;
   if (!h) return null;
-  const isFine = (c: HealthCheck) => c.status === 'ok' || c.status === 'info';
+  const isFine = (c: HealthCheck) => {
+    const s = String(c.status);
+    return s === 'ok' || s === 'info' || s === 'resting' || s === 'rest';
+  };
   const bad = h.checks.filter((c) => !isFine(c));
   const ok = h.checks.filter(isFine);
   const checked = checkedWords(h.checked);
   return (
     <>
+      <HealthRules />
       {bad.length > 0 && (
         <Section name="Needs a look" count={bad.length} summary={checked} target="setting:health-bad">
           {bad.map((c) => (

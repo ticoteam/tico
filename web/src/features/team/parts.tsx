@@ -24,8 +24,7 @@ export const waitsOn = (t: Pick<OwnTask, 'id'>, needs: ReadonlySet<string> | und
 export const taskHref = (t: Pick<OwnTask, 'pipeline_id' | 'number' | 'id'>) =>
   t.pipeline_id && t.number ? `/tasks/${encodeURIComponent(t.pipeline_id)}/${t.number}` : `/task/${encodeURIComponent(t.id)}`;
 
-/** A task on its owner's page: no face, since every row here is theirs (mates.js ownRow). Only an open task is
-    Late, as in the old app (ui/app/task-row.ts taskLate): a done one keeps its grey row. `waits`: Needs you names it
+/** A task on its owner's page: no face, since every row here is theirs (mates.js ownRow). `waits`: Needs you names it
     (its Dot), read once by the list, not by each row. `list`: the list a task opened from it has beside it (lib
     taskAddress), else its owner's open tasks. */
 export function OwnRow({ task, waits, title, sub, list }: { task: OwnTask; waits: boolean; title?: string; sub?: string; list?: string }) {
@@ -37,7 +36,6 @@ export function OwnRow({ task, waits, title, sub, list }: { task: OwnTask; waits
       // opened from here, the task's list is this one, else its owner's open tasks
       data-list={list ?? task.owner_id ?? undefined}
       mark={waits ? <FlowMark /> : undefined}
-      late={task.status === 'open' && !!task.late}
       pills={sub ? <span className="row-stage">{sub}</span> : undefined}
       at={task.updated_at ?? new Date(0).toISOString()}
     />

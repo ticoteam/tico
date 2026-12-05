@@ -17,8 +17,6 @@ def ops(**fields: Any) -> dict[str, Any]:
         "private": False,
         "factory_id": None,
         "preset": None,
-        "max_snoozes": None,
-        "max_snooze_hours": None,
         "stages": [
             {
                 "name": "Intake",

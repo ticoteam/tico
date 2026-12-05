@@ -46,7 +46,7 @@ def test_a_new_task_is_in_general_and_reads_with_the_engines_fields(api):
         assert gone not in shown, gone
     row = next(t for t in get(api, "tasks")["tasks"] if t["id"] == made["id"])
     assert row["stage_id"] == "general-todo" and row["turn"]["state"] == "person"
-    assert row["late"] is None and row["snoozed"] is False and "to_leave" not in row
+    assert "late" not in row and row["snoozed"] is False and "to_leave" not in row
 
 
 def test_done_finishes_a_general_task_and_reopen_needs_a_why(api):

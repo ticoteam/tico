@@ -337,11 +337,6 @@ class Settings:
     # vCPUs; hosted runners cost 0). The company's daily CI share is the Finance budget "CI", not a setting here.
     ci_minutes_per_ticket: int = 120
     ci_rate_per_job_minute: float = 0.0016
-    # How many calls to the server's own models one actor may make in a UTC day, by role: decisions
-    # (`judge.call`, Slack routing included) and, counted apart, market asks (`market.ask`). backend/judge.py.
-    decisions_daily_calls_owner: int = 20_000
-    decisions_daily_calls_human: int = 5_000
-    decisions_daily_calls_bot: int = 5_000
     # What the team's decision calls may cost in a UTC month, in USD, counted from the audit's `cost_usd`; 0 is no
     # cap. At the cap every server-side caller carries on as if Decide were off. backend/judge.py.
     decisions_monthly_usd: float = 50.0
@@ -349,9 +344,8 @@ class Settings:
     # TypeSafe's published price, output free. Both 0 is unknown: the call's tokens are kept, its cost not counted.
     decisions_jev_usd_per_mtok_input: float = 0.042
     decisions_jev_usd_per_mtok_output: float = 0.0
-    # Org rule checks (backend/org_rule_check.py) spend from Decide's monthly cap above. How many `tico rules check` drafts
-    # one bot may check in a UTC day, and how many checks run at once (past that, an output goes through unchecked, `busy`).
-    rules_check_daily_drafts: int = 200
+    # Org rule checks (backend/org_rule_check.py) spend from Decide's monthly cap above. How many checks run at once
+    # (past that, an output goes through unchecked, `busy`).
     rule_check_concurrency: int = 8
     # Each API client's fair share of the server (backend/fair_share.py): requests running at once and requests a
     # minute, for one API token or service key, and for one bot or one person's Assistant. 0 turns that limit off.
@@ -660,9 +654,6 @@ class Settings:
             typesafe_api_key="" if rehearsal else _typesafe_key(),
             ci_minutes_per_ticket=max(0, int(os.environ.get("TICO_CI_MINUTES_PER_TICKET", "") or 120)),
             ci_rate_per_job_minute=max(0.0, float(os.environ.get("TICO_CI_RATE_PER_JOB_MINUTE", "") or 0.0016)),
-            decisions_daily_calls_owner=max(0, int(os.environ.get("TICO_DECISIONS_DAILY_CALLS_OWNER", "") or 20_000)),
-            decisions_daily_calls_human=max(0, int(os.environ.get("TICO_DECISIONS_DAILY_CALLS_HUMAN", "") or 5_000)),
-            decisions_daily_calls_bot=max(0, int(os.environ.get("TICO_DECISIONS_DAILY_CALLS_BOT", "") or 5_000)),
             decisions_monthly_usd=max(0.0, float(os.environ.get("TICO_DECISIONS_MONTHLY_USD", "") or 50.0)),
             decisions_jev_usd_per_mtok_input=max(
                 0.0, float(os.environ.get("TICO_DECISIONS_JEV_USD_PER_MTOK_INPUT", "") or 0.042)
@@ -670,7 +661,6 @@ class Settings:
             decisions_jev_usd_per_mtok_output=max(
                 0.0, float(os.environ.get("TICO_DECISIONS_JEV_USD_PER_MTOK_OUTPUT", "") or 0)
             ),
-            rules_check_daily_drafts=max(0, int(os.environ.get("TICO_RULES_CHECK_DAILY", "") or 200)),
             rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 8)),
             fair_share_token_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_CONCURRENT", "") or 4)),
             fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),

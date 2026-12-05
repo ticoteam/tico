@@ -3,7 +3,6 @@ import { Ago } from '@/kit/Ago';
 import { Count } from '@/kit/Count';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
-import { LatePill } from '@/kit/Pill';
 import { stripTitleTags } from '@/lib/titleTags';
 
 type Base = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'title' | 'children' | 'className'> & {
@@ -45,8 +44,6 @@ const Gap = () => <span className="av-gap" />;
 export type TaskRowProps = Base & {
   /** The Flow mark or the stuck mark, hanging in the margin. */
   mark?: ReactNode;
-  /** Late: the amber pill, first. */
-  late?: boolean;
   /** Any other grey pills ("Blocks Launch"). */
   pills?: ReactNode;
   /** Who has it: a 22px `<Avatar>`. */
@@ -56,15 +53,12 @@ export type TaskRowProps = Base & {
 
 /** A task on one line: mark, title, pills, who, age (parts-kit.js taskRow). The title shows without its leading tags
     ("(B) (SHIP ASAP) –"); hovering it shows the stored title whole. */
-export function TaskRow({ mark, late, pills, avatar, at, title, ...rest }: TaskRowProps) {
+export function TaskRow({ mark, pills, avatar, at, title, ...rest }: TaskRowProps) {
   return (
     <Row className="task" title={title} {...rest}>
       <span className="row-mark">{mark}</span>
       <Title>{stripTitleTags(title)}</Title>
-      <span className="row-pills">
-        {late && <LatePill />}
-        {pills}
-      </span>
+      <span className="row-pills">{pills}</span>
       {avatar ?? <Gap />}
       <Ago at={at} className="row-age" />
     </Row>

@@ -2337,29 +2337,33 @@ def insight_report(request: Request, deps: Injected, body: M.MarketReport):
 def market_ask(request: Request, deps: Injected, body: M.MarketAsk):
     store = deps.store
     auth = deps.auth
-    # Each model call spends the enabled server provider's key: a `market.ask` event, counted per person per day
-    # under the decision caps (backend/judge.py). Rehearsal and the demo send nothing out and answer from the rows.
-    from backend.judge import daily_cap, used_today
+    # Each model call spends the enabled server provider's key: a `market.ask` event, counted per actor on its own
+    # `market:<actor>` scope under `decide.call` (backend/limits.py). Rehearsal and the demo send nothing out.
+    from backend import limits
+    from backend.judge import DECIDE_CALL, release_call, reserve_call
 
     who = request.state.identity
     auth.domain(who)
-    cap = daily_cap(store.settings, who.role)
-    with store.read() as c:
-        used = used_today(c, who.actor, action="market.ask")
-        if used >= cap:
-            raise Problem(
-                "budget", f"{who.actor} has made {used} market asks today; the cap is {cap} until midnight UTC", 429
-            )
-        try:
-            from backend.updates import writer_for
+    use_model = not (store.settings.rehearsal or store.settings.demo)
+    taken = reserve_call(store, f"market:{who.actor}", DECIDE_CALL) if use_model else None
+    if isinstance(taken, limits.Limited):
+        raise Problem("budget", f"{who.actor} is at the market ask limit: {taken.words()}", 429)
+    try:
+        with store.read() as c:
+            try:
+                from backend.updates import writer_for
 
-            use_model = not (store.settings.rehearsal or store.settings.demo)
-            vault = getattr(request.app.state, "vault", None)
-            writer = writer_for(c, store.settings, store=store, vault=vault) if use_model else None
-            result, call = ask(c, body.question, use_model=use_model, writer=writer)
-        except Exception as exc:
-            raise Problem("market_ask", f"The market model call failed: {exc}", 503, True) from exc
-    if call is not None:
+                vault = getattr(request.app.state, "vault", None)
+                writer = writer_for(c, store.settings, store=store, vault=vault) if use_model else None
+                result, call = ask(c, body.question, use_model=use_model, writer=writer)
+            except Exception as exc:
+                raise Problem("market_ask", f"The market model call failed: {exc}", 503, True) from exc
+    except BaseException:
+        release_call(store, taken)
+        raise
+    if call is None:
+        release_call(store, taken)
+    else:
         with store.transaction() as c:
             H.event(c, who.actor, "market.ask", "", call)
     return result

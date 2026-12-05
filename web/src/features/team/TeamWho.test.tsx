@@ -663,7 +663,96 @@ describe("An agent's rules @s616", () => {
     fireEvent.click(within(outside).getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/company/rules'));
-    expect(router.state.location.search).toEqual({ tab: 'outside', panel: 'org:r2' });
+    expect(router.state.location.search).toEqual({ scope: 'external', panel: 'org:r2' });
+  });
+
+  it('shows Wake rules with calm floor line, actual event/outcome, server-owned save, live Triggers, and clickable Owns and Manages links', async () => {
+    const wakeMonitors = {
+      on: 'bot:ana',
+      truncated: false,
+      groups: [
+        {
+          level: 'bot',
+          monitors: [
+            {
+              id: 'wr1',
+              name: 'Review wake',
+              status: 'active',
+              enabled: true,
+              revision: 4,
+              event: 'comment',
+              outcome: 'wake',
+              do: 'wake',
+              ask: 'Is this asking for a review?',
+              cost: 'decision_model',
+              on_kind: 'bot',
+              can_edit: true,
+            },
+            {
+              id: 'wr2',
+              name: 'Status note',
+              status: 'active',
+              enabled: true,
+              revision: 2,
+              event: 'status_or_relation',
+              outcome: 'note',
+              do: 'note',
+              ask: '',
+              cost: 'free',
+              on_kind: 'bot',
+              can_edit: true,
+            },
+          ],
+        },
+      ],
+    };
+    serve((url, method) => {
+      if (method === 'GET' && url.includes('/api/v2/pipelines')) {
+        return ok({
+          pipelines: [
+            { id: 'eng', name: 'Engineering', manager_id: 'bot:0190-ana', stages: [{ id: 'rev', name: 'Review', owner: 'bot:0190-ana' }], revision: 1 },
+          ],
+        });
+      }
+      if (method === 'GET' && url.endsWith('/api/v2/bots/ana')) {
+        return ok({
+          id: '0190-ana',
+          slug: 'ana',
+          display_name: 'Ana',
+          watchers: [{ name: 'pr-sync.sh', where: 'Studio', last: '2026-12-04T10:00:00Z' }],
+        });
+      }
+      if (method === 'GET' && url.includes('/api/v2/monitors?on=bot%3Aana')) return ok(wakeMonitors);
+      if (method === 'POST' && url.includes('/api/v2/monitors/bot%3Aana')) return ok({ id: 'wr1', revision: 5, ask: 'Is a PR ready?', on_kind: 'bot', can_edit: true });
+      return rules(url);
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const wakeSec = await screen.findByRole('region', { name: /Wake rules/ });
+    expect(within(wakeSec).getByText('Always wakes for people, @mentions, replies, and its own tasks.')).toBeTruthy();
+    expect(await within(wakeSec).findByText('Is this asking for a review?')).toBeTruthy();
+    expect(within(wakeSec).getByText('On a message → Wake Ana')).toBeTruthy();
+    expect(within(wakeSec).getByText('On a task change → Keep as a note')).toBeTruthy();
+
+    const trigSec = screen.getByRole('region', { name: /Triggers/ });
+    expect(within(trigSec).getByText('Scripts that open or update tasks for Ana')).toBeTruthy();
+    expect(await within(trigSec).findByText('pr-sync.sh')).toBeTruthy();
+
+    // Clickable Owns and Manages links
+    const ownsLinks = screen.getAllByRole('link', { name: /Review in Engineering/ });
+    expect(ownsLinks[0]?.getAttribute('href')).toBe('/tasks/eng?panel=stage%3Arev');
+    const managesLinks = screen.getAllByRole('link', { name: /Engineering/ });
+    expect(managesLinks.some((a) => a.getAttribute('href') === '/tasks/eng?panel=pipeline')).toBe(true);
+
+    // Inline edit Wake rule Only if sends optimistic revision to POST /api/v2/monitors/bot:ana
+    fireEvent.click(within(wakeSec).getAllByRole('button', { name: 'Edit rule' })[0]!);
+    fireEvent.change(within(wakeSec).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Is a PR ready?' } });
+    fireEvent.click(within(wakeSec).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(posted('/api/v2/monitors/bot%3Aana')).toMatchObject({
+        method: 'POST',
+        body: { monitor_id: 'wr1', revision: 4, ask: 'Is a PR ready?' },
+      }),
+    );
   });
 });
 
@@ -723,15 +812,6 @@ describe("A person's page", () => {
     fireEvent.click(await screen.findByRole('button', { name: '1 this month' }));
     expect(screen.getByText('Signed the lease')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Settings' }).hasAttribute('data-phone')).toBe(true);
-  });
-
-  it('marks only an open task Late; a done one stays grey', async () => {
-    const late = (n: number, status: string) => ({ id: `t${n}`, number: n, title: `Task ${n}`, status, pipeline_id: 'eng', stage_id: null, owner_id: kim.id, late: true, turn: null, updated_at: new Date().toISOString() });
-    serve((url, method) => tasksOf('open', [late(1, 'open')])(url, method) ?? tasksOf('done', [late(2, 'done')])(url, method));
-    show(<TeamWho who="p2" />, '/team/p2');
-    fireEvent.click(await screen.findByRole('button', { name: '1 this month' }));
-    expect(await screen.findByText('Task 2')).toBeTruthy();
-    expect(screen.getAllByText('Late')).toHaveLength(1);
   });
 
   it('gives them a task: shown at once, sent with them as owner @s654', async () => {

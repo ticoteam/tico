@@ -198,3 +198,41 @@ def test_ten_threads_are_ranked_in_one_call_and_audited_as_one(api, monkeypatch)
         )
         assert audited.fetchone()[0] == len(model.calls)
     assert levels == [7] * 10
+
+
+def test_thread_ranking_stops_at_decide_rank_hourly_and_daily_limits(api, monkeypatch):
+    from backend import limits
+
+    store = api.app.state.store
+    new_thread(api, title="Topic cap", members=("human:ben",), body="Note cap")
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 1, "day": 10})
+    with store.transaction() as c:
+        limits.record(c, "rank-hr-spent", {TR.RANK_SCOPE: "decide.rank"})
+    model = FakeDecide(level=7)
+    out = TR.run_pass(store, engine=model)
+    assert out["why"] == "hourly_cap" and model.calls == []
+
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 10, "day": 1})
+    out = TR.run_pass(store, engine=model)
+    assert out["why"] == "daily_cap" and model.calls == []
+
+
+def test_decide_groups_spend_cap_refusal_is_unsent_and_refunds_decide_rank_hit(api):
+    from backend import limits
+    from clients import judge as J
+
+    store = api.app.state.store
+    new_thread(api, title="Spend cap topic", members=("human:ben",), body="Note spend cap")
+
+    def spend_capped(state, questions, label=None):
+        raise J.JudgeError("spend_cap", "monthly cap reached", 429)
+
+    # Direct check on decide_groups: pre-dispatch spend_cap is marked sent=False.
+    calls = []
+    DG.ask_run(spend_capped, [({"x": 1}, {"q": {"type": "noul", "instructions": {"question": "ok?"}}})], "t@1", calls)
+    assert len(calls) == 1 and calls[0].sent is False
+
+    # End-to-end through thread_rank: the reserved decide.rank hit is refunded when nothing was sent.
+    TR.run_pass(store, engine=spend_capped)
+    with store.read() as c:
+        assert limits.count(c, TR.RANK_SCOPE, "decide.rank", 0) == 0

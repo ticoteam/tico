@@ -100,7 +100,7 @@ export function PipelineNotes({ pipeline, stage, mayChange }: { pipeline: string
         {open.act !== 'add' && <Field label={line} value={draft.line} onValueChange={set('line')} />}
         {error && <p role="alert">{error}</p>}
         <div className="rule-new-foot">
-          <Button variant="primary" onClick={save} disabled={(words && (!draft.note.trim() || !draft.why.trim())) || (open.act !== 'add' && !draft.line.trim())}>
+          <Button onClick={save} disabled={(words && (!draft.note.trim() || !draft.why.trim())) || (open.act !== 'add' && !draft.line.trim())}>
             Save
           </Button>
           <Button onClick={close}>Cancel</Button>

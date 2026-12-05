@@ -352,12 +352,16 @@ def _turn(
         return Wait(PERSON, who, line, requirement_id, since, ask=ask, about=about)
     cause = task_wakes.cannot_run(conn, who, seen) or task_wakes.task_cause(conn, row["id"], who)
     if cause:
+        from . import holds
+
+        limited = cause == task_wakes.RATE_LIMITED
         return Wait(
             PAUSED,
             who,
             task_wakes.cause_line(conn, who, cause),
             requirement_id,
             since,
+            holds.task_limited_until(conn, row["id"], str(actor_id(who))) if limited else None,
             ask=ask,
             href=task_wakes.cause_href(cause),
         )

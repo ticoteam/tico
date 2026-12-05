@@ -46,6 +46,13 @@ CEILINGS: dict[str, dict[str, int]] = {
     "health.file_sig": {"day": 1},
     "health.report": {"day": 5},
     "gate.hold": {"hr": 20, "day": 80},
+    # Non-gate Decide callers (each isolated from `decide.gate` / `decide.gate_author`, which stay reserved for
+    # bot Block/Escalate enforcement).
+    "decide.call": {"day": 5_000},
+    "decide.rules": {"day": 5_000},
+    "decide.draft": {"day": 200},
+    "decide.screen": {"day": 5_000},
+    "decide.rank": {"hr": 40, "day": 4_000},
     # A bot's Block or Escalate rule check, one hit per Decide call it makes (org_rule_check.reserve_gate): the
     # company's room and each author's own, so drafts, Warn-only checks, Monitors and other Decide callers never spend
     # it, and one flooding bot never spends every other's.
@@ -54,6 +61,10 @@ CEILINGS: dict[str, dict[str, int]] = {
     "pr.requeue": {"day": 3},
     # One "Arrived after this task ended" line in a task's history a day (task_wakes.may_start_decision).
     "task.ended_note": {"day": 1},
+    # Bot-authored tasks filed for a person (backend/task_creation_rule.py), per recipient person.
+    "task.for_person": {"hr": 3, "day": 10},
+    # Daily/hourly Decide call cap for Task Creation Rule checks so they never starve company Block gates.
+    "decide.task_create": {"hr": 200, "day": 1_000},
 }
 SEMANTICS: dict[str, str] = {
     "task.auto_run": DEFER,
@@ -70,10 +81,17 @@ SEMANTICS: dict[str, str] = {
     "health.file_sig": DEFER,
     "health.report": DEFER,
     "gate.hold": REFUSE,
+    "decide.call": REFUSE,
+    "decide.rules": REFUSE,
+    "decide.draft": REFUSE,
+    "decide.screen": REFUSE,
+    "decide.rank": DEFER,
     "decide.gate": REFUSE,
     "decide.gate_author": REFUSE,
     "pr.requeue": DEFER,
     "task.ended_note": REFUSE,
+    "task.for_person": REFUSE,
+    "decide.task_create": REFUSE,
 }
 
 

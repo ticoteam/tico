@@ -34,8 +34,8 @@ import uuid
 
 from clients import judge as J
 from clients import skills as bundles
-from . import screening
-from .judge import STRICT_SECONDS, over_spend_cap, strict_engine
+from . import limits, screening
+from .judge import DECIDE_SCREEN, STRICT_SECONDS, over_spend_cap, release_call, reserve_call, strict_engine
 from .store import H
 
 LOG = logging.getLogger("tico.skill_screening")
@@ -398,10 +398,16 @@ def screen(store, row, base_files, engine_for=None):
         at_cap = engine is None and over_spend_cap(c, store.settings)
     if engine is None:
         return _outcome("not_screened", label, hits, "cap" if at_cap else "unavailable")
+    taken = reserve_call(store, "system:skill_screening", DECIDE_SCREEN)
+    if isinstance(taken, limits.Limited):
+        return _outcome("not_screened", label, hits, "cap")
     since, started = H.now(), time.monotonic()
     try:
         result = engine(state, qset["questions"], label=label, evidence=True)
     except J.JudgeError as exc:
+        code = J.error_code(exc)
+        if code in ("spend_cap", "unconfigured") or (code == "invalid" and not exc.status):
+            release_call(store, taken)
         return _outcome(
             "not_screened",
             label,
