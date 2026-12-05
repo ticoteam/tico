@@ -285,21 +285,43 @@ ASSISTANT_RULES = route_policy.ASSISTANT_RULES
 OUTSIDE_ACTIONS = ("call_webhook", "send_reply", "forward")
 
 
+def _replies(node):
+    """Whether parsed flow JSON holds a chooser that sends its reply itself, at any depth (a step, a path's or
+    otherwise's steps, the sweep): `choose.mode` reply, or anything but draft, which validation refuses anyway."""
+    if isinstance(node, dict):
+        choose = node.get("choose")
+        if isinstance(choose, dict) and choose.get("mode") != "draft":
+            return True
+        return any(_replies(value) for value in node.values())
+    if isinstance(node, list):
+        return any(_replies(value) for value in node)
+    return False
+
+
 def _sends(flow):
-    """Whether a flow (stored text, or the parsed JSON of a request's `flow` or `steps`) holds an outside action."""
+    """Whether a flow (stored text, or the parsed JSON of a request's `flow` or `steps`) holds an outside action or a
+    chooser in Reply mode."""
     text = flow if isinstance(flow, str) else json.dumps(flow or "")
-    return any(action in text for action in OUTSIDE_ACTIONS)
+    if any(action in text for action in OUTSIDE_ACTIONS):
+        return True
+    if not isinstance(flow, str):
+        return _replies(flow)
+    try:
+        return _replies(json.loads(text))
+    except ValueError:
+        return '"choose"' in text  # unreadable stored text with a chooser is read as one that may send
 
 
 def _body_sends(fields):
-    """Whether a write's body holds an outside action in the fields that become its steps. The name, trigger and batch
-    send nothing, and checking the whole body would make a rename to "Forward the invoices" a card."""
-    return any(_sends(fields.get(key)) for key in ("flow", "steps"))
+    """Whether a write's body holds an outside action in the fields that become its steps (the steps, the sweep's and
+    the destinations' actions). The name, trigger and batch send nothing, and checking the whole body would make a
+    rename to "Forward the invoices" a card."""
+    return any(_sends(fields.get(key)) for key in ("flow", "steps", "sweep", "destinations"))
 
 
 def automation_sends_outside(store, method, path, body=None):
     """Whether this write makes or changes an automation that sends something outside (its steps hold one of
-    `OUTSIDE_ACTIONS`): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
+    `OUTSIDE_ACTIONS`, or a chooser in Reply mode): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
     run of one, and a restore of a version that holds one. Only the person's own tap does those, so a turn's change is a
     card (`confirm_required`)."""
     p = canonical(path) or ""
