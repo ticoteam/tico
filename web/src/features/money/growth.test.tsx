@@ -9,7 +9,7 @@ import { Route as oldGrowthRoute } from '@/routes/company.growth';
 import { Route as strategyRoute } from '@/routes/company.strategy';
 import { Route as strategyTabRoute } from '@/routes/company.strategy_.$tab';
 import { firstRead, ymOf } from './model';
-import { growthReadQuery, type GrowthFig, type GrowthRead } from './queries';
+import { growthReadQuery, kpisQuery, type GrowthFig, type GrowthRead } from './queries';
 import { validateGrowthSearch } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -413,7 +413,7 @@ describe("Strategy's board: the strategy and the numbers stand apart", () => {
     const read = (await screen.findByText('Sell kits to new gardeners.')).closest('article')!;
     expect(read.className).toContain('read');
     expect(screen.getByRole('heading', { level: 1, name: 'Strategy' })).toBeTruthy();
-    const table = screen.getByRole('table', { name: 'Channels' });
+    const table = await screen.findByRole('table', { name: 'Channels' });
     expect(read.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -485,11 +485,31 @@ describe("Strategy's board: the strategy and the numbers stand apart", () => {
 
   it('with no strategy, no bets and no numbers, says so once', async () => {
     queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
-    serve({ '/growth/read': ok(blankRead()) });
+    serve({ '/growth/read': ok(blankRead()), '/kpis': ok({ kpis: [] }) });
     show('/company/strategy');
     expect(await screen.findByText('No strategy or numbers yet')).toBeTruthy();
     expect(screen.queryByText('No numbers yet')).toBeNull();
     expect(screen.queryByText('No strategy yet')).toBeNull();
+  });
+
+  it('KPIs still on their way, or failed, never say there is no strategy or numbers', async () => {
+    queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
+    for (const kpis of [new Promise<Reply>(() => {}), broken]) {
+      serve({ '/growth/read': ok(blankRead()), '/kpis': kpis });
+      show('/company/strategy');
+      expect(await screen.findByText('No numbers yet')).toBeTruthy();
+      expect(screen.queryByText('No strategy or numbers yet')).toBeNull();
+      cleanup();
+      queryClient.removeQueries({ queryKey: kpisQuery.queryKey });
+    }
+  });
+
+  it("a segment's failed read keeps the Segment and Month pickers", async () => {
+    serve({ '/growth/segments': ok({ segments: [{ slug: 'alpha', name: 'Alpha' }] }), '/growth/read?scope=segment:alpha': broken });
+    show('/company/strategy?segment=alpha&month=2026-10');
+    expect(await screen.findByText(/^Growth didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: 'Segment' })).toBeTruthy();
+    expect((await screen.findByRole('combobox', { name: 'Month' })).textContent).toContain('October 2026');
   });
 
   it('opening a past version keeps the segment and month on screen and closes the open panel', async () => {
@@ -558,7 +578,7 @@ describe("Growth's and Org's old addresses", () => {
     expect(router.state.location.search).toEqual({ panel: 'kpi:k1', chat: 'thread:t1', via: 'thread' });
     cleanup();
     const budget = show('/company/strategy/budget');
-    await waitFor(() => expect(budget.state.matches.some((m) => m.status === 'notFound' || m.globalNotFound)).toBe(true));
+    await waitFor(() => expect(budget.state.matches.some((m) => m.status === 'notFound' || ('globalNotFound' in m && Boolean(m.globalNotFound)))).toBe(true));
   });
 });
 

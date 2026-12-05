@@ -146,14 +146,16 @@ export function GrowthPage({ search, head, lead, leadEmpty = false }: { search: 
   // the address's month opens a channel even while the board's read is missing
   const month = d?.period ?? search.month;
   const day = d ? readDay(d.as_of) : '';
-  const months = d ? growthMonths(d.period, new Date(`${day}T00:00:00`)) : [];
+  // a failed read keeps the address's month on its picker
+  const months = d ? growthMonths(d.period, new Date(`${day}T00:00:00`)) : month ? [month] : [];
   const thisMonth = day.slice(0, 7);
   const open = panelOf(search.panel);
   const opened = open?.[0] === 'channel' ? open[1] : undefined;
   const kpiPanel = kpiPanelOf(search.panel);
   const kpiOpen = kpiPanel?.kid || undefined;
   // Every KPI the reader may read that the read does not show (a goal's own measure): listed under the KPIs.
-  const readable = useQuery(kpisQuery).data?.kpis;
+  const kpis = useQuery(kpisQuery);
+  const readable = kpis.data?.kpis;
 
   const tiles = d ? tilesOf(d) : [];
   // Before revenue (every funnel tile 0 or left out), the company's own KPIs lead and the funnel folds below them.
@@ -215,10 +217,12 @@ export function GrowthPage({ search, head, lead, leadEmpty = false }: { search: 
       {...head}
       className={[head.className, 'money'].filter(Boolean).join(' ')}
       // no strategy and no numbers: said once; either alone is said in its own place, beside the other
-      state={blank && leadEmpty ? 'empty' : 'ready'}
+      // a pending or failed KPI read is not an empty one
+      state={blank && kpis.isSuccess && leadEmpty ? 'empty' : 'ready'}
       empty={{ title: 'No strategy or numbers yet', action: setUp }}
       actions={
-        d && (
+        // the pickers outlive a failed read, never a closed one
+        state !== 'no-access' && (segs.length > 0 || !!month) && (
           <>
             {/* a scope starts the board clean: no channel open. No segments, no picker. */}
             {segs.length > 0 && (
@@ -232,16 +236,18 @@ export function GrowthPage({ search, head, lead, leadEmpty = false }: { search: 
                 />
               </div>
             )}
-            <div className="month-pick" data-target="range:growth" data-phone>
-              <Select
-                label="Month"
-                labelHidden
-                options={months.map((m) => ({ value: m, label: m === thisMonth ? `${monthName(m)}, partial` : monthName(m) }))}
-                value={d.period}
-                onValueChange={(m) => void press('growth.setMonth', { month: m })}
-              />
-              {d.partial && <span className="gr-partial">partial</span>}
-            </div>
+            {month && (
+              <div className="month-pick" data-target="range:growth" data-phone>
+                <Select
+                  label="Month"
+                  labelHidden
+                  options={months.map((m) => ({ value: m, label: m === thisMonth ? `${monthName(m)}, partial` : monthName(m) }))}
+                  value={month}
+                  onValueChange={(m) => void press('growth.setMonth', { month: m })}
+                />
+                {d?.partial && <span className="gr-partial">partial</span>}
+              </div>
+            )}
           </>
         )
       }
