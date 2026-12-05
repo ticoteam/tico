@@ -20,6 +20,7 @@ from backend.tests.helpers.skills import publish
 from clients import hubcli, remotecli
 
 SHIPPED = "answer-a-customer"  # in the library, function customers; the support-owner role ships it
+REVIVED = "answer-a-demand-or-complaint"  # in the library too, and the support-owner role ships it
 NAMES = {"company_name": "Acme", "app_name": "Acme Hub", "assistant_name": "Assistant"}
 
 
@@ -230,7 +231,8 @@ def test_the_library_is_listed_once_per_name_installable_and_on_its_role_bots(ap
         BS.update(c, ops, {"template": "support-owner"})  # ships answer-a-customer as a file
     body = get(api, "skills")
     names = [r["name"] for r in body["skills"]]
-    assert len(names) == len(set(names)) == len(SC.shipped())  # every library name is also shipped: one row each
+    # The library is every bot's shelf and a role's skills are its bots': one row per name across both.
+    assert len(names) == len(set(names)) == len(set(library) | set(SC.shipped()))
     seeded = row(body["skills"], SHIPPED)
     assert seeded["source"] == "directory" and seeded["from_tico"] and seeded["latest"]["number"] == 1
     assert seeded["function"] == "customers" and seeded["installs_count"] == 0
@@ -258,7 +260,7 @@ def test_the_library_is_listed_once_per_name_installable_and_on_its_role_bots(ap
     assert seeded["installs_count"] == 1 and seeded["on_count"] == 2
     assert sorted(t["id"] for t in seeded["on"]) == sorted([ops, finance])
 
-    legal = [n for n in library if SL.bundles.function_group(SC.shipped()[n]["function"]) == "legal"]
+    legal = [n for n in library if SL.bundles.function_group(row(body["skills"], n)["function"]) == "legal"]
     found = remotecli.via_tool(
         Client(api, "cara-test"), hubcli.parser().parse_args(["skill", "list", "--function", "legal"])
     )
@@ -313,12 +315,12 @@ def test_a_persons_version_or_revival_makes_a_library_skill_the_companys(api):
     SL.forget()
     with store.transaction() as c:
         SL.seed_company(c, store.settings)
-        c.execute("UPDATE skills SET deleted_at=? WHERE name='review-a-contract'", (H.now(),))  # as if retired
-    assert get(api, "skills/review-a-contract")["skill"]["id"] is None  # retired: only what its roles ship
+        c.execute("UPDATE skills SET deleted_at=? WHERE name=?", (H.now(), REVIVED))  # as if retired
+    assert get(api, "skills/" + REVIVED)["skill"]["id"] is None  # retired: only what its roles ship
     publish(api, name=SHIPPED)  # a person's version on top of Tico's
-    publish(api, name="review-a-contract")  # a person brings a retired one back
+    publish(api, name=REVIVED)  # a person brings a retired one back
     listed = get(api, "skills")["skills"]
-    for name in (SHIPPED, "review-a-contract"):
+    for name in (SHIPPED, REVIVED):
         assert not row(listed, name)["from_tico"] and row(listed, name)["latest"]["number"] == 2
         detail = get(api, "skills/" + name)
         assert not detail["skill"]["from_tico"] and detail["skill"]["latest"]["approved_by_id"] == "ben"
