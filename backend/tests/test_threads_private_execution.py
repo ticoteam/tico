@@ -322,10 +322,11 @@ def test_a_private_run_files_private_subtasks_for_their_assignee_when_asked_or_p
     assert plain.status_code == 200, plain.text
     assert plain.json()["task"]["private"] is False
     # `private: false` files it company-visible, under the private task too.
+    # Assigned to Ben (2 tasks for Ana, 2 for Ben) to stay below the 3/hr `task.for_person` limit.
     for parent in ({}, {"parent": row["id"]}):
         public = api.post(
             "/api/v2/tasks",
-            json={"owner": "ana", **ask, "title": "Publish the price list", "private": False, **parent},
+            json={"owner": "ben", **ask, "title": "Publish the price list", "private": False, **parent},
             headers=headers(attempt["token"]),
         )
         assert public.status_code == 200, public.text
