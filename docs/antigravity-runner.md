@@ -1,8 +1,7 @@
 # Antigravity harness
 
 Choose `runtime: antigravity` for a bot (its harness is `antigravity` too) and select its model, Gemini 4 Neon or
-Gemini 4 Hydrogen, and effort in Settings. Google serves both Antigravity and the Gemini CLI (`runtime: gemini`), so a
-Gemini CLI bot keeps its own runtime and models. See [Harnesses](harnesses.md) for general provider setup.
+Gemini 4 Hydrogen, and effort in Settings. Antigravity is the one harness for Google's models. See [Harnesses](harnesses.md) for general provider setup.
 
 The runner installs `agy` itself on a computer whose bots use Antigravity, or where the owner turns it on: Google
 publishes it only through its own updater, so `runner-rs/harnesses/antigravity-install-v1.sh` (fetched from this

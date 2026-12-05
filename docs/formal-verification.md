@@ -29,7 +29,7 @@ everystate -config HeldWrites.broken.cfg HeldWrites.tla # the same model of main
 
 `scripts/check.sh` (the pre-push hook) runs the script when a file under `formal/`, the script itself, a traced web
 module (`held.ts`, `stream.ts`, `session.ts`) or its trace test, a backend trace harness or the backend code it traces,
-or a traced runner-rs file (`fv_trace.rs`, `follow`, `keeper.rs`, `hosts/codex`, `hosts/acp_host`) changes, and only
+or a traced runner-rs file (`fv_trace.rs`, `follow`, `keeper.rs`, `hosts/codex`) changes, and only
 with an everystate already on the computer: it never downloads one, and says "skipped" otherwise. It passes
 `--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`, the backend
 runs without pytest, the runner runs without cargo) is a SKIP line under the job, and the other runs still go. GitHub
@@ -55,7 +55,6 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `LiveStream` | `web/src/live/stream.ts` | AtMostOneRetryTimer, NoTimersAfterStop, SignedOutIsQuiet, ConnectingHasOfflineTimer |
 | `ExecutionSteerAndClaim` | `backend/execution.py` claim, expire, restore, complete | NoLiveJobClobber, RunningAttemptHasNoUncertainJobs |
 | `CodexReleaseHost` | `runner-rs/src/hosts/codex.rs` release, `keeper.rs` | NoKillOfActiveAttempt2, NoEvictForeignSession, NoParkedProcessKilled |
-| `AcpHostLifecycle` | `runner-rs/src/hosts/acp_host.rs` configure, end, give_up_on | AtMostOneLiveProcess, NoOrphanProcess, NoLeakedProcessGroup, HealthyProcessNeverDropsTurnB |
 | `RunnerUpdateDrain` | `runner-rs/src/follow.rs` decide, blocks_claims | NoDoubleUpdaterLaunch, NoClaimWhileUpdating, FollowerStateConsistent |
 | `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
 | `TicoWebCallLifecycle` | `web/src/features/calls/session.ts` | NoCallAfterSignOut, NoLeakedMicTrack, NoGhostOnServer, NoPoisonedLoader |
@@ -162,21 +161,19 @@ no name, or with a name its config does not check.
 
 ### The runner's recorded runs (runner-rs)
 
-The `fv_trace_*` tests in `runner-rs` drive the real runner code through the schedules of three models and, with
+The `fv_trace_*` tests in `runner-rs` drive the real runner code through the schedules of two models and, with
 `FV_TRACE_DIR` set, write each run as `<Model>-<run>.jsonl` (`runner-rs/src/fv_trace.rs`). `scripts/check_formal.py`
 runs them (`cargo test --locked fv_trace`) and conforms each run as `RUST_TRACES` says:
 
 | Model | Code | Runs |
 |---|---|---|
 | CodexReleaseHost | `CodexHost::release`, `Keeper`, `finish_turn` (`src/hosts/codex/tests/fv_trace.rs`) | `handoff`, `lost-before-release`, `lost-kept`, `lost-after-park` (the race: the lease is lost just after the keeper took the process, and the next turn takes and parks it before release reads `lost`); with attempt 1's turn still in flight: `turn-running` (nobody interrupted it: release refuses at once), `interrupt-ends` (release waits for the interrupted turn to end, then parks), `interrupt-timeout` (it never ends: release gives up after INTERRUPT_WAIT) |
-| AcpHostLifecycle | `AcpHost` start_thread/configure, stop, interrupt, the cancel timer (`src/hosts/acp_host/tests/fv_trace.rs`) | `normal`, `configure-race` (two threads start at once), `cancel-answered` (the race: A's timer comes due after A ended and B started), `cancel-stuck` |
 | RunnerUpdateDrain | `Follower::decide`, `Follower::blocks_claims` (`src/follow/tests/fv_trace.rs`) | `normal`, `decide-race` (the race: a check parked on the updater while the claim loop launches the update), `drain` |
 
-Every run must conform to the fixed model (exit 0). The `decide-race` and `cancel-answered` runs must also be refused
+Every run must conform to the fixed model (exit 0). The `decide-race` run must also be refused
 by the model of main before the fix (exit 20) at the race step itself, pinned as `(20, line)`: a schedule that stopped
-reaching the race, or one refused earlier for another reason, would show. The ACP host's `configure()` checks and spawns in one call and `stop()` signals
-the group and reaps in one call, so its runs are checked with `-hidden 1` (`configure-race`: 2) for the model's
-`CfgCheck` and `KillGroup`; `interrupt-ends` uses `-hidden 1` for the turn's end inside release's wait. The tests also assert what each run gave, so plain `cargo test` (CI's runner-rs suite) keeps
+reaching the race, or one refused earlier for another reason, would show. `interrupt-ends` is checked with `-hidden 1`
+for the turn's end inside release's wait. The tests also assert what each run gave, so plain `cargo test` (CI's runner-rs suite) keeps
 the schedules honest without everystate.
 
 Without cargo the runner-rs runs are skipped and say so, and the check still passes on the rest (a computer or CI job
@@ -201,7 +198,7 @@ fixed, check the four things that found every follow-on bug in the first sweep:
    `flushHeld()` shifted the queue after `await item.send()` without asking whether it was still the same queue).
 2. **Sibling.** The same shape elsewhere: the other branch, the other function that writes the same field, the other
    host. `onerror` and `probe(true)` both set `retryTimer`; `restore()` reset the primary job and forgot the steered
-   ones; ACP's `end()` repeated the leak Codex's fix had closed.
+   ones.
 3. **Exit.** Every way out (error, cancel, timeout, stop, sign-out, a newer generation) gives back what the way in took:
    timers, microphone tracks, recorders, process groups, a server-side join.
 4. **State parity.** Fields that move together stay together on every path: `state == "updating"` exactly when

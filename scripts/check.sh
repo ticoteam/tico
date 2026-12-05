@@ -179,7 +179,7 @@ fi
 # its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts, of
 # the backend's execution and call code and of the runner (runner-rs fv_trace tests, when cargo is here) conform to
 # their models. Offline: it uses an everystate already installed and never downloads one.
-formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$|^runner-rs/src/(fv_trace|follow|keeper|hosts/codex|hosts/acp_host|hosts/acp)(\.rs$|/)'
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$|^runner-rs/src/(fv_trace|follow|keeper|hosts/codex)(\.rs$|/)'
 if ! touched "$formal_inputs"; then
   skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend or runner code changed"
 elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then

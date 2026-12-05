@@ -14,10 +14,9 @@ _SUB_KIND = {
         "antigravity_login",
         "anthropic_key",
         "openai_key",
-        "cursor_key",
     ]
 }
-_RUNTIME = {"enum": ["claude", "codex", "antigravity", "cursor"]}
+_RUNTIME = {"enum": ["claude", "codex", "antigravity"]}
 
 
 _SET_WHY = obj({'kind': {'enum': ['soonest', 'held', 'reconnect', 'all_held', 'none']}, 'plan': 'n', 'until': 'n'})

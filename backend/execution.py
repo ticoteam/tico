@@ -1066,7 +1066,7 @@ class Execution:
     @staticmethod
     def mark_rejected(c, runner_id, runtime, reason, profile=None, bot=""):
         """Record the refusal now; the runner's next heartbeat repeats it and later lifts it. On a bot-keyed runtime with
-        no profile (pi, the Gemini CLI) the refused key is `bot`'s own, so only that bot is marked and the runtime's row
+        no profile (pi) the refused key is `bot`'s own, so only that bot is marked and the runtime's row
         is left as the runner reports it."""
         record = c.execute("SELECT readiness FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
         ready = readiness_document(record[0] if record else None)

@@ -1,6 +1,7 @@
 """The provider choice (backend/providers.py): stored, revisioned, seeded from the environment,
 and the only thing that decides a bot's runtime and model when the bot names none."""
 
+import json
 import re
 from types import SimpleNamespace
 from pathlib import Path
@@ -21,12 +22,6 @@ def test_resolution_order_bot_then_company_then_first_provider_then_error():
     first = P._record({"enabled": ["google", "openai"]})
     assert P.resolve(first, {}) == ("antigravity", "gemini-4-neon")
     assert P.fill(first, {}) == {"runtime": "antigravity", "model": "gemini-4-neon"}
-    # Google serves two runtimes: a bot on the Gemini CLI gets a model the Gemini CLI runs.
-    assert P.fill(first, {"runtime": "gemini", "harness": "gemini"}) == {
-        "runtime": "gemini",
-        "model": "gemini-3.8-flash",
-        "harness": "gemini",
-    }
     assert P.default_fallbacks(first)[0] == {
         "runtime": "antigravity",
         "harness": "antigravity",
@@ -35,13 +30,6 @@ def test_resolution_order_bot_then_company_then_first_provider_then_error():
     with pytest.raises(P.NoProvider) as refused:
         P.resolve(none, {})
     assert "Settings > Computers" in refused.value.detail and refused.value.status == 409
-
-
-def test_a_providers_other_cli_never_becomes_the_computers_first_runtime():
-    # Google also serves Antigravity, which sorts first by name but is only Google's second CLI.
-    assert P.default_runtime(P._record({"enabled": ["anthropic", "google"]})) == "claude"
-    assert P.default_runtime(P._record({"enabled": ["google"]})) == "gemini"
-    assert P.default_runtime(P._record({"enabled": ["google"], "runtime": "antigravity"})) == "antigravity"
 
 
 def test_recommended_is_worked_out_once_and_answers_as_the_catalog_does(monkeypatch):
@@ -384,7 +372,6 @@ def test_a_saved_mercury_3_never_reaches_the_runner_and_setters_save_minimax(api
 
 
 def test_antigravity_runs_neon_and_hydrogen_on_its_own_runtime_and_claims_with_xhigh(api):
-    from backend import updates
     from backend.tests.helpers.api import assign, claim, post, put, ready, runner
 
     put(
@@ -395,25 +382,17 @@ def test_antigravity_runs_neon_and_hydrogen_on_its_own_runtime_and_claims_with_x
     listed = {
         m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
     }
-    neon, hydrogen, flash = listed["gemini-4-neon"], listed["gemini-4-hydrogen"], listed["gemini-3.8-flash"]
+    neon, hydrogen = listed["gemini-4-neon"], listed["gemini-4-hydrogen"]
     for row in (neon, hydrogen):
         assert row["runtime"] == "antigravity" and row["harnesses"] == ["antigravity"]
         assert row["efforts"] == ["low", "medium", "high", "xhigh"] and row["default_effort"] == "high"
-    assert neon.get("recommended") is True and not flash.get("recommended")
-    assert flash["runtime"] == "gemini" and flash["harnesses"] == ["gemini"]
-    # Google serves both runtimes; a runtime alone gets a model it runs.
-    assert P.runtime_provider("antigravity") == P.runtime_provider("gemini") == "google"
-    assert P.runtime_enabled("antigravity", ["google"]) and not P.runtime_enabled("antigravity", ["openai"])
-    assert P.complete_choice(["google"], "gemini") == ("gemini", "gemini-3.8-flash")
-    assert P.complete_choice(["google"], "antigravity") == ("antigravity", "gemini-4-neon")
-    # Direct Gemini API drafts skip Antigravity-only Neon for a Gemini-harness model.
-    assert updates.own_model(
-        P._record({"enabled": ["google"], "runtime": "antigravity", "model": "gemini-4-neon"}), {"GEMINI_API_KEY": "k"}
-    ) == (
-        "google",
-        "k",
-        "gemini-3.8-flash",
+    assert neon.get("recommended") is True and "gemini-3.8-flash" not in listed
+    # Google's one runtime is Antigravity; a runtime alone gets a model it runs.
+    assert P.runtime_provider("antigravity") == "google" and P.default_runtime(P._record({"enabled": ["google"]})) == (
+        "antigravity"
     )
+    assert P.runtime_enabled("antigravity", ["google"]) and not P.runtime_enabled("antigravity", ["openai"])
+    assert P.complete_choice(["google"], "antigravity") == ("antigravity", "gemini-4-neon")
     r = runner(api)
     assign(api, r, "ops")
     ready(api, r, ["ops"])
@@ -573,31 +552,6 @@ def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current
     ]
 
 
-def test_github_copilot_from_the_acp_registry_is_a_harness_a_bot_can_pick_and_claim(api):
-    from backend.tests.helpers.api import assign, claim, post, put, ready, runner
-
-    put(
-        api, "providers", {"enabled": ["github"], "runtime": "copilot", "model": "copilot-auto", "expected_revision": 0}
-    )
-    listed = {
-        m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
-    }
-    auto = listed["copilot-auto"]
-    assert (auto["runtime"], auto["harnesses"], auto.get("recommended")) == ("copilot", ["copilot"], True)
-    assert P.runtime_provider("copilot") == "github"
-    assert P.complete_choice(["github"], "copilot") == ("copilot", "copilot-auto")
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
-    with api.app.state.store.read() as c:
-        revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
-    saved = post(api, "bots/ops/model", {"model": "copilot-auto", "expected_revision": revision})
-    assert (saved["runtime"], saved["harness"], saved["model"]) == ("copilot", "copilot", "copilot-auto")
-    post(api, "chat/ops", {"text": "Say hello."})
-    config = claim(api, r)["config"]
-    assert (config["runtime"], config["harness"], config["model"]) == ("copilot", "copilot", "copilot-auto")
-
-
 def test_a_company_default_saved_on_retired_muse_code_reads_as_no_default():
     """An install that chose Muse Code before it was retired keeps its record; its bots follow the first enabled
     provider (Meta's models now run on pi) instead of a runtime no computer starts."""
@@ -610,3 +564,36 @@ def test_a_company_default_saved_on_retired_muse_code_reads_as_no_default():
             enabled_providers=["meta"], default_runtime=runtime, default_model=model, models_preset=""
         )
         assert P.env_seed(seed) == {"enabled": ["meta"], "runtime": "pi", "model": "llama-4-maverick"}
+
+
+@pytest.mark.parametrize(
+    "runtime,model",
+    [("grok", "grok-4.6"), ("gemini", "gemini-3.8-flash"), ("cursor", "cursor-auto"), ("copilot", "copilot-auto")],
+)
+def test_a_choice_saved_on_a_retired_cli_reads_as_none(runtime, model):
+    """An install that chose Grok Build, the Gemini CLI, Cursor's agent or Copilot before they were retired keeps its
+    record and its saved enabled providers; its bots follow the first enabled provider, the environment's same choice
+    seeds nothing, and a bot's fallback saved on one gives way to the company's."""
+    record = P._record({"enabled": ["xai", "anthropic"], "runtime": runtime, "model": model, "revision": 3})
+    assert (record["enabled"], record["runtime"], record["model"]) == (["anthropic"], "", "")
+    assert P.resolve(record) == ("claude", "claude-opus-5-5")
+    seed = SimpleNamespace(
+        enabled_providers=["anthropic"], default_runtime=runtime, default_model=model, models_preset=""
+    )
+    assert P.env_seed(seed)["runtime"] == "claude"
+    company = P._record({"enabled": ["anthropic"], "runtime": "claude", "model": "claude-opus-5-5"})
+    assert "fallback" not in P.fill(company, {"runtime": "claude", "fallback": {"harness": runtime, "model": model}})
+
+
+@pytest.mark.parametrize("asked", ["openai,cursor", "xai,openai,github", ["cursor", "openai"]])
+def test_an_environment_naming_a_retired_provider_still_seeds_the_company(asked):
+    """`TICO_ENABLED_PROVIDERS` from before xAI, Cursor and GitHub were retired seeds the providers still offered on
+    first boot instead of stopping database initialization."""
+    import sqlite3
+
+    seed = SimpleNamespace(enabled_providers=asked, default_runtime="", default_model="", models_preset="")
+    assert P.env_seed(seed) == {"enabled": ["openai"], "runtime": "codex", "model": P.recommended("openai")["id"]}
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT)")
+    assert P.seed_from_env(c, seed, "2026-12-04T00:00:00Z") is True
+    assert json.loads(c.execute("SELECT value FROM registry_metadata").fetchone()[0])["enabled"] == ["openai"]

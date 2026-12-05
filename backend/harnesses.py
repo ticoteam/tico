@@ -11,12 +11,8 @@ from clients import harness_manifests as manifests
 HARNESS_CATALOG = (
     {"id": "codex", "label": "Codex (OpenAI)", "runtime": "codex"},
     {"id": "claude", "label": "Claude Code (Anthropic)", "runtime": "claude"},
-    {"id": "gemini", "label": "gemini", "runtime": "gemini", "offered": False},
     {"id": "antigravity", "label": "antigravity", "runtime": "antigravity"},
-    {"id": "grok", "label": "Grok Build (xAI)", "runtime": "grok"},
     {"id": "pi", "label": "pi (openrouter)", "runtime": "pi"},
-    {"id": "cursor", "label": "Cursor Agent", "runtime": "cursor", "offered": False},
-    {"id": "copilot", "label": "GitHub Copilot", "runtime": "copilot"},
     # An external agent: it runs somewhere Tico does not manage, holds its own model and
     # provider, and reaches the hub with a bot credential over MCP or the `tico` CLI. No
     # runner claims work for it; it reads its inbox on its own schedule (docs/hermes-agents.md).
@@ -32,10 +28,12 @@ HARNESS_CATALOG = (
     {"id": "muse", "label": "muse", "runtime": "muse", "external": True},
 )
 HARNESS_BY_ID = {row["id"]: row for row in HARNESS_CATALOG}
-# Muse Code, retired: its runtime and manifest names, which older rows may still hold. A fallback saved on it reads as
-# none (normalize_fallback), so the company's own fallbacks stay in reach.
-RETIRED_RUNTIMES = frozenset({"musecode"})
-RETIRED_HARNESSES = RETIRED_RUNTIMES | {"muse-code"}
+# Harnesses Tico no longer runs (Muse Code, Cursor's agent, the Gemini CLI, Grok Build, GitHub Copilot): their runtime
+# and manifest names, which older rows may still hold. A fallback saved on one reads as none (normalize_fallback), so
+# the company's own fallbacks stay in reach. Runtime `gemini` is the Gemini CLI's alone: a bot on Antigravity says
+# harness `antigravity` (migration 20261123184253 moved every such pick).
+RETIRED_RUNTIMES = frozenset({"musecode", "cursor", "gemini", "grok", "copilot"})
+RETIRED_HARNESSES = RETIRED_RUNTIMES | {"muse-code", "cursor-agent", "gemini-cli"}
 
 
 def retired(harness):
@@ -98,7 +96,7 @@ def harness_caps(harness, runtime=None):
 
 
 def bot_keyed(runtime):
-    """Whether `runtime` signs each bot in with that bot's own key (`api_keys = "bot"`: pi and the Gemini CLI). A
+    """Whether `runtime` signs each bot in with that bot's own key (`api_keys = "bot"`: pi). A
     provider's refusal of such a key is that bot's alone, as the runner's signin.bot_keyed decides it."""
     return bool(runtime) and any(
         row["runtime"] == runtime and row["capabilities"].get("api_keys") == "bot" for row in HARNESS_CATALOG
@@ -107,7 +105,7 @@ def bot_keyed(runtime):
 
 def bot_key(config, runtime=None):
     """The API key the bot must hold as its own Credential: the first key of its primary or fallback harness whose
-    keys belong to each bot (`api_keys = "bot"`, the Gemini CLI and pi), else ''. With `runtime`, only the
+    keys belong to each bot (`api_keys = "bot"`, pi), else ''. With `runtime`, only the
     harnesses that run it count."""
     config = config or {}
     fallback = config.get("fallback") if isinstance(config.get("fallback"), dict) else {}

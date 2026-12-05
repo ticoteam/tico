@@ -13,8 +13,8 @@ from `providers.PRICES`, in USD per million tokens, dated by `providers.PRICES_A
 write premium on a Claude model (below); batch, priority and regional premiums are not modelled. A model with no price keeps its tokens
 and shows a dash for the cost.
 
-Cache writes are counted apart: the cache writes a run's harness reports (Claude's `cache_creation_input_tokens`, Cursor's
-`cacheWriteTokens`, pi's `cacheWrite`) go to `cache_write_tokens` (on `attempts` and `usage_facts`) and are left out of
+Cache writes are counted apart: the cache writes a run's harness reports (Claude's `cache_creation_input_tokens`,
+pi's `cacheWrite`) go to `cache_write_tokens` (on `attempts` and `usage_facts`) and are left out of
 `input_tokens`, which is then the uncached input only. A runtime that reports no cache
 writes (Codex, Gemini, Antigravity) records 0. A run recorded
 before they were counted apart, or by a runner too old to send them, has NULL there and its `input_tokens` include them.
@@ -34,10 +34,9 @@ Some models charge more for a request with a long prompt (`providers.LONG_PROMPT
 and the server prices each request at its own rate. A Decide judge call is one request too, so its prompt pays the long tier for Claude Haiku 5.5 (approved 2026-11-06) and gpt-6.1-terra. Tokens no request accounts for (an older runner, another runtime, a run of more
 than 2,000 requests) are priced at the lower rate, and the run is counted in `low_estimate_runs`: the page says **estimate, may be
 low**. A runtime that reports no
-tokens (Grok today) shows runs and no tokens. When every API run lacks reported usage or a model price, the cost shows a dash; a measured zero remains $0.00.
+tokens shows runs and no tokens. When every API run lacks reported usage or a model price, the cost shows a dash; a measured zero remains $0.00.
 
-A run on a ChatGPT or Claude sign-in (Codex "Signed in with ChatGPT", Claude with `claude.ai` or a long-lived OAuth token, a Cursor
-account) is `billing: subscription`. It costs nothing extra, so its figure is shown as "API-equivalent" and kept out of the estimate of what
+A run on a ChatGPT or Claude sign-in (Codex "Signed in with ChatGPT", Claude with `claude.ai` or a long-lived OAuth token) is `billing: subscription`. It costs nothing extra, so its figure is shown as "API-equivalent" and kept out of the estimate of what
 was spent.
 
 ## A bot's detail

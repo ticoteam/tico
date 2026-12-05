@@ -5,7 +5,7 @@ from clients import harness_manifests as manifests
 
 def test_manifests_load_and_reject_unknown_capabilities():
     rows = manifests.load()
-    assert {"codex", "claude", "gemini", "antigravity", "grok", "cursor", "pi"} <= set(rows)
+    assert set(rows) == {"codex", "claude", "antigravity", "pi"}
     # Antigravity is a runtime of its own, from its own manifest.
     assert (
         rows["antigravity"]["runtime"] == "antigravity"

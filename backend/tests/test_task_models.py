@@ -32,38 +32,48 @@ HAIKU_RAN = {"model": "claude-haiku-5-5", "runtime": "claude", "harness": "claud
 
 def test_a_cross_runtime_task_model_is_required_until_cleared_and_runs_after_sync(api):
     machine = ops_on_sonnet(api)
-    grok = {"harness": "grok", "model": "grok-4.6", "effort": "low"}
+    antigravity = {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low"}
     rust_heartbeat(
         api,
         machine,
         {
             "claude": {"installed": True, "authenticated": "ready"},
-            "grok": {"installed": False, "authenticated": "missing"},
+            "antigravity": {"installed": False, "authenticated": "missing"},
         },
     )
-    set_task_model(api, grok)
+    set_task_model(api, antigravity)
     assigned = next(a for a in get(api, "runners/assignments", machine["token"]) if a["bot"] == "ops")
-    assert assigned["config"]["task_model"]["runtime"] == "grok"
+    assert assigned["config"]["task_model"]["runtime"] == "antigravity"
     shown = lambda: next(m for m in get(api, "operations")["machines"] if m["id"] == machine["runner_id"])
-    assert "grok" in shown()["bot_runtimes"]
+    assert "antigravity" in shown()["bot_runtimes"]
     # Just like the bot's primary and fallback, the task runtime cannot be switched off while required.
-    post(api, f"computers/{machine['runner_id']}/harness-choices", {"harness": "grok", "enabled": False}, expected=409)
-    # Grok's actual runner readiness has no sign-in check; installed + unknown must still run.
+    post(
+        api,
+        f"computers/{machine['runner_id']}/harness-choices",
+        {"harness": "antigravity", "enabled": False},
+        expected=409,
+    )
+    # Antigravity's actual runner readiness has no sign-in check; installed + unknown must still run.
     rust_heartbeat(
         api,
         machine,
         {
             "claude": {"installed": True, "authenticated": "ready"},
-            "grok": {"installed": True, "authenticated": "unknown"},
+            "antigravity": {"installed": True, "authenticated": "unknown"},
         },
     )
     task, turn = task_turn(api, machine)
-    assert turn["config"]["runtime"] == "grok" and not turn["config"].get("task_model_fallback")
-    finish(api, machine, turn, {"runtime": "grok", "harness": "grok", "model": "grok-4.6", "effort": "low"})
+    assert turn["config"]["runtime"] == "antigravity" and not turn["config"].get("task_model_fallback")
+    finish(
+        api,
+        machine,
+        turn,
+        {"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon", "effort": "low"},
+    )
     assert get(api, "tasks/" + task["id"])["runs"][0]["ran_on"]["task_model"]["source"] == "task"
     set_task_model(api, None)
-    assert "grok" not in shown()["bot_runtimes"]
-    post(api, f"computers/{machine['runner_id']}/harness-choices", {"harness": "grok", "enabled": False})
+    assert "antigravity" not in shown()["bot_runtimes"]
+    post(api, f"computers/{machine['runner_id']}/harness-choices", {"harness": "antigravity", "enabled": False})
 
 
 def test_with_no_task_model_a_task_runs_on_the_bots_own_model_and_effort(api):
@@ -156,8 +166,8 @@ def test_changing_the_bots_model_leaves_a_set_task_model_and_clearing_returns_to
 
 def test_a_task_model_that_cannot_run_falls_back_to_the_bots_model_and_says_why(api):
     machine = ops_on_sonnet(api)
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6", "effort": "low"})
-    heartbeat(api, machine, grok="missing")
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low"})
+    heartbeat(api, machine, antigravity="missing")
     task, turn = task_turn(api, machine)
     assert turn is not None, "never held for the task model"
     # The task effort is kept when the bot's own model takes it: low is one Sonnet takes, so it runs at low.
@@ -169,14 +179,14 @@ def test_a_task_model_that_cannot_run_falls_back_to_the_bots_model_and_says_why(
     assert ran["task_model"]["source"] == "fallback"
     assert ran["task_model"]["note"] == (
         "Ran on the bot's model claude-sonnet-5-5 at task effort low: task model "
-        "grok-4.6 (low) could not run (grok is not signed in on Test Mac)"
+        "gemini-4-neon (low) could not run (antigravity is not signed in on Test Mac)"
     )
     with api.app.state.store.read() as c:
         events = c.execute(
             "SELECT old,new,note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='task_model'",
             (task["id"],),
         ).fetchall()
-    assert [tuple(e) for e in events] == [("grok-4.6 (low)", "claude-sonnet-5-5 (low)", ran["task_model"]["note"])]
+    assert [tuple(e) for e in events] == [("gemini-4-neon (low)", "claude-sonnet-5-5 (low)", ran["task_model"]["note"])]
     # Its next turn says the same once more on the run, not again on the task.
     post(api, f"tasks/{task['id']}/comments", {"text": "One more thing: sort by date.", "to": "bot:ops"})
     again = claim(api, machine)
@@ -193,7 +203,7 @@ def test_a_task_model_that_cannot_run_falls_back_to_the_bots_model_and_says_why(
     finish(api, machine, again)
     heartbeat(api, machine)
     _, back = task_turn(api, machine, "Tidy the README")
-    assert (back["config"]["model"], back["config"]["reasoning_effort"]) == ("grok-4.6", "low")
+    assert (back["config"]["model"], back["config"]["reasoning_effort"]) == ("gemini-4-neon", "low")
 
 
 def test_a_retired_or_switched_off_task_model_falls_back_too(api):
@@ -211,7 +221,7 @@ def test_a_retired_or_switched_off_task_model_falls_back_too(api):
     assert turn["config"]["model"] == "claude-sonnet-5-5"
     finish(api, machine, turn)
     assert "is retired" in get(api, "tasks/" + task["id"])["runs"][0]["ran_on"]["task_model"]["note"]
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6"})
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
     company(api, "anthropic")
     task, turn = task_turn(api, machine, "Tidy the README")
     assert turn["config"]["model"] == "claude-sonnet-5-5"
@@ -226,7 +236,7 @@ def test_a_saved_held_terra_task_model_runs_as_the_saved_default_with_no_fallbac
     from backend import task_models
 
     machine = ops_on_sonnet(api)
-    company(api, "anthropic", "xai", "openai")
+    company(api, "anthropic", "google", "openai")
     with api.app.state.store.transaction() as c:
         config = BS.read(c, 'ops')
         config["task_model"] = {
@@ -426,7 +436,7 @@ def test_a_check_subtask_keeps_its_check_model_over_the_task_model_and_says_so(a
                 "owner": "ops",
                 "title": "Review PR 700 with another model",
                 "body": "Read it.",
-                "check_model": "grok",
+                "check_model": "antigravity",
                 "check_role": "review",
                 "parent": parent["id"],
             },
@@ -437,13 +447,18 @@ def test_a_check_subtask_keeps_its_check_model_over_the_task_model_and_says_so(a
     sub = made["sub"]
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    assert (check["config"]["runtime"], check["config"]["model"]) == ("grok", "grok-4.6")
-    finish(api, machine, check, {"model": "grok-4.6", "runtime": "grok", "harness": "grok", "effort": "high"})
+    assert (check["config"]["runtime"], check["config"]["model"]) == ("antigravity", "gemini-4-neon")
+    finish(
+        api,
+        machine,
+        check,
+        {"model": "gemini-4-neon", "runtime": "antigravity", "harness": "antigravity", "effort": "high"},
+    )
     ran = get(api, "tasks/" + sub["id"])["runs"][0]["ran_on"]
-    assert ran["segments"][0]["model"] == "grok-4.6"
+    assert ran["segments"][0]["model"] == "gemini-4-neon"
     assert ran["task_model"] == {
         "source": "check",
-        "note": "Kept the check model (grok:grok-4.6) over the bot's task model claude-haiku-5-5 (low)",
+        "note": "Kept the check model (antigravity:gemini-4-neon) over the bot's task model claude-haiku-5-5 (low)",
     }
 
 
@@ -466,9 +481,9 @@ def test_a_limit_on_the_task_model_holds_the_task_models_login_not_the_bots(api)
     from backend import login_holds
 
     machine = ops_on_sonnet(api)
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6"})
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
     _, turn = task_turn(api, machine)
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "grok-limit"}, machine["token"])
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "antigravity-limit"}, machine["token"])
     post(
         api,
         f"attempts/{turn['id']}/complete",
@@ -477,8 +492,10 @@ def test_a_limit_on_the_task_model_holds_the_task_models_login_not_the_bots(api)
     )
     rid = machine["runner_id"]
     with api.app.state.store.read() as c:
-        held = {rt: login_holds.get(c, rid, login_holds.canonical(c, rid, "", rt), rt) for rt in ("grok", "claude")}
-    assert held["grok"] and not held["claude"]
+        held = {
+            rt: login_holds.get(c, rid, login_holds.canonical(c, rid, "", rt), rt) for rt in ("antigravity", "claude")
+        }
+    assert held["antigravity"] and not held["claude"]
     with api.app.state.store.read() as c:
         status = H.status(c, "ops")
     assert status["state"] != "limited" and "task model" in status["focus"], "the task model's limit is not the bot's"
@@ -490,7 +507,7 @@ def test_a_limit_on_the_task_model_holds_the_task_models_login_not_the_bots(api)
     )
     with api.app.state.store.read() as c:
         record = json.loads(c.execute("SELECT model FROM attempts WHERE id=?", (again["id"],)).fetchone()[0])
-    assert record["source"] == "fallback" and record["why"].startswith("grok is at its usage limit until ")
+    assert record["source"] == "fallback" and record["why"].startswith("antigravity is at its usage limit until ")
 
 
 def rust_heartbeat(api, machine, runtimes, isolated=None):
@@ -527,19 +544,19 @@ def test_a_task_model_its_computer_has_not_installed_falls_back_rather_than_wait
         machine,
         {
             "claude": {"installed": True, "authenticated": "ready"},
-            "grok": {"installed": False, "authenticated": "missing"},
+            "antigravity": {"installed": False, "authenticated": "missing"},
         },
     )
-    saved = set_task_model(api, {"harness": "grok", "model": "grok-4.6", "effort": "low"})
+    saved = set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low"})
     assert saved["readiness"]["can_run"] is False
-    assert saved["readiness"]["problem"] == "grok is not installed on Test Mac"
-    assert saved["readiness"]["fix"] == "Install grok on Test Mac, or choose a model it already runs"
+    assert saved["readiness"]["problem"] == "antigravity is not installed on Test Mac"
+    assert saved["readiness"]["fix"] == "Install antigravity on Test Mac, or choose a model it already runs"
     task, turn = task_turn(api, machine)
     assert turn["config"]["task_model_fallback"] is True
     assert (turn["config"]["model"], turn["config"]["reasoning_effort"]) == ("claude-sonnet-5-5", "low")
     with api.app.state.store.read() as c:
         record = json.loads(c.execute("SELECT model FROM attempts WHERE id=?", (turn["id"],)).fetchone()[0])
-    assert record["source"] == "fallback" and record["why"] == "grok is not installed on Test Mac"
+    assert record["source"] == "fallback" and record["why"] == "antigravity is not installed on Test Mac"
 
 
 def test_under_the_gateway_preset_a_task_model_not_signed_in_runs_on_the_bots_model_not_the_gateway(api, monkeypatch):
@@ -613,7 +630,7 @@ def test_an_ordinary_fallback_usage_limit_is_not_a_task_model_limit(api):
 
 def test_a_task_model_limit_without_fallback_usage_keeps_own_model_work_available(api):
     machine = ops_on_sonnet(api)
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6"})
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
     _, turn = task_turn(api, machine)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "task-fallback"}, machine["token"])
     post(
@@ -677,7 +694,7 @@ def test_a_cheaper_task_model_on_a_bot_that_sends_warns_in_plain_words_and_still
     # A pick of the same tier or dearer, or another provider's, is not below the minimum.
     set_task_model(api, None)
     assert set_task_model(api, {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})["warning"] == ""
-    assert set_task_model(api, {"harness": "grok", "model": "grok-4.6", "effort": "low"})["warning"] == ""
+    assert set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low"})["warning"] == ""
 
 
 def test_write_stakes_count_only_grants_held_now_beyond_the_bots_own_repository(api, monkeypatch):
@@ -712,12 +729,12 @@ def test_write_stakes_count_only_grants_held_now_beyond_the_bots_own_repository(
         assert [row["does"] for row in task_models.stakes(c, settings, "ops")] == ["can change acme/site"]
 
 
-def ops_on_grok(api):
-    """ops on Grok at low effort, on a computer signed in to Claude and Grok, as a bot whose own model lacks max."""
-    company(api, "anthropic", "xai")
+def ops_on_antigravity(api):
+    """ops on Antigravity at low effort, on a computer signed in to Claude and Antigravity, as a bot whose own model lacks max."""
+    company(api, "anthropic", "google")
     with api.app.state.store.transaction() as c:
         config = BS.read(c, 'ops')
-        config.update(runtime="grok", harness="grok", model="grok-4.6", reasoning_effort="low")
+        config.update(runtime="antigravity", harness="antigravity", model="gemini-4-neon", reasoning_effort="low")
         BS.write(c, 'ops', config)
     machine = runner(api)
     assign(api, machine, "ops")
@@ -781,8 +798,8 @@ def test_a_task_model_carries_its_own_effort_and_context_length_and_chat_keeps_t
 
 def test_a_fallback_keeps_the_task_context_length_and_the_task_effort_the_bots_model_takes(api):
     machine = ops_on_sonnet(api)
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6", "effort": "low", "compact_at": 600000})
-    heartbeat(api, machine, grok="missing")
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low", "compact_at": 600000})
+    heartbeat(api, machine, antigravity="missing")
     task, turn = task_turn(api, machine)
     assert (turn["config"]["model"], turn["config"]["reasoning_effort"], turn["config"]["compact_at"]) == (
         "claude-sonnet-5-5",
@@ -794,32 +811,39 @@ def test_a_fallback_keeps_the_task_context_length_and_the_task_effort_the_bots_m
         api, machine, turn, {"model": "claude-sonnet-5-5", "runtime": "claude", "harness": "claude", "effort": "low"}
     )
     assert get(api, "tasks/" + task["id"])["runs"][0]["ran_on"]["task_model"]["note"] == (
-        "Ran on the bot's model claude-sonnet-5-5 at task effort low, context 600k: task model grok-4.6 (low) could "
-        "not run (grok is not signed in on Test Mac)"
+        "Ran on the bot's model claude-sonnet-5-5 at task effort low, context 600k: task model gemini-4-neon (low) could "
+        "not run (antigravity is not signed in on Test Mac)"
     )
 
 
 def test_a_fallback_drops_a_task_effort_the_bots_own_model_does_not_take(api):
-    machine = ops_on_grok(api)
+    machine = ops_on_antigravity(api)
     set_task_model(api, {**HAIKU, "effort": "max", "compact_at": 600000})
     rust_heartbeat(
         api,
         machine,
         {
             "claude": {"installed": False, "authenticated": "missing"},
-            "grok": {"installed": True, "authenticated": "ready"},
+            "antigravity": {"installed": True, "authenticated": "ready"},
         },
     )
     task, turn = task_turn(api, machine)
     assert (turn["config"]["model"], turn["config"]["reasoning_effort"], turn["config"]["compact_at"]) == (
-        "grok-4.6",
+        "gemini-4-neon",
         "low",
-        500000,  # the task's 600k, lowered to fit grok 4.6's 500k window
+        600000,
     )
-    finish(api, machine, turn, {"model": "grok-4.6", "runtime": "grok", "harness": "grok", "effort": "low"})
+    finish(
+        api,
+        machine,
+        turn,
+        {"model": "gemini-4-neon", "runtime": "antigravity", "harness": "antigravity", "effort": "low"},
+    )
     note = get(api, "tasks/" + task["id"])["runs"][0]["ran_on"]["task_model"]["note"]
-    assert note.startswith("Ran on the bot's model grok-4.6 (low), context 500k: task model claude-haiku-5-5 (max)")
-    assert note.endswith("(task effort max is not one grok-4.6 takes)")
+    assert note.startswith(
+        "Ran on the bot's model gemini-4-neon (low), context 600k: task model claude-haiku-5-5 (max)"
+    )
+    assert note.endswith("(task effort max is not one gemini-4-neon takes)")
 
 
 def test_task_effort_and_context_length_set_and_clear_on_their_own(api):

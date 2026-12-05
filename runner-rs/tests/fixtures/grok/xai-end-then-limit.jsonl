@@ -1,3 +1,0 @@
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Start"}}}}
-{"jsonrpc":"2.0","method":"x.ai/session_notification","params":{"sessionId":"sess-1","update":{"sessionUpdate":"turn_completed","prompt_id":"turn-1","stop_reason":"end_turn"}}}
-{"jsonrpc":"2.0","id":3,"error":{"code":-32003,"message":"Too many requests"}}

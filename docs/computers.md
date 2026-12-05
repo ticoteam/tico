@@ -507,8 +507,8 @@ Choose **API key** when you pay the provider for each use:
   limit is too small for your bots.
 - Bots on one OpenAI API key run side by side, as do bots on one ChatGPT sign-in
   ([sharing a sign-in](#bots-sharing-one-chatgpt-sign-in-run-side-by-side)).
-- Save portable keys for Codex, Claude Code and Cursor Agent in **Settings → Providers** and select them
-  under **Paid by**. Use **Credentials** for a tool such as Gemini CLI that takes a per-agent credential grant.
+- Save portable keys for Codex and Claude Code in **Settings → Providers** and select them
+  under **Paid by**. Use **Credentials** for a tool such as pi that takes a per-agent credential grant.
 
 ### Add one
 
@@ -519,26 +519,14 @@ updates when the computer reports the login. Add shared API keys in **Settings >
 
 The computer must be online. Agents with **Paid by** unset for that tool use the new login from their next turn.
 
-| Tool | Sign in from Tico | Sign-in state |
-|---|---|---|
-| Grok Build | Open the link and enter the device code shown in the pop-up | The computer checks Grok's local login store |
-| Cursor Agent | Open the browser link shown in the pop-up and finish signing in | The computer runs Cursor's status command |
-
-Both tools support **Sign out** and switching accounts through the API.
-Cursor uses a file login so the computer's default login home stays separate on macOS as well as Linux. If Cursor
-was signed in through the macOS Keychain, sign in once from Tico to create this login; the Keychain entry stays untouched.
 A computer login with a custom auth-folder override must sign out and sign in to change accounts. See
 [harness sign-in details](harnesses.md#supported-harnesses).
 
-On an isolated Docker Computer, Grok's default `~/.grok` folder belongs to the bot user so sign-in,
-token refresh and session saves work. This includes its credentials, `config.toml` and session history:
-bots using the computer login share that whole folder, including an existing personal Grok login there.
-Use a dedicated team login on that Computer. The runner repairs ownership in place at startup, sign-in,
-and before starting or resuming a Grok thread; it does not copy login files between bot homes or change
+On an isolated Docker Computer, the runner hands a CLI's login folder to the bot user at startup and for
+subscription profile homes, repairing ownership in place; it does not copy login files between bot homes or change
 file modes. A very large CLI folder is handed over shallowest first: if one pass (20,000 entries or 2 seconds)
 cannot finish it, the runner log says so and the rest continues in the background; if that still cannot finish,
-the next handover of the folder retries it. The same applies to the other harness login folders: Gemini homes and subscription profile homes. Grok's sign-in status check follows no link a bot could have made
-anywhere in the auth file's path. A named profile uses its own runtime home; a shared-operator profile uses the
+the next handover of the folder retries it. A named profile uses its own runtime home; a shared-operator profile uses the
 computer home.
 Custom auth-folder overrides never select a folder for this ownership repair.
 
@@ -554,7 +542,7 @@ The computer's operator, owners and admins can sign out. The computer must be on
 runner answers `Update <computer> to sign out from here`.
 
 - **Sign out** first names the bots that stop: the active bots assigned to that Computer whose runtime is that login. The button stays off until they are named; if they can't be looked up, the dialog says so and offers
-  **Try again**. The Computer then runs the CLI's own logout (`codex logout`, `claude auth logout`, `grok logout`, `cursor-agent logout`) as the user that
+  **Try again**. The Computer then runs the CLI's own logout (`codex logout`, `claude auth logout`) as the user that
   signs in, and checks the login again. If it is still signed in, the sign-out fails and the login is as it was. A
   shared-key sign-in already running there is waited for (up to 40 seconds) so it cannot sign the login back in; if it
   is still running, the sign-out fails with "try again in a minute". Bots and assignments stay: those bots wait, as for
@@ -586,7 +574,7 @@ the change, redrawing **Settings → Computers**, for about a minute.
 
 ### API keys on a Computer
 
-Codex, Claude Code and Cursor Agent can use a key configured on their computer. To use a portable key,
+Codex and Claude Code can use a key configured on their computer. To use a portable key,
 add or replace it in **Settings → Providers**, then choose it under **Paid by** on the agent. Tico sends the selected
 credential for the turn. Removing a saved key clears any selections that named it and restarts affected turns.
 
@@ -648,7 +636,7 @@ Computers report the account each login is signed in to: email, plan and organiz
 
 Only owners and admins and the Computer's operator see accounts in `GET /api/v2/operations`, `GET /api/v2/computers` and `GET /api/v2/subscriptions`; other members see sign-in state only, and bots never see accounts. No new grants or permissions are added. A current server tells the runner it takes accounts in the heartbeat reply (`subscription_accounts`); until then, and against an older server, the runner leaves them out so the Computer reads as before.
 
-Next to the weekly window, a profile reports Codex's 5-hour window (`five_hour`, from the same rate-limit events) with its own reset and observation time. A 5-hour reading whose reset is more than 5 hours 10 minutes after it was taken (10 minutes for clock skew) is unknown; the weekly window keeps its 8-day limit. The computer's pop-up shows both windows on each connection line as "% left" bars with the reading's age; each tool's installed version and Enabled switch are under **Versions and updates**. Tools without an account or usage source (Gemini CLI, Cursor Agent, pi, Grok) read "unavailable", never empty or full.
+Next to the weekly window, a profile reports Codex's 5-hour window (`five_hour`, from the same rate-limit events) with its own reset and observation time. A 5-hour reading whose reset is more than 5 hours 10 minutes after it was taken (10 minutes for clock skew) is unknown; the weekly window keeps its 8-day limit. The computer's pop-up shows both windows on each connection line as "% left" bars with the reading's age; each tool's installed version and Enabled switch are under **Versions and updates**. Tools without an account or usage source (pi) read "unavailable", never empty or full.
 
 The Computer's own login (the one its bots use when no profile is assigned) reports the same two windows on its runtime row in readiness (`weekly`, `five_hour`), checked against the same limits and shown to the same people as its account. Claude reads them from each turn's `rate_limit_event`, and from the limit a reply it blocked carries (`api_error_params.rate_limit_info`), since Claude Code does not repeat an unchanged event: Claude Code 2.1.30x sends both windows in `unifiedWindows` with a 0–1 `utilization`, which becomes the percentage used (the page shows what is left). That field is undocumented, so a missing or out-of-range value reads "percentage unavailable", never 0% or 100%, and an older CLI reports only the reset as before. Until a Claude turn runs on that login, the line says "Weekly usage unavailable · reported after a Claude Code turn on this computer": Tico never starts a turn just to read usage. Codex's windows come from the same background app-server session that reads its account (at most every ten minutes, `account/rateLimits/read`, no turn and no paid request), for the own login and each named profile; an API-key login has no plan usage and is not asked. A server from before this change refuses the two runtime fields; the runner then leaves them out for ten minutes and sends the rest. A Claude turn can also report one model's own week (`seven_day_overage_included`, with no window length): the runner keeps it as `model_weekly`, never as the plan's week, sends it only to a server whose heartbeat answer says `subscription_usage_models`, and lets it hold no login. Settings > Models shows it on the first model the plan's last usage read listed, while the turn is newer than that read.
 
@@ -676,7 +664,7 @@ only).
 
 A current runner retries a rejected heartbeat without only the unsupported report: subscriptions, worktrees or repository clones. Other reports stay intact, and unrelated errors retain their original message. Invalid local profile names are omitted from reports. Provider sign-in probes are cached for one minute and refreshed after sign-in or a rejection. Turns and watcher
 scripts use the cached sign-in state without probing at every start. A probe timeout leaves sign-in unknown and allows a
-turn to try. A rejection affects only that runtime on that Computer; on a runtime that signs each bot in with its own key (pi, the Gemini CLI), only the bot whose key was refused stops until its key or grants change or the recheck passes. Completion and usage records include the profile
+turn to try. A rejection affects only that runtime on that Computer; on a runtime that signs each bot in with its own key (pi), only the bot whose key was refused stops until its key or grants change or the recheck passes. Completion and usage records include the profile
 a turn ran in when it is a named one; empty profile fields are omitted.
 
 Each run pins its selected local profile directory before preparing the provider environment. Changes to the local default or a profile directory affect later runs, not an in-progress primary or fallback attempt. Environment, host setup, session reuse, usage and rejection attribution use the same binding; fallback still checks its runtime eligibility and known sign-in state. A run started on the unnamed operator login does not acquire a newly configured profile midway through execution. Changing a profile directory starts a separate provider session. The first run after upgrading to directory-bound session keys also starts a fresh provider session for named profiles; the Tico conversation remains intact. This pins the login slot, not the provider account inside it: avoid replacing credentials in a slot while it has active runs.

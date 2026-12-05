@@ -114,10 +114,10 @@ def test_tico_bot_model_takes_compact_at_on_the_command_line():
 
 
 def test_a_saved_window_larger_than_the_models_is_lowered_to_fit_on_the_turn():
-    # Saved at 600k, then moved to a 500k model by an agent or the API: the turn compacts at 500k, not past the window.
-    assert providers.with_compact_default({"model": "grok-4.6", "compact_at": 600_000})["compact_at"] == 500_000
+    # Saved at 600k, then moved to a 200k model by an agent or the API: the turn compacts at 200k, not past the window.
+    assert providers.with_compact_default({"model": "claude-opus-4-6", "compact_at": 600_000})["compact_at"] == 200_000
     assert providers.with_compact_default({"model": "claude-opus-5-5", "compact_at": 700_000})["compact_at"] == 700_000
-    assert providers.with_compact_default({"model": "grok-4.6"})["compact_at"] == 250_000
+    assert providers.with_compact_default({"model": "claude-opus-4-6"})["compact_at"] == 200_000
 
 
 def saved_window(api, bot="ops"):
@@ -196,12 +196,8 @@ def test_the_model_list_marks_each_models_default_window(api):
 
 def test_the_model_list_says_which_harnesses_the_picker_offers(api):
     harnesses = {row["id"]: row for row in get(api, "models")["harnesses"]}
-    assert {h for h, row in harnesses.items() if row.get("offered") is False} == {"gemini", "cursor"}
-    assert all(
-        row.get("offered", True)
-        for h, row in harnesses.items()
-        if h in ("claude", "codex", "pi", "grok", "antigravity")
-    )
+    assert {"claude", "codex", "pi", "antigravity"} <= set(harnesses)
+    assert all(harnesses[h].get("offered", True) for h in ("claude", "codex", "pi", "antigravity"))
 
 
 def test_the_bot_list_carries_only_a_chosen_window(api):

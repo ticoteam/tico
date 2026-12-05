@@ -480,7 +480,7 @@ fn effort_option(options: &Value, effort: &str) -> Option<String> {
 /// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
 /// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
 /// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
-/// (ACP's names, as hosts/grok.rs passes them) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// (ACP's names) of the transports agy says it takes (`mcpCapabilities`) only. The hub
 /// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
 /// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
 /// configuration is read or written.

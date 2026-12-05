@@ -1571,24 +1571,24 @@ def _part_failed(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 def _part_own_key(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     rid = runner["runner_id"]
-    company(api, ("google", "openrouter", "openai"))
+    company(api, ("openrouter", "openai"))
     with api.app.state.store.transaction() as c:
-        H.sync_registry(c, {b: {"name": b, "status": "active"} for b in ("gem-a", "gem-b", "pi-a")}, None)
-        for bot, harness in (("gem-a", "gemini-cli"), ("gem-b", "gemini-cli"), ("pi-a", "pi")):
+        H.sync_registry(c, {b: {"name": b, "status": "active"} for b in ("pi-a", "pi-b", "pi-c")}, None)
+        for bot, harness in (("pi-a", "pi"), ("pi-b", "pi"), ("pi-c", "pi")):
             c.execute("INSERT OR REPLACE INTO bot_config(bot,owner_id) VALUES(?,'ana')", (bot,))
             BS.write(c, bot, {'harness': harness})
-    # The Gemini CLI and pi sign in with each bot's own key (`api_keys = "bot"`): gem-a out of quota on its key, as a
-    # turn of its own, a check and a fallback, says nothing about the computer, and gem-b working there clears nothing.
-    turn(api, rid, {**QUOTA}, 50, bot="gem-a")
-    turn(api, rid, {**QUOTA, "usage": {"runtime": "gemini", "harness": "gemini-cli"}}, 45, bot="gem-a")
-    turn(api, rid, {**QUOTA, "check": "gemini"}, 40, bot="gem-a")
+    # pi signs in with each bot's own key (`api_keys = "bot"`): pi-b out of quota on its key, as a turn of its own, a
+    # check and a fallback, says nothing about the computer, and pi-c working there clears nothing.
+    turn(api, rid, {**QUOTA}, 50, bot="pi-b")
+    turn(api, rid, {**QUOTA, "usage": {"runtime": "pi", "harness": "pi"}}, 45, bot="pi-b")
+    turn(api, rid, {**QUOTA, "check": "pi"}, 40, bot="pi-b")
     turn(api, rid, {**QUOTA, "fallback": "pi"}, 35, bot="pi-a")
     turn(api, rid, {**QUOTA, "fallback": "pi"}, 30, bot="pi-a")
     assert login_findings(api, runner['runner_id']) == {}
-    # Codex is signed in by the computer: two limits there are its finding, and gem-b's completed turn leaves it.
-    turn(api, rid, {**QUOTA, "check": "codex"}, 25, bot="gem-a")
+    # Codex is signed in by the computer: two limits there are its finding, and pi-c's completed turn leaves it.
+    turn(api, rid, {**QUOTA, "check": "codex"}, 25, bot="pi-b")
     turn(api, rid, {**QUOTA, "fallback": "codex"}, 20, bot="pi-a")
-    turn(api, rid, {"outcome": "completed", "profile_used": None}, 10, bot="gem-b")
+    turn(api, rid, {"outcome": "completed", "profile_used": None}, 10, bot="pi-c")
     assert list(login_findings(api, runner['runner_id'])) == [f"default_login_limited:{rid}:codex"]
 
 

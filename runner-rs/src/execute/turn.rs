@@ -1787,7 +1787,6 @@ impl Runner {
                     Host::Codex(c) => {
                         c.keeps() && !relationship && !one_off && (!personal || copy.is_some())
                     }
-                    _ => false,
                 };
             // Never once the lease was lost: a final answer can still come in while the turn is salvaged (drive.rs).
             let ended = !flags.lost.load(Ordering::SeqCst)

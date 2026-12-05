@@ -86,18 +86,6 @@ impl Runner {
             }
             return Ok(Host::Codex(CodexHost::on_home(own, tx, None)));
         }
-        // A CLI whose manifest says `protocol = "acp"` needs no host of its own. Its state folder is the bot's, where
-        // the CLI's glue keeps one (the Gemini CLI's home, `gemini/<bot>` as before it moved onto this host).
-        if let Some(spec) = crate::harness_tools::acp_spec(runtime) {
-            return Ok(Host::Acp(crate::hosts::acp_host::AcpHost::on_home(
-                bot,
-                runtime,
-                &crate::harness_tools::executable_for(runtime),
-                spec,
-                tx,
-                Some(self.state.directory.join(runtime).join(bot)),
-            )));
-        }
         Ok(match runtime {
             "claude" => Host::Claude(ClaudeHost::with_keeper(
                 bot,

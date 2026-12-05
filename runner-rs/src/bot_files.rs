@@ -1,6 +1,5 @@
-//! The files a bot's own checkout and its AI tools' homes hold, read, listed and written as the bot, never by the
-//! runner itself: the checkout's instruction file (crate::instructions) and the Gemini CLI's saved memory, which is
-//! set aside before each turn (crate::hosts::gemini::set_aside_memory). These folders are the bot's to change, so a
+//! The files a bot's own checkout holds, read, listed and written as the bot, never by the runner itself: the
+//! checkout's instruction file (crate::instructions). These folders are the bot's to change, so a
 //! read, a write or a removal runs as the bot (crate::isolation): a link the bot planted reaches only what the bot
 //! could, and a write replaces a link at the leaf rather than writing through it.
 

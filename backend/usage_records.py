@@ -15,8 +15,8 @@ RUNS = """(SELECT f.run_id AS id,f.bot_id AS bot,f.started_at,f.metered_at AS fi
  WHERE (t.job_id IS NULL OR t.trigger IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM usage_facts f WHERE f.run_id=t.id AND f.source='estimate'))"""
 
-# Providers that name a seller, not the model's maker: Cursor `auto` and OpenRouter pick the model themselves.
-RESELLERS = {"cursor", "openrouter"}
+# Providers that name a seller, not the model's maker: OpenRouter picks the model itself.
+RESELLERS = {"openrouter"}
 
 
 def family(part):

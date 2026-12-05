@@ -246,9 +246,9 @@ def test_a_key_stored_outside_tools_gets_a_tool_on_the_proxy_only_for_a_known_se
     own = post(api, "credentials", {"name": "Acme internal", "env": "ACME_TOKEN", "secret": SECRET_R})["id"]
     post(api, "credentials", {"name": "Bank", "kind": "password", "secret": "synthetic-password"})
     post(api, "credentials", {"name": "OpenAI", "env": "OPENAI_API_KEY", "secret": SECRET_R + "-model"})
-    # Model keys a bot is granted (pi through OpenRouter, Gemini, Grok): the CLI calls the vendor with them directly,
-    # so they are never a tool's and never go through the proxy.
-    for env in ("OPENROUTER_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY"):
+    # Model keys a bot is granted (pi through OpenRouter) or a runtime CLI reads directly (Anthropic): the CLI calls the
+    # vendor directly, so they are never a tool's and never go through the proxy.
+    for env in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"):
         post(api, "credentials", {"name": env, "env": env, "secret": SECRET_R + "-" + env.lower()})
     second = post(api, "credentials", {"name": "Close backup", "env": "CLOSE_API_KEY", "secret": SECRET_RW + "-2"})[
         "id"
