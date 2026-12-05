@@ -535,7 +535,8 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
             return bool(threads.readable(c, threads.viewer(None, who), cid))
         return True
     # A bot-wide file is its bot's: one cache serves files of many bots (a task's latest pages).
-    key = ("bot", row["bot_id"]) if row["scope"] == "bot" else row["scope"]
+    viewer_id = (who.actor, who.role, getattr(who, "task_actor", ""), getattr(who, "attempt_id", None))
+    key = ("bot", viewer_id, row["bot_id"]) if row["scope"] == "bot" else ("scope", viewer_id, row["scope"])
     if key not in cache:
         try:
             if kind == "task":
@@ -603,7 +604,7 @@ def page_audience_visible(c, auth, who, row, cache):
             other = getattr(who, "task_actor", "")
             if allowed and other and other != who.actor:
                 viewer = teammate_access._viewer_for(c, other)
-                allowed = bool(viewer) and _audience_allows_viewer(c, auth, viewer, row, audience, cache)
+                allowed = bool(viewer) and _audience_allows_viewer(c, auth, viewer, row, audience, {})
             ans_cache[key] = allowed
         if not ans_cache[key]:
             return False
@@ -2000,6 +2001,8 @@ class Files:
             if row is None:
                 legacy = self.legacy_attachment(c, who, task_id, "b.name=? AND b.id<>?", (item["name"], item["id"]))
         created = row is None
+        if not created and getattr(who, "attempt_id", ""):
+            _check_owned_page_provenance(c, row["id"], who.attempt_id)
         if row is None:
             source = legacy or {"name": item["name"], "content_type": item["content_type"]}
             row = self.task_file_row(c, task_id, bot, source["name"], source["content_type"], legacy)

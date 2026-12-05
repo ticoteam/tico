@@ -120,7 +120,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
               <>
                 <Pill>Same as {page.audience_container?.label ?? 'container'}</Pill>
                 {data.can_convert && (
-                  <Button variant="quiet" disabled={converting} busy={converting} onClick={() => void handleConvert()}>
+                  <Button variant="quiet" disabled={converting} busy={converting} onClick={handleConvert}>
                     Convert
                   </Button>
                 )}
@@ -129,12 +129,12 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
             {page.audience_mode === 'listed' && <Pill>Listed</Pill>}
             {page.audience_mode === 'everyone' && <Pill>Everyone</Pill>}
             {data.share_offer?.can_share && (
-              <Button variant="quiet" disabled={sharing} busy={sharing} onClick={() => void handleShare()}>
-                Share with participants ({data.share_offer.missing_count})
+              <Button variant="quiet" disabled={sharing} busy={sharing} onClick={handleShare}>
+                Share ({data.share_offer.missing_count})
               </Button>
             )}
             {!data.share_offer?.can_share && (data.can_request_access || data.share_offer?.can_request_access) && (
-              <Button variant="quiet" disabled={requesting || requested} busy={requesting} onClick={() => void handleRequestAccess()}>
+              <Button variant="quiet" disabled={requesting || requested} busy={requesting} onClick={handleRequestAccess}>
                 {requested ? 'Access requested' : 'Request access'}
               </Button>
             )}

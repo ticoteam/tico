@@ -1112,11 +1112,15 @@ def test_plain_upload_to_existing_owned_page_enforces_provenance(api):
     )
     assert upload_open_task.status_code == 403, upload_open_task.text
 
-    # Cara still only sees v1 and never sees SECRET bytes.
+    # Cara still only sees v1 with original bytes intact (never SECRET v2).
     r1 = read(api, fid, "cara-test")
-    assert r1.status_code == 200 and b"SECRET" not in r1.content
+    assert r1.status_code == 200 and r1.json()["page"]["version"] == 1
+    b1 = api.get(f"/api/v2/files/{fid}", headers=headers("cara-test"))
+    assert b1.status_code == 200 and b1.content == b"<p>v1 public</p>"
     r2 = read(api, open_fid, "cara-test")
-    assert r2.status_code == 200 and b"SECRET" not in r2.content
+    assert r2.status_code == 200 and r2.json()["page"]["version"] == 1
+    b2 = api.get(f"/api/v2/files/{open_fid}", headers=headers("cara-test"))
+    assert b2.status_code == 200 and b2.content == b"<p>v1</p>"
     _ = priv_task
 
 
@@ -1264,3 +1268,142 @@ def test_bot_cannot_widen_owned_listed_page_by_resetting_audience_to_null(api):
     denied_patch = api.patch(f"/api/v2/pages/{fid}", json={"audience": None}, headers=headers(ops))
     assert denied_patch.status_code == 403, denied_patch.text
     assert read(api, fid, "cara-test").status_code == 404
+
+
+def test_origin_readable_cache_keys_include_viewer_identity_for_task_actor(api):
+    """CodeRabbit Major #1: _origin_readable must not share cached container decisions across `who` and `task_actor`."""
+    from backend import files as files_mod
+
+    _, attempt = turn(api)  # Ben's private DM with ops
+    fid = page(api, attempt, title="DM page").json()["page"]["file_id"]
+    # Restrict so neither Ben nor Ana is in `audience`, forcing both to hit `may_manage` + `_origin_readable`.
+    edit(api, fid, {"people": ["cara"]})
+    # Ben CAN read his DM (`_origin_readable` -> True); Ana (Owner) CANNOT read Ben's DM (`_origin_readable` -> False).
+    who = Identity("human:ben", "human", "ben@acme.example", task_actor="human:ana")
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+        assert files_mod.page_audience_visible(c, api.app.state.auth, who, row, {}) is False
+
+
+def test_attach_task_to_existing_wider_owned_page_enforces_provenance(api):
+    """CodeRabbit Major #2: attach_task uploading a same-name file from a narrower run onto an existing wider
+    owned Page on the task must be refused with 403 and leave the Page at version 1."""
+    ops = bot(api, "ops")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+
+    # Create the open task and publish a wider Everyone owned page on it; drain its queued job first.
+    open_tid = post(api, "tasks", {"owner": "ops", "title": "Open task", "body": "Public", "private": False})["id"]
+    first_attempt = claim(api, machine, "ops")
+    post(api, f"attempts/{first_attempt['id']}/started", {"thread_id": "t"}, machine["token"])
+    post(
+        api,
+        f"attempts/{first_attempt['id']}/complete",
+        {"outcome": "completed", "text": "Done", "last_seq": 0},
+        machine["token"],
+    )
+    created = api.post(
+        "/api/v2/pages",
+        json={"name": "deliverable.html", "title": "Deliverable", "text": "<p>v1 public</p>", "task": open_tid},
+        headers=headers(ops),
+    )
+    assert created.status_code == 200, created.text
+    fid = created.json()["page"]["file_id"]
+
+    # Private task run attempts attach_task on open_tid with the same filename -> 403, version remains 1.
+    priv_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Private audit", "body": "SECRET", "private": True}, "ben-test"
+    )["id"]
+    attempt = claim(api, machine, "ops")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT task_id FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0] == priv_tid
+    who = Identity("bot:ops", "bot", attempt_id=attempt["id"])
+    with api.app.state.store.transaction() as c:
+        item = blobs_mod.register(c, who, "a" * 64, 15, "deliverable.html", "text/html")
+        with pytest.raises(Problem) as exc_info:
+            api.app.state.files.attach_task(c, who, open_tid, item, "a" * 64, "ops")
+        assert exc_info.value.status == 403
+
+    shown = read(api, fid, "cara-test")
+    assert shown.status_code == 200 and shown.json()["page"]["version"] == 1
+    body = api.get(f"/api/v2/files/{fid}", headers=headers("cara-test"))
+    assert body.status_code == 200 and body.content == b"<p>v1 public</p>"
+
+
+def test_restricted_run_cannot_clear_listed_audience_on_open_container(api):
+    """CodeRabbit Major #3: clearing Listed audience (`audience=None`) from a restricted editing run on an open
+    container must not count the unstored editing attempt in predicted readers -> refused with 403."""
+    ops = bot(api, "ops")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+
+    fid = api.post(
+        "/api/v2/pages",
+        json={"name": "narrow.html", "title": "Narrow", "text": "<p>v1</p>", "scope": "bot"},
+        headers=headers(ops),
+    ).json()["page"]["file_id"]
+    edit(api, fid, {"people": ["ben"], "bots": ["ops"]})
+    assert read(api, fid, "cara-test").status_code == 404
+
+    # Private task run (Ben + ops) tries to clear audience=None on this open-bot Listed page via PATCH.
+    post(api, "tasks", {"owner": "ops", "title": "Private", "body": "Work", "private": True}, "ben-test")
+    attempt = claim(api, machine, "ops")
+    denied = api.patch(f"/api/v2/pages/{fid}", json={"audience": None}, headers=headers(attempt["token"]))
+    assert denied.status_code == 403, denied.text
+    assert read(api, fid, "cara-test").status_code == 404
+
+
+def test_conversation_live_meeting_cycle_and_replay_share_offer_and_activity_sql_redaction(api):
+    """CodeRabbit Minor #5, #7, #8: live-meeting/conversation recursion guard, fresh replay share_offer, and
+    redacting inaccessible former container IDs in bot_file_activity SQL view."""
+    # #5: live_meeting with thread_id pointing back to a conversation bound to that live_meeting does not recurse.
+    _, attempt = turn(api)
+    store = api.app.state.store
+    with store.read() as c:
+        conv_id = c.execute(
+            "SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (attempt["id"],),
+        ).fetchone()[0]
+    with store.transaction() as c:
+        now = H.now()
+        c.execute(
+            "INSERT INTO live_meetings(id,owner_actor,title,state,visibility,thread_id,window_ms,started_at,created_at,updated_at) "
+            "VALUES('lm-cyc','human:ben','Cycle','ended','private',?,30000,?,?,?)",
+            (conv_id, now, now, now),
+        )
+        c.execute(
+            "INSERT INTO live_meeting_access(meeting_id,actor,added_by,added_at) VALUES('lm-cyc','human:ben','human:ben',?)",
+            (now,),
+        )
+    with store.read() as c:
+        aud = page_access._conversation_audience(c, conv_id)
+        assert not aud["everyone"] and "ben" in aud["people"]
+
+    # #7: idempotent replay of POST /pages/{fid}/links rebuilds fresh share_offer (omits after share).
+    fid = page(api, attempt, title="Replay page").json()["page"]["file_id"]
+    shared_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Replay task", "body": "Work", "private": False}, token="cara-test"
+    )["id"]
+    idem = "idem-link-replay-1"
+    hdrs = {**headers("ben-test"), "Idempotency-Key": idem}
+    first = api.post(
+        f"/api/v2/pages/{fid}/links", json={"target": "task:" + shared_tid, "role": "related"}, headers=hdrs
+    )
+    assert first.status_code == 200 and first.json().get("share_offer") is not None
+    # Now share with the task's participants; replaying the exact same link request must NOT return stale share_offer.
+    post(api, f"pages/{fid}/share", {"target": "task:" + shared_tid}, token="ben-test")
+    replay = api.post(
+        f"/api/v2/pages/{fid}/links", json={"target": "task:" + shared_tid, "role": "related"}, headers=hdrs
+    )
+    assert replay.status_code == 200 and "share_offer" not in replay.json()
+
+    # #8: promoting from a private DM records {"from": "conversation:<conv_id>"} in bot_file_activity;
+    # Cara (who reads the shared page but NOT Ben's DM) sees redacted {"from": "page"} in SQL, never conv_id!
+    promo = api.patch(f"/api/v2/files/{fid}", json={"promote": True}, headers=headers("ben-test"))
+    assert promo.status_code == 200, promo.text
+    rows = sql(api, f"SELECT detail FROM bot_file_activity WHERE file_id='{fid}' AND action='promoted'", "cara-test")
+    assert len(rows) == 1
+    assert conv_id not in str(rows[0][0])
+    assert json.loads(rows[0][0])["from"] == "page"

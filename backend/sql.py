@@ -105,6 +105,19 @@ MASKED = {
         "WHEN source.attempt_id IN (SELECT id FROM attempts) THEN source.attempt_id "
         "ELSE NULL END",
     },
+    "bot_file_activity": {
+        "task_id": "CASE WHEN source.task_id IS NULL THEN NULL "
+        "WHEN source.task_id IN (SELECT id FROM tasks) THEN source.task_id "
+        "ELSE NULL END",
+        "detail": "CASE WHEN source.detail IS NULL OR NOT json_valid(source.detail) THEN source.detail "
+        "WHEN json_extract(source.detail,'$.from') LIKE 'task:%' "
+        "AND substr(json_extract(source.detail,'$.from'),6) NOT IN (SELECT id FROM tasks) "
+        "THEN json_set(source.detail,'$.from','page') "
+        "WHEN json_extract(source.detail,'$.from') LIKE 'conversation:%' "
+        "AND substr(json_extract(source.detail,'$.from'),14) NOT IN (SELECT id FROM conversations) "
+        "THEN json_set(source.detail,'$.from','page') "
+        "ELSE source.detail END",
+    },
 }
 # changes()/total_changes()/last_insert_rowid() report a pooled connection's earlier work: another caller's visibility
 # sets, whose sizes count rows this caller may not see.
@@ -626,7 +639,7 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "doc_versions": ("docs",),
     "bot_files": ("tasks", "conversations"),
     "bot_file_versions": ("bot_files", "attempts"),
-    "bot_file_activity": ("bot_files", "tasks", "attempts"),
+    "bot_file_activity": ("bot_files", "tasks", "conversations", "attempts"),
     "blobs": ("message_assets", "task_assets", "media_assets"),
     "task_file_reviews": ("bot_files", "blobs"),
     "outbound_actions": (READABLE_MESSAGES,),

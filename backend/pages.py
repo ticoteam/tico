@@ -684,26 +684,34 @@ class Pages:
             bot = H.bot(c, source["bot_id"])
             if not bot or bot["state"] == "archived":
                 raise Problem("conflict", "This page's agent is archived", 409)
+            if source["own_permissions"] and source["audience"] is not None:
+                copy_aud = page_access.parse_stored_audience(source["audience"]) or dict(
+                    page_access.EMPTY_LISTED_AUDIENCE
+                )
+                src_aud = source["audience"]
+            else:
+                copy_aud = page_access.effective_container_audience(
+                    c,
+                    source,
+                    attempt_ids=(str(original["attempt_id"]),) if original["attempt_id"] else (),
+                    include_versions=True,
+                )
+                if source["audience"] is not None:
+                    legacy = page_access.parse_stored_audience(source["audience"])
+                    if legacy is not None:
+                        copy_aud = page_access.intersect_audiences(c, copy_aud, legacy)
+                src_aud = json.dumps(copy_aud, sort_keys=True, separators=(",", ":"))
             if who.attempt_id:
                 dup_prov = page_access.provenance_audience(c, attempt_ids=(who.attempt_id,))
-                if not dup_prov.get("everyone"):
-                    src_effective = (
-                        page_access.parse_stored_audience(source["audience"])
-                        if source["own_permissions"] and source["audience"] is not None
-                        else page_access.effective_container_audience(c, source, include_versions=True)
-                    )
-                    if src_effective is not None and page_access.is_widening_beyond_audience(
-                        c, dup_prov, src_effective
-                    ):
-                        msg = (
-                            "Private task files stay on their task"
-                            if any(
-                                H.task_private(c, H.task(c, tid))
-                                for tid in task_privacy.attempt_tasks(c, who.attempt_id)
-                            )
-                            else "Private run files stay within their provenance"
+                if not dup_prov.get("everyone") and page_access.is_widening_beyond_audience(c, dup_prov, copy_aud):
+                    msg = (
+                        "Private task files stay on their task"
+                        if any(
+                            H.task_private(c, H.task(c, tid)) for tid in task_privacy.attempt_tasks(c, who.attempt_id)
                         )
-                        raise Problem("privacy", msg, 403)
+                        else "Private run files stay within their provenance"
+                    )
+                    raise Problem("privacy", msg, 403)
             H._writer(c, who.actor, task_id=source["task_id"], attempt_id=who.attempt_id)
             # A separate blob row lets the source and the copy keep their own access, while storage shares the bytes.
             blob = register(
@@ -735,20 +743,6 @@ class Pages:
                 **app,
             )
             now = H.now()
-            if source["own_permissions"] and source["audience"] is not None:
-                src_aud = source["audience"]
-            else:
-                snap = page_access.effective_container_audience(
-                    c,
-                    source,
-                    attempt_ids=(str(original["attempt_id"]),) if original["attempt_id"] else (),
-                    include_versions=True,
-                )
-                if source["audience"] is not None:
-                    legacy = page_access.parse_stored_audience(source["audience"])
-                    if legacy is not None:
-                        snap = page_access.intersect_audiences(c, snap, legacy)
-                src_aud = json.dumps(snap, sort_keys=True, separators=(",", ":"))
             c.execute(
                 "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at,audience,own_permissions,live,live_version)"
                 " SELECT ?,cadence,as_of,?,?,?,1,live,CASE WHEN live_version=? THEN 1 END FROM pages WHERE file_id=?",
@@ -844,22 +838,55 @@ class Pages:
             H.event(
                 c, who.actor, "page.unlink" if remove else "page.link", fid, {"target": selected, "role": chosen_role}
             )
-            share_offer = None
-            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
-            if not remove and kind == "task" and page_access.is_restricted_audience(row["audience"]):
-                aud = page_access.parse_stored_audience(row["audience"]) or {}
-                canonical, participants = page_access.target_participants(c, self.auth, who, selected)
-                missing = page_access.missing_participants(c, self.auth, row, aud, participants)
-                missing_count = len(missing["people"]) + len(missing["teams"]) + len(missing["bots"])
-                if missing_count > 0:
-                    can_share = page_access.can_human_share(c, self.auth, who, row)
-                    share_offer = {
-                        "target": canonical,
-                        "missing_count": missing_count,
-                        "can_share": can_share,
-                        "can_request_access": not can_share,
-                    }
             can_share = page_access.can_human_share(c, self.auth, who, row)
+            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
+            return {
+                "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
+                "can_manage": self.may_manage(c, who, row),
+                "can_share": can_share,
+                "can_convert": can_share and mode == "inherit",
+                "can_request_access": not can_share and page_access.is_restricted_audience(row["audience"]),
+                "selected": selected,
+                "role": chosen_role,
+            }
+
+        result = self.files.write(request, who, {"id": fid, "target": target, "role": role}, work)
+        if not result.get("page"):
+            return result
+        # The page as it is now, as the caller may see it now: a replayed answer never shows a stale link or offer.
+        with self.store.read() as c:
+            row = self.rows(c, [fid]).get(fid)
+            if not row or not self.files.visible(c, who, row, {}):
+                raise Problem("not_found", "Page not found", 404)
+            can_share = page_access.can_human_share(c, self.auth, who, row)
+            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
+            share_offer = None
+            selected = str(result.get("selected") or "")
+            chosen_role = str(result.get("role") or "")
+            if (
+                not remove
+                and selected.startswith("task:")
+                and page_access.is_restricted_audience(row["audience"])
+                and c.execute(
+                    "SELECT 1 FROM page_links WHERE page_id=? AND target=? AND role=?",
+                    (fid, selected, chosen_role),
+                ).fetchone()
+            ):
+                try:
+                    aud = page_access.parse_stored_audience(row["audience"]) or {}
+                    canonical, participants = page_access.target_participants(c, self.auth, who, selected)
+                    missing = page_access.missing_participants(c, self.auth, row, aud, participants)
+                    missing_count = len(missing["people"]) + len(missing["teams"]) + len(missing["bots"])
+                    if missing_count > 0:
+                        share_offer = {
+                            "target": canonical,
+                            "missing_count": missing_count,
+                            "can_share": can_share,
+                            "can_request_access": not can_share,
+                        }
+                except Problem as exc:
+                    if exc.status not in (403, 404):
+                        raise
             return {
                 "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
                 "can_manage": self.may_manage(c, who, row),
@@ -867,25 +894,6 @@ class Pages:
                 "can_convert": can_share and mode == "inherit",
                 "can_request_access": not can_share and page_access.is_restricted_audience(row["audience"]),
                 **({"share_offer": share_offer} if share_offer is not None else {}),
-            }
-
-        result = self.files.write(request, who, {"id": fid, "target": target, "role": role}, work)
-        if not result.get("page"):
-            return result
-        # The page as it is now, as the caller may see it now: a replayed answer never shows a link from back then.
-        with self.store.read() as c:
-            row = self.rows(c, [fid]).get(fid)
-            if not row or not self.files.visible(c, who, row, {}):
-                raise Problem("not_found", "Page not found", 404)
-            can_share = page_access.can_human_share(c, self.auth, who, row)
-            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
-            return {
-                "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
-                "can_manage": self.may_manage(c, who, row),
-                "can_share": can_share,
-                "can_convert": can_share and mode == "inherit",
-                "can_request_access": not can_share and page_access.is_restricted_audience(row["audience"]),
-                **({"share_offer": result["share_offer"]} if "share_offer" in result else {}),
             }
 
     @staticmethod
@@ -962,9 +970,9 @@ class Pages:
                 all_attempts.add(str(who.attempt_id))
             if value is None and before is not None:
                 before_aud = page_access.parse_stored_audience(before)
-                container_aud = page_access.effective_container_audience(
-                    c, row, attempt_ids=all_attempts, include_versions=True
-                )
+                # Clearing `audience` to NULL persists only `audience=NULL, own_permissions=0` (never the
+                # editing run's unstored attempt), so predict readers from persisted container + stored versions only.
+                container_aud = page_access.effective_container_audience(c, row, include_versions=True)
                 if before_aud is not None and page_access.is_widening_beyond_audience(c, before_aud, container_aud):
                     raise Problem("forbidden", "A bot cannot widen a private page by resetting its access", 403)
             if page_access.is_widening_beyond_container(c, row, value, attempt_ids=all_attempts, include_versions=True):

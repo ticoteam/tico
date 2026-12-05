@@ -173,12 +173,15 @@ def _task_audience(c: Any, task_id: str) -> dict[str, Any]:
     return merged
 
 
-def _live_meeting_audience(c: Any, meeting_id: str) -> dict[str, Any]:
+def _live_meeting_audience(c: Any, meeting_id: str, *, _seen_conversations: set[str] | None = None) -> dict[str, Any]:
     meeting = c.execute("SELECT * FROM live_meetings WHERE id=?", (meeting_id,)).fetchone()
     if not meeting:
         return dict(EMPTY_LISTED_AUDIENCE)
     if meeting["thread_id"]:
-        return _conversation_audience(c, str(meeting["thread_id"]))
+        tid = str(meeting["thread_id"])
+        if _seen_conversations is not None and tid in _seen_conversations:
+            return dict(EVERYONE_AUDIENCE)
+        return _conversation_audience(c, tid, _seen_conversations=_seen_conversations)
     if meeting["visibility"] == "team":
         return dict(EVERYONE_AUDIENCE)
     actors: set[str] = set()
@@ -209,14 +212,19 @@ def bot_audience(c: Any, bot_id: str) -> dict[str, Any]:
     }
 
 
-def _conversation_audience(c: Any, cid: str) -> dict[str, Any]:
+def _conversation_audience(c: Any, cid: str, *, _seen_conversations: set[str] | None = None) -> dict[str, Any]:
     from . import bot_home_merge, live_privacy, teammate_access
 
+    seen = set() if _seen_conversations is None else _seen_conversations
     resolved_id = bot_home_merge.scope_home(c, cid)
     conv = H.conversation(c, resolved_id) or H.conversation(c, cid)
     if not conv:
         return dict(EMPTY_LISTED_AUDIENCE)
-    root_id = str(conv.get("root_id") or conv["id"])
+    conv_id = str(conv["id"])
+    root_id = str(conv.get("root_id") or conv_id)
+    if cid in seen or resolved_id in seen or conv_id in seen or root_id in seen:
+        return dict(EVERYONE_AUDIENCE)
+    next_seen = seen | {cid, str(resolved_id), conv_id, root_id}
     root = H.conversation(c, root_id) or conv
 
     task_id = conv.get("task_id") or root.get("task_id")
@@ -276,7 +284,7 @@ def _conversation_audience(c: Any, cid: str) -> dict[str, Any]:
     # Intersect with any live meeting bound to this conversation.
     meeting_ids = live_privacy.sources(c).conversation(conv["id"])
     for mid in sorted(meeting_ids):
-        result = intersect_audiences(c, result, _live_meeting_audience(c, str(mid)))
+        result = intersect_audiences(c, result, _live_meeting_audience(c, str(mid), _seen_conversations=next_seen))
     if task_id and aud not in ("task", ""):
         result = intersect_audiences(c, result, _task_audience(c, str(task_id)))
     return result

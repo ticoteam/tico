@@ -14,8 +14,16 @@ import { changePage, changePagePin, convertPage, deleteLibraryPage, duplicatePag
 
 export type PageAction = 'access' | 'archive' | 'delete' | 'duplicate' | 'pin';
 
+type AccessMode = 'inherit' | 'everyone' | 'listed';
+
 const everyoneAudience: AccessAudience = { everyone: true, people: [], teams: [], bots: [] };
 const emptyAudience: AccessAudience = { everyone: false, people: [], teams: [], bots: [] };
+
+function initialMode(page: PageShown['page']): AccessMode {
+  if (page.audience_mode === 'inherit') return 'inherit';
+  if (page.audience === null || page.audience === undefined) return 'inherit';
+  return page.audience.everyone ? 'everyone' : 'listed';
+}
 
 type Props = {
   action: PageAction;
@@ -31,6 +39,7 @@ export function PageActionDialog({ action, data, onClose, onLeave, onDuplicate }
   const [name, setName] = useState(`Copy of ${page.title}`.slice(0, 200));
   const copyRequest = useRef<{ title: string; key: string } | null>(null);
   const [audience, setAudience] = useState<AccessAudience | null>(page.audience ?? null);
+  const [mode, setMode] = useState<AccessMode>(() => initialMode(page));
   const [place, setPlace] = useState<string | null>(null);
   const agents = useQuery({ ...agentsQuery, enabled: action === 'pin' });
   const config = useQuery({ ...configQuery, enabled: action === 'pin' });
@@ -48,7 +57,15 @@ export function PageActionDialog({ action, data, onClose, onLeave, onDuplicate }
     setBusy(true);
     setError('');
     try {
-      if (action === 'access') await changePage(id, { audience });
+      if (action === 'access') {
+        if (mode === 'inherit') {
+          if (page.audience_mode !== 'inherit') await changePage(id, { audience: null });
+        } else if (mode === 'everyone') {
+          await changePage(id, { audience: everyoneAudience });
+        } else {
+          await changePage(id, { audience: audience && !audience.everyone ? audience : emptyAudience });
+        }
+      }
       if (action === 'archive') await changePage(id, { archived: !page.archived });
       if (action === 'pin' && place) await changePagePin(id, `bot:${place}`, pin ?? undefined);
       if (action === 'delete') {
@@ -88,17 +105,21 @@ export function PageActionDialog({ action, data, onClose, onLeave, onDuplicate }
       {action === 'access' && (
         <PageAudience
           audience={audience}
+          mode={mode}
           inherited={page.audience_mode === 'inherit'}
           containerLabel={page.audience_container?.label}
           canConvert={data.can_convert === true}
           busy={busy}
+          onModeChange={setMode}
           onChange={setAudience}
           onConvert={async () => {
             setBusy(true);
             setError('');
             try {
               const converted = await convertPage(id);
-              setAudience(converted.page.audience ?? everyoneAudience);
+              const nextAudience = converted.page.audience ?? everyoneAudience;
+              setAudience(nextAudience);
+              setMode(nextAudience.everyone ? 'everyone' : 'listed');
               await refreshPages(id);
             } catch (err) {
               setError(err instanceof Error ? err.message : 'Could not convert page access');
@@ -127,18 +148,22 @@ export function PageActionDialog({ action, data, onClose, onLeave, onDuplicate }
 
 function PageAudience({
   audience,
+  mode,
   inherited,
   containerLabel,
   canConvert,
   busy,
+  onModeChange,
   onChange,
   onConvert,
 }: {
   audience: AccessAudience | null;
+  mode: AccessMode;
   inherited: boolean;
   containerLabel?: string;
   canConvert: boolean;
   busy: boolean;
+  onModeChange: (mode: AccessMode) => void;
   onChange: (audience: AccessAudience | null) => void;
   onConvert: () => Promise<void>;
 }) {
@@ -146,10 +171,9 @@ function PageAudience({
   const groups = useQuery(groupsQuery);
   const agents = useQuery(agentsQuery);
   const failed = [people, groups, agents].filter((query) => query.isError);
-  const mode = audience === null ? 'inherit' : audience.everyone ? 'everyone' : 'listed';
   const current = audience && !audience.everyone ? audience : emptyAudience;
   const options = [
-    ...(inherited || audience === null ? [{ value: 'inherit', label: `Same as ${containerLabel || 'container'}` }] : []),
+    ...(inherited || mode === 'inherit' ? [{ value: 'inherit', label: `Same as ${containerLabel || 'container'}` }] : []),
     { value: 'everyone', label: 'Everyone' },
     { value: 'listed', label: 'Only listed' },
   ];
@@ -178,8 +202,10 @@ function PageAudience({
         value={mode}
         options={options}
         onValueChange={(value) => {
-          if (value === 'inherit') onChange(null);
-          else if (value === 'everyone') onChange(everyoneAudience);
+          const next = value as AccessMode;
+          onModeChange(next);
+          if (next === 'inherit') onChange(null);
+          else if (next === 'everyone') onChange(everyoneAudience);
           else onChange(current);
         }}
       />
@@ -188,7 +214,7 @@ function PageAudience({
           <p className="t-small">
             Follows {containerLabel || 'its container'} until converted to its own permissions.
           </p>
-          <Button disabled={busy} onClick={() => void onConvert()}>
+          <Button disabled={busy} onClick={onConvert}>
             Convert
           </Button>
         </div>
