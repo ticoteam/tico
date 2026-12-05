@@ -96,13 +96,16 @@ def _finish_go_live(c, who, bot, setup, settings_admin, send, onboarding):
     setup_live.go_live_ends_agent_ops_wait(c, bot, who.actor)
     # A seat bot nobody chats with runs the same setup on its own, with no person (backend/setup_live.py).
     own = setup_live.start_setup(c, onboarding, bot)
+    from . import task_privacy
+
+    own_visible = bool(own) and task_privacy.readable(c, task_privacy.actor(who), {own}, who=who)
     c.execute("DELETE FROM registry_metadata WHERE key=?", (GO_LIVE_PENDING + bot,))
     return {
         "activated": activated,
         "setup_started": started,
         "routine_armed": armed,
         "routines": routines.of_bot(c, bot),
-        **({"own_setup_task_id": own} if own else {}),
+        **({"own_setup_task_id": own} if own_visible else {}),
     }
 
 
