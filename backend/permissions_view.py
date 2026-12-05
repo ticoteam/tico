@@ -573,7 +573,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         grant = Creds.effective_grant(c, cid, actor)
         if grant is not None:
             level = str(grant["access_level"] or crow["access_level"] or "read_write")
-            source = "Inherited grant" if grant["parent_id"] else "Direct grant"
+            source = "Direct grant"
         elif cid not in explicit_cids:
             level = "read"
             source = "Everyone can read"
@@ -1304,7 +1304,7 @@ def _evaluate_actor_on_resource(
         elif check_action == "manage":
             source = "Credential creator" if is_creator else "Credential admin"
         elif grant is not None:
-            source = "Inherited grant" if grant["parent_id"] else "Direct grant"
+            source = "Direct grant"
         elif group_grant is not None:
             source = "Group grant"
         elif default_read_hit:
@@ -1682,9 +1682,11 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
         else:
             needs_unblock_flag = r["state"] == "open" or (r["state"] == "granted" and bool(r["auto_approved"]))
             if is_recipient or is_party:
-                live_unblock = bool(needs_unblock_flag and vault is not None and AR.may_unblock(c, who, r, vault, auth))
+                live_unblock = bool(
+                    needs_unblock_flag and vault is not None and AR.may_unblock(c, who, r, vault, auth, for_grant=False)
+                )
             else:
-                live_unblock = bool(vault is not None and AR.may_unblock(c, who, r, vault, auth))
+                live_unblock = bool(vault is not None and AR.may_unblock(c, who, r, vault, auth, for_grant=False))
                 if not live_unblock:
                     return False
 
