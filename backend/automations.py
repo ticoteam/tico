@@ -1,6 +1,7 @@
 """Automations (CONTRACT §2): saved flows, their versions and runs, who may change them, and how a trigger runs one.
 
-Routines and wake rules moved here once, at startup (backend/redesign_migration.py `cutover`).
+Routines are automations, and each scope's wake rules live in its "What wakes" automations
+(backend/redesign_migration.py).
 
 A trigger never runs a flow inside its own write. `fire` checks the trigger's filters there (a run they drop only
 counts toward the day, `automation_daily`) and queues a run; a doorbell after the commit has the request that caused
@@ -1791,12 +1792,6 @@ def tick(store, at=None, drain=True):
     queue, runs cut off and Gmail actions whose lease ran out go back in it, and the queue is drained (`drain`; the
     server's scheduler leaves that to its drain worker, backend/drains.py)."""
     hub = getattr(store, "automations", None)
-    from . import redesign_migration
-
-    try:
-        redesign_migration.catch_up(store)  # a new install's first person: the built-ins they own
-    except Exception:  # the cutover's catch-up must not stop the automations
-        log.exception("redesign catch-up failed")
     at = at or datetime.now(timezone.utc)
     now = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
     try:

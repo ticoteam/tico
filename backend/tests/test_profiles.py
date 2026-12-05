@@ -15,6 +15,8 @@ from backend.tests.helpers.api import assign, claim, get, post, ready, runner  #
 from backend.tests.helpers.wake_rules import jobs, news
 from backend import bot_settings as BS
 from backend.tests.helpers.profiles import add_bot, profile_of, put
+from backend.tests.helpers.redesign_migration import add_wake_rules, wake_rule
+from backend.store import Problem
 
 
 def test_migration_gives_each_bot_a_profile_by_name_once_and_tells_its_owner(api):
@@ -474,3 +476,38 @@ def last_to(c, slug):
         "SELECT refs FROM messages WHERE recipient_id=? ORDER BY rowid DESC LIMIT 1", ("bot:" + slug,)
     ).fetchone()
     return json.loads(row[0])
+
+
+def table_rules(c, rows):
+    """Rules-table rows an older install still has."""
+    columns = list(rows[0])
+    c.executemany(
+        f"INSERT INTO rules({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
+        [[row[k] for k in columns] for row in rows],
+    )
+
+
+def test_copied_profile_rules_come_after_every_rule_the_bot_has(api):
+    """A copied catch-all must not run before a rule the bot already has, in the table or turned off in What wakes."""
+    add_wake_rules(api, ("bot", "ops"), [wake_rule("rule_off", ("bot", "ops"), position=7, enabled=False)])
+    with api.app.state.store.transaction() as c:
+        table_rules(c, [wake_rule("rule_table", ("bot", "ops"), position=5)])
+        copied = P.materialise(c, "ops", P.REVIEWER)
+        mine = [r for r in redesign_migration.every_wake_rule(c) if r["created_by"] == "profile"]
+    assert len(mine) == copied and min(r["position"] for r in mine) == 8
+
+
+def test_a_full_rule_list_refuses_a_custom_switch_but_never_stops_a_start(api):
+    found = len(R.PROFILE_RULES[P.REVIEWER])
+    # Turned off, it still counts toward the list's size.
+    add_wake_rules(api, ("bot", "ops"), [wake_rule("rule_off", ("bot", "ops"), enabled=False)])
+    with api.app.state.store.transaction() as c:
+        table_rules(c, [wake_rule(f"rule_{n}", ("team", ""), position=n) for n in range(R.MAX_ROWS - found)])
+    with pytest.raises(Problem, match="rule list is full"):
+        with api.app.state.store.transaction() as c:
+            P.materialise(c, "ops", P.REVIEWER)
+    with api.app.state.store.transaction() as c:
+        add_bot(c, "librarian")
+        P.migrate(c)  # a start: the Librarian becomes a Custom bot with its rows, past the limit
+        assert profile_of(c, "librarian")["profile"] == P.CUSTOM
+        assert redesign_migration.wake_rules_by(c, "bot", "librarian", "profile") == len(R.PROFILE_RULES[P.MONITOR])

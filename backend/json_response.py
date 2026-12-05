@@ -50,7 +50,6 @@ TAGGED = frozenset(
         "/api/employees",
         "/api/humans",
         "/api/status",
-        "/api/issues",
         "/api/v2/status",
         "/api/v2/health",
         "/api/v2/config",

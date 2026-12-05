@@ -69,6 +69,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   'needs-you': { line: 'Everything that waits on you, in one place.' },
   roadmap: { line: 'What comes now, next and later, and what shipped.' },
   alignment: { line: 'Every teammate’s goals and newest update, on the org chart.' },
+  permissions: { line: 'See who can access people, agents, tools, keys, and company rules in one place.' },
   tags: { line: 'Tags gather tasks from every pipeline.' },
   learned: { line: 'What Tico has learned about how you work.' },
   calendar: { line: 'Meetings, launches and deadlines land here. Agents add them as they plan.' },
@@ -105,6 +106,7 @@ export function introKey(path: string): string | null {
     case 'settings':
       return a === 'style-guide' ? null : 'settings';
     case 'alignment':
+    case 'permissions':
       return a ? null : top;
     case 'tags':
       return top;

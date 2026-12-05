@@ -989,10 +989,7 @@ impl Runner {
         } else {
             format!(" ({cause})")
         };
-        let mut said = json!({"runner_error": cause, "error_type": e.kind});
-        if e.text.starts_with(crate::sessions::PRIVATE_COPY_FAILED) {
-            said["code"] = json!("private_checkout"); // older hubs recognize the terminal placement failure
-        }
+        let said = json!({"runner_error": cause, "error_type": e.kind});
         let _ = self.state.append(aid, "diagnostic", &said);
         self.diagnose(
             aid,
