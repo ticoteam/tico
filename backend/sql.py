@@ -2398,8 +2398,11 @@ def query(request: Request, body: Query, deps: Injected):
                 detail.update(rows=result["row_count"], ms=result["ms"])
             finally:
                 conn.close()
-            if principal.direct_human and result["row_count"] > 0:
-                _audit_sql_chain_reads(store, c, auth, principal, body.sql, result)
+            if result["row_count"] > 0:
+                if getattr(who, "attempt_id", "") or getattr(principal, "attempt_id", ""):
+                    _taint_sql_granola(store, c, auth, who, principal, body.sql)
+                if principal.direct_human:
+                    _audit_sql_chain_reads(store, c, auth, principal, body.sql, result)
             return result
     except Problem as exc:
         detail["error"] = exc.code
@@ -2409,15 +2412,54 @@ def query(request: Request, body: Query, deps: Injected):
             audit.record(who.actor, detail)
 
 
+def _referenced_base_tables(statement: str, role: str) -> tuple[set[str], set[str], bool]:
+    """Return `(raw_touched, expanded_guarded_tables, used_derived_view)` for a SQL statement."""
+    raw_touched = referenced_names(statement)
+    seeds = set(raw_touched & GUARDED_TABLES)
+    for name in raw_touched:
+        if name in DERIVED:
+            seeds.update(DERIVED[name][0])
+        if name in GRANTED:
+            seeds.update(GRANTED[name][0])
+    if "task_waits" in raw_touched:
+        seeds.add("tasks")
+    expanded = _expand_tables(seeds, role)
+    used_derived_view = bool(raw_touched - GUARDED_TABLES)
+    return raw_touched, expanded, used_derived_view
+
+
+def _taint_sql_granola(store, c, auth, who, principal, statement: str) -> None:
+    """Guard S1 + Blocker 3: taint an Assistant turn if SQL returns data from tables exposing Granola meetings."""
+    from . import visibility
+
+    _, expanded, _ = _referenced_base_tables(statement, principal.role)
+    meeting_tables = {"meetings", "meeting_items", "meeting_versions", "meeting_deliveries", "media_control"}
+    if not (expanded & meeting_tables):
+        return
+    turn_who = who if getattr(who, "attempt_id", "") else principal
+    if not visibility.is_assistant_turn(c, turn_who):
+        return
+    msql = visibility.meeting_sql(visibility.viewer_for(c, auth, principal))
+    has_granola = c.execute(
+        f"SELECT 1 FROM meetings WHERE json_extract(metadata,'$.source')='granola' AND ({msql}) LIMIT 1"
+    ).fetchone()
+    if has_granola:
+        visibility.taint_assistant_turn(store, turn_who, source="granola")
+
+
 def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: dict) -> None:
-    """Guard S3 + Blocker 7: audit any private tasks or threads disclosed to a `direct_human` caller via `tico sql`."""
+    """Guard S3 + Blocker 7: audit any private tasks or threads disclosed to a `direct_human` caller via `tico sql`.
+
+    Expands derived SQL views (e.g. `human_touches_v`, `human_decisions_weekly`) via `_referenced_base_tables`, does
+    not trust aliased column names alone, and never silently caps audited rows at 200.
+    """
     from . import threads, visibility
 
-    touched = referenced_names(statement)
+    raw_touched, expanded, used_derived_view = _referenced_base_tables(statement, principal.role)
     task_tables = {"tasks", "task_roles", "task_assets", "task_relations", "task_tags", "history_events"}
     conv_tables = {"conversations", "messages", "thread_members", "thread_followers"}
-    wants_tasks = bool(touched & task_tables)
-    wants_convs = bool(touched & conv_tables)
+    wants_tasks = bool(expanded & task_tables)
+    wants_convs = bool(expanded & conv_tables)
     if not (wants_tasks or wants_convs):
         return
 
@@ -2430,21 +2472,25 @@ def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: di
         id_col = (
             cols.index("task_id")
             if "task_id" in cols
-            else (cols.index("id") if "id" in cols and "tasks" in touched else None)
+            else (cols.index("id") if "id" in cols and "tasks" in raw_touched and not used_derived_view else None)
         )
+        matched_direct = False
         if id_col is not None:
             cand_ids = list(dict.fromkeys(str(r[id_col]) for r in rows if r[id_col]))
             for tid in cand_ids:
                 trow = H.task_untagged(c, tid)
-                if trow and visibility.task_chain_only(c, auth, principal, trow):
-                    entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
-        else:
-            # Aggregate or non-id projection over tasks: audit chain-only tasks visible to this caller.
+                if trow:
+                    matched_direct = True
+                    if visibility.task_chain_only(c, auth, principal, trow):
+                        entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
+        if id_col is None or (rows and not matched_direct):
+            # Derived view, aggregate, or aliased/non-id projection: audit ALL chain-only private tasks visible to `v`.
             chain_sql = visibility.task_chain_sql(c, v)
             if chain_sql != "0":
                 for trow in H._rows(
                     c.execute(
-                        f"SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql}) LIMIT 200"
+                        "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id "
+                        f"FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql})"
                     )
                 ):
                     if visibility.task_chain_only(c, auth, principal, trow):
@@ -2458,22 +2504,30 @@ def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: di
             else (
                 cols.index("thread_id")
                 if "thread_id" in cols
-                else (cols.index("id") if "id" in cols and "conversations" in touched else None)
+                else (
+                    cols.index("id")
+                    if "id" in cols and "conversations" in raw_touched and not used_derived_view
+                    else None
+                )
             )
         )
+        matched_direct = False
         if cid_col is not None:
             cand_cids = list(dict.fromkeys(str(r[cid_col]) for r in rows if r[cid_col]))
             for cid in cand_cids:
                 crow = threads.thread_row(c, cid)
-                if crow and threads.chain_only(c, tv, crow):
-                    root = threads.root_of(c, crow) or crow
-                    entries.append(("thread:" + crow["id"], root.get("owner_id")))
-        else:
+                if crow:
+                    matched_direct = True
+                    if threads.chain_only(c, tv, crow):
+                        root = threads.root_of(c, crow) or crow
+                        entries.append(("thread:" + crow["id"], root.get("owner_id")))
+        if cid_col is None or (rows and not matched_direct):
             chain_sql = visibility.thread_chain_sql(c, v, "r")
             if chain_sql != "0":
                 for crow in H._rows(
                     c.execute(
-                        f"SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql}) LIMIT 200"
+                        "SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL "
+                        f"AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql})"
                     )
                 ):
                     if threads.chain_only(c, tv, crow):

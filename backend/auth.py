@@ -5,8 +5,10 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import stat
+import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -454,6 +456,7 @@ class Auth:
         self._owner_id = ""
         self._access_seen = None
         self._credential_followed = None
+        self._local_sessions: dict[str, tuple[str, float]] = {}
         self.proxy = identity_proxy.build(self.settings, store)
 
     @classmethod
@@ -585,7 +588,7 @@ class Auth:
         return token
 
     def local_owner(self, token):
-        """Whether this bearer token or cookie is the loopback owner session secret."""
+        """Whether `token` matches the loopback owner token file (bearer auth or `/api/v2/local-signin` exchange)."""
         expected = self.local_token()
         return bool(expected and token and hmac.compare_digest(expected, str(token)))
 
@@ -599,11 +602,40 @@ class Auth:
         seed = "|".join((self.settings.environment_id, self.settings.public_url, secret))
         return LOCAL_COOKIE + "_" + hashlib.sha256(seed.encode()).hexdigest()[:8]
 
+    def mint_local_session(self, token: str) -> str:
+        """Mint an independent local browser session cookie value (distinct from the raw bearer secret — Guard S4/B1)."""
+        if self.settings.proxy_kind or self.proxy:
+            raise Problem("identity", "Local sign-in is disabled when an identity proxy is configured", 403)
+        if not self.local_owner(token):
+            raise Problem("identity", "This local sign-in link is not valid", 401)
+        now = time.time()
+        self._local_sessions = {k: v for k, v in self._local_sessions.items() if v[1] > now}
+        session = "tico_ls_" + secrets.token_urlsafe(32)
+        expires = now + LOCAL_COOKIE_DAYS * 86400
+        self._local_sessions[digest(session)] = (digest(str(token)), expires)
+        return session
+
+    def revoke_local_session(self, jar) -> None:
+        for val in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")):
+            if val:
+                self._local_sessions.pop(digest(val), None)
+
     def local_session(self, jar):
-        """The local owner secret a browser sent (a cookie mapping), under this install's name or the old one."""
-        return next(
-            (v for v in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")) if self.local_owner(v)), ""
-        )
+        """Whether `jar` carries a server-minted local browser session cookie (NEVER accepts the raw bearer secret)."""
+        if self.settings.proxy_kind or self.proxy:
+            return ""
+        expected = self.local_token()
+        if not expected:
+            return ""
+        expected_hash = digest(expected)
+        now = time.time()
+        for val in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")):
+            if not val or not str(val).startswith("tico_ls_"):
+                continue
+            rec = self._local_sessions.get(digest(str(val)))
+            if rec and rec[1] > now and hmac.compare_digest(rec[0], expected_hash):
+                return str(val)
+        return ""
 
     def identity_from_local_owner_token(self, c, token):
         """Admit a configured local-only bearer when no identity proxy is in use.
@@ -1579,6 +1611,8 @@ class Auth:
         if write and (index.bound_conversation(conversation_id) or index.conversation(conversation_id)):
             raise Problem("forbidden", "Use live meeting chat for scoped meeting replies", 403)
         if threads.chain_only(c, tv, row):
+            if write:
+                raise Problem("forbidden", "You can read this conversation but not post in it", 403)
             root = threads.root_of(c, row) or row
             visibility.record_chain_read(
                 getattr(self, "store", None),

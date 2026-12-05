@@ -365,10 +365,18 @@ def shared_meeting(record, who):
 def authorized(c, who, rid, *, include_deleted=False, write=False):
     from . import visibility
 
+    def _grant(rec):
+        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
+        # `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids
+        # deadlocking when called inside `store.mutate()`.
+        if not write and (rec.get("metadata") or {}).get("source") == "granola" and getattr(who, "attempt_id", ""):
+            visibility.taint_assistant_turn(c, who, source="granola")
+        return rec
+
     if who.role == "bot" and not write:
         from .context_search import readable
 
-        return readable(c, who, rid)
+        return _grant(readable(c, who, rid))
     record = calls().meeting(c, rid)
     if not record:
         raise Problem("not_found", "Note or meeting not found", 404)
@@ -377,15 +385,6 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
         raise Problem("not_found", "Note or meeting not found", 404)
     if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
-
-    def _grant(rec):
-        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
-        # `meeting_items.listing`, `meeting_review._apply`, etc.). Passing `c` directly avoids deadlocking
-        # when called inside `store.mutate()`.
-        if not write and rec["metadata"].get("source") == "granola" and getattr(who, "attempt_id", ""):
-            visibility.taint_assistant_turn(c, who, source="granola")
-        return rec
-
     if may_write(who, record):
         return _grant(record)
     if (

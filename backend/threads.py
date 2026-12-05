@@ -966,6 +966,17 @@ def can_post(c: Any, v: Any, thread: Any):
     # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY.
     if chain_only(c, v, root):
         return False
+    # Should-fix 6: Group Read `Everyone` does NOT widen posting when Group Write is members-only.
+    if audience_of(root) == "team" and v.is_person:
+        gid = root.get("audience_group_id")
+        if gid and gid not in v.chain(c):
+            from . import teammate_access
+
+            try:
+                if not teammate_access.can(c, v.who, "write", "group:" + gid, auth=v.auth):
+                    return False
+            except (ValueError, KeyError, Problem):
+                return False
     if audience_of(root) == "personal" and root.get("room_key") and v.is_person and v.actor != personal_owner(root):
         return False
     return True

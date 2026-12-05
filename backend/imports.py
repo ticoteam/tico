@@ -468,7 +468,7 @@ def _file_meeting(c, machine, body, uploads, *, fill_empty=False, auth, importer
         meta.update(
             note="",
             preview="",
-            private=body.source == "granola",
+            private=(body.private if body.private is not None else body.source == "granola"),
             review_state="live"
             if person_call and (body.review == "live" or body.source == "manual")
             else "pending"
@@ -554,7 +554,17 @@ def _file_meeting(c, machine, body, uploads, *, fill_empty=False, auth, importer
         meta["private"] = body.private
     if body.audience == "participants" or effective_audience(meta) == "participants":
         # Narrowing is always allowed, even after review, and only a review widens it again (meeting_review.py).
+        # Blocker 11: preserve live participants including `guest:<email>` entries in `audience_emails`.
         named = {str(e).strip().lower() for e in meta.get("audience_emails") or []} | {(who.email or "").lower()}
+        for item in body.participants or ():
+            val = (item.get("email") if isinstance(item, dict) else item) or ""
+            val_s = str(val).strip().lower()
+            if val_s:
+                named.add(val_s)
+        for p in people or ():
+            em = str(p.get("email") or "").strip().lower()
+            if em:
+                named.add(em)
         meta.update(private=True, audience="participants", audience_emails=sorted(named - {""}))
     if people or not existing:
         meta.update(participants=people, confirmed_attendees=[p["email"] for p in people if p["email"]])

@@ -109,12 +109,20 @@ def taint_conversation(
                 {"personal_tainted": True, "source": source_kind},
                 "personal_integration",
             )
-        # Should-fix 2: emit a `threads` change row so open browser tabs refresh the visibility chip immediately.
+        # Should-fix 2: emit `threads` `tainted` change rows for root AND all descendants so open browser tabs
+        # immediately refresh headers (owner) or evict revoked threads (chain-only readers).
         if H._has_table(c, "changes"):
-            c.execute(
-                "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) VALUES('threads','updated',?,?,?)",
-                (root_id, root_id, H.now()),
-            )
+            now = H.now()
+            affected = [root_id] + [
+                str(r[0])
+                for r in c.execute("SELECT id FROM conversations WHERE root_id=? AND id<>?", (root_id, root_id))
+                if r[0]
+            ]
+            for tid in affected:
+                c.execute(
+                    "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) VALUES('threads','tainted',?,?,?)",
+                    (tid, tid, now),
+                )
     return changed
 
 
@@ -194,15 +202,21 @@ def taint_assistant_turn(
 
 
 def mailbox_is_personal(c: Any, address: str) -> bool:
-    """Whether `address` is a `kind='personal'` mailbox (Guard S1 trigger)."""
+    """Whether `address` is a personal mailbox (Guard S1 + Blocker 4 fail-closed).
+
+    Returns True for `kind='personal'` rows AND for a roster human's own email address even before a `mailboxes`
+    row has been created (never failing open when no row exists yet).
+    """
     addr = str(address or "").strip().lower()
     if not addr:
         return False
-    try:
+    if H._has_table(c, "mailboxes"):
         row = c.execute("SELECT kind FROM mailboxes WHERE lower(address)=? LIMIT 1", (addr,)).fetchone()
-    except sqlite3.OperationalError:
-        return False
-    return bool(row and row["kind"] == "personal")
+        if row is not None:
+            return bool(row["kind"] == "personal")
+    if H._has_table(c, "humans"):
+        return bool(c.execute("SELECT 1 FROM humans WHERE lower(email)=? LIMIT 1", (addr,)).fetchone())
+    return False
 
 
 # ----------------------------------------------------------------------------- Guard S3: UI chip & chain-read audit
@@ -303,6 +317,20 @@ def _departed_humans(c: Any) -> frozenset[str]:
     return read_cache.value(c, ("visibility_departed_humans",), build, shared=True)
 
 
+def _strip_direct_human(who: Any) -> Any:
+    """Return a copy of `who` with `direct_human=False`, supporting both `Identity` dataclasses and `DirectHumanPrincipal`."""
+    from dataclasses import is_dataclass, replace as _replace
+
+    if is_dataclass(who) and not isinstance(who, type):
+        return _replace(who, direct_human=False)
+    from ..auth import Identity
+
+    actor = str(getattr(who, "actor", "") or who or "")
+    role = str(getattr(who, "role", "") or ("bot" if H.is_bot(actor) else "human"))
+    email = str(getattr(who, "email", "") or "")
+    return Identity(actor, role, email=email, direct_human=False)
+
+
 def _meeting_record_is_private(meta: Any) -> bool:
     if isinstance(meta, str):
         meta = json.loads(meta) if meta else {}
@@ -337,7 +365,7 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
                     ):
                         return False
 
-    # 2. Pushed meeting items & sent meeting_task_links pointing to saved private meetings
+    # 2. Pushed meeting items, sent meeting_task_links, and meeting_deliveries pointing to saved private meetings
     saved_ids: set[str] = set()
     if H._has_table(c, "meeting_items"):
         saved_ids.update(
@@ -357,6 +385,15 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
             )
             if r[0]
         )
+    if H._has_table(c, "meeting_deliveries"):
+        saved_ids.update(
+            str(r[0])
+            for r in c.execute(
+                "SELECT meeting_id FROM meeting_deliveries WHERE task_id=?",
+                (task_id,),
+            )
+            if r[0]
+        )
     if saved_ids and H._has_table(c, "meetings"):
         marks = ",".join("?" * len(saved_ids))
         for rec in c.execute(
@@ -368,6 +405,32 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
                 is_filer = bool(v.email and str(rec_dict.get("owner") or "").strip().lower() == v.email)
                 if not (is_filer or saved_meeting_readable(rec_dict, v.who)):
                     return False
+
+    # 3. Blocker 9: call follow-up tasks (`call_follow_ups` -> `calls` -> private thread or private live meeting)
+    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+        from .. import threads
+
+        for cf in c.execute(
+            "SELECT s.thread_id, s.live_meeting_id FROM call_follow_ups f JOIN calls s ON s.id=f.call_id WHERE f.task_id=?",
+            (task_id,),
+        ):
+            call_tid = cf["thread_id"]
+            call_lmid = cf["live_meeting_id"]
+            if call_tid:
+                crow = threads.thread_row(c, call_tid)
+                croot = threads.root_of(c, crow) if crow else None
+                if croot and str(croot.get("audience") or "participants") in _PRIVATE_THREAD_AUDIENCES:
+                    no_chain_who = _strip_direct_human(v.who)
+                    if threads.denial(c, threads.Viewer(v.auth, no_chain_who), croot) is not None:
+                        return False
+            elif call_lmid and H._has_table(c, "live_meetings"):
+                lm = c.execute(
+                    "SELECT id, visibility, owner_actor, thread_id FROM live_meetings WHERE id=?",
+                    (call_lmid,),
+                ).fetchone()
+                if lm and normalize_meeting_visibility(lm["visibility"]) != "company":
+                    if not live_meeting_readable(c, v.actor, dict(lm)):
+                        return False
     return True
 
 
@@ -411,6 +474,29 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
             "SELECT 1 FROM meeting_task_links ml_c JOIN meetings m ON m.id=ml_c.meeting_id "
             f"WHERE ml_c.task_id={x}id AND ml_c.kind='sent' AND {saved_private} AND NOT ({saved_ok})"
             ")"
+        )
+    if H._has_table(c, "meeting_deliveries") and H._has_table(c, "meetings"):
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM meeting_deliveries md_c JOIN meetings m ON m.id=md_c.meeting_id "
+            f"WHERE md_c.task_id={x}id AND {saved_private} AND NOT ({saved_ok})"
+            ")"
+        )
+    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+        from .. import threads
+
+        no_chain_who = _strip_direct_human(v.who)
+        direct_thread_sql = threads.readable_sql(c, threads.Viewer(v.auth, no_chain_who), alias="cf_r")
+        lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
+        clauses.append(
+            "NOT EXISTS ("
+            "SELECT 1 FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
+            "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
+            "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
+            f"WHERE cf_c.task_id={x}id AND ("
+            f"(cf_r.id IS NOT NULL AND coalesce(cf_r.audience,'participants') IN ('personal','members','participants') AND NOT ({direct_thread_sql})) "
+            f"OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_cf_ok}))"
+            "))"
         )
     return "(" + " AND ".join(clauses) + ")" if clauses else "1"
 
@@ -458,11 +544,9 @@ def task_chain_only(c: Any, auth: Any, who: Any, row: Mapping[str, Any] | None) 
     """Whether `who` reads private task `row` SOLELY via org-chain / Owner / Admin authority (Guard S3)."""
     if not row or not is_direct_human(who) or not H.task_private(c, row):
         return False
-    from dataclasses import replace as _replace
-
     from .. import task_privacy
 
-    no_chain = _replace(who, direct_human=False)
+    no_chain = _strip_direct_human(who)
     if task_privacy.task_readable(c, no_chain, row):
         return False
     return task_chain_readable(c, who, row, auth=auth)
@@ -694,7 +778,7 @@ def _saved_meeting_match_sql(v: Viewer, *, table: str = "", allow_owner_bypass: 
             f"OR EXISTS (SELECT 1 FROM json_each(json_extract({meta},'$.calendar.attendees')) "
             f"WHERE lower(trim(value)) IN ({email_q},{guest_q})) "
             f"OR EXISTS (SELECT 1 FROM json_each(json_extract({meta},'$.participants')) "
-            f"WHERE lower(trim(CASE WHEN json_type(value)='object' THEN json_extract(value,'$.email') ELSE value END)) "
+            f"WHERE lower(trim(CASE WHEN type='object' THEN json_extract(value,'$.email') ELSE value END)) "
             f"IN ({email_q},{guest_q})))"
         )
         return named, listed

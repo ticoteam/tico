@@ -185,6 +185,11 @@ def up(conn):
                 )
             )
 
+    for link_tbl in ("meeting_task_links", "meeting_deliveries", "call_follow_ups"):
+        if link_tbl in tables:
+            for op in ("INSERT", "UPDATE", "DELETE"):
+                trigger_specs.append((f"acl_epoch_{link_tbl}_{op.lower()}", f"AFTER {op} ON {link_tbl}"))
+
     if "humans" in tables:
         hum_cols = {r[1] for r in conn.execute("PRAGMA table_info(humans)")}
         hum_upd = [col for col in ("email", "hidden", "teams") if col in hum_cols]

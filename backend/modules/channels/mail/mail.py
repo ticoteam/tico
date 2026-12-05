@@ -104,11 +104,16 @@ def reader(who):
         raise Problem("identity", "Mail is read by a person or a bot's turn", 403)
 
 
+def usable_mailboxes(c, who):
+    """Authorized mailbox descriptors keyed by address, preserving `kind` from the same authorization pass (Blocker 4)."""
+    if who.role not in ("owner", "human", "bot"):
+        return {}
+    return {box["address"]: box for box in mailbox_access.mailboxes_for(c, who)}
+
+
 def usable_addresses(c, who):
     """The mailboxes a person or a bot holds a level on, their own first."""
-    if who.role not in ("owner", "human", "bot"):
-        return []
-    return [box["address"] for box in mailbox_access.mailboxes_for(c, who)]
+    return list(usable_mailboxes(c, who))
 
 
 def can_access(c, who):
@@ -125,13 +130,40 @@ def require_mailbox(c, who, mailbox):
     return addr, allowed
 
 
-def _is_personal_read(c, who, addr):
+def require_mailbox_read(c, who, mailbox):
+    """Authorize `mailbox` AND capture personal classification from the SAME descriptor (Blocker 4: fail-closed).
+
+    An own-address mailbox authorized as personal before it has a DB row carries `kind='personal'` in its descriptor
+    (and anything not explicitly `kind=='shared'` is classified personal), preventing race or missing-row fail-open.
+    """
+    addr = str(mailbox or "").strip().lower()
+    if not addr:
+        raise Problem("mailbox", "mailbox is required", 422)
+    boxes = usable_mailboxes(c, who)
+    if addr not in boxes:
+        # Preserve test monkeypatches of `usable_addresses` while still failing closed on classification.
+        allowed = usable_addresses(c, who)
+        if addr not in allowed:
+            raise Problem("forbidden", "This mailbox is not visible", 403)
+        box = None
+    else:
+        box = boxes[addr]
+    was_personal = _is_personal_read(c, who, addr, box=box)
+    return addr, was_personal
+
+
+def _is_personal_read(c, who, addr, *, box=None):
     """Capture personal-mailbox classification at authorization time (BEFORE fetching Gmail bytes — Blocker 4)."""
     if not getattr(who, "attempt_id", ""):
         return False
     from backend import visibility
 
-    return bool(visibility.is_assistant_turn(c, who) and visibility.mailbox_is_personal(c, addr))
+    if not visibility.is_assistant_turn(c, who):
+        return False
+    if isinstance(box, dict):
+        # Fail closed: only explicitly `kind == 'shared'` mailboxes are non-personal.
+        return box.get("kind") != "shared"
+    return bool(visibility.mailbox_is_personal(c, addr))
 
 
 def _taint_if_personal(store, who, addr, *, personal=None):
@@ -964,8 +996,7 @@ def messages(
             if not usable_addresses(c, who):
                 return {"messages": [], "next_cursor": None, "q": q}
             raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
         page = gmail_live.list(c, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
         domains = mailbox_access.company_domains(c)
@@ -986,8 +1017,7 @@ def thread(request: Request, thread_id: str, deps: Injected, mailbox: str = ""):
     # The thread is read outside the write lock; the audit event is written, in a short transaction, before
     # anything is returned.
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         domains = mailbox_access.company_domains(c)
         items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(c, addr, tid)]
         out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(c, addr, items)}
@@ -1010,8 +1040,7 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
     if not mid:
         raise Problem("message", "msg_id is required", 422)
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         domains = mailbox_access.company_domains(c)
         if DRAFT_ID.fullmatch(mid):
             out = draft_public(addr, read_draft(c, addr, mid), domains, body=True)
@@ -1045,8 +1074,7 @@ def drafts(
     who = request.state.identity
     reader(who)
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         page = gmail_live.drafts(
             c,
             addr,
@@ -1069,8 +1097,7 @@ def draft_read(request: Request, draft_id: str, deps: Injected, mailbox: str = "
     reader(who)
     did = str(draft_id or "").strip()
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         out = draft_public(addr, read_draft(c, addr, did), mailbox_access.company_domains(c), body=True)
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", out["msg_id"], {"mailbox": addr, "kind": "draft", "draft": out["draft_id"]})
@@ -1216,8 +1243,13 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
     if (body.html or body.signature) and body.body is None:
         raise Problem("body", "html and signature go with a new body", 422)
 
+    was_personal = False
+
     def access(c):
-        require_mailbox(c, who, addr)
+        nonlocal was_personal
+        _, personal = require_mailbox_read(c, who, addr)
+        if personal:
+            was_personal = True
         _refused(c, who, addr, "draft")
         _no_live_changes(store, "change")
 
@@ -1307,6 +1339,11 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
             addr,
             {"mailbox": addr, "draft": made["id"], "thread": made["thread"], **(said if bot else {})},
         )
+        # Guard S1 + Blocker 3: draft edit returns retained recipient headers/subject from a personal mailbox -> taint!
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
         return result
 
     return store.mutate(who, request.url.path, key, body.model_dump(), record, check=access)
@@ -1370,8 +1407,7 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
     reader(who)
     mid = str(msg_id or "").strip()
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         found = [
             {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
             for item in _attachments(c, addr, mid)
@@ -1394,8 +1430,7 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
     reader(who)
     mid = str(msg_id or "").strip()
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         item, data = attachment_bytes(c, addr, mid, ref)
     with store.transaction() as c:
         H.event(
@@ -1429,8 +1464,7 @@ def attachment_to_file(request: Request, msg_id: str, ref: str, body: Attachment
     reader(who)
     mid = str(msg_id or "").strip()
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, body.mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, body.mailbox)
         item, data = attachment_bytes(c, addr, mid, ref)
     # Guard S1 + Blocker 3/4: commit taint BEFORE publishing personal attachment bytes into Tico Files!
     _taint_if_personal(store, who, addr, personal=was_personal)
@@ -1475,8 +1509,7 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     reader(who)
     mid = str(msg_id or "").strip()
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         data = gmail_live.raw_message(c, addr, mid)
     if raw and len(data) > gmail_live.ATTACHMENT_MAX_BYTES:
         raise Problem("too_large", "This message is over 6 MB; open its original in Gmail", 413)
@@ -1512,8 +1545,7 @@ def mail_labels(request: Request, deps: Injected, mailbox: str = ""):
     who = request.state.identity
     reader(who)
     with store.read() as c:
-        addr, _ = require_mailbox(c, who, mailbox)
-        was_personal = _is_personal_read(c, who, addr)
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
         out = {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out

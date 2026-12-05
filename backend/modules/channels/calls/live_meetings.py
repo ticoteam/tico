@@ -2635,6 +2635,7 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
                 person = H.human(c, H.actor_id(actor_ref))
                 if person and person.get("email"):
                     participants.append(person["email"])
+        is_private = visibility.normalize_meeting_visibility(row["visibility"]) != "company"
         body_import = MeetingImport(
             title=row["title"],
             started_at=row["started_at"],
@@ -2651,6 +2652,8 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
                 for chunk in chunks
             ],
             participants=participants,
+            private=is_private,
+            audience="participants" if is_private else None,
             review="pending",
         )
         result = app.state.import_meeting(c, who, body_import, [])

@@ -187,14 +187,27 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
     auth = api.app.state.auth
     store = api.app.state.store
 
-    # 1. Local browser cookie -> direct_human=True
+    # 1. Local browser cookie (B1/SF1): raw bearer secret is REJECTED as a cookie; `/api/v2/local-signin` mints an
+    # independent `tico_ls_...` browser session cookie (`direct_human=True`) revocable via `/api/v2/logout`!
     secret = "s" * 48
     tok_file = tmp_path / "local-token"
     tok_file.write_text(secret)
     tok_file.chmod(0o600)
     store.settings.local_owner_token_file = tok_file
-    cookie_who = auth.authenticate({"cookie": f"{auth.local_cookie()}={secret}"}, "/api/v2/tasks", "GET")
+    with pytest.raises(AuthMod.Problem) as raw_cookie_exc:
+        auth.authenticate({"cookie": f"{auth.local_cookie()}={secret}"}, "/api/v2/tasks", "GET")
+    assert raw_cookie_exc.value.status == 401
+    signin = api.get("/api/v2/local-signin", params={"token": secret}, follow_redirects=False)
+    assert signin.status_code == 302
+    minted = api.cookies.get(auth.local_cookie())
+    assert minted and minted != secret and minted.startswith("tico_ls_")
+    cookie_who = auth.authenticate({"cookie": f"{auth.local_cookie()}={minted}"}, "/api/v2/tasks", "GET")
     assert cookie_who.direct_human is True and visibility.is_direct_human(cookie_who)
+    api.get("/api/v2/logout", headers={"cookie": f"{auth.local_cookie()}={minted}"}, follow_redirects=False)
+    api.cookies.clear()
+    with pytest.raises(AuthMod.Problem) as revoked_exc:
+        auth.authenticate({"cookie": f"{auth.local_cookie()}={minted}"}, "/api/v2/tasks", "GET")
+    assert revoked_exc.value.status == 401
 
     # 2. Local bearer token (non-cookie) -> direct_human=False
     bearer_who = auth.authenticate({"authorization": f"Bearer {secret}"}, "/api/v2/tasks", "GET")
@@ -942,7 +955,7 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
         assert ev_detail.get("source") == "granola"
         assert set(ev_detail.keys()) <= {"source", "via"}  # NO meeting_id / mailbox / calendar ref leaked!
         chg = c.execute(
-            "SELECT 1 FROM changes WHERE topic='threads' AND kind='updated' AND subject_id=?", (cara_rid,)
+            "SELECT 1 FROM changes WHERE topic='threads' AND kind='tainted' AND subject_id=?", (cara_rid,)
         ).fetchone()
         assert chg is not None
     # SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
@@ -1416,3 +1429,582 @@ def test_blockers_8_9_11_and_sf4_sf6_departed_owner_meeting_containment_guest_fi
         headers=headers("ana-browser"),
     )
     assert put_c.status_code == 200 and put_c.json()["visibility"] == "custom"
+
+
+# ----------------------------------------------------------------------------- Round 2 Regression Tests
+def test_round2_b2_and_sf6_chain_only_refused_on_legacy_write_reactions_and_group_write(api):
+    """Round 2 B2 & SF6:
+    - B2: Chain-only manager (`mgr-browser`) is refused `403` on legacy conversation write
+      (`POST /api/v2/conversations/{cid}/messages`) AND on reactions (`PUT`/`DELETE /api/v2/messages/{mid}/reactions/:+1:`).
+    - SF6: Non-member (`eve-browser`) can read (`200`) an `eng` `team` thread when Group Read is `Everyone`,
+      but CANNOT post (`403`) when Group Write is members-only!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+
+    with store.transaction() as c:
+        priv = H.open_conversation(
+            c,
+            "human:cara",
+            ["human:cara", "human:eve"],
+            kind="chat",
+            subject="Private Members Chat",
+            scope="direct",
+            owner_actor="human:cara",
+        )
+        c.execute("UPDATE conversations SET audience='members' WHERE id=?", (priv["id"],))
+        for actor, role in (("human:cara", "owner"), ("human:eve", "member")):
+            c.execute(
+                "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (H.new_id(), priv["id"], actor, role, "human:cara", H.now(), H.now()),
+            )
+        msg = H._write_message(c, "human:cara", "human:eve", "Hello Eve", priv, "say", None, None, None)
+        eng_thread = threads.create(c, "human:ana", title="Eng Team Thread", audience="team", audience_group_id="eng")[
+            "id"
+        ]
+
+    # B2: `mgr-browser` reads Cara's private thread via org-chain (`200`), but CANNOT reply or react (`403`)!
+    assert api.get(f"/api/v2/threads/{priv['id']}", headers=headers("mgr-browser")).status_code == 200
+    r_legacy = api.post(
+        f"/api/v2/conversations/{priv['id']}/messages",
+        json={"text": "Manager intruding"},
+        headers=headers("mgr-browser"),
+    )
+    assert r_legacy.status_code == 403, r_legacy.text
+    r_react = api.put(f"/api/v2/messages/{msg['id']}/reactions/:+1:", headers=headers("mgr-browser"))
+    assert r_react.status_code == 403, r_react.text
+    # Direct member `cara-browser` CAN react; `mgr-browser` CANNOT unreact either!
+    assert api.put(f"/api/v2/messages/{msg['id']}/reactions/:+1:", headers=headers("cara-browser")).status_code == 200
+    assert api.delete(f"/api/v2/messages/{msg['id']}/reactions/:+1:", headers=headers("mgr-browser")).status_code == 403
+
+    # SF6: Non-member `eve-browser` reads `eng` `team` thread (`200`) under default Group Read=Everyone,
+    # but CANNOT post (`403`) because default Group Write is members-only!
+    assert get(api, "groups/eng/access", "ana-browser")["visibility"] == "everyone"
+    assert api.get(f"/api/v2/threads/{eng_thread}", headers=headers("eve-browser")).status_code == 200
+    r_post_eve = api.post(
+        f"/api/v2/threads/{eng_thread}/messages",
+        json={"text": "Non-member trying to post"},
+        headers=headers("eve-browser"),
+    )
+    assert r_post_eve.status_code == 403, r_post_eve.text
+    # Member `cara-browser` CAN post to `eng` `team` thread!
+    r_post_cara = api.post(
+        f"/api/v2/threads/{eng_thread}/messages",
+        json={"text": "Eng member update"},
+        headers=headers("cara-browser"),
+    )
+    assert r_post_cara.status_code == 200, r_post_cara.text
+
+
+def test_round2_sf2_descendant_taint_and_scoped_sse_eviction(api):
+    """Round 2 SF2:
+    - Tainting an Assistant root conversation writes `changes(topic='threads', kind='tainted')` for BOTH root and descendants.
+    - SSE `_threads` sends `gone: True` ONLY to `direct_human` chain/Owner/Admin viewers whose access was revoked,
+      sends `kind='tainted'` (no `gone`) to the owner/participant, and sends NOTHING to unrelated peers!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    with store.transaction() as c:
+        root = H.open_conversation(
+            c,
+            "human:cara",
+            ["human:cara", "bot:assistant"],
+            kind="chat",
+            subject="Cara Assistant",
+            scope=rooms.PERSONAL,
+            owner_actor="human:cara",
+            room_key=rooms.ASSISTANT_ROOM,
+        )
+        c.execute("UPDATE conversations SET audience='personal' WHERE id=?", (root["id"],))
+        from backend import thread_create
+
+        parent = threads.thread_row(c, root["id"])
+        sub = thread_create._insert_thread(c, "human:cara", title="Sub-thread", audience="personal", parent=parent)
+        assert visibility.taint_conversation(c, root["id"], actor="human:cara", source="personal_mail") is True
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT seq, topic, kind, subject_id, conversation_id, ref FROM changes "
+                "WHERE topic='threads' AND kind='tainted' AND subject_id IN (?, ?) ORDER BY seq",
+                (root["id"], sub["id"]),
+            )
+        ]
+    assert {r["subject_id"] for r in rows} == {root["id"], sub["id"]}
+
+    with store.read() as c:
+        # Revoked chain reader (`mgr-browser`) receives `gone: True` for BOTH root and sub-thread!
+        mgr_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["mgr-browser"]), rows)
+        assert {(p["thread_id"], p["kind"], p.get("gone")) for _, p in mgr_out} == {
+            (root["id"], "tainted", True),
+            (sub["id"], "tainted", True),
+        }
+        # Owner (`ana-browser`) ALSO had chain read revoked -> receives `gone: True`!
+        ana_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["ana-browser"]), rows)
+        assert {(p["thread_id"], p["kind"], p.get("gone")) for _, p in ana_out} == {
+            (root["id"], "tainted", True),
+            (sub["id"], "tainted", True),
+        }
+        # Participant/owner (`cara-browser`) still reads it -> receives `kind='tainted'` WITHOUT `gone`!
+        cara_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["cara-browser"]), rows)
+        assert {(p["thread_id"], p["kind"], p.get("gone")) for _, p in cara_out} == {
+            (root["id"], "tainted", None),
+            (sub["id"], "tainted", None),
+        }
+        # Unrelated peer (`eve-browser`) never had access -> receives NOTHING (zero existence leak)!
+        eve_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["eve-browser"]), rows)
+        assert eve_out == []
+        # Non-browser manager (`mgr-token`) never had chain access -> receives NOTHING!
+        tok_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["mgr-token"]), rows)
+        assert tok_out == []
+
+
+def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeypatch):
+    """Round 2 B3 (5 missed S1 taint paths) & B4 (fail-closed mail classification):
+    1. `GET /api/v2/meetings/search` returning personal Granola excerpt taints Assistant turn.
+    2. `media.authorized` bot branch taints Assistant turn before returning.
+    3. `POST /api/v2/sql` querying `meetings` during Assistant turn taints when Granola row is readable.
+    4. `GET /api/v2/calendar/search` (extra personal Google calendar) AND `GET /api/v2/calendar/calendars` taint.
+    5. `PATCH /api/v2/mail/drafts/{id}` on a personal mailbox taints before returning retained draft metadata.
+    6. B4: Own-address personal mailbox with NO `mailboxes` DB row yet is classified personal (fail-closed!).
+    """
+    _setup_org(api)
+    store = api.app.state.store
+
+    def _turn(person: str, lane: str, *, role: str = "human"):
+        actor = f"human:{person}" if role != "bot" else "bot:assistant"
+        with store.transaction() as c:
+            existing = c.execute(
+                "SELECT * FROM conversations WHERE owner_id=? AND room_key=? AND closed_at IS NULL LIMIT 1",
+                (f"human:{person}", rooms.ASSISTANT_ROOM),
+            ).fetchone()
+            room = (
+                dict(existing)
+                if existing
+                else H.open_conversation(
+                    c,
+                    f"human:{person}",
+                    [f"human:{person}", "bot:assistant"],
+                    kind="chat",
+                    subject=f"{person} {lane}",
+                    scope=rooms.PERSONAL,
+                    owner_actor=f"human:{person}",
+                    room_key=rooms.ASSISTANT_ROOM,
+                )
+            )
+            c.execute("UPDATE conversations SET audience='personal', personal_tainted=0 WHERE id=?", (room["id"],))
+            msg = H._write_message(
+                c, f"human:{person}", "bot:assistant", f"Run {lane}", room, "say", {"assistant": True}, None, None
+            )
+            jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
+            jid = jrow[0] if jrow else H.new_id()
+            if not jrow:
+                c.execute(
+                    "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
+                    (jid, "assistant", msg["id"], H.now()),
+                )
+            c.execute(
+                "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
+                (H.now(),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
+                (H.now(),),
+            )
+            att = H.new_id()
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
+                "VALUES(?,?,?,?,?,1,'running',?,?,?)",
+                (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), f"h-{person}-{lane}", H.now()),
+            )
+        who = Identity(
+            actor,
+            role,
+            f"{person}@acme.example" if role != "bot" else "",
+            via="assistant" if role != "bot" else "",
+            via_token=True,
+            runner_id="r1",
+            task_actor="bot:assistant",
+            attempt_id=att,
+        )
+        tok = f"r2-{person}-{lane}"
+        store.settings.test_identities[tok] = who
+        return room["id"], tok, who
+
+    # Seed Granola meeting owned by Cara (readable by Cara, also readable by bot when public for bot-branch test).
+    with store.transaction() as c:
+        for mid, owner_email, priv, transcript in (
+            ("gr-search", "cara@acme.example", True, "Granola secret phrase alpha"),
+            ("gr-bot", "cara@acme.example", False, "Granola bot visible"),
+        ):
+            meta = {
+                "id": mid,
+                "kind": "meeting",
+                "source": "granola",
+                "title": f"Meeting {mid}",
+                "private": priv,
+                "owner": owner_email,
+                "created_at": H.now(),
+            }
+            c.execute(
+                "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,'',?,?,?)",
+                (mid, f"Meeting {mid}", owner_email, "live", json.dumps(meta), transcript, H.now(), H.now()),
+            )
+
+    # 1. B3a: `GET /api/v2/meetings/search` returning Granola excerpt taints Assistant turn!
+    r1_id, r1_tok, _ = _turn("cara", "b3-search")
+    resp_ms = api.get("/api/v2/meetings/search", params={"q": "alpha"}, headers=headers(r1_tok))
+    assert resp_ms.status_code == 200, resp_ms.text
+    assert resp_ms.json()["results"], resp_ms.json()
+    assert get(api, f"threads/{r1_id}", "cara-browser")["personal_tainted"] is True
+
+    # 2. B3b: `media.authorized` bot branch taints Assistant turn before returning!
+    r2_id, _, r2_who = _turn("cara", "b3-bot", role="bot")
+    with store.read() as c:
+        media.authorized(c, r2_who, "gr-bot")
+    assert get(api, f"threads/{r2_id}", "cara-browser")["personal_tainted"] is True
+
+    # 3. B3c: `POST /api/v2/sql` querying `meetings` during an Assistant turn (with `attempt_id`) taints!
+    r3_id, _, r3_who = _turn("cara", "b3-sql")
+    # Simulate a delegated/runner-forwarded SQL call carrying `attempt_id` + `task_actor='bot:assistant'` (without `via='assistant'` middleware block).
+    r3_sql_who = Identity(
+        "human:cara",
+        "human",
+        "cara@acme.example",
+        via_token=True,
+        runner_id="r1",
+        task_actor="bot:assistant",
+        attempt_id=r3_who.attempt_id,
+    )
+    store.settings.test_identities["r2-cara-b3-sql-direct"] = r3_sql_who
+    resp_sql = api.post(
+        "/api/v2/sql", json={"sql": "SELECT id FROM meetings"}, headers=headers("r2-cara-b3-sql-direct")
+    )
+    assert resp_sql.status_code == 200, resp_sql.text
+    assert resp_sql.json()["row_count"] >= 1
+    assert get(api, f"threads/{r3_id}", "cara-browser")["personal_tainted"] is True
+
+    # 4. B3d: Calendar search (extra personal Google calendar) AND calendar listing taint!
+    from backend.modules.channels.calendar import calendar_api as cal_mod
+
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO mailboxes(id,address,kind,person_id,status,created_by,created_at,updated_at) "
+            "VALUES(?,'cara@acme.example','personal','cara','active','human:cara',?,?)",
+            (H.new_id(), H.now(), H.now()),
+        )
+    monkeypatch.setattr(cal_mod, "_viewer_google", lambda c, caller: "cara@acme.example")
+    monkeypatch.setattr(
+        cal_mod.gcal,
+        "calendar_list",
+        lambda c, email: [{"id": "personal-secondary@group.calendar.google.com", "name": "Family", "primary": False}],
+    )
+    monkeypatch.setattr(cal_mod.gcal, "events", lambda *a, **kw: [])
+    r4_id, r4_tok, _ = _turn("cara", "b3-cal-search")
+    resp_cs = api.get("/api/v2/calendar/search", params={"q": "dentist"}, headers=headers(r4_tok))
+    assert resp_cs.status_code == 200, resp_cs.text
+    assert get(api, f"threads/{r4_id}", "cara-browser")["personal_tainted"] is True
+
+    r5_id, r5_tok, _ = _turn("cara", "b3-cal-list")
+    resp_cl = api.get("/api/v2/calendar/calendars", headers=headers(r5_tok))
+    assert resp_cl.status_code == 200, resp_cl.text
+    assert get(api, f"threads/{r5_id}", "cara-browser")["personal_tainted"] is True
+
+    # 5. B3e: `PATCH /api/v2/mail/drafts/{id}` on a personal mailbox taints before returning retained draft metadata!
+    from backend.modules.channels.mail import mail as mail_mod
+
+    import base64
+
+    r6_id, r6_tok, _ = _turn("cara", "b3-draft-edit")
+    raw_mime = (
+        base64.urlsafe_b64encode(
+            b"From: cara@acme.example\r\nTo: doctor@clinic.example\r\nSubject: Private medical note\r\n\r\nOld body"
+        )
+        .decode()
+        .rstrip("=")
+    )
+    monkeypatch.setattr(
+        mail_mod,
+        "usable_mailboxes",
+        lambda c, who: {"cara@acme.example": {"address": "cara@acme.example", "kind": "personal"}},
+    )
+    monkeypatch.setattr(mail_mod, "_refused", lambda *a, **kw: None)
+    monkeypatch.setattr(mail_mod.gmail_live, "draft_resolve", lambda c, addr, ident: {"id": "d-1", "message": "m-1"})
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "draft_raw",
+        lambda c, addr, did: {"id": did, "message": "m-1", "thread": "", "raw": raw_mime},
+    )
+    monkeypatch.setattr(mail_mod.gmail_live, "draft_get", lambda c, addr, did: {"id": did, "message": "m-1"})
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "draft_update",
+        lambda c, addr, did, raw, thread: {"id": did, "message": "m-2", "thread": thread},
+    )
+    resp_de = api.patch(
+        "/api/v2/mail/drafts/d-1",
+        json={"mailbox": "cara@acme.example", "body": "Updated text"},
+        headers={**headers(r6_tok), "Idempotency-Key": "draft-edit-r2-1"},
+    )
+    assert resp_de.status_code == 200, resp_de.text
+    assert get(api, f"threads/{r6_id}", "cara-browser")["personal_tainted"] is True
+
+    # 6. B4: Own-address personal mailbox with NO `mailboxes` DB row yet is classified personal (fail-closed!)
+    monkeypatch.undo()
+    _, _, ben_turn = _turn("ben", "b4-no-row")
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM mailboxes WHERE lower(address)='ben@acme.example'").fetchone() is None
+        assert visibility.mailbox_is_personal(c, "ben@acme.example") is True
+        monkeypatch.setattr(
+            mail_mod,
+            "usable_mailboxes",
+            lambda c_, w_: {"ben@acme.example": {"address": "ben@acme.example", "kind": "personal"}},
+        )
+        addr, was_personal = mail_mod.require_mailbox_read(c, ben_turn, "ben@acme.example")
+        assert addr == "ben@acme.example" and was_personal is True
+
+
+def test_round2_b6_b7_b9_b11_sf4_reparent_derived_sql_deliveries_and_guest_approval(api):
+    """Round 2 B6, B7, B9, B11, SF4:
+    - B6: `people_remove.remove` reparenting writes `audit_log` `human:<pid>:reports_to` (`via='person_removed'`) + event.
+    - B7: Derived SQL view (`human_touches_v`) + aliased task ID query (`SELECT id AS alias_id FROM tasks`) +
+      SSE `_Viewer.prime` on an `audience='task'` thread attached to a chain-only task ALL write `audit_log` rows.
+    - B9 + SF4: Private meeting containment via `meeting_deliveries` AND `call_follow_ups` blocks chain-only reads in
+      both Python & SQL, and inserts into `meeting_task_links` / `meeting_deliveries` / `call_follow_ups` bump `acl_epoch`.
+    - B11: Finalized private live meeting keeps privacy on approve with NO override AND includes `guest:<email>` when
+      approved with `audience='participants'`; string `participants` list never triggers `malformed JSON` in `meeting_sql`!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    # --- B7: Derived SQL view + aliased task ID + SSE task-audience thread audit ---
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara secret task", "body", "human:cara", private=True)
+        task_thread = threads.create(c, "human:cara", title="Task discussion", audience="task", task_id=ct["id"])
+        # Record a human history event so `human_touches_v` returns a row referencing `ct`.
+        c.execute(
+            "INSERT INTO history_events(id, subject_type, subject_id, actor_id, kind, old, new, note, created_at) "
+            "VALUES(?, 'task', ?, 'human:cara', 'task.updated', '', '', '', ?)",
+            (H.new_id(), ct["id"], H.now()),
+        )
+
+    def _wm():
+        with store.read() as c:
+            return int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
+
+    def _chain_objs(wm: int):
+        with store.read() as c:
+            return {
+                r[0]
+                for r in c.execute(
+                    "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm,)
+                )
+            }
+
+    # B7a: Aliased `id AS aliased_id` from `tasks` still audits chain-only task!
+    wm = _wm()
+    r_alias = api.post(
+        "/api/v2/sql",
+        json={"sql": f"SELECT id AS aliased_id FROM tasks WHERE id='{ct['id']}'"},
+        headers=headers("mgr-browser"),
+    )
+    assert r_alias.status_code == 200 and r_alias.json()["row_count"] == 1
+    assert f"task:{ct['id']}" in _chain_objs(wm)
+
+    # B7b: Derived view `human_touches_v` audits chain-only task!
+    wm = _wm()
+    r_dv = api.post(
+        "/api/v2/sql",
+        json={"sql": "SELECT person_id, kind FROM human_touches_v"},
+        headers=headers("mgr-browser"),
+    )
+    assert r_dv.status_code == 200, r_dv.text
+    assert r_dv.json()["row_count"] >= 1, r_dv.json()
+    assert f"task:{ct['id']}" in _chain_objs(wm)
+
+    # B7c: SSE `_Viewer.prime` on `audience='task'` thread audits `task:<tid>`!
+    wm = _wm()
+    with store.read() as c:
+        v = E._Viewer(c, auth, store.settings.test_identities["mgr-browser"])
+        v.prime([task_thread["id"]])
+        assert v._conversations[task_thread["id"]] is not None
+    assert f"task:{ct['id']}" in _chain_objs(wm)
+
+    # --- B9 + SF4: `meeting_deliveries`, `call_follow_ups`, and `acl_epoch` triggers ---
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-deliv','Private Delivery','cara@acme.example','live',?,'','',?,?)",
+            (
+                json.dumps(
+                    {
+                        "id": "mtg-deliv",
+                        "kind": "meeting",
+                        "private": True,
+                        "audience": "participants",
+                        "audience_emails": ["cara@acme.example"],
+                        "owner": "cara@acme.example",
+                        "created_at": H.now(),
+                    }
+                ),
+                H.now(),
+                H.now(),
+            ),
+        )
+        deliv_task = H.task_create(c, "human:cara", "From delivery", "body", "human:cara", private=True)
+        e0 = visibility.acl_epoch(c)
+        c.execute(
+            "INSERT INTO meeting_deliveries(meeting_id,requested_by,sender_name,destination,instructions,task_id,requested_at) "
+            "VALUES('mtg-deliv','human:cara','Cara','task','follow up',?,?)",
+            (deliv_task["id"], H.now()),
+        )
+        e1 = visibility.acl_epoch(c)
+        assert e1 > e0
+        c.execute(
+            "INSERT INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) "
+            "VALUES(?,'mtg-deliv',?,'sent','human:cara',?)",
+            (H.new_id(), deliv_task["id"], H.now()),
+        )
+        e2 = visibility.acl_epoch(c)
+        assert e2 > e1
+
+        # Private call in a private thread + `call_follow_ups` containment + `acl_epoch` bump!
+    lm_call = post(api, "live-meetings", {"title": "Private Call", "visibility": "private"}, token="cara-browser")
+    with store.transaction() as c:
+        call_thread = H.open_conversation(
+            c,
+            "human:cara",
+            ["human:cara"],
+            kind="chat",
+            subject="Private Call Thread",
+            scope="direct",
+            owner_actor="human:cara",
+        )
+        c.execute("UPDATE conversations SET audience='personal' WHERE id=?", (call_thread["id"],))
+        now = H.now()
+        c.execute(
+            "INSERT INTO calls(id,thread_id,live_meeting_id,connector_actor,title,state,room_name,started_at,created_at,updated_at) "
+            "VALUES('call-priv',?,?,'human:cara','Private Call','live','room-priv',?,?,?)",
+            (call_thread["id"], lm_call["id"], now, now, now),
+        )
+        cfu_task = H.task_create(c, "human:cara", "From private call", "body", "human:cara", private=True)
+        c.execute(
+            "INSERT INTO call_follow_ups(task_id,call_id,bot_id) VALUES(?,'call-priv','ops')",
+            (cfu_task["id"],),
+        )
+        e3 = visibility.acl_epoch(c)
+        assert e3 > e2
+
+    # Both `deliv_task` and `cfu_task` stay contained — denied to `mgr-browser` and `ana-browser` in REST AND SQL!
+    for tid in (deliv_task["id"], cfu_task["id"]):
+        for tok in ("mgr-browser", "ana-browser"):
+            assert api.get(f"/api/v2/tasks/{tid}", headers=headers(tok)).status_code == 404, (tid, tok)
+            assert tid not in _sql_ids(api, "tasks", tok), (tid, tok)
+        assert api.get(f"/api/v2/tasks/{tid}", headers=headers("cara-browser")).status_code == 200
+
+    # --- B11 (parts 1 & 2): Finalized private live meeting approval + string participants in `meeting_sql` ---
+    store.settings.test_identities["guest-r2"] = Identity("guest:partner@ext.example", "guest", "partner@ext.example")
+
+    def _finalize_private(title: str) -> str:
+        lm = post(api, "live-meetings", {"title": title, "visibility": "private"}, token="ana-browser")
+        post(api, f"live-meetings/{lm['id']}/access", {"add": ["guest:partner@ext.example"]}, token="ana-browser")
+        with store.transaction() as c:
+            c.execute("UPDATE live_meetings SET state='ended', ended_at=? WHERE id=?", (H.now(), lm["id"]))
+            c.execute(
+                "INSERT INTO live_meeting_chunks(meeting_id,seq,revision,speaker,start_ms,end_ms,text,created_at) "
+                "VALUES(?,1,1,'Ana',0,5000,'Confidential partner sync',?)",
+                (lm["id"], H.now()),
+            )
+        return post(api, f"live-meetings/{lm['id']}/finalize", {}, token="ana-browser")["meeting_id"]
+
+    # B11a: Approve with NO explicit override preserves private audience -> guest reads, non-participant Eve denied!
+    mid_no_override = _finalize_private("Private Sync No Override")
+    r_app1 = api.post(
+        f"/api/v2/meetings/{mid_no_override}/review",
+        json={"action": "approve"},
+        headers=headers("ana-browser"),
+    )
+    assert r_app1.status_code == 200, r_app1.text
+    assert api.get(f"/api/v2/meetings/{mid_no_override}", headers=headers("guest-r2")).status_code == 200
+    assert api.get(f"/api/v2/meetings/{mid_no_override}", headers=headers("eve-browser")).status_code in (403, 404)
+
+    # B11b: Approve with explicit `audience='participants'` preserves `guest:partner@ext.example`!
+    mid_parts = _finalize_private("Private Sync Participants")
+    r_app2 = api.post(
+        f"/api/v2/meetings/{mid_parts}/review",
+        json={"action": "approve", "audience": "participants"},
+        headers=headers("ana-browser"),
+    )
+    assert r_app2.status_code == 200, r_app2.text
+    assert api.get(f"/api/v2/meetings/{mid_parts}", headers=headers("guest-r2")).status_code == 200
+    assert api.get(f"/api/v2/meetings/{mid_parts}", headers=headers("eve-browser")).status_code in (403, 404)
+
+    # B11c: Saved meeting with string `participants: ["guest:partner@ext.example"]` works in `meeting_sql` (no malformed JSON!)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-str-parts','String Parts','ana@acme.example','live',?,'','',?,?)",
+            (
+                json.dumps(
+                    {
+                        "id": "mtg-str-parts",
+                        "kind": "meeting",
+                        "private": True,
+                        "participants": ["guest:partner@ext.example"],
+                        "owner": "ana@acme.example",
+                    }
+                ),
+                H.now(),
+                H.now(),
+            ),
+        )
+    with store.read() as c:
+        rec = dict(c.execute("SELECT * FROM meetings WHERE id='mtg-str-parts'").fetchone())
+        guest_who = store.settings.test_identities["guest-r2"]
+        assert visibility.saved_meeting_readable(rec, guest_who) is True
+        msql = visibility.meeting_sql(visibility.viewer_for(c, auth, guest_who))
+        assert c.execute(f"SELECT id FROM meetings WHERE id='mtg-str-parts' AND ({msql})").fetchone() is not None
+
+    # --- B6: `people_remove.remove` reparenting writes S2 audit + event ---
+    from backend import access as Access
+    from backend import people_remove, views as V
+
+    wm = _wm()
+    with store.transaction() as c:
+        roster = V.roster(c)
+        temp_mgr = {
+            "id": "temp_mgr",
+            "name": "Temp Mgr",
+            "email": "tempmgr@acme.example",
+            "reports_to": "ana",
+            "hidden": True,
+        }
+        temp_ic = {
+            "id": "temp_ic",
+            "name": "Temp IC",
+            "email": "tempic@acme.example",
+            "reports_to": "temp_mgr",
+            "hidden": False,
+        }
+        roster = {**roster, "people": [*roster["people"], temp_mgr, temp_ic]}
+        Access.save_roster(c, roster)
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('temp_mgr','Temp Mgr','tempmgr@acme.example')")
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('temp_ic','Temp IC','tempic@acme.example')")
+        people_remove.remove(c, "human:ana", roster, temp_mgr)
+    with store.read() as c:
+        arow = c.execute(
+            "SELECT before, after, via FROM audit_log WHERE rowid>? AND object='human:temp_ic:reports_to' ORDER BY rowid DESC LIMIT 1",
+            (wm,),
+        ).fetchone()
+        assert arow is not None and json.loads(arow["before"]) == {"reports_to": "temp_mgr"}
+        assert json.loads(arow["after"]) == {"reports_to": "ana"} and arow["via"] == "person_removed"
+        erow = c.execute(
+            "SELECT detail FROM events WHERE action='person.reports_to_changed' AND target='temp_ic' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert erow is not None
+        edetail = json.loads(erow["detail"])
+        assert edetail["from"] == "temp_mgr" and edetail["to"] == "ana"

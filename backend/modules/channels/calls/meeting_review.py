@@ -24,7 +24,9 @@ class Review(M.Contract):
 
 
 def participants_of(c, rid, record):
-    """The person it is filed for, and whoever was added to or joined the live meeting it came from."""
+    """The person it is filed for, and whoever (human or `guest:<email>`) was added to or joined the live meeting."""
+    from backend import visibility
+
     emails = {record['owner'].lower()}
     for (live,) in c.execute('SELECT id FROM live_meetings WHERE imported_meeting_id=?', (rid,)):
         for (actor,) in c.execute(
@@ -34,6 +36,10 @@ def participants_of(c, rid, record):
         ):
             if H.is_human(actor):
                 emails.add(((H.human(c, H.actor_id(actor)) or {}).get('email') or '').lower())
+            elif visibility.is_guest_actor(actor):
+                addr = visibility.guest_email(actor)
+                if addr:
+                    emails.add('guest:' + addr)
     return sorted(emails - {''})
 
 
@@ -143,6 +149,10 @@ def _apply(c, auth, who, rid, action, private=None, send_to=None, audience=None)
         if private is False and audience is None:
             audience = 'team'
     if action == 'approve':
+        # Blocker 11: when approving without an explicit override, preserve a private live meeting's
+        # `participants` audience (refreshing `audience_emails` with humans + guests) instead of widening!
+        if audience is None and private is None and media.effective_audience(meta) == 'participants':
+            audience = 'participants'
         set_audience(c, who, rid, record, meta, audience)
     media.save(c, meta, readable=record['transcript_readable'])
     c.execute('UPDATE media_control SET version=version+1 WHERE meeting_id=?', (rid,))

@@ -1039,7 +1039,6 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
             elif bot["ref"] not in {cal["ref"] for cal in cals}:
                 cals.append(bot)
         viewer = _viewer_google(c, caller)
-        personal_refs = _personal_calendar_refs(c, cals, viewer)
         people = _people_map(c)
         found: list[Row] = []
         if text and "event" in kinds:
@@ -1060,6 +1059,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                 if run_lo < run_hi:
                     found += _run_hits(c, bots, run_lo, run_hi, now, words, tokens)
         sources: list[Row] = []
+        extra_google_cals: list[Row] = []
         if text and kinds & {"event", "away"}:
             for cal in cals:
                 if cal["home"] == "google":
@@ -1080,6 +1080,8 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                     if cid in named or (item.get("primary") and viewer in named):
                         continue
                     named.add(cid)
+                    gcal_row = _google(cid, item.get("name"))
+                    extra_google_cals.append(gcal_row)
                     sources.append(
                         {
                             "as": viewer,
@@ -1087,10 +1089,17 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
                             "mode": "events",
                             "ref": "google:" + cid,
                             "q": text,
-                            "calendar": _obj(_google(cid, item.get("name"))),
+                            "calendar": _obj(gcal_row),
                             "limit": 50,
                         }
                     )
+        # Guard S1 + Blocker 3: classify personal calendars AFTER adding personal Google sources too!
+        personal_refs = _personal_calendar_refs(c, [*cals, *extra_google_cals], viewer)
+        if not personal_refs and viewer and sources:
+            from backend import visibility
+
+            if visibility.mailbox_is_personal(c, viewer):
+                personal_refs = ["google:" + viewer]
         sources = sources[:SEARCH_CALENDARS]
         meeting_sources: list[Row] = []
         if words and "event" in kinds:
@@ -2131,14 +2140,25 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
                     }
                 )
         errors: list[Row] = []
+        listed_google: list[Row] = []
         if viewer:
             try:
                 for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
                     if item.get("primary"):
                         continue
-                    add(_google(str(item["id"]), item.get("name")), "google")
+                    gcal_row = _google(str(item["id"]), item.get("name"))
+                    listed_google.append(gcal_row)
+                    add(gcal_row, "google")
             except Problem as refused:
                 errors.append({"ref": "google:" + viewer, "reason": refused.detail})
+        personal_refs = _personal_calendar_refs(c, listed_google, viewer) if listed_google else []
+        if not personal_refs and listed_google and viewer:
+            from backend import visibility
+
+            if visibility.mailbox_is_personal(c, viewer):
+                personal_refs = ["google:" + viewer]
+    # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
+    _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}
 
 
