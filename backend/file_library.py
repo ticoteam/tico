@@ -144,11 +144,10 @@ def decode_cursor(cursor, key):
         raise Problem("validation", "That cursor is not valid", 422) from exc
 
 
-def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_key):
+def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
     """(rows, next cursor): the newest `bot_files` rows (aliased `f`) matching `where` that `keep` accepts, at most
     `limit`, looked at in chunks. After SCAN_MAX rows it answers with what it has and a cursor where it stopped, so a
-    list of files the viewer mostly may not see stays bounded and still pages on. `budget(row)` may stop a page early
-    (bytes), returning False for the row that would not fit."""
+    list of files the viewer mostly may not see stays bounded and still pages on."""
     from .files import prime_visible
 
     out, last, scanned = [], None, 0
@@ -170,10 +169,8 @@ def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_k
         prime_visible(c, batch)
         for r in batch:
             if keep(r):
-                if len(out) == limit or (budget and not budget(r)):
-                    return out, encode_cursor(
-                        out[-1]["last_activity_at"], out[-1]["id"], cursor_key
-                    ) if out else encode_cursor(last["last_activity_at"], last["id"], cursor_key) if last else None
+                if len(out) == limit:
+                    return out, encode_cursor(out[-1]["last_activity_at"], out[-1]["id"], cursor_key)
                 out.append(r)
             last = r
         scanned += len(batch)
@@ -390,7 +387,7 @@ class Library:
         ]
         return [p for p in places if p in readable_places] if readable_places is not None else places
 
-    def row_view(self, c, who, r, caches, known):
+    def row_view(self, c, who, r, caches, known, tags):
         page = r["page_cadence"] is not None
         value = self.files.view(c, who, r, caches, page=page)
         pin_places = caches.get("pin_places")
@@ -405,9 +402,9 @@ class Library:
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
             pins=self._pins(c, r["id"], pin_places),
+            tags=tags,
         )
-        if page:
-            value.update(self.page_info(c, who, r))
+        value.update(self.page_info(c, who, r))
         for key in ("poster_blob_id", "thumb_blob_id"):
             value.pop(key, None)
         return value
@@ -437,6 +434,7 @@ class Library:
         until="",
         pinned=False,
         archived=False,
+        stale=False,
         limit=50,
         cursor="",
     ):
@@ -445,6 +443,10 @@ class Library:
         where = ["f.state<>'deleted'", "(f.locator<>'tico_blob' OR f.current_version>0)"]
         params = []
         where.append("(f.archived=1 OR p.archived=1)" if archived else "f.archived=0 AND COALESCE(p.archived,0)=0")
+        if stale:
+            if kind and kind != "page":
+                raise Problem("validation", "Staleness filters pages", 422)
+            kind = "page"
         if kind:
             sql, args = kind_filter(kind)
             where.append(sql)
@@ -483,29 +485,38 @@ class Library:
                 else:
                     where.append("0")
             cache, caches = {}, {"task": {}, "repo": {}, "pin_places": pin_places}
-            spent = [0]
-
-            def budget(r):
-                # About what the row costs on the wire; the page ends before the one that would pass the cap.
-                spent[0] += 900 + len(r["title"] or "") * 2
-                return spent[0] <= LIST_BYTES
+            cursor_key = visuals.key_for(self.app, self.store.settings)
 
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
+                page_sql, page_args = [], []
+                if stale:
+                    from .pages import page_list_filters
+
+                    page_sql, page_args = page_list_filters(c, stale=True)
                 rows, nxt = scan(
                     c,
                     "SELECT f.*,p.cadence AS page_cadence,p.archived AS page_archived FROM bot_files f "
                     "LEFT JOIN pages p ON p.file_id=f.id",
-                    [*where, *sql],
-                    [*params, *args],
+                    [*where, *sql, *page_sql],
+                    [*params, *args, *page_args],
                     limit,
                     cursor,
                     lambda r: self.files.visible(c, who, r, cache),
-                    budget,
-                    cursor_key=visuals.key_for(self.app, self.store.settings),
+                    cursor_key=cursor_key,
                 )
+            tags_by_file = file_details.tags_of(c, who, [r["id"] for r in rows])
+            # About what each row costs on the wire, the tags this reader sees included: the page ends before the row
+            # that would pass the cap, and always holds one, so its cursor moves on.
+            spent = 0
+            for n, r in enumerate(rows):
+                spent += 900 + len(r["title"] or "") * 2 + len(json.dumps(tags_by_file[r["id"]]))
+                if n and spent > LIST_BYTES:
+                    rows = rows[:n]
+                    nxt = encode_cursor(rows[-1]["last_activity_at"], rows[-1]["id"], cursor_key)
+                    break
             page_links.prime(c, rows)
             known = names.lookup(c, {"bot:" + r["bot_id"] for r in rows})
-            files = [self.row_view(c, who, r, caches, known) for r in rows]
+            files = [self.row_view(c, who, r, caches, known, tags=tags_by_file.get(r["id"], [])) for r in rows]
             known.update(names.lookup(c, {f["actor"] for f in files if f.get("actor")}))
             for f in files:
                 f["actor_name"] = known.get(f.get("actor") or "", "")
@@ -569,6 +580,7 @@ class Library:
                 out.sort(key=lambda pair: (-pair[0], pair[1]["title"].casefold()))
             out = out[:limit]
             page_links.prime(c, [r for _, r in out])
+            tags_by_file = file_details.tags_of(c, who, [r["id"] for _, r in out])
             known = names.lookup(c, {"bot:" + r["bot_id"] for _, r in out})
             from .pages import list_marks
 
@@ -588,6 +600,8 @@ class Library:
                         "page": r["page_cadence"] is not None,
                         "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
+                        "tags": tags_by_file.get(r["id"], []),
+                        "may_write": page_links.may_write(c, self.auth, who, r),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
                     }
@@ -1036,6 +1050,7 @@ def listing(
     until: str = "",
     pinned: bool = False,
     archived: bool = False,
+    stale: bool = False,
     limit: int = 50,
     cursor: str = "",
 ):
@@ -1054,6 +1069,7 @@ def listing(
         until=until,
         pinned=pinned,
         archived=archived,
+        stale=stale,
         limit=max(1, min(limit, LIST_MAX)),
         cursor=cursor,
     )

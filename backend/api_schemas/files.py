@@ -64,6 +64,7 @@ SCHEMAS.update(
                 "last_activity_at": "s",
                 "archived": "b",
                 "tags": {**items(ref("FileTag")), "description": "the file's details only (getBotFile)"},
+                "links": {**items(ref("PageLinkView")), "description": "the file's details only: structured relations"},
                 "metadata": {"type": "object", "description": "the file's details only: a team's own fields"},
                 "parent": {
                     "oneOf": [obj({"id": "s", "title": "s"}), {"type": "null"}],
@@ -210,6 +211,7 @@ SCHEMAS.update(
                 "archived": "b",
                 "page": {"type": ["object", "null"], "description": "{cadence, archived} for a page"},
                 "pins": {"type": "array", "description": "Where the file is pinned, when pins exist"},
+                "tags": items(ref("FileTag")),
                 "links": {**items(ref("PageLinkView")), "maxItems": 5},
                 "links_more": "i",
                 "writers": items(ref("PageWriter")),
@@ -241,9 +243,10 @@ SCHEMAS.update(
             ),
             obj(
                 {
+                    "tags": items(ref("FileTag")),
                     "page_marks": obj(
                         {"has_app": "b", "live": "b", "approved": "b", "stale_days": {"type": ["integer", "null"]}}
-                    )
+                    ),
                 },
                 required=[],
             ),

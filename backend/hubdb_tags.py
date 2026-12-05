@@ -58,6 +58,7 @@ def tag_by_key(conn: Any, key: Any):
 
 
 # A tag's kind is set when it is made and never changes: '' for a plain tag, 'risk' for a risk (backend/risk.py).
+# 'builtin' marks a tag a migration seeds (Starred), which no one can make.
 TAG_KINDS = ("", "risk")
 
 

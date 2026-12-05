@@ -1515,9 +1515,10 @@ def tags_readable(c, who, rows):
 
 
 def _listed_alone(row):
-    """A template, or a risk (backend/risk.py): every teammate lists it on its own content, whatever tasks carry it. A
-    risk's counts follow privacy instead: a teammate who reads none of its tasks sees it with 0."""
-    return bool(row.get("is_template")) or row.get("kind") == "risk"
+    """A template, a risk (backend/risk.py) or a built-in tag (Starred): every teammate lists it on its own content,
+    whatever tasks carry it. A risk's counts follow privacy instead: a teammate who reads none of its tasks sees it with
+    0."""
+    return bool(row.get("is_template")) or row.get("kind") in ("risk", "builtin")
 
 
 def _tag_readable(c, who, row, linked, attached):

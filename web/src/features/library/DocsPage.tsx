@@ -279,11 +279,11 @@ function SourcesPage({ panel }: { panel?: string }) {
 }
 
 /** One outside source beside the list: its documents, each opening as an outside doc. */
-function SourcePanel({ id }: { id: string }) {
+export function SourcePanel({ id, onClose }: { id: string; onClose?: () => void }) {
   const src = useInfiniteQuery(sourceDocsQuery(id));
   const sources = useQuery(sourcesQuery);
   const [editing, setEditing] = useState(false);
-  const close = () => void press('docs.list', { tab: 'sources' });
+  const close = onClose ?? (() => void press('docs.list', { tab: 'sources' }));
   const hide = faultHides(src);
   const data = hide ? undefined : src.data;
   const s = data?.pages[0]?.source;
@@ -331,7 +331,7 @@ function SourcePanel({ id }: { id: string }) {
 
 /** Link an outside source, or change one (docs-editor.ts linkDialog): its address, a name, what it holds, and for a
    repository the branch or tag it reads. Remove takes it off the list. */
-function SourceDialog({ source, onClose }: { source: DocSource | null; onClose: () => void }) {
+export function SourceDialog({ source, onClose }: { source: DocSource | null; onClose: () => void }) {
   const [url, setUrl] = useState(source?.url ?? '');
   const [title, setTitle] = useState(source?.title ?? '');
   const [about, setAbout] = useState(source?.description ?? '');

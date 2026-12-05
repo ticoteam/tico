@@ -7,11 +7,15 @@ import {
   contactsQuery,
   docQuery,
   docsListQuery,
+  docsScope,
+  docsSearchQuery,
   externalDocAtQuery,
   externalDocQuery,
   fileQuery,
   fileSearchQuery,
+  filesExtra,
   filesQuery,
+  libraryPageQuery,
   proposalQuery,
   proposalsQuery,
   skillQuery,
@@ -21,6 +25,7 @@ import {
   toolsQuery,
   typesQuery,
 } from './queries';
+import { tagsQuery } from '@/features/tasks/exports';
 import type { ContactsSearch, DocsSearch, FilesSearch, SkillsSearch, ToolsSearch } from './search';
 import { viewing } from './viewing';
 
@@ -65,15 +70,36 @@ export const loadDoc = (qc: QueryClient, doc: string, revision: string | undefin
   return qc.ensureQueryData(revision ? externalDocAtQuery(id, revision) : externalDocQuery(id));
 };
 // The list and the search with the very filters FilesPage reads, its tag included, so a tagged link warms what it draws.
-export const loadFiles = (qc: QueryClient, s: Pick<FilesSearch, 'kind' | 'file' | 'q' | 'tag'>) => {
-  if (s.file) return qc.ensureQueryData(fileQuery(s.file));
+export const loadFiles = (
+  qc: QueryClient,
+  s: Pick<FilesSearch, 'kind' | 'file' | 'q' | 'tag' | 'linked' | 'writer' | 'stale' | 'archived'>,
+) => {
+  if (s.file) {
+    const id = s.file;
+    return qc.ensureQueryData(fileQuery(id)).then((f) => {
+      if (f.library_kind === 'page') void qc.prefetchQuery(libraryPageQuery(id));
+      return f;
+    });
+  }
   const kind = s.kind ?? '';
   const tag = s.tag ?? '';
-  if (s.q && s.q.trim().length > 1) {
-    void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag));
+  const archived = !!s.archived;
+  const extra = filesExtra(s);
+  // Archived items are matched in the list itself: the searches leave them out.
+  if (s.q && s.q.trim().length > 1 && !archived) {
+    if (kind !== 'doc' && kind !== 'external') void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag, extra));
+    // the built-in Starred tag by its kind, as the page tells it (FilesPage useStarKey), from the tags already read
+    const starKey = qc.getQueryData(tagsQuery.queryKey)?.find((t) => t.kind === 'builtin')?.key;
+    if (kind === '' || kind === 'doc' || kind === 'external') void qc.prefetchQuery(docsSearchQuery(s.q.trim(), docsScope(kind, !!tag && tag === starKey)));
     return;
   }
-  return qc.ensureInfiniteQueryData(filesQuery(kind, tag));
+  if (kind === 'external') return qc.ensureQueryData(sourcesQuery);
+  if (kind === 'doc') return qc.ensureInfiniteQueryData(archived ? archivedDocsQuery : docsListQuery);
+  if (!kind) {
+    void qc.prefetchInfiniteQuery(archived ? archivedDocsQuery : docsListQuery);
+    if (!archived) void qc.prefetchQuery(sourcesQuery);
+  }
+  return qc.ensureInfiniteQueryData(filesQuery(kind, tag, extra));
 };
 export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'proposal'>) => {
   if (s.proposal) return qc.ensureQueryData(proposalQuery(s.proposal));

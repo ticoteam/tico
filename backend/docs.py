@@ -494,6 +494,7 @@ class DocEdit(M.Contract):
     body: Body | None = Field(default=None, max_length=MAX_BODY)
     path: str | None = Field(default=None, max_length=300)
     locked: bool | None = None
+    starred: bool | None = None
     archived: bool | None = None
     note: str = Field(default="", max_length=300)
     # A bot's write without the version it read (`tico doc write` without --base-version): it may replace only its
@@ -702,6 +703,7 @@ class Docs:
             "updated_by_id": row["updated_by_id"],
             "updated_by_name": name_of(row["updated_by_id"], names),
             "locked": bool(row["locked"]),
+            "starred": bool(row["starred"]) if "starred" in row.keys() else False,
             "version": row["version"],
         }
         if body:
@@ -733,7 +735,7 @@ class Docs:
             args += [path, path, doc_id]
         with self.store.read() as c:
             rows = c.execute(
-                "SELECT id,path,title,updated_at,updated_by_id,locked,version FROM docs WHERE "
+                "SELECT id,path,title,updated_at,updated_by_id,locked,starred,version FROM docs WHERE "
                 + " AND ".join(marks)
                 + " ORDER BY path COLLATE NOCASE, id LIMIT ?",
                 (*args, limit + 1),
@@ -830,7 +832,13 @@ class Docs:
             version = body.version
             # Only a body-only write to a live doc, read at an older version, may land on the newer one: a rename,
             # move, archive or lock sent with it would overwrite what the newer version set without anyone reading it.
-            body_only = body.title is None and body.path is None and body.archived is None and body.locked is None
+            body_only = (
+                body.title is None
+                and body.path is None
+                and body.archived is None
+                and body.locked is None
+                and body.starred is None
+            )
             if (
                 partial
                 and body_only
@@ -870,10 +878,20 @@ class Docs:
                 path = self.free_path(c, path, own=row["id"])
             changed = (title, text, path, archived) != (row["title"], row["body"], row["path"], row["archived"])
             now = H.now()
+            starring = body.starred is not None and bool(body.starred) != bool(row["starred"])
             if locking:
                 c.execute("UPDATE docs SET locked=? WHERE id=?", (int(body.locked), row["id"]))
                 H.event(
                     c, who.actor, "docs.locked" if body.locked else "docs.unlocked", row["id"], {"path": row["path"]}
+                )
+            if starring:
+                c.execute("UPDATE docs SET starred=? WHERE id=?", (int(body.starred), row["id"]))
+                H.event(
+                    c,
+                    who.actor,
+                    "docs.starred" if body.starred else "docs.unstarred",
+                    row["id"],
+                    {"path": row["path"]},
                 )
             if changed:
                 c.execute(
@@ -1089,21 +1107,27 @@ class Docs:
         return work
 
     # -------------------------------------------------------------- search
-    def search(self, who, q, limit, source_id=""):
+    def search(self, who, q, limit, source_id="", starred=False, only=""):
         self.reader(who)
         with self.store.read_transaction() as c:  # one snapshot: internal, external and linked results
-            return {"results": self.find(c, q, limit, source_id)}
+            return {"results": self.find(c, q, limit, source_id, starred=starred, only=only)}
 
-    def find(self, c, q, limit=20, source_id="", skip=frozenset()):
+    def find(self, c, q, limit=20, source_id="", skip=frozenset(), starred=False, only=""):
         """Internal and external sections, followed by linked metadata, each with its `type`. `skip` names internal
-        docs left out before ranking (a caller that lists them another way)."""
+        docs left out before ranking (a caller that lists them another way). `only` keeps one side before the limit:
+        `internal` (the team's docs; `starred` narrows them to starred ones) or `external` (outside and linked docs)."""
         tokens = manual.query_words(q)
         if not tokens:
             raise Problem("query", "Search needs at least one word", 422)
+        if starred and (source_id or only == "external"):
+            raise Problem("validation", "Only the team's own docs carry a star", 422)
+        if starred or only == "internal":
+            return self.find_internal(c, tokens, limit, skip, starred=starred)
         external = self.app.state.doc_sources.find(c, tokens, limit, source_id) if self.app else []
         if source_id:
             return external
-        internal, linked = self.find_internal(c, tokens, limit, skip), self.find_linked(c, tokens)
+        internal = [] if only == "external" else self.find_internal(c, tokens, limit, skip)
+        linked = self.find_linked(c, tokens)
         if external:
             contents = merge_ranked([internal, external], limit, tokens)
             metadata = [
@@ -1114,13 +1138,14 @@ class Docs:
         results.sort(key=lambda r: (-r["score"], r["type"] != "internal", r["title"].casefold()))
         return results[:limit]
 
-    def find_internal(self, c, tokens, limit, skip=frozenset()):
+    def find_internal(self, c, tokens, limit, skip=frozenset(), starred=False):
         out = []
         weights = manual.query_weights(tokens)
         # All candidate titles use one glossary snapshot, rather than restatting every manual file per row.
         glossary = manual.pages().get('glossary', {}).get('body', '')
         sql, params = (
-            "SELECT id,path,title,body,search_parse FROM docs WHERE archived=0 AND search_parse IS NOT NULL",
+            "SELECT id,path,title,body,search_parse FROM docs WHERE archived=0 AND search_parse IS NOT NULL"
+            + (" AND starred=1" if starred else ""),
             (),
         )
         if has_fts(c):
@@ -1348,14 +1373,17 @@ def search_docs(
     limit: int = Query(default=20, ge=1, le=50),
     collection: str = Query(default="company", pattern="^(team|company|manual|all)$"),
     source_id: str = Query(default="", max_length=100),
+    starred: bool = False,
+    only: str = Query(default="", pattern="^(internal|external)?$"),
 ):
     """`team` (`company` is the legacy default alias) is the team's docs; `manual` is the read-only Tico manual (backend/manual.py);
-    `all` ranks team and manual sections together, each labelled with its collection."""
+    `all` ranks team and manual sections together, each labelled with its collection. `only` keeps the team's own docs
+    (`internal`) or the outside and linked ones (`external`), and `starred` the team's starred docs, before the limit."""
     docs = _services(request).docs
     who = request.state.identity
     docs.reader(who)
-    if source_id:
-        return docs.search(who, q, limit, source_id)
+    if source_id or starred or only:
+        return docs.search(who, q, limit, source_id, starred=starred, only=only)
     if collection == "manual":
         return {"results": manual.search(q, limit)}
     found = docs.search(who, q, limit, source_id)["results"]
@@ -1477,7 +1505,14 @@ def edit_doc(request: Request, doc_id: str, body: DocEdit, deps: Injected):
     mutate = deps.mutate
     docs = _services(request).docs
     _read_only(doc_id)
-    return _refusals_recorded(request, body, doc_id, lambda: mutate(request, body, docs.edit(request, doc_id, body)))
+    # A retry of an edit sent before `starred` existed hashed the body without it.
+    legacy = body.model_dump(exclude={"starred"}) if body.starred is None else None
+    return _refusals_recorded(
+        request,
+        body,
+        doc_id,
+        lambda: mutate(request, body, docs.edit(request, doc_id, body), retry_body=lambda _c, _result: legacy),
+    )
 
 
 @router.get(

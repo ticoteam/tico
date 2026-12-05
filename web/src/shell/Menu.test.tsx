@@ -163,16 +163,18 @@ describe('Menu', () => {
   });
 
   it('opens the Library fold on a library page, leaving out what the person cannot open @s1199', async () => {
-    const nav = await show({ can: page => page !== 'library/tools' }, '/library/docs');
-    for (const name of ['Files', 'Docs', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    const nav = await show({ can: page => page !== 'library/tools' }, '/library/files');
+    for (const name of ['Files', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
     expect(within(nav).queryByRole('link', { name: 'Tools' })).toBeNull();
-    expect(within(nav).getByRole('link', { name: 'Docs' }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Pages' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'Files' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).queryByRole('link', { name: 'Finance' })).toBeNull();
   });
 
   it.each([
     ['Company', '/company/finance', 'Finance'],
-    ['Library', '/library/docs', 'Docs'],
+    ['Library', '/library/files', 'Files'],
   ])('folds and reopens %s without losing the current page', async (name, path, child) => {
     const nav = within(await show({}, path));
     const section = nav.getByRole('button', { name, expanded: true });
@@ -225,23 +227,23 @@ describe('Menu', () => {
       const m = await at('/company/finance');
       await m.nav().findByRole('link', { name: 'Finance' });
       await m.go('/library/doc-1');
-      expect(m.nav().queryByRole('link', { name: 'Docs' })).toBeNull();
+      expect(m.nav().queryByRole('link', { name: 'Files' })).toBeNull();
       expect(m.nav().getByRole('link', { name: 'Finance' })).toBeTruthy();
       await m.go('/team/qa');
       expect(m.nav().getByRole('button', { name: '3 under Engineering Manager', expanded: false })).toBeTruthy();
       expect(m.nav().queryByRole('link', { name: 'QA Owner' })).toBeNull();
       fireEvent.click(m.nav().getByRole('link', { name: /^Library/ }));
-      expect(await m.nav().findByRole('link', { name: 'Docs' })).toBeTruthy();
+      expect(await m.nav().findByRole('link', { name: 'Files' })).toBeTruthy();
       expect(m.nav().queryByRole('link', { name: 'Finance' })).toBeNull();
     });
 
     it("keeps the person's choice when the menu is drawn again on another page", async () => {
-      const m = await at('/library/docs');
+      const m = await at('/library/files');
       fireEvent.click(await m.nav().findByRole('button', { name: 'Library', expanded: true }));
       m.view.unmount();
       const n = await at('/library/doc-1');
       expect(n.nav().getByRole('button', { name: 'Library', expanded: false }).getAttribute('aria-current')).toBe('page');
-      expect(n.nav().queryByRole('link', { name: 'Docs' })).toBeNull();
+      expect(n.nav().queryByRole('link', { name: 'Files' })).toBeNull();
     });
   });
 

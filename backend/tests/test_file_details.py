@@ -1,10 +1,14 @@
 """Tags, metadata and "made from" on files (backend/file_details.py): writers change them, readers read them, and a
 file a viewer may not read never shows through a tag filter, a search or a parent link."""
 
+from pathlib import Path
+
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.automation_cli import Client
 from backend.tests.helpers.company import bot
 from clients import cli_spec, hubcli, hubtools
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def page(api, token, name, task, **fields):
@@ -155,3 +159,102 @@ def test_an_agent_does_all_three_from_its_command_line(api):
     assert shown["parent"] == {"id": source, "title": "brief.html"} and shown["may_edit"] is True
     found = tico("file", "search", "--tag", "client:acme")["results"]
     assert [f["id"] for f in found] == [source]
+
+
+def test_default_starred_tag_seeded_and_never_widens_private_file_access(api):
+    tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    starred = [t for t in tags if t["key"] == "starred"]
+    assert len(starred) == 1 and starred[0]["label"] == "Starred"
+
+    ops = bot(api, "ops")
+    secret = post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Secret", "body": "Work", "private": True, "labels": ["starred"]},
+        "ben-test",
+    )["id"]
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    hidden, shown = page(api, ops, "private-star.html", secret), page(api, ops, "public-star.html", public)
+
+    # Attaching starred to a private task never hides the built-in starred tag from non-members.
+    cara_tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    assert any(t["key"] == "starred" for t in cara_tags)
+
+    # Starring both private and public files: Core Safety Fact — non-member still cannot see the private file.
+    for fid in (hidden, shown):
+        assert tag(api, fid, ops, add=["starred"]).status_code == 200
+
+    cara_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("cara-test")).json()["files"]
+    assert [f["id"] for f in cara_files] == [shown]
+    assert [t["key"] for t in cara_files[0]["tags"]] == ["starred"]
+    outsider = bot(api, "cpo")
+    outsider_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers(outsider)).json()["files"]
+    assert [f["id"] for f in outsider_files] == [shown]
+    assert outsider_files[0]["may_write"] is False
+
+    cara_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers("cara-test"))
+    assert [f["id"] for f in cara_search.json()["results"]] == [shown]
+    assert hidden not in cara_search.text and "private-star.html" not in cara_search.text
+    outsider_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers(outsider))
+    assert [f["may_write"] for f in outsider_search.json()["results"]] == [False]
+    ops_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers(ops)).json()["results"]
+    assert {f["id"]: f["may_write"] for f in ops_search} == {hidden: True, shown: True}
+
+    ben_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("ben-test")).json()["files"]
+    assert sorted(f["id"] for f in ben_files) == sorted([hidden, shown])
+    assert info(api, shown, ops)["links"] is not None
+
+
+def test_a_teams_own_older_starred_tag_keeps_its_privacy_and_stars_still_work(api):
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM tags WHERE kind='builtin'")
+    legacy = post(api, "tags", {"key": "starred", "markdown": "Board shortlist"}, "ben-test")["tag"]
+    post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Secret", "body": "Work", "private": True, "labels": ["starred"]},
+        "ben-test",
+    )
+    seed = (ROOT / "backend/migrations/20261205181910_starred_tag.sql").read_text()
+    with api.app.state.store.transaction() as c:
+        c.execute(seed)
+
+    for token, shown in (("ben-test", True), ("cara-test", False)):
+        listed = api.get("/api/v2/tags", headers=headers(token))
+        assert any(t["key"] == "starred" for t in listed.json()["tags"]) is shown, token
+        assert ("Board shortlist" in listed.text) is shown, token
+    tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    builtin = next(t for t in tags if t["kind"] == "builtin")
+    assert builtin["key"] != "starred" and builtin["label"] == "Starred"
+
+    ops = bot(api, "ops")
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    fid = page(api, ops, "starred-page.html", public)
+    assert tag(api, fid, ops, add=[builtin["key"]]).json()["tags"] == [
+        {"id": builtin["id"], "key": builtin["key"], "label": "Starred"}
+    ]
+    listed = api.get("/api/v2/files", params={"tag": builtin["key"]}, headers=headers("cara-test")).json()["files"]
+    assert [f["id"] for f in listed] == [fid]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM file_tags WHERE tag_id=?", (legacy["id"],)).fetchone()[0] == 0
+        assert c.execute("SELECT version FROM tags WHERE id=?", (legacy["id"],)).fetchone()[0] == legacy["version"]
+
+
+def test_a_page_too_big_for_the_list_budget_still_holds_one_file_and_moves_on(api, monkeypatch):
+    from backend import file_library
+
+    ops = bot(api, "ops")
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    made = {page(api, ops, f"budget-{n}.html", public) for n in range(3)}
+    by_limit = api.get("/api/v2/files", params={"limit": 1}, headers=headers("cara-test")).json()
+    assert len(by_limit["files"]) == 1 and by_limit["has_more"]
+    monkeypatch.setattr(file_library, "LIST_BYTES", 1)
+    seen, cursor = [], ""
+    for _ in range(5):
+        got = api.get("/api/v2/files", params={"cursor": cursor}, headers=headers("cara-test")).json()
+        assert len(got["files"]) == 1, got
+        seen.append(got["files"][0]["id"])
+        if not got["has_more"]:
+            break
+        cursor = got["next_cursor"]
+    assert set(seen) == made and len(seen) == 3

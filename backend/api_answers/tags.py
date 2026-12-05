@@ -16,7 +16,7 @@ class Tag(TypedDict):
     metadata: dict[str, Any]
     markdown: str
     is_template: bool
-    kind: Literal["", "risk"]
+    kind: Literal["", "risk", "builtin"]
     template_id: str | None
     owner: str | None
     bot_writers: list[str]
