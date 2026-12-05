@@ -935,7 +935,10 @@ class Auth:
                     elif not (who := self.identity_from_personal_token(c, token)):
                         raise Problem("identity", "Invalid credential", 401)
             elif self.local_session(cookies(headers)):
-                who = replace(self.owner_identity(c), direct_human=True)
+                # Guard S4/B1: local loopback sessions are minted from the same static file secret accepted as a
+                # bearer credential (`/api/v2/local-signin?token=<secret>`), so they MUST NOT elevate to
+                # `direct_human=True` — only an independent interactive identity-proxy browser session does.
+                who = self.owner_identity(c)
             else:
                 if self.proxy and getattr(self.proxy, "sessions", False):
                     email = self.proxy.email(headers, c)

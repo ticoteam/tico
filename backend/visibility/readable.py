@@ -68,6 +68,38 @@ def assistant_root_for_attempt(c: Any, attempt_id: str) -> str | None:
     return None
 
 
+def _taint_revoked_actors(c: Any, root_id: str) -> list[str]:
+    """Active human actors who held org-chain / Owner / Admin access to `root_id` AT TAINT TIME (Should-fix 2).
+
+    Snapshotting this set at taint time prevents anyone promoted to manager AFTER the taint from receiving the
+    thread ID on SSE replay.
+    """
+    from .. import access, groups as G, org_chain
+
+    root = c.execute("SELECT owner_id FROM conversations WHERE id=?", (root_id,)).fetchone()
+    owner_actor = str(root["owner_id"] or "") if root else ""
+    roster = G._roster(c)
+    people = roster.get("people") or ()
+    active_by_email = {
+        str(p.get("email") or "").strip().lower(): "human:" + str(p["id"])
+        for p in people
+        if p.get("id") and not p.get("hidden") and p.get("email")
+    }
+    revoked: set[str] = set()
+    for em in access.owner_and_admin_emails(c):
+        actor = active_by_email.get(str(em or "").strip().lower())
+        if actor:
+            revoked.add(actor)
+    if owner_actor.startswith("human:") and owner_actor not in _departed_humans(c):
+        entries = G._configs(c)
+        archived = G._archived(c)
+        for anc in org_chain.ancestors(owner_actor, roster, entries, archived, bare_people=True):
+            if anc.startswith("human:") and anc not in _departed_humans(c):
+                revoked.add(anc)
+    revoked.discard(owner_actor)
+    return sorted(revoked)
+
+
 def taint_conversation(
     c: Any,
     root_id: str,
@@ -110,7 +142,8 @@ def taint_conversation(
                 "personal_integration",
             )
         # Should-fix 2: emit `threads` `tainted` change rows for root AND all descendants so open browser tabs
-        # immediately refresh headers (owner) or evict revoked threads (chain-only readers).
+        # immediately refresh headers (owner, ref=None) or evict revoked threads ONLY for actors who held chain/Owner/
+        # Admin authority AT TAINT TIME (ref=revoked_actor), preventing leaks to future managers on SSE replay.
         if H._has_table(c, "changes"):
             now = H.now()
             affected = [root_id] + [
@@ -118,11 +151,18 @@ def taint_conversation(
                 for r in c.execute("SELECT id FROM conversations WHERE root_id=? AND id<>?", (root_id, root_id))
                 if r[0]
             ]
+            revoked_actors = _taint_revoked_actors(c, root_id)
             for tid in affected:
                 c.execute(
                     "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) VALUES('threads','tainted',?,?,?)",
                     (tid, tid, now),
                 )
+                for rev_actor in revoked_actors:
+                    c.execute(
+                        "INSERT INTO changes(topic,kind,subject_id,conversation_id,ref,created_at) "
+                        "VALUES('threads','tainted',?,?,?,?)",
+                        (tid, tid, rev_actor, now),
+                    )
     return changed
 
 
@@ -419,7 +459,7 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
             if call_tid:
                 crow = threads.thread_row(c, call_tid)
                 croot = threads.root_of(c, crow) if crow else None
-                if croot and str(croot.get("audience") or "participants") in _PRIVATE_THREAD_AUDIENCES:
+                if croot:
                     no_chain_who = _strip_direct_human(v.who)
                     if threads.denial(c, threads.Viewer(v.auth, no_chain_who), croot) is not None:
                         return False
@@ -494,7 +534,7 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
             "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
             "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
             f"WHERE cf_c.task_id={x}id AND ("
-            f"(cf_r.id IS NOT NULL AND coalesce(cf_r.audience,'participants') IN ('personal','members','participants') AND NOT ({direct_thread_sql})) "
+            f"(cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
             f"OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_cf_ok}))"
             "))"
         )

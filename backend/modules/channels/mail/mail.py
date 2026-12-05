@@ -1253,18 +1253,25 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
         _refused(c, who, addr, "draft")
         _no_live_changes(store, "change")
 
+    is_replay = False
     with store.read() as c:
         access(c)
         if store.saved(c, who, request.url.path, key):
+            is_replay = True
+        else:
+            found = gmail_live.draft_resolve(c, addr, ident)
+            if not found:
+                raise no_draft(addr, ident)
+            current = gmail_live.draft_raw(c, addr, found["id"])
+    if is_replay:
+        # Guard S1 + Blocker 3: idempotent replay still returns retained recipients/subject from a personal mailbox -> taint!
+        if was_personal:
+            _taint_if_personal(store, who, addr, personal=True)
 
-            def expired(c):
-                raise Problem("receipt_expired", "This draft change's receipt expired; read the draft again", 409)
+        def expired(c):
+            raise Problem("receipt_expired", "This draft change's receipt expired; read the draft again", 409)
 
-            return store.mutate(who, request.url.path, key, body.model_dump(), expired, check=access)
-        found = gmail_live.draft_resolve(c, addr, ident)
-        if not found:
-            raise no_draft(addr, ident)
-        current = gmail_live.draft_raw(c, addr, found["id"])
+        return store.mutate(who, request.url.path, key, body.model_dump(), expired, check=access)
     # Named by a message id, that message is the version the caller saw.
     expected = body.message or (ident if ident == found["message"] else "")
     stale(addr, found["id"], expected, current["message"])
@@ -1346,6 +1353,9 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
             visibility.taint_assistant_turn(c, who, source="personal_mail")
         return result
 
+    # Guard S1 + Blocker 3: taint BEFORE `store.mutate` so even a concurrent race replay taints before returning metadata!
+    if was_personal:
+        _taint_if_personal(store, who, addr, personal=True)
     return store.mutate(who, request.url.path, key, body.model_dump(), record, check=access)
 
 

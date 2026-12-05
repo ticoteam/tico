@@ -141,11 +141,13 @@
           "path": [
             "<id1>"
           ],
+          "personal_tainted": false,
           "pinned_for_everyone": false,
           "retention_days": null,
           "root_id": "<id1>",
           "task_id": null,
-          "title": ""
+          "title": "",
+          "visibility_label": "Visible to: participants, their managers, Admins & Owner"
         },
         "thread_id": "<id1>"
       },
@@ -250,150 +252,6 @@
     },
     {
       "data": {
-        "actor": null,
-        "at": "<time>",
-        "kind": "created",
-        "root_id": "<id5>",
-        "seq": 14,
-        "thread": {
-          "archived_at": null,
-          "audience": "participants",
-          "audience_group_id": null,
-          "created_at": "<time>",
-          "dm_with": [
-            {
-              "actor": "human:ben",
-              "name": "Ben"
-            }
-          ],
-          "dm_with_count": 1,
-          "id": "<id5>",
-          "kind": "notice",
-          "last_message_at": "<time>",
-          "last_seq": 2,
-          "last_unread_seq": 2,
-          "live_call": null,
-          "me": {
-            "activity": true,
-            "can_manage": true,
-            "can_post": true,
-            "following": false,
-            "follows": false,
-            "last_read_seq": 0,
-            "member": false,
-            "notify": "live",
-            "pinned": false,
-            "unread": 0
-          },
-          "name": "Ben",
-          "owner_id": null,
-          "parent_id": null,
-          "parent_message_id": null,
-          "path": [
-            "<id5>"
-          ],
-          "pinned_for_everyone": false,
-          "retention_days": null,
-          "root_id": "<id5>",
-          "task_id": null,
-          "title": ""
-        },
-        "thread_id": "<id5>"
-      },
-      "event": "threads",
-      "id": "14"
-    },
-    {
-      "data": {
-        "actor": null,
-        "at": "<time>",
-        "conversation_id": "<id5>",
-        "id": "<id6>",
-        "message": {
-          "answered_by_id": null,
-          "body": "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n- cpo (cpo): Lead\n- product-design (product-design): Doer\nChange one in Settings > Bots > Edit, or with `tico bot profile <bot> <name>`.",
-          "channel": null,
-          "connection_id": "",
-          "conversation_id": "<id5>",
-          "created_at": "<time>",
-          "deleted_at": null,
-          "delivered_at": null,
-          "direction": null,
-          "edited_at": null,
-          "expires_at": "<time>",
-          "hidden_at": null,
-          "id": "<id6>",
-          "in_reply_to": null,
-          "kind": "notice",
-          "legacy_audience": null,
-          "origin_id": "<id7>@<id4>",
-          "public": 0,
-          "read_at": null,
-          "recipient_id": "human:ben",
-          "refs": {},
-          "restricted": 0,
-          "revision": 0,
-          "root_id": "<id5>",
-          "sender_id": "keeper",
-          "seq": 2,
-          "session_agent_id": null,
-          "source": {
-            "kind": "system",
-            "link": null,
-            "name": ""
-          },
-          "source_message_id": null,
-          "superseded_at": null,
-          "thread_id": "<id5>",
-          "wait_s": null
-        },
-        "message_seq": 2,
-        "revision": 0,
-        "root_id": "<id5>",
-        "seq": 15,
-        "thread_id": "<id5>"
-      },
-      "event": "messages",
-      "id": "15"
-    },
-    {
-      "data": {
-        "actor": null,
-        "at": "<time>",
-        "counters": {
-          "last_seq": 2,
-          "last_unread_seq": 2
-        },
-        "kind": "activity",
-        "message_id": "<id6>",
-        "root_id": "<id5>",
-        "seq": 16,
-        "thread": {
-          "audience": "participants",
-          "dm_with": [
-            {
-              "actor": "human:ben",
-              "name": "Ben"
-            }
-          ],
-          "dm_with_count": 1,
-          "id": "<id5>",
-          "kind": "notice",
-          "last_message_at": "<time>",
-          "name": "Ben",
-          "parent_id": null,
-          "root_id": "<id5>",
-          "title": ""
-        },
-        "thread_id": "<id5>",
-        "unread": false,
-        "unread_count": 0
-      },
-      "event": "threads",
-      "id": "16"
-    },
-    {
-      "data": {
         "actor": "human:ana",
         "at": "<time>",
         "kind": "created",
@@ -436,11 +294,13 @@
           "path": [
             "<conversation>"
           ],
+          "personal_tainted": false,
           "pinned_for_everyone": false,
           "retention_days": null,
           "root_id": "<conversation>",
           "task_id": null,
-          "title": "Chat with ops"
+          "title": "Chat with ops",
+          "visibility_label": "Visible to: participants, their managers, Admins & Owner"
         },
         "thread_id": "<conversation>"
       },
@@ -470,7 +330,7 @@
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id8>@<id4>",
+          "origin_id": "<id5>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "bot:ops",
@@ -510,7 +370,7 @@
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
         "message_id": "<chat_message>",
-        "run_id": "<id9>",
+        "run_id": "<id6>",
         "seq": 23,
         "state": "completed"
       },
@@ -540,7 +400,7 @@
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id10>@<id4>",
+          "origin_id": "<id7>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "bot:ops",
@@ -610,7 +470,7 @@
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id11>@<id4>",
+          "origin_id": "<id8>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "bot:ops",
@@ -662,14 +522,14 @@
         "actor": "human:ana",
         "at": "<time>",
         "kind": "created",
-        "root_id": "<id12>",
+        "root_id": "<id9>",
         "seq": 32,
         "thread": {
           "archived_at": null,
           "audience": "task",
           "audience_group_id": null,
           "created_at": "<time>",
-          "id": "<id12>",
+          "id": "<id9>",
           "kind": "task",
           "last_message_at": "<time>",
           "last_seq": 6,
@@ -692,16 +552,18 @@
           "parent_id": null,
           "parent_message_id": null,
           "path": [
-            "<id12>"
+            "<id9>"
           ],
+          "personal_tainted": false,
           "pinned_for_everyone": false,
           "retention_days": null,
-          "root_id": "<id12>",
+          "root_id": "<id9>",
           "task_hidden": true,
           "task_id": "<task>",
-          "title": "Draft the launch plan"
+          "title": "Draft the launch plan",
+          "visibility_label": null
         },
-        "thread_id": "<id12>"
+        "thread_id": "<id9>"
       },
       "event": "threads",
       "id": "32"
@@ -710,14 +572,14 @@
       "data": {
         "actor": "human:ana",
         "at": "<time>",
-        "conversation_id": "<id12>",
-        "id": "<id13>",
+        "conversation_id": "<id9>",
+        "id": "<id10>",
         "message": {
           "answered_by_id": null,
           "body": "Please draft it.",
           "channel": null,
           "connection_id": "",
-          "conversation_id": "<id12>",
+          "conversation_id": "<id9>",
           "created_at": "<time>",
           "deleted_at": null,
           "delivered_at": null,
@@ -725,11 +587,11 @@
           "edited_at": null,
           "expires_at": null,
           "hidden_at": null,
-          "id": "<id13>",
+          "id": "<id10>",
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id14>@<id4>",
+          "origin_id": "<id11>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": null,
@@ -743,7 +605,7 @@
           },
           "restricted": 1,
           "revision": 0,
-          "root_id": "<id12>",
+          "root_id": "<id9>",
           "sender_id": "human:ana",
           "seq": 6,
           "session_agent_id": null,
@@ -754,14 +616,14 @@
           },
           "source_message_id": null,
           "superseded_at": null,
-          "thread_id": "<id12>",
+          "thread_id": "<id9>",
           "wait_s": null
         },
         "message_seq": 6,
         "revision": 0,
-        "root_id": "<id12>",
+        "root_id": "<id9>",
         "seq": 37,
-        "thread_id": "<id12>"
+        "thread_id": "<id9>"
       },
       "event": "messages",
       "id": "37"
@@ -774,9 +636,9 @@
         "read": {
           "last_read_seq": 6
         },
-        "root_id": "<id12>",
+        "root_id": "<id9>",
         "seq": 47,
-        "thread_id": "<id12>"
+        "thread_id": "<id9>"
       },
       "event": "threads",
       "id": "47"
@@ -790,20 +652,20 @@
           "last_unread_seq": 6
         },
         "kind": "activity",
-        "message_id": "<id13>",
-        "root_id": "<id12>",
+        "message_id": "<id10>",
+        "root_id": "<id9>",
         "seq": 53,
         "thread": {
           "audience": "task",
-          "id": "<id12>",
+          "id": "<id9>",
           "kind": "task",
           "last_message_at": "<time>",
           "name": "Draft the launch plan",
           "parent_id": null,
-          "root_id": "<id12>",
+          "root_id": "<id9>",
           "title": "Draft the launch plan"
         },
-        "thread_id": "<id12>",
+        "thread_id": "<id9>",
         "unread": false,
         "unread_count": 0
       },
@@ -815,9 +677,9 @@
         "actor": "human:ana",
         "at": "<time>",
         "kind": "bot_status",
-        "root_id": "<id12>",
+        "root_id": "<id9>",
         "seq": 60,
-        "thread_id": "<id12>"
+        "thread_id": "<id9>"
       },
       "event": "threads",
       "id": "60"
@@ -827,9 +689,9 @@
         "actor": "human:ana",
         "at": "<time>",
         "bot_id": "ops",
-        "conversation_id": "<id12>",
-        "job_id": "<id15>",
-        "message_id": "<id15>",
+        "conversation_id": "<id9>",
+        "job_id": "<id12>",
+        "message_id": "<id12>",
         "run_id": null,
         "seq": 61,
         "state": "canceled"
@@ -869,7 +731,7 @@
           },
           "closed_at": null,
           "closed_by_id": null,
-          "conversation_id": "<id12>",
+          "conversation_id": "<id9>",
           "cover": null,
           "created_at": "<time>",
           "done_at": "<time>",
@@ -938,14 +800,14 @@
         "actor": "human:ana",
         "at": "<time>",
         "kind": "created",
-        "root_id": "<id16>",
+        "root_id": "<id13>",
         "seq": 66,
         "thread": {
           "archived_at": null,
           "audience": "task",
           "audience_group_id": null,
           "created_at": "<time>",
-          "id": "<id16>",
+          "id": "<id13>",
           "kind": "task",
           "last_message_at": "<time>",
           "last_seq": 7,
@@ -968,15 +830,17 @@
           "parent_id": null,
           "parent_message_id": null,
           "path": [
-            "<id16>"
+            "<id13>"
           ],
+          "personal_tainted": false,
           "pinned_for_everyone": false,
           "retention_days": null,
-          "root_id": "<id16>",
+          "root_id": "<id13>",
           "task_id": "<open_task>",
-          "title": "Check the vendor list"
+          "title": "Check the vendor list",
+          "visibility_label": null
         },
-        "thread_id": "<id16>"
+        "thread_id": "<id13>"
       },
       "event": "threads",
       "id": "66"
@@ -985,14 +849,14 @@
       "data": {
         "actor": "human:ana",
         "at": "<time>",
-        "conversation_id": "<id16>",
-        "id": "<id17>",
+        "conversation_id": "<id13>",
+        "id": "<id14>",
         "message": {
           "answered_by_id": null,
           "body": "Compare the three.",
           "channel": null,
           "connection_id": "",
-          "conversation_id": "<id16>",
+          "conversation_id": "<id13>",
           "created_at": "<time>",
           "deleted_at": null,
           "delivered_at": null,
@@ -1000,11 +864,11 @@
           "edited_at": null,
           "expires_at": null,
           "hidden_at": null,
-          "id": "<id17>",
+          "id": "<id14>",
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id18>@<id4>",
+          "origin_id": "<id15>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": null,
@@ -1018,7 +882,7 @@
           },
           "restricted": 1,
           "revision": 0,
-          "root_id": "<id16>",
+          "root_id": "<id13>",
           "sender_id": "human:ana",
           "seq": 7,
           "session_agent_id": null,
@@ -1029,14 +893,14 @@
           },
           "source_message_id": null,
           "superseded_at": null,
-          "thread_id": "<id16>",
+          "thread_id": "<id13>",
           "wait_s": null
         },
         "message_seq": 7,
         "revision": 0,
-        "root_id": "<id16>",
+        "root_id": "<id13>",
         "seq": 71,
-        "thread_id": "<id16>"
+        "thread_id": "<id13>"
       },
       "event": "messages",
       "id": "71"
@@ -1046,7 +910,7 @@
         "actor": "human:ana",
         "at": "<time>",
         "conversation_id": "<conversation>",
-        "id": "<id19>",
+        "id": "<id16>",
         "message": {
           "answered_by_id": null,
           "body": "Started task: Check the vendor list",
@@ -1060,11 +924,11 @@
           "edited_at": null,
           "expires_at": null,
           "hidden_at": null,
-          "id": "<id19>",
+          "id": "<id16>",
           "in_reply_to": null,
           "kind": "notice",
           "legacy_audience": null,
-          "origin_id": "<id20>@<id4>",
+          "origin_id": "<id17>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "human:ana",
@@ -1121,9 +985,9 @@
         "read": {
           "last_read_seq": 7
         },
-        "root_id": "<id16>",
+        "root_id": "<id13>",
         "seq": 88,
-        "thread_id": "<id16>"
+        "thread_id": "<id13>"
       },
       "event": "threads",
       "id": "88"
@@ -1133,7 +997,7 @@
         "actor": "human:ana",
         "at": "<time>",
         "conversation_id": "<conversation>",
-        "id": "<id21>",
+        "id": "<id18>",
         "message": {
           "answered_by_id": null,
           "body": "Write the plan",
@@ -1147,11 +1011,11 @@
           "edited_at": null,
           "expires_at": null,
           "hidden_at": null,
-          "id": "<id21>",
+          "id": "<id18>",
           "in_reply_to": null,
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id22>@<id4>",
+          "origin_id": "<id19>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "bot:ops",
@@ -1189,8 +1053,8 @@
         "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
-        "job_id": "<id21>",
-        "message_id": "<id21>",
+        "job_id": "<id18>",
+        "message_id": "<id18>",
         "run_id": null,
         "seq": 98,
         "state": "queued"
@@ -1203,9 +1067,9 @@
         "actor": "bot:ops",
         "at": "<time>",
         "bot_id": "ops",
-        "conversation_id": "<id16>",
-        "job_id": "<id23>",
-        "message_id": "<id23>",
+        "conversation_id": "<id13>",
+        "job_id": "<id20>",
+        "message_id": "<id20>",
         "run_id": null,
         "seq": 106,
         "state": "canceled"
@@ -1222,20 +1086,20 @@
           "last_unread_seq": 7
         },
         "kind": "activity",
-        "message_id": "<id17>",
-        "root_id": "<id16>",
+        "message_id": "<id14>",
+        "root_id": "<id13>",
         "seq": 110,
         "thread": {
           "audience": "task",
-          "id": "<id16>",
+          "id": "<id13>",
           "kind": "task",
           "last_message_at": "<time>",
           "name": "Check the vendor list",
           "parent_id": null,
-          "root_id": "<id16>",
+          "root_id": "<id13>",
           "title": "Check the vendor list"
         },
-        "thread_id": "<id16>",
+        "thread_id": "<id13>",
         "unread": false,
         "unread_count": 0
       },
@@ -1276,7 +1140,7 @@
           },
           "closed_at": null,
           "closed_by_id": null,
-          "conversation_id": "<id16>",
+          "conversation_id": "<id13>",
           "cover": null,
           "created_at": "<time>",
           "done_at": null,
@@ -1338,7 +1202,7 @@
           "updated_at": "<time>",
           "version": 1,
           "visibility": "private",
-          "visit_id": "<id24>"
+          "visit_id": "<id21>"
         },
         "was": {
           "owner": "bot:ops",
@@ -1354,9 +1218,9 @@
         "actor": "bot:ops",
         "at": "<time>",
         "kind": "bot_status",
-        "root_id": "<id16>",
+        "root_id": "<id13>",
         "seq": 118,
-        "thread_id": "<id16>"
+        "thread_id": "<id13>"
       },
       "event": "threads",
       "id": "118"
@@ -1366,9 +1230,9 @@
         "actor": "bot:ops",
         "at": "<time>",
         "bot_id": "ops",
-        "conversation_id": "<id16>",
-        "job_id": "<id25>",
-        "message_id": "<id25>",
+        "conversation_id": "<id13>",
+        "job_id": "<id22>",
+        "message_id": "<id22>",
         "run_id": null,
         "seq": 119,
         "state": "canceled"
@@ -1378,12 +1242,12 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
-        "run_id": "<id9>",
+        "run_id": "<id6>",
         "seq": 121,
         "state": "completed"
       },
@@ -1392,13 +1256,13 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
         "message_id": "<chat_message>",
-        "run_id": "<id9>",
+        "run_id": "<id6>",
         "seq": 123,
         "state": "completed"
       },
@@ -1407,7 +1271,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot": "ops",
         "seq": 126,
@@ -1432,14 +1296,14 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "counters": {
           "last_seq": 10,
           "last_unread_seq": 10
         },
         "kind": "activity",
-        "message_id": "<id27>",
+        "message_id": "<id24>",
         "root_id": "<conversation>",
         "seq": 129,
         "thread": {
@@ -1468,7 +1332,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "kind": "attention",
         "root_id": "<conversation>",
@@ -1480,7 +1344,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "count": 1,
         "items": [
@@ -1507,7 +1371,7 @@
               "standing": "Spend $9 on ads for a second test?",
               "who": "human:ana"
             },
-            "id": "<id24>:<pending_ask>",
+            "id": "<id21>:<pending_ask>",
             "kind": "ask",
             "line": "Spend $9 on ads for a second test?",
             "missing": [
@@ -1551,10 +1415,10 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "conversation_id": "<conversation>",
-        "id": "<id27>",
+        "id": "<id24>",
         "message": {
           "answered_by_id": null,
           "body": "Drafted the launch plan.",
@@ -1568,11 +1432,11 @@
           "edited_at": null,
           "expires_at": null,
           "hidden_at": null,
-          "id": "<id27>",
+          "id": "<id24>",
           "in_reply_to": "<chat_message>",
           "kind": "say",
           "legacy_audience": null,
-          "origin_id": "<id28>@<id4>",
+          "origin_id": "<id25>@<id4>",
           "public": 0,
           "read_at": null,
           "recipient_id": "human:ana",
@@ -1582,9 +1446,9 @@
             ],
             "run": {
               "job_id": "<chat_message>",
-              "run_id": "<id9>"
+              "run_id": "<id6>"
             },
-            "turn_id": "<id9>"
+            "turn_id": "<id6>"
           },
           "restricted": 1,
           "revision": 0,
@@ -1613,7 +1477,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "kind": "bot_status",
         "root_id": "<conversation>",
@@ -1625,12 +1489,12 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
-        "run_id": "<id9>",
+        "run_id": "<id6>",
         "seq": 134,
         "state": "completed"
       },
@@ -1639,7 +1503,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "kind": "bot_status",
         "root_id": "<conversation>",
@@ -1651,13 +1515,13 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
         "message_id": "<chat_message>",
-        "run_id": "<id9>",
+        "run_id": "<id6>",
         "seq": 136,
         "state": "completed"
       },
@@ -1666,7 +1530,7 @@
     },
     {
       "data": {
-        "actor": "runner:<id26>",
+        "actor": "runner:<id23>",
         "at": "<time>",
         "bot": "ops",
         "seq": 137,

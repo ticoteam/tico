@@ -550,23 +550,16 @@ def _file_meeting(c, machine, body, uploads, *, fill_empty=False, auth, importer
     )
     if body.title or not existing:
         meta["title"] = body.title or meta.get("title") or "Imported meeting"
-    if body.private is not None and (not existing or not meta.get("reviewed_at") or meta.get("review_state") != "live"):
+    already_approved = existing and bool(meta.get("reviewed_at") and meta.get("review_state") == "live")
+    if body.private is not None and not already_approved:
         meta["private"] = body.private
     if body.audience == "participants" or effective_audience(meta) == "participants":
         # Narrowing is always allowed, even after review, and only a review widens it again (meeting_review.py).
-        # Blocker 11: preserve live participants including `guest:<email>` entries in `audience_emails`.
+        # Named importer participants never widen `audience_emails`; live meeting participants/guests are populated
+        # from `live_meeting_access` on review approval (`meeting_review.py:participants_of`).
         named = {str(e).strip().lower() for e in meta.get("audience_emails") or []} | {(who.email or "").lower()}
-        for item in body.participants or ():
-            val = (item.get("email") if isinstance(item, dict) else item) or ""
-            val_s = str(val).strip().lower()
-            if val_s:
-                named.add(val_s)
-        for p in people or ():
-            em = str(p.get("email") or "").strip().lower()
-            if em:
-                named.add(em)
         meta.update(private=True, audience="participants", audience_emails=sorted(named - {""}))
-    if people or not existing:
+    if (people or not existing) and not already_approved:
         meta.update(participants=people, confirmed_attendees=[p["email"] for p in people if p["email"]])
     if body.media_url or not existing:
         meta["media_url"] = body.media_url

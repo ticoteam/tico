@@ -2450,12 +2450,12 @@ def _taint_sql_granola(store, c, auth, who, principal, statement: str) -> None:
 def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: dict) -> None:
     """Guard S3 + Blocker 7: audit any private tasks or threads disclosed to a `direct_human` caller via `tico sql`.
 
-    Expands derived SQL views (e.g. `human_touches_v`, `human_decisions_weekly`) via `_referenced_base_tables`, does
-    not trust aliased column names alone, and never silently caps audited rows at 200.
+    Expands derived SQL views (e.g. `human_touches_v`, `human_decisions_weekly`) via `_referenced_base_tables`,
+    NEVER lets caller-controlled output column aliases suppress the table-level chain audit, and never caps at 200.
     """
     from . import threads, visibility
 
-    raw_touched, expanded, used_derived_view = _referenced_base_tables(statement, principal.role)
+    _, expanded, _ = _referenced_base_tables(statement, principal.role)
     task_tables = {"tasks", "task_roles", "task_assets", "task_relations", "task_tags", "history_events"}
     conv_tables = {"conversations", "messages", "thread_members", "thread_followers"}
     wants_tasks = bool(expanded & task_tables)
@@ -2463,75 +2463,33 @@ def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: di
     if not (wants_tasks or wants_convs):
         return
 
-    cols = [str(col).lower() for col in result.get("columns") or ()]
-    rows = result.get("rows") or ()
     entries: list[tuple[str, str | None]] = []
     v = visibility.viewer_for(c, auth, principal)
 
     if wants_tasks:
-        id_col = (
-            cols.index("task_id")
-            if "task_id" in cols
-            else (cols.index("id") if "id" in cols and "tasks" in raw_touched and not used_derived_view else None)
-        )
-        matched_direct = False
-        if id_col is not None:
-            cand_ids = list(dict.fromkeys(str(r[id_col]) for r in rows if r[id_col]))
-            for tid in cand_ids:
-                trow = H.task_untagged(c, tid)
-                if trow:
-                    matched_direct = True
-                    if visibility.task_chain_only(c, auth, principal, trow):
-                        entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
-        if id_col is None or (rows and not matched_direct):
-            # Derived view, aggregate, or aliased/non-id projection: audit ALL chain-only private tasks visible to `v`.
-            chain_sql = visibility.task_chain_sql(c, v)
-            if chain_sql != "0":
-                for trow in H._rows(
-                    c.execute(
-                        "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id "
-                        f"FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql})"
-                    )
-                ):
-                    if visibility.task_chain_only(c, auth, principal, trow):
-                        entries.append(("task:" + trow["id"], trow.get("owner_id") or trow.get("requester_id")))
+        chain_sql = visibility.task_chain_sql(c, v)
+        if chain_sql != "0":
+            for trow in H._rows(
+                c.execute(
+                    "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id "
+                    f"FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql})"
+                )
+            ):
+                if visibility.task_chain_only(c, auth, principal, trow):
+                    entries.append(("task:" + trow["id"], trow.get("owner_id") or trow.get("requester_id")))
 
     if wants_convs:
         tv = threads.Viewer(auth, principal)
-        cid_col = (
-            cols.index("conversation_id")
-            if "conversation_id" in cols
-            else (
-                cols.index("thread_id")
-                if "thread_id" in cols
-                else (
-                    cols.index("id")
-                    if "id" in cols and "conversations" in raw_touched and not used_derived_view
-                    else None
+        chain_sql = visibility.thread_chain_sql(c, v, "r")
+        if chain_sql != "0":
+            for crow in H._rows(
+                c.execute(
+                    "SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL "
+                    f"AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql})"
                 )
-            )
-        )
-        matched_direct = False
-        if cid_col is not None:
-            cand_cids = list(dict.fromkeys(str(r[cid_col]) for r in rows if r[cid_col]))
-            for cid in cand_cids:
-                crow = threads.thread_row(c, cid)
-                if crow:
-                    matched_direct = True
-                    if threads.chain_only(c, tv, crow):
-                        root = threads.root_of(c, crow) or crow
-                        entries.append(("thread:" + crow["id"], root.get("owner_id")))
-        if cid_col is None or (rows and not matched_direct):
-            chain_sql = visibility.thread_chain_sql(c, v, "r")
-            if chain_sql != "0":
-                for crow in H._rows(
-                    c.execute(
-                        "SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL "
-                        f"AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql})"
-                    )
-                ):
-                    if threads.chain_only(c, tv, crow):
-                        entries.append(("thread:" + crow["id"], crow.get("owner_id")))
+            ):
+                if threads.chain_only(c, tv, crow):
+                    entries.append(("thread:" + crow["id"], crow.get("owner_id")))
 
     if entries:
         visibility.record_chain_reads(store, c, v, entries)

@@ -547,6 +547,12 @@ def chain_only(c: Any, v: Any, row: Any) -> bool:
         return False
     root = root_of(c, row) or row
     audience = audience_of(root)
+    if audience == "task":
+        tid = row.get("task_id") or root.get("task_id")
+        if not tid:
+            return False
+        trow = H.task_untagged(c, tid)
+        return bool(trow and visibility.task_chain_only(c, v.auth, v.who, trow))
     if audience not in ("personal", "members", "participants"):
         return False
     if audience == "members":
@@ -963,13 +969,13 @@ def can_post(c: Any, v: Any, thread: Any):
             return False
     if audience_of(root) == "meeting":
         return False
-    # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY.
-    if chain_only(c, v, root):
+    # Guard S4/S11 + Blocker 2: org-chart / Owner / Admin chain-only access is strictly READ-ONLY (including task threads).
+    if chain_only(c, v, row):
         return False
-    # Should-fix 6: Group Read `Everyone` does NOT widen posting when Group Write is members-only.
+    # Should-fix 6: Group Write policy governs posting for ALL humans (members & non-members alike) on `team` threads.
     if audience_of(root) == "team" and v.is_person:
         gid = root.get("audience_group_id")
-        if gid and gid not in v.chain(c):
+        if gid:
             from . import teammate_access
 
             try:
@@ -989,7 +995,7 @@ def can_manage(c, v, thread):
         return False
     root = root_of(c, row) or row  # a thread's root is never None
     # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY (never grants manage/audience mutations).
-    if chain_only(c, v, root):
+    if chain_only(c, v, row):
         return False
     if v.is_person and v.admin(c):
         return True

@@ -980,17 +980,12 @@ class _Viewer:
                 if threads.chain_only(self.c, self.reader, row):
                     root = threads.root_of(self.c, row) or row
                     chain_entries.append(("thread:" + cid, root.get("owner_id")))
-                else:
-                    # Blocker 7: SSE messages on `audience='task'` threads whose underlying task is chain-only
-                    # MUST audit the chain read on that task!
-                    root = threads.root_of(self.c, row) or row
-                    tid = row.get("task_id") or root.get("task_id")
-                    if tid:
-                        from . import visibility
-
-                        trow = H.task_untagged(self.c, tid)
-                        if trow and visibility.task_chain_only(self.c, self.auth, self.who, trow):
-                            chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
+                    if threads.audience_of(root) == "task":
+                        tid = row.get("task_id") or root.get("task_id")
+                        if tid:
+                            trow = H.task_untagged(self.c, tid)
+                            if trow:
+                                chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
         if chain_entries:
             from . import visibility
 
@@ -1388,21 +1383,15 @@ def _threads(view, rows, threads_scope=()):
     H.prime_messages(view.c, [ref for refs in activity.values() for ref in refs])
     # The threads whose members lost the viewer: once they can no longer read one, its id alone, so its row leaves.
     dropped = {row["subject_id"] for row in rows if row["kind"] == "members" and row["ref"] == view.who.actor}
+    # Should-fix 2: `tainted` eviction rows name ONLY the actors who held chain/Owner/Admin authority AT TAINT TIME,
+    # so anyone promoted to manager AFTER taint never receives the thread ID on SSE replay.
+    tainted_revoked = {row["subject_id"] for row in rows if row["kind"] == "tainted" and row["ref"] == view.who.actor}
     for (tid, kind, ref), row in last.items():
         if not view.conversation(tid):
             if kind == "members" and tid in dropped:
                 out.append((row, {"thread_id": tid, "kind": "members", "gone": True}))
-            elif kind == "tainted" and view.who.direct_human:
-                # Should-fix 2: signal `gone: True` ONLY to direct-human viewers whose org-chain / Owner / Admin
-                # authority would have read this thread if untainted, so stale headers evict without leaking to peers.
-                from . import visibility
-
-                raw = threads.thread_row(view.c, tid)
-                root = threads.root_of(view.c, raw) if raw else None
-                if root and visibility.thread_chain_readable(
-                    view.c, visibility.viewer_for(view.c, view.auth, view.who), {**root, "personal_tainted": 0}
-                ):
-                    out.append((row, {"thread_id": tid, "kind": "tainted", "gone": True}))
+            elif kind == "tainted" and tid in tainted_revoked and view.who.direct_human:
+                out.append((row, {"thread_id": tid, "kind": "tainted", "gone": True}))
             continue
         found = threads.thread_row(view.c, tid)
         if found is None:

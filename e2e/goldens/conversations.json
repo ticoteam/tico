@@ -34,6 +34,7 @@
           "bot:ops"
         ],
         "path": "/<conversation>/",
+        "personal_tainted": 0,
         "pinned_for_everyone_at": null,
         "retention_days": null,
         "room_key": "ops",
@@ -69,6 +70,7 @@
           "bot:ops"
         ],
         "path": "/<id1>/",
+        "personal_tainted": 0,
         "pinned_for_everyone_at": null,
         "retention_days": null,
         "room_key": null,
@@ -102,6 +104,7 @@
           "human:ana"
         ],
         "path": "/<id2>/",
+        "personal_tainted": 0,
         "pinned_for_everyone_at": null,
         "retention_days": null,
         "room_key": null,
@@ -137,6 +140,7 @@
           "human:ana"
         ],
         "path": "/<id3>/",
+        "personal_tainted": 0,
         "pinned_for_everyone_at": null,
         "retention_days": null,
         "room_key": null,
