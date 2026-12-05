@@ -736,7 +736,7 @@ private temporary files, or use its Gateway connection, even with its relay pass
 owner-only workspace files are made available through the group, and files a Gateway turn creates return to the
 ordinary bot user when it ends. The runner revokes the connection, kills leftover processes and cleans temporary
 files before reusing a user; an incomplete cleanup keeps that user out of the pool until restart. Turns on Claude
-Code, Codex, Gemini CLI, Cursor, Grok and Antigravity still run as `bot`, because their sign-in files are
+Code, Codex and Antigravity still run as `bot`, because their sign-in files are
 owner-only and shared across turns; the tool's chip in **Settings > Computers** says which tools' turns share the bot
 user. They, the runner's own git, watchers and shared base clones retain the existing shared-user boundary
 ([SECURITY.md](../SECURITY.md#bots-on-one-computer-share-a-trust-boundary-on-purpose)). The first start of a volume from an older image

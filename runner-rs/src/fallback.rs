@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn a_named_fallback_compacts_at_its_own_window_and_any_other_hop_at_the_turns() {
         let config = json!({"harness": "claude", "model": "m", "compact_at": 600_000,
-            "fallback": {"harness": "grok", "model": "grok-4.6", "compact_at": 500_000}});
+            "fallback": {"harness": "antigravity", "model": "gemini-4-neon", "compact_at": 500_000}});
         let named = configured(&config).unwrap();
         assert_eq!(compact_at(&config, &named), json!(500_000));
         let company = Hop {
@@ -748,8 +748,7 @@ mod tests {
         };
         assert_eq!(compact_at(&config, &other), json!(600_000));
         // An older server sends no window on the fallback: the turn's.
-        let older =
-            json!({"compact_at": 400_000, "fallback": {"harness": "grok", "model": "grok-4.6"}});
+        let older = json!({"compact_at": 400_000, "fallback": {"harness": "antigravity", "model": "gemini-4-neon"}});
         assert_eq!(
             compact_at(&older, &configured(&older).unwrap()),
             json!(400_000)
@@ -906,13 +905,6 @@ mod tests {
                 .harness,
             "pi"
         );
-        assert!(default_choice(
-            &config,
-            &[json!({"runtime": "gemini", "model": "g"})],
-            &env,
-            |_| true
-        )
-        .is_none());
     }
 
     #[test]
@@ -1135,8 +1127,8 @@ mod tests {
 
     #[test]
     fn a_bots_own_key_is_never_kept_as_a_login_another_bot_shares() {
-        // Gemini CLI and pi sign in with each bot's own key: one bot's spent key says nothing about another's.
-        assert_eq!((login("pi", None), login("gemini", None)), (None, None));
+        // pi signs in with each bot's own key: one bot's spent key says nothing about another's.
+        assert_eq!(login("pi", None), None);
         let now = crate::util::epoch_s();
         let profile =
             crate::profiles::Profile::new("limit-test-key", "/tmp/acme-profiles/key", false);

@@ -180,12 +180,8 @@ def test_the_lifetimes_are_the_documented_ones_and_are_read_per_harness(chat, mo
     assert T.CACHE_LIFETIME == {
         "claude": 300,
         "codex": 300,
-        "gemini": 300,
         "antigravity": 300,
-        "grok": 300,
         "pi": 300,
-        "cursor": 300,
-        "copilot": 300,
     }
     api, _, _, _, usage = chat
     usage(15_000, 12_000, 600)

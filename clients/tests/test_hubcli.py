@@ -700,7 +700,7 @@ class AgainstAStub(unittest.TestCase):
             "child",
             "T1",
             "--check-model",
-            "grok",
+            "antigravity",
             "--role",
             "review",
             "--title",
@@ -713,7 +713,7 @@ class AgainstAStub(unittest.TestCase):
         posted = next(b for m, p, _, b in Stub.seen if m == "POST" and p == "/api/v2/tasks")
         self.assertEqual(
             (posted["owner"], posted["check_model"], posted["check_role"], posted["parent"]),
-            ("bot:assistant", "grok", "review", "T1"),
+            ("bot:assistant", "antigravity", "review", "T1"),
         )
         self.assertEqual(posted["message"], "https://github.com/ticoteam/tico/pull/700")
         # With no value, the server picks the company's check model.

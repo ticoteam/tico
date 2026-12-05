@@ -877,7 +877,7 @@ def test_a_company_subscription_to_verify_asks_its_owner_and_ends_when_a_turn_on
 
 
 def test_a_check_refused_for_verification_ends_its_card_when_a_check_on_that_login_works(api):
-    from backend.tests.helpers.check_models import GROK, finish, parent_turn
+    from backend.tests.helpers.check_models import NEON, finish, parent_turn
     from backend.tests.helpers.check_models import heartbeat as check_heartbeat
 
     machine, parent, turn = parent_turn(api)
@@ -888,7 +888,7 @@ def test_a_check_refused_for_verification_ends_its_card_when_a_check_on_that_log
             "owner": "ops",
             "title": "Review PR 700 with another model",
             "body": "https://github.com/ticoteam/tico/pull/700",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "check_role": "review",
             "parent": parent["id"],
         },
@@ -897,12 +897,12 @@ def test_a_check_refused_for_verification_ends_its_card_when_a_check_on_that_log
     finish(api, machine, turn)
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    verify_refused(api, machine, check, runtime="grok")
+    verify_refused(api, machine, check, runtime="antigravity")
     [card] = cards(api, sub)
-    assert card["key"] == f"verify:{machine['runner_id']}:grok:_default"
+    assert card["key"] == f"verify:{machine['runner_id']}:antigravity:_default"
     post(api, f"tasks/{sub['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
     check_heartbeat(api, machine)  # the refusal marked that login refused until the computer reports it again
     again = next_turn(api, machine)
     assert again["task"]["id"] == sub["id"]
-    finish(api, machine, again, GROK)
+    finish(api, machine, again, NEON)
     assert [c["status"] for c in cards(api, sub)] == ["fixed"]

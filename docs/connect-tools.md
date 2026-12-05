@@ -66,13 +66,11 @@ only by a person in Tools.
 |---|---|---|
 | Claude Code | http and sse | `--mcp-config`, next to Tico's own `hub` server; the harness expands `${VAR}` itself |
 | Codex | http only | `mcp_servers` config for the thread; `Authorization: Bearer ${VAR}` becomes `bearer_token_env_var`, `${VAR}` alone becomes `env_http_headers`, other shapes are filled in for the thread |
-| Gemini CLI | http and sse | `mcpServers` in the bot's own settings file, with `${VAR}` left for the CLI to expand |
-| Grok Build | http and sse | ACP `session/new`, headers filled in for that session |
-| Cursor, Antigravity, pi | no | they read MCP servers only from a config file in the operator's home, or have none, so the operator's own servers would reach every bot; the bot's readiness shows a warning naming the tool |
+| Antigravity, pi | no | they read MCP servers only from a config file in the operator's home, or have none, so the operator's own servers would reach every bot; the bot's readiness shows a warning naming the tool |
 
 A bot's turn gets the `hub` server, its granted MCP tools, the servers its `bot.yaml` declares and its repository's own `.mcp.json` (Claude Code),
-not the computer operator's own (`~/.claude.json`, plugins, claude.ai connectors, `~/.codex/config.toml`). Grok still loads
-servers in the operator's `~/.grok/config.toml` and plugins; Cursor reads `~/.cursor/mcp.json`; Antigravity its user config.
+not the computer operator's own (`~/.claude.json`, plugins, claude.ai connectors, `~/.codex/config.toml`). Antigravity
+still reads its user config.
 
 ### When the vendor's server needs OAuth
 

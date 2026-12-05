@@ -2,7 +2,7 @@
 """A stand-in for every model CLI, for test_isolation_docker.py: mounted as each harness's executable.
 
 /fake/spec.json, written by the test from runner-rs/harnesses/*.toml, says per executable which wire format it speaks
-(the manifest's `host`, or ACP for one with `protocol = "acp"`), what `--version` prints and how its sign-in check is answered. A turn speaks just enough
+(the manifest's `host`), what `--version` prints and how its sign-in check is answered. A turn speaks just enough
 of that format for the runner to finish it, and its final answer is `probe <json>`: what bot code could do from
 where the runner started it (its user and capabilities, whether it reaches the runner's registration, state and
 legacy secrets, and a commit and pull in its working tree as itself).
@@ -246,41 +246,11 @@ def pi():
         say({"type": "agent_settled", "aborted": False})
 
 
-def acp():
-    # A CLI on the generic ACP host (a manifest with protocol = "acp": Gemini, Cursor, Grok), as
-    # runner-rs/src/hosts/acp_host.rs drives it: `session/new` or `session/load`, then `session/prompt`.
-    session, cwd = "sess-" + uuid.uuid4().hex[:8], None
-    for msg in lines():
-        method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
-        if rid is None or method is None:
-            continue
-        if method in ("session/new", "session/load"):
-            cwd = params.get("cwd") or cwd  # ACP names the working folder per session, not per process
-            session = params.get("sessionId") or session  # a loaded session keeps its id
-            say({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": session} if method == "session/new" else None})
-        elif method == "session/prompt":
-            text = probe(cwd)
-            say(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {
-                        "sessionId": params.get("sessionId") or session,
-                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
-                    },
-                }
-            )
-            say({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        else:
-            say({"jsonrpc": "2.0", "id": rid, "result": {}})
-
-
 TURNS = {
     "codex": codex,
     "claude": claude,
     "antigravity": antigravity,
     "pi": pi,
-    "acp": acp,
 }
 
 
@@ -298,7 +268,7 @@ def main():
         return
     if args[:1] == ["models"]:
         return
-    TURNS["acp" if SPEC.get("protocol") == "acp" else SPEC["host"]]()
+    TURNS[SPEC["host"]]()
 
 
 main()

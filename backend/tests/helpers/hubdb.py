@@ -18,7 +18,7 @@ EMPLOYEES = {
         "dir": "/tmp/emp-coo",
     },
     "cmo": {"display_name": "CMO", "status": "active", "host": "keeper", "runtime": "codex"},
-    "seo": {"display_name": "SEO", "status": "active", "runtime": "grok"},
+    "seo": {"display_name": "SEO", "status": "active", "runtime": "antigravity"},
     "analytics": {"display_name": "Analytics", "status": "active"},
     "legal": {"display_name": "Legal", "status": "active"},
     "game": {"display_name": "Project Game", "status": "planned"},

@@ -611,7 +611,6 @@ async fn start(command: Command, config: config::Config) -> i32 {
         isolation::adopt_store(
             &[".codex", ".claude", ".claude.json", ".gemini", ".config"].map(|p| home.join(p)),
         );
-        hosts::grok::hand_login_to_bot();
         // Subscription profiles made before their homes were the bot user's, or by `profile add` without isolation.
         for profile in profiles::configured(&config.data) {
             if let Err(e) = profiles::hand_to_bot(&profile) {

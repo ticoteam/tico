@@ -99,22 +99,27 @@ def test_one_runner_cannot_report_on_or_read_anothers_requests(api):
 
 def test_the_owners_on_off_per_harness_is_kept_per_computer_and_handed_to_its_runner(api):
     r, other = runner(api), online(api)
-    beat(api, r, codex=HARNESS, grok={**HARNESS, "name": "Grok Build", "runtime": "grok", "installed": False})
+    beat(
+        api,
+        r,
+        codex=HARNESS,
+        antigravity={**HARNESS, "name": "Antigravity", "runtime": "antigravity", "installed": False},
+    )
     assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {}
     choose = lambda harness, enabled, **kw: post(
         api, f"computers/{r['runner_id']}/harness-choices", {"harness": harness, "enabled": enabled}, **kw
     )
-    choose("grok", True, token="ben-test", expected=403)
+    choose("antigravity", True, token="ben-test", expected=403)
     choose("nothing", True, expected=404)  # a harness the computer never reported
     for loose in ("yes", "off", 1, 0, None):  # a real true/false only, never "off" read as off
-        choose("grok", loose, expected=422)
-    assert choose("grok", True)["enabled"] is True
+        choose("antigravity", loose, expected=422)
+    assert choose("antigravity", True)["enabled"] is True
     choose("codex", False)
-    choose("grok", False)
-    assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {"grok": False, "codex": False}
+    choose("antigravity", False)
+    assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {"antigravity": False, "codex": False}
     assert get(api, "runner-harness-actions", token=other["token"])["choices"] == {}
     machine = next(m for m in get(api, "operations")["machines"] if m["id"] == r["runner_id"])
-    assert machine["harness_choices"] == {"grok": False, "codex": False}
+    assert machine["harness_choices"] == {"antigravity": False, "codex": False}
     assert [e["actor"] for e in events(api, "runner.harness.off")] == ["human:ana", "human:ana"]
 
 
@@ -133,7 +138,7 @@ def machine(api, r):
 def test_what_a_bot_there_runs_on_its_fallback_included_cannot_be_turned_off(api):
     from backend.store import encode
 
-    company(api, enabled=["openai", "google", "xai"], runtime="codex", model="gpt-6-sol")
+    company(api, enabled=["openai", "moonshot", "google"], runtime="codex", model="gpt-6-sol")
     r = runner(api)
     assign(api, r, "cpo")
     # A branch bot: its fallback is its original's (shared_bots.follow), as the runner reads it.
@@ -143,8 +148,8 @@ def test_what_a_bot_there_runs_on_its_fallback_included_cannot_be_turned_off(api
             'finance',
             {
                 'name': 'finance',
-                'fallback': {'harness': 'gemini', 'model': 'gemini-3-pro'},
-                'task_model': {'harness': 'grok', 'runtime': 'grok', 'model': 'grok-4.6'},
+                'fallback': {'harness': 'pi', 'model': 'kimi-k3'},
+                'task_model': {'harness': 'antigravity', 'runtime': 'antigravity', 'model': 'gemini-4-neon'},
             },
         )
         BS.write(c, 'cpo', {'name': 'cpo', 'shared_from': 'finance'})
@@ -152,20 +157,20 @@ def test_what_a_bot_there_runs_on_its_fallback_included_cannot_be_turned_off(api
         api,
         r,
         codex=HARNESS,
-        **{"gemini-cli": {**HARNESS, "name": "Gemini CLI", "runtime": "gemini"}},
-        grok={**HARNESS, "name": "Grok Build", "runtime": "grok"},
+        pi={**HARNESS, "name": "pi", "runtime": "pi"},
+        antigravity={**HARNESS, "name": "Antigravity", "runtime": "antigravity"},
     )
     choose = lambda harness, enabled, **kw: post(
         api, f"computers/{r['runner_id']}/harness-choices", {"harness": harness, "enabled": enabled}, **kw
     )
     choose("codex", False, expected=409)  # the bot's own
-    choose("gemini-cli", False, expected=409)  # its fallback
-    assert choose("gemini-cli", True)["enabled"] is True
-    choose("grok", False, expected=409)  # its inherited task model
-    assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {"gemini-cli": True}
+    choose("pi", False, expected=409)  # its fallback
+    assert choose("pi", True)["enabled"] is True
+    choose("antigravity", False, expected=409)  # its inherited task model
+    assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {"pi": True}
     # All three are required installs; only the primary is needed for the computer to be ready (tasks can fall back).
     assert (machine(api, r)["bot_runtimes"], machine(api, r)["needed_runtimes"]) == (
-        ["codex", "gemini", "grok"],
+        ["antigravity", "codex", "pi"],
         ["codex"],
     )
     assert machine(api, runner(api))["bot_runtimes"] == []
@@ -173,22 +178,22 @@ def test_what_a_bot_there_runs_on_its_fallback_included_cannot_be_turned_off(api
 
 def test_a_computer_with_no_bots_needs_only_the_one_default_it_installs(api):
     # No company default: the runner installs one runtime (config default_runtime), not every enabled provider's.
-    company(api, enabled=["xai", "openai"], runtime="", model="")
+    company(api, enabled=["google", "openai"], runtime="", model="")
     r = runner(api)
     with api.app.state.store.transaction() as c:
         c.execute("DELETE FROM assignments WHERE runner_id=?", (r["runner_id"],))  # the first computer's built-in bots
-    assert get(api, "config")["default_runtime"] == "codex"
+    assert get(api, "config")["default_runtime"] == "antigravity"
+    assert machine(api, r)["needed_runtimes"] == ["antigravity"]
+    company(api, enabled=["openai"], runtime="codex", model="gpt-6-sol")
     assert machine(api, r)["needed_runtimes"] == ["codex"]
-    company(api, enabled=["xai"], runtime="grok", model="grok-5")
-    assert machine(api, r)["needed_runtimes"] == ["grok"]
     company(api, enabled=[], runtime="", model="")
     assert machine(api, r)["needed_runtimes"] == []
     # With a bot, what it runs on: here the company's first provider's.
-    company(api, enabled=["xai", "openai"], runtime="", model="")
+    company(api, enabled=["google", "openai"], runtime="", model="")
     with api.app.state.store.transaction() as c:
         BS.write(c, "cpo", {"name": "cpo"})
     assign(api, r, "cpo")
-    assert machine(api, r)["needed_runtimes"] == ["grok"]
+    assert machine(api, r)["needed_runtimes"] == ["antigravity"]
 
 
 def test_a_move_to_a_computer_without_the_harness_is_not_refused_it_installs_there(api):

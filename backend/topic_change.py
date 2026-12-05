@@ -67,23 +67,13 @@ CACHE_LIFETIME = {
     # hour"; extended retention is longer. https://developers.openai.com/api/docs/guides/prompt-caching
     "codex": 300,
     # Fallback: Google's caching page gives no lifetime for implicit caching
-    # (https://ai.google.dev/gemini-api/docs/caching); OpenRouter's guide reports Gemini's implicit cache lives
-    # "on average 3-5 minutes, but will vary".
-    "gemini": WARM_SECONDS,
-    # Fallback: Antigravity runs Gemini models on the same Google caching, which gives no lifetime.
+    # (https://ai.google.dev/gemini-api/docs/caching), and Antigravity runs Gemini models on it; OpenRouter's guide
+    # reports Gemini's implicit cache lives "on average 3-5 minutes, but will vary".
     "antigravity": WARM_SECONDS,
-    # Fallback: xAI's models page prices cached input but gives no lifetime (https://docs.x.ai/docs/models). The value
-    # does not matter today: the runner's Grok host reports no cached tokens, so its sessions always read cold.
-    "grok": WARM_SECONDS,
     # Fallback: OpenRouter documents each upstream's own expiry, not one of its own (Anthropic 5 minutes by default,
     # Gemini explicit writes 5 minutes, several upstreams none).
     # https://openrouter.ai/docs/guides/best-practices/prompt-caching
     "pi": WARM_SECONDS,
-    # Fallback: Cursor's docs price cache reads per model but give no lifetime (https://cursor.com/docs).
-    "cursor": WARM_SECONDS,
-    # Fallback: Copilot routes to several vendors' models and documents no cache lifetime; its ACP prompt answer
-    # reports no usage, so its sessions always read cold.
-    "copilot": WARM_SECONDS,
 }
 # The least share of the last turn's input read from the cache for the session to count as warm.
 WARM_SHARE = 0.5

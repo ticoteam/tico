@@ -1,5 +1,5 @@
 """The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
-with fake `claude`, `codex`, `gemini`, `agy`, `pi`, `cursor-agent`, `grok` and `copilot` executables first on PATH
+with fake `claude`, `codex`, `agy` and `pi` executables first on PATH
 (runner_support/tests/conformance/). Every scenario runs on every harness, and checks the result through the server: the claim, the streamed events, the completion and its Idempotency-Keys, granted
 credentials and their redaction, session resume, and recovery after the runner is killed mid-turn.
 
@@ -90,7 +90,7 @@ def test_task_model_fallback_runs_in_a_side_session_from_the_checkpoint_and_keep
     from backend.tests.helpers.check_models import company
     from backend.tests.helpers.task_models import set_task_model
 
-    company(api, "anthropic", "xai")
+    company(api, "anthropic", "google")
     computer.start()
     task = post(api, "tasks", {"owner": "ops", "title": "Follow the Acme release", "body": "Keep the release ready."})
 
@@ -105,14 +105,14 @@ def test_task_model_fallback_runs_in_a_side_session_from_the_checkpoint_and_keep
     completed(1)
     old = next(c for c in computer.prompts() if c["harness"] == "claude")
     old_thread = old["argv"][old["argv"].index("--session-id") + 1]
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6"})
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
     post(api, "chat/ops", {"text": "Continue on the task model.", "refs": {"task": task["id"]}})
-    grok = completed(2)
-    assert grok["ran_on"]["task_model"]["source"] == "task"
-    assert "grok-4.6" in grok["ran_on"]["task_model"]["note"]
-    assert computer.prompts()[-1]["harness"] == "grok"
+    agy = completed(2)
+    assert agy["ran_on"]["task_model"]["source"] == "task"
+    assert "gemini-4-neon" in agy["ran_on"]["task_model"]["note"]
+    assert computer.prompts()[-1]["harness"] == "antigravity"
     # Only synthetic fixture state: represent the checkpoint left by the task-model turn, then make it unavailable.
-    checkpoint = "The Grok turn verified Acme build 42; continue with its release checklist."
+    checkpoint = "The Antigravity turn verified Acme build 42; continue with its release checklist."
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE tasks SET checkpoint=?,checkpoint_at=?,checkpoint_blocked=0 WHERE id=?",
@@ -159,7 +159,7 @@ def test_returning_task_model_receives_the_completed_fallback_checkpoint(api, co
     from backend.tests.helpers.check_models import company
     from backend.tests.helpers.task_models import set_task_model
 
-    company(api, "anthropic", "xai")
+    company(api, "anthropic", "google")
     computer.start()
     task = post(api, "tasks", {"owner": "ops", "title": "Continue the Acme release", "body": "Keep the release ready."})
 
@@ -172,12 +172,12 @@ def test_returning_task_model_receives_the_completed_fallback_checkpoint(api, co
         return get(api, f"tasks/{task['id']}")["runs"][0]
 
     completed(1)
-    set_task_model(api, {"harness": "grok", "model": "grok-4.6"})
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
     post(api, "chat/ops", {"text": "Continue on the task model.", "refs": {"task": task["id"]}})
     assert completed(2)["ran_on"]["task_model"]["source"] == "task"
-    grok = computer.prompts()[-1]
-    assert grok["harness"] == "grok"
-    older = "Grok verified Acme build 42; the release checklist is still pending."
+    agy = computer.prompts()[-1]
+    assert agy["harness"] == "antigravity"
+    older = "Antigravity verified Acme build 42; the release checklist is still pending."
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET checkpoint=?,checkpoint_at=? WHERE id=?", (older, H.now(), task["id"]))
 
@@ -189,14 +189,13 @@ def test_returning_task_model_receives_the_completed_fallback_checkpoint(api, co
         latest = c.execute("SELECT checkpoint,checkpoint_at FROM tasks WHERE id=?", (task["id"],)).fetchone()
     assert work in latest["checkpoint"] and older not in latest["checkpoint"]
 
-    company(api, "anthropic", "xai")
+    company(api, "anthropic", "google")
     post(api, "chat/ops", {"text": "Resume on the recovered task model.", "refs": {"task": task["id"]}})
     recovered = completed(4)["ran_on"]
     assert recovered["task_model"]["source"] == "task"
     final = computer.prompts()[-1]
-    assert final["harness"] == "grok"
-    assert final["session"] == grok["session"], "normal same-runtime resume should be preserved"
-    assert any(c.get("method") == "session/load" and c.get("session") == grok["session"] for c in computer.calls())
+    assert final["harness"] == "antigravity"
+    assert final["conversation"] == agy["conversation"], "normal same-runtime resume should be preserved"
     assert (
         f"Where this task stood after its last turn ({latest['checkpoint_at']}):\n{latest['checkpoint']}"
         in final["prompt"]
@@ -212,12 +211,10 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     attempt = computer.attempts()[-1]
     assert attempt["state"] == "completed" and attempt["result"]["outcome"] == "completed"
     kinds = [e["kind"] for e in computer.events(attempt["id"])]
-    # Grok Build, cursor-agent and Copilot report no token usage over ACP.
     assert "message" in kinds and "delta" in kinds
     assert {f"started:{attempt['id']}", f"complete:{attempt['id']}"} <= computer.keys()
-    if computer.harness not in ("grok", "cursor", "copilot"):
-        usage = attempt["result"].get("usage") or {}
-        assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
+    usage = attempt["result"].get("usage") or {}
+    assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
 
     # The same thread's next turn resumes its session, told only what is new; another person's private thread has its own.
     same = post(api, "chat/ops", {"text": "And one more thing"})
@@ -229,7 +226,7 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     # Only this harness's own calls: the runner's background Codex usage read logs to the same file at any moment.
     calls = (
         computer.prompts()
-        if computer.harness in ("claude", "pi", "cursor", "grok", "gemini", "copilot")
+        if computer.harness in ("claude", "pi")
         else [c for c in computer.calls() if c["harness"] == computer.harness]
     )
     if computer.harness == "claude":
@@ -250,46 +247,6 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert len(calls) == 3 and named[0] == named[1] != named[2]
         assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
         assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
-    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
-        # On the generic ACP host the next turn loads the session the first made; another thread has its own.
-        assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
-        assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
-        if computer.harness == "grok":
-            # A tool permission Grok asks for is allowed once, never always: an always outlives the turn.
-            assert calls[0]["permission"] == {"outcome": "selected", "optionId": "once"}
-            # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
-            assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
-            models = [
-                (c["session"], c["model"], c["effort"])
-                for c in computer.calls()
-                if c.get("method") == "session/set_model"
-            ]
-            assert (calls[0]["session"], "grok-4.6", "high") in models and (
-                calls[2]["session"],
-                "grok-4.6",
-                "high",
-            ) in models
-            inits = [c for c in computer.calls() if c.get("method") == "initialize"]
-            assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
-        elif computer.harness == "gemini":
-            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "gemini-3.8-flash"
-        elif computer.harness == "copilot":
-            # The registry's `copilot --acp`, on Copilot's own auto model, with no built-in MCP servers or history sync.
-            assert calls[0]["argv"] == [
-                "--acp",
-                "--model",
-                "auto",
-                "--no-auto-update",
-                "--disable-builtin-mcps",
-                "--sync-session=off",
-            ]
-            env = calls[0]["env"]
-            assert (env["COPILOT_AUTO_UPDATE"], env["COPILOT_DISABLE_LOGIN_SHELL_ENV"]) == ("false", "1")
-            # The bot's own token and its own Copilot home, never the operator's ~/.copilot.
-            assert env["COPILOT_GITHUB_TOKEN"] == GRANTED_KEYS["copilot"][2]
-            assert env["COPILOT_HOME"].endswith("/copilot/ops") and "/.copilot" not in env["COPILOT_HOME"]
-        else:
-            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
     else:
         # The follow-up is the next turn in the app-server kept for the thread (no resume); another thread starts its own.
         starts = [c["method"] for c in calls if c.get("method") in ("thread/start", "thread/resume")]
@@ -489,10 +446,6 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
         # A new epoch is a new thread: its turn begins a conversation of its own, not a resume of the old.
         assert calls[1]["conversation"] == calls[0]["conversation"] != calls[-1]["conversation"]
         assert calls[-1]["resumed"] is None
-    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
-        # On the generic ACP host the new epoch's turn is on a new session, never a load of the old one.
-        assert calls[-1]["session"] == third != calls[0]["session"]
-        assert not any(c.get("method") == "session/load" and c["session"] == third for c in computer.calls())
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -556,7 +509,7 @@ def test_one_persons_clear_starts_their_chat_anew_and_leaves_another_persons_cha
         assert [c["method"] for c in starts] == ["thread/start", "thread/start", "thread/start"]
 
 
-@pytest.mark.parametrize("harness", ["gemini", "antigravity"])
+@pytest.mark.parametrize("harness", ["antigravity"])
 def test_a_second_message_resumes_the_session(api, computer):
     computer.start()
     first = post(api, "chat/ops", {"text": "reply with the word ok"})
@@ -579,51 +532,18 @@ def test_a_second_message_resumes_the_session(api, computer):
     calls = computer.prompts()
     tokens = {a["id"]: a for a in computer.attempts()}
     assert [a["result"]["outcome"] for a in tokens.values()] == ["completed", "completed"]
-    if computer.harness == "antigravity":
-        # The second turn goes on in the agy kept for the thread, reading its own attempt's token, with its own usage.
-        assert calls[1]["pid"] == calls[0]["pid"] and calls[1]["conversation"] == calls[0]["conversation"]
-        assert calls[0]["token"] and calls[1]["token"] and calls[0]["token"] != calls[1]["token"]
-        assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
-        assert "reply with the word ok" not in calls[1]["prompt"] and "and once more" in calls[1]["prompt"]
-    else:
-        # The second turn loads the ACP session the first made, in the bot's own Gemini home and settings.
-        assert calls[1]["session"] == calls[0]["session"]
-        assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
-        assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
-        assert calls[0]["env"]["GEMINI_API_KEY"] == "gemini-synthetic-fixture-key-5531"
-        settings = json.loads(Path(calls[0]["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
-        assert settings["security"]["auth"]["selectedType"] == "gemini-api-key"
-
-
-@pytest.mark.parametrize("harness", ["grok"])
-def test_a_grok_key_grant_runs_without_a_computer_subscription(api, computer):
-    from backend.readiness import can_run
-    from backend.tests.helpers.credentials import create, setup
-
-    setup(api)
-    secret = "grok-synthetic-granted-key-408"
-    key = create(api, name="Grok API", env="XAI_API_KEY", secret=secret)
-    post(api, f"credentials/{key['id']}/grants", {"subject": "bot:ops"})
-    auth = Path(computer.env["HOME"]) / ".grok/auth.json"
-    auth.unlink()
-    computer.start()
-    with api.app.state.store.read() as c:
-        assert can_run(c, "ops", "grok")["can_run"] is True
-        # Another bot's grant cannot authorize a bot without the key.
-        assert can_run(c, "writer", "grok", runner=computer.registration["runner_id"])["can_run"] is False
-    message = post(api, "chat/ops", {"text": "Use the Grok API key"})
-    until(lambda: reply_to(api, message["conversation_id"]), "the key-only Grok reply")
-    until(lambda: computer.attempts()[-1]["result"], "the key-only Grok completion")
-    assert computer.attempts()[-1]["result"]["outcome"] == "completed"
-    assert computer.prompts()[-1]["env"]["XAI_API_KEY"] == secret
-    assert not auth.exists()
+    # The second turn goes on in the agy kept for the thread, reading its own attempt's token, with its own usage.
+    assert calls[1]["pid"] == calls[0]["pid"] and calls[1]["conversation"] == calls[0]["conversation"]
+    assert calls[0]["token"] and calls[1]["token"] and calls[0]["token"] != calls[1]["token"]
+    assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
+    assert "reply with the word ok" not in calls[1]["prompt"] and "and once more" in calls[1]["prompt"]
 
 
 def test_a_granted_credential_reaches_the_turn_and_never_the_transcript(api, computer):
     from backend.tests.helpers.credentials import create, setup
 
     if computer.harness not in GRANTED_KEYS:
-        setup(api)  # the gemini and pi Computers set the vault up for their keys
+        setup(api)  # the pi Computer sets the vault up for its key
     secret = create(api, name="Acme API", env="ACME_API_KEY", secret=SECRET)
     post(api, f"credentials/{secret['id']}/grants", {"subject": "bot:ops"})
     computer.start()
@@ -1472,23 +1392,6 @@ def test_a_runner_whose_github_fetch_hangs_still_sends_its_first_heartbeat(api, 
         assert not release.exists()
     finally:
         release.touch()
-
-
-@pytest.mark.parametrize("harness", ["grok"])
-def test_a_grok_turn_gets_only_its_declared_mcp_servers_never_the_operators(api, computer):
-    # Grok would load the operator's servers from ~/.claude.json, ~/.cursor/mcp.json and the xAI account: all off.
-    computer.start()
-    msg = post(api, "chat/ops", {"text": "Please answer locally"})
-    until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
-    env = computer.prompts()[-1]["env"]
-    assert {
-        k: env[k] for k in ("GROK_CLAUDE_MCPS_ENABLED", "GROK_CURSOR_MCPS_ENABLED", "GROK_MANAGED_MCPS_ENABLED")
-    } == {
-        "GROK_CLAUDE_MCPS_ENABLED": "false",
-        "GROK_CURSOR_MCPS_ENABLED": "false",
-        "GROK_MANAGED_MCPS_ENABLED": "false",
-    }
-    assert [c["mcpServers"] for c in computer.calls() if c.get("method") == "session/new"] == [[]]
 
 
 # What Cloudflare's bot protection refuses before a request reaches Tico: no user agent, or a library's default one.

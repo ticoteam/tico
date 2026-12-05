@@ -24,7 +24,7 @@ documentation: some require renewed human consent. In order:
 
 For route 1 the server is a tool in Tools: Tools → Add → MCP server (its address, then a pasted token or its sign-in), and the
 bot gets a level on it (`tico tool level <tool> <bot> read`). That grant is all the bot needs: Tico passes the server to Claude
-Code, Codex, Gemini CLI and Grok Build in its next run, with no `bot.yaml` entry. Cursor, Antigravity and pi cannot take it, so
+Code and Codex in its next run, with no `bot.yaml` entry. Antigravity and pi cannot take it, so
 if the bot runs on one, say so and offer to move it or use route 2. Only a server Tools cannot hold (an older `sse` one) is
 declared in bot.yaml instead (`tico tool add <bot> <service> --can read --env <VARIABLE> --mcp-url <address> --transport sse
 --header 'Authorization: Bearer ${VARIABLE}'`, with `${VARIABLE}` written literally, never the value), and its key is stored and

@@ -562,7 +562,7 @@ tab: every tool the bot uses, with its details. It is how a human learns what a 
   on the computer. A computer running an older runner shows the model and repository only.
 - **An MCP server** shows as `mcp` with its host. The runner makes one cheap request to it (an MCP `initialize`, a few
   seconds at most) and the tool's status says reachable, auth failed or unreachable. A harness that cannot take MCP servers
-  (Cursor, Antigravity, pi) gives the bot a readiness warning naming the tool.
+  (Antigravity, pi) gives the bot a readiness warning naming the tool.
 - **The icon** is the service's logo when Tico bundles one (GitHub, Slack, Gmail, Google Drive and
   Calendar, PostHog, MongoDB, PostgreSQL, MySQL, OpenAI, Anthropic, Notion, Linear, Stripe, AWS,
   Cloudflare, Zoom) and the first two letters of the name in a tinted circle for everything else.
@@ -622,12 +622,11 @@ there the tool shows "Credential missing on <computer>".
 
 Levers set in **Settings → Bots**, not in the repository:
 
-- **Harness**: which CLI performs the run (`openai` / Codex, `claude`, `gemini`, `antigravity`,
-  `grok`, `cursor` / Cursor Agent, `pi`). A harness whose provider is off still
-  shows in the picker, greyed out, with where to turn it on. **Model**: the latest model in that family (Sol, Astra, Grok 4.6, Gemini Flash,
+- **Harness**: which CLI performs the run (`openai` / Codex, `claude`, `antigravity`, `pi`). A harness whose provider is off still
+  shows in the picker, greyed out, with where to turn it on. **Model**: the latest model in that family (Sol, Astra, Gemini 4 Neon,
   Claude Opus 5.5, Claude Fable 5.2). While the [Tico AI Gateway](ai-gateway.md) is connected, the harness list
   also offers **Tico AI Gateway**: instead of a model list it shows Level, Fast and Version,
-  with the model underneath and its price on one line. Search the picker: `grok` shows `grok/grok 4.6` at every
+  with the model underneath and its price on one line. Search the picker: `neon` shows `google/gemini 4 neon` at every
   effort; `sol` shows `openai/gpt 5.6 sol`. The same levers set the built-in Agent Ops bot: it may
   run on any harness and model here, limited in practice to the providers the company enabled
   and what its computer is signed in to.

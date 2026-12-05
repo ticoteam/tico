@@ -68,7 +68,7 @@ def test_a_gpt_reviewer_of_an_opus_build_gets_the_companys_gpt_check_model(api):
                 encode(
                     {
                         "revision": 1,
-                        "enabled": ["anthropic", "openai", "xai"],
+                        "enabled": ["anthropic", "openai", "google"],
                         "runtime": "claude",
                         "model": "claude-opus-5-5",
                         "check_models": ["codex:gpt-6.2-sol"],
@@ -97,9 +97,9 @@ def test_a_gpt_reviewer_of_an_opus_build_gets_the_companys_gpt_check_model(api):
 
     review = file("review", "Second review: PR 700")
     assert tuple(check_row(api, review["id"])) == ("codex", "gpt-6.2-sol", "review")
-    # A check of the bot's own work still counts its own runs: GPT and Claude both wrote it, so Grok checks it.
+    # A check of the bot's own work still counts its own runs: GPT and Claude both wrote it, so Antigravity checks it.
     check = file("check", "Check my own part")
-    assert tuple(check_row(api, check["id"]))[:2] == ("grok", "grok-4.6")
+    assert tuple(check_row(api, check["id"]))[:2] == ("antigravity", "gemini-4-neon")
 
 
 def history_note(api, task_id):
@@ -150,7 +150,7 @@ def test_a_review_on_the_check_model_skips_the_builder_not_the_reviewer(api):
                 encode(
                     {
                         "revision": 1,
-                        "enabled": ["anthropic", "openai", "xai"],
+                        "enabled": ["anthropic", "openai", "google"],
                         "runtime": "claude",
                         "model": "claude-sonnet-5-5",
                         "check_models": ["codex:gpt-6.2-sol"],

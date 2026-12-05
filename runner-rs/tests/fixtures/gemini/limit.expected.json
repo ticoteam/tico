@@ -1,9 +1,0 @@
-[
-  {
-    "kind": "turn_failed",
-    "class": "usage_limit",
-    "capacity": true,
-    "error": "[API Error: UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash]",
-    "limit": true
-  }
-]

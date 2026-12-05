@@ -3,12 +3,22 @@ task's own run and a routine's Bot turn step each keep their own size from the s
 The fallback's is lowered to fit the fallback model's window; a run's and a step's are the turn's, and the bot's own
 window stays as it was."""
 
+import pytest
+
 from backend import bot_settings as BS
+from backend import providers
 from backend.tests.helpers.api import claim, get, post  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.task_models import ops_on_sonnet, revision
 
 SIZES = [100_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 600_000, 700_000, 800_000, 900_000, 1_000_000]
-GROK = {"harness": "grok", "model": "grok-4.6", "effort": "low"}  # a 500k window
+NEON = {"harness": "antigravity", "model": "gemini-4-neon", "effort": "low"}
+
+
+@pytest.fixture
+def small_window(monkeypatch):
+    """Gemini 4 Neon held to a 500k window: every current model takes 1M, the largest size, so only a smaller window
+    shows a fallback's size lowered to fit."""
+    monkeypatch.setitem(providers.MODEL_BY_ID["gemini-4-neon"], "context_tokens", 500_000)
 
 
 def set_fallback(api, fallback, expected=200):
@@ -41,32 +51,32 @@ def refused_naming_the_sizes(answer):
 # ------------------------------------------------------------------------------------------------------- fallback
 
 
-def test_a_fallback_keeps_its_own_window_and_a_size_off_the_list_is_refused(api):
+def test_a_fallback_keeps_its_own_window_and_a_size_off_the_list_is_refused(api, small_window):
     ops_on_sonnet(api)
-    assert set_fallback(api, {**GROK, "compact_at": 300_000})["fallback"]["compact_at"] == 300_000
+    assert set_fallback(api, {**NEON, "compact_at": 300_000})["fallback"]["compact_at"] == 300_000
     assert saved_fallback(api)["compact_at"] == 300_000
-    refused_naming_the_sizes(set_fallback(api, {**GROK, "compact_at": 350_000}, expected=422))
+    refused_naming_the_sizes(set_fallback(api, {**NEON, "compact_at": 350_000}, expected=422))
     assert saved_fallback(api)["compact_at"] == 300_000
     # Changing only its window is a change, and leaving it out is "Same as bot" again.
-    set_fallback(api, {**GROK, "compact_at": 200_000})
+    set_fallback(api, {**NEON, "compact_at": 200_000})
     assert saved_fallback(api)["compact_at"] == 200_000
-    set_fallback(api, GROK)
+    set_fallback(api, NEON)
     assert saved_fallback(api).get("compact_at") is None
 
 
-def test_a_fallback_on_same_as_bot_takes_the_bots_window_lowered_to_fit_its_model(api):
+def test_a_fallback_on_same_as_bot_takes_the_bots_window_lowered_to_fit_its_model(api, small_window):
     machine = ops_on_sonnet(api)
     set_compact_at(api, 600_000)
-    set_fallback(api, GROK)
+    set_fallback(api, NEON)
     turn = chat_turn(api, machine)
     assert turn["config"]["compact_at"] == 600_000
-    # grok 4.6 holds 500k: the largest size that fits it.
+    # Gemini 4 Neon holds 500k here: the largest size that fits it.
     assert turn["config"]["fallback"]["compact_at"] == 500_000
 
 
-def test_a_fallbacks_own_window_is_what_its_turn_compacts_at(api):
+def test_a_fallbacks_own_window_is_what_its_turn_compacts_at(api, small_window):
     machine = ops_on_sonnet(api)
-    set_fallback(api, {**GROK, "compact_at": 150_000})
+    set_fallback(api, {**NEON, "compact_at": 150_000})
     turn = chat_turn(api, machine)
     assert turn["config"]["fallback"]["compact_at"] == 150_000
     assert turn["config"]["compact_at"] == 300_000  # the bot's own, Sonnet's default, unchanged

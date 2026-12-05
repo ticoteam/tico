@@ -166,8 +166,8 @@ queued mail and books calendars ([Message bots](mail.md#how-tico-hears-new-mail)
 `tico-connectors` job from a computer that still has one.
 
 Logs are `~/.config/tico/logs/tico-{bot,close-calls,importers}.log`. The runner makes outbound
-HTTPS calls only; nothing listens on the Mac. Model subscriptions (Codex, Claude, Gemini, Grok
-Build) are signed in on the Mac and never leave it. Bot Credentials are stored as keys in
+HTTPS calls only; nothing listens on the Mac. Model subscriptions (Codex, Claude,
+Antigravity) are signed in on the Mac and never leave it. Bot Credentials are stored as keys in
 **Tools** (the **Keys** filter), granted to each bot and delivered only for its run. Existing own files,
 `_shared.env` and declared profiles migrate into grants on upgrade; new runs do not load those files.
 Model API keys stored in Tico are separate from local subscription logins.
@@ -435,8 +435,7 @@ person's private Assistant DM) and
 reports `fallback` as that harness, which **Settings → History → Runs** shows beside the model. A named fallback on the same
 login as the spent one is skipped (it would hit the same limit). While automatic fallback is enabled, the turn goes to the company's other providers as
 described below.
-Tico is seeded with Gemini CLI as its fallback from Antigravity, so a usage limit uses
-a stored `GEMINI_API_KEY` Credential granted to the bot. **None** in a bot's fallback picker (History shows *None (fail)*) means no named hop: the bot still takes
+**None** in a bot's fallback picker (History shows *None (fail)*) means no named hop: the bot still takes
 the company's automatic hop below when that is on and one is ready.
 
 A bot with no fallback of its own, or whose named fallback is another model on the same login (that fallback is skipped
@@ -567,7 +566,7 @@ says so once per computer and tool, e.g. "Team box's default Codex login is out 
 it completes or the reset time passes ([Check health](health-monitor.md), `default_login_limited`).
 
 The company's **check model** (`check_models` on `/api/v2/providers`) is what review and check subtasks run on when they name no model: an ordered list such as
-`grok, codex`, each entry a runtime or `runtime:model`. The other enabled providers follow it, in their order. The
+`antigravity, codex`, each entry a runtime or `runtime:model`. The other enabled providers follow it, in their order. The
 pick is the first from a provider other than the one the work was written on; with none that can run, it runs on
 the author's own provider and the task's history says so. Another provider is preferred, never required. An entry whose provider is off or whose model is retired is skipped, and a
 runtime alone follows its provider's current model. `check_order` in the same view is the order in effect.

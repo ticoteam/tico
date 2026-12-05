@@ -1782,7 +1782,7 @@ def reveal(request: Request, cid: str, deps: Injected):
 def runtime(
     request: Request,
     deps: Injected,
-    subscription_runtime: Literal["claude", "codex", "cursor"] | None = None,
+    subscription_runtime: Literal["claude", "codex"] | None = None,
 ):
     store = deps.store
     vault = _services(request).vault
