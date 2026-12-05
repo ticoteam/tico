@@ -473,12 +473,6 @@ def _ok(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | N
     if answer and answer["answer"] == "no":
         notes = (answer.get("notes") or "").strip()
         return Standing(requirement, NOT_MET, task.get("owner_id"), f"Sent back: {notes}" if notes else "Sent back")
-    from . import validate_gate
-
-    if validate_gate.is_stage(task.get("stage_id")):
-        held = validate_gate.held(conn, task, requirement)  # a bot's OK reaches the person with a passed page only
-        if held:
-            return held
     return Standing(requirement, WAITING, person, what)
 
 
@@ -1066,15 +1060,7 @@ def jev_gates(requirement: Row) -> bool:
     """Whether the decision model's not met sends a page back to its owner: everywhere but a Spec a person approves,
     where it only shows the person the part that is missing (`_page`)."""
     oks_anyway = bool(named(requirement) or people_only(requirement))
-    return not (oks_anyway and (document_of(requirement) == "Spec" or _check_of(requirement) == "spec"))
-
-
-def _check_of(requirement: Row) -> str | None:
-    """Which of Jev's shipped checks a page requirement's rubric is (pipeline_judges.check_of), or None."""
-    from . import pipeline_judges as PJ
-
-    settings: Row = requirement.get("settings") or {}
-    return PJ.check_of(settings.get("rubric") or "")
+    return not (oks_anyway and document_of(requirement) == "Spec")
 
 
 def last_sent_back(

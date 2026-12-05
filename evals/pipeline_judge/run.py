@@ -21,10 +21,8 @@ acceptance criteria (and a long one with none). A case may be `allow_unsure` (me
 unsure answer on it is left out of the bar's counts (live-c-fixes-2-v2, a pre-release page whose reviews are of an
 earlier commit than its checks). No customer data belongs in cases.json.
 
-Each case is one call per model, through the server's judge_once: a case whose rubric is one of the four checks is
-asked its parts and scored on the verdict the server gives (each part on that check's bar in pipeline_judges.BARS); any
-other is one yes/no question, met at 0.75 or more, not_met at 0.2 or less (MET_AT, NOT_MET_AT), and unsure between (the
-engine's rule: unsure passes the call up to a person and never passes the work). A call that raises is retried once after RETRY_WAIT_S
+Each case is one call per model, through the server's judge_once: every rubric is one yes/no question, met at 0.75 or
+more, not_met at 0.2 or less (MET_AT, NOT_MET_AT), and unsure between (the engine's rule: unsure passes the call up to a person and never passes the work). A call that raises is retried once after RETRY_WAIT_S
 seconds; a call that fails twice is an error and fails the bar. Per model the report gives accuracy, false "met" count
 (a met verdict where the label says not_met or unsure: it must be 0 to pass), the unsure rate, the retries, cost, p50
 and p95 latency; it is written as JSON and a markdown table into --out (evals/pipeline_judge/results by default).
@@ -43,7 +41,6 @@ import sys
 import time
 from pathlib import Path
 
-from backend import pipeline_judges as P
 from backend.pipeline_judges import MET_AT, NOT_MET_AT
 from clients import judge as J
 
@@ -105,16 +102,9 @@ def chosen(cases, only):
     return [c for c in cases if any(c["id"] == n or (n.endswith("*") and c["id"].startswith(n[:-1])) for n in names)]
 
 
-def check_of(case):
-    """Which of the four checks (pipeline_judges.CHECKS) a case's rubric is, or None for a rubric of a company's own."""
-    return P.check_of((case.get("requirement") or {}).get("rubric"))
-
-
-def verdict(p, check=None):
-    """met, not_met or unsure for p on `check`'s own bar in pipeline_judges.BARS (read at each call, so the eval always
-    scores on the bars the server uses); a rubric that is none of the four checks keeps the default MET_AT, NOT_MET_AT."""
-    met_at, not_met_at = P.BARS.get(check, (MET_AT, NOT_MET_AT)) if check else (MET_AT, NOT_MET_AT)
-    return "met" if p >= met_at else "not_met" if p <= not_met_at else "unsure"
+def verdict(p):
+    """met, not_met or unsure for p on the server's bar (MET_AT, NOT_MET_AT)."""
+    return "met" if p >= MET_AT else "not_met" if p <= NOT_MET_AT else "unsure"
 
 
 def percentile(values, q):
@@ -151,7 +141,7 @@ def score(name, judge, cases, pause=time.sleep, clock=time.monotonic):
                 # pause, so a case that timed out twice still counts in the p95.
                 # p 0.5 only stands in for the report: the verdict is unsure on every bar, never banded.
                 p, cost, ms, said = 0.5, 0.0, spent + round((clock() - retried) * 1000), ["unsure"]
-        got = said[0] if said else verdict(p, check_of(case))
+        got = said[0] if said else verdict(p)
         rows.append(
             {
                 "id": case["id"],

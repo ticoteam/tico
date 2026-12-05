@@ -20,7 +20,6 @@ engine's modules reach back to hubdb and the store.
 
 import functools
 import json
-import re
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Concatenate, NoReturn, ParamSpec, TypeVar, cast
@@ -796,7 +795,7 @@ def _may(
     sent_back = bool(answer) and (answer or {}).get("answer") == "no"
     if kind == "ok" and not standing.met and not sent_back and asked:
         if standing.state == R.WAITING and not R.outside(standing.on):
-            out += ["ok", "no"]  # not while it is held on Jev or back with the owner (validate_gate.held)
+            out += ["ok", "no"]  # not while it is held on Jev or back with the owner
     # A page is answered once Jev has looked: by whom it waits on, or any person when it names nobody (answers).
     # A page naming several approvers is any one of theirs (waiting_on.asked_of).
     if kind == "page" and standing.state == R.WAITING and not R.outside(standing.on):
@@ -836,16 +835,6 @@ def _page_of(conn: "sqlite3.Connection", visit_id: str, requirement: Row) -> Row
     return page
 
 
-def _page_checks(conn: "sqlite3.Connection", ref: object) -> list[str]:
-    """The check rows (page_verdicts.checks_of) of a `page:<id>[@<version>]` ref, [] for any other ref."""
-    from . import page_verdicts
-
-    found = re.fullmatch(r"page:([A-Za-z0-9_-]+)(?:@([0-9]{1,9}))?", str(ref or ""))
-    if not found:
-        return []
-    return page_verdicts.checks_of(conn, found.group(1), int(found.group(2)) if found.group(2) else None)
-
-
 def earlier_page(conn: "sqlite3.Connection", task_id: str, visit_id: str, requirement: Row) -> Row | None:
     """What a stage's OK that names nothing to show shows instead (#3784): the page that counted last on an earlier
     visit of its task (the QA page at OK release), {file_id, version, ref, stage_id, stage, source}, or None. Only for
@@ -863,7 +852,6 @@ def earlier_page(conn: "sqlite3.Connection", task_id: str, visit_id: str, requir
     ref = f"page:{found['file_id']}@{int(found['version'])}"
     stage_id = str(found["stage_id"])
     stage = str((E.stage(conn, stage_id) or {}).get("name") or stage_id)
-    checks = _page_checks(conn, ref)
     return {
         "file_id": found["file_id"],
         "version": int(found["version"]),
@@ -871,7 +859,6 @@ def earlier_page(conn: "sqlite3.Connection", task_id: str, visit_id: str, requir
         "stage_id": stage_id,
         "stage": stage,
         "source": [ref],
-        **({"checks": checks} if checks else {}),
     }
 
 
@@ -963,7 +950,6 @@ def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str
     from . import read_cache
     from . import task_engine as E
     from . import task_relations
-    from . import task_requirements as R
     from . import waiting_on as W
 
     TR: Any = task_relations
@@ -978,16 +964,6 @@ def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str
         for key, found in _keyed(conn, sql, unread).items():
             values.setdefault((sql, key), found)
     E.prime_stages(conn, [str(row["pipeline_id"]) for row in rows.values() if row.get("pipeline_id")])
-    # The check rows of the page each OK shows (`_page_checks`), from the requirements W.prime read.
-    from . import page_verdicts
-
-    firsts: list[object] = []
-    for row in rows.values():
-        for requirement in R.for_visit(conn, row["visit"]) if row.get("visit") else []:
-            shows: list[object] = requirement.get("shows") or []
-            if requirement["kind"] == "ok" and shows:
-                firsts.append(shows[0])
-    page_verdicts.prime_checks(conn, firsts)
     TR.prime_ancestry(conn, ids)
     if viewer:
         _h().prime_task_delegated(conn, ids, viewer)
@@ -1148,8 +1124,6 @@ def _leave_entry(
     shows: list[Any] = [] if private else asked["shows"]
     # An OK that names nothing to show: the task's page from an earlier stage, for its parties alone.
     earlier = None if private else earlier_page(conn, task_id, row["visit"]["id"], requirement)
-    # An OK that shows a page first (Validate's): what Jev passed on that page, as its check rows.
-    checks = _page_checks(conn, shows[0]) if requirement["kind"] == "ok" and not page and shows else []
     approval = _approval_of(row, standing, page)
     return {
         "requirement_id": requirement["id"],
@@ -1165,7 +1139,6 @@ def _leave_entry(
         **({"source": shows} if shows else {}),
         **({"page": page} if page else {}),
         **({"earlier": earlier} if earlier else {}),
-        **({"checks": checks} if checks else {}),
         **({"approval": approval} if approval else {}),
         "answer": _answer_view(conn, task_id, answer, private) if answer else None,
         "may": _may(conn, row, standing, answer, str(viewer), works) if viewer else [],

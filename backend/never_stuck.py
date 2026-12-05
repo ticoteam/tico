@@ -543,7 +543,7 @@ _OWN_SNOOZES = (
     "SELECT t.id FROM tasks t JOIN snoozes z ON z.task_id = t.id AND z.ended_at IS NULL AND z.by_id = t.owner_id "
     "JOIN stages s ON s.id = t.stage_id "
     "WHERE t.pipeline_id IS NOT NULL AND t.status='open' AND s.kind='work' AND s.by_hand=0 "
-    "AND z.wait_thread_id IS NULL AND t.owner_id LIKE 'bot:%' ORDER BY z.created_at, z.id"
+    "AND z.wait_thread_id IS NULL AND z.filed = 0 AND t.owner_id LIKE 'bot:%' ORDER BY z.created_at, z.id"
 )
 
 

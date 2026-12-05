@@ -20,7 +20,6 @@ from backend import pipeline_settings as PS
 from backend import stage_rules as SR
 from backend import task_engine as E
 from backend import task_requirements as R
-from backend import validate_gate as G
 from backend.item_sources import github as F
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -337,10 +336,6 @@ def test_a_person_adds_engineering_then_product_beside_features_and_features_can
     with pytest.raises(H.Refused, match="The company has Engineering already"):
         PS.add_preset(c, ANA, "engineering", "engineering-2", "Engineering 2", "EE")
     assert _made(c) == []
-    # Validate there sends Not validated back to In development, which files new Engineering work.
-    row = H.task_create(c, ANA, "Saved carts", PITCH, OWNER, pipeline="decide", lint=False)
-    E.move(c, row["id"], "product-validate-2", ANA, "On")
-    assert G.back_to(c, row["id"]) == "product-in-development"
 
 
 def test_product_added_beside_features_files_into_engineering_whatever_its_id(c):
@@ -547,16 +542,6 @@ def test_an_old_merged_pr_does_not_meet_pr_open_in_build(c):
     _link_pr(c, task["id"], 8, "c" * 40)
     _push(c, 8, "c" * 40)
     assert all(s.requirement.get("condition") != "pr_open" for s in R.unmet(c, E.task(c, task["id"])))
-
-
-def test_not_validated_sends_the_task_back_to_build_in_the_same_task(c):
-    _features(c)
-    _past_merge(c)
-    task = _task(c, stage=G.STAGE)
-    assert G.back_to(c, task["id"]) == "product-build"
-    moved = G.not_validated(c, task["id"], ANA, "The cart is gone after a day.")
-    assert (moved["stage_id"], moved["owner_id"]) == ("product-build", OWNER)
-    assert not c.execute("SELECT 1 FROM links WHERE from_task_id=?", (task["id"],)).fetchone(), "nothing is filed"
 
 
 def test_a_company_that_started_without_owner_on_the_team_gets_it_at_its_next_start(c):

@@ -20,7 +20,6 @@ Every function takes the caller's open write transaction and never commits, exce
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -83,19 +82,8 @@ def key_now(conn: "sqlite3.Connection", page: Row, requirement: Row | None = Non
 
 
 def context_now(conn: "sqlite3.Connection", judged: Row, rubric: str) -> Row:
-    """What a pin is judged against beside its rubric, now: the context it was attached with, and for Tico's QA check
-    the recorded reviews by reference as they are now (qa_review_evidence.refs, task #6060), so a QA page attached
-    before them, or judged against an older Review page or second review, is judged again. Read once a snapshot."""
-    from . import qa_review_evidence as QE
-    from . import read_cache
-
-    context: Row = dict(judged.get("context") or {})
-    task_id = context.get("task")
-    if task_id and QE.judged(rubric):
-        context["recorded_reviews"] = read_cache.value(
-            conn, ("qa_review_refs", str(task_id)), lambda: QE.refs(conn, str(task_id))
-        )
-    return context
+    """What a pin is judged against beside its rubric, now: the context it was attached with."""
+    return dict(judged.get("context") or {})
 
 
 def _fingerprint(conn: "sqlite3.Connection", rubric: str) -> str:
@@ -181,72 +169,6 @@ def prime(conn: "sqlite3.Connection", keys: Iterable[tuple[str, int, str]]) -> N
         found[(str(row["file_id"]), int(row["version"]), str(row["rubric_hash"]))] = row
     for key in wanted:
         values.setdefault((GET_SQL, *key), found.get(key))
-
-
-# Each page's versions Jev passed, with the page requirement each counted for: newest version first, then the newest
-# verdict. Only a pass under the key its pin is judged under now (`key_now`) counts: an old pass is never shown as
-# passing parts its check gained since. `checks_of` reads one page; `prime_checks` reads many together.
-PASSED = (
-    "SELECT p.file_id, p.version, p.requirement_id, p.judged_against, v.rubric_hash AS passed_under "
-    "FROM requirement_pages p JOIN page_verdicts v ON v.file_id = p.file_id AND v.version = p.version "
-    "WHERE p.file_id IN (SELECT value FROM json_each(?)) AND v.verdict='met' ORDER BY p.version DESC, v.updated_at DESC"
-)
-
-
-def _shown(conn: "sqlite3.Connection", page: Row) -> str:
-    """The rubric whose parts a pass shows: the one the pin was attached against; for a pin that kept none (from before
-    pins kept it), its requirement's rubric, as before."""
-    from . import task_requirements as R
-
-    rubric = str(json.loads(page.get("judged_against") or "{}").get("rubric") or "")
-    if rubric:
-        return rubric
-    requirement: Row = R.get(conn, str(page["requirement_id"])) or {}
-    settings: Row = requirement.get("settings") or {}
-    return str(settings.get("rubric") or "")
-
-
-def _passed(conn: "sqlite3.Connection", file_ids: list[str]) -> dict[str, list[tuple[int, str]]]:
-    """Each page's (version, the rubric its pass was judged by), as PASSED orders them."""
-    out: dict[str, list[tuple[int, str]]] = {fid: [] for fid in file_ids}
-    if file_ids:
-        cursor = conn.execute(PASSED, (json.dumps(file_ids),))
-        names = [d[0] for d in cursor.description]
-        for found in cursor.fetchall():
-            page = dict(zip(names, found, strict=True))
-            if key_now(conn, page) == page["passed_under"]:
-                out[str(page["file_id"])].append((int(page["version"]), _shown(conn, page)))
-    return out
-
-
-def prime_checks(conn: "sqlite3.Connection", refs: Iterable[object]) -> None:
-    """Read what Jev passed on the pages of many `page:<id>[@<version>]` refs together, for the `checks_of` that follow
-    in this snapshot (Needs you shows an OK's check rows for each OK on it). Without a read snapshot it reads nothing."""
-    from . import read_cache
-
-    values = read_cache.cache(conn)
-    if values is None:
-        return
-    ids = {
-        m.group(1) for m in (re.fullmatch(r"page:([A-Za-z0-9_-]+)(?:@[0-9]{1,9})?", str(r or "")) for r in refs) if m
-    }
-    for fid, found in _passed(conn, sorted(i for i in ids if (PASSED, i) not in values)).items():
-        values.setdefault((PASSED, fid), found)
-
-
-def checks_of(conn: "sqlite3.Connection", file_id: str, version: int | None = None) -> list[str]:
-    """The check rows of a page version (its newest, with no version) that Jev passed: one short line per part of the
-    check it was judged by (pipeline_judges.CHECKS, `Part.found`). An OK that shows the page lists them under its
-    question; [] when no verdict on it passed, or its check is a company's own."""
-    from . import pipeline_judges as PJ
-    from . import read_cache
-
-    passed = read_cache.value(conn, (PASSED, file_id), lambda: _passed(conn, [file_id])[file_id], shared=True)
-    # The rubric the pass was judged by, not the requirement's as it is now: a requirement edited to another check
-    # since never shows parts this pass was not asked.
-    rubric = next((said for at, said in passed if version is None or at == int(version)), None)
-    check = PJ.check_of(rubric) if rubric is not None else None
-    return [part.found for part in PJ.CHECKS[check] if part.found] if check else []
 
 
 def _due(row: Row, now: str) -> str:
@@ -437,12 +359,6 @@ def _job(conn: "sqlite3.Connection", row: Row, page: Row) -> tuple[Row, Row]:
     )
     rubric = _rubric(conn, page, requirement)
     fingerprint = _fingerprint(conn, rubric)
-    # Jev reads the recorded reviews themselves beside a QA page (task #6060); the key holds them by reference.
-    context = context_now(conn, judged, rubric)
-    if "recorded_reviews" in context:
-        from . import qa_review_evidence as QE
-
-        judged = {**judged, "context": {**context, "recorded_reviews": QE.shown(conn, str(page["task_id"]))}}
     links = conn.execute(
         "SELECT repo, number, detail FROM task_links WHERE task_id=? AND kind='pr' AND repo IS NOT NULL "
         "AND number IS NOT NULL ORDER BY created_at, id",

@@ -173,18 +173,6 @@ def test_an_answer_taken_back_does_not_end_the_ask(drafts, time_machine):
     assert view(drafts, "SELECT answers, median_s FROM ask_answer_weekly") == [{"answers": 1, "median_s": 3 * 3600}]
 
 
-def test_an_ask_added_in_product_validate_is_left_out_by_its_visits_stage(drafts, time_machine):
-    """There an agent's OK waits for its page to pass before it is asked: its ask's time is not when it was added."""
-    with drafts.transaction() as c:
-        X.pipeline(c, "product", "Product", ({"name": "Validate", "owner": "assignee", "requirements": []},))
-        held = X.new_task(c, ANA, "Validate the launch", "product", assignee=BUILDER)["id"]
-        assert E.task(c, held)["visit"]["stage_id"] == "product-validate"
-        asked = X.ok_ask(c, held, BUILDER, "ana", "OK it?")["requirement_id"]
-        time_machine.shift(timedelta(hours=1))
-        H._task_event(c, held, ANA, "answer", None, "ok", None, data={"requirement": asked, "answer_id": "a-held"})
-    assert view(drafts, "SELECT * FROM ask_answer_weekly") == []
-
-
 def test_a_new_page_for_the_ask_asks_again_and_only_stored_oks_and_pages_count(drafts, time_machine):
     """Ana sends a page back and OKs the replacement in the same visit: two decisions, one repeat. An ok or no on
     something that is no stored OK or page (an old structured question's reply, a requirement of another kind) is not a

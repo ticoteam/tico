@@ -379,11 +379,13 @@ def test_every_verdict_carries_a_reason_even_when_the_model_gives_none(tmp_path)
     assert set(said) == {"met", "unsure", "not_met"}
     assert said == {
         "met": 'Meets "Shows the page live".',
-        "unsure": 'Can\'t tell if it meets "Shows the page live". Can\'t tell if it meets: "The link opens the page"',
-        "not_met": 'Doesn\'t meet "Shows the page live". Not met: "The link opens the page"',
+        "unsure": 'Can\'t tell if it meets "Shows the page live".',
+        "not_met": 'Doesn\'t meet "Shows the page live".',
     }
-    kept = P.judge_once(c, REQ, ATTACHMENT, settings=settings, engine=_engine(0.5, reason="No scope line"))
-    assert kept["reason"] == "No scope line", "a model's own reason is kept"
+    said = P.judge_once(c, REQ, ATTACHMENT, settings=settings, engine=_engine(0.5, reason="Quoted: secret plan"))
+    assert said["reason"] == 'Can\'t tell if it meets "Shows the page live".', (
+        "a model's own words never reach a reason"
+    )
 
 
 def test_no_evidence_is_not_met_even_over_the_cap(tmp_path, monkeypatch):
@@ -425,303 +427,73 @@ def test_the_judge_is_shown_what_a_page_is_judged_against():
     assert "context" not in P._state(REQ, _work_fields())["work"]
 
 
-# ----------------------------------------------------------------------------- checks asked in parts (task #351)
-def _parts_engine(ps, asked=None, read=None):
-    """Jev answering each part question (`part_<key>`) with ps[key] (0.95 when not named), and the page line its answer
-    rests on (P.READ) with `read`, as live_engine reads it."""
+def _answering(p, asked=None, extra=None):
+    """The model answering the `met` question at p, as live_engine reads it; `extra` answers any other question a
+    company's copy of the set adds."""
 
     def ask(model, state, questions, label):
         if asked is not None:
             asked.append(questions)
-        answers = {qid: {"noul": ps.get(qid.removeprefix("part_"), 0.95)} for qid in questions if qid != P.READ}
-        if read is not None and P.READ in questions:
-            answers[P.READ] = {"choice": read, "confidence": 0.9}
-        return P._read({"answers": answers, "model": "tico-decide-low"}, list(questions), model)
+        answers = {qid: dict(extra or {"noul": p}) for qid in questions if qid != "met"}
+        answers["met"] = {"noul": p}
+        return P._read({"answers": answers, "model": "tico-decide-low"}, "met", model)
 
     return ask
 
 
-def _spec_req():
+def test_a_preset_rubric_and_a_teams_own_are_asked_the_same_one_question():
+    """Every rubric is judged the same way: the one `met` question, never a preset's own parts. A refusal names the
+    requirement and never repeats the page: the person it goes to may not be able to read it."""
     from backend import pipeline_settings as PS
 
-    return {"id": "req-spec", "name": "Spec page", "rubric": PS.SPEC_RUBRIC, "pipeline_id": None}
-
-
-def test_a_spec_with_no_out_of_scope_list_is_not_met_and_says_so_in_one_line():
-    asked = []
-    result = P.judge_once(None, _spec_req(), ATTACHMENT, engine=_parts_engine({"out_of_scope": 0.05}, asked))
-    assert (result["verdict"], result["reason"]) == ("not_met", "No out-of-scope list found.")
-    (questions,) = asked
-    assert sorted(questions) == ["part_criteria", "part_goal", "part_in_scope", "part_out_of_scope"], "one call"
-    assert "what the work leaves out" in questions["part_out_of_scope"]["instructions"]
-    assert all(q["type"] == "noul" for q in questions.values())
-
-
-def test_the_verdict_comes_from_the_parts_and_names_at_most_three():
-    req = _spec_req()
-    every = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({}))
-    assert every["verdict"] == "met"
-    unsure = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"criteria": 0.4}))
-    assert (unsure["verdict"], unsure["reason"]) == ("unsure", "Can't tell if the acceptance criteria can be checked.")
-    # A no outweighs a can't tell, and each missing part is named, three at most.
-    mixed = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"criteria": 0.4, "goal": 0.1}))
-    assert (mixed["verdict"], mixed["reason"]) == ("not_met", "No goal found.")
-    nothing = P.judge_once(
-        None,
-        req,
-        ATTACHMENT,
-        engine=_parts_engine(dict.fromkeys(("goal", "in_scope", "out_of_scope", "criteria"), 0.0)),
-    )
-    assert nothing["reason"] == "No goal found. No in-scope list found. No out-of-scope list found."
-
-
-def test_each_shipped_check_is_asked_as_its_parts_now_and_as_it_read_before():
-    from backend import pipeline_settings as PS
-
-    assert P.check_of(PS.SPEC_RUBRIC) == "spec" and P.check_of(PS.LEGACY_REVIEW_RUBRIC) == "review"
-    assert P.check_of(PS.REVIEW_RUBRIC) == "two_reviews", "the one Review stage's two reviews are asked as parts"
-    for before in (
-        PS._REVIEW_RUBRIC_BEFORE_BUILDER,
-        PS._REVIEW_RUBRIC_BEFORE_DESCRIPTION,
-        PS._REVIEW_RUBRIC_BEFORE_NO_BLOCKERS,
-    ):
-        assert P.check_of(before) == "two_reviews", "and its earlier texts too"
-    assert P.check_of(PS.QA_RUBRIC) == "qa" and P.check_of(PS.VALIDATE_RUBRIC) == "validate"
-    assert P.check_of(PS.EARLIER["product-spec/page/rubric"][0]) == "spec", "an unedited older line is the same check"
-    assert P.check_of("  " + PS.SPEC_RUBRIC.replace(" ", "\n", 3)) == "spec", "spacing does not matter"
-    assert P.check_of(REQ["rubric"]) is None, "a company's own rubric is asked whole"
-    assert [len(P.CHECKS[c]) for c in ("spec", "review", "two_reviews", "qa", "validate")] == [4, 3, 6, 8, 3]
-    assert P.check_of(PS._QA_RUBRIC_FOUR) == "qa", "the four-part QA line before task #389 is asked the same parts"
-    assert set(P.BARS) == set(P.CHECKS), "every check has its bar, in one place"
-    req = {"id": "r", "name": "Checked in production", "rubric": PS.VALIDATE_RUBRIC}
-    result = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"version": 0.35}))
-    assert (result["verdict"], result["reason"]) == ("unsure", "Can't tell if the version production runs is named.")
-
-
-REVIEW_TEXT = (
-    "Review 1 by GPT-6.1 Terra at d34ae47.\nWhat I read: the diff and its tests.\n"
-    "Second opinion: tico-medium-1.0 reviewed d34ae47; its maker was not reported.\n"
-    "issue (blocking): backend/x.py:12 drops the last line, so the parser fails."
-)
-
-
-def test_a_good_review_page_is_met_on_its_parts_and_one_review_alone_is_told_it_lacks_the_second():
-    """Task #3451: Tico's Review bar (two reviews on one page) is asked as its five calibrated parts, each yes at 0.5 and
-    no at 0.4 (BARS, from the eval on Nov 18 to 25's pages), not whole at 0.75, where no page passed. A page with every
-    part is met by itself; a page with one review is not met and told only that the second is missing, not also that
-    the two models don't differ."""
-    from backend import pipeline_settings as PS
-
-    req = {"id": "r", "name": "Review page", "rubric": PS.REVIEW_RUBRIC}
-    page = {**ATTACHMENT, "text": REVIEW_TEXT}
-    asked = []
-    good = P.judge_once(None, req, page, engine=_parts_engine(dict.fromkeys(("two", "commit", "findings"), 0.6), asked))
-    assert sorted(asked[-1]) == sorted(f"part_{part.key}" for part in P.CHECKS["two_reviews"]), "only the parts"
-    assert (good["verdict"], good["reason"]) == ("met", "Every part is there."), "0.6 is a yes on the 0.5 bar"
-    one = P.judge_once(None, req, page, engine=_parts_engine({"two": 0.05, "maker": 0.05}))
-    assert (one["verdict"], one["reason"]) == ("not_met", "No second review that names its model.")
-    old = P.judge_once(None, req, page, engine=_parts_engine({"commit": 0.1}))
-    assert (old["verdict"], old["reason"]) == ("not_met", "A review doesn't name the PR's newest commit.")
-    assert all(part.found for part in P.CHECKS["two_reviews"]), "a passed page's OK lists each part found"
-
-
-# The Engineering pipeline's Review bar as Tico Team runs it since Nov 26 (settings v22, Chris's builder rule on #2913).
-LIVE_REVIEW_BAR = (
-    "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names "
-    "the model that built the change: the second review's model is by a different maker than the builder's (it may "
-    "share a maker with the first review), and say what each checked. Give each real defect its own finding with "
-    "file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline "
-    "it breaks. Skip style nits and diff summaries. Say when there are no findings."
-)
-
-
-def test_the_live_review_bar_with_the_builder_rule_is_asked_as_five_parts_one_of_them_the_builders_maker():
-    """Task #3970: since the builder rule went into Engineering's Review bar, the check did not know the text and asked
-    it whole (8 of 12 pages unsure). It is Tico's Review bar now, asked as its five parts, whose reason names a part,
-    and the part that said the two reviews' models differ asks the builder's maker instead."""
-    req = {"id": "r", "name": "Review page", "rubric": LIVE_REVIEW_BAR}
-    page = {**ATTACHMENT, "text": REVIEW_TEXT}
-    assert P.check_of(LIVE_REVIEW_BAR) == "two_reviews"
-    asked = []
-    good = P.judge_once(None, req, page, engine=_parts_engine({}, asked))
-    assert sorted(asked[-1]) == sorted(
-        ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings"]
-    )
-    assert (good["verdict"], good["reason"]) == ("met", "Every part is there.")
-    maker = asked[-1]["part_maker"]["instructions"]
-    assert "model that built the change" in maker and "different maker" in maker, maker
-    hedged = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.45}))
-    assert hedged["verdict"] == "unsure" and "builder" in hedged["reason"], hedged
-
-
-def test_a_second_review_by_the_builders_maker_or_no_builder_named_is_not_met_and_says_so():
-    """Task #3970: a page whose second review is by the builder's maker, or that never names the model that built the
-    change, reads low on the maker part: it is not met, never met, and the reason says what to fix."""
-    req = {"id": "r", "name": "Review page", "rubric": LIVE_REVIEW_BAR}
-    page = {**ATTACHMENT, "text": REVIEW_TEXT}
-    same = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.1}))
-    assert same["verdict"] == "not_met", same
-    assert "second review is by the builder's maker" in same["reason"], same["reason"]
-    assert "doesn't name the model that built the change" in same["reason"], same["reason"]
-    at_no_line = P.judge_once(None, req, page, engine=_parts_engine({"maker": P.PRESENT_NO_AT}))
-    assert at_no_line["verdict"] == "not_met", "a part asking whether a thing is there is no at 0.4"
-    one = P.judge_once(None, req, page, engine=_parts_engine({"two": 0.05, "maker": 0.05}))
-    assert one["reason"] == "No second review that names its model.", "the maker is not named while there is no second"
-
-
-def test_a_review_page_needs_both_model_names_and_a_second_review_by_another_maker():
-    """Task #4990: pages that never named the builder's model, or named it or the second review only as "Claude" or
-    "Codex", passed the maker part, which compares makers. The Review check now asks for the two names as a part of its
-    own, on Tico's bar and on Engineering's with its added paragraph, and a page missing them is not met. A second
-    review by the builder's maker scored up to 0.55 on maker, so maker is yes only at 0.6."""
-    from backend import pipeline_settings as PS
-
-    live = PS.REVIEW_RUBRIC + "\n\nA bug or follow-up with no Product spec is reviewed against its own task text."
-    keys = [part.key for part in P.CHECKS["two_reviews"]]
-    assert keys.index("two") < keys.index("names") < keys.index("maker"), keys
-    for bar in (LIVE_REVIEW_BAR, live):
-        assert {"part_names", "part_maker"} <= set(P._asked(bar, REVIEW_TEXT)), "both are asked on every Review bar"
-    req = {"id": "r", "name": "Review page", "rubric": live}
-    page = {**ATTACHMENT, "text": REVIEW_TEXT}
-    family = P.judge_once(None, req, page, engine=_parts_engine({"names": 0.1}))
-    assert family["verdict"] == "not_met" and "model name" in family["reason"], family
-    near = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.55}))
-    assert near["verdict"] == "unsure" and "builder" in near["reason"], near
-    assert P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.6}))["verdict"] == "met"
-    assert P.judge_once(None, req, page, engine=_parts_engine({"names": 0.55}))["verdict"] == "met", "only maker is 0.6"
-
-
-def test_a_qa_page_passes_its_parts_at_0_6_but_its_checks_only_at_0_75():
-    """Task #3451: QA's parts are yes at 0.6 (24% of Nov 19 to 25's pages were unsure at 0.75, 9% at 0.6), but the checks
-    part keeps 0.75: a page reporting an older commit's checks scored 0.57 to 0.71 and was met below it."""
-    from backend import pipeline_settings as PS
-
-    req = {"id": "r", "name": "QA report", "rubric": PS.QA_RUBRIC}
-    strip = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"strip": 0.62, "how": 0.65}))
-    assert (strip["verdict"], strip["reason"]) == ("met", "Every part is there.")
-    old_head = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"checks": 0.71}))
-    assert (old_head["verdict"], old_head["reason"]) == (
-        "unsure",
-        "Can't tell if the checks at the newest commit passed.",
-    )
-    assert P.part_bar(P.CHECKS["qa"][2], P.BARS["qa"]) == (0.75, P.NOT_MET_AT) and P.CHECKS["qa"][2].key == "checks"
-
-
-def test_a_qa_page_without_one_reviewers_findings_is_not_met_even_when_that_part_reads_0_3():
-    """Review of #5299: QA pages with Reviewer 2's lines cut scored that part 0.22 to 0.32, unsure under QA's 0.2 no
-    line. A reviewer part is no under 0.4 (no real QA page from Nov 19 to 25 scored one between 0.2 and 0.4)."""
-    from backend import pipeline_settings as PS
-
-    req = {"id": "r", "name": "QA report", "rubric": PS.QA_RUBRIC}
-    cut = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"reviewer_2": 0.32}))
-    assert (cut["verdict"], cut["reason"]) == (
-        "not_met",
-        "The independent second review's findings, or what became of them, are missing.",
-    ), cut
-    assert P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"reviewer_1": 0.45}))["verdict"] == "unsure"
-    assert P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"how": 0.32}))["verdict"] == "unsure", "others 0.2"
-
-
-def test_framing_lines_of_a_companys_own_bar_are_never_quoted_as_missing():
-    """Task #3451: a bar edited from Tico's QA bar is a company's own, explained sentence by sentence. Its framing lines
-    (what the page is, which items count, that a page without them fails) name nothing a page shows: they are never
-    asked as a part, so a refusal never quotes them (27 of 36 QA reasons on Nov 18 and 19 did)."""
-    from backend import pipeline_settings as PS
-
-    framing = (
-        "A QA page that must meet this bar before the change ships.",
-        "Only these seven count.",
-        "A page that leaves any of them out, such as one reviewer's findings or the rollback, does not meet it.",
-    )
-    rubric = " ".join(
-        (framing[0], PS.QA_RUBRIC.split(". ", 1)[1].split(" Only these seven count.")[0], framing[1], framing[2])
-    )
-    assert P.check_of(rubric) is None and all(P.framing(one) for one in framing)
-    explained = P.explain_parts(rubric)
-    assert explained and not any(one in part.ask for part in explained for one in framing)
-    req = {"id": "r", "name": "QA report", "rubric": rubric}
-    page = {**ATTACHMENT, "text": "<h1>QA</h1><p>All checks pass at the newest commit.</p>"}
-    for p in (0.05, 0.5):
-        said = P.judge_once(None, req, page, engine=_parts_engine({"met": p, **{f"s{n}": p for n in range(1, 9)}}))
-        assert said["verdict"] in ("not_met", "unsure")
-        assert not any(one[:40] in said["reason"] for one in framing), said["reason"]
-    every = "Only these two count. A page that leaves any of them out does not meet it."
-    assert len(P.explain_parts(every)) == 2, "a bar of framing lines alone keeps its sentences rather than none"
-    named = (
-        "A page without a rollback plan does not meet it.",
-        "A page that lacks a diagram does not meet it.",
-        "A page that omits any of the screenshots does not meet it.",
-        "A report a person approves only if it shows test output.",
-        "A QA page that must meet this bar with the screenshots attached.",
-    )
-    for line in (*PS.QA_RUBRIC.split(". ")[1:2], "Shows the checks at the newest commit.", PS.VALIDATE_RUBRIC, *named):
-        assert not P.framing(line), line
-    assert any("rollback" in part.ask for part in P.explain_parts(f"Shows the checks. {named[0]}")), (
-        "a named item is a part"
-    )
-    for one in named[2:4]:  # review of #5299: a framing match must not drop the evidence a sentence names
-        asks = [part.ask for part in P.explain_parts(f"{one} Shows the rollback command.")]
-        assert len(asks) == 2 and one.rstrip(".") in asks[0], (one, asks)
-
-
-def test_a_company_rubric_refused_names_its_unmet_sentence_and_a_one_sentence_rubric_its_only_item():
-    """Task #614: a rubric of a company's own is asked whole, with one part per sentence beside it (grouped into at most
-    SENTENCES_AT_MOST, none left out); a refusal quotes the sentence scored no and the line the model read. A rubric of
-    one sentence is asked whole with only the line pick beside it, and its refusal quotes that sentence as the item."""
-    req = {"id": "r", "name": "Launch page", "rubric": "Shows the page live at acme.example. Names who signed it off."}
     page = {**ATTACHMENT, "text": "<h1>Launch</h1><p>Live at acme.example since Monday.</p><p>Signed off: not yet.</p>"}
+    for rubric in (PS.SPEC_RUBRIC, PS.REVIEW_RUBRIC, PS.QA_RUBRIC, "Shows the page live. Names who signed it off."):
+        asked = []
+        req = {"id": "r", "name": "Launch page", "rubric": rubric}
+        refused = P.judge_once(None, req, page, engine=_answering(0.1, asked))
+        assert sorted(asked[-1]) == ["met"], rubric
+        assert refused["verdict"] == "not_met" and refused["failed_parts"] == [P.WHOLE]
+        assert refused["reason"] == 'Doesn\'t meet "Launch page".'
+        assert P._state(req, page)["requirement"]["rubric"] == rubric, "the judge reads the rubric as written"
+    passed = P.judge_once(None, req, page, engine=_answering(0.9))
+    assert (passed["verdict"], passed["reason"], passed["failed_parts"]) == ("met", 'Meets "Launch page".', [])
+
+
+def test_a_question_a_company_adds_to_the_set_does_not_break_reading_met(monkeypatch):
+    """A company's copy of the set may add a choice question: only `met` decides, so its answer is not a shape error."""
+    shared = P._shared()
+    added = {**shared, "questions": {**shared["questions"], "area": {"type": "choice", "choices": ["a", "b"]}}}
+    monkeypatch.setattr(P, "_shared", lambda: added)
     asked = []
-    refused = P.judge_once(None, req, page, engine=_parts_engine({"met": 0.1, "s2": 0.05}, asked, read="L2"))
-    assert sorted(asked[-1]) == ["met", "part_s1", "part_s2", P.READ]
-    assert refused["reason"] == (
-        'Doesn\'t meet "Launch page". Not met: "Names who signed it off." Read: "Signed off: not yet."'
-    ), refused["reason"]
-    long = " ".join(f"Item {n} is shown." for n in range(1, 12))
-    assert len(P.explain_parts(long)) <= P.SENTENCES_AT_MOST and "Item 11" in P.explain_parts(long)[-1].missing
-    one = {"id": "r", "name": "Review page", "rubric": "Names the second reviewer's maker."}
-    alone = P.judge_once(None, one, page, engine=_parts_engine({"met": 0.1}, asked, read="L2"))
-    assert sorted(asked[-1]) == ["met", P.READ], "a one-sentence rubric is not asked twice"
-    assert alone["reason"] == (
-        'Doesn\'t meet "Review page". Not met: "Names the second reviewer\'s maker." Read: "Signed off: not yet."'
-    ), alone["reason"]
-    unsure = P.judge_once(None, one, page, engine=_parts_engine({"met": 0.5}))
-    assert (
-        unsure["reason"]
-        == 'Can\'t tell if it meets "Review page". Can\'t tell if it meets: "Names the second reviewer\'s maker."'
-    )
+    result = P.judge_once(None, REQ, ATTACHMENT, engine=_answering(0.9, asked, extra={"choice": "a", "confidence": 1}))
+    assert sorted(asked[-1]) == ["area", "met"]
+    assert result["verdict"] == "met"
 
 
-def test_no_verdict_says_a_probability_a_band_or_the_whole_check():
-    """Task #351: "Jev could not tell whether it meets the check (p 0.70, between 0.2 and 0.75): <the whole rubric>"
-    named nothing to fix. Whole or in parts, met, not met or unsure, the reason carries none of it."""
+def test_a_blank_page_is_one_the_judge_cannot_see():
+    """A page whose text is only whitespace is unreadable, never judged met on nothing."""
+    result = P.judge_once(None, REQ, {**ATTACHMENT, "text": "  \n\t "}, engine=_answering(0.95))
+    assert result["verdict"] == "unsure"
+
+
+def test_no_verdict_says_a_probability_or_the_whole_rubric():
+    """Task #351: a reason that said "(p 0.70, between 0.2 and 0.75): <the whole rubric>" named nothing to fix."""
     from backend import pipeline_settings as PS
 
-    reasons = []
-    for p in (0.95, 0.5, 0.05):
-        reasons.append(P.judge_once(None, REQ, ATTACHMENT, engine=_engine(p, reason=""))["reason"])
-        for rubric in (PS.SPEC_RUBRIC, PS.LEGACY_REVIEW_RUBRIC, PS.REVIEW_RUBRIC, PS.QA_RUBRIC, PS.VALIDATE_RUBRIC):
-            req = {"id": "r", "name": "Page", "rubric": rubric}
-            for key in [part.key for part in P.CHECKS[P.check_of(rubric)]]:
-                reasons.append(P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({key: p}))["reason"])
-    assert reasons and all(reasons)
-    for said in reasons:
-        # A one-sentence rubric is its own item, quoted (task #614); only that case may carry it.
-        reason = said.split(' Not met: "')[0].split(' Can\'t tell if it meets: "')[0]
-        assert "p 0." not in reason and "between 0.2" not in reason and "(p " not in reason, reason
-        for rubric in (REQ["rubric"], PS.SPEC_RUBRIC, PS.REVIEW_RUBRIC, PS.QA_RUBRIC, PS.VALIDATE_RUBRIC):
-            assert rubric not in reason, reason
-    assert P.judge_once(None, REQ, ATTACHMENT, engine=_engine(0.5, reason=""))["reason"] == (
-        'Can\'t tell if it meets "Shows the page live". Can\'t tell if it meets: "The link opens the page"'
-    ), "a check asked whole names the requirement, and a one-sentence rubric is quoted as its only item"
+    for rubric in (REQ["rubric"], PS.SPEC_RUBRIC, PS.QA_RUBRIC):
+        req = {"id": "r", "name": "Page", "rubric": rubric}
+        for p in (0.95, 0.5, 0.05):
+            reason = P.judge_once(None, req, ATTACHMENT, engine=_answering(p))["reason"]
+            assert reason and "p 0." not in reason and "between 0.2" not in reason and rubric not in reason, reason
 
 
-def test_the_grouped_jev_step_asks_the_parts_in_one_call_and_reads_each(monkeypatch):
-    """judge_many (the Jev step's path): a Spec page is one call with a question per part, read back by part."""
+def test_the_grouped_jev_step_asks_one_question_a_page_and_reads_it(monkeypatch):
+    """judge_many (the Jev step's path): a page is one call with the `met` question, read back for its pair."""
     calls = []
 
     def raw(state, questions, label):
         calls.append(sorted(questions))
-        answers = {q: {"type": "noul", "noul": 0.1 if q == "part_out_of_scope" else 0.9} for q in questions}
+        answers = {q: {"type": "noul", "noul": 0.1} for q in questions}
         return {"answers": answers, "model": "tico-decide-low", "provider": "gateway", "cost_usd": 0.001, "ms": 3}
 
     class Store:
@@ -731,43 +503,11 @@ def test_the_grouped_jev_step_asks_the_parts_in_one_call_and_reads_each(monkeypa
         def read(self):
             yield None
 
-    monkeypatch.setattr(P, "ASK", raw)
-    monkeypatch.setattr(P.judge, "over_spend_cap", lambda c, s: None)
-    (result,) = P.judge_many(Store(), [(_spec_req(), ATTACHMENT)])
-    assert calls == [["part_criteria", "part_goal", "part_in_scope", "part_out_of_scope"]]
-    assert (result["verdict"], result["reason"]) == ("not_met", "No out-of-scope list found.")
-
-
-def test_a_shipped_check_keeps_its_parts_when_its_page_is_asked_with_other_requirements(monkeypatch):
-    """With one page read once for several requirements (SAME_PAGE), a shipped check is never merged into the
-    whole-rubric call: it is still asked, and read, as its parts."""
-    calls = []
-
-    def raw(state, questions, label):
-        calls.append(sorted(questions))
-        answers = {q: {"type": "noul", "noul": 0.1 if q == "part_out_of_scope" else 0.9} for q in questions}
-        return {"answers": answers, "model": "tico-decide-low", "provider": "gateway", "cost_usd": 0.001, "ms": 3}
-
-    class Store:
-        settings = None
-
-        @contextmanager
-        def read(self):
-            yield None
+    from backend import pipeline_settings as PS
 
     monkeypatch.setattr(P, "ASK", raw)
-    monkeypatch.setattr(P, "SAME_PAGE", True)
     monkeypatch.setattr(P.judge, "over_spend_cap", lambda c, s: None)
-    other = {"id": "req-own", "name": "Names the risks", "rubric": "Names the risks", "pipeline_id": None}
-    spec, own = P.judge_many(Store(), [(_spec_req(), ATTACHMENT), (other, ATTACHMENT)])
-    assert ["part_criteria", "part_goal", "part_in_scope", "part_out_of_scope"] in calls, calls
-    assert (spec["verdict"], spec["reason"]) == ("not_met", "No out-of-scope list found.")
-    assert own["verdict"] == "met"
-
-
-def test_part_questions_still_build_when_the_question_set_is_reworded(monkeypatch):
-    reworded = {"questions": {"met": {"type": "noul", "instructions": "Does the attachment meet the requirement?"}}}
-    monkeypatch.setattr(P.J, "load_set", lambda name: reworded)
-    questions = P._questions("spec")
-    assert sorted(questions) == ["part_criteria", "part_goal", "part_in_scope", "part_out_of_scope"]
-    assert "Does the attachment meet the requirement?" in questions["part_goal"]["instructions"]
+    spec = {"id": "req-spec", "name": "Spec page", "rubric": PS.SPEC_RUBRIC, "pipeline_id": None}
+    (result,) = P.judge_many(Store(), [(spec, ATTACHMENT)])
+    assert calls == [["met"]]
+    assert (result["verdict"], result["cost_usd"]) == ("not_met", 0.001)
