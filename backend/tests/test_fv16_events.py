@@ -132,21 +132,25 @@ def test_calendar_changes_reach_only_viewers_who_may_see_the_person_the_task_and
 
     api, _tokens = acme
     store, auth = api.app.state.store, api.app.state.auth
-    # Eve may no longer see Cara (Legal only); Fay, in Legal, still does.
+    # Wave 1a-3: active coworker Cara stays visible to everyone (`see=True`); hidden/Private bot `analyst` is
+    # visible only to Legal (Fay, Ana) and hidden from Eve.
     legal = {"teams": ["legal"]}
     set_access(api, "humans/cara", token="cara-test", see=legal, read=legal, write=legal)
+    set_access(api, "bots/analyst", see=legal, read=legal, write=legal)
     secret = post(api, "tasks", {"owner": "ben", "title": "Salary bands", "body": "Please.", "private": True})
     open_task = post(api, "tasks", {"owner": "ben", "title": "Launch copy", "body": "Please."})
     with store.transaction() as c:
         caras = calendar_store.calendar_for(c, "human", "cara")["id"]
         bens = calendar_store.calendar_for(c, "human", "ben")["id"]
+        analysts = calendar_store.calendar_for(c, "bot", "analyst")["id"]
         cursor = E.latest(c)
         now = H.now()
         c.executemany(
             "INSERT INTO changes(topic,kind,subject_id,ref,created_at) VALUES('calendar',?,?,?,?)",
             [
-                ("away", "away-cara", "human:cara", now),  # a hidden person's time away
-                ("event", "event-cara", caras, now),  # an event on a hidden person's calendar
+                ("away", "away-cara", "human:cara", now),  # active coworker's time away (visible)
+                ("event", "event-cara", caras, now),  # active coworker's calendar event (visible)
+                ("event", "event-analyst", analysts, now),  # hidden/Private bot's calendar event
                 ("due", "matter:" + secret["id"], "human:ben", now),  # a private task's dates
                 ("google", "google-legal", "google:legal@acme.example", now),  # a mailbox Eve has no way to read
                 ("away", "away-ben", "human:ben", now),
@@ -166,9 +170,9 @@ def test_calendar_changes_reach_only_viewers_who_may_see_the_person_the_task_and
             events, _, _, _ = E.read(c, auth, who(api, name), cursor, topics=("calendar",))
         return {data["id"] for _, topic, data in events if topic == "calendar"}
 
-    visible = {"away-ben", "event-ben", "matter:" + open_task["id"], "google-fay"}
+    visible = {"away-ben", "event-ben", "away-cara", "event-cara", "matter:" + open_task["id"], "google-fay"}
     assert delivered("eve") == visible | {"google-shared"}
-    # Fay sees Cara and may read neither the private task nor the mailbox; the owner reads the private task too.
-    assert delivered("fay") == visible | {"away-cara", "event-cara"}
+    # Fay sees hidden bot `analyst` and reads neither the private task nor the mailbox; Ana reads the private task too.
+    assert delivered("fay") == visible | {"event-analyst"}
     assert "google-shared" not in delivered("ana")
     assert "matter:" + secret["id"] in delivered("ana")

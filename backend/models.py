@@ -317,20 +317,6 @@ class LearnedEdit(Contract):
     text: str = Field(min_length=1, max_length=2000)
 
 
-class AssistantViewerAdd(Contract):
-    bot: str = Field(min_length=1, max_length=200)  # its slug or id
-
-
-class AssistantViewerLearned(Contract):
-    include_learned: bool
-
-
-class AssistantOkSettings(Contract):
-    """Whether your Assistant gives OKs for you when you tell it to (backend/assistant_oks.py)."""
-
-    gives_oks: bool
-
-
 class StatusUpdate(Contract):
     state: str | None = None
     focus: str = Field(default="", max_length=2000)

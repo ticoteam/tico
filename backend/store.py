@@ -1332,10 +1332,9 @@ class Store:
         c.roster_rows = self.roster_rows
         c.row_cache = self.row_cache
         c.write_transaction = False
+        c._store_ref = weakref.ref(self)  # pyright: ignore[reportAttributeAccessIssue] - weakref avoids keeping a freed store alive through idle connections
         c.plan_exit_policy = policy  # pyright: ignore[reportAttributeAccessIssue]
         c.after_commit = []
-        # Relays owed before this write commits (backend/assistant_relay.py).
-        c.relay_pending = []  # pyright: ignore[reportAttributeAccessIssue]
         c.automation_bell = self.automation_bell
         c.provenance_changes = c.total_changes
         c.provenance_start = None
@@ -1345,11 +1344,9 @@ class Store:
 
     def _give(self, c):
         c.read_cache.clear()
-        # The vault holds its store: an idle connection still carrying it would keep a freed store, and its pool, alive.
+        # The vault and store ref hold the store: an idle connection still carrying them would keep a freed store alive.
         c.credential_vault = None  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
-        getattr(
-            c, "relay_pending", []
-        ).clear()  # no relay a rolled-back write owed outlives it on the pooled connection
+        c._store_ref = None  # pyright: ignore[reportAttributeAccessIssue]
         # Only a connection left as it was handed out goes back: no open transaction, nothing per-caller installed.
         try:
             if c.in_transaction:
@@ -1449,9 +1446,6 @@ class Store:
                 yield c
                 message_links.refresh_dirty(c)
                 H.owed_sync(c)
-                from . import assistant_relay
-
-                assistant_relay.flush(c)  # on each reply as it will commit (its attachments are on it by now)
                 if notify:
                     logged = events.claim(c, since, None)
                 if c.plan_exit_policy != initial_policy:  # pyright: ignore[reportOptionalMemberAccess, reportAttributeAccessIssue]
@@ -1474,7 +1468,6 @@ class Store:
             except BaseException:
                 c.rollback()
                 c.after_commit.clear()
-                c.relay_pending.clear()  # pyright: ignore[reportAttributeAccessIssue]
                 raise
             finally:
                 done()

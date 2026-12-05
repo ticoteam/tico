@@ -512,7 +512,7 @@ def unread_dms(c: Any, v: Any, *, limit: Any = 50):
     out: list[Any] = []
     for r in c.execute(
         "SELECT c.* FROM conversations c JOIN thread_followers f ON f.thread_id=c.id AND f.actor=? "
-        f"WHERE COALESCE(c.audience,{T._derived_audience('c')}) IN ('personal','participants') "
+        "WHERE COALESCE(c.audience,'participants') IN ('personal','participants') "
         "AND c.parent_id IS NULL AND c.last_unread_seq>f.last_read_seq ORDER BY c.last_unread_seq DESC LIMIT ?",
         (v.actor, max(1, min(int(limit), T.MAX_PAGE))),
     ).fetchall():

@@ -23,7 +23,11 @@ export const liveKey = (id: string) => ['thread', id, 'live'] as const;
 export const waitsKey = (id: string) => ['thread', id, 'waits'] as const;
 export const proposalKey = (aid: string) => ['assistant', 'action', aid] as const;
 
-export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & { room_id: string | null };
+export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & {
+  room_id: string | null;
+  personal_tainted?: boolean;
+  visibility_label?: string | null;
+};
 
 /**
  * GET /api/v2/assistant/info: whether Tico is on and its room, without the chat's recent messages, run and cards
@@ -36,7 +40,15 @@ const ticoInfoQuery = queryOptions({
   staleTime: 0,
   queryFn: async ({ signal }): Promise<TicoInfo> => {
     const a = await operation('GET /api/v2/assistant/info', {}, { signal });
-    return { available: a.available, bot: a.bot, can_turn_on: a.can_turn_on, state: a.state, room_id: a.room_id ?? null };
+    return {
+      available: a.available,
+      bot: a.bot,
+      can_turn_on: a.can_turn_on,
+      state: a.state,
+      room_id: a.room_id ?? null,
+      ...(a.personal_tainted !== undefined && { personal_tainted: a.personal_tainted }),
+      ...(a.visibility_label !== undefined && { visibility_label: a.visibility_label }),
+    };
   },
 });
 

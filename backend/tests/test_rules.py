@@ -229,7 +229,7 @@ def test_an_assign_rule_never_hands_a_private_task_to_someone_who_cannot_read_it
         H.tag_create(c, "human:ana", "billing", mover=True)
     row = rule_row(api, when={"tag": "billing"}, then="action", params={"action": "assign", "owner": "bot:ops"})["rule"]
     with api.app.state.store.transaction() as c:
-        hidden = H.task_create(c, "bot:cpo", "Private work", "Not for ops", "bot:cpo", private=True)
+        hidden = H.task_create(c, "human:ana", "Private work", "Not for ops", "bot:cpo", private=True)
         assert H.task_private(c, hidden) and not H.task_private_readable(c, "bot:ops", hidden)
         hidden = tagged(c, H.task(c, hidden["id"]), "billing")
         readable = tagged(c, plain_task(c), "billing")  # ops filed it, so ops may read it
@@ -263,7 +263,7 @@ def test_an_edited_rule_uses_its_action_writer_without_changing_its_creator(api)
     setup(api)
     with api.app.state.store.transaction() as c:
         H.tag_create(c, "human:ana", "urgent", mover=True)
-        hidden = H.task_create(c, "bot:cpo", "Private work", "Not for ben", "bot:cpo", private=True)
+        hidden = H.task_create(c, "human:ana", "Private work", "Not for ben", "bot:cpo", private=True)
         assert H.task_private_readable(c, "human:ana", hidden)
         assert not H.task_private_readable(c, "human:ben", hidden)
     # Ana made it; Ben's edit gave it its tag action, so it acts with Ben's access, not Ana's.

@@ -536,10 +536,11 @@ ROOMS = {
 # Each room holds one message whose first word, unique in the world, is what search looks it up by.
 ROOM_WORDS = {label: "zqroom" + str(i) for i, label in enumerate(ROOMS)}
 ROOMS_READ = {
-    "ana": {"ana_strategy", "people", "people_legacy"},
+    # Guard S4: bare `role == "owner"` without `direct_human=True` does NOT read `participants` rooms it is not in.
+    "ana": {"ana_strategy"},
     "ben": set(),
     "cara": {"cara_notes", "people", "people_legacy"},
-    "ops": {"people"},
+    "ops": {"people", "people_legacy"},
     "finance": {"people", "people_legacy"},
 }
 
@@ -560,6 +561,10 @@ def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api,
                 (audience, scope, owner, json.dumps(people), key, made["id"]),
             )
             rooms[label] = made["id"]
+        # Run the Wave 1a-2 backfill migration on any NULL-audience rows (legacy strategy & participants rooms).
+        import importlib
+
+        importlib.import_module("backend.migrations.20261204210000_backfill_null_thread_audiences").up(c)
         since = E.latest(c)
         # Every room on the stream, as a rename sends it, and its one message, as a write sends it.
         marks = ",".join("?" * len(rooms))
@@ -573,7 +578,7 @@ def test_the_strategy_chat_and_a_participants_room_read_alike_at_every_door(api,
     with store.read() as c:
         assert {
             r[0] for r in c.execute(f"SELECT audience FROM conversations WHERE id IN ({marks})", list(rooms.values()))
-        } == {None, "personal", "participants"}
+        } == {"personal", "participants"}
     for reader in READERS:
         found = _reads(api, w, reader, words=ROOM_WORDS.values())
         expected = ROOMS_READ[reader] | {label + "_said" for label in ROOMS_READ[reader]}

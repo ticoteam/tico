@@ -562,6 +562,14 @@ class ReadIndex:
             return False  # provenance that cannot be read (a list naming a missing task) hides this row, not the query
         if not self.conversation(target):
             return False
+        # Guard S1 + Blocker 5: hide events targeting a `personal_tainted` conversation from anyone except its owner.
+        if target:
+            row = H.conversation(self.c, target)
+            if row and row.get("personal_tainted"):
+                owner_id = row.get("owner_id")
+                principals = self.principals if isinstance(self.principals, tuple) else (self.principals,)
+                if not owner_id or owner_id not in principals:
+                    return False
         meeting = self.c.execute("SELECT * FROM live_meetings WHERE id=?", (target,)).fetchone()
         if meeting and not self.meetings.readable(self.principals, {target}):
             return False

@@ -5,7 +5,6 @@ import {
   agentUsageQuery,
   agentUsageWhereQuery,
   addSubscription,
-  assistantOksQuery,
   botAccessQuery,
   botsQuery,
   changelogPage,
@@ -34,7 +33,6 @@ import {
   revokeToken,
   saveDirectory,
   screeningQuery,
-  setAssistantOks,
   setBotAccess,
   setCountPlanRuns,
   setDefaultLimit,
@@ -145,19 +143,16 @@ describe('tokens and people by operation', () => {
 });
 
 describe('security switches by operation', () => {
-  it('reads and saves screening, Tico support and the Assistant OKs, each with its key', async () => {
-    answer = () => ({ modes: {}, layers: { patterns: true, model: false }, sources: [], on: true, gives_oks: true });
+  it('reads and saves screening and Tico support, each with its key', async () => {
+    answer = () => ({ modes: {}, layers: { patterns: true, model: false }, sources: [], on: true });
     await queryClient.fetchQuery(screeningQuery);
     await queryClient.fetchQuery(supportQuery);
-    await queryClient.fetchQuery(assistantOksQuery);
     await setScreening({ mail: 'hold', model: true });
     await setSupport(false);
-    await setAssistantOks(true);
-    expect(urls().slice(0, 3)).toEqual(['GET /api/v2/screening', 'GET /api/v2/cloud-machines/support', 'GET /api/v2/assistant/settings']);
+    expect(urls().slice(0, 2)).toEqual(['GET /api/v2/screening', 'GET /api/v2/cloud-machines/support']);
     expect(writes()).toEqual([
       { method: 'PUT', url: '/api/v2/screening', body: { mail: 'hold', model: true } },
       { method: 'PUT', url: '/api/v2/cloud-machines/support', body: { on: false } },
-      { method: 'POST', url: '/api/v2/assistant/settings', body: { gives_oks: true } },
     ]);
     expect(keyed()).toBe(true);
   });

@@ -17,6 +17,7 @@ from backend.tests.helpers.credentials import explicit_only, setup
 FULL = "close-synthetic-full-key-4815162342"
 READ = "close-synthetic-read-key-2718281828"
 COMPUTER = "acme-synthetic-computer-key-1123581321"
+OAUTH = "close-synthetic-oauth-access-3141592653"
 
 
 ANSWERS = {}
@@ -311,8 +312,9 @@ def test_a_read_callers_mcp_read_over_a_megabyte_still_passes(api):
 
 def test_an_mcp_read_over_a_megabyte_is_never_counted_as_a_write(api):
     """The gate reads Read authorization's parse whatever its size, so a Read caller's large MCP read at the tool's MCP
-    address is no write; a Read and write caller's large POST is not parsed at all, so it is recorded unchecked,
-    never judged or counted as a write."""
+    address is no write; a Read and write caller's large POST there is not parsed at all, so it is never judged: the
+    strictest rule it meets decides it, a Block rule refusing it with nothing sent and only Warn rules letting it go
+    unchecked."""
     from backend.tests.helpers.org_rules import org, rule
 
     setup(api)
@@ -327,7 +329,8 @@ def test_an_mcp_read_over_a_megabyte_is_never_counted_as_a_write(api):
     full = key(api, "close-crm", FULL)
     give(api, full, "bot:ops", "read")
     give(api, full, "bot:finance", "read_write")
-    api.app.state.tool_proxy_transport = httpx.MockTransport(McpVendor())
+    vendor = McpVendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
     _, ops = run(api)
     _, finance = run(api, "finance")
     big = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "q": "x" * (1024 * 1024)}}
@@ -342,14 +345,22 @@ def test_an_mcp_read_over_a_megabyte_is_never_counted_as_a_write(api):
     assert call(api, "POST", "mcp", reader, json=big).status_code == 200
     assert outcomes() == [] and judge.read == []
     # The same large read sent anywhere else is a write the name-only check reads (its parse is not the gate's).
-    assert call(api, "POST", "upload", reader, json=big).status_code == 200
+    assert call(api, "POST", "upload", reader, json=big).status_code == 403
     assert outcomes() == [("rules.refused", "")] and judge.read == ["POST to Close CRM"]
     writer = handed(api, finance)["value"]
-    # At the MCP address, unparsed: unchecked, never judged. Anywhere else: the name-only check, which this rule refuses.
-    assert call(api, "POST", "mcp", writer, json=big).status_code == 200
-    assert outcomes()[1:] == [("rules.unchecked", "too_large")] and len(judge.read) == 1
-    assert call(api, "POST", "upload", writer, json=big).status_code == 200
-    assert outcomes()[1:] == [("rules.unchecked", "too_large"), ("rules.refused", "")]
+    # At the MCP address, unparsed: never judged, and the Block rule it meets refuses it. Anywhere else: the name-only
+    # check, which this rule refuses.
+    sent = len(vendor.seen)
+    r = call(api, "POST", "mcp", writer, json=big)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked" and "too large" in r.text
+    assert outcomes()[1:] == [("rules.refused", "too_large")] and len(judge.read) == 1 and len(vendor.seen) == sent
+    assert call(api, "POST", "upload", writer, json=big).status_code == 403
+    assert outcomes()[1:] == [("rules.refused", "too_large"), ("rules.refused", "")]
+    # Only a Warn rule in force: it goes, unchecked.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET if_broken='warn'")
+    assert call(api, "POST", "mcp", writer, json=big).status_code == 200 and len(vendor.seen) == sent + 1
+    assert outcomes()[3:] == [("rules.unchecked", "too_large")] and len(judge.read) == 2
 
 
 @pytest.mark.parametrize("sse", [False, True])
@@ -578,25 +589,42 @@ class Judge:
         return {"model": "jev-1.14", "usage": {"input_tokens": 10, "output_tokens": 0}, "ms": 1, "answers": answers}
 
 
-def test_an_agents_write_is_rule_checked_before_the_key_goes_in_logged_once_and_never_stopped(api):
-    """Rules › Links, log-only (backend/rule_links.py): a write by a bot meets the org rules before the proxy puts the key
-    in, and leaves one outcome event on the tool's link with the rule in it. A Block rule broken is a would-be refusal:
-    the write still goes. What the check reads is names only, so no credential reaches it, and a read is never
-    counted."""
+def gate_events(api):
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT actor, action, target, detail FROM events WHERE action LIKE 'rules.%' ORDER BY rowid")
+        return [(r["actor"], r["action"], r["target"], json.loads(r["detail"])) for r in rows]
+
+
+def calls_made(api):
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT status_code, result, detail FROM tool_calls ORDER BY rowid")
+        return [(r[0], r[1], r[2]) for r in rows]
+
+
+def ruled_tool(api, if_broken="block", scheme="query:api_key", base="https://api.close.example"):
+    """Close CRM proxied for ops with a rule on its writes, the vendor a local fake: (judge, vendor, token, rule)."""
     from backend.tests.helpers.org_rules import org, rule
 
     setup(api)
     org(api)
     judge = api.app.state.judge = Judge()
-    tool(api, scheme="query:api_key")
+    tool(api, scheme=scheme, base=base)
     give(api, key(api, "close-crm", FULL), "bot:ops")
     made = rule(
-        api, {"kind": "internal", "text": "Never write to Close CRM.", "who": {"bots": ["ops"]}, "if_broken": "block"}
+        api, {"kind": "internal", "text": "Never write to Close CRM.", "who": {"bots": ["ops"]}, "if_broken": if_broken}
     )
     vendor = Vendor()
     api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
     _, attempt = run(api)
-    token = handed(api, attempt)["value"]
+    return judge, vendor, handed(api, attempt)["value"], made
+
+
+def test_a_write_that_breaks_a_block_rule_is_refused_before_the_key_goes_in_and_nothing_is_sent(api):
+    """Rules › Links, Enforced (backend/rule_links.py): a bot's write meets the org rules before the proxy puts the key
+    in. A Block rule broken refuses it with the rule's words: the vendor gets nothing, and the call's row and one
+    `rules.refused` event (no `would`: it was carried out) record it. What the check reads is names only, so no
+    credential reaches it."""
+    judge, vendor, token, made = ruled_tool(api)
     basic = base64.b64encode((token + ":").encode()).decode()
     note = {"note": "Our favorite color is gold", "copy": token, "basic": basic}
     r = api.post(
@@ -609,52 +637,171 @@ def test_an_agents_write_is_rule_checked_before_the_key_goes_in_logged_once_and_
         },
         json=note,
     )
-    assert r.status_code == 200 and len(vendor.seen) == 1  # log-only: the would-be refusal still went
-    assert "api_key=" + FULL in str(vendor.seen[0].url)  # the key went in after the check
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked"
+    assert "'Never write to Close CRM.'" in r.json()["error"]["detail"]
+    assert vendor.seen == []  # refused before forwarding: not one byte went out
     [read] = judge.read
     assert read == "POST to Close CRM\nFields: basic, copy, note"  # names only: no value, path, query or header
-    with api.app.state.store.read() as c:
-        rows = c.execute("SELECT actor, action, target, detail FROM events WHERE action LIKE 'rules.%'").fetchall()
-    assert [(a, b, t) for a, b, t, _ in rows] == [("bot:ops", "rules.refused", "link:tool:close-crm")]
-    detail = json.loads(rows[0]["detail"])
-    assert (detail["rules"], detail["broken"], detail["would"]) == ([made["id"]], [made["id"]], True)
-    assert token not in dump(api, "events", "tool_calls")
-
-    def write(path, key=True, **kw):
-        sent = {"Authorization": "Bearer " + token, **({"Idempotency-Key": uuid.uuid4().hex} if key else {})}
-        return api.post("/api/v2/tool-proxy/close-crm/" + path, headers=sent, **kw)
-
-    def logged():
-        with api.app.state.store.read() as c:
-            return [json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action LIKE 'rules.%'")]
-
-    # A read is never counted.
-    assert call(api, "GET", f"api/v1/lead/?api_key={token}", token).status_code == 200 and len(logged()) == 1
-    # Its key goes in the query, so no call to it is ever exactly its MCP address: an MCP read there is checked too.
+    [(actor, action, target, detail)] = gate_events(api)
+    assert (actor, action, target) == ("bot:ops", "rules.refused", "link:tool:close-crm")
+    assert (detail["rules"], detail["broken"], "would" in detail) == ([made["id"]], [made["id"]], False)
+    [(status, result, why)] = calls_made(api)
+    assert (status, result) == (403, "refused") and "Never write to Close CRM." in why
+    assert token not in dump(api, "events", "tool_calls") and FULL not in dump(api, "events", "tool_calls")
+    # Its key goes in the query only after the gate, so its MCP address is exact without it: a listing there is a read,
+    # never judged, with the token in the key's parameter or not, and the key goes in as it is forwarded.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tools SET mcp_url='https://api.close.example/mcp' WHERE id='close-crm'")
-    assert write("mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 200
-    assert len(logged()) == 2
-    # With no Idempotency-Key (a stock MCP client, curl) a write is judged all the same; with one, a retry under it
-    # is forwarded again but logs no second event.
-    forwarded = len(vendor.seen)
-    assert write("api/v1/lead/", key=False, json=note).status_code == 200
-    with api.app.state.store.read() as c:
-        last = c.execute("SELECT action FROM events WHERE action LIKE 'rules.%' ORDER BY rowid DESC").fetchone()
-    assert last[0] == "rules.refused" and len(logged()) == 3  # judged (the same names: the cached verdict)
-    again = {"Authorization": "Bearer " + token, "Idempotency-Key": "lead-2"}
-    assert api.post("/api/v2/tool-proxy/close-crm/api/v1/lead/", headers=again, json=note).status_code == 200
-    asked = len(judge.read)
-    # The retry under that key reads a body the judge has not seen, and is still not judged: its event is logged.
-    retried = {"name": "Acme", "owner": "ana"}
-    assert api.post("/api/v2/tool-proxy/close-crm/api/v1/lead/", headers=again, json=retried).status_code == 200
-    assert len(judge.read) == asked
-    assert len(logged()) == 4 and len(vendor.seen) == forwarded + 3
-    asked = len(judge.read)
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert call(api, "POST", "mcp", token, json=listing).status_code == 200
+    assert call(api, "POST", f"mcp?api_key={token}", token, json=listing).status_code == 200
+    assert [str(r.url).split("?", 1)[1] for r in vendor.seen] == ["api_key=" + FULL] * 2
+    assert len(judge.read) == 1 and len(gate_events(api)) == 1
+    # Anywhere else on the tool it is a write, refused.
+    assert call(api, "POST", "mcp/other", token, json=listing).status_code == 403 and len(vendor.seen) == 2
     # A destination refused at its check is never judged: the address is checked and pinned first.
+    asked = len(judge.read)
     ANSWERS["api.close.example"] = "10.0.0.5"
-    assert write("api/v1/lead/", json=note).status_code == 403
-    assert len(logged()) == 4 and len(judge.read) == asked
+    r = call(api, "POST", "api/v1/lead/", token, json=note)
+    assert r.json()["error"]["code"] == "tool_address" and len(judge.read) == asked and len(gate_events(api)) == 2
+
+
+def test_a_retry_under_the_same_idempotency_key_never_gets_past_a_block(api):
+    """A retry is checked again, never let through on its first try's outcome: the same names are the cached verdict (no
+    second judge call, no second event), and a new body under the same key is judged on its own."""
+    judge, vendor, token, _ = ruled_tool(api, scheme="bearer")
+    sent = {"Authorization": "Bearer " + token, "Idempotency-Key": "lead-1"}
+
+    def write(body):
+        return api.post("/api/v2/tool-proxy/close-crm/api/v1/lead/", headers=sent, json=body)
+
+    for _ in range(2):
+        r = write({"name": "Acme"})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked"
+    assert len(judge.read) == 1 and [e[1] for e in gate_events(api)] == ["rules.refused"]
+    assert write({"title": "Acme", "owner": "ana"}).status_code == 403  # the same key, a body the judge has not seen
+    assert judge.read[-1] == "POST to Close CRM\nFields: owner, title"
+    # Without a key (a stock MCP client, curl) a write is refused all the same.
+    plain = api.post("/api/v2/tool-proxy/close-crm/api/v1/lead/", headers={"Authorization": "Bearer " + token})
+    assert plain.status_code == 403
+    assert vendor.seen == [] and [row[:2] for row in calls_made(api)] == [(403, "refused")] * 4
+    # A passing write under a key that was refused once goes, and logs its own outcome.
+    judge.NEEDLE = "nothing here"
+    assert api.post("/api/v2/tool-proxy/close-crm/api/v1/x/", headers=sent, json={"z": 1}).status_code == 200
+    assert len(vendor.seen) == 1 and gate_events(api)[-1][1] == "rules.passed"
+
+
+def test_a_write_that_breaks_an_escalate_rule_is_refused_too_never_forwarded(api):
+    """A proxied call has no hold to wait in for review: an Escalate rule broken refuses it as a Block does, and says so."""
+    judge, vendor, token, made = ruled_tool(api, if_broken="escalate", scheme="bearer")
+    r = call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked"
+    assert "cannot wait" in r.json()["error"]["detail"] and vendor.seen == [] and len(judge.read) == 1
+    [(_, action, _, detail)] = gate_events(api)
+    assert (action, detail["broken"], "would" in detail) == ("rules.held", [made["id"]], False)
+    assert calls_made(api)[0][:2] == (403, "refused")
+
+
+def test_reads_are_never_judged_and_a_write_that_passes_goes_with_its_key(api):
+    """With a Block rule in force, a GET and an MCP call that only reads (at exactly the tool's MCP address) spend no
+    judge call and go; a write the rule does not catch goes with the key put in; an MCP write the rule catches does not."""
+    judge, _, token, _ = ruled_tool(api, scheme="bearer", base="https://mcp.close.example")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tools SET mcp_url='https://mcp.close.example/mcp' WHERE id='close-crm'")
+    mcp = McpVendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(mcp)
+    assert call(api, "GET", "api/v1/lead/", token).status_code == 200
+    assert call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 200
+    search = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search"}}
+    assert call(api, "POST", "mcp", token, json=search).status_code == 200
+    assert judge.read == [] and gate_events(api) == []
+    delete = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "delete_issue"}}
+    r = call(api, "POST", "mcp", token, json=delete)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked"
+    assert judge.read == ["POST to Close CRM\nMCP tools/call delete_issue"] and len(mcp.seen) == 3
+    judge.NEEDLE = "nothing here"
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    assert call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"}).status_code == 200
+    assert vendor.seen[-1].headers["authorization"] == "Bearer " + FULL
+    assert [e[1] for e in gate_events(api)] == ["rules.refused", "rules.passed"]
+
+
+def test_every_write_in_a_long_mcp_batch_reaches_the_check(api):
+    """A batch longer than the check's CALLS_READ lines never pushes a write out of what is judged: each kind of write
+    in it is read, however many there are, and a rule one of them breaks refuses the whole batch."""
+    judge, _, token, _ = ruled_tool(api, scheme="bearer", base="https://mcp.close.example")
+    judge.NEEDLE = "delete_issue"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tools SET mcp_url='https://mcp.close.example/mcp' WHERE id='close-crm'")
+    mcp = McpVendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(mcp)
+    assert call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 0, "method": "tools/list"}).status_code == 200
+    writes = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": f"create_{n}"}} for n in range(55)]
+    reads = [{"jsonrpc": "2.0", "id": 100 + n, "method": "tools/call", "params": {"name": "search"}} for n in range(10)]
+    last = {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "delete_issue"}}
+    r = call(api, "POST", "mcp", token, json=[*reads, *writes, last])
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked" and mcp.seen == ["tools/list"]
+    [read] = judge.read
+    assert "MCP tools/call delete_issue" in read and "MCP tools/call create_54" in read
+
+
+def test_a_blocked_write_never_fetches_an_mcp_sign_ins_access_token(api, monkeypatch):
+    """An MCP sign-in's access token (which may make its server refresh it) is fetched only after the gate: a refused
+    write asks the sign-in server nothing; one that goes is sent with the token."""
+    from backend import mcp_connect
+
+    judge, vendor, token, _ = ruled_tool(api, scheme="bearer")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE credentials SET kind='oauth' WHERE tool_id='close-crm'")
+    fetched = []
+    monkeypatch.setattr(
+        mcp_connect, "access_token", lambda store, vault, cid, force=False: fetched.append(cid) or OAUTH
+    )
+    r = call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"})
+    assert r.status_code == 403 and fetched == [] and vendor.seen == []
+    judge.NEEDLE = "nothing here"
+    assert call(api, "POST", "api/v1/x/", token, json={"title": "Acme"}).status_code == 200  # new names: judged anew
+    assert len(fetched) == 1 and vendor.seen[-1].headers["authorization"] == "Bearer " + OAUTH
+
+
+def test_a_refusal_holds_when_its_verdict_cannot_be_cached(api):
+    """The verdict cache only saves a later call: when writing it fails, the judge's refusal still stops the write."""
+    judge, vendor, token, _ = ruled_tool(api, scheme="bearer")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "CREATE TRIGGER no_cache BEFORE INSERT ON org_rule_verdicts BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+    r = call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "rule_blocked" and vendor.seen == []
+    assert len(judge.read) == 1 and [e[1] for e in gate_events(api)] == ["rules.refused"]
+
+
+def test_a_key_or_token_in_the_address_is_never_kept_on_the_calls_row(api):
+    judge, vendor, token, _ = ruled_tool(api, scheme="bearer")
+    assert call(api, "GET", f"api/{FULL}/{token}/x?{FULL}=1&{token}=2", token).status_code == 200
+    assert vendor.seen and FULL not in dump(api, "tool_calls") and token not in dump(api, "tool_calls")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT path FROM tool_calls").fetchone()[0] == "/api/[key]/[token]/x?[key]=&[token]="
+
+
+@pytest.mark.parametrize("how", ["no_judge", "judge_down"])
+def test_a_write_the_judge_cannot_check_goes_unchecked(api, how):
+    """No judge, or the judge out: the write is not judged, so it goes, counted `rules.unchecked` with the reason."""
+    judge, vendor, token, _ = ruled_tool(api, scheme="bearer")
+    if how == "no_judge":
+        api.app.state.judge = None
+    else:
+
+        def down(state, questions, label=None):
+            judge.read.append(state["output"])
+            raise RuntimeError("provider down")
+
+        api.app.state.judge = down
+    assert call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"}).status_code == 200
+    assert len(vendor.seen) == 1 and vendor.seen[0].headers["authorization"] == "Bearer " + FULL
+    [(_, action, _, detail)] = gate_events(api)
+    assert action == "rules.unchecked" and detail["unchecked"] and "would" not in detail
 
 
 def test_only_an_mcp_read_sent_to_exactly_the_tools_mcp_address_is_not_a_write(api):
@@ -723,7 +870,7 @@ def test_write_keys_of_ads_payments_and_crm_tools_reach_runs_only_through_the_pr
     full = key(api, "close-crm", FULL)
     rule(
         api,
-        {"kind": "internal", "text": "Never write to Close CRM.", "who": {"bots": ["finance"]}, "if_broken": "block"},
+        {"kind": "internal", "text": "Never write to Close CRM.", "who": {"bots": ["finance"]}, "if_broken": "warn"},
     )
     give(api, full, "bot:finance")
     give(api, full, "bot:ops", "read")
@@ -747,7 +894,7 @@ def test_write_keys_of_ads_payments_and_crm_tools_reach_runs_only_through_the_pr
     assert post(api, f"credentials/{full}/reveal", {})["value"] == FULL  # Ana herself
     assert call(api, "POST", "api/v1/lead/", item["value"], how="basic", json={"name": "Acme"}).status_code == 200
     assert vendor.seen[-1].headers["authorization"] == "Basic " + base64.b64encode(f"{FULL}:".encode()).decode()
-    assert outcomes() == ["link:tool:close-crm"] and len(judge.read) == 1  # the write was judged (log-only)
+    assert outcomes() == ["link:tool:close-crm"] and len(judge.read) == 1  # judged; a Warn rule lets it go
     assert call(api, "POST", "api/v1/data/search/", item["value"], how="basic", json={"q": "x"}).status_code == 200
     assert outcomes() == ["link:tool:close-crm"]  # Close's search is a read
     # Read, then Read and write: still a proxy token, now one its writes go through on.
@@ -758,7 +905,7 @@ def test_write_keys_of_ads_payments_and_crm_tools_reach_runs_only_through_the_pr
     assert upgraded.startswith("tpx1.") and call(api, "POST", "api/v1/lead/", upgraded, how="basic").status_code == 200
     # Rules › Links shows its outcomes, not Not covered.
     links = {r["id"]: r for r in get(api, "rule-links")["links"]}
-    assert links["tool:close-crm"]["mode"] == "informed" and sum(links["tool:close-crm"]["counts"].values()) == 2
+    assert links["tool:close-crm"]["mode"] == "enforced" and sum(links["tool:close-crm"]["counts"].values()) == 2
     # A "Billing" tool at Stripe's API host is Stripe's; Google Ads keeps its key (Not covered), never refused.
     tool(api, "billing", "Billing", "bearer", delivery="computer", base="https://api.stripe.com", service="")
     tool(
@@ -769,7 +916,7 @@ def test_write_keys_of_ads_payments_and_crm_tools_reach_runs_only_through_the_pr
     assert handed(api, finance, "BILLING_KEY")["value"].startswith("tpx1.")
     assert handed(api, finance, "GOOGLE_ADS_KEY")["value"] == "ads-synthetic-0002"
     links = {r["id"]: r for r in get(api, "rule-links")["links"]}
-    assert links["tool:billing"]["mode"] == "informed" and links["tool:ads"]["mode"] == "not_covered"
+    assert links["tool:billing"]["mode"] == "enforced" and links["tool:ads"]["mode"] == "not_covered"
     with api.app.state.store.read() as c:
         listed = proxy_keys.report(c)
     assert sorted((d["tool"], d["subject"]) for d in listed["proxied"]) == [
@@ -837,7 +984,7 @@ def test_the_write_key_policy_comes_first_by_service_or_known_host_and_its_excep
     assert handed(api, ops, "HUBSPOT_ACCOUNT_ID")["value"].startswith("tpx1.")
     assert handed(api, ops, "GOOGLE_ADS_KEY")["value"] == "ads-synthetic-0005"
     links = {r["id"]: r for r in get(api, "rule-links")["links"]}
-    assert links["tool:campaigns"]["mode"] == "informed" and links["tool:ads"]["mode"] == "not_covered"
+    assert links["tool:campaigns"]["mode"] == "enforced" and links["tool:ads"]["mode"] == "not_covered"
     with api.app.state.store.read() as c:
         listed = proxy_keys.report(c)
     assert [d["tool"] for d in listed["direct"]] == ["ads"]

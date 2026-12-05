@@ -318,15 +318,15 @@ def test_an_unknown_filter_is_refused_not_ignored(api):
     for nobody in ("bot:x", ""):
         r = api.get(f"/api/v2/tasks?assignee={nobody}&status=open", headers=headers())
         assert r.status_code == 422 and r.json()["error"]["code"] == "assignee", (nobody, r.text)
-    # Someone the caller may not see is refused as someone who is not there: the filter never says they exist.
+    # A hidden/Private bot the caller may not see is refused as someone who is not there: never leaks existence.
     from backend.tests.helpers.teammate_access import set_access
 
     only_ana = {"people": ["ana"]}
-    set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
-    unseen = api.get("/api/v2/tasks?assignee=human:ben&status=open", headers=headers("cara-test"))
-    nobody = api.get("/api/v2/tasks?assignee=human:nobody&status=open", headers=headers("cara-test"))
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
+    unseen = api.get("/api/v2/tasks?assignee=bot:finance&status=open", headers=headers("cara-test"))
+    nobody = api.get("/api/v2/tasks?assignee=bot:nobody&status=open", headers=headers("cara-test"))
     assert unseen.status_code == 422 and unseen.json()["error"] == nobody.json()["error"], unseen.text
-    assert api.get("/api/v2/tasks?assignee=human:ben&status=open", headers=headers()).status_code == 200
+    assert api.get("/api/v2/tasks?assignee=bot:finance&status=open", headers=headers()).status_code == 200
     # A delta read is refused the same way.
     cursor = tasks(api, ACTIVE)["cursor"]
     r = api.get(f"/api/v2/tasks?status=open&changed_after={cursor}&colour=red", headers=headers())
@@ -778,21 +778,26 @@ def test_a_person_assignee_opens_a_company_ticket_held_by_an_agent_they_cannot_r
 
 
 def test_an_agent_assignee_is_not_told_a_hidden_teammate_a_person_assignee_would_be(api):
-    """Someone the reader may not see shows as "" on a task, except to its parties. A person assignee is one; an agent
-    assignee is not."""
+    """Wave 1a-3: active humans stay visible (`Known.people == set()`), while for any unseen actor in `Known._people`
+    a person assignee is a party who sees them and an agent assignee is not."""
     from backend import teammate_access as TA
     from backend.tests.helpers.teammate_access import set_access
 
     only_ana = {"people": ["ana"]}
     set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
     auth = api.app.state.auth
     row = {"id": "t1", "owner_id": "human:ana", "requester_id": "human:ben", "readers": []}
     with api.app.state.store.read() as c:
         agent = TA.Known(c, Identity("bot:ops", "bot"), auth)
-        assert "human:ben" in agent.people
-        assert agent.task({**row, "assignee_id": "bot:ops"})["requester_id"] == ""
         person = TA.Known(c, api.app.state.store.settings.test_identities["cara-test"], auth)
-        assert "human:ben" in person.people
+        # Active coworkers are never hidden; Private bots are in `strangers`.
+        assert agent.people == set() and "bot:finance" in agent.strangers
+        assert person.people == set() and "bot:finance" in person.strangers
+        # Party-vs-agent-assignee redaction invariant still holds whenever `Known._people` marks an unseen actor.
+        agent._people = {"human:ben"}
+        person._people = {"human:ben"}
+        assert agent.task({**row, "assignee_id": "bot:ops"})["requester_id"] == ""
         assert person.task({**row, "assignee_id": "human:cara"})["requester_id"] == "human:ben"
 
 

@@ -401,32 +401,6 @@ def assistant_learned(api, args):
     return api.get("assistant/learned")
 
 
-@tool(
-    "tico_assistant_shared",
-    "The people who chose you to view their Assistant chat, read only: each person's id, name, since when, "
-    "your last read and whether what their Assistant learned about them is included. Nobody else's chat is readable.",
-    {},
-)
-def assistant_shared(api, args):
-    return api.get("assistant/shared")
-
-
-@tool(
-    "tico_assistant_shared_read",
-    "Read one page of a person's Assistant chat that they chose to share with you: their messages, the "
-    "Assistant's replies and its cards, newest page first (pass `before` = the reply's next_before for older). Read "
-    "only: you cannot post, react or act on a card there. Each read is in the audit log and on their list.",
-    {
-        "person": _s("The person's id, e.g. human:ana (tico_assistant_shared lists them)"),
-        "before": _s("next_before from the previous page, for older messages (optional)"),
-    },
-    required=("person",),
-)
-def assistant_shared_read(api, args):
-    query = {"before": args["before"]} if args.get("before") else {}
-    return api.get("assistant/shared/" + quote(str(args["person"]), safe=":"), **query)
-
-
 # ----------------------------------------------------------------------------- a person's batch
 # What needs a person, frozen, walked one item at a time; responses collected and applied together
 # on commit (backend/batch.py). These are a person's tools: a bot calling them is refused.
@@ -604,36 +578,6 @@ def needs_you_show(api, args):
     return {"total": len(items), "by_kind": by_kind, "items": listed, "more": max(0, len(shown) - limit)}
 
 
-@tool(
-    "tico_assistant_change_list",
-    "What the person's Assistant did for them, newest first (last 30 days by default): each "
-    "change's `what`, the `words` of the person it acted on, its `object` (task:, approval:, "
-    "automation:, org_rule:, message:), and `undoable` with `why_not` when it cannot be taken "
-    "back. Use it when the person asks what was done for them or wants something undone.",
-    {
-        "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "How far back (default 30)"},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Changes per page (default 50)"},
-        "before": _s("The `next` of the page before, to read older changes"),
-    },
-)
-def assistant_change_list(api, args):
-    return api.get("assistant/changes", days=args.get("days"), limit=args.get("limit"), before=args.get("before"))
-
-
-@tool(
-    "tico_assistant_change_restore",
-    "Undo one change the person's Assistant made for them (its id from "
-    "tico_assistant_change_list): a task's status or owner goes back, an approval goes back to "
-    "waiting for the person, an automation goes back to its earlier version, an org rule it added "
-    "is retired. A message sent stays sent. Restoring one again changes nothing.",
-    {"id": _s("The change's id from tico_assistant_change_list")},
-    required=("id",),
-    writes=True,
-)
-def assistant_change_restore(api, args):
-    return api.post(f"assistant/changes/{args['id']}/restore", {}, key=_key(args))
-
-
 # `tico needs-you ...` (clients/cli_spec.py): the walk through what needs the person, one bot's batch at a time. The
 # respond leaf's --decision choices are the tool's enum, so they are the server's list (NEEDS_YOU_DECISIONS).
 NEEDS_YOU = (
@@ -733,31 +677,10 @@ ASSISTANT = (
         example="tico assistant learned",
     ),
     Command(
-        "assistant shared",
-        "the people who chose you to view their Assistant chat, read only (a bot's own run)",
-        example="tico assistant shared",
-    ),
-    Command(
-        "assistant shared-read",
-        "read one page of a person's Assistant chat they shared with you",
-        example="tico assistant shared-read human:ana",
-    ),
-    Command(
         "assistant withdraw",
         "take back a Confirm card that waits: it never runs (any teammate)",
         args=(Arg("reason", default=""),),
         example="tico assistant withdraw a1 --reason 'Wrong person'",
-    ),
-    Group("assistant change", "what your Assistant did for you, and undoing one of those changes"),
-    Command(
-        "assistant change list",
-        "the Assistant's changes for you, newest first, with the words it acted on",
-        example="tico assistant change list --days 7",
-    ),
-    Command(
-        "assistant change restore",
-        "undo one change as you; restoring it again changes nothing",
-        example="tico assistant change restore c1",
     ),
     Command(
         "assistant proposals",

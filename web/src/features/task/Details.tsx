@@ -22,7 +22,6 @@ import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
 import { EditKv, Inline, Kv, saved } from './Fact';
 import { Meetings, MoreFacts, PublicFacts, repeatsOwner, SizeFact, useNames, WaitFact, WaitOn } from './Facts';
-import { DelegatedOks } from './Delegated';
 import { previewed, reviewSlug } from './Comments';
 import { answerable, DETAILS, emailOf, failedToast, FROM_DETAILS, mediaOf, tabAddress } from './model';
 import { TaskMedia } from './Media';
@@ -553,7 +552,6 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
       )}
 
       <Meetings t={t} />
-      <DelegatedOks events={t.events ?? []} />
       <Facts t={t} me={me} />
       {adding === 'page' && (
         <NewPage task={t.id} onClose={end} onSaved={(file) => void navigate({ to: details as never, search: { file } as never })} />

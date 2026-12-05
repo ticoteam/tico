@@ -625,8 +625,8 @@ interface ThreadEvent {
   gone?: boolean;
 }
 
-/** Changes to a thread's own view: its title, audience, members, sub-threads, archive and pins. */
-const VIEW_KINDS = new Set(['created', 'renamed', 'archived', 'unarchived', 'audience', 'members', 'sub_thread', 'pinned']);
+/** Changes to a thread's own view: its title, audience, members, sub-threads, archive, pins and personal-taint state. */
+const VIEW_KINDS = new Set(['created', 'renamed', 'archived', 'unarchived', 'audience', 'members', 'sub_thread', 'pinned', 'tainted']);
 /** Changes to Catch up's count or its Dots: a message posted or deleted, a read, an archive, an @ of the reader (one
     edited in too). */
 const CATCH_UP_KINDS = new Set(['activity', 'read', 'archived', 'attention']);

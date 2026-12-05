@@ -32,8 +32,7 @@ runs on its own, see [System routines](system-routines.md).
   save a proposal instead (off, version 1 pending, for a person to turn on): Agent Ops for a bot that may not change
   that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set
   (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless the request
-  said to turn it on; an Assistant Message routine must omit `enabled` or send false, and, unless it is a proposal,
-  its person's card click turns it on.
+  said to turn it on.
   An agent's tool profile only decides which tools it is offered; the server checks rights on every save.
 
 ## Before a due date

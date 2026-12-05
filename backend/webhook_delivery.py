@@ -332,9 +332,6 @@ def record(store, send, timestamp, status, head, error, abort, ms):
             )
         attempts = now_row["attempts"] + 1
         shown = error or f"HTTP {status}"
-        from . import task_trigger_rules
-
-        task_trigger_rules.webhook_result(c, send["event_id"], status)
         if status is not None and 200 <= status < 300:
             O.finish(
                 c,

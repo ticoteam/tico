@@ -934,7 +934,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         default_tier="direct",
         body_refiner="automations",
         agent_ops="do",
-        proposable=("assistant", "botops"),
+        proposable=("botops",),
     ),
     _p(
         "PATCH",
@@ -943,7 +943,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         default_tier="direct",
         body_refiner="automations",
         agent_ops="do",
-        proposable=("assistant", "botops"),
+        proposable=("botops",),
     ),
     _p(
         "POST",
@@ -1489,25 +1489,15 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
         'Assistant chat & actions',
         (
             ('DELETE', r"assistant/learned/[^/]+"),
-            ('DELETE', r"assistant/viewers/[^/]+"),
             ('PATCH', r"assistant/learned/[^/]+"),
             ('POST', r"assistant/actions"),
             ('POST', r"assistant/actions/[^/]+/cancel"),
             ('POST', r"assistant/actions/[^/]+/confirm"),
             ('POST', r"assistant/actions/[^/]+/withdraw"),
-            ('POST', r"assistant/changes/[^/]+/restore"),
             ('POST', r"assistant/learned"),
             ('POST', r"assistant/messages"),
             ('POST', r"assistant/morning"),
-            ('POST', r"assistant/viewers"),
-            ('PUT', r"assistant/viewers/learned"),
         ),
-    ),
-    *_domain_routes(
-        'caller',
-        'human_only',
-        'assistant routes',
-        (('POST', r"assistant/settings"),),
     ),
     *_domain_routes(
         'caller',

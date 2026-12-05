@@ -302,6 +302,15 @@ def _names(c, actors):
     return out
 
 
+def meeting(store, author):
+    """The rules in force that meet a write by `author` with no audience and no place (a link's write), as `check_as`
+    reads them; empty when none is in force or checks are off. Nothing is judged."""
+    with store.read() as c:
+        if not author or not in_force(c):
+            return []
+        return _rule_rows(R.matching(c, author, [], None))
+
+
 def _rule_rows(rules):
     return [
         {
@@ -640,7 +649,7 @@ def check_as(
     through unchecked, with no warning line and nothing queued for later.
     `most_calls`: the calls this check may make (preflight, recheck and mail_prepare pass it on); needing more is
     unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
-    instead): the Informed only link checks; email keeps its fallback."""
+    instead): the link checks (backend/rule_links.py); email keeps its fallback."""
     author = principal
     if not author:
         return None
@@ -774,13 +783,17 @@ def check_as(
                 "error": errors[0],
                 "unchecked_rules": failed,
             }
-        # A complete verdict is cached as a plain list of the rules it broke.
-        with store.transaction() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
-                (key, json.dumps(broken), call, H.now()),
-            )
-            c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
+        # A complete verdict is cached as a plain list of the rules it broke. The cache only saves a later call: a
+        # failure to write it leaves the verdict the judge gave, so a refusal or a hold is never lost to it.
+        try:
+            with store.transaction() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
+                    (key, json.dumps(broken), call, H.now()),
+                )
+                c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
+        except sqlite3.Error:
+            LOG.exception("A rule check's verdict could not be cached")
         return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
@@ -2708,11 +2721,27 @@ def send(c, who, hold_id, nonce, prepared=None, table=None, check=None, auth=Non
         result = fn(c, bot, hold, replay, prepared.verdict, gate, prepared.inputs)
     else:
         result = fn(c, bot, hold, replay, prepared, gate)
-    if isinstance(result, dict) and result.get("refs"):
-        from .files import readable_page_refs
+    if isinstance(result, dict):
+        if result.get("refs"):
+            from .files import readable_page_refs
 
-        # The reviewer reads what was sent: each page it names only as they may read it (a thread post or edit).
-        result = {**result, "refs": readable_page_refs(c, auth, who, result["refs"])}
+            # The reviewer reads what was sent: each page it names only as they may read it (a thread post or edit).
+            result = {**result, "refs": readable_page_refs(c, auth, who, result["refs"])}
+        if hold["operation"] == "chat_question":
+            from . import task_privacy
+
+            # A direct-chat ❓ creates a private DM message + task of the bot and recipient; never leak them (or abort
+            # Send anyway in require_payload) when the rule reviewer cannot read that private task or message.
+            principal = task_privacy.actor(who)
+            tid = result.get("task_id") or (
+                result["question"].get("task_id") if isinstance(result.get("question"), dict) else None
+            )
+            task_ok = not tid or task_privacy.readable(c, principal, {tid}, who=who)
+            msg_ok = not (result.get("conversation_id") and result.get("id")) or task_privacy.message_readable(
+                c, principal, result
+            )
+            if not (task_ok and msg_ok):
+                result = {"sent": True}
     return {"hold": view_hold(c, who, _hold(c, hold_id), "reviewer", auth=auth), "result": result}
 
 

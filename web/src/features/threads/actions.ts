@@ -6,7 +6,6 @@ import { whoHref } from '@/features/team/routing';
 import { toast } from '@/kit/Toast';
 import {
   addPeople,
-  addViewer,
   archiveMail,
   archiveThread,
   archiveUpdates,
@@ -21,7 +20,6 @@ import {
   readAll,
   setCadence,
   removeMember,
-  removeViewer,
   renameThread,
   replyMail,
   groupDm,
@@ -378,12 +376,10 @@ export const setCadenceAction = defineAction({
 
 /* ---------------------------------------------------------------- what Tico has learned */
 
-/* Changing what Tico keeps about a person, and who may read their chat with Tico, is consent: the server refuses each
-   of these from anyone acting for the person, Tico included (backend/learned.py _own_entry, assistant_share.py
-   _owner_only). So they are the person's own clicks. */
+/* Changing what Tico keeps about a person is consent: the server refuses it from anyone acting for the person, Tico
+   included (backend/learned.py _own_entry). So it is the person's own click. */
 
 const entry = id('a learned line id');
-const agent = z.string().check(z.minLength(1), z.maxLength(200), z.describe("an agent's slug"));
 
 export const openLearned = defineAction({
   id: 'learned.open',
@@ -414,28 +410,6 @@ export const forgetLearnedAction = defineAction({
   tico: false,
   run: (_ctx, { entry }) => forgetLearned(entry),
   did: () => 'Deleted',
-  target: () => ({ kind: 'page', id: '/learned' }),
-});
-
-export const addViewerAction = defineAction({
-  id: 'learned.addReader',
-  title: "Let an agent read your chat with Tico",
-  kind: 'change',
-  input: z.strictObject({ agent }),
-  tico: false,
-  run: (_ctx, { agent }) => addViewer(agent),
-  did: () => 'Can read your chat now',
-  target: () => ({ kind: 'page', id: '/learned' }),
-});
-
-export const removeViewerAction = defineAction({
-  id: 'learned.removeReader',
-  title: "Stop an agent reading your chat with Tico",
-  kind: 'change',
-  input: z.strictObject({ agent }),
-  tico: false,
-  run: (_ctx, { agent }) => removeViewer(agent),
-  did: () => 'Can no longer read your chat',
   target: () => ({ kind: 'page', id: '/learned' }),
 });
 

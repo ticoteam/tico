@@ -104,6 +104,7 @@ SCHEMAS.update(
                 "see": ref("Audience"),
                 "read": ref("Audience"),
                 "write": ref("Audience"),
+                "visibility": {"type": ["string", "null"], "enum": ["everyone", "members", "custom", None]},
                 "default": {"type": "object"},
                 "revision": "i",
                 "you": obj({"see": "b", "read": "b", "write": "b", "manage": "b"}),

@@ -2632,7 +2632,7 @@ def automations_template(request: Request, deps: Injected, tid: str, owner: str,
     **api_v2(
         "Automations",
         "createAutomation",
-        "Save a new automation as version 1; a flow that fails its checks is refused with where and why. An agent may save one for an owner whose automations it may change (its own, or those of agents it manages); without that right the call is refused (403). Two requests save a proposal instead (off, version 1 pending, for a person to turn on): Agent Ops for a bot that may not change that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless `enabled` is sent. An Assistant Message routine must omit `enabled` or send false; unless it is a proposal, it saves off with action, message_id and needs_confirm, and only its person's card click enables it (a chooser without a mode defaults to Draft there). Any other caller sends choose.mode (draft or reply) with a chooser",
+        "Save a new automation as version 1; a flow that fails its checks is refused with where and why. An agent may save one for an owner whose automations it may change (its own, or those of agents it manages); without that right the call is refused (403). Two requests save a proposal instead (off, version 1 pending, for a person to turn on): Agent Ops for a bot that may not change that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless `enabled` is sent. A caller sends choose.mode (draft or reply) with a chooser",
         "Automation",
     ),
 )
@@ -2648,11 +2648,6 @@ def automations_create(request: Request, deps: Injected, body: AutomationIn):
     def work(c):
         auth.domain(who)
         fields = {k: v for k, v in body.model_dump().items() if v is not None}
-        from . import assistant_routines
-
-        chat_draft = who.via == "assistant" and not who.confirmed and assistant_routines.message(fields)
-        if chat_draft:
-            fields = {**assistant_routines.defaults(fields), "enabled": False}
         if _by_agent_ops(who) and "enabled" not in body.model_fields_set:
             fields["enabled"] = False  # what Agent Ops builds waits for a Turn on, unless the request said on
         flow = _checked(c, fields, store.settings)
@@ -2667,14 +2662,9 @@ def automations_create(request: Request, deps: Injected, body: AutomationIn):
         ):
             return _bot_draft(c, who, flow)
         _require(c, who, flow, "make an automation for " + flow["owner"])
-        assistant_routines.check_confirmed(c, request, None, flow)
         _gate_cost(c, who, None, flow)
         row = _save(c, who.actor, "auto_" + H.new_id(), flow, None, via=_via(who))
-        result = {**view(c, row, who, detail=True), **_push_addresses(store, c, row["id"])}
-        if chat_draft:
-            result.update(assistant_routines.propose_saved(c, store.settings, who, row, request.app.routes))
-            result["needs_confirm"] = True
-        return result
+        return {**view(c, row, who, detail=True), **_push_addresses(store, c, row["id"])}
 
     return mutate(request, body, work)
 
@@ -2697,22 +2687,6 @@ def automations_get(request: Request, deps: Injected, aid: str):
     who = request.state.identity
     with store.read() as c:
         return view(c, _found(auth, c, who, aid, rule=may_see), who, detail=True)
-
-
-def _resume_task_triggers(c, aid, flow):
-    """Turning a "What wakes" automation on resumes its task triggers that ran too often (50 an hour)."""
-    from . import redesign_migration
-
-    try:
-        ids = [r["id"] for r in redesign_migration.wake_rules_of(aid, flow)]
-    except ValueError:
-        return
-    if ids and H._has_table(c, "rule_task_state"):
-        c.execute(
-            f"UPDATE rule_task_state SET paused_at=NULL, pause_reason=NULL WHERE rule_id IN "
-            f"({','.join('?' * len(ids))})",
-            ids,
-        )
 
 
 @late_router.patch(
@@ -2753,9 +2727,6 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
             saved=before,
             aid=aid,
         )
-        from . import assistant_routines
-
-        assistant_routines.check_confirmed(c, request, row, flow)
         if before.get("readonly"):
             # Tico's own rules, shown read-only: the top of the org may pause or resume it, and nothing else.
             if who.role != "owner" or set(changes) - {"enabled"}:
@@ -2826,8 +2797,6 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
                 via=_via(who),
                 current=row["version"] if approve else None,
             )
-        if changes.get("enabled") is True and flow.get("wakes"):
-            _resume_task_triggers(c, aid, flow)
         return {
             **view(c, row, who, detail=True),
             **({"warning": warning} if warning else {}),

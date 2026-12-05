@@ -119,7 +119,14 @@ def test_made_from_needs_a_readable_parent_never_loops_and_purge_clears_it(api):
 
     post(api, "tags", {"key": "creative"})
     assert tag(api, source, ops, add=["creative"]).status_code == 200
-    assert api.delete(f"/api/v2/files/{source}", headers=headers()).status_code == 200
+    # Guard S4: Owner bearer token without direct access gets 404; live browser Owner (`direct_human=True`) purges it.
+    from dataclasses import replace
+
+    api.app.state.auth.settings.test_identities["ana-browser"] = replace(
+        api.app.state.auth.settings.test_identities["ana-test"], direct_human=True
+    )
+    assert api.delete(f"/api/v2/files/{source}", headers=headers()).status_code == 404
+    assert api.delete(f"/api/v2/files/{source}", headers=headers("ana-browser")).status_code == 200
     assert info(api, child, ops)["parent"] is None
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM file_tags WHERE file_id=?", (source,)).fetchone()[0] == 0

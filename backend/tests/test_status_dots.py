@@ -121,13 +121,17 @@ def test_latest_masks_a_line_naming_a_page_the_reader_cant_open_and_a_hidden_tea
     assert api.delete("/api/v2/files/" + gone, headers=headers("ana-test")).status_code == 200
     assert latest(api, [tid], token="cara-test")[tid][0]["line"] == "A deleted page"
 
+    # Wave 1a-3: active coworkers stay visible (`see=True`) as comment authors, while tasks of a hidden/Private bot
+    # return nothing to viewers who cannot see that bot.
     only_ana = {"people": ["ana"]}
     set_access(api, "humans/ben", see=only_ana, read=only_ana, write=only_ana)
     other = ticket(api, owner="finance")["id"]
     said = comment(api, other, "The bank feed is back.", token="ben-test")
     assert latest(api, [other], token="cara-test")[other] == [
-        {"line": "The bank feed is back.", "by": None, "at": said["created_at"]}
+        {"line": "The bank feed is back.", "by": "human:ben", "at": said["created_at"]}
     ]
+    set_access(api, "bots/finance", see=only_ana, read=only_ana, write=only_ana)
+    assert latest(api, [other], token="cara-test").get(other, []) == []
 
 
 def test_latest_refuses_more_than_a_hundred_ids_and_n_outside_one_to_three(api):
@@ -207,13 +211,12 @@ def test_what_the_task_page_does_not_show_never_moves_it(api):
         ana = threads.actor_viewer(c, "human:ana")
         sub = threads.post(c, ana, row["conversation_id"], "Agreed.", parent_message_id=said["id"])
         room = H.conversation(c, threads.create(c, ana, title="Budget", audience="company")["id"])
-        receipt = {"assistant_ok": {"answer_id": "a1", "task_id": tid, "title": "Close the month", "stage": ""}}
         H._write_message(
-            c, "bot:assistant", "human:ana", "OK'd: Close the month", room, "say", {**receipt, "task": tid}, None, None
+            c, "bot:assistant", "human:ana", "About: Close the month", room, "say", {"task": tid}, None, None
         )
         H.task_comment(c, H.TICO_ACTOR, tid, "Ops started.", wake=False, checked=False)
     assert sub["conversation_id"] != row["conversation_id"]
-    assert not bumped(api, tid), "a sub-thread reply, an OK receipt in another chat and Tico's line are not updates"
+    assert not bumped(api, tid), "a sub-thread reply, a line about it in another chat and Tico's line are not updates"
 
 
 def test_nothing_moves_a_done_task(api):

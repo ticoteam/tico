@@ -6,17 +6,6 @@ from ._base import ACTORS, SCHEMAS, items, obj
 
 SCHEMAS.update(
     {
-        "AssistantOkSettingsResult": obj(
-            {
-                "gives_oks": {"type": "boolean", "description": "Your Assistant gives OKs for you when you tell it to"},
-                "may_change": {
-                    "type": "boolean",
-                    "description": "Whether this caller may change it: only the person's own click in Tico, so false "
-                    "for their Assistant, Agent Ops or a personal token (show the switch disabled)",
-                },
-            },
-            required=["gives_oks", "may_change"],
-        ),
         "Assistant": obj(
             {
                 "available": "b",
@@ -25,6 +14,8 @@ SCHEMAS.update(
                 "name": "s",
                 "can_turn_on": "b",
                 "room_id": "n",
+                "personal_tainted": "b",
+                "visibility_label": {"type": ["string", "null"]},
                 "messages": items(ref("Message")),
                 "has_more": "b",
                 "next_before": "n",
@@ -66,7 +57,16 @@ SCHEMAS.update(
             actors=ACTORS,
         ),
         "AssistantInfo": obj(
-            {"available": "b", "state": "s", "bot": "s", "name": "s", "can_turn_on": "b", "room_id": "n"},
+            {
+                "available": "b",
+                "state": "s",
+                "bot": "s",
+                "name": "s",
+                "can_turn_on": "b",
+                "room_id": "n",
+                "personal_tainted": "b",
+                "visibility_label": {"type": ["string", "null"]},
+            },
             required=["available", "state", "bot", "name", "can_turn_on", "room_id"],
         ),
         "AssistantSent": obj({"message": ref("Message")}, required=["message"]),
@@ -87,7 +87,5 @@ SCHEMAS.update(
             },
             required=["action"],
         ),
-        "AssistantChangeList": obj({"changes": items({"type": "object"}), "next": {"type": ["string", "null"]}}),
-        "AssistantChangeResult": obj({"id": "s", "restored": "b", "already": "b", "object": "s"}),
     }
 )

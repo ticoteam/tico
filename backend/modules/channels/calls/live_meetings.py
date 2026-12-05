@@ -46,8 +46,8 @@ class Connect(Contract):
     cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     # The model this meeting's replies run on: '' for the bot's own model; None follows the company's meeting model.
     meeting_model: str | None = Field(default=None, max_length=100)
-    # Private: only the owner, people they add and attached bots. Team: anyone on the team may join.
-    visibility: Literal["private", "team"] = "team"
+    # Private: only the owner, people/guests they add and attached bots. Company (or legacy team): anyone on the team may join.
+    visibility: Literal["private", "company", "team"] = "team"
     # The calendar occurrence this call is for (Calendar's Record or Join): the meeting is linked to it, so the event
     # shows the recording (calendar_event_links, link_type 'meeting').
     calendar_event: str | None = Field(default=None, min_length=1, max_length=600)
@@ -102,7 +102,7 @@ class Join(Contract):
 
 
 class LiveMeetingAccess(Contract):
-    visibility: Literal["private", "team"] | None = None
+    visibility: Literal["private", "company", "team"] | None = None
     add: list[str] = Field(default_factory=list, max_length=50)
     remove: list[str] = Field(default_factory=list, max_length=50)
 
@@ -182,6 +182,9 @@ def _require_read(c, auth, who, rid):
         auth.domain(who)
         if not _sees(c, who, row):
             # A private meeting's existence is private too.
+            raise Problem("not_found", "Live meeting not found", 404)
+    elif who.role == "guest":
+        if not _sees(c, who, row):
             raise Problem("not_found", "Live meeting not found", 404)
     elif who.role == "bot":
         if not _sees(c, who, row):
@@ -1997,6 +2000,7 @@ def connect(request: Request, body: Connect, deps: Injected):
                 {"enabled": providers.load(c, app.state.store.settings)["enabled"]}, body.meeting_model
             )
         )
+        stored_vis = "team" if body.visibility == "company" else body.visibility
         c.execute(
             "INSERT INTO live_meetings(id,owner_actor,title,state,client_id,window_ms,cooldown_ms,"
             "reply_cap,threshold,created_at,updated_at,started_at,visibility,meeting_model) "
@@ -2014,7 +2018,7 @@ def connect(request: Request, body: Connect, deps: Injected):
                 stamp,
                 stamp,
                 stamp,
-                body.visibility,
+                stored_vis,
                 model,
             ),
         )
@@ -2128,11 +2132,19 @@ def change_access(request: Request, rid: str, body: LiveMeetingAccess, deps: Inj
         call = c.execute(
             "SELECT id,thread_id FROM calls WHERE live_meeting_id=? AND state IN ('live','scheduled')", (rid,)
         ).fetchone()
-        if call and (body.add or body.visibility == "team") and calls.assistant_room(c, call["thread_id"]):
+        if call and (body.add or body.visibility in ("company", "team")) and calls.assistant_room(c, call["thread_id"]):
             # A live or booked call in a person's Assistant chat is theirs alone: its meeting widens to nobody.
             raise Problem("call_private", "A call in an Assistant chat is private: share it once it ends", 409)
+        from backend import visibility as _vis
+
+        def _normalize_meeting_member(entry: str) -> str:
+            text = str(entry or "").strip()
+            if _vis.is_guest_actor(text):
+                return "guest:" + _vis.guest_email(text)
+            return "human:" + H.actor_id(text)
+
         if who.actor != row["owner_actor"] and (
-            body.visibility is not None or any("human:" + H.actor_id(person) != who.actor for person in body.remove)
+            body.visibility is not None or any(_normalize_meeting_member(person) != who.actor for person in body.remove)
         ):
             raise Problem(
                 "forbidden",
@@ -2141,22 +2153,27 @@ def change_access(request: Request, rid: str, body: LiveMeetingAccess, deps: Inj
             )
         added, removed = [], []
         for person in body.add:
-            actor = "human:" + H.actor_id(person)
+            actor = _normalize_meeting_member(person)
             if actor == row["owner_actor"]:
                 continue
-            if not H.human(c, actor):
+            if not _vis.is_guest_actor(actor) and not H.human(c, actor):
                 raise Problem("not_found", f"{person} is not a person on this team", 404)
             if c.execute(
                 "INSERT OR IGNORE INTO live_meeting_access VALUES(?,?,?,?)", (rid, actor, who.actor, H.now())
             ).rowcount:
                 added.append(actor)
         for person in body.remove:
-            actor = "human:" + H.actor_id(person)
-            gone = c.execute("DELETE FROM live_meeting_access WHERE meeting_id=? AND actor=?", (rid, actor)).rowcount
-            gone += c.execute("DELETE FROM live_meeting_humans WHERE meeting_id=? AND actor=?", (rid, actor)).rowcount
+            actor = _normalize_meeting_member(person)
+            gone = c.execute(
+                "DELETE FROM live_meeting_access WHERE meeting_id=? AND lower(actor)=lower(?)", (rid, actor)
+            ).rowcount
+            gone += c.execute(
+                "DELETE FROM live_meeting_humans WHERE meeting_id=? AND lower(actor)=lower(?)", (rid, actor)
+            ).rowcount
             if gone:
                 removed.append(actor)
-        visibility = body.visibility or row["visibility"]
+        requested_vis = "team" if body.visibility == "company" else body.visibility
+        visibility = requested_vis or row["visibility"]
         if visibility != row["visibility"]:
             c.execute("UPDATE live_meetings SET visibility=?,updated_at=? WHERE id=?", (visibility, H.now(), rid))
         pruned = 0
@@ -2597,15 +2614,24 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
         if not chunks:
             raise Problem("transcript", "A live meeting needs transcript text before finalization", 409)
         duration_ms = max(chunk["end_ms"] for chunk in chunks)
+        from backend import visibility
+
         participants = []
         for member in c.execute(
             "SELECT actor FROM live_meeting_access WHERE meeting_id=? UNION "
             "SELECT actor FROM live_meeting_humans WHERE meeting_id=?",
             (rid, rid),
         ):
-            person = H.human(c, H.actor_id(member[0])) if H.is_human(member[0]) else None
-            if person and person.get("email"):
-                participants.append(person["email"])
+            actor_ref = member[0]
+            if visibility.is_guest_actor(actor_ref):
+                addr = visibility.guest_email(actor_ref)
+                if addr:
+                    participants.append("guest:" + addr)
+            elif H.is_human(actor_ref):
+                person = H.human(c, H.actor_id(actor_ref))
+                if person and person.get("email"):
+                    participants.append(person["email"])
+        is_private = visibility.normalize_meeting_visibility(row["visibility"]) != "company"
         body_import = MeetingImport(
             title=row["title"],
             started_at=row["started_at"],
@@ -2622,6 +2648,8 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
                 for chunk in chunks
             ],
             participants=participants,
+            private=is_private,
+            audience="participants" if is_private else None,
             review="pending",
         )
         result = app.state.import_meeting(c, who, body_import, [])

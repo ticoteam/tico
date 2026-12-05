@@ -22,6 +22,9 @@ Only reads, backend/mcp_connect.py `only_reads`). A bot held at Read on a
 tool whose keys go to computers is sent here too, when the tool has an API address (backend/api_tools.py
 `computer_way`), and so is a write key of an ads, payments or CRM tool (`proxy_policy`), its writes gated.
 
+An agent's write meets the org rules before the key goes in (backend/rule_links.py): one that breaks a Block or an
+Escalate rule is refused, 403 `rule_blocked` naming the rules, and nothing is sent.
+
 Refusals are the app's error envelope with a `detail` that names the one setting that would change it.
 """
 
@@ -334,10 +337,12 @@ def learn_read_only(tool_id, data, into=READ_ONLY_TOOLS):
 
 
 def logged_path(rest, query):
-    """What a tool_calls row keeps of a call's address: the path, and the query's keys with their values dropped."""
+    """What a tool_calls row keeps of a call's address: the path, and the query's keys with their values dropped. A
+    proxy token anywhere in it is cut out (the key is, where the row is written: `scrub_text`)."""
     path = '/' + rest.lstrip('/')
     keys = [k for k, _ in parse_qsl(query, keep_blank_values=True)]
-    return (path + ('?' + '&'.join(quote(k, safe='') + '=' for k in keys) if keys else ''))[:500]
+    shown = path + ('?' + '&'.join(quote(k, safe='') + '=' for k in keys) if keys else '')
+    return TOKEN_RE.sub('[token]', shown)[:500]
 
 
 def address_problem(base_url, name):
@@ -367,7 +372,7 @@ def pinned(url, name):
 def secrets_of(key, username, more=()):
     """Every spelling of the key an answer could echo: itself and each Basic encoding it was sent in."""
     out = {key, *more}
-    for pair in (f'{key}:', f'{username}:{key}'):
+    for pair in (f'{key}:', f'{username}:{key}') if key else ():
         out.add(base64.b64encode(pair.encode()).decode())
     return sorted((s for s in out if s), key=len, reverse=True)
 
@@ -443,9 +448,18 @@ def outgoing_query(query, tool, key, params=None):
         params = {scheme[6:]: key}
     if not params:
         return query
+    kept = without_key(query, tool, params)
+    return '&'.join(([kept] if kept else []) + [quote(p, safe='') + '=' + quote(v, safe='') for p, v in params.items()])
+
+
+def without_key(query, tool, params=None):
+    """The caller's query string without the parameters the key goes in (`outgoing_query`): the address as the gate
+    and the address checks read it, before the key is put in."""
+    if params is None:
+        scheme = tool['auth_scheme'] or ''
+        params = {scheme[6:]: ''} if scheme.startswith('query:') else {}
     names = set(params) | {quote(p, safe='') for p in params}
-    kept = [part for part in query.split('&') if part and part.split('=', 1)[0] not in names]
-    return '&'.join(kept + [quote(p, safe='') + '=' + quote(v, safe='') for p, v in params.items()])
+    return '&'.join(part for part in query.split('&') if part and part.split('=', 1)[0] not in names)
 
 
 def read_only_detail(who, name, mcp=''):
@@ -524,29 +538,26 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
 
     def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
-        """The write's rule check, or None for a retry under an Idempotency-Key whose event is already logged (read
-        first: no judge call, no second event). `unread`: a POST over the gate's 1 MB limit that no parse read, so
-        whether it only reads is unknown: recorded unchecked, never judged or counted as a write."""
-        link = 'tool:' + tool_id
+        """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
+        try's outcome: its names are a cached verdict (no judge call), and `rule_links.record` logs no second event of
+        the same outcome. `unread`: a POST over the gate's 1 MB limit that no parse read, so whether it only reads is
+        unknown: never judged, decided by the strictest rule it meets (`rule_links.unread`)."""
+        link = rule_links.TOOL + tool_id
         try:
-            if key:
-                with store.read() as c:
-                    if rule_links.logged(c, subject, link, key):
-                        return None
             if unread:
-                found = rule_links.unchecked(subject, subject, link, 'tool_call', 'too_large')
+                found = rule_links.unread(store, subject, subject, link, 'tool_call')
             else:
-                # Calls that may write go first, so the calls the check reads (CALLS_READ) never leave one out.
+                # Every call that may write is read, however long the batch (`rule_links.proxy_output`).
                 output = rule_links.proxy_output(
                     name, method, body, calls, lambda call: bool(mcp_write(hinted, [call], GATE_READ_ONLY, marked))
                 )
                 found = rule_links.check_as(
                     store, getattr(app.state, 'judge', None), subject, subject, '', link, 'tool_call', output
                 )
-            return {**found, 'key': key} if key else found
-        except Exception:  # log-only: a failure to check never stops the write
+        except Exception:  # a fault of the check is unchecked, as the judge being out is: the write goes on
             LOG.exception('The rule check of a proxied write failed')
-            return None
+            found = rule_links.unchecked(subject, subject, link, 'tool_call', 'check_failed')
+        return {**found, 'key': key} if key else found
 
     def plan(request, tool_id, rest, method):
         """Everything the call needs, read once: (refusal, None) or (None, plan)."""
@@ -631,35 +642,9 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     tool, credential, key = ready['tool'], ready['credential'], ready['key']
     tool_id, auth = tool['id'], ready['auth']
     got = ready or {}  # the plan, typed as never None past the refusal above
-    if key is None:
-        from . import mcp_connect
-
-        try:
-            key = await loop().run_in_executor(None, mcp_connect.access_token, store, vault, credential['id'])
-        except mcp_connect.Failed as exc:
-            name = tool['name'] or tool_id
-            again = isinstance(exc, mcp_connect.SignInNeeded)
-            detail = (
-                f'{name} needs a new sign-in: Tools > {name} > Sign in.'
-                if again
-                else f'{name}\'s sign-in server did not answer ({exc.reason}).'
-            )
-            await loop().run_in_executor(
-                None,
-                record,
-                tool_id,
-                credential['id'],
-                got['subject'],
-                got['level'],
-                method,
-                shown,
-                401 if again else 502,
-                'refused' if again else 'failed',
-                detail,
-                began,
-            )
-            return refused(401 if again else 502, 'tool_sign_in', detail)
-    secrets = secrets_of(key, credential.get('username') or '', auth['secrets'] if auth else ())
+    # The key's spellings a refusal or an answer could echo. An MCP sign-in's access token is fetched only after the
+    # gate, so a refused write never makes the sign-in server refresh it; it joins these once fetched.
+    secrets = secrets_of(key or '', credential.get('username') or '', auth['secrets'] if auth else ())
     checked = {}  # the write's rule check, written once with the row its call leaves (`record`)
     log = lambda status, result, detail: loop().run_in_executor(
         None,
@@ -669,7 +654,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         ready['subject'],
         ready['level'],
         method,
-        shown,
+        scrub_text(shown, secrets),
         status,
         result,
         scrub_text(detail, secrets),
@@ -692,11 +677,13 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     small = total <= rule_links.MAX_JUDGED
     calls = rpc_calls(b''.join(chunks)) if method == 'POST' and (small or ready['reads_only']) else None
     url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
-    query = outgoing_query(query, tool, key, auth['query'] if auth else None)
-    url += ('?' + query) if query else ''
-    # The gate's MCP read exemption, and the read-only hints it trusts, need the final address (the key's own query
-    # parameters included) to be exactly the tool's MCP address.
-    mcp = rule_links.mcp_endpoint(tool, url)
+    # Everything before forwarding reads the address without the key's own query parameters (`without_key`): the key
+    # goes in only after the gate. So a tool whose key goes in the query has an exact MCP address too.
+    asked = without_key(query, tool, auth['query'] if auth else None)
+    seen = url + ('?' + asked if asked else '')
+    # The gate's MCP read exemption, and the read-only hints it trusts, need that address to be exactly the tool's
+    # MCP address.
+    mcp = rule_links.mcp_endpoint(tool, seen)
     # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
     marked = ready['marked'] if mcp else frozenset()
     if ready['reads_only'] and method == 'POST':
@@ -720,27 +707,29 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     # The gate reads a parse up to 1 MB, and at the tool's MCP address Read authorization's parse whatever its size;
     # a large POST anywhere else keeps the name-only check.
     gate_calls = calls if small or mcp else None
-    if urlsplit(url).hostname != urlsplit(tool['base_url']).hostname:
+    if urlsplit(seen).hostname != urlsplit(tool['base_url']).hostname:
         await log(None, 'refused', 'Address left the tool host')
         return refused(404, 'not_found', 'Not found')
     try:
-        target, host, sni = await loop().run_in_executor(None, pinned, url, tool['name'] or tool_id)
+        target, host, sni = await loop().run_in_executor(None, pinned, seen, tool['name'] or tool_id)
     except egress.Blocked as exc:
         await log(None, 'refused', exc.reason)
         return refused(403, 'tool_address', exc.reason)
     if (
         method not in SAFE
-        and not TS.vendor_read(tool.get('service'), method, urlsplit(url).path, url)
+        and not TS.vendor_read(tool.get('service'), method, urlsplit(seen).path, seen)
         and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
     ):
         # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
         # MCP methods and tools, a JSON body's key names: never a value) before it is forwarded with the key
-        # (backend/rule_links.py). Log-only: its one outcome event goes with the call's own row, after forwarding.
-        # Judged with or without an Idempotency-Key; with one, a retry under it is neither judged nor logged again.
+        # (backend/rule_links.py). A Block or an Escalate rule broken refuses it here, before the key goes in: nothing
+        # is sent. Its one outcome event goes with the call's own row. Judged with or without an Idempotency-Key, a
+        # retry under one included.
         sent = b''.join(chunks) if small and not gate_calls else None
         idem = request.headers.get('idempotency-key', '')
-        # Only a large POST to the tool's MCP address could be an MCP read no parse saw: that one is unchecked. Any
-        # other large POST (an upload) keeps its name-only check.
+        # Only a large POST to the tool's MCP address could be an MCP read no parse saw: whether it writes is unknown,
+        # so the strictest rule it meets decides it (`rule_links.unread`). Any other large POST (an upload) keeps its
+        # name-only check.
         unread = method == 'POST' and not small and gate_calls is None and mcp
         checked['found'] = await loop().run_in_executor(
             None,
@@ -756,6 +745,30 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             hinted,
             marked,
         )
+        if rule_links.stops(checked['found']):
+            detail = rule_links.refusal(checked['found'], tool['name'] or tool_id)
+            await log(403, 'refused', detail)
+            return refused(403, 'rule_blocked', scrub_text(detail, secrets))
+    if key is None:
+        from . import mcp_connect
+
+        try:
+            key = await loop().run_in_executor(None, mcp_connect.access_token, store, vault, credential['id'])
+        except mcp_connect.Failed as exc:
+            name = tool['name'] or tool_id
+            again = isinstance(exc, mcp_connect.SignInNeeded)
+            detail = (
+                f'{name} needs a new sign-in: Tools > {name} > Sign in.'
+                if again
+                else f'{name}\'s sign-in server did not answer ({exc.reason}).'
+            )
+            await log(401 if again else 502, 'refused' if again else 'failed', detail)
+            return refused(401 if again else 502, 'tool_sign_in', detail)
+        secrets = secrets_of(key, credential.get('username') or '', auth['secrets'] if auth else ())
+    # The key goes in now, the gate passed: the same address, pinned as checked.
+    query = outgoing_query(query, tool, key, auth['query'] if auth else None)
+    url += ('?' + query) if query else ''
+    target = httpx.URL(url).copy_with(host=target.host)
     client = httpx.AsyncClient(
         transport=getattr(app.state, 'tool_proxy_transport', None),
         timeout=TIMEOUT,

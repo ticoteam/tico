@@ -46,6 +46,7 @@ class Built:
     at: float  # when its read snapshot began (`begin`)
     counts: dict[str, Any]  # what every page of it carries over the whole list, worked out by its first page
     task_ids: frozenset[str]  # every task its items name, which the caller must still read for a page to be cut
+    acl_epoch: int = 0  # surgical trigger-bumped ACL epoch stamped at cache-build start (BeginCacheBuild)
 
 
 class NeedsCache:
@@ -64,6 +65,7 @@ class NeedsCache:
         snoozed_until: Any,
         began: float,
         counts: dict[str, Any] | None = None,
+        acl_epoch: int = 0,
     ) -> None:
         """Hold a list the viewer was just given, from a read snapshot that began at `began` (`begin`), in place of
         the viewer's others; not when the viewer has one from a snapshot that began later, or it is TTL old already.
@@ -79,7 +81,7 @@ class NeedsCache:
             for key in [k for k in self._held if k[0] == viewer]:
                 del self._held[key]
             self._held[(viewer, version)] = Built(
-                list(items), version, snoozed_until, began, {} if counts is None else counts, named
+                list(items), version, snoozed_until, began, {} if counts is None else counts, named, acl_epoch
             )
             while len(self._held) > MAX_ENTRIES:
                 self._held.popitem(last=False)

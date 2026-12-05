@@ -613,23 +613,24 @@ def test_a_private_task_cards_only_a_fixer_who_can_read_it_and_a_former_reader_l
     assert request_status(api, asked["id"]) == "canceled"
     get(api, f"credential-requests/{asked['id']}", "cara-test", expected=404)
     post(api, f"credential-requests/{asked['id']}/save", {"value": "crm-token-0123456789"}, "cara-test", expected=404)
-    # a task made private moves a login card to a fixer who can read it
+    # a task made private moves a login card to a fixer who can read it (Guard S4: Ana is a direct reader on her task)
     drain(api)
-    t = post(api, "tasks", {"owner": "ops", "title": "Price the Acme deal", "body": "x"}, "ben-test")
+    t = post(api, "tasks", {"owner": "ops", "title": "Price the Acme deal", "body": "x"}, "ana-test")
     refused(api, machine, claim(api, machine))
     [first] = cards(api, t)
     assert first["person"] == "human:cara"
-    make_private(api, t)
+    with api.app.state.store.transaction() as c:
+        H.task_update(c, "human:ana", t["id"], private=True)
     assert sorted((c["person"], c["status"]) for c in cards(api, t)) == [
         ("human:ana", "open"),
         ("human:cara", "retired"),
     ]
-    assert shown(api, t, "ben-test")["task"]["status"] == "open"
+    assert shown(api, t, "ana-test")["task"]["status"] == "open"
     heartbeat(api, machine, True)  # the fix still reaches the task
     assert len(wakes(api, t)) == 1
     # a private task cards a fixer who can read it and never one who cannot
     drain(api)
-    t = post(api, "tasks", {"owner": "ops", "title": "Price the Acme deal", "body": "x", "private": True}, "ben-test")
+    t = post(api, "tasks", {"owner": "ops", "title": "Price the Acme deal", "body": "x", "private": True}, "ana-test")
     attempt = claim(api, machine)
     # Its turn asks for a credential as any turn does: the card goes to someone who reads the task.
     asked = api.post(
@@ -639,8 +640,14 @@ def test_a_private_task_cards_only_a_fixer_who_can_read_it_and_a_former_reader_l
     )
     assert asked.status_code == 200, asked.text
     refused(api, machine, attempt)
-    assert {card["person"] for card in cards(api, t)} == {"human:ana"}  # the company owner can read it
-    assert shown(api, t, "ben-test")["task"]["status"] == "open"
+    assert {card["person"] for card in cards(api, t)} == {"human:ana"}  # the company owner is a direct reader
+    assert shown(api, t, "ana-test")["task"]["status"] == "open"
+    # Guard S4: on Ben's private task where Ana is not a reader, neither Cara nor Ana gets a card.
+    ben_priv = post(
+        api, "tasks", {"owner": "ops", "title": "Ben private deal", "body": "x", "private": True}, "ben-test"
+    )
+    with api.app.state.store.read() as c:
+        assert R.person_for(c, api.app.state.store.settings, "ops", H.task(c, ben_priv["id"])) is None
     monkeypatch.setattr(api.app.state.store.settings, "owner_email", "cara@acme.example")
     with api.app.state.store.transaction() as c:
         row = H.task(c, t["id"])

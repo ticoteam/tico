@@ -63,7 +63,7 @@ def test_read_access_is_not_chat_access_and_other_rooms_stay_private(api):
     with api.app.state.store.transaction() as c:
         conv = H.conversation(c, cid)
         c.execute(
-            "UPDATE conversations SET scope='direct',owner_id=NULL,participants=? WHERE id=?",
+            "UPDATE conversations SET scope='direct',audience='participants',owner_id=NULL,participants=? WHERE id=?",
             (encode(conv['participants'] + ['human:cara']), cid),
         )
         restrict(c, 'ops', see={'people': ['ana', 'cara']}, read={'people': ['ana', 'cara']}, write={'people': ['ana']})

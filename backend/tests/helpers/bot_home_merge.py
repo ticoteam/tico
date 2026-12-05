@@ -216,9 +216,8 @@ def _home(c, bot, summary):
         for r in c.execute(
             "SELECT h.id, h.owner_id, h.created_at, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=h.id) AS n, "
             "(SELECT COUNT(*) FROM conversations s WHERE s.root_id=h.id AND s.id<>h.id) AS subs FROM conversations h "
-            f"WHERE ((h.audience='home' AND h.owner_id IN ({','.join('?' * len(owners))})) "
-            # A shared room a legacy writer opened after the threads migration stores no audience: its columns imply it.
-            "OR (h.audience IS NULL AND h.scope='shared' AND h.room_key IN (?,?))) AND h.parent_id IS NULL "
+            f"WHERE ((h.audience IN ('home','shared') AND h.owner_id IN ({','.join('?' * len(owners))})) "
+            "OR (h.audience IN ('home','shared') AND h.scope='shared' AND h.room_key IN (?,?))) AND h.parent_id IS NULL "
             "AND h.closed_at IS NULL AND h.archived_at IS NULL",
             (*owners, bot["id"], bot["slug"]),
         )

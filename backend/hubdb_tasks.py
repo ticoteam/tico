@@ -1877,13 +1877,13 @@ def task_create(
         )
     from contextlib import ExitStack
 
-    from . import task_trigger_rules
+    from . import task_calls
 
-    # One step: if anything below is refused, the task's thread, its row and the triggers it queued go with it.
+    # One step: if anything below is refused, the task's thread and its row go with it.
     told_readers: str | None = None
     with ExitStack() as undo:
         if conn.in_transaction:
-            undo.enter_context(cast(Any, task_trigger_rules).savepoint(conn))
+            undo.enter_context(task_calls.savepoint(conn))
         ts = H.now()
         dedicated = False
         # A bot's task always gets its own room: its comments, notices and replies stay out of the chat
@@ -1967,6 +1967,21 @@ def task_create(
             H._task_event(conn, row["id"], actor, "parent_id", None, parent["id"], "")
             H._task_event(conn, parent["id"], actor, "subtask", None, row["id"], "")
         H._set_task_tags(conn, actor, row["id"], labels)
+        if row["private"] and labels and "make-rule" in {str(k).strip().lower() for k in labels}:
+            # A "Make this a rule" clerk task must be adoptable by the company owner (org_rules._adopter):
+            # under Guard S4, Owner chain access is browser-only & read-only, so include the company owner as an
+            # explicit direct reader at filing time (leaving other Admins out unless explicitly shared).
+            from . import access
+
+            owner_email = access.load_owner(conn, getattr(conn, "settings", None))["email"]
+            if owner_email:
+                found_owner = conn.execute(
+                    "SELECT id FROM humans WHERE lower(email)=?", (owner_email.lower(),)
+                ).fetchone()
+                if found_owner:
+                    owner_actor = H.human_actor(found_owner["id"])
+                    if owner_actor and not H.task_private_readable(conn, owner_actor, H.task(conn, row["id"])):
+                        H.task_reach(conn, H.TICO_ACTOR, H.task(conn, row["id"]), owner_actor)
         if filer_reads:
             H.task_reach(conn, H.TICO_ACTOR, row, actor)
         if readers:
@@ -2097,7 +2112,6 @@ def task_create(
             actor,
             revision=0,
         )
-        cast(Any, task_trigger_rules).created(conn, row["id"], actor)
         if started_in:
             H._task_started(conn, H.task(conn, row["id"]), started_in)
         if dedicated:
@@ -2512,6 +2526,17 @@ def task_update(
         )
         paid_renders.holder_moved(conn, task_id, before)
         if args.get("private"):
+            # Made private: keep the human who made it private on `readers` so they don't lock themselves out of
+            # same-call reassignments or subsequent edits (Guard S4: Owner/chain access is browser-only & read-only).
+            if H.is_human(actor):
+                priv_row = H.task(conn, task_id)
+                if priv_row and not H.task_private_readable(conn, actor, priv_row):
+                    existing_readers = list(H.task_readers(priv_row))
+                    if actor not in existing_readers:
+                        conn.execute(
+                            "UPDATE tasks SET readers=? WHERE id=?",
+                            (H._dump([*existing_readers, actor]), task_id),
+                        )
             # Made private: a reconnect card's person may not read it now (backend/reconnects.py).
             from .reconnects import access_changed as reconnects_access_changed  # pyright: ignore[reportUnknownVariableType]
 

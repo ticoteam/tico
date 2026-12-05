@@ -467,32 +467,42 @@ tico rules add|edit ... --exact '<json>'                                        
 - Retiring an external rule that a gate links to leaves the gate (Finance owns it). The retire panel lists linked
   gates, and Finance gets an `org_rule.retired` event.
 
-### 7. Links: agents' writes that leave the company (log-only)
+### 7. Links: agents' writes that leave the company
 
 An agent's write on a link (a bot's own, or a person's Assistant or Agent Ops acting for them; never a person's own) meets
 the org rules and leaves exactly one event on `link:<id>` (backend/rule_links.py): `rules.passed`, `rules.refused` (a
 Block rule broken), `rules.held` (an Escalate rule broken) or `rules.unchecked` (not judged, or the judge out, with the
-reason), the rules in its detail, written in a savepoint so a failure never changes the write. Nothing is stopped yet:
-`would` marks an outcome that did not happen.
+reason), the rules in its detail, written in a savepoint so a failure never changes the write. On an Informed only
+link nothing is stopped: `would` marks an outcome that did not happen.
 
-- **The links.** Each proxied tool (`tool:<id>`), outgoing webhook sends, Release now, reports to Tico support:
-  Informed only. Email: Enforced,
-  as its own held path already stops a mail. A link's mode is what its path does; no setting changes it yet.
+- **The links.** Outgoing webhook sends, Release now, reports to Tico support: Informed only. Email: Enforced, as its
+  own held path already stops a mail. Each proxied tool (`tool:<id>`): Enforced. A write that breaks a Block or an
+  Escalate rule is refused before the key goes in, nothing sent: 403 `rule_blocked`, naming the rules in their words.
+  A proxied call has no hold to wait in for review, so an Escalate rule refuses it too. A write the judge did not check
+  (no judge, the judge out, a body no parse read) goes on, recorded unchecked. A link's mode is what its path does; no
+  setting changes it yet.
 - **What is judged: names only.** A proxied write is judged on the tool's name, the HTTP method, an MCP call's method
   and tool name, and a JSON body's top-level key names; a webhook send on its event and endpoint names; Release now on
   its name; a report to Tico support on its kind. Never a value, path, query or header, so no credential reaches the
   judge.
-- **How.** The Informed only links ask one provider (no fallback), one call; a failure is unchecked.
+- **How.** The link checks ask one provider (no fallback), one call; a failure is unchecked. Each spends `decide.rules`,
+  never the gate's reserved room (`org_rule_check.gates`): a proxied write that goes unchecked goes on, so it must not
+  spend the room that task writes, which fail closed, are held on.
   Email keeps its own judge exactly as before this PR, fallback provider included, and logs the rule ids
   its decision used with any unchecked reason.
-- **When.** A proxied write is judged after its destination is checked and pinned, before the key goes in; its event
-  goes in the same transaction as the call's own row. Reads, and read-only MCP calls sent to exactly the tool's MCP
-  address (the final URL), are never counted; the read-only hints this trusts belong to that tool as made (id, MCP
+- **When.** A proxied write is judged after its destination is checked and pinned, before the key goes in (a key that
+  goes in the query is put there only after the gate, and an MCP sign-in's access token is fetched only then); its
+  event goes in the same transaction as the call's own row. Reads, and read-only MCP calls sent to exactly the tool's
+  MCP address (the URL without the key's own query parameters), are never counted; the read-only hints this trusts belong to that tool as made (id, MCP
   address, created_at). A write that would not be made (no right, no usable Idempotency-Key or a replay of one, a
   paused endpoint, a duplicate email, a release already open) is not judged. A proxied write is judged with or without
-  an Idempotency-Key (`tico tools call` sends one); with one, a retry under it within a day is neither judged nor
-  logged again. A POST over 1 MB to the tool's MCP address that no Read-authorization parse read is recorded unchecked,
-  never counted as a write; other large POSTs keep the name-only check, and a batch is read up to its first 50 calls. A
+  an Idempotency-Key (`tico tools call` sends one), and a retry under one is checked again, so it never gets past a
+  refusal: the same names are the cached verdict (no second call), and a retry within a day with the same outcome logs
+  no second event (a would-be event logged before never hides the first one carried out). A POST over 1 MB to the
+  tool's MCP address that no Read-authorization parse read is never judged: the strictest rule it meets decides it (a
+  Block or Escalate rule refuses it, else it is recorded unchecked). Other large POSTs keep the name-only check. A
+  batch's every kind of write is read, however long, then its reads up to 50 lines in all. A judge's verdict holds
+  when caching it fails. A
   webhook send that became eligible after its preflight is recorded unchecked. A report to Tico support is checked at
   its first delivery to HQ (the route's and Maintenance's alike), as the agent that asked (an OK'd report: the bot that asked for the OK, else the person's
   Assistant or Agent Ops sending it); its event goes with the ticket it makes, so one ticket is one event. A message on a

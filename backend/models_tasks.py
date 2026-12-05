@@ -293,8 +293,8 @@ class TaskMove(Contract):
             "no why is needed. A close's Undo past two minutes, or by someone else, is a plain reopen. A Done's Undo "
             "needs version, the version that Done's move answered (moved, version), still the task's; it is refused "
             "(409 task_no_undo) past two minutes, by someone else, at any other version, or once the Done reached past "
-            "the task (a task that filed it woken or moved on, a dependent released, a trigger rule, webhook, "
-            "automation or outside write about it)."
+            "the task (a task that filed it woken or moved on, a dependent released, a webhook, automation or "
+            "outside write about it)."
         ),
     )
 

@@ -175,18 +175,6 @@ ENTRIES = TEAM_RULES + [
         for page, spec in PAGE_OWNER_PAGES.items()
     ),
     S(
-        "me.assistant.gives_oks",
-        "Give OKs for me when I tell you to",
-        GENERAL + " > Assistant",
-        "self",
-        "person",
-        "POST",
-        "assistant/settings",
-        "gives_oks",
-        card=_card("general", "settings-assistant-pane"),
-        why="Whether your Assistant gives OKs for you is yours to choose, in Settings",
-    ),
-    S(
         "assistant.on",
         "Turn the Assistant on",
         GENERAL + " > Assistant",

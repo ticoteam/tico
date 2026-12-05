@@ -128,9 +128,6 @@ def test_a_call_in_your_assistant_chat_acts_as_you_and_its_follow_ups_are_your_p
     by_ana = post(meet, f"calls/{call['id']}/follow-ups", {"ask": "Book the freight"})
     assert _filed(meet, by_assistant["task_id"]) == ("human:ana", "bot:assistant", "human:ana")
     assert _filed(meet, by_ana["task_id"]) == ("human:ana", "bot:assistant", "human:ana")
-    # Her Assistant's changes show the words it acted on: what she said, from the turn that let it act.
-    changes = get(meet, "assistant/changes")["changes"]
-    assert [x["words"] for x in changes if x["object"] == f"task:{by_assistant['task_id']}"] == [SYNTHETIC_SPEECH]
     tracked = get(meet, "tasks?requester=human:ana&status=open&exact=true&brief=true")
     assert {by_assistant["task_id"], by_ana["task_id"]} <= {t["id"] for t in tracked["tasks"]}
 
@@ -549,8 +546,6 @@ def test_a_runner_with_no_resident_voice_answers_your_private_call_as_you(meet):
         assert meet.app.state.auth.assistant_principal(c, row).actor == "human:ana"
     filed = post(meet, f"calls/{call['id']}/follow-ups", {"ask": "Find the ship date"}, token=turn["token"])
     assert _filed(meet, filed["task_id"]) == ("human:ana", "bot:assistant", "human:ana")
-    changes = get(meet, "assistant/changes")["changes"]
-    assert [x["words"] for x in changes if x["object"] == f"task:{filed['task_id']}"] == [SYNTHETIC_SPEECH]
 
 
 def test_the_private_calls_claim_reads_your_mail_as_your_own_chat_does(meet):

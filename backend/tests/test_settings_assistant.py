@@ -5,6 +5,7 @@ person-only one never; the owner's "Assistant acts without asking" off makes eve
 Ana owns the company, Ben is an admin, Cara is a member (the base fixture).
 """
 
+import json
 import re
 
 import pytest
@@ -207,6 +208,57 @@ def test_the_assistant_cannot_turn_on_or_edit_an_automation_that_sends_outside_n
         )
     after = get(api, f"automations/{made['id']}")
     assert (after["enabled"], after["name"], after["version"], len(after["steps"])) == (False, "Send out", 1, 1)
+
+
+def message_flow(mode, path=None):
+    """A Message automation on Ana's inbox whose chooser drafts or sends its reply (`choose.mode`), at the top or, with
+    `path`, inside a path's steps."""
+    step = {
+        "id": "route",
+        "type": "llm",
+        "as": "assistant:ana",
+        "out": "answer",
+        "prompt": "Answer customers. Newsletters go to Read later with no reply.",
+        "choose": {"to": ["customers", "later"], "default": "customers", "mode": mode},
+    }
+    return {
+        "name": "Customer mail",
+        "owner": "person:ana",
+        "enabled": True,
+        "trigger": {"type": "message", "inbox": "ana@acme.example"},
+        "destinations": [
+            {"id": "customers", "name": "Customers", "then": [{"do": "leave_for_you", "args": {}}]},
+            {"id": "later", "name": "Read later", "then": [{"do": "label", "args": {"name": "Read later"}}]},
+        ],
+        "steps": [step] if path is None else [{"id": "split", "type": "paths", "paths": [{"steps": [step]}]}],
+    }
+
+
+def test_the_assistant_saves_a_draft_routine_but_never_one_that_sends_its_replies(api):
+    r, attempt = assistant_turn(api, "ana-test", "Answer new customer emails for me")
+    cited = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
+    draft = api.post("/api/v2/automations", json=message_flow("draft"), headers=cited)
+    assert draft.status_code == 200 and draft.json()["enabled"] is True, draft.text
+    # A Reply chooser sends outside: the turn's create, or its edit of a Draft routine into one, waits for the person.
+    refused = api.post("/api/v2/automations", json=message_flow("reply"), headers=cited)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    aid = draft.json()["id"]
+    edit = api.patch(f"/api/v2/automations/{aid}", json={"steps": message_flow("reply")["steps"]}, headers=cited)
+    assert edit.status_code == 403 and edit.json()["error"]["code"] == "confirm_required", edit.text
+    assert get(api, f"automations/{aid}")["steps"][0]["choose"]["mode"] == "draft"
+    # The person's own Reply routine: the turn changes none of it, not even its name.
+    mine = post(api, "automations", {**message_flow("reply"), "enabled": False})
+    rename = api.patch(f"/api/v2/automations/{mine['id']}", json={"name": "Renamed"}, headers=cited)
+    assert rename.status_code == 403 and rename.json()["error"]["code"] == "confirm_required", rename.text
+
+
+def test_a_reply_chooser_anywhere_in_a_flow_sends_outside():
+    from backend import assistant
+
+    assert assistant._sends(message_flow("reply", path=True)["steps"])
+    assert assistant._sends(json.dumps(message_flow("reply")))
+    assert assistant._body_sends({"sweep": {"steps": message_flow("reply")["steps"]}})
+    assert not assistant._sends(message_flow("draft", path=True)["steps"])
 
 
 def test_with_the_rule_off_a_repository_setting_is_a_card_the_tap_runs(api):
