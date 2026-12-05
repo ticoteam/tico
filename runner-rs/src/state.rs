@@ -949,4 +949,22 @@ mod tests {
         );
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn the_bundled_sqlite_is_the_release_the_images_ship() {
+        // One SQLite everywhere: the images and CI build SQLITE_VERSION (docker/versions.env); rusqlite's `bundled`
+        // feature compiles the release its libsqlite3-sys carries, so a pin bump needs a rusqlite bump too.
+        let pin = include_str!("../../docker/versions.env")
+            .lines()
+            .find_map(|line| line.strip_prefix("SQLITE_VERSION="))
+            .expect("docker/versions.env names SQLITE_VERSION");
+        assert_eq!(
+            rusqlite::version(),
+            pin.trim(),
+            "runner-rs bundles SQLite {}, docker/versions.env pins {}: bump rusqlite (libsqlite3-sys) to the release \
+             that bundles the pin",
+            rusqlite::version(),
+            pin.trim()
+        );
+    }
 }

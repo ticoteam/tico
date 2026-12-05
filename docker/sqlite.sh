@@ -4,9 +4,11 @@
 #   install  put SRC/libsqlite3.so.0 in place of Debian's copy, the one Python's _sqlite3 links, then check
 #   check    fail unless Python's sqlite3 reports SQLITE_VERSION with the features Tico uses
 # Debian's library stays diverted (dpkg-divert), so an apt install or upgrade later cannot put the old one back.
+# The images mount docker/versions.env at /tmp/versions.env; CI (.github/actions/sqlite) names it in TICO_VERSIONS_ENV,
+# and installs over the runner's Ubuntu SQLite the same way, so tests plan queries on the SQLite the images ship.
 set -eu
-# shellcheck disable=SC1091
-. /tmp/versions.env
+# shellcheck disable=SC1090,SC1091
+. "${TICO_VERSIONS_ENV:-/tmp/versions.env}"
 case "$1" in
   build)
     dl=$(mktemp -d)

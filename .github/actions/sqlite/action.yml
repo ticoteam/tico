@@ -1,0 +1,31 @@
+# The SQLite the images run, on a CI runner: SQLITE_VERSION from docker/versions.env, built by docker/sqlite.sh from the
+# checked amalgamation and put in place of Ubuntu's copy (24.04 ships 3.45.1), the library Python's sqlite3 loads. An
+# older planner picks other plans: a release-gate plan test passed on 3.54.1 and failed on the runner's 3.45.1. Use it
+# right after actions/setup-python; it fails unless that Python then reports SQLITE_VERSION. The built library is cached
+# per OS release, CPU and pin (about a minute to compile, seconds to restore); main's copy comes from pr-cache.yml.
+name: SQLite
+description: Python's sqlite3 on the SQLite the images ship (docker/versions.env), in place of the runner's
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        ROOT: ${{ github.action_path }}/../../..
+      run: |
+        . /etc/os-release
+        pin=$({ cat "$ROOT/docker/sqlite.sh"; grep '^SQLITE_' "$ROOT/docker/versions.env"; } | sha256sum | cut -c1-16)
+        echo "key=tico-sqlite-$ID$VERSION_ID-$RUNNER_ARCH-$pin" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tico-sqlite
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        ROOT: ${{ github.action_path }}/../../..
+        OUT: ${{ runner.temp }}/tico-sqlite
+      run: |
+        export TICO_VERSIONS_ENV="$ROOT/docker/versions.env"
+        [ -f "$OUT/libsqlite3.so.0" ] || sh "$ROOT/docker/sqlite.sh" build "$OUT"
+        # PATH kept through sudo: install replaces the library setup-python's _sqlite3 links, found from that Python.
+        sudo env "PATH=$PATH" "TICO_VERSIONS_ENV=$TICO_VERSIONS_ENV" sh "$ROOT/docker/sqlite.sh" install "$OUT"

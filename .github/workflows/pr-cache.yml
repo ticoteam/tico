@@ -20,6 +20,9 @@ on:
       - scripts/rust_checks.sh
       - scripts/pinned_tool.sh
       - scripts/check_formal.py
+      - docker/sqlite.sh
+      - docker/versions.env
+      - .github/actions/sqlite/action.yml
       - '**/Cargo.lock'
       - '**/Cargo.toml'
       - .github/workflows/pr-cache.yml
@@ -35,7 +38,7 @@ concurrency:
 jobs:
   python-browser:
     # pip, the installed venv, npm, the Playwright browsers and the browser system packages: what a browser shard's
-    # Install fills.
+    # Install fills. Also the SQLite build (.github/actions/sqlite), which every PR-check Python job restores.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -50,6 +53,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       - id: node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

@@ -207,6 +207,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       # The installed venv pr-cache.yml saves on main: a hit turns Install's pip step into a check that every pin is
       # already satisfied. Restore only: a pull request or queue group never saves one (its scope helps no other run).
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -317,6 +319,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       # The installed venv pr-cache.yml saves on main: a hit turns Install's pip step into a check that every pin is
       # already satisfied. Restore only: a pull request or queue group never saves one (its scope helps no other run).
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -456,6 +460,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/venv
@@ -517,6 +523,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/venv
@@ -681,6 +689,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       # The installed venv pr-cache.yml saves on main: a hit turns Install's pip step into a check that every pin is
       # already satisfied. Restore only: a pull request or queue group never saves one (its scope helps no other run).
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

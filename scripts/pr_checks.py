@@ -207,7 +207,7 @@ def sweep_env(files, sweeps):
 # Each crate's `cargo test --locked` runs in the conformance job when any of its test inputs change:
 # runner-rs tests read runner_support/ and runner/ (the Python helpers they compare against: source_id, the redactor)
 # and the backend's gateway enroll contract fixture, which gateway_relay's tests check the runner against, and the runner wire
-# contract's recorded answers (runner-rs/src/wire.rs).
+# contract's recorded answers (runner-rs/src/wire.rs), and the SQLite pin its bundled SQLite must match (state.rs).
 RUST_INPUTS = {
     "relay-rs": ("relay-rs/",),
     "runner-rs": (
@@ -216,6 +216,7 @@ RUST_INPUTS = {
         "runner/",
         "backend/tests/fixtures/gateway_enroll_contract.json",
         "contracts/runner/",
+        "docker/versions.env",
     ),
 }
 # Each check VM has 4 vCPUs (the largest size these checks use) and runs 4 test workers. Groups are sized so a VM

@@ -121,6 +121,44 @@ def test_every_python_image_checks_its_sqlite_after_its_own_apt_installs():
             assert text.rindex('sqlite.sh check') > text.rindex('apt-get install'), name
 
 
+# Jobs that set Python up and never open a database, so they keep the runner's SQLite.
+NO_SQLITE_JOBS = {
+    ('pr-checks.yml', 'plan'),  # plans the test shards from git and timing files
+    ('pr-checks.yml', 'web'),  # the UI's types, lint, vitest and build
+    ('flaky-tests.yml', 'detect'),  # reads workflow runs from the GitHub API
+    ('stale-pr-sweep.yml', 'keep'),  # reads and requeues pull requests
+    ('release.yml', 'release'),  # writes the OpenAPI document
+}
+
+
+def test_every_ci_python_that_opens_a_database_runs_the_images_sqlite():
+    """A runner's Python links Ubuntu's SQLite (3.45.1 on 24.04), whose planner chose a full index scan where the
+    images' 3.54.1 seeks. Each job that sets Python up installs the images' build right after (.github/actions/sqlite),
+    and that action reads the same pin and script as the images."""
+    import yaml
+
+    seen = set()
+    for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
+        for name, job in (yaml.safe_load(path.read_text())['jobs'] or {}).items():
+            steps = job.get('steps') or []
+            setup = [i for i, step in enumerate(steps) if 'actions/setup-python@' in step.get('uses', '')]
+            if not setup:
+                continue
+            seen.add((path.name, name))
+            if (path.name, name) in NO_SQLITE_JOBS:
+                continue
+            after = steps[setup[-1] + 1] if setup[-1] + 1 < len(steps) else {}
+            assert after.get('uses', '').endswith('.github/actions/sqlite'), (
+                f'{path.name} {name}: add `- uses: ./.github/actions/sqlite` right after setup-python, or list the job '
+                'in NO_SQLITE_JOBS if it never opens a database'
+            )
+    assert NO_SQLITE_JOBS <= seen, sorted(NO_SQLITE_JOBS - seen)
+    action = (ROOT / '.github/actions/sqlite/action.yml').read_text()
+    assert 'docker/sqlite.sh" build' in action and 'docker/sqlite.sh" install' in action
+    assert 'TICO_VERSIONS_ENV="$ROOT/docker/versions.env"' in action
+    assert '${TICO_VERSIONS_ENV:-/tmp/versions.env}' in SQLITE_SH
+
+
 def test_packages_built_in_the_venv_stage_get_their_headers_and_runtime_library():
     venv = stage('venv')
     for package, headers in BUILT_IN_THE_VENV_STAGE.items():
