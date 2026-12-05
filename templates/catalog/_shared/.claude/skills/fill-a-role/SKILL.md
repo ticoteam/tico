@@ -1,6 +1,6 @@
 ---
 name: fill-a-role
-description: Fill a role with a bot first. Proves from the record that the work exists, writes a role scorecard (mission, 3 to 5 measurable outcomes, owns, never does), tries the cheaper answers first (stop the work, a routine, a skill for a bot the team already has), picks a Tico role template, gets the bot created through Agent Ops, sets it up over a first week and judges it at day 7 and day 30 by results. Goes to a contractor or a human hire only when a bot truly cannot do the work, with the reason written down and an OK. On that path it writes the job post, a structured interview kit with one four-level scale, evidence summaries of applicants, scorecards and a debrief pack, and a person decides. Use when a task says hire, hiring, recruit, headcount, open a role, job description, job post, interview, candidate, contractor, freelancer, "we need someone to", "who should own this", add a bot, new bot, staff this, or when the same work keeps landing on nobody.
+description: Fill a role with a bot first. Proves from the record that the work exists, writes a role scorecard (mission, 3 to 5 measurable outcomes, owns, never does), tries the cheaper answers first (stop the work, a routine, a skill for a bot the team already has), gets the bot made from scratch through Agent Ops with the scorecard as its brief, sets it up over a first week and judges it at day 7 and day 30 by results. Goes to a contractor or a human hire only when a bot truly cannot do the work, with the reason written down and an OK. On that path it writes the job post, a structured interview kit with one four-level scale, evidence summaries of applicants, scorecards and a debrief pack, and a person decides. Use when a task says hire, hiring, recruit, headcount, open a role, job description, job post, interview, candidate, contractor, freelancer, "we need someone to", "who should own this", add a bot, new bot, staff this, or when the same work keeps landing on nobody.
 metadata:
   function: people
   roles: [head-of-people, recruiter, recruiting-coordinator, sourcer, hr-generalist, agent-ops, chief-of-staff, operations-manager, general-manager]
@@ -15,8 +15,7 @@ role has to be filled again.
 
 Words used here: a **team** is the company in Tico. A **teammate** is anyone on it: a **person** or a **bot** (an AI
 employee that picks up tasks, uses skills and works through Tools). A **role** is a named set of outcomes one teammate
-owns. A **role template** is one of Tico's ready-made bot roles in `templates/catalog/<template>/`, each with a
-`card.yaml` saying what the bot owns and never does. **Agent Ops** is the built-in bot that creates, checks and archives
+owns. **Agent Ops** is the built-in bot that creates, checks and archives
 bots. **The person above** is the nearest person up your reporting line. A **routine** is an automation that runs on a
 schedule. A **role scorecard** is the one-page definition of the role this skill writes.
 
@@ -75,31 +74,31 @@ numbered message, save the answers there with the date, and work on the defaults
       dropping it.
    2. *A routine.* If the work is the same check on a schedule, write a routine (`tico automation guide`, then
       `tico automation create --file -`) and give it an owner.
-   3. *A bot the team already has.* Run `tico team show` to list every bot with its template and who it reports to,
+   3. *A bot the team already has.* Run `tico team show` to list every bot with its role and who it reports to,
       and `tico bot show <slug>` for one bot's detail. If one bot's "Owns" list already borders this work, add the
       work to it: a skill, a wider "Owns" line, a routine. One bot with a clear edge beats two with a blurred one.
    4. *A new bot.* Go on to step 4.
 
 ### B. Fill it with a bot
 
-4. **Pick the template.** Run `tico template list`. Read the `card.yaml` of each likely template: `summary`, `owns`,
-   `never`, `onboarding`, `first_routine`. Match on what it owns and never does, not on its title. If two fit, take
-   the narrower. If none fits, take the nearest and write the differences as three lists for Agent Ops: add to Owns,
-   remove from Owns, add to "you do not".
+4. **Write the bot's brief.** A new bot is made from scratch: a display name, its role in one line, who it reports to,
+   and its instructions. The instructions are the scorecard: the mission, what it owns, what it never does, and the
+   outcomes it is judged on. Write what it owns and never does as plain lines; they are what Agent Ops puts in its
+   `AGENTS.md`.
 5. **Run the bot-or-person test.** Go line by line through the scorecard's outcomes with `references/bot-or-person.md`.
    Mark each line "bot", "bot with a Tool we must connect" or "person, because <one of the accepted reasons>". Then
    split: the bot takes every line it can, and only the remainder goes to step 10. Most roles split.
 6. **Get the bot created.** Bots do not create bots directly. Use the route that fits you:
    - *You are a manager bot and the new bot reports to you.* Ask Agent Ops in a message
-     (`tico message send botops "<request>" --needs-action`) with the template, the display name, who it reports to
-     and a link to the scorecard. Tico allows this by default up to 3 creates in any 7 days.
+     (`tico message send botops "<request>" --needs-action`) with the display name, the role line, who it reports to
+     and a link to the scorecard as its instructions. Tico allows this by default up to 3 creates in any 7 days.
    - *Anyone else.* File `tico task create --owner botops --title "Build a bot: <name>"` with the same four things. If
      a person asked for the role, cite their request.
    - *Refused.* If Agent Ops answers `report_cap` or any other refusal, Tico has already put a task in front of the
      person above. Wait for it. Never try another route around a refusal.
 7. **Run the first week.** Follow `references/first-30-days.md`. In short: one narrow task whose result a person could
    check in two minutes; read the first three runs end to end; when a run is wrong, fix the bot's instructions, not
-   the task; after three clean runs add one routine from the template's playbooks. Sending outside the team stays off
+   the task; after three clean runs add one routine for the work it does on a schedule. Sending outside the team stays off
    or on "Ask first" until the day-7 check passes.
 8. **Wire the outcomes to numbers.** Each scorecard outcome becomes a KPI with an owner and a source
    (`tico kpi create`, then `tico kpi link` to the goal it serves). Tico also keeps five numbers for every bot
@@ -113,7 +112,7 @@ numbered message, save the answers there with the date, and work on the defaults
      one thing, in that order, and review again in 14 days. One fix round only.
    - **Narrow.** It does part of the role well. Cut "Owns" to that part and take the rest back to step 3.
    - **Replace.** It missed after a fix round. Ask Agent Ops to archive it with a named successor for its open tasks, and
-     either try a different template or go to step 10 with the trial as the written evidence.
+     either try again with a sharper brief or go to step 10 with the trial as the written evidence.
    A reading that is missing is "not read". It is never a pass and never a zero.
 
 ### C. Only when a bot can't: a contractor or a person
@@ -130,10 +129,10 @@ numbered message, save the answers there with the date, and work on the defaults
     taken from the scorecard, an end date, the least access that does the job, and a dated classification check.
 12. **Human hire.** Follow `references/human-hire.md`, start to finish: pay range, job post, where to look, evidence
     summaries of applicants, the structured interview kit, scorecards written before any discussion, the debrief pack,
-    the person's decision, the offer, and check-ins at 30, 60 and 90 days. In Tico, the Recruiting seat, the applicant
-    list and the Hire action belong to a person. You prepare everything and they click.
+    the person's decision, the offer, and check-ins at 30, 60 and 90 days. A person makes the decision and sends
+    the offer. You prepare everything and they click.
 13. **Close the loop.** Update `knowledge/roles/<role-slug>.md` with who fills the role, from what date, and the
-    verdicts so far. Add one line to `memory/decisions.md`. If a trial taught you something about a template, add it
+    verdicts so far. Add one line to `memory/decisions.md`. If a trial taught you something about briefing a bot, add it
     to `memory/learnings.md`.
 
 ## Gates
@@ -178,7 +177,7 @@ Ask for an OK, once, with the page attached:
 
 - `knowledge/roles/<role-slug>.md`: the role scorecard, kept current.
 - **A role page**, when an OK is needed: the scorecard, a table of the outcomes marked bot or person with the reason,
-  the template picked and the expected cost. Publish with `tico page publish reports/role-<slug>.html --title "Role:
+  the bot's brief and the expected cost. Publish with `tico page publish reports/role-<slug>.html --title "Role:
   <name>" --task <task id>`.
   Colour the page as `.claude/skills/build-the-page` says, so it reads in dark mode.
 - **The review page** at day 7 and day 30: one row per outcome with target, reading, source and date, coloured green,
@@ -210,11 +209,12 @@ deadline: in 30 days, 11 damaged deliveries (tasks 412 to 447), 5 claims filed l
   matched to quotes weekly. Never does: accept a settlement, or pay a carrier.
 - **Cheaper answers.** Stopping is wrong (money is owed). A routine can spot new damage reports but cannot assemble a
   claim. No current bot owns carriers.
-- **Template.** `logistics-coordinator`: its card owns claims and carrier invoices and never pays.
+- **Brief.** Name "Freight Claims", role "Files carrier damage claims in time and matches carrier invoices"; owns
+  claims and carrier invoices, never pays.
 - **Bot-or-person test.** Filing, chasing and matching invoices: bot. Photographing the damaged pallet at the dock:
   person, because it needs physical presence. Split: the warehouse lead, already on the team, uploads photos to the
   task. No hire.
-- **Created.** The bot asks Agent Ops in chat: template `logistics-coordinator`, name "Freight Claims", reports to
-  Operations Manager, scorecard linked. First task: file the claim for task 447 only.
+- **Created.** The bot asks Agent Ops in chat: a new bot from scratch, name "Freight Claims", reports to
+  Operations Manager, scorecard linked as its instructions. First task: file the claim for task 447 only.
 - **Day 30.** 14 damaged deliveries, 14 claims filed in time, 9 paid. Cost inside the ceiling. One run missed a
   photo and the instructions were fixed on day 4. Verdict: **Keep**. Next review in 90 days.

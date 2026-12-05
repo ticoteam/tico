@@ -226,29 +226,20 @@ def test_the_server_gets_the_visual_settings():
     assert "TICO_VISUAL_SAME_ORIGIN" not in environment
 
 
-def test_the_server_reads_a_starter_plan_file_from_a_read_only_folder_setup_fills():
+def test_an_older_installs_starter_plan_settings_never_reach_or_stop_the_server(monkeypatch):
+    """An install from before the company file was cut keeps TICO_COMPANY_FILE* in its .env and a company-file folder:
+    compose passes none of them to the server and mounts no such folder, and a server that still sees them starts."""
     import yaml
 
+    from backend.config import Settings
+
     server = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["server"]
-    assert server["environment"]["TICO_COMPANY_FILE"] is None and server["environment"]["TICO_COMPANY_FILE_B64"] is None
-    from setup import contract, settings
-
-    (mount,) = [v for v in server["volumes"] if v.endswith(f":{contract.COMPANY_FILE_MOUNT}:ro")]
-
-    def source(env):
-        # Compose's ${VAR:-default}, as the updater runs it: --project-directory /project, the install's .env.
-        import re
-
-        return re.sub(r"\$\{(\w+):-([^}]*)\}", lambda m: env.get(m.group(1)) or m.group(2), mount).split(":")[0]
-
-    aws = settings.Settings(target="aws", domain="tico.acme.example", company="Acme", owner_email="o@acme.example")
-    assert (
-        source(aws.to_env()) == f"{contract.REMOTE_DIR}/{contract.COMPANY_FILE_DIR}"
-    )  # the host folder pull-env.sh fills
-    assert (
-        source({}) == "tico-company-file"
-        and "tico-company-file" in yaml.safe_load((ROOT / "compose.yaml").read_text())["volumes"]
-    )
+    assert not [k for k in server["environment"] if k.startswith("TICO_COMPANY_FILE")]
+    assert not [v for v in server["volumes"] if "company-file" in v]
+    monkeypatch.setenv("TICO_DB", "/example/hub.db")
+    monkeypatch.setenv("TICO_COMPANY_FILE_B64", "not-a-plan")
+    monkeypatch.setenv("TICO_COMPANY_FILE", "/run/tico/company-file/plan.b64")
+    assert not hasattr(Settings.from_env(), "company_file_data")
 
 
 def test_a_runner_sharing_the_host_yields_cpu_and_memory_to_the_server_and_its_front_doors():

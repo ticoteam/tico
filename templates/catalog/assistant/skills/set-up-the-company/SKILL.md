@@ -28,9 +28,10 @@ ask what is written down.
 3. **The strategy.** When `tico strategy show` has the draft, say in two lines how the company wins (its summary and its
    bets) and that the Strategy Owner asks them to confirm it in Flow. A strategy draft or bet is never agreed in words.
 4. **The chart.** `tico team show`: name the two or three owners the winning goal needs first (a
-   growth goal: the Growth Manager and its channel owners). A company the app set up starts with every seat Recruiting, so
-   nothing is hired before this. On their yes, Agent Ops hires them:
-   `tico task create --owner botops --title "Hire the owners for <goal>" --message "<the seats, and the goal they serve>" --request-id turn`.
+   growth goal: someone who owns growth and its channels). A company the app set up starts with the built-ins alone, so
+   nothing is added before this. On their yes, Agent Ops makes them, each from scratch with its name, role,
+   instructions and manager:
+   `tico task create --owner botops --title "Add the owners for <goal>" --message "<each owner's name and role, and the goal they serve>" --request-id turn`.
 5. **Goals that ladder up.** For each owner, one goal that serves the company goal, read back together in one
    `tico goal read-back` and saved by their tap on its Confirm card. No owner acts before its goal is saved.
 6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in Needs you

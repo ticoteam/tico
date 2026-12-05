@@ -1,4 +1,4 @@
-"""Cloud coding agents on the Recruit module's Cloud agents tab (ui/app/cloud-agents.ts).
+"""Cloud coding agents on Add teammate's Cloud agents step (web/src/features/team/AddTeammate.tsx).
 
 Tico connects the agents marked supported: a person adds one and it becomes a Tico bot on the harness it runs on, placed
 under the line the person picks, or in the seat's place. Any other agent is a request. Requesting one adds a Recruiting
@@ -25,13 +25,13 @@ from pydantic import Field
 
 from . import api_routing
 from . import groups as Groups
+from . import bot_settings as BS
 from . import hubdb as H
 from . import lifecycle
 from . import people as P
 from . import task_privacy as privacy
 from .models import BotDefinitionCreate, Contract
 from .providers import MODEL_CATALOG
-from . import recruiting
 from .recruiting import end_draft
 from .store import Problem, digest, encode
 from .hubdb_text import CONTROL_CHARS as CONTROL
@@ -496,13 +496,10 @@ def _joins(c, row, placed):
 
 
 def _add_bot(c, auth, onboarding, settings_admin, who, agent, body):
-    """Add the agent as a Tico bot that fills the seat it names, on the harness the agent runs on, under the line the seat
-    names. Its role is the template Recruit ranks first for the seat, and it lands exactly where that template's hire does:
-    in Onboarding, with its repository built by its computer or by Agent Ops (recruiting.onboard). An add with no seat opens
-    one first, a software engineer's in `team` under `reports_to`, named for the agent; it is in the same transaction, so a
-    refusal below leaves no seat behind."""
-    from .onboarding import AGENT_OPS
-
+    """Add the agent as a Tico bot made from scratch that fills the seat it names, on the harness the agent runs on, under
+    the line the seat names: the seat's title is its role and its job description the bot's description. An add with no
+    seat opens one first, a software engineer's in `team` under `reports_to`, named for the agent; it is in the same
+    transaction, so a refusal below leaves no seat behind."""
     seat_id, name = body.seat_id, ""
     if not seat_id:
         team = body.team.strip()
@@ -518,66 +515,37 @@ def _add_bot(c, auth, onboarding, settings_admin, who, agent, body):
     team = _joins(c, row, placed)
     if team:
         Groups.may_add(c, auth, who, team)  # the bot joins this team: the rule every add to a team obeys
-    card = recruiting.top_card(auth, onboarding, c, who, row)
-    if not card:
-        raise Problem(
-            "template",
-            "No Tico template fits this seat, so there is no repository to build the bot in. Hire "
-            "from Recruit instead.",
-            409,
-        )
-    if not card["starter"] and not H.bot(c, AGENT_OPS):
-        raise Problem(
-            "botops", "Agent Ops builds this bot, and this team has no Agent Ops; add it from Templates first", 409
-        )
     model = _model_for(agent["connect_id"])
     name = (name or row["title"])[:100]
     slug = onboarding.admin.pick_slug(c, name)
-    record, rendered, description, instructions = recruiting.brief(c, onboarding, card, row)
     settings_admin.create_bot(
         c,
         who,
         BotDefinitionCreate(
             slug=slug,
             display_name=name,
-            description=description[:2000],
-            status="planned",
+            description=str(row["description"] or "").strip()[:2000],
+            status="active",
             repo="bot-" + slug,
             thread_mode="personal",
             reports_to=lifecycle.bot_parent(c, placed) or None,
-            shared=bool(card.get("shared")),
-            template=card["template"],
             model=model["id"],
             harness=agent["connect_id"],
             owners=[H.actor_id(who.actor)],
         ),
     )
     bot_id = H.resolve_bot(c, slug)["id"]
-    setup_task = recruiting.onboard(
-        c,
-        who,
-        onboarding,
-        row,
-        card,
-        bot_id,
-        name=name,
-        description=description,
-        instructions=instructions,
-        rendered=rendered,
-        answers=record["answers"],
-        model=model["id"],
-    )
+    # The line the bot was made on: under a seat still open above it, it follows that seat's bot while it stays here.
+    placed_under = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (bot_id,)).fetchone()["reports_to"] or ""
+    BS.update(c, bot_id, {"placed_under": placed_under, "recruited_from": seat_id})
+    lifecycle.fill_seat(c, who, seat_id, bot_id)
     if team:
-        Groups._set_bot(c, bot_id, team)  # the team's group is the bot's own, as a team build's hire sets it
-    return {
-        "bot": bot_id,
-        "slug": slug,
-        "harness": agent["connect_id"],
-        "model": model["id"],
-        "seat": seat_id,
-        "template": card["template"],
-        "setup_task_id": setup_task,
-    }
+        c.execute("UPDATE bot_config SET team=? WHERE bot=?", (team, bot_id))
+        Groups._set_bot(c, bot_id, team)  # the seat's team is the bot's own
+        from . import org_hooks
+
+        org_hooks.changed(c)  # the team is part of the org chart Finance's grants follow (spec 7.5)
+    return {"bot": bot_id, "slug": slug, "harness": agent["connect_id"], "model": model["id"], "seat": seat_id}
 
 
 def _seat_agent(c, who, row):

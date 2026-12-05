@@ -12,7 +12,7 @@ live in the private ticoteam/tico-services repository.
 | `GET /v1/latest` | The release check. With the anonymous usage count on, it carries five fields (a random install id, the version and three yes/no activity flags) and answers the latest release, as GitHub would | One row per install id: first and last day seen, last version, last active days, the first day a bot finished a turn |
 | `GET /v1/stats` | The public aggregate of that count | Nothing |
 | (in `GET /v1/latest`) | Tico's short messages for given versions and its known issues by version, the same lists for every install ([Messages, known issues and fixed-in notices](#messages-known-issues-and-fixed-in-notices)) | Nothing from installs |
-| `POST /v1/recruit` | Bot suggestions for one group while a team builds its team chart ([Finish setup](onboarding.md#the-team-builder)) | Nothing |
+| `POST /v1/recruit` | Bot suggestions for the retired team builder; an install of this release never calls it ([below](#post-v1recruit)) | Nothing |
 | `GET /v1/onboarding/health`, `POST /v1/onboarding/event` | The setup page on tico.dev/setup: whether the assistant can answer, and the page's download count ([below](#the-setup-page-v1onboarding)) | With counts switched on, one row of counts per planning session; no text |
 | `PUT`, `GET /v1/onboarding/draft`, `POST /v1/onboarding/turn` | The setup page's saved draft and its chat, while the header says Connected to Tico ([below](#the-setup-page-v1onboarding)) | The draft and the chat's text for 30 days after the draft's last update, unless claimed by a hosted sign-up; see PRIVACY.md |
 | `/v1/support/...`, `/v1/staff/...` | Support tickets ([routes](telemetry.md#support-tickets), [support.md](support.md#what-is-sent-and-kept)) and support access, below | The tickets; access sessions and their request log |
@@ -43,38 +43,9 @@ answer body. What an install answers is untrusted data, for staff and for the Su
 
 ## `POST /v1/recruit`
 
-```
-{"department": "sales", "briefing": "Inbound demos and a few big accounts", "catalog_version": "ee9999fd8f2a",
- "about": {"what": "We sell scheduling software to clinics", "sells_to": "businesses", "software": true},
- "install_id": "<optional v4 UUID>"}
--> 200 {"bots": [{"template_id": "growth-manager", "why": "Heads Sales and reports to you"}, ...],
-        "suggested_default": ["growth-manager"], "source": "model" | "local", "catalog_version": "ee9999fd8f2a"}
-```
-
-- **Input** is checked strictly: `department` is a group in the templates, `briefing` and `about.what` are strings of at most 500 characters,
-  `sells_to` is `businesses`, `consumers`, `both` or empty, `software` is a boolean, `install_id` (optional) is a v4 UUID, and no other
-  field is allowed. Anything else is `422 {"error": "invalid"}`, with nothing echoed back. A body over 4 KB is refused.
-- **Answer.** Template ids from that group only, the head first, at most 8, each with a why of at most 140 characters, plain
-  text on one line. The why is shown to a human; no bot follows it.
-- **Model.** OpenAI GPT-6 Luna (`OPENAI_API_KEY`; `HQ_RECRUIT_MODEL` overrides the model) through the Responses API with a JSON schema
-  whose template ids are an enum, `store: false`, a 4.5 second timeout and a short prompt holding only the group, its templates
-  (id, name, summary, tags), the answer and the three facts. Every id is checked again against the templates.
-- **Spend cap.** At most `HQ_RECRUIT_DAILY_CAP` model calls a UTC day (default 2000), counted in memory. Past it, with no key, or on any
-  model failure, HQ ranks locally (`source: "local"`) with the same recommender every install has.
-- **Cache.** A model answer is kept in memory for an hour under a SHA-256 of the question and the template version; a repeat costs nothing.
-- **Rate limits.** In memory, as salted hashes: 30 requests an hour per address and 100 a day per install id, inside HQ's limit of 60
-  requests an hour per address for every route. Over any is `429`.
-- **Logs.** Nothing logs a request or its body. A failed model call is logged as its exception type only.
-
-### The templates HQ reads
-
-HQ has no templates of its own. It is built from a published Tico release: the groups and each card's template, name, group, icon,
-tags, suggest level, one-sentence summary and head flag (no instructions), made with `build()` in `backend/recruit_rank.py`,
-and a copy of that recommender. The Tico server builds its own template list with the same function, so the two agree on
-`catalog_version` for that release. At the release's tag, `python3 scripts/build_catalog_json.py --out DIR` writes into DIR
-`catalog.json`, `onboarding-actions.json` (the setup page's browser planner: the draft engine's actions, vocabulary and
-limits, the role list and the five company models), `recruit_rank.py` and `company_file/` (the draft engine, whose `keys.py` is the
-scrubber for setup-website attachments); `--out DIR --check` exits 1 when DIR is stale.
+The team builder this answered for is gone, and so are the starter templates it ranked: an install of this release never
+calls it. An older install may, and HQ answers it as before from the templates of the release it was built from.
+Releases no longer publish `catalog.json`, the recommender or the company-file draft engine for HQ to build from.
 
 ## The setup page: `/v1/onboarding`
 

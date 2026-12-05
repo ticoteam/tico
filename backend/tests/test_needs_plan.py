@@ -18,7 +18,7 @@ GATEWAY_CHECK = {"runtime": "pi", "model": "tico-medium-1.0", "harness": "pi", "
 
 def company(api, monkeypatch, bots, owed):
     """`bots` on one ready computer with the Gateway connected, in a company that does (or does not) owe its setup from
-    a setup file (company_import sets `live_owed`), with no plan connected."""
+    a setup file (an install from before setup files were retired holds `live_owed`), with no plan connected."""
     setup(api, monkeypatch)
     with fake_gateway() as fake:
         fake.active(KEY, 0.1)
@@ -33,7 +33,7 @@ def company(api, monkeypatch, bots, owed):
 
 
 def owe(api, owed):
-    """The company owes (or does not owe) its setup from a setup file (company_import sets `live_owed`); no plan."""
+    """The company owes (or does not owe) its setup from a setup file (`live_owed`, kept from an older install); no plan."""
     with api.app.state.store.transaction() as c:
         row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
         record = {**(json.loads(row[0]) if row else {}), "live_owed": owed}

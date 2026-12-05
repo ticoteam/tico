@@ -309,9 +309,9 @@ class Journal:
 
     def made(self, kind: str, value: str) -> None:
         """From the create call's own answer. A recorded id is never overwritten by another (`missing` closes one that
-        setup deleted first); the plan object's record is not an id, but what was last written."""
+        setup deleted first)."""
         had = self.ids.get(kind)
-        if value and had and had != value and kind != "plan_object":
+        if value and had and had != value:
             raise MissingInput(
                 f"This install recorded {kind} {had}, and AWS has now answered a create with {value}; refusing to "
                 f'record over it. Check both in the AWS console, and "{kind}" under "aws_ids" in {self.record}.'
@@ -419,17 +419,9 @@ class StrictDeployer(Deployer):
             f'good and should be replaced, remove {keys} under "aws_ids" in {self.record} and run setup again.'
         )
 
-    def put_env(self, env_text: str, *, company_file=False) -> None:
-        # The normalized team stays with the encrypted env, under the existing
-        # instance role. Explicit Advanced avoids an attempted downgrade on retry.
-        tier = {"Tier": "Advanced"} if company_file else {}
-        if company_file and len(env_text.encode()) > 8192:
-            from backend.company_file import starter
-
-            raise SystemExit(
-                "The starter plan and install settings exceed AWS Parameter Store's 8 KB limit. "
-                + starter.IMPORT_IN_APP
-            )
+    def put_env(self, env_text: str, *, advanced=False) -> None:
+        # An Advanced parameter (Settings.env_param_advanced) is named Advanced again: AWS refuses a downgrade.
+        tier = {"Tier": "Advanced"} if advanced else {}
         tags = self.param_tags()
         if tags is not None and not self.n.is_ours(tags, self.p.name):
             raise not_ours("SSM parameter", self.param_name, self.n, self.p.name)
@@ -482,7 +474,7 @@ class StrictDeployer(Deployer):
         except self.iam.exceptions.NoSuchEntityException:
             return None
 
-    def preflight(self, s3=None) -> None:
+    def preflight(self) -> None:
         """Reads only, before setup's first write: every fixed name this install takes is free or already its own.
         Something else of that name is refused here, so nothing is created, changed or tagged first."""
         # Each recorded resource is read by its id (EC2) or its name (IAM, SSM, S3) and, gone, refused here, before any
@@ -520,10 +512,6 @@ class StrictDeployer(Deployer):
             for a in self.ec2.describe_addresses(Filters=flt)["Addresses"]:
                 if self.n.is_ours(a.get("Tags"), self.p.name):
                     self.j.adopt("eip", a["AllocationId"], "Elastic IP", a["AllocationId"], name=row_name(a))
-        if s3 is not None and self.p.plan_bucket:  # setup's own plan bucket
-            owned = {"Bucket": self.p.plan_bucket, "ExpectedBucketOwner": self.account_id}
-            if bucket_proof(s3, owned, self.n, self.p.name, "--name") == "ours":
-                self.j.adopt("plan_bucket", self.p.plan_bucket, "S3 bucket", self.p.plan_bucket)
 
     def prove_profile(self, prof: dict | None) -> None:
         n = self.n.resource(self.p.name)
@@ -532,157 +520,6 @@ class StrictDeployer(Deployer):
         if not profile_is_ours(prof, n, self.n):
             raise not_ours("IAM instance profile", n, self.n, self.p.name)
         self.j.adopt("profile", prof.get("InstanceProfileId", ""), "IAM instance profile", n)
-
-    def ensure_plan_bucket(self, s3, region: str) -> None:
-        """Configure only setup's dedicated bucket, in the installer's account. Never adopt an unrelated bucket.
-        Every safety setting precedes the first chart upload. Re-running repairs an interrupted configuration.
-        """
-        owned = {"Bucket": self.p.plan_bucket, "ExpectedBucketOwner": self.account_id}
-        try:
-            # A collision is an error, never permission to reuse someone else's name.
-            proof = bucket_proof(s3, owned, self.n, self.p.name, "--name")
-        except MissingInput:
-            raise SystemExit("The starter plan bucket was not created by this setup; refusing to reuse it.") from None
-        made(self.j, "plan_bucket", s3, owned, region, proof, "--name")
-        # S3 bucket settings have no conditional writes: the bucket is read again (its tags, and the name this install
-        # recorded making) right before each one.
-        self.prove_plan_bucket(s3)
-        s3.put_public_access_block(
-            **owned,
-            PublicAccessBlockConfiguration={
-                "BlockPublicAcls": True,
-                "IgnorePublicAcls": True,
-                "BlockPublicPolicy": True,
-                "RestrictPublicBuckets": True,
-            },
-        )
-        self.prove_plan_bucket(s3)
-        s3.put_bucket_ownership_controls(
-            **owned, OwnershipControls={"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}
-        )
-        self.prove_plan_bucket(s3)
-        s3.put_bucket_encryption(
-            **owned,
-            ServerSideEncryptionConfiguration={
-                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
-            },
-        )
-        self.prove_plan_bucket(s3)
-        s3.put_bucket_lifecycle_configuration(
-            **owned,
-            LifecycleConfiguration={
-                "Rules": [
-                    {
-                        "ID": "expire-starter-plans",
-                        "Status": "Enabled",
-                        "Filter": {"Prefix": f"plans/{self.p.name}/"},
-                        "Expiration": {"Days": 1},
-                        "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1},
-                    }
-                ]
-            },
-        )
-
-    def verify_plan_bucket(self, s3) -> None:
-        """A --plan-bucket: never written in strict mode. An install tag on a bucket proves only that someone tagged it,
-        not that setup made it; the plan goes only into a bucket this install recorded making."""
-        raise MissingInput(
-            f"--plan-bucket {self.p.plan_bucket}: with --asset-prefix, setup uploads the starter plan only to a bucket it "
-            "made and recorded itself; refusing to write to one it did not make. Leave --plan-bucket out."
-        )
-
-    def prove_plan_bucket(self, s3) -> None:
-        """Read now, right before a write: the plan bucket carries this install's tags and is the one it recorded
-        making."""
-        n, owned = self.n, {"Bucket": self.p.plan_bucket, "ExpectedBucketOwner": self.account_id}
-        bucket = self.p.plan_bucket
-        if n.is_ours(bucket_tags(s3, owned), self.p.name) and recorded(self.ids, "plan_bucket", bucket, name=bucket):
-            return
-        raise not_ours("S3 bucket", self.p.plan_bucket, n, self.p.name, "--name")
-
-    def plan_record(self) -> dict:
-        """What this install recorded writing to the plan bucket: {"key", "etag"} (and "version_id" when versioned)."""
-        rec = self.ids.get("plan_object") or {}
-        return rec if isinstance(rec, dict) else {"key": rec}
-
-    def put_plan(self, s3, key: str, data: str) -> None:
-        """The packed starter plan, for the server to copy once at first boot (remote.bootstrap_script). Plan only:
-        the env names the key and its sha256, never the plan. Written only where no object is (IfNoneMatch), journalled
-        first (key, sha256 and a fresh nonce, also written in the object's metadata). On S3's 412 the object there is
-        this install's only when it carries that nonce, from an intent an earlier call journalled (its answer lost) or
-        this call's own retried attempt: one that was already there is never adopted, whatever its bytes or metadata.
-        A recorded write is kept as it was: the object at its key must still be that version (or, unversioned, that
-        ETag), else the re-run refuses; it is never re-recorded as another version."""
-        if not key.startswith(f"plans/{self.p.name}/"):
-            raise ValueError("a starter plan key is plans/<this server's name>/<sha256>")
-        raw = data.encode("ascii")
-        sha = hashlib.sha256(raw).hexdigest()
-        where = {"Bucket": self.p.plan_bucket, "Key": key, "ExpectedBucketOwner": self.account_id}
-        self.prove_plan_bucket(s3)
-        rec = self.plan_record()
-        intent = (self.ids.get("intents") or {}).get("plan_object") or {}
-        if rec.get("key") == key:
-            nonce = rec.get("nonce", "")
-        elif intent.get("key") == key and intent.get("sha256") == sha and intent.get("nonce"):
-            nonce = intent["nonce"]  # an earlier call's put, its answer lost: the same nonce again
-        else:
-            nonce = uuid.uuid4().hex
-            self.j.intend("plan_object", key=key, sha256=sha, nonce=nonce)
-        meta = {"install": self.n.install_id, "sha256": sha, "nonce": nonce}
-        refused = MissingInput(
-            f"s3://{self.p.plan_bucket}/{key} already exists and this install did not record writing it (or it changed "
-            "since); refusing to overwrite it or take it for this install's."
-        )
-        try:  # only where no object is: one already at the key is never overwritten
-            got = s3.put_object(**where, IfNoneMatch="*", Body=raw, ContentType="text/plain", Metadata=meta)
-        except Exception as e:
-            if error_code(e) != "PreconditionFailed":
-                raise
-            got = s3.head_object(**where)
-            m = got.get("Metadata") or {}
-            if rec.get("key") == key:
-                same = (
-                    got.get("VersionId") == rec["version_id"]
-                    if rec.get("version_id")
-                    else got.get("ETag") == rec.get("etag")
-                )
-                if not same or m.get("sha256") != sha:
-                    raise refused from None
-                return  # this install's recorded write, still there: the record stays exactly as it was
-            if not (nonce and m.get("nonce") == nonce and m.get("sha256") == sha):
-                if (self.ids.get("intents") or {}).get("plan_object", {}).get("nonce") == nonce:
-                    self.ids["intents"].pop("plan_object")  # this put wrote nothing: its intent proves nothing
-                    self.save()
-                raise refused from None
-        rec = {"key": key, "etag": (got or {}).get("ETag", ""), "nonce": nonce}
-        if (got or {}).get("VersionId"):
-            rec["version_id"] = got["VersionId"]
-        self.j.made("plan_object", rec)
-
-    def delete_plan(self, s3, key: str) -> str:
-        """Once the server is up and its app reads its copy. Returns "" when deleted, else the error code: the server is
-        already working, and the plan stays until someone deletes it or the bucket's lifecycle rule, if it has one,
-        expires it. Only the object this install recorded writing is ever deleted, and never by a read followed by a
-        plain delete: in a versioned bucket exactly the version it wrote (VersionId); otherwise a delete S3 carries out
-        only while the object's ETag is still the recorded one (IfMatch)."""
-        rec = self.plan_record()
-        if rec.get("key") != key or not rec.get("etag"):
-            return "NotWrittenByThisInstall"
-        try:
-            self.prove_plan_bucket(s3)
-        except MissingInput:
-            return "NotThisInstallsBucket"
-        cond = {"VersionId": rec["version_id"]} if rec.get("version_id") else {"IfMatch": rec["etag"]}
-        code = self._s3_call(s3.delete_object, Bucket=self.p.plan_bucket, Key=key, **cond)
-        return "ChangedSinceWritten" if code == "PreconditionFailed" and not rec.get("version_id") else code
-
-    def _s3_call(self, call, **kw) -> str:
-        """ "" when the call, made with this account as the expected bucket owner, worked; else its error code."""
-        try:
-            call(**kw, ExpectedBucketOwner=self.account_id)
-        except Exception as e:  # noqa: BLE001  botocore ClientError or a network error, without importing botocore
-            return str(getattr(e, "response", {}).get("Error", {}).get("Code") or type(e).__name__)
-        return ""
 
     def ensure_role(self) -> str:
         n = self.n.resource(self.p.name)
@@ -717,15 +554,6 @@ class StrictDeployer(Deployer):
             "Version": "2012-10-17",
             "Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": arn}],
         }
-        if self.p.plan_bucket:
-            # Its own plan only; a boundary, when there is one, only limits this and grants nothing.
-            pol["Statement"].append(
-                {
-                    "Effect": "Allow",
-                    "Action": "s3:GetObject",
-                    "Resource": f"arn:aws:s3:::{self.p.plan_bucket}/plans/{self.p.name}/*",
-                }
-            )
         self.prove_role(n)
         self.iam.put_role_policy(RoleName=n, PolicyName=self.n.role_policy, PolicyDocument=json.dumps(pol))
         if instance_profile(self.iam, n) is None:
@@ -1011,8 +839,6 @@ class StrictDeployer(Deployer):
         if inst:
             self.say(f"  instance {inst['InstanceId']} already exists; reusing it.")
             iid, created = inst["InstanceId"], False
-            if self.p.plan_bucket:
-                self.ensure_role()  # a server set up before --plan-bucket gets the read of its own plan
         else:
             iid, created = self.launch(user_data, self.ensure_role(), prep["sg"], prep.get("subnet", "")), True
             self.say(f"  launched {iid}")

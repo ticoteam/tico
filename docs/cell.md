@@ -87,7 +87,7 @@ python3 -m setup cell add --company boatyard --domain boatyard.tico.team --owner
   --auth oidc --issuer https://accounts.tico.team --client-id tc_... --client-secret-file /root/boatyard/client-secret \
   --kms-key arn:aws:kms:us-west-2:<account>:key/<id> --kms-credentials-file /root/boatyard/kms-key \
   [--gateway-invite-file F] [--backup-url s3://bucket/prefix --backup-region us-west-2 --backup-credentials-file F] \
-  [--company-file tico.company.yaml] [--company-name "Boatyard"] [--memory 2g] [--version vX.Y.Z] \
+  [--company-name "Boatyard"] [--memory 2g] [--version vX.Y.Z] \
   [--hosted own|invited] [--signin-label "Tico account"] [--timeout 300] \
   [--own-domain] [--alias HOST]... [--env-file F] [--import-data FILE] [--sleep-minutes N] --json
 python3 -m setup cell list --json
@@ -116,7 +116,6 @@ Each command prints exactly one JSON object on stdout and exits 0 or 1. An error
 | `bad_domain` | `--domain` is not `<slug>.<the cell's domain>` (without `--own-domain`), or `--domain`/`--alias` is not a plain hostname, is the cell's domain, or repeats a host, or `--domain` is the company's visuals host |
 | `domain_taken` | Another company has this host as its domain, an alias or its visuals host |
 | `secret_file` | A secret file is missing, empty, readable by others or has the wrong content |
-| `company_file` | The company file is not a valid company YAML |
 | `data_exists` | `--import-data`, but the company's data folder is not empty. Nothing was touched |
 | `bad_archive` | `--import-data`'s file is missing, a symlink, not a .tar/.tar.gz, or has a member it refuses. Nothing was written |
 | `import_failed` | Unpacking the archive failed (for example, the disk is full). Nothing is left of it |
@@ -185,7 +184,7 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   on stdout: every detail and log line is scrubbed. They are written only to the company's `.env` (0600).
 - **Every command is idempotent.** Running `add` again with the same settings changes nothing and gives the same answer
   (`changed: false`). Running it with new settings, such as a rotated client secret, applies them. An optional input
-  that is left out keeps its saved value: the release, memory, Gateway invite, backup settings, company file,
+  that is left out keeps its saved value: the release, memory, Gateway invite, backup settings,
   aliases and carried settings (`--env-file`). A
   failed `add` leaves the company in place, so the same `add` resumes it. `add` never changes a company's release:
   `--version` with another release is refused (`use_update`), since a new release migrates the database.
@@ -422,7 +421,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
   `TYPESAFE_API_KEY`, `TICO_STALE_REVIEW`, `TICO_SUPPORT_ACCESS`, `TICO_OIDC_ALLOWED_DOMAINS`. They are kept in
   `extra.env` (0600) and added to `.env` on every `add` and `update`. The cell refuses (lists in `ignored`, never
   keeps) every key it writes with a value, the keys a later `add` reads back from `.env` (team name, owner, Gateway
-  invite, owner link, backup, company file), its sign-in, network, preset and support keys, and the ones that belong
+  invite, owner link, backup), its sign-in, network, preset and support keys, and the ones that belong
   to a single-company install: `CLOUDFLARE_TUNNEL_TOKEN`, `COMPOSE_PROFILES`, `COMPOSE_PROJECT_NAME`,
   `TICO_UPDATER_URL`, `TICO_UPDATES`, `TICO_CELL`, `TICO_TAG`, `TICO_PORT`, `TICO_EXPECTED_AWS_ACCOUNT`,
   `TICO_EXPECTED_AWS_ROLE`, `TICO_CADDY*`, `TICO_TUNNEL*`, the retired `TICO_READER_ORIGIN`, and the KMS settings (`TICO_CREDENTIAL_KMS_KEY`, `_CONTEXT`, `_ACCESS_KEY_ID`,
@@ -639,7 +638,7 @@ No database migration or company data is involved.
 | `.../compose.cell.yaml` | The memory limit, `data/` mounted as `/data` and `control/` as `/control`, `TICO_CELL`, the default network and the `tico.cell.company` label |
 | `.../extra.env` | Settings carried from a moved install (`--env-file`, 0600) |
 | `.../company.json` | The slot, port, release, memory, state, aliases, the visuals host (`visual_host`), the sleep policy (`sleep_minutes`), whether its Slack gateway is on (`slack`), and a pending update (the release before it and its snapshot). No secrets |
-| `.../data/`, `company-file/` | The server's `/data`, and the starter plan (both owned by user 10001) |
+| `.../data/` | The server's `/data` (owned by user 10001); a company added by an older release may also have an unused `company-file/` |
 | `.../control/updater-token` | The company's updater token (0600, owned by 10001); its server reads it as `/control/updater-token` |
 | `.../updater-status.json` | The cell updater's last status for the company (0600) |
 | `.../owner-link.txt` | The owner's break-glass sign-in link (0600). It is never printed |

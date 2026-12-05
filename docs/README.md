@@ -15,11 +15,11 @@ curl -fsSL https://github.com/ticoteam/tico/releases/latest/download/install.sh 
 ```
 
 [Start here](install.md#quick-start-on-your-own-computer) continues through provider sign-in to
-[Your first result](install.md#your-first-result): Content Owner drafts a post from a fictional brief, you review it and close the task.
+[Your first result](install.md#your-first-result): Content Writer drafts a post from a fictional brief, you review it and close the task.
 Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server, follow [Hosted install](install.md#install-the-server-for-your-team).
 
 - [Build your team](onboarding-guide.md), [Team chart](org-chart.md) and [People](people.md).
-- [Choose and set up bots](creating-bots.md), with the full [Starter catalog](starter-bots.md).
+- [Choose and set up bots](creating-bots.md), with [Bot templates](starter-bots.md).
 - [Skills directory](skills.md): propose a skill, approve it once it is screened, and install it for bots and people.
 - [Connect tools](connect-tools.md) (including [a specialist outside Tico](connect-tools.md#work-with-a-specialist-outside-tico) and [hiring an external AI specialist](connect-tools.md#hire-an-external-ai-specialist)), [Credentials](credential-vault.md), [Auth types](auth-types.md) and [Permissions](permissions.md).
   [Tico AI Gateway](ai-gateway.md) runs bots on Tico picks (a level from X-Low to X-High, Fast or not) with one key from Tico.

@@ -274,30 +274,6 @@ class Market(Protocol):
         """The page monitors' pass: once a day the watched pages are read on their own thread."""
         ...
 
-    def company_file_segments(
-        self, c: Any, actor: str, market: dict[str, Any], company: str, skipped: list[dict[str, Any]]
-    ) -> dict[str, str]:
-        """A company file's market definition and segments, on a market not defined yet: {file segment key: id}."""
-        ...
-
-    def company_file_players(
-        self,
-        c: Any,
-        actor: str,
-        players: list[dict[str, Any]],
-        segments: dict[str, str],
-        company: str,
-        skipped: list[dict[str, Any]],
-    ) -> list[str]:
-        """A company file's players as market companies competing with this one, their sites watched: [entity id]."""
-        ...
-
-    def company_file_posts(
-        self, c: Any, actor: str, posts: list[dict[str, Any]], skipped: list[dict[str, Any]]
-    ) -> list[str]:
-        """A company file's posts filed as market insights: [insight id]."""
-        ...
-
     def read_page(self, url: str) -> dict[str, Any]:
         """Read one web page as the market watch does: {status, text, error}."""
         ...

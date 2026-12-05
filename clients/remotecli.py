@@ -307,7 +307,6 @@ def run(args, who=None):
         "message mark-read",
         "setup show",
         "setup complete",
-        "setup invite",
     ):
         return via_tool(client, args)
     if fn == "run export":

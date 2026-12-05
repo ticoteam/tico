@@ -9,7 +9,6 @@ import pytest
 
 from backend import groups, kpis, observability, risk, shared_bots, task_documents, tool_services
 from backend.modules.market import market
-from backend.company_file import draft
 from backend.entities import store as entities
 from backend.slugs import slugify
 
@@ -56,10 +55,6 @@ CASES = [
     (_entity_id, "Acme, Inc.", "company/acme-inc"),
     (_entity_id, None, "company/none"),
     (_entity_id, "日本", "company/entity"),
-    # company_file/draft.py keeps its own copy (the package is copied as is); it must agree
-    (draft.slugify, "-Head of Sales-", "head-of-sales"),
-    (draft.slugify, "", "x"),
-    (draft.slugify, None, "none"),
     # groups.py cuts after the rule, so a cut can end on a hyphen
     (groups.slug_of, "Sales & Marketing", "sales-marketing"),
     (groups.slug_of, None, ""),

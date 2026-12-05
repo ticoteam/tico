@@ -12,7 +12,6 @@ from .store import Problem
 from .store import H
 from . import models as M
 from fastapi import Request
-from . import gateway_connection
 from . import lifecycle
 from . import recruiting
 from . import views
@@ -20,7 +19,6 @@ from .api_contract import api_v2
 from .deps import Deps, Injected
 
 if TYPE_CHECKING:
-    from .credentials import Vault
     from .onboarding import Onboarding
     from .settings_admin import SettingsAdmin
 
@@ -141,24 +139,6 @@ def seat_list(request: Request, deps: Injected):
         return {"seats": [{**seat, "org_parent": parents.get(seat["id"], "")} for seat in lifecycle.seats(c)]}
 
 
-@router.get(
-    "/api/v2/org-models",
-    **api_v2(
-        "Team chart",
-        "listOrgModels",
-        "Published Tico starter org charts used for re-org recommendations; contains no customer org data",
-        "OrgModels",
-    ),
-)
-def org_models(request: Request, deps: Injected):
-    """Published Tico starter org charts, the only chart models the Strategy Owner uses for re-org recommendations."""
-    auth = deps.auth
-    from . import org_models as published_models
-
-    auth.domain(request.state.identity)
-    return {"models": published_models.published()}
-
-
 @router.post(
     "/api/v2/seats",
     **api_v2(
@@ -228,42 +208,6 @@ def seat_update(request: Request, seat_id: str, body: M.SeatUpdate, deps: Inject
     )
 
 
-@router.post(
-    "/api/v2/seats/draft",
-    **api_v2(
-        "Team chart",
-        "draftSeat",
-        "A job description for a job not posted yet, from its title: composed from the template catalog at once, or with `redraft` rewritten once by the model when the server has a key. Stores nothing",
-        "SeatDrafted",
-    ),
-)
-def seat_draft(request: Request, body: M.SeatDraft, deps: Injected):
-    """A job description for a job not posted yet, from its title: composed from the template catalog at once, or
-    written by the model when no catalog card is the job, or with `redraft` rewritten once by the model. The model
-    is Gemini when the server has a key, else the Tico AI Gateway with the company's gateway key
-    (backend/recruiting.py). Stores nothing."""
-    store = deps.store
-    auth = deps.auth
-    settings = deps.settings
-    onboarding: Onboarding = request.app.state.onboarding
-    who = request.state.identity
-    auth.domain(who)
-    recruiting.may_draft(who)
-    boss = ""
-    if body.redraft and body.reports_to:
-        with store.read() as c:
-            boss = recruiting.boss_name(auth, c, who, body.reports_to)
-
-    vault: Vault = request.app.state.vault
-
-    def gateway():
-        # Read only when the model is asked, inside its time bound: a catalog draft never waits on the vault.
-        with store.read() as c:
-            return gateway_connection.target(c, vault, settings)[:2]
-
-    return recruiting.draft(onboarding, body.title, body.team, boss, body.redraft, gateway=gateway)
-
-
 @router.get(
     "/api/v2/seats/{seat_id}",
     **api_v2(
@@ -281,49 +225,6 @@ def seat_show(request: Request, seat_id: str, deps: Injected):
     auth.domain(who)
     with store.read() as c:
         return recruiting.show(auth, c, who, seat_id)
-
-
-@router.post(
-    "/api/v2/seats/{seat_id}/recruit",
-    **api_v2(
-        "Team chart",
-        "recruitSeat",
-        "Up to eight Tico templates for the seat at once, best fit first, each with one line, what it needs, how well it matches and a suggested model, and the models one may choose instead. Local: nothing leaves the server",
-        "SeatCandidates",
-    ),
-)
-def seat_recruit(request: Request, seat_id: str, body: M.Empty, deps: Injected):
-    """Recruit: up to eight Tico templates for the seat at once, best fit first, each with one line, what it needs,
-    how well it matches and a suggested model. Local: nothing leaves this server."""
-    store = deps.store
-    auth = deps.auth
-    onboarding: Onboarding = request.app.state.onboarding
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        return recruiting.candidates(auth, onboarding, c, who, seat_id)
-
-
-@router.post(
-    "/api/v2/seats/{seat_id}/hire",
-    **api_v2(
-        "Team chart",
-        "hireSeat",
-        "Pick a candidate: the bot is created in Onboarding in the seat's place, then its repository",
-        "SeatHired",
-    ),
-)
-def seat_hire(request: Request, seat_id: str, body: M.SeatHire, deps: Injected):
-    """Pick a candidate: the bot is created in Onboarding in the seat's place with its reporting line, and only
-    then its repository (by its computer for a starter, else Agent Ops)."""
-    store = deps.store
-    auth = deps.auth
-    mutate = deps.mutate
-    onboarding: Onboarding = request.app.state.onboarding
-    who = request.state.identity
-    auth.domain(who)
-    _recover_seat(store, seat_id)
-    return mutate(request, body, lambda c: recruiting.hire(auth, onboarding, c, who, seat_id, body))
 
 
 @router.post(

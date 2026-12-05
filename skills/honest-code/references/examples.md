@@ -380,8 +380,8 @@ Keep: a reason the code cannot show.
 
 Delete or rewrite:
 
-- A date, a version or a pull request number: `backend/company_file/draft.py:44` ("Nov 11 (#3265, v0.6.0-rc.6): slugs
-  match card names..."). Keep "slugs match card names".
+- A date, a version or a pull request number: a comment such as "Nov 11 (#3265, v0.6.0-rc.6): slugs match card
+  names...". Keep "slugs match card names".
 - An incident story: `backend/execution.py:82` ("Oct 17-18 eight finished turns reached the hub 15 to 76 minutes
   after..."). Keep the rule it led to, in the present tense.
 - A person's name and a date: `backend/bookkeeper.py:466`.

@@ -1711,7 +1711,6 @@ ALIASES = {
 NOT_SETTINGS = {
     ("POST", "jobs/{x}/reconcile"): "settles one stopped run; nothing to set",
     ("POST", "system/storage/tico/check"): "checks the storage connection",
-    ("POST", "setup/company/people/{x}/invite"): "sends one invitation from setup",
     ("POST", "providers/gateway/check"): "checks the gateway connection",
     ("POST", "hosted-servers/{x}/start"): "starts one hosted server",
     ("POST", "settings/history/{x}/undo"): "undoes one past change; the owner does it from History",

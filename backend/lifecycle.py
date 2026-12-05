@@ -331,9 +331,7 @@ def _clean_title(value):
 
 
 def create_seat(auth, c, who, title, description="", reports_to="", team="", description_by=None):
-    """`description_by` says whose words the job description is: the caller's by default when they wrote one, `chart`
-    for a chart model's text. Only a description no person wrote is replaced by the Strategy Owner's draft
-    (recruiting.py)."""
+    """`description_by` says whose words the job description is: the caller's by default when they wrote one."""
     reports_to = _reports_to(c, reports_to or who.actor)
     _may_place(auth, c, who, reports_to)
     return _seat(seat(c, _insert(c, who.actor, title, description, reports_to, team, description_by)))
@@ -364,41 +362,6 @@ def _insert(c, actor, title, description, reports_to, team, description_by=None,
     return seat_id
 
 
-def lay_out(c, actor, roles):
-    """Setup's chart, laid out exactly (docs/onboarding.md, "Setup picks the chart"): every role a Recruiting seat with
-    its reporting line, and no bot, repository, computer slot or Agent Ops task for any of them. Only setup calls this, as
-    the owner, so no placement rule applies.
-
-    `roles` is {key: {title, description, reports_to, team, template?}}; a `reports_to` naming another key reports to that seat,
-    anything else is a person (`human:<id>`) or a bot. Managers are laid out before their reports, so every line holds
-    when it is written. Returns {key: seat id}."""
-    made = {}
-
-    def place(key, path=()):
-        if key in made:
-            return made[key]
-        if key in path:
-            raise Problem("hierarchy", "The chart's reporting lines go round in a circle", 422)
-        role = roles[key]
-        parent = str(role.get("reports_to") or "")
-        reports_to = (SEAT_PREFIX + place(parent, (*path, key))) if parent in roles else _reports_to(c, parent)
-        made[key] = _insert(
-            c,
-            actor,
-            role["title"],
-            role.get("description") or "",
-            reports_to,
-            role.get("team") or "",
-            role.get("description_by", "chart"),
-            role.get("template") or "",
-        )
-        return made[key]
-
-    for key in roles:
-        place(key)
-    return made
-
-
 def create_seats(auth, c, who, seats):
     """Add one confirmed group of Recruiting seats; the caller's chain rule applies to every seat."""
     if not seats or len(seats) > 50:
@@ -414,7 +377,7 @@ def update_seat(auth, c, who, seat_id, fields):
     values = {}
     if fields.get("title") is not None:
         values["title"] = _clean_title(fields["title"])
-        # Another role is another job: the template the seat was set up with no longer names it (recruiting's pin).
+        # Another role is another job: the template an older release set the seat up with no longer names it.
         # The same role in other capitals is still the same role.
         if values["title"].strip().casefold() != str(row["title"]).strip().casefold():
             values["template"] = ""
@@ -461,8 +424,8 @@ def close_seat(auth, c, who, seat_id):
 
 
 def fill_seat(c, who, seat_id, bot):
-    """The seat a bot now fills: closed with the bot on it, and the seats that reported to it report to the bot, as a
-    candidate's hire does (backend/recruiting.py)."""
+    """The seat a bot now fills: closed with the bot on it, the seats that reported to it report to the bot, and the bots
+    put in seats under it while it was open follow the bot too (`_follow_filled`)."""
     row = seat(c, seat_id)
     row = refuse_if_requested(row, c)
     now = H.now()
@@ -474,10 +437,40 @@ def fill_seat(c, who, seat_id, bot):
         "UPDATE seats SET reports_to=?,updated_at=?,updated_by=? WHERE reports_to=? AND closed_at IS NULL",
         (bot, now, who.actor, SEAT_PREFIX + seat_id),
     )
+    _follow_filled(c, who, seat_id, bot, now)
     from .recruiting import end_draft
 
     end_draft(c, row, "The seat was filled")
     H.event(c, who.actor, "seat.filled", seat_id, {"bot": bot})
+
+
+def _follow_filled(c, who, seat_id, bot, now):
+    """Bots put in seats under this one while it was open report to the bot that fills it: their seats closed at
+    `seat:<this>`. One moves only while it still reports where it was placed (`placed_under`, kept when it filled its
+    seat), so a line someone changed by hand stays. A move that would close a circle (this seat's manager was moved under
+    the bot put in it while it was open) is skipped, and that bot stays where it was placed. `_set_parent` revalidates
+    Finance's org."""
+    from .settings_admin import SettingsAdmin, _set_parent
+
+    for found_seat in c.execute(
+        "SELECT filled_by FROM seats WHERE reports_to=? AND closed_at IS NOT NULL AND filled_by<>''",
+        (SEAT_PREFIX + seat_id,),
+    ).fetchall():
+        found = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (found_seat["filled_by"],)).fetchone()
+        if not found:
+            continue
+        placed = BS.read(c, found_seat["filled_by"]).get("placed_under")
+        if placed is None or (found["reports_to"] or "") != placed:
+            continue
+        try:
+            SettingsAdmin._parent(
+                c, found_seat["filled_by"], bot
+            )  # the bot hierarchy's own check: no circle, bot exists
+        except Problem as err:
+            if err.code == "hierarchy":
+                continue
+            raise
+        _set_parent(c, who.actor, found_seat["filled_by"], bot, now)
 
 
 def org_parent(seat_row, roster, employees, archived=(), all_seats=None, bare_people=False):

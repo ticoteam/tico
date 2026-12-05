@@ -13,7 +13,7 @@ The job is done when **the bot is taken live**: built (step 2), turned on with `
 answer read. A credential still missing never holds it back. A test run is optional: run one when the connection is
 unproven and the human is not waiting on it. The human reads one message at the end.
 
-Inputs: the human's chat request naming the bot and its job, with any name, template or setup answers they gave.
+Inputs: the human's chat request naming the bot and its job, with any name or setup answers they gave.
 
 ## Checklist
 
@@ -34,10 +34,10 @@ All of these before the job is done:
    name (adding -2 when it is taken, archived bots included) and prints it; use that slug from here on. They become
    an owner. If they may not add bots, or are at their limit, say exactly that and stop.
    Never restore an old bot for a new-bot request. Preserve this request's description, Instructions and limits throughout the build.
-2. **Build it.** Follow `playbooks/set-up-a-bot.md` from step 2, passing the slug step 1 printed
-   (`tico bot create <slug> --template <template> --name "<Display>"`): repository from the closest template,
-   real instructions, `tico bot check <slug>` clean, committed. Read `tico bot create`'s exit status and the
-   repository state it reports before going on: a non-zero exit or a refusal is not a built bot. A
+2. **Build it.** Follow `playbooks/set-up-a-bot.md` for a bot made from scratch, with the slug step 1 printed:
+   repository from `$HUB_DIR/templates/employee-repo/`, real instructions, `tico bot check <slug>` clean, committed.
+   Read each command's exit status and the repository state before going on: a non-zero exit or a refusal is not a
+   built bot. A
    `retryable: false` refusal (`github_permission_missing`, `repository_missing`) stops the build: ask the
    person once for the exact fix it names and end the run (AGENTS.md rule 6).
 3. **What it needs.** If the bot talks to a tool (Jira, GitHub, a mailbox), find out what credential it
@@ -47,11 +47,11 @@ All of these before the job is done:
    as far as it can without it, and it is a follow-up in the report.
 4. **Who sees it.** Default is everyone. If they said otherwise, `tico bot access <slug> ...` now. Do
    not ask a question they did not raise.
-5. **Verify the live routines.** Step 2 seeded the template's routines into Tico as automations. Read them as
+5. **Verify the live routines.** A bot made from scratch has none until you add them. Read any as
    the requester with `tico automation list`, then `tico automation show <id>` for each one's
    trigger (cron and time zone) and enabled state. Apply the requested schedule with
    `tico automation update <id> --file <f>` (a JSON object with the fields to change; `tico automation guide` has the
-   flow format), disable unrelated template routines with `tico automation update <id> --disable`, and read back
+   flow format), disable unrelated routines with `tico automation update <id> --disable`, and read back
    each one. A local `bot.yaml` edit does not prove the live schedule changed. For an explicit no-schedule request,
    disable every routine. If the server refuses a change for their rights, say so with who can make it
    (`playbooks/refusals.md`), and do not route around it. If verification fails, leave the bot paused and report

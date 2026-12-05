@@ -24,7 +24,6 @@ from backend.tests.helpers.onboarding import (
     environment,
     signed_in,
 )
-from backend.tests.helpers.org_builder import CARDS, DEPARTMENTS
 
 PUBLIC = "93.184.216.34"
 HOME = (
@@ -225,14 +224,13 @@ def test_hub_sql_keeps_the_research_job_to_the_owner(api, monkeypatch):
 
 
 def test_hub_sql_keeps_an_imported_company_files_unpublished_strategy_to_the_owner(api):
-    from backend import company_import
-
+    plan_key = "onboarding.company_file"  # kept by an older release's company file import
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO registry_metadata VALUES(?,?)",
-            (company_import.PLAN_KEY, json.dumps({"strategy": {"bets": [{"statement": "Unannounced bet"}]}})),
+            (plan_key, json.dumps({"strategy": {"bets": [{"statement": "Unannounced bet"}]}})),
         )
-    query = {"sql": "SELECT value FROM registry_metadata WHERE key=?", "params": [company_import.PLAN_KEY]}
+    query = {"sql": "SELECT value FROM registry_metadata WHERE key=?", "params": [plan_key]}
     assert "Unannounced bet" in post(api, "sql", query)["rows"][0][0]
     assert post(api, "sql", query, token="ben-test")["rows"] == []  # a bot administrator
     keys = [r[0] for r in post(api, "sql", {"sql": "SELECT key FROM registry_metadata"}, token="ben-test")["rows"]]
@@ -322,47 +320,6 @@ def test_a_run_cut_off_or_left_with_nothing_to_read_stops_and_never_writes(envir
     assert api.get("/api/v2/strategy", headers=signed_in()).json()["bets"] == []
 
 
-def test_the_org_builder_names_the_bet_a_group_serves_and_setup_stores_it(environment):
-    api = environment(
-        cards=[(ASSISTANT_CARD, ASSISTANT_AGENT), (AGENT_OPS_CARD, "")] + [(row, "") for row in CARDS[:-1]]
-    )
-    (Path(api.app.state.store.settings.catalog_dir).parent / "groups.yaml").write_text(yaml.safe_dump(DEPARTMENTS))
-    ask = lambda: api.post(
-        "/api/v2/setup/recruit",
-        headers=signed_in(),
-        json={"department": "sales", "briefing": "Founders sell", "share": False},
-    ).json()
-    assert ask()["bet"] is None  # no bets: as before
-    revision = api.get("/api/v2/strategy", headers=signed_in()).json()["draft"]["revision"]
-    made = api.post(
-        "/api/v2/strategy/bets",
-        headers=signed_in(),
-        json={
-            "statement": "Prices low enough to win small clinics",
-            "rules_out": "Enterprise contracts",
-            "revision": revision,
-        },
-    ).json()["bet"]
-    api.post("/api/v2/strategy/bets", headers=signed_in(), json={"statement": "Clinics book online"})
-    answer = ask()
-    assert answer["bet"] == {"id": made["id"], "statement": made["statement"]} and answer["source"] == "local"
-    assert "deal-desk" in [row["template_id"] for row in answer["bots"]]  # the pricing bet brings it in
-    api.put(
-        "/api/v2/setup",
-        headers=signed_in(),
-        json={
-            "answers": {"departments": ["sales", "finance"], "briefings": {"sales": "Founders sell"}},
-            "selected": {
-                "sdr": {"template": "sdr", "display_name": "SDR"},
-                "controller": {"template": "controller", "display_name": "Controller"},
-            },
-        },
-    )
-    assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
-    groups = {g["id"]: g for g in api.get("/api/v2/groups", headers=signed_in()).json()}
-    assert groups["sales"]["bet_id"] == made["id"] and groups["finance"]["bet_id"] is None
-
-
 def test_finishing_setup_with_a_website_files_the_librarians_market_task_once(environment):
     api = environment(
         seed={}, cards=[(ASSISTANT_CARD, ASSISTANT_AGENT), (AGENT_OPS_CARD, ""), (LIBRARIAN_CARD, "# L\n")]
@@ -395,17 +352,3 @@ def test_finishing_setup_without_a_website_files_no_market_task(environment):
     assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
     with api.app.state.store.read() as c:
         assert not c.execute("SELECT 1 FROM tasks WHERE owner_id='bot:librarian'").fetchone()
-
-
-def test_a_bot_administrator_recruits_from_the_live_bets_which_each_save_changes(api):
-    from backend import recruit
-    from backend.auth import Identity
-    from backend.tests.helpers.strategy import ready
-
-    first = ready(api, statement="Small landlords pay for bots")
-    post(api, "strategy/bets", {"statement": "A franchise model"})
-    post(api, f"strategy/bets/{first['id']}", {"status": "retired"})
-    owner, admin = Identity("human:ana", "owner"), Identity("human:riley", "human")
-    with api.app.state.store.read() as c:
-        for who in (owner, admin):
-            assert [b["statement"] for b in recruit.strategy_bets(c, who)] == ["A franchise model"]

@@ -1,6 +1,6 @@
-"""First run builds a team: what the org builder saves, and a starter bot's life from Create to onboarded.
+"""A starter bot's life from Create to onboarded, and the order groups keep.
 
-Creating uses the real Support Owner, Chief of Staff and QA Owner templates.
+Creating uses the real Support Owner template, which an install that made one before keeps.
 """
 
 import json
@@ -27,7 +27,7 @@ CATALOG = Path(__file__).resolve().parents[2] / "templates" / "catalog"
 
 
 def real_starters(api, *names):
-    """The Support Owner and Chief of Staff templates as shipped: their card, playbooks and paused routine."""
+    """The Support Owner template as shipped: its card, playbooks and paused routine."""
     for name in names:
         shutil.copytree(CATALOG / name, Path(api.app.state.store.settings.catalog_dir) / name, dirs_exist_ok=True)
 
@@ -50,30 +50,19 @@ def test_a_starter_is_created_onboarding_and_leaves_it_only_when_a_person_above_
     """Create, parked, woken only by a person, ready by the bot itself and completed by a person above it; and the member
     limit ignores parked bots."""
     api = environment(cards=[(ASSISTANT_CARD, ASSISTANT_AGENT), (AGENT_OPS_CARD, "")])
-    real_starters(api, "support-owner", "chief-of-staff", "qa-owner")
+    real_starters(api, "support-owner")
     computer = machine(api)
     who = signed_in()
-    selected = {
-        "chief-of-staff": {"template": "chief-of-staff", "display_name": "Chief of Staff", "instructions": ""},
-        "support-owner": {
-            "template": "support-owner",
-            "display_name": "Help desk",
-            "instructions": "",
-            "reports_to": "chief-of-staff",
-        },
-    }
+    selected = {"support-owner": {"template": "support-owner", "display_name": "Help desk", "instructions": ""}}
     assert draft(api, selected=selected).status_code == 200
     record = build_team(api)  # what picking a candidate for each seat makes (bot-lifecycle-spec.md)
     rows = {row["slug"]: row for row in record["bots"]}
-    assert rows["support-owner"]["onboarding_state"] == rows["chief-of-staff"]["onboarding_state"] == "needs_setup"
+    assert rows["support-owner"]["onboarding_state"] == "needs_setup"
     assert (
         rows["agent-ops"]["onboarding_state"] == rows["assistant"]["onboarding_state"] == ""
     )  # built in: they work at once
-    assert (
-        rows["support-owner"]["setup_task_id"] is None
-        and rows["support-owner"]["reports_to"] == rows["chief-of-staff"]["id"]
-    )  # stored by id
-    assert rows["chief-of-staff"]["reports_to"] == "human:morgan"  # the owner, by default
+    assert rows["support-owner"]["setup_task_id"] is None
+    assert rows["support-owner"]["reports_to"] == "human:morgan"  # the owner, by default
 
     # Exposed with the template and its version; placed on the computer and active, its routine seeded off.
     listed = {b["slug"]: b for b in api.get("/api/v2/bots", headers=who).json()}
@@ -133,10 +122,8 @@ def test_a_starter_is_created_onboarding_and_leaves_it_only_when_a_person_above_
         "routine": None,  # a repeat call arms nothing: routines are armed once (arm_routines)
     }
     assert api.get("/api/v2/bots/support-owner", headers=who).json()["stage"] == "active"
-    assert api.get("/api/v2/bots/chief-of-staff", headers=who).json()["onboarding_state"] == "needs_setup"
 
     # Parked bots do not count toward a member's limit until they are onboarded.
-    real_starters(api, "qa-owner")
     assert api.put("/api/v2/access/limits", json={"member_bot_limit": 1}, headers=signed_in()).status_code == 200
     as_person(api, "quinn")
     model = api.get("/api/v2/models", headers=signed_in()).json()["default"]
@@ -157,8 +144,8 @@ def test_a_starter_is_created_onboarding_and_leaves_it_only_when_a_person_above_
             },
         )
 
-    for slug, template in (("help", "support-owner"), ("closer", "qa-owner"), ("chief-two", "chief-of-staff")):
-        assert create(slug, template).status_code == 200, slug  # parked: three of them, with a limit of one
+    for slug in ("help", "closer", "help-two"):
+        assert create(slug, "support-owner").status_code == 200, slug  # parked: three of them, with a limit of one
     assert create("plain").status_code == 200  # and the one that counts still fits
     over = create("plain-two")
     assert over.status_code == 409 and over.json()["error"]["code"] == "bot_limit"
@@ -221,52 +208,7 @@ def test_go_live_turns_the_first_routine_on_once_and_a_strangers_message_does_no
     assert again.status_code == 200 and enabled() == 0
 
 
-def test_created_groups_keep_the_finished_wizard_chart_order_after_json_storage(environment):
-    """Stored selected keys are alphabetical; groups still follow the chart, including on repeated Create."""
-    api = environment(seed={}, catalog_dir=CATALOG)
-    who = signed_in()
-    departments = ["sales", "marketing", "support", "finance", "operations"]
-    templates = [
-        "inbound-sales-owner",
-        "growth-manager",
-        "escalations-manager",
-        "fpa-analyst",
-        "operations-manager",
-    ]
-    selected = {slug: {"template": slug, "display_name": slug, "instructions": ""} for slug in templates}
-    body = {
-        "names": {"company_name": "Fresh Synthetic Co"},
-        "answers": {"departments": departments},
-        "selected": selected,
-    }
-    assert api.put("/api/v2/setup", json=body, headers=who).status_code == 200
-    # This fresh read exercises encode(sort_keys=True), the source of the original mismatch.
-    saved = api.get("/api/v2/setup", headers=who).json()
-    assert list(saved["selected"]) == sorted(templates)
-    # The Built-in group (the outside helper bots) is Tico's own; it sits first, before the wizard's groups.
-    built_in = ["built-in"]
-    for _ in range(2):
-        assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
-        groups = api.get("/api/v2/groups", headers=who).json()
-        assert [group["id"] for group in groups] == built_in + departments
-
-    # A manual group added after setup appends, even though stored keys sort it between wizard groups.
-    added = api.post("/api/v2/groups", json={"name": "Legal"}, headers=signed_in())
-    assert added.status_code == 200
-    expected = built_in + departments + ["legal"]
-    groups = api.get("/api/v2/groups", headers=who).json()
-    chart = api.get("/api/v2/org", headers=who).json()["org_groups"]
-    assert [group["id"] for group in groups] == expected
-    assert [group["id"] for group in sorted(chart, key=lambda group: group["order"])] == expected
-    with api.app.state.store.read() as c:
-        saved = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
-    assert list(saved["org_groups"]) == sorted(expected)
-    assert {gid: group["order"] for gid, group in saved["org_groups"].items()} == dict(
-        zip(expected, range(len(expected)))
-    )
-
-
-def test_created_groups_append_after_legacy_positions_across_reload_and_repeated_create(environment):
+def test_a_created_group_appends_after_legacy_positions_across_reloads(environment):
     """Adding a group preserves legacy positions and the chart/list agree after sorted JSON reloads."""
     api = environment(seed={}, catalog_dir=CATALOG)
     who = signed_in()
@@ -279,17 +221,9 @@ def test_created_groups_append_after_legacy_positions_across_reload_and_repeated
             group.pop("order", None)
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(legacy, sort_keys=True),))
     assert all("order" not in group for group in legacy["org_groups"].values())
-    selected = {"fpa-analyst": {"template": "fpa-analyst", "display_name": "Finance", "instructions": ""}}
-    assert (
-        api.put(
-            "/api/v2/setup", json={"answers": {"departments": ["finance"]}, "selected": selected}, headers=who
-        ).status_code
-        == 200
-    )
-    # The Built-in group sits between the legacy groups and the wizard's Finance group, where the code puts it.
-    expected = ["marketing", "operations", "built-in", "finance"]
+    assert api.post("/api/v2/groups", json={"name": "Finance"}, headers=signed_in()).status_code == 200
+    expected = ["marketing", "operations", "finance"]
     for _ in range(2):
-        assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
         # Separate requests reload the persisted roster, whose object keys are alphabetically sorted.
         groups = api.get("/api/v2/groups", headers=who).json()
         chart = api.get("/api/v2/org", headers=who).json()["org_groups"]

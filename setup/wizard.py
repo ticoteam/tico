@@ -6,7 +6,6 @@ import base64
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import socket
@@ -151,40 +150,6 @@ def host_of(ssh: str) -> str:
 # --- 1. answers ------------------------------------------------------------------------------------------
 
 
-def gather_company_file(args, s):
-    """Validate before any cloud or DNS writes; retries preserve the private plan."""
-    path = getattr(args, "company_file", None)
-    if not path and not s.company_file_data:
-        return
-    from backend.company_file import DraftError, starter
-
-    # Validate the chart before asking for a target. File transports have their own bounds; any remaining
-    # env-only target checks ENV_PACKED once gather() knows which target the person chose.
-    limit = starter.MAX_PACKED
-    try:
-        if path:
-            with Path(path).expanduser().open("rb") as stream:
-                raw = stream.read(starter.FILE_BYTES + 1)
-            if len(raw) > starter.FILE_BYTES:
-                raise DraftError("the company file is too large")
-            s.company_file_data = starter.pack(raw.decode("utf-8"), limit)
-        elif len(s.company_file_data) > limit:
-            raise DraftError(starter.TOO_LARGE)
-        plan = starter.unpack(s.company_file_data)
-    except ImportError:
-        raise MissingInput(
-            "--company-file needs PyYAML: install python3-yaml or run python3 -m pip install PyYAML"
-        ) from None
-    except (OSError, UnicodeError):
-        raise MissingInput("Cannot read --company-file; use a readable UTF-8 company YAML file") from None
-    except DraftError as exc:
-        raise MissingInput(exc.plain) from None
-    explicit = getattr(args, "company", None)
-    if explicit and explicit != plan["company"]["name"]:
-        raise MissingInput("--company must match the name in --company-file; edit the file or omit --company")
-    s.company = plan["company"]["name"]
-
-
 def gather(io: IO, args, s: Settings, dry: bool, restore=None) -> Settings:
     """`restore(s)` (strict mode only): once a domain that was asked for is known, the install saved for it, whole, with
     this run's answers so far; the rest of this run's flags then apply to it."""
@@ -238,39 +203,8 @@ def gather(io: IO, args, s: Settings, dry: bool, restore=None) -> Settings:
         ).strip()
         if s.aws_permissions_boundary and not awsmod.POLICY_ARN_RE.fullmatch(s.aws_permissions_boundary):
             raise MissingInput("--aws-permissions-boundary is an IAM policy ARN (arn:aws:iam::<account>:policy/<name>)")
-        given_bucket = getattr(args, "plan_bucket", None)
-        if given_bucket and given_bucket != s.plan_bucket:
-            s.plan_bucket_managed = False
-        s.plan_bucket = (given_bucket or s.plan_bucket or "").strip()
-        s.plan_bucket_region = (getattr(args, "plan_bucket_region", None) or s.plan_bucket_region or "").strip()
-        if s.plan_bucket and not awsmod.BUCKET_RE.fullmatch(s.plan_bucket):
-            raise MissingInput(
-                "--plan-bucket is an S3 bucket name (3 to 63 lowercase letters, digits, dots and dashes)"
-            )
-        if s.plan_bucket_region and not awsmod.REGION_RE.fullmatch(s.plan_bucket_region):
-            raise MissingInput("--plan-bucket-region is an AWS region name, for example us-west-2")
-    elif (
-        getattr(args, "name", None)
-        or getattr(args, "aws_permissions_boundary", None)
-        or getattr(args, "plan_bucket", None)
-    ):
-        raise MissingInput("--name, --aws-permissions-boundary and --plan-bucket are for a server on AWS (--cloud aws)")
-    else:
-        # A bucket saved by an earlier AWS run names a role this server does not have.
-        s.plan_bucket = s.plan_bucket_region = ""
-        s.plan_bucket_managed = False
-        from backend.company_file import starter
-
-        if s.target not in ("ssh", "local") and len(s.company_file_data) > starter.ENV_PACKED:
-            if getattr(args, "company_file", None):
-                raise MissingInput(starter.TOO_LARGE)
-            # The plan saved here by that AWS run would refuse every re-run, so it stays behind; the app imports it.
-            s.company_file_data = ""
-            io.say(
-                "The starter plan saved by the earlier AWS setup is too large for this server, so setup leaves it "
-                "out: on the first Welcome step in Tico, under \"Already chose your team?\", choose the company "
-                "file and click \"Use this team\"."
-            )
+    elif getattr(args, "name", None) or getattr(args, "aws_permissions_boundary", None):
+        raise MissingInput("--name and --aws-permissions-boundary are for a server on AWS (--cloud aws)")
     if s.target in cloudmod.PROVIDERS:
         pv = cloudmod.PROVIDERS[s.target]
         a.get(
@@ -351,8 +285,7 @@ def gather_identity(io: IO, args, s: Settings, dry: bool) -> None:
             required=False,
             flag="--allowed-domain",
         )
-    if not s.company_file_data:
-        a.get("company", "Team/Company name", default="Acme")
+    a.get("company", "Team/Company name", default="Acme")
     a.get(
         "owner_email",
         "Owner email (must be the account you will sign in with)",
@@ -519,7 +452,6 @@ def aws_plan(s: Settings) -> awsmod.AwsPlan:
         os_family=s.aws_os,
         name=s.aws_name,
         boundary=s.aws_permissions_boundary,
-        plan_bucket=s.plan_bucket if s.company_file_data else "",
         prefix=s.asset_prefix,
         install_id=s.install_id if owned.strict(s.asset_prefix) else "",
     )
@@ -569,11 +501,6 @@ def plan_lines(s: Settings, zone: dnsmod.Zone | None, records: list[dnsmod.Recor
         p = aws_plan(s)
         add("Create the AWS server:")
         L += [f"       - {x}" for x in p.lines()]
-        if s.plan_bucket_managed:
-            L.append(
-                "       - Setup creates the private starter plan bucket in your account, with encryption, public access "
-                "blocked and a one-day expiry rule; it deletes the chart once the server reads its copy."
-            )
         L += [f"       ! {w}" for w in p.warnings]
     elif s.target in cloudmod.PROVIDERS:
         pv = cloudmod.PROVIDERS[s.target]
@@ -922,7 +849,6 @@ def run(args, io: IO, deps: Deps) -> int:
     # Long-lived server settings stay in the private .env on retries without fresh operator input.
     s.inbound_key = os.environ.get("TICO_INBOUND_KEY", "") or s.inbound_key
     s.inbound_url = os.environ.get("TICO_INBOUND_URL", "") or s.inbound_url
-    gather_company_file(args, s)
     io.say("tico setup" + (" (dry run: nothing will be created or changed)" if dry else ""))
     io.say(USAGE_NOTICE + " Details: PRIVACY.md in the Tico repository.")
     if saved:
@@ -946,7 +872,6 @@ def run(args, io: IO, deps: Deps) -> int:
         again = st.from_saved(found, found_env)
         again.cf_token, again.tunnel_token = s.cf_token, s.tunnel_token or again.tunnel_token
         again.inbound_key, again.inbound_url = s.inbound_key or again.inbound_key, s.inbound_url or again.inbound_url
-        gather_company_file(args, again)
         io.say(f"Resuming from the last run for {asked.domain} (secrets kept in {state.home() / asked.domain}).")
         again.target, again.domain = asked.target, asked.domain
         return again
@@ -960,16 +885,6 @@ def run(args, io: IO, deps: Deps) -> int:
     if strict:
         _strict_start(args, s, saved, dry)
     hosted.gather(args, s, dry)
-    if s.target == "aws" and s.company_file_data and not s.plan_bucket and not s.hosted:
-        # Saved before any cloud writes, so retries use the same bucket and chart. No credentials in its name.
-        # In strict mode a new install's ends in its id: a name no one else holds.
-        s.plan_bucket = (
-            awsmod.Names(s.asset_prefix).plan_bucket(s.install_id or secrets.token_hex(16))
-            if strict
-            else "tico-setup-plans-" + secrets.token_hex(16)
-        )
-        s.plan_bucket_region = s.aws_region
-        s.plan_bucket_managed = True
     st.gather_runtime(args, s)
     gather_identity(io, args, s, dry)
     gather_backup(io, args, s, dry)
@@ -984,17 +899,6 @@ def run(args, io: IO, deps: Deps) -> int:
         io.say(f"  {zone.name}: {zone.provider.name}  ({', '.join(zone.nameservers)})")
     gather_runner_host(io, args, s, zone, dry)
     st.gather_runtime(args, s, final=True)
-    if (
-        s.target == "aws"
-        and s.company_file_data
-        and not s.plan_bucket
-        and len(envfile.render(s.to_env()).encode()) > 8000
-    ):
-        from backend.company_file import starter
-
-        raise MissingInput(
-            "The starter plan and install settings exceed AWS Parameter Store's 8 KB limit. " + starter.IMPORT_IN_APP
-        )
     if s.target == "ssh" and s.front_door == "caddy":
         default_ip = ""
         try:
@@ -1079,7 +983,7 @@ def run(args, io: IO, deps: Deps) -> int:
         # has none).
         s.owner_link_hash = hosted.new_link(s)
     env_text = envfile.render(s.to_env())
-    state.save(s.domain, s.public(), s.private_env(env_text))
+    state.save(s.domain, s.public(), env_text)
     scrub = lambda t: envfile.scrub(t, s.secrets())
     compose = deps.compose_local() if same_release(s.compose_ref, deps.checkout_version()) else None
     url = contract.compose_url(s.compose_ref)
@@ -1106,7 +1010,6 @@ def run(args, io: IO, deps: Deps) -> int:
             compose_url=url,
             say=io.say,
             scrub=scrub,
-            company_file_data=s.company_file_data,
         ):
             io.say(f"  - {step.description}")
             try:
@@ -1173,12 +1076,7 @@ def _strict_preflight(io: IO, args, s: Settings, deps: Deps, zone, records, kept
         clients = deps.aws_clients(s.aws_region, s.aws_profile)
         owned.check_account(s.aws_account_id, clients[3], s.domain)
         plan = aws_plan(s)
-        managed = plan.plan_bucket and s.plan_bucket_managed
-        if plan.plan_bucket and not managed:  # a --plan-bucket: refused before the first AWS write
-            deployer(s, plan, clients, io, deps).verify_plan_bucket(None)
-        deployer(s, plan, clients, io, deps).preflight(
-            deps.aws_s3(s.plan_bucket_region or s.aws_region, s.aws_profile) if managed else None
-        )
+        deployer(s, plan, clients, io, deps).preflight()
         ours = awsmod.addresses(clients[0], plan.name, plan.names)
         s.aws_account_id = clients[3]
         _save(s)
@@ -1295,26 +1193,11 @@ def _aws(
     io.say("\nAWS")
     ec2, iam, ssm, account = deps.aws_clients(s.aws_region, s.aws_profile)
     d = deployer(s, plan, (ec2, iam, ssm, account), io, deps)
-    plan_s3 = deps.aws_s3(s.plan_bucket_region or s.aws_region, s.aws_profile) if plan.plan_bucket else None
-    if plan_s3 and s.plan_bucket_managed:
-        try:
-            d.ensure_plan_bucket(plan_s3, s.plan_bucket_region or s.aws_region)
-        except Exception as exc:
-            code = str(getattr(exc, "response", {}).get("Error", {}).get("Code") or type(exc).__name__)
-            raise MissingInput(
-                f"Cannot prepare the private starter plan bucket ({code}). Check your AWS bucket "
-                "permissions and re-run setup; no chart was uploaded and the saved chart stays on this computer."
-            ) from None
-    elif plan_s3 and owned.strict(s.asset_prefix):
-        d.verify_plan_bucket(plan_s3)  # before the env names it and before the upload
     env_text, kept = _keep_newer_server_version(io, s, ssm, deps, env_text)
     if kept and s.compose_ref == s.tag:
         # This setup's own compose.yaml is of its older release; the server's release's comes from its tag.
         compose, url = None, contract.compose_url(s.compose_ref)
-    d.put_env(env_text, company_file=bool(s.company_file_data) and not plan.plan_bucket)
-    if plan_s3:
-        # Before launch: the server copies it at first boot. A re-run puts it again, for pull-env.sh below.
-        d.put_plan(plan_s3, s.plan_key(), s.company_file_data)
+    d.put_env(env_text, advanced=s.env_param_advanced)
     prep = d.prepare()
     ip = prep["public_ip"]
     if s.front_door == "caddy":
@@ -1334,7 +1217,7 @@ def _aws(
     )
     iid, created = d.launch_or_reuse(prep, script)
     s.aws_instance_id = iid
-    state.save(s.domain, {**s.public(), "aws_name": plan.name}, s.private_env(env_text))
+    state.save(s.domain, {**s.public(), "aws_name": plan.name}, env_text)
     runner = remote.SSMShell(ssm, iid, deps.sleep)
     if s.front_door == "caddy" and not args.skip_dns_wait:
         io.say("\nWaiting for public DNS (the server holds back Caddy until this is true) ...")
@@ -1358,8 +1241,7 @@ def _aws(
     ready = d.wait_ready()
     if not ready and (created or not d.boot_failed):
         io.say(
-            "Its first boot stopped (the line above). Fix that and re-run this command: it finishes the boot, and "
-            "the starter plan stays in the plan bucket until then."
+            "Its first boot stopped (the line above). Fix that and re-run this command: it finishes the boot."
             if d.boot_failed
             else "The server did not report ready in time. Log: /var/log/tico-setup.log (via SSM Session Manager)."
         )
@@ -1368,20 +1250,7 @@ def _aws(
         io.say(
             "  Existing server: refreshing .env and restarting." if ready else "  Its first boot stopped; finishing it."
         )
-        if (
-            plan_s3
-            and compose is None
-            and not (cloudinit.VERSION_RE.match(s.compose_ref) or re.fullmatch(r"[0-9a-f]{40}", s.compose_ref))
-        ):
-            io.say(
-                f"No compose.yaml beside setup, and --compose-ref {s.compose_ref} can change; pass --tico-version vX.Y.Z "
-                "or --compose-ref with a full commit SHA."
-            )
-            return None
         rerun = remote.rerun_script(
-            compose=compose,
-            compose_url=url,
-            plan=bool(plan_s3),
             env_param=(d.param_name, s.aws_region),
             env_keys=envfile.keys(env_text),
         )
@@ -1389,21 +1258,6 @@ def _aws(
         if res.returncode:
             io.say(envfile.scrub(res.stderr[-400:], s.secrets()))
             return None
-    elif plan_s3:
-        res = runner.run(
-            f"cd {contract.REMOTE_DIR} && sh -c {shlex.quote(chr(10).join(['set -eu', *remote.plan_read_lines()]))}"
-        )
-        if res.returncode:
-            io.say(envfile.scrub(res.stderr[-400:], s.secrets()))
-            return None
-    if plan_s3:
-        code = d.delete_plan(plan_s3, s.plan_key())
-        io.say(
-            f"  Could not delete the starter plan from the plan bucket ({code}); delete it yourself, or the bucket's "
-            "lifecycle rule, if it has one, expires it."
-            if code
-            else "  The server's app reads its copy of the starter plan; deleted it from the plan bucket."
-        )
     return runner, records
 
 

@@ -220,8 +220,6 @@ def test_bundle_from_the_real_repo_has_what_a_server_needs_and_is_reproducible(t
         "docker/runner.compose.yaml",
         "setup/support.py",
         "backend/redaction.py",
-        "backend/company_file/starter.py",
-        "backend/company_file/roles.json",
     } <= names
     assert not [n for n in names if "/tests/" in n or n.endswith((".pyc", ".env")) or n.startswith("/") or ".." in n]
     sums = dict(reversed(l.split("  ")) for l in (a / "SHA256SUMS").read_text().splitlines())
@@ -230,6 +228,20 @@ def test_bundle_from_the_real_repo_has_what_a_server_needs_and_is_reproducible(t
     script = (a / "install.sh").read_text()
     assert "TICO_VERSION_BAKED='v1.2.3'" in script and "@TICO_VERSION@" not in script
     assert "$Baked = 'v1.2.3'" in (a / "install-wsl.ps1").read_text() and "install-wsl.ps1" in sums
+
+
+def test_a_company_file_is_refused_before_the_installer_does_anything(tmp_path):
+    # An older guide's --company-file stops with a reason rather than installing without the team it named.
+    for flag in (["--company-file", "x.yaml"], ["--company-file=x.yaml"]):
+        r = subprocess.run(
+            ["sh", str(SCRIPTS / "install.sh"), *flag],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+        )
+        assert r.returncode == 2 and "no longer supported" in r.stderr, r.stderr
+    assert not list(tmp_path.iterdir())
 
 
 def test_build_refuses_a_non_release_version_and_a_script_without_the_placeholder(tmp_path):

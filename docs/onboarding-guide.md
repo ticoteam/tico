@@ -1,7 +1,7 @@
 # Setup guide: your first bots
 
-A practical guide to getting real work out of your first bots. The screens themselves are in [Finish setup](onboarding.md); what each of
-the role templates does is in [Starter bots](starter-bots.md). Agent Ops and the Librarian can answer questions from this page.
+A practical guide to getting real work out of your first bots. The screens themselves are in [Finish setup](onboarding.md); what a
+template holds is in [Bot templates](starter-bots.md). Agent Ops and the Librarian can answer questions from this page.
 
 ## Pick your first bots
 
@@ -9,30 +9,21 @@ Start from what your team does, not from what a bot could do.
 
 1. **Say what you are building.** The website and one line. Setup drafts your [strategy](strategy.md) from them in the
    background; confirm it on the Strategy page when you are ready.
-2. **Start from the default team.** Setup shows it one team at a time, each team's top seat first and the seats under it
-   after it. Switch off a team you do not need. A big chart is safe: a role you have not recruited yet is only a
-   Recruiting seat. It is not a bot, does nothing on its own and costs nothing. Recruiting it creates a bot parked in
-   **Needs setup**. The built-in bots (Assistant, Agent Ops, Librarian and Strategy Owner) are always made.
-3. **Change it if you want to.** **Change** opens the team builder: pick the groups you want, answer one short question for
-   each ("What kind of sales do you do today?"), and Tico recruits bots for that group: its head is checked, the usual ones
-   are checked or shown, and the rest are under **More**. On the finished chart, click a bot to rename it, choose who it
-   reports to, or remove it. To sort your personal email and draft replies, connect Google in **Library > Tools > Email** and tell your Assistant
-   **"Sort my email"** (it proposes an inbox automation on a Confirm card with instant filter rules and scheduled sweeps;
-   shared inboxes such as `support@` use the **Team inbox** template owned by a team bot). The suggestions come from Tico HQ while the **Suggestions from Tico HQ** toggle in the builder is
-   on, which it is by default: it sends this answer and your team description, customer type, software answer, group,
-   catalog version and, when enabled, install id. See [PRIVACY.md](../PRIVACY.md) for the payload and retention. Switch it
-   off to use local suggestions. Nothing exists until **Create team**.
-4. **Connect tools when a bot asks.** Finish setup does not ask which tools you use and no bot is held back for a missing one. When you press
-   **Set up** on a bot, it tells you what it needs (a mailbox, tickets, a repository, a CRM) and where to connect it.
+2. **Start with the built-ins.** Setup makes the Assistant, Agent Ops, the Librarian and the Strategy Owner, and Tico
+   carries on in its chat: what winning looks like, the strategy and the chart.
+3. **Add a bot for a job you do every week.** **Team → + → New agent**: a name, the role in one line, then its
+   instructions on its page ([Creating bots](creating-bots.md)). To sort your personal email and draft replies, connect
+   Google in **Library > Tools > Email** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a
+   Confirm card with instant filter rules and scheduled sweeps; shared inboxes such as `support@` use the **Team inbox**
+   template owned by a team bot).
+4. **Connect tools when a bot asks.** Finish setup does not ask which tools you use and no bot is held back for a missing
+   one. A bot tells you what it needs (a mailbox, tickets, a repository, a CRM) and where to connect it.
 
-If your team came from a company file chosen at signup, there is nothing to pick: your first visit shows the team as it
-is, what the bots run on and **Start**.
-
-There is no limit on how many bots to create, but set them up one at a time, in the order they are listed.
+There is no limit on how many bots to create, but set them up one at a time.
 
 ## Set one up, together
 
-A recruited starter shows **Needs setup**. Press **Set up** on its page (or just say hello): it introduces itself, asks a handful of
+A bot still setting up shows **Needs setup**. Press **Set up** on its page (or just say hello): it introduces itself, asks a handful of
 questions in one message, and writes a real first draft from your own data so you have something to react to. Starting the setup switches
 its routines on; ask it to change or turn off a routine and it does, and it marks itself set up once its setup is done.
 
@@ -66,7 +57,7 @@ You may explicitly ask it to bring particular drafts to you for review.
 A Slack post needs the channel to allow posting, and the QA Engineer needs the corresponding GitHub write access
 to comment or label. Calendar events may invite any address by default; `TICO_BLOCK_EXTERNAL_INVITES=1` opts into
 roster-only invitations. The list per template is in
-[Starter bots](starter-bots.md#what-stops-a-starter-sending-things-outside-the-team).
+[Bot templates](starter-bots.md#what-stops-a-starter-sending-things-outside-the-team).
 
 Spending, publishing, changing records, deleting or archiving bots, adding outside humans and updating Tico
 need no separate Confirm step. A bot may ask about an uncertain action: an OK on its task covers only that
@@ -75,7 +66,7 @@ exact action and does not turn sending on. See [Permissions](permissions.md).
 ## What good looks like
 
 Five checks you can apply to any bot's output in ten minutes (the full version, with a worked example, is in
-[Starter bots](starter-bots.md#what-a-good-bot-looks-like)):
+[Bot templates](starter-bots.md#what-a-good-bot-looks-like)):
 
 1. **Answer first.** The first line is the result, not the process.
 2. **Short and scannable.** One page, one line per item, decided in two minutes.

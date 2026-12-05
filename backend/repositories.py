@@ -806,9 +806,7 @@ def chosen_keeping(c, before, repository, org):
 def card_access(catalog_dir, template):
     """The repository access a template's card declares for a bot made from it (templates/catalog/<template>/card.yaml
     `repo_access_mode`, own or all, and `repo_all_access`, read or write, read when left out), or {} when it declares
-    none. The Builder and the Release Owner push and merge, so theirs is write on every repository In use; the
-    reviewers, the QA Owner, the Product Owner, the Product Manager and the
-    Engineering Manager only read."""
+    none. No shipped card declares any; a card added to the catalog may."""
     from pathlib import Path
 
     import yaml
@@ -853,10 +851,10 @@ def _org(c):
 
 def seat_default(c, catalog_dir, bot, actor, new=False):
     """A seat's bot gets the access its template's card declares (`card_access`) on All repos in use, so every
-    repository In use now and later reaches it at that level, with Run workflows and Edit workflow files off: the
-    Builder pushes to the team's repository, never a fork. Only while nobody has chosen for it (`untouched`) and it is
-    still on Their own repo, or, for a bot just made to fill the seat (`new`), still reading All repos in use where it
-    started: a startup never turns an existing bot's read into write. Audited as `bot.repos_changed` with `default`.
+    repository In use now and later reaches it at that level, with Run workflows and Edit workflow files off: a bot
+    that writes pushes to the team's repository, never a fork. Only while nobody has chosen for it (`untouched`) and
+    it is still on Their own repo, or, for a bot just made to fill the seat (`new`), still reading All repos in use
+    where it started: a startup never turns an existing bot's read into write. Audited as `bot.repos_changed` with `default`.
     Returns whether it changed the bot."""
     declared = BS.read(c, bot)
     want = card_access(catalog_dir, declared.get('template'))

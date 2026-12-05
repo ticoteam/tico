@@ -109,38 +109,6 @@ def _typesafe_key():
     return _secret("TYPESAFE_API_KEY", "TICO_TYPESAFE_SECRET_ARN", "/etc/tico/typesafe-api-key")
 
 
-def _company_file_data():
-    """The installer's packed starter plan as (text, configured, error): TICO_COMPANY_FILE_B64, or else the file
-    TICO_COMPANY_FILE names (a plan too big for the env, which setup copied to the server). A named file that is
-    missing, unreadable, too big or empty is still a configured chart: the server starts, keeps why for the owner to see
-    on first run and on Health (backend/company_import.py `start`), and never starts as some other team."""
-    data = os.environ.get("TICO_COMPANY_FILE_B64", "").strip()
-    path = os.environ.get("TICO_COMPANY_FILE", "").strip()
-    if data or not path:
-        return data, bool(data), ""
-    from .company_file.starter import MAX_PACKED
-
-    try:
-        with open(path, "rb") as stream:
-            raw = stream.read(MAX_PACKED + 1)
-    except OSError as exc:
-        return "", True, f"The company file setup copied to this server can't be read ({exc.strerror or 'no access'})"
-    if len(raw) > MAX_PACKED:
-        return (
-            "",
-            True,
-            f"The company file setup copied to this server is larger than a starter plan can be ({MAX_PACKED} bytes)",
-        )
-    return raw.decode("ascii", "replace").strip(), True, ""
-
-
-def _company_file_fields(rehearsal):
-    if rehearsal:
-        return {}
-    data, configured, error = _company_file_data()
-    return {"company_file_data": data, "company_file_configured": configured, "company_file_error": error}
-
-
 def _gateway_key():
     """The Tico AI Gateway key behind `POST /api/v2/decisions` and the Slack gateway: the default decision provider."""
     return _secret("TICO_GATEWAY_KEY", "TICO_GATEWAY_SECRET_ARN", "/etc/tico/gateway-key")
@@ -354,11 +322,6 @@ class Settings:
     fair_share_token_per_minute: int = 240
     fair_share_bot_concurrent: int = 8
     fair_share_bot_per_minute: int = 600
-    company_file_data: str = field(default="", repr=False)
-    # Whether the installer named a company file at all, apart from whether its text could be read, and why not: an
-    # empty or unreadable file is a failed import the owner sees.
-    company_file_configured: bool = False
-    company_file_error: str = ""
     # First-boot seed for the owner's AI provider choice (backend/providers.py). Once the
     # database holds a choice, these are never read again.
     enabled_providers: tuple[str, ...] = ()
@@ -666,7 +629,6 @@ class Settings:
             fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),
             fair_share_bot_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_CONCURRENT", "") or 8)),
             fair_share_bot_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_PER_MINUTE", "") or 600)),
-            **_company_file_fields(rehearsal),
             enabled_providers=tuple(
                 part.strip().lower() for part in os.environ.get("TICO_ENABLED_PROVIDERS", "").split(",") if part.strip()
             ),

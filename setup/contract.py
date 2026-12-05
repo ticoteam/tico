@@ -9,11 +9,6 @@ import os
 
 # scripts/install.sh --dir sets this so the wizard and the installer agree on where the stack lives.
 REMOTE_DIR = os.environ.get("TICO_INSTALL_DIR") or "/opt/tico"
-# A starter plan too big for the env (hosted, --plan-bucket): the server copies it here at first boot, and compose.yaml
-# mounts this folder read-only at COMPANY_FILE_MOUNT, where TICO_COMPANY_FILE names the file.
-COMPANY_FILE_DIR = "company-file"
-COMPANY_FILE_MOUNT = "/run/tico/company-file"
-COMPANY_FILE_NAME = "plan.b64"
 COMPOSE_RAW_URL = "https://raw.githubusercontent.com/ticoteam/tico/{ref}/compose.yaml"
 SERVER_PORT = 8765
 SERVICE_SERVER = "server"
@@ -64,7 +59,7 @@ SECRET_KEYS = frozenset(
         "TICO_INBOUND_KEY",
         "TICO_INBOUND_URL",
         "TICO_VISUAL_SECRET",
-        "TICO_COMPANY_FILE_B64",
+        "TICO_COMPANY_FILE_B64",  # an older release's starter plan, still in that install's .env
         "TICO_MEET_API_SECRET",
         "TICO_OBSERVABILITY_ID_SECRET",
         *DECISIONS_KEYS.values(),

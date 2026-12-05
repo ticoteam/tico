@@ -4,9 +4,8 @@ the newer version the server runs, in the parameter too, and never put the old o
 
 import pytest
 
-from setup import contract, envfile
-from setup.tests.helpers.plan_bucket import big  # noqa: F401 (fixture)
-from setup.tests.helpers.preview_flags import CREATE, env, go, world  # noqa: F401 (env: its secrets, autouse)
+from setup import envfile, settings, state
+from setup.tests.helpers.preview_flags import CREATE, DOMAIN, env, go, world  # noqa: F401 (env: its secrets, autouse)
 
 
 def answer(ssm, rule):
@@ -106,23 +105,17 @@ def test_a_stopped_server_keeps_this_setups_version():
     assert stored_tag(ssm) == "v1.2.0" and "Could not read the version" in out
 
 
-class FakeS3:
-    def put_object(self, **kw):
-        pass
-
-    def delete_object(self, **kw):
-        pass
-
-
-def test_a_kept_version_brings_its_own_releases_compose_file(big):  # noqa: F811
-    """With the plan bucket the re-run writes compose.yaml; the update had put the newer release's there, so the re-run
-    fetches that release's, not this setup's older copy."""
+def test_an_older_installs_advanced_settings_parameter_stays_advanced_without_its_starter_plan():
+    """An older release kept its starter plan in the parameter, which made it Advanced; AWS refuses to write it back
+    as Standard, so a re-run names the tier again and leaves the old plan out of it."""
     d, ec2, iam, ssm, r53 = world()
-    assert go([*CREATE, "--tico-version", "v1.2.0"], d)[0] == 0
-    d.aws_s3 = lambda region, profile: FakeS3()
-    server_runs(ssm, "v1.3.0")
-    sent = len(ssm.commands)
-    code, out = go([*CREATE, "--tico-version", "v1.2.0", "--company-file", str(big), "--plan-bucket", "b-1"], d)
+    assert go(CREATE, d)[0] == 0
+    assert "Tier" not in ssm.called("put_parameter")[-1]
+    saved, private = state.load(DOMAIN)
+    state.save(DOMAIN, saved, private + "TICO_COMPANY_FILE_B64=H4sIAAAAAAAA\n")
+    assert settings.from_saved(*state.load(DOMAIN)).env_param_advanced
+    code, out = go(CREATE, d)
     assert code == 0, out
-    (refresh,) = [c for c in ssm.commands[sent:] if "pull-env.sh" in c]
-    assert contract.compose_url("v1.3.0") in refresh and "base64 -d | gunzip" not in refresh.split("pull-env.sh")[0]
+    put = ssm.called("put_parameter")[-1]
+    assert put["Tier"] == "Advanced" and "TICO_COMPANY_FILE" not in put["Value"]
+    assert state.load(DOMAIN)[0]["env_param_advanced"] is True

@@ -1,5 +1,5 @@
 # pyright: strict
-"""The tasks made from the drafts an agent wrote in setup (backend/company_import.py `import_drafts`), held by the server.
+"""The tasks made from the drafts an agent wrote in setup (a company file an older release imported), held by the server.
 
 A draft is the agent's own words from before the company had an account, so the person decides, not the model:
 
@@ -171,8 +171,8 @@ def plan_connected(c: sqlite3.Connection) -> bool:
 
 
 def plan_owed(c: sqlite3.Connection, loads: Any = None) -> bool:
-    """Whether a company a setup file made still owes its owner's setup in the app (onboarding.load `live_owed`) and
-    has no plan connected yet. Any other company is never held here. Read on every claim: the one flag, not the
+    """Whether a company a setup file made still owes its owner's setup in the app (`live_owed`, which only an install
+    from before setup files were retired holds) and has no plan connected yet. Any other company is never held here. Read on every claim: the one flag, not the
     whole onboarding record, and once per claim or Health read with `loads` (claim_loads.Loads)."""
     if loads is not None and loads.plan_owed is not None:
         return loads.plan_owed

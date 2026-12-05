@@ -18,7 +18,6 @@ from clients.repo_safety import outside_installation
 
 MANIFEST = "bot.yaml"
 OLD_MANIFEST = "employee.yaml"
-GROUPS_FILE = "groups.yaml"
 REPO_PREFIX = "bot-"  # new bot repositories
 OLD_REPO_PREFIX = "emp-"  # existing ones keep their names
 

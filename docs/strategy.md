@@ -78,9 +78,8 @@ removes a thing.
   enter next is **Next** (outlined); a click on a segment makes it Us, then Next, then neither, and several segments
   may be each. × removes a segment (its sub-segments move up to its parent) and **Add a segment** adds one by name
   (defining the market first, as "<company> market", when there is none). These are the market graph's own rows: Us is
-  `company/self` `operates_in` the segment, Next is `next: true` on the segment, as the company file's import writes
-  them. They are also the buyers the company sells to: Us are the segments it sells to now, and Next are the ones it
-  enters after. A company file may mark several segments Us and several Next. Only a person marks Us or Next here; a removed segment loses its Next, so adding it again does not
+  `company/self` `operates_in` the segment, Next is `next: true` on the segment. They are also the buyers the company sells to: Us are the segments it sells to now, and Next are the ones it
+  enters after. Several segments may be Us and several Next. Only a person marks Us or Next here; a removed segment loses its Next, so adding it again does not
   bring it back.
 - **Competitors.** Every company or product with a current `competes_with` edge to `company/self`, as chips that link
   to their sites. × ends those edges (the company stays in the graph); **Add a competitor or its site** finds the
@@ -206,8 +205,7 @@ Setup starts with **What are you building** and **Your bets** ([Onboarding](onbo
    the step: one active bet and one line under *What we won't do*. Without a
    model provider, or when the research failed, it is the same fields as a plain form; when the research gave up it
    lists what it found, each with **Add**. Each save is live.
-3. **Org.** Recruit proposes groups and bots from the bets and names the bet each serves.
-4. Computer, agent and review as before. Getting started's `strategy` step, **Write your strategy** (a link here), is ticked
+3. Computer, agent and review as before. Getting started's `strategy` step, **Write your strategy** (a link here), is ticked
    once there is a version; that is when the Strategy Owner suggests goals per bet. With a website, Create files the Librarian's market task.
 
 The wizard saves the website as `names.website` and the one line as `answers.building`

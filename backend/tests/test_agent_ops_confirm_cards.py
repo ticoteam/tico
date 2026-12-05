@@ -389,30 +389,11 @@ def test_updating_tico_and_rules_on_agent_ops_own_powers_always_ask(api, agent_o
         )
 
 
-def test_agent_ops_lists_a_seats_candidates_but_the_pick_is_the_persons_tap(api, agent_ops):
-    from backend.tests.helpers.recruiting import providers
-
-    providers(api, "anthropic", "openai")
-    seat = post(api, "seats", {"title": "Support lead", "reports_to": "assistant"})
-    ana = turn(api, agent_ops, person="ana-test", text="Hire a support lead")
-    found = act(api, ana, "POST", f"seats/{seat['id']}/recruit", {})
-    assert found.status_code == 200 and found.json()["candidates"], found.text
-    with api.app.state.store.read() as c:
-        before = {r["slug"] for r in c.execute("SELECT slug FROM bots")}
-    card = act(api, ana, "POST", f"seats/{seat['id']}/hire", {"template": found.json()["candidates"][0]["template"]})
-    assert card.status_code == 200 and card.json()["needs_confirm"], card.text
-    card_in_chat(api, card.json(), "ana")
-    with api.app.state.store.read() as c:
-        assert {r["slug"] for r in c.execute("SELECT slug FROM bots")} == before
-        assert not c.execute("SELECT filled_by FROM seats WHERE id=?", (seat["id"],)).fetchone()[0]
-
-
 def test_a_client_that_sends_no_header_gets_the_same_card_or_refusal(api, agent_ops):
     """An older `hub` sends no delegation header: Agent Ops still acts for the person who asked, so each family of
     routes answers with her card (or the plain refusal), never Agent Ops' own 403 or an unconfirmed change."""
     local(api)
     row = jira(api)
-    seat = post(api, "seats", {"title": "Support lead", "reports_to": "assistant"})
     put(api, "usage/limits/ops", {"daily_usd": 10})
     put(api, "access/rules", {"agent_ops_direct": False})
     revision = get(api, "providers")["revision"]
@@ -426,7 +407,6 @@ def test_a_client_that_sends_no_header_gets_the_same_card_or_refusal(api, agent_
         ("POST", "enrollments", {"operator": "ana"}),
         ("POST", "system/update", {"version": "9.9.9"}),
         ("PUT", "access/rules", {"agent_ops_manages_bots": False}),
-        ("POST", f"seats/{seat['id']}/hire", {"template": "support-owner"}),
         ("PUT", "providers", {"enabled": ["openai"], "expected_revision": revision}),
         ("PUT", "usage/limits/ops", {"daily_usd": 50}),
         ("POST", "access/humans/cara", {"role": "admin"}),

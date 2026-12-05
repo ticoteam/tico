@@ -1,25 +1,22 @@
-"""A company a setup file made still owes its owner the first run in the app (connect a plan, go live), once; one set up
-in the app hands the rest to Tico in the finish itself."""
+"""A company a setup file made (an install from before setup files were retired) still owes its owner the first run in
+the app (connect a plan, go live), once; one set up in the app hands the rest to Tico in the finish itself."""
 
-from backend import company_file as C
+import json
+
 from backend.tests.helpers.fresh_install import booted, environment, machine, rows, signed_in  # noqa: F401
 
 
 def imported(api):
-    draft = C.Turn(C.blank()).finish()
-    draft["company"].update(name="Acme Finance", about="We help small firms manage their books.")
-    draft["bots"] = [b for b in draft["bots"] if b["template"] in ("assistant", "agent-ops", "controller")]
-    body = {"company_yaml": C.to_yaml(draft)}
-    preview = api.post("/api/v2/setup/company/preview", json=body, headers=signed_in())
-    assert preview.status_code == 200, preview.text
-    body["fingerprint"] = preview.json()["fingerprint"]
-    done = api.post("/api/v2/setup/company/import", json=body, headers=signed_in())
+    """What an older install's setup file import left: setup completed, the Assistant made, the owner's going live owed."""
+    done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert done.status_code == 200, done.text
-    return done.json()
-
-
-# The default chart's roles a first job could make live (tests/test_company_import.py LIVE_DEFAULT).
-JOB_SEATS = {"product-manager", "feature-owner", "growth-manager", "success-manager", "legal-owner", "qa-owner"}
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
+        c.execute(
+            "UPDATE registry_metadata SET value=? WHERE key='onboarding'",
+            (json.dumps({**json.loads(row[0]), "live_owed": True}),),
+        )
+    return api.get("/api/v2/setup", headers=signed_in()).json()
 
 
 def finish(api, body):
@@ -87,19 +84,17 @@ def owes(api):
 
 
 def first_run_finished(api):
-    saved = api.put("/api/v2/setup", json={"answers": {"first_job": "none"}}, headers=signed_in())
-    assert saved.status_code == 200, saved.text
     return finish(api, {"hand_off": True})
 
 
 def test_the_apps_first_run_starts_no_seat_and_waits_for_a_plan_before_it_asks_tico(environment):
-    """No seat starts on a guess (first_job none). The finish owes the owner's "Set up my company.": with the Assistant
+    """No seat starts on a guess. The finish owes the owner's "Set up my company.": with the Assistant
     running but no plan connected nothing is said (no turn could run, and never on Gateway); connecting one says it once,
     and a retried finish or a second computer does not say it again."""
     api = environment()
     machine(api)  # a computer first, so the Assistant runs from the finish
     done = first_run_finished(api)
-    assert not {r["slug"] for r in rows(api, "SELECT slug FROM bots")} & JOB_SEATS
+    assert not rows(api, "SELECT 1 FROM seats")
     assert not rows(api, "SELECT 1 FROM tasks WHERE title LIKE 'Set up %' AND title NOT LIKE 'Set up the market%'")
     assert rows(api, "SELECT state FROM bots WHERE slug='assistant'") == [{"state": "active"}]
     assert done["hand_off_owed"] is True and not hand_offs(api)

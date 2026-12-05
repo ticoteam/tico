@@ -117,9 +117,6 @@ services:
       # The recommended setup's choices (scripts/install.sh --recommended), read on the server's first start.
       TICO_GATEWAY_INVITE:
       TICO_INSTALL_PRESET:
-      TICO_COMPANY_FILE_B64:
-      # A starter plan too big for the env (Tico's hosted servers): the file setup copied to ./company-file, mounted below.
-      TICO_COMPANY_FILE:
       TICO_MODELS_PRESET:
       TYPESAFE_API_KEY:
       TICO_TYPESAFE_SECRET_ARN:
@@ -176,11 +173,6 @@ services:
       - tico-tunnel:/tunnel
       # Complete Caddy generations and its supervisor, produced before the server becomes healthy.
       - tico-caddy:/caddy-generated
-      # The starter plan setup copied here at first boot, when it was too big for the env (TICO_COMPANY_FILE). A folder,
-      # read-only, so a server without one (or an update from before it) still starts. Setup names the host folder by
-      # its absolute path: the updater runs Compose with another project directory, where ./ is not this folder.
-      # Without the setting it is an empty volume, so no install gets a host folder it never asked for.
-      - ${TICO_COMPANY_FILE_DIR:-tico-company-file}:/run/tico/company-file:ro
     # Loopback only: for health checks and TICO_AUTH_PROXY=none test installs.
     ports: ["127.0.0.1:${TICO_PORT:-8765}:8765"]
     networks: [default, edge]
@@ -452,7 +444,6 @@ networks:
 
 volumes:
   tico-data:
-  tico-company-file:
   tico-meet-certs:
   tico-backups:
   tico-control:

@@ -117,31 +117,31 @@ def write_registry(settings):
     registry.mkdir(parents=True, exist_ok=True)
     cards = {card["template"]: card for card in onboarding.read_cards(settings)}
     names = {"company_name": D.COMPANY, "app_name": settings.app_name, "assistant_name": settings.assistant_name}
+    teams = {slug: gid for gid, _, _, members in D.GROUPS for slug in members}
     employees = []
     for slug, template, reports_to in D.BOTS:
         card = onboarding.render(cards[template], names, cards[template]["name"]) if template in cards else {}
+        title, summary = D.ROLES.get(slug) or (card.get("name", slug), card.get("summary", ""))
         employees.append(
             {
                 "name": slug,
                 "slug": H.AGENT_OPS_SLUG if slug == H.FLEET_MAINTAINER else slug,  # Agent Ops keeps its first id
-                "display_name": settings.assistant_name
-                if slug == "assistant"
-                else D.BOT_NAMES.get(slug) or card.get("name", slug),
+                "display_name": settings.assistant_name if slug == "assistant" else title,
                 "reports_to": reports_to,
                 "status": "active",
                 "repo": "bot-" + slug,
                 "template": template,
-                "description": card.get("summary", ""),
+                "description": summary,
+                **({"team": teams[slug]} if slug in teams else {}),
             }
         )
     (registry / "employees.yaml").write_text(
         yaml.safe_dump({"defaults": {"reasoning_effort": "high"}, "employees": employees}, sort_keys=False)
     )
     people = [dict(person) for person in D.PEOPLE]
+    groups = {gid: {"name": name} for gid, name, _, _ in D.GROUPS}
     (registry / "people.yaml").write_text(
-        yaml.safe_dump(
-            {"default_user": "ana", "teams": {"leadership": {"root": "assistant"}}, "people": people}, sort_keys=False
-        )
+        yaml.safe_dump({"default_user": "ana", "org_groups": groups, "people": people}, sort_keys=False)
     )
     (registry / "hub-access.yaml").write_text(
         yaml.safe_dump(
@@ -263,7 +263,7 @@ class Builder:
         }
         store.seed(entries=entries)
 
-        # The record names each bot as its card does, like the registry above, so the catalog reads the same.
+        # The record names each bot as the registry above does.
         card_names = {card["template"]: card["name"] for card in onboarding.read_cards(self.settings)}
 
         def record(c):
@@ -283,7 +283,7 @@ class Builder:
                             "selected": {
                                 slug: {
                                     "template": template,
-                                    "display_name": D.BOT_NAMES.get(slug) or card_names.get(template, slug.title()),
+                                    "display_name": (D.ROLES.get(slug) or (card_names.get(template, slug.title()),))[0],
                                     "instructions": "",
                                 }
                                 for slug, template, _ in D.BOTS
@@ -302,10 +302,11 @@ class Builder:
         self.write(record)
 
     def org(self):
-        """The groups as an org chart reads them (D.GROUP_FIXES), through the groups API like an owner would."""
+        """Each group's lead (D.GROUPS), through the groups API like an owner would."""
         self.at(days=6.95)
-        for gid, bots, lead in D.GROUP_FIXES:
-            self.call("PATCH", f"groups/{gid}", {"add": {"bots": list(bots)}, "lead": lead})
+        for gid, _, lead, _ in D.GROUPS:
+            if lead:
+                self.call("PATCH", f"groups/{gid}", {"lead": lead})
 
     def computers(self):
         self.at(days=6.9)

@@ -3,5 +3,5 @@
 export const TABS = ['settings', 'instructions', 'model', 'computer', 'screen', 'slack'] as const;
 export type Tab = (typeof TABS)[number];
 
-export const ADD_STEPS = ['pick', 'new', 'template', 'person', 'cloud'] as const;
+export const ADD_STEPS = ['pick', 'new', 'person', 'cloud'] as const;
 export type AddStep = (typeof ADD_STEPS)[number];

@@ -1442,8 +1442,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "listening_sources": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         "listening_items": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins.
-        # The setup research job (backend/strategy_setup.py) holds the owner's words and an unpublished draft, and the
-        # imported company file (backend/company_import.py) its unpublished strategy: the owner's.
+        # The setup research job (backend/strategy_setup.py) holds the owner's words and an unpublished draft, and a
+        # company file an older release imported (`onboarding.company_file`) its unpublished strategy: the owner's.
         # Nor the never-stuck reading's tasks and break sentences (health.NEVER_STUCK_TASKS_KEY): they name tasks an
         # Admin may not read. Its numbers (health:never_stuck) are readable.
         "registry_metadata": (

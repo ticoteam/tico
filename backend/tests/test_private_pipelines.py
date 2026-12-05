@@ -105,15 +105,16 @@ def test_a_private_preset_never_gets_the_general_manager_when_its_bot_goes(compa
         assert {s["owner"] for s in PS.read(c, "legal")["stages"]} == {LEGAL_BOT}
 
 
-def test_a_new_bot_of_the_template_makes_its_pipeline(api):
-    """The hook: making a bot (settings_admin.create_bot) makes Legal once its Legal Owner exists."""
+def test_a_legal_owner_from_an_older_install_gets_its_pipeline_at_the_next_start(api):
+    """The catalog no longer ships the Legal Owner, but a bot made from it before keeps its template: the next start
+    (pipeline_settings.ensure_presets) makes Legal for it."""
+    from backend import bot_settings as BS
     from backend.tests.helpers.api import post
 
-    post(
-        api,
-        "bots",
-        {"slug": "legal-owner", "display_name": "Legal Owner", "template": "legal-owner", "status": "planned"},
-    )
+    post(api, "bots", {"slug": "legal-owner", "display_name": "Legal Owner", "status": "planned"})
+    with api.app.state.store.transaction() as c:
+        BS.update(c, H.resolve_bot(c, "legal-owner")["id"], {"template": "legal-owner"})
+        PS.ensure_presets(c)
     with api.app.state.store.read() as c:
         found = c.execute("SELECT private, manager_id FROM pipelines WHERE id='legal'").fetchone()
     assert found and found[0] == 1 and found[1].startswith("bot:")

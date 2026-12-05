@@ -166,10 +166,10 @@ def test_report_order_routes_come_from_its_router_in_their_old_slot(api):
         (["GET"], report_order.report_order),
         (["PUT"], report_order.report_order_set),
     ]
-    # Where install_report_order put them: after the team build's routes, before the settings catalog's, and so
-    # before the web app's catch-all page and the org rule seal that come after every API route.
+    # Where install_report_order put them: after the groups' routes, before the settings catalog's, and so before the
+    # web app's catch-all page and the org rule seal that come after every API route.
     first, last = ours[0][0], ours[-1][0]
-    assert routes[first - 1].path == "/api/v2/team-build/hire"
+    assert routes[first - 1].path == "/api/v2/groups/{gid}"
     assert routes[last + 1].path == "/api/v2/settings/catalog"
     page = next(i for i, r in enumerate(routes) if getattr(r, "path", "") == "/{rest:path}")
     assert last < page
@@ -428,7 +428,6 @@ MOVED += (
     "task_links_routes",
     "task_list_routes",
     "task_moves_routes",
-    "team_build",
     "thread_catchup",
     "thread_tasks",
     "tico_notices",

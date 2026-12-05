@@ -330,11 +330,13 @@ def test_every_department_has_its_lead_and_answers_to_a_person(ana):
     by_slug = {bot["slug"]: bot for bot in bots}
     names = {bot.get("id"): bot["slug"] for bot in bots} | {slug: slug for slug in by_slug}
     groups = {group["id"]: group for group in ana.get("/api/v2/groups").json()}
-    for gid, members, lead in D.GROUP_FIXES:
+    for gid, _name, lead, members in D.GROUPS:
+        assert set(members) <= set(groups[gid]["bot_slugs"]), f"{gid} holds {members}"
+        if not lead:
+            continue
         ref = groups[gid]["lead"]
         kind, _, key = ref.partition(":")
         assert (kind + ":" + names.get(key, key)) == lead, f"{gid} is led by {lead}"
-        assert set(members) <= set(groups[gid]["bot_slugs"]), f"{gid} holds {members}"
     for group in groups.values():
         if group["id"] == "built-in":  # Tico's own upkeep, not a department: it has no lead and is not checked here
             continue
@@ -349,7 +351,7 @@ def test_every_department_has_its_lead_and_answers_to_a_person(ana):
 def test_each_department_lead_has_a_goal_that_rolls_up_to_the_company_goal(ana):
     goals = {goal["id"]: goal for goal in ana.get("/api/v2/goals?all=true").json()["goals"]}
     [company] = [goal for goal in goals.values() if goal["owner_id"] == "company"]
-    for _gid, _members, lead in D.GROUP_FIXES:
+    for _gid, _name, lead, _members in D.GROUPS:
         if not lead.startswith("bot:"):
             continue
         mine = [goal for goal in goals.values() if goal["owner_id"] == lead and goal["status"] != "dropped"]

@@ -171,11 +171,9 @@ def signed_in(token=TOKEN):
 
 
 def build_team(api):
-    """Finish setup with the picked bots made as bots, the way the sample company does (`complete(seats=False)`).
-    Setup itself lays every picked role out as a Recruiting seat (bot-lifecycle-spec.md); these tests are about the
-    bots themselves once they exist."""
+    """Finish setup with the picked bots made as bots (`Onboarding.complete`)."""
     with api.app.state.store.transaction() as c:
-        return api.app.state.onboarding.complete(c, api.app.state.auth.owner_identity(c), seats=False)
+        return api.app.state.onboarding.complete(c, api.app.state.auth.owner_identity(c))
 
 
 def as_person(api, person):

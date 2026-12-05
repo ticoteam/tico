@@ -46,16 +46,6 @@ def _open_seats_sit_under_their_managers(built):
         assert seats["Devin"]["reports_to"] == "product-manager"
 
 
-def _recruit_offers_templates_for_each_open_seat(built):
-    with owner_api(built) as api:
-        seats = open_seats(api)
-        warranty = api.post(f"/api/v2/seats/{seats['Warranty Claims']['id']}/recruit", json={}).json()
-        assert warranty["candidates"][0]["template"] == "returns-and-refunds-specialist"
-        assert warranty["candidates"][0]["match"] == "good"
-        install = api.post(f"/api/v2/seats/{seats['Install Crew Coordinator']['id']}/recruit", json={}).json()
-        assert "dispatcher" in [row["template"] for row in install["candidates"]]
-
-
 def _applicants_are_open_recruiter_tasks_one_asking_ana_and_one_snoozed(built):
     with owner_api(built) as api:
         tasks = api.get("/api/v2/tasks", params={"owner": "bot:recruiter", "snoozed": "all", "limit": 100}).json()[
@@ -102,7 +92,6 @@ def test_the_demo_recruit_tells_its_story(built, subtests):
     """Every check reads the one demo build, in file order, each as its own subtest."""
     for check in (
         _open_seats_sit_under_their_managers,
-        _recruit_offers_templates_for_each_open_seat,
         _applicants_are_open_recruiter_tasks_one_asking_ana_and_one_snoozed,
         _the_cloud_agent_request_is_in_flight_with_its_first_task,
         _the_hire_last_week_closed_its_seat_and_kept_the_bot,

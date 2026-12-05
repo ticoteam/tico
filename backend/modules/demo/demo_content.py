@@ -116,97 +116,334 @@ PEOPLE = [
 # each Monday.
 READY_BUILT_INS = ("librarian", "strategy-owner", "tools-owner")
 
-# slug, catalog template, reports to. Each department has a lead bot under the person who runs it (a `human:` parent),
-# and the Assistant (assistant) hangs under Ana.
+# slug, built-in template (None for a bot made from scratch), reports to. Each department has a lead bot under the
+# person who runs it (a `human:` parent), and the Assistant (assistant) hangs under Ana.
 BOTS = [
     ("assistant", "assistant", None),
     ("botops", "agent-ops", "assistant"),  # Agent Ops: its first id, its template
     # Operations and supply chain
-    ("operations-manager", "operations-manager", "human:ben"),
-    ("procurement-manager", "procurement-manager", "operations-manager"),
-    ("inventory-planner", "inventory-planner", "operations-manager"),
-    ("logistics-coordinator", "logistics-coordinator", "operations-manager"),
-    ("quality", "quality-inspections", "operations-manager"),
-    ("compliance-manager", "compliance-manager", "operations-manager"),
-    ("returns-and-refunds-specialist", "returns-and-refunds-specialist", "operations-manager"),
+    ("operations-manager", None, "human:ben"),
+    ("procurement-manager", None, "operations-manager"),
+    ("inventory-planner", None, "operations-manager"),
+    ("logistics-coordinator", None, "operations-manager"),
+    ("quality", None, "operations-manager"),
+    ("compliance-manager", None, "operations-manager"),
+    ("returns-and-refunds-specialist", None, "operations-manager"),
     # Engineering: calibration cloud, player, phone app
-    ("product-manager", "feature-owner", "human:eli"),
-    ("reviewer", "reviewer", "product-manager"),
-    ("qa-owner", "qa-owner", "product-manager"),
-    ("devops", "devops-engineer", "product-manager"),
-    ("release-notes-writer", "release-notes-writer", "product-manager"),
-    ("firmware", "software-architect", "product-manager"),
-    ("mobile", "software-architect", "product-manager"),
-    ("cloud", "software-architect", "product-manager"),
-    ("product-analyst", "product-analyst", "product-manager"),
+    ("product-manager", None, "human:eli"),
+    ("reviewer", None, "product-manager"),
+    ("qa-owner", None, "product-manager"),
+    ("devops", None, "product-manager"),
+    ("release-notes-writer", None, "product-manager"),
+    ("firmware", None, "product-manager"),
+    ("mobile", None, "product-manager"),
+    ("cloud", None, "product-manager"),
+    ("product-analyst", None, "product-manager"),
     # Marketing and content (consumer)
-    ("growth-manager", "growth-manager", "human:cara"),
-    ("content-owner", "content-owner", "growth-manager"),
-    ("scene-designer", "content-owner", "growth-manager"),
-    ("creators", "partnerships-owner", "growth-manager"),
-    ("video-owner", "video-owner", "growth-manager"),  # the Design Owner is built in, off this chart
-    ("search-ads-owner", "search-ads-owner", "growth-manager"),
-    ("email-owner", "email-owner", "growth-manager"),
-    ("seo", "seo-owner", "growth-manager"),
-    ("community-manager", "community-manager", "growth-manager"),
-    ("marketplace", "partnerships-owner", "growth-manager"),
+    ("growth-manager", None, "human:cara"),
+    ("content-owner", None, "growth-manager"),
+    ("scene-designer", None, "growth-manager"),
+    ("creators", None, "growth-manager"),
+    ("video-owner", None, "growth-manager"),  # the Design Owner is built in, off this chart
+    ("search-ads-owner", None, "growth-manager"),
+    ("email-owner", None, "growth-manager"),
+    ("seo", None, "growth-manager"),
+    ("community-manager", None, "growth-manager"),
+    ("marketplace", None, "growth-manager"),
     # Customer care
-    ("success-manager", "success-manager", "human:ben"),
-    ("support-owner", "support-owner", "success-manager"),
-    ("support-quality-analyst", "support-quality-analyst", "success-manager"),
-    ("technical-support-engineer", "technical-support-engineer", "success-manager"),
-    ("escalations-manager", "escalations-manager", "success-manager"),
-    ("reputation-manager", "reputation-manager", "success-manager"),
+    ("success-manager", None, "human:ben"),
+    ("support-owner", None, "success-manager"),
+    ("support-quality-analyst", None, "success-manager"),
+    ("technical-support-engineer", None, "success-manager"),
+    ("escalations-manager", None, "success-manager"),
+    ("reputation-manager", None, "success-manager"),
     # Business sales (B2B)
-    ("inbound-sales-owner", "inbound-sales-owner", "growth-manager"),
-    ("sdr", "outbound-sales-owner", "growth-manager"),
-    ("account-manager", "account-manager", "growth-manager"),
-    ("success-owner", "success-owner", "growth-manager"),
-    ("sales-engineer", "sales-engineer", "growth-manager"),
-    ("sales-operations-manager", "sales-operations-manager", "growth-manager"),
-    ("retail", "partnerships-owner", "growth-manager"),
-    ("partners", "partnerships-owner", "growth-manager"),
-    ("bids", "inbound-sales-owner", "growth-manager"),
+    ("inbound-sales-owner", None, "growth-manager"),
+    ("sdr", None, "growth-manager"),
+    ("account-manager", None, "growth-manager"),
+    ("success-owner", None, "growth-manager"),
+    ("sales-engineer", None, "growth-manager"),
+    ("sales-operations-manager", None, "growth-manager"),
+    ("retail", None, "growth-manager"),
+    ("partners", None, "growth-manager"),
+    ("bids", None, "growth-manager"),
     # Finance
     ("finance-owner", "finance-owner", "human:ana"),
-    ("accounts-receivable-specialist", "accounts-receivable-specialist", "finance-owner"),
-    ("fpa-analyst", "fpa-analyst", "finance-owner"),
-    ("tax-specialist", "tax-specialist", "finance-owner"),
-    ("accounts-payable-specialist", "accounts-payable-specialist", "finance-owner"),
-    ("pricing-analyst", "pricing-analyst", "finance-owner"),
+    ("accounts-receivable-specialist", None, "finance-owner"),
+    ("fpa-analyst", None, "finance-owner"),
+    ("tax-specialist", None, "finance-owner"),
+    ("accounts-payable-specialist", None, "finance-owner"),
+    ("pricing-analyst", None, "finance-owner"),
     # People and legal
-    ("recruiter", "recruiter", "human:ana"),
-    ("contracts-manager", "contracts-manager", "human:ana"),
+    ("recruiter", None, "human:ana"),
+    ("contracts-manager", None, "human:ana"),
 ]
 
-# The groups the team builder made from the templates, straightened so each bot sits with the bot it reports to and
-# every department has its lead bot as its lead: (group, bots that move into it, lead). The org chart hangs each
-# department under the person its lead reports to. Engineering's bots report to the Product Manager, so it has no lead
-# of its own and hangs under Product.
-GROUP_FIXES = [
-    ("leadership", (), "person:ana"),
-    ("operations", ("returns-and-refunds-specialist", "compliance-manager"), "bot:operations-manager"),
-    ("support", ("reputation-manager", "success-manager"), "bot:success-manager"),
-    ("marketing", ("creators", "marketplace"), "bot:growth-manager"),
-    ("sales", ("success-owner",), "bot:inbound-sales-owner"),  # the Growth Manager leads Marketing
-    ("product", (), "bot:product-manager"),
-    ("finance", ("pricing-analyst",), "bot:fpa-analyst"),  # the Finance Owner is built in, outside groups
-    ("legal", ("contracts-manager",), "bot:contracts-manager"),
-    ("hr", (), "bot:recruiter"),
-]
-
-# Job titles for bots whose catalog template is only a starting point.
-BOT_NAMES = {
-    "firmware": "Firmware Engineer",
-    "mobile": "Mobile App Engineer",
-    "marketplace": "Marketplace Manager",
-    "retail": "Retail Partners Manager",
-    "partners": "Installer Partners Manager",
-    "bids": "Public Bids Manager",
-    "cloud": "Render Cloud Engineer",
-    "scene-designer": "Scene Designer",
-    "creators": "Creator Partnerships",
+# Each bot made from scratch: (title, what it does).
+ROLES = {
+    'operations-manager': (
+        'Operations Manager',
+        "Keeps the team's register of recurring duties and a weekly page of what is overdue, due and blocked.",
+    ),
+    'procurement-manager': (
+        'Procurement Manager',
+        'Compares three to five vendors for each purchase request: must-haves first, weighted scores, and the cost of the whole term.',
+    ),
+    'inventory-planner': (
+        'Inventory Planner',
+        "Works out from sales and stock exports what to reorder, by when and how much, from each item's observed supplier lead time and a safety stock it can show.",
+    ),
+    'logistics-coordinator': (
+        'Logistics Coordinator',
+        'Watches every shipment to delivery and works each late, stuck or lost parcel, with the customer update ready to use.',
+    ),
+    'quality': (
+        'Quality & Inspections',
+        'Keeps the inspection checklists, traces every re-do to its cause and scores quality per crew, with the job count behind each score.',
+    ),
+    'compliance-manager': (
+        'Compliance Manager',
+        'Keeps the compliance calendar: annual reports, licences, registered agent, regulatory filings and insurance renewals, each with an owner and proof it was done.',
+    ),
+    'returns-and-refunds-specialist': (
+        'Returns and Refunds Specialist',
+        'Decides every return and refund request against your written policy and the order record, and prepares the reply and the refund for review.',
+    ),
+    'product-manager': (
+        'Product Manager',
+        'Owns the product and takes each feature from a chat to production: the spec a person approves, the build, the review fixes and the check in production.',
+    ),
+    'reviewer': (
+        'Reviewer',
+        'Reviews each pull request in its Engineering review stage and writes a Review page at the newest commit: what the change does, what blocks it, and what it could not check.',
+    ),
+    'qa-owner': (
+        'QA Owner',
+        "Owns every automated test, from unit to end to end: keeps the flaky test register and decides for each, the same day, whether it is fixed at its root cause or deleted, reports the suite's health each week, and files each product bug a test exposes into the Engineering pipeline.",
+    ),
+    'devops': (
+        'DevOps Engineer',
+        'Keeps the GitHub Actions pipeline trustworthy: finds flaky tests, slow jobs and red-main streaks, and writes a fix plan for each.',
+    ),
+    'release-notes-writer': (
+        'Release Notes Writer',
+        'Gets each release ready: a readiness checklist with a go or no-go call, a changelog entry and plain-language release notes from merged pull requests, and a suggested version.',
+    ),
+    'firmware': (
+        'Firmware Engineer',
+        'Builds and tests the speaker firmware, and keeps a ranked register of its technical debt.',
+    ),
+    'mobile': (
+        'Mobile App Engineer',
+        'Builds the phone app that pairs and calibrates the speakers, and ships each release through the stores.',
+    ),
+    'cloud': (
+        'Render Cloud Engineer',
+        'Runs the calibration cloud that renders each room profile, and keeps its cost and latency in check.',
+    ),
+    'product-analyst': (
+        'Product Analyst',
+        "Answers product questions from the product's own data: adoption of what shipped, where new users drop off, how retention cohorts compare, and what an experiment really showed.",
+    ),
+    'growth-manager': ('Growth Manager', "Manages the growth team's pipelines and leads the growth team."),
+    'content-owner': ('Content Owner', "Owns the team's blog and social posts and the signups they bring."),
+    'scene-designer': (
+        'Scene Designer',
+        'Designs the listening scenes shipped with the app and the posts that show them off.',
+    ),
+    'creators': (
+        'Creator Partnerships',
+        'Finds the creators who review and feature the speakers, and keeps each partnership on its terms.',
+    ),
+    'video-owner': (
+        'Video Owner',
+        'Makes one video at a time, starting from a brief a person OKs: the script, the shots and the cost.',
+    ),
+    'search-ads-owner': ('Search Ads Owner', 'Owns what search ads spend buys.'),
+    'email-owner': ('Email Owner', 'Owns the email the team sends.'),
+    'seo': ('SEO Owner', 'Owns how the team is found in search and in AI answers.'),
+    'community-manager': (
+        'Community Manager',
+        'Keeps the customer community answered and alive: finds unanswered questions, prepares sourced replies, spots champions and routes feedback in one weekly digest.',
+    ),
+    'marketplace': (
+        'Marketplace Manager',
+        'Runs the listings on online marketplaces: prices, stock, reviews and each listing kept accurate.',
+    ),
+    'success-manager': (
+        'Success Manager',
+        'Manages the Customer, Success Experiments and Success Monitoring pipelines and leads the success team.',
+    ),
+    'support-owner': (
+        'Support Owner',
+        'Owns the support queue: takes each ticket from sorting to a reply ready to send, finds the answer in your docs, drafts the reply, routes what needs a person and chases what is still open.',
+    ),
+    'support-quality-analyst': (
+        'Support Quality Analyst',
+        'Scores a weekly sample of sent support replies against your own scorecard, finds the patterns behind the misses and prepares coaching notes for a human to give.',
+    ),
+    'technical-support-engineer': (
+        'Technical Support Engineer',
+        'Takes the tickets frontline support cannot solve: reproduces the problem, reads the logs, finds a workaround and writes a bug report engineering can act on without asking back.',
+    ),
+    'escalations-manager': (
+        'Escalations Manager',
+        'Owns every escalated and VIP ticket until it is resolved: one named owner, a severity, the timeline, an engineering-ready bug report and customer updates on a set cadence.',
+    ),
+    'reputation-manager': (
+        'Reputation Manager',
+        "Reads the team's public review listings every Monday, logs every review and prepares one batch per surface of honest replies and rule-based flags.",
+    ),
+    'inbound-sales-owner': (
+        'Inbound Sales Owner',
+        'Owns inbound conversion: answers every inbound lead inside the speed-to-lead target, sorts it on your own criteria, and works it to a booked call.',
+    ),
+    'sdr': (
+        'Outbound Sales Owner',
+        'Owns the meetings booked from outbound each week: builds target account lists from your ideal customer profile, writes sequences with clear stop rules, reads every reply the same day, and reports sends, replies and meetings by sequence.',
+    ),
+    'account-manager': (
+        'Account Manager',
+        'Owns existing customer accounts after the sale: renewals worked from 120 days out, expansion from usage and seat growth, and renewal paperwork ready for a person to price.',
+    ),
+    'success-owner': (
+        'Success Owner',
+        'Keeps customer health and adoption on track: a weekly brief of renewals due in 120 days, the accounts at risk and why, and a drafted next touch for each.',
+    ),
+    'sales-engineer': (
+        'Sales Engineer',
+        "Wins the technical side of deals: discovery on the buyer's systems, a demo script per prospect and proof-of-concept plans with agreed success criteria.",
+    ),
+    'sales-operations-manager': (
+        'Sales Operations Manager',
+        'Keeps the CRM trustworthy and the forecast honest: a weekly hygiene audit with a fix per exception, the pipeline and forecast roll-up, and the lead routing and territory rules.',
+    ),
+    'retail': (
+        'Retail Partners Manager',
+        'Keeps the retail partners stocked and selling: orders, displays and the terms of each account.',
+    ),
+    'partners': (
+        'Installer Partners Manager',
+        'Keeps the installer partners trained and supplied, and follows each deal they bring to close.',
+    ),
+    'bids': (
+        'Public Bids Manager',
+        'Finds public tenders the speakers fit and prepares each bid for a person to submit.',
+    ),
+    'accounts-receivable-specialist': ('Accounts Receivable Specialist', 'Gets overdue invoices paid.'),
+    'fpa-analyst': (
+        'FP&A Analyst',
+        'Keeps spending on plan: a weekly spend report on software and cloud, and each month budget against actual with the material variances explained and the forecast rolled forward.',
+    ),
+    'tax-specialist': (
+        'Tax Specialist',
+        'Keeps the team ahead of its tax deadlines: a monthly calendar of filings and payments with their inputs, and a sales tax and VAT threshold watch by place.',
+    ),
+    'accounts-payable-specialist': (
+        'Accounts Payable Specialist',
+        'Gets every bill paid once, on time and to the right account.',
+    ),
+    'pricing-analyst': (
+        'Pricing Analyst',
+        'Tracks competitor prices, measures the discounts closed deals actually got, and sizes any price change before the owner decides.',
+    ),
+    'recruiter': (
+        'Recruiter',
+        "Fills the team's open roles: writes the job post, screens each application against the hiring manager's criteria, keeps every candidate answered, and runs the weekly pipeline.",
+    ),
+    'contracts-manager': (
+        'Contracts Manager',
+        'Reads each contract the team is asked to sign, flags clauses that differ from your own playbook, and keeps the renewal and notice calendar for contracts already signed.',
+    ),
 }
+
+# The org chart's groups: (id, name, lead, members). Each bot sits with the bot it reports to and every department has
+# its lead bot as its lead; the org chart hangs each department under the person its lead reports to. Engineering's
+# bots report to the Product Manager, so it has no lead of its own and hangs under Product. The Finance Owner is
+# built in, outside groups.
+GROUPS = [
+    ("leadership", "Leadership", "person:ana", ()),
+    (
+        "operations",
+        "Operations",
+        "bot:operations-manager",
+        (
+            "operations-manager",
+            "procurement-manager",
+            "inventory-planner",
+            "logistics-coordinator",
+            "quality",
+            "compliance-manager",
+            "returns-and-refunds-specialist",
+        ),
+    ),
+    ("legal", "Legal", "bot:contracts-manager", ("contracts-manager",)),
+    (
+        "support",
+        "Customer Support",
+        "bot:success-manager",
+        (
+            "success-manager",
+            "support-quality-analyst",
+            "technical-support-engineer",
+            "escalations-manager",
+            "reputation-manager",
+        ),
+    ),
+    ("product", "Product", "bot:product-manager", ("product-manager", "product-analyst")),
+    (
+        "engineering",
+        "Engineering",
+        "",
+        ("reviewer", "qa-owner", "devops", "release-notes-writer", "firmware", "mobile", "cloud"),
+    ),
+    (
+        "marketing",
+        "Marketing",
+        "bot:growth-manager",
+        (
+            "growth-manager",
+            "content-owner",
+            "scene-designer",
+            "creators",
+            "video-owner",
+            "search-ads-owner",
+            "email-owner",
+            "seo",
+            "community-manager",
+            "marketplace",
+        ),
+    ),
+    ("corporate", "Corporate", "", ("retail", "partners")),
+    ("success", "Success", "", ("support-owner",)),
+    (
+        "sales",
+        "Sales",
+        "bot:inbound-sales-owner",  # the Growth Manager leads Marketing
+        (
+            "inbound-sales-owner",
+            "sdr",
+            "account-manager",
+            "success-owner",
+            "sales-engineer",
+            "sales-operations-manager",
+            "bids",
+        ),
+    ),
+    (
+        "finance",
+        "Finance",
+        "bot:fpa-analyst",
+        (
+            "accounts-receivable-specialist",
+            "fpa-analyst",
+            "tax-specialist",
+            "accounts-payable-specialist",
+            "pricing-analyst",
+        ),
+    ),
+    ("hr", "HR", "bot:recruiter", ("recruiter",)),
+]
 
 # The two computers: Ana's Mac runs most bots; the Linux box hosts Inbox alone. (label, platform, runtimes)
 RUNNERS = (("Ana's MacBook", "darwin", ("claude", "codex")), ("acme-runner-1", "linux", ("claude",)))
@@ -236,7 +473,7 @@ UPDATES = {
         ),
         (
             "Trimmed Support's instructions from 800 lines to 300 so it starts faster.",
-            "Set up the Scene Designer from the catalog with a weekly routine.",
+            "Set up the Scene Designer from scratch with a weekly routine.",
         ),
         ("Finish the holiday instructions for Marketplace.", "Add the Listening bot if Cara wants one."),
         (),
@@ -2899,13 +3136,13 @@ CHATS = {
             ("human:eli", "Can you add a Listening bot for the holiday forums?"),
             (
                 "bot:botops",
-                "Yes. It is in the catalog and both computers are signed in to the model. I need the forums and the words to watch.",
+                "Yes. Both computers are signed in to the model. I need the forums and the words to watch.",
             ),
             (
                 "human:eli",
                 "Start with the two biggest holiday light forums and the words Acme Lights, Glowline and Lumenhaus.",
             ),
-            ("bot:botops", "Noted. I will set it up once you confirm, and it stays in the catalog until then."),
+            ("bot:botops", "Noted. I will set it up once you confirm."),
         ],
     ),
 }
@@ -3034,7 +3271,7 @@ CURATED_TURNS = [
     ("inbound-sales-owner", 52, "task", "Prepared the Crown Hotel lobby quote.", 74500, 6900),
     ("content-owner", 76, "task", "Outlined the holiday setup guide.", 48800, 5400),
     ("assistant", 27, "message", "Briefed Ben on his inbox: 31 filed by its automation, 4 need him.", 35100, 2000),
-    ("botops", 100, "task", "Set up the Scene Designer from the catalog.", 91000, 8800),
+    ("botops", 100, "task", "Set up the Scene Designer from scratch.", 91000, 8800),
     ("operations-manager", 78, "task", "Routed four requests and set the port follow-up.", 61400, 4400),
     ("assistant", 78, "task", "Routed four requests.", 21400, 1400),
     ("librarian", 125, "task", "Summarised two competitor pages.", 58300, 4700),

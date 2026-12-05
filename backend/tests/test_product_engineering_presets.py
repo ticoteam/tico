@@ -2,8 +2,7 @@
 company set up before 0.6 has it (pipeline_settings.LEGACY; Product replaced it for new companies,
 test_product_pipeline.py): who fills each role (backend/pipeline_seats.py), its upkeep and retiring
 (pipeline_settings.ensure_presets), the
-handoff In development files (backend/stage_effects.py), C10 (nobody is told when Spec has room, never_stuck), and
-company_import.new_company passing over untouched presets.
+handoff In development files (backend/stage_effects.py), and C10 (nobody is told when Spec has room, never_stuck).
 
 Synthetic rows only (backend/tests/helpers/engine.py): the fictional company, where Ana owns it, and a few bots.
 """
@@ -14,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import answers as A
-from backend import company_import
 from backend import never_stuck as N
 from backend import page_verdicts as V
 from backend import pipeline_presets_more as more
@@ -193,7 +191,6 @@ def test_answering_no_retires_the_untouched_pair_and_yes_brings_it_back(c):
     _answers(c, software="no")
     assert _made(c) == []
     assert PS.read(c, "product")["retired_at"] and PS.read(c, "engineering")["retired_at"]
-    assert company_import.new_company(c)
     _answers(c, software="yes")
     assert _made(c) == []
     assert not PS.read(c, "product")["retired_at"] and not PS.read(c, "engineering")["retired_at"]
@@ -222,25 +219,6 @@ def test_an_untouched_preset_gets_its_roles_once_their_bots_appear_and_a_changed
     _role_bot(c, "rm", "release-owner")
     PS.ensure_presets(c)
     assert _owners(PS.read(c, "engineering"))["engineering-merge"] is None
-
-
-def test_a_new_company_passes_over_untouched_presets(c):
-    _team(c)
-    _answers(c, software="yes")
-    _pair(c)
-    assert company_import.new_company(c)
-    product = PS.read(c, "product")
-    product["goal"] = "Specs that ship"
-    PS.save(c, ANA, product)
-    assert not company_import.new_company(c)
-
-
-def test_a_new_company_is_not_new_once_a_preset_holds_a_task(c):
-    _team(c)
-    _answers(c, software="yes")
-    _pair(c)
-    X.new_task(c, ANA, "Saved carts", "product")
-    assert not company_import.new_company(c)
 
 
 # ----------------------------------------------------------------------------- what save takes now
@@ -445,7 +423,8 @@ def _in_groups(c, placed):
     G._save(c, roster)
     for gid, (_, slugs) in placed.items():
         for slug in slugs:
-            G.move_bot(c, slug, gid)
+            G._set_bot(c, slug, gid)
+    G.refresh_teams(c)
 
 
 def _move_notes(c, task_id):

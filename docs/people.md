@@ -177,8 +177,7 @@ so when either proxy is on.
 
 Plain **Add** sends no email. **Add and send invite** (in Settings > People, where this Tico can send invites) adds the
 person and sends the invite in one click; if the invite can't go, the person stays added and their row says why.
-**Send invite** (owners and admins, in a human's ⋯ menu; **Send invite again** once sent) and
-**Invite** under **From your setup** (the owner, for the people a [company file](onboarding.md) names) do: the person gets
+**Send invite** (owners and admins, in a human's ⋯ menu; **Send invite again** once sent) does: the person gets
 "You're invited to Tico" from Tico's own sign-in mail, the same sender as sign-in codes (login@tico.dev), with the address
 to sign in at. Never the company's connected mailbox, and nothing the sender typed goes in it.
 
@@ -193,10 +192,6 @@ recorded (`invites` in `GET /api/v2/access`, audit event `person.invited`) and t
 The time updates while the page stays open and when you return to the tab. Hover over it for the full date.
 One click sends at most one email: a repeat of the same request (the page retrying a lost answer) never sends again,
 and if Tico can't tell whether it went, it says so instead of sending; clicking again sends a new one.
-
-Inviting a person from setup adds them to the roster and the sign-in list with that email first, and the Recruiting seats
-the file put under them (which reported to the owner meanwhile) move under them, unless someone has moved a seat since. If
-the invite then does not go, they stay added and **Invite** sends again.
 
 ### Create a password for a new teammate
 
@@ -223,8 +218,7 @@ If **Create password** is absent, use **Send invite** where offered, or your sig
 
 ## API
 
-`POST /api/v2/access/humans/{id}/invite` (owners and admins) and `POST /api/v2/setup/company/people/{key}/invite` with
-`email` (the owner) send an invite ([above](#invites)); `POST /api/v2/access/humans/{id}/password` (owners and admins)
+`POST /api/v2/access/humans/{id}/invite` (owners and admins) sends an invite ([above](#invites)); `POST /api/v2/access/humans/{id}/password` (owners and admins)
 makes the account and answers its password once.
 The sign-in issuer advertises `tico_accounts_endpoint` in discovery (`POST /oauth2/accounts`);
 Tico uses the same client ID and secret as sign-in. The password stays out of the request cache, events, logs, and notifications.

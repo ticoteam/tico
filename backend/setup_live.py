@@ -1,5 +1,5 @@
 # pyright: strict
-"""A seat bot's setup ends with the bot live (company_import._go_live): Agent Ops builds it on its "Set up" task and takes it
+"""A seat bot's setup ends with the bot live: Agent Ops builds it on its "Set up" task and takes it
 live, and the task is done only once the bot is active and takes work. Saying done earlier would leave the bot `planned`
 with nobody left to finish it, while its pipeline's tasks wait on it.
 

@@ -39,7 +39,6 @@ EBS_GB_MONTH, PUBLIC_IPV4_HOUR, HOURS = 0.08, 0.005, 730
 
 # --name: what slug() makes, so <prefix>-<name> fits every AWS name limit (IAM roles allow 64).
 NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
-BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
 POLICY_ARN_RE = re.compile(r"arn:aws[a-z-]*:iam::\d{12}:policy/[A-Za-z0-9+=,.@/_-]{1,512}")
 SSM_CORE = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -117,9 +116,6 @@ class Names:
     @property
     def backup_rule(self) -> str:
         return f"{self.prefix}-backups"
-
-    def plan_bucket(self, token: str) -> str:
-        return f"{self.prefix}-setup-plans-{token}"
 
     @property
     def dns_comment(self) -> str:
@@ -213,7 +209,6 @@ class AwsPlan:
     role: str = "server"
     warnings: list[str] = field(default_factory=list)
     boundary: str = ""  # the permissions boundary the IAM role is created under, when the account requires one
-    plan_bucket: str = ""  # --plan-bucket: the role may read its own starter plan there, plans/<name>/*
     prefix: str = DEFAULT_PREFIX  # --asset-prefix
     install_id: str = ""  # Names.install_id (strict mode only)
 
@@ -249,14 +244,6 @@ class AwsPlan:
             "Shell access through SSM (IAM role %s with AmazonSSMManagedInstanceCore); no SSH key, no port 22"
             % n.resource(self.name),
             *([f"The IAM role is created under the permissions boundary {self.boundary}"] if self.boundary else []),
-            *(
-                [
-                    f"The starter plan goes to the server by S3 bucket {self.plan_bucket} (plans/{self.name}/, read by the "
-                    "server's role once at first boot, deleted once it is up)"
-                ]
-                if self.plan_bucket
-                else []
-            ),
             f"SSM SecureString {n.param(self.name)} holds the "
             + ("one-time join code" if self.role == "runner" else ".env")
             + " for the instance to fetch at boot",
@@ -281,7 +268,6 @@ def plan_aws(
     name: str = "",
     role: str = "server",
     boundary: str = "",
-    plan_bucket: str = "",
     prefix: str = DEFAULT_PREFIX,
     install_id: str = "",
 ) -> AwsPlan:
@@ -300,7 +286,6 @@ def plan_aws(
         elastic_ip=front_door == "caddy",
         role=role,
         boundary=boundary,
-        plan_bucket=plan_bucket,
         prefix=prefix,
         install_id=install_id,
     )
@@ -371,90 +356,13 @@ class Deployer:
         found = [i for res in r["Reservations"] for i in res["Instances"] if self.n.is_ours(i.get("Tags"), self.p.name)]
         return found[0] if found else None
 
-    def put_env(self, env_text: str, *, company_file=False) -> None:
-        # The normalized team stays with the encrypted env, under the existing
-        # instance role. Explicit Advanced avoids an attempted downgrade on retry.
-        tier = {"Tier": "Advanced"} if company_file else {}
-        if company_file and len(env_text.encode()) > 8192:
-            from backend.company_file import starter
-
-            raise SystemExit(
-                "The starter plan and install settings exceed AWS Parameter Store's 8 KB limit. "
-                + starter.IMPORT_IN_APP
-            )
+    def put_env(self, env_text: str, *, advanced=False) -> None:
+        # An Advanced parameter (Settings.env_param_advanced) is named Advanced again: AWS refuses a downgrade.
+        tier = {"Tier": "Advanced"} if advanced else {}
         self.ssm.put_parameter(Name=self.param_name, Value=env_text, Type="SecureString", Overwrite=True, **tier)
         self.ssm.add_tags_to_resource(
             ResourceType="Parameter", ResourceId=self.param_name, Tags=self.n.tags(self.p.name)
         )
-
-    def ensure_plan_bucket(self, s3, region: str) -> None:
-        """Configure only setup's dedicated bucket, in the installer's account. Never adopt an unrelated bucket.
-        Every safety setting precedes the first chart upload. Re-running repairs an interrupted configuration.
-        """
-        bucket = self.p.plan_bucket
-        owned = {"Bucket": bucket, "ExpectedBucketOwner": self.account_id}
-        try:
-            s3.head_bucket(**owned)
-        except Exception as exc:
-            code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
-            if code not in ("404", "NoSuchBucket", "NotFound"):
-                raise
-            location = {} if region == "us-east-1" else {"CreateBucketConfiguration": {"LocationConstraint": region}}
-            # A collision is an error, never permission to reuse someone else's name.
-            s3.create_bucket(Bucket=bucket, **location)
-            s3.put_bucket_tagging(**owned, Tagging={"TagSet": self.n.tags(self.p.name)})
-        else:
-            if not self.n.is_ours(s3.get_bucket_tagging(**owned).get("TagSet"), self.p.name):
-                raise SystemExit("The starter plan bucket was not created by this setup; refusing to reuse it.")
-        s3.put_public_access_block(
-            **owned,
-            PublicAccessBlockConfiguration={
-                "BlockPublicAcls": True,
-                "IgnorePublicAcls": True,
-                "BlockPublicPolicy": True,
-                "RestrictPublicBuckets": True,
-            },
-        )
-        s3.put_bucket_ownership_controls(
-            **owned, OwnershipControls={"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}
-        )
-        s3.put_bucket_encryption(
-            **owned,
-            ServerSideEncryptionConfiguration={
-                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
-            },
-        )
-        s3.put_bucket_lifecycle_configuration(
-            **owned,
-            LifecycleConfiguration={
-                "Rules": [
-                    {
-                        "ID": "expire-starter-plans",
-                        "Status": "Enabled",
-                        "Filter": {"Prefix": f"plans/{self.p.name}/"},
-                        "Expiration": {"Days": 1},
-                        "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1},
-                    }
-                ]
-            },
-        )
-
-    def put_plan(self, s3, key: str, data: str) -> None:
-        """The packed starter plan, for the server to copy once at first boot (remote.bootstrap_script). Plan only:
-        the env names the key and its sha256, never the plan."""
-        if not key.startswith(f"plans/{self.p.name}/"):
-            raise ValueError("a starter plan key is plans/<this server's name>/<sha256>")
-        s3.put_object(Bucket=self.p.plan_bucket, Key=key, Body=data.encode("ascii"), ContentType="text/plain")
-
-    def delete_plan(self, s3, key: str) -> str:
-        """Once the server is up and its app reads its copy. Returns "" when deleted, else the error code: the server is
-        already working, and the plan stays until someone deletes it or the bucket's lifecycle rule, if it has one,
-        expires it."""
-        try:
-            s3.delete_object(Bucket=self.p.plan_bucket, Key=key)
-        except Exception as e:  # botocore ClientError, a network error; without importing botocore here
-            return str(getattr(e, "response", {}).get("Error", {}).get("Code") or type(e).__name__)
-        return ""
 
     def ensure_role(self) -> str:
         n = self.n.resource(self.p.name)
@@ -482,15 +390,6 @@ class Deployer:
             "Version": "2012-10-17",
             "Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": arn}],
         }
-        if self.p.plan_bucket:
-            # Its own plan only; a boundary, when there is one, only limits this and grants nothing.
-            pol["Statement"].append(
-                {
-                    "Effect": "Allow",
-                    "Action": "s3:GetObject",
-                    "Resource": f"arn:aws:s3:::{self.p.plan_bucket}/plans/{self.p.name}/*",
-                }
-            )
         self.iam.put_role_policy(RoleName=n, PolicyName=self.n.role_policy, PolicyDocument=json.dumps(pol))
         try:
             self.iam.create_instance_profile(InstanceProfileName=n, Tags=self.n.tags(self.p.name))
@@ -640,8 +539,6 @@ class Deployer:
         if inst:
             self.say(f"  instance {inst['InstanceId']} already exists; reusing it.")
             iid, created = inst["InstanceId"], False
-            if self.p.plan_bucket:
-                self.ensure_role()  # a server set up before --plan-bucket gets the read of its own plan
         else:
             iid, created = self.launch(user_data, self.ensure_role(), prep["sg"], prep.get("subnet", "")), True
             self.say(f"  launched {iid}")
@@ -660,7 +557,7 @@ class Deployer:
             info = self.ssm.describe_instance_information(Filters=[{"Key": "InstanceIds", "Values": [iid]}])
             if info["InstanceInformationList"] and runner.run(f"test -f {self.p.marker}").returncode == 0:
                 return True
-            # A boot that stopped itself (the starter plan's sha256, say) never writes the marker: no need to wait it out.
+            # A boot that stopped itself (a settings read that failed, say) never writes the marker: no need to wait it out.
             # Its log's last tico-setup line says so; a re-run of setup can then finish it (remote.rerun_script).
             if info["InstanceInformationList"]:
                 failed = runner.run(f"grep 'tico-setup:' {remote.BOOT_LOG} | tail -n 1 | grep 'tico-setup: FAILED'")

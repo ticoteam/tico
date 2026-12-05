@@ -2,6 +2,7 @@
 
 import json
 import logging
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -1519,8 +1520,19 @@ def test_base_url_takes_one_setting_for_both_endpoints():
     assert G.cap_reached("429 {\"error\":{\"code\":\"cap_reached\"}}") and not G.cap_reached("429 rate_limited")
 
 
-def test_a_new_bot_on_the_gateway_default_takes_its_templates_level(api, monkeypatch):
+def test_a_new_bot_on_the_gateway_default_takes_its_templates_level(api, monkeypatch, tmp_path):
     setup(api, monkeypatch)
+    # No shipped template names a Gateway level, so the catalog here adds a Dispatcher that says Low.
+    settings = api.app.state.store.settings
+    catalog_dir = tmp_path / "catalog"
+    shutil.copytree(settings.catalog_dir, catalog_dir)
+    shutil.copytree(catalog_dir / "librarian", catalog_dir / "dispatcher")
+    card = (catalog_dir / "dispatcher" / "card.yaml").read_text()
+    card = card.replace("template: librarian", "template: dispatcher").replace("slug: librarian", "slug: dispatcher")
+    (catalog_dir / "dispatcher" / "card.yaml").write_text(card.replace("bootstrap: true", "bootstrap: false"))
+    bot = (catalog_dir / "dispatcher" / "bot.yaml").read_text()
+    (catalog_dir / "dispatcher" / "bot.yaml").write_text(bot + "\ngateway:\n  level: low\n")
+    monkeypatch.setattr(settings, "catalog_dir", catalog_dir)
     with fake_gateway() as fake:
         fake.active(KEY, 0.1)
         save(api, fake)

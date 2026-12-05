@@ -2815,7 +2815,7 @@ def light_plan(changed, event, repo_map, added):
     ("changed", "test"),
     [
         ("backend/threads.py", "backend/tests/test_sql_parity.py"),
-        ("templates/catalog/example/card.yaml", "backend/tests/test_recruiting.py"),
+        ("templates/catalog/example/card.yaml", "clients/tests/test_catalog.py"),
     ],
 )
 def test_light_plans_keep_checks_with_an_explicit_input_link(tmp_path, changed, test):

@@ -22,8 +22,11 @@ owner's reviewed instructions and the setup answers.
 
     tico task show <id>
 
-A task titled `Build a bot: <name>` carries a name and a plain-language job
-instead of a template. Pick the closest template in the templates, and write `AGENTS.md` for that job.
+A task titled `Build a bot: <name>` carries a name and a plain-language job instead of a template: the bot is made
+from scratch. Register it with `tico bot create --record-only --name "<Display>" --description "<the job>"` unless the
+task names its slug, copy `$HUB_DIR/templates/employee-repo/` to `$HUB_WORKSPACE/bot-<slug>`, `git init` it, and go on
+at §3 with `AGENTS.md` written for that job. The catalog's templates are the built-in bots'; never build a new bot from
+one of them.
 
 If any of those is missing, choose it and go on (AGENTS.md, Defaults, not questions):
 
@@ -33,7 +36,6 @@ If any of those is missing, choose it and go on (AGENTS.md, Defaults, not questi
   slug only when the bot is already registered: the task names one, or you registered it with `--record-only`
   earlier in this run (build-me-a-bot step 1). Leaving it out then makes a second bot with -2.
 - **Display name:** the name they used; otherwise a short name for the job.
-- **Template:** the closest one to the job.
 - **Repository owner:** the GitHub organization they named, otherwise the connected one.
 
 Name every choice you made in the task note, so the owner can correct it.
@@ -170,9 +172,6 @@ owner turns it on.
 - **The slug already exists, including archived bots.** Do not overwrite a repository or restore
   the old bot for a new-bot request. Pick a fresh slug (§1) and name it in the note. Restore only when explicitly requested,
   and use the current request's scope rather than an older bot's Tools, repository or Routines.
-- **The template does not fit the job the answers describe.** Set it up from the closest template
-  anyway, say plainly in the note which parts of the instructions you had to write from nothing, and
-  suggest what a better template would contain.
 - **The check fails on something outside the repository**, such as a runtime that is not installed
   or a profile with no sign in. That is the owner's to fix. Record the exact failing line on the
   task and finish; do not work around it.

@@ -1,10 +1,7 @@
-"""Every way a new company is set up leaves it complete at once: what a start does to complete a company
+"""A new company is complete at once: what a start does to complete a company
 (Onboarding.complete_company) has run by the end of the first run, so the next start finds nothing to add. Before it,
 General had no manager until the server restarted."""
 
-import pytest
-
-from backend import company_file as C
 from backend import pipeline_presets_more as more
 from backend.tests.helpers.fresh_install import (  # noqa: F401
     booted,
@@ -46,41 +43,18 @@ def onboarding(api):
     assert done.status_code == 200, done.text
 
 
-def company_file(api):
-    """A company file's import."""
-    draft = C.blank()
-    draft["company"]["signals"] = ["sells_services"]
-    draft = C.Turn(draft).finish()
-    draft["company"].update(name="Kiln & Co", about="We make pottery.")
-    draft["bots"] = [b for b in draft["bots"] if b["template"] in ("assistant", "agent-ops")]
-    body = {"company_yaml": C.to_yaml(draft)}
-    preview = api.post("/api/v2/setup/company/preview", json=body, headers=signed_in())
-    assert preview.status_code == 200, preview.text
-    done = api.post(
-        "/api/v2/setup/company/import",
-        json={**body, "fingerprint": preview.json()["fingerprint"]},
-        headers=signed_in(),
-    )
-    assert done.status_code == 200, done.text
+# No team has a Manager after setup, so the General Manager stands in for Product and Engineering
+# (pipeline_settings.preset: the ladder).
+MANAGERS = {"product": "general-manager", "engineering": "general-manager"}
 
 
-# Setup starts the default chart's bots; a company file starts the bots it lists (here only the COO and Agent Ops). With no
-# Manager for the team, the General Manager stands in (pipeline_settings.preset: the ladder).
-MANAGERS = {
-    "onboarding": {"product": "product-manager", "engineering": "engineering-manager"},
-    "company_file": {"product": "general-manager", "engineering": "general-manager"},
-}
-
-
-@pytest.mark.parametrize("first_run", [onboarding, company_file])
-def test_a_new_company_is_complete_when_its_first_run_ends_and_a_restart_adds_nothing(environment, first_run):
+def test_a_new_company_is_complete_when_its_first_run_ends_and_a_restart_adds_nothing(environment):
     api = environment()
     _providers(api)
     machine(api)  # the owner's computer, so the built-ins can run and Agent Ops is active
-    first_run(api)
+    onboarding(api)
     after_setup = whole(api)
-    # No answer to "Software is the product" is yes: Product and Engineering come too. Their managers are the default
-    # chart's Product Manager and Engineering Manager where setup started them (pipeline_settings.ensure_presets).
+    # No answer to "Software is the product" is yes: Product and Engineering come too (pipeline_settings.ensure_presets).
     slugs = {f"bot:{r['id']}": r["slug"] for r in rows(api, "SELECT id, slug FROM bots")}
     managers = {r["id"]: slugs.get(r["manager_id"], r["manager_id"]) for r in after_setup["managers"]}
     # The Growth and Success pipelines' managers: each its team's Manager once the chart has it, else the
@@ -101,6 +75,6 @@ def test_a_new_company_is_complete_when_its_first_run_ends_and_a_restart_adds_no
         owner = by_template.get(more.ROLES[p]["manager"])
         if owner:
             others[p] = owner
-    assert managers == {"general": "general-manager", **MANAGERS[first_run.__name__], **others}
+    assert managers == {"general": "general-manager", **MANAGERS, **others}
     restarted = environment(seed_roster=False)
     assert whole(restarted) == after_setup

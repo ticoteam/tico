@@ -2,8 +2,7 @@
 in one click each. They are the market graph's own rows (backend/modules/market/market.py, backend/modules/market/market_spend.py), nothing new:
 
 - a segment the team plays in (**Us**) is `company/self` `operates_in` it, and one it means to enter next (**Next**)
-  is `next: true` on the segment's properties, as the company file's import writes them
-  (backend/modules/market/market_company_file.py). Several of each. Only people set these: a bot is refused here;
+  is `next: true` on the segment's properties. Several of each. Only people set these: a bot is refused here;
 - merging a segment into another moves its Next mark there, unless the other is Us already (`follow_merge`);
 - removing a segment retires it and clears its Next; its sub-segments move up to its parent;
 - a competitor is a company or product with a current `competes_with` edge to `company/self`, either way round.

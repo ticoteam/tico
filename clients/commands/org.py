@@ -789,9 +789,6 @@ ORG = (
         example="tico org reports-to bot:builder human:7",
     ),
     Command(
-        "org models", "the published starter org chart models that recommendations come from", example="tico org models"
-    ),
-    Command(
         "org show",
         "the org in one call: people and roles, bots, who reports to whom, who holds each pipeline stage (anyone)",
         example="tico org show",
