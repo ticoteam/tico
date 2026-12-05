@@ -53,7 +53,8 @@ def test_native_and_runner_gate_recheck_askers_inherited_read(api):
     org(api)
     counsel_on(api)
     fid, _ = promoted(api)
-    edit(api, fid, {"people": ["cara"], "bots": [H.RULES_OWNER]})
+    # Pre-migration inherited page (audience IS NULL) keeps live container checks on Rules Owner copies too.
+    edit(api, fid, None)
     tid = post(api, "rules/read", {"file_id": fid, "source_id": source(api)}, token="cara-test")["task_id"]
     with api.app.state.store.transaction() as c:
         restrict(c, "ops", see={"everyone": True}, read={"people": ["ben"]}, write={"everyone": True})
