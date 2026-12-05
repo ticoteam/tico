@@ -6,17 +6,6 @@ from ._base import ACTORS, SCHEMAS, items, obj
 
 SCHEMAS.update(
     {
-        "AssistantOkSettingsResult": obj(
-            {
-                "gives_oks": {"type": "boolean", "description": "Your Assistant gives OKs for you when you tell it to"},
-                "may_change": {
-                    "type": "boolean",
-                    "description": "Whether this caller may change it: only the person's own click in Tico, so false "
-                    "for their Assistant, Agent Ops or a personal token (show the switch disabled)",
-                },
-            },
-            required=["gives_oks", "may_change"],
-        ),
         "Assistant": obj(
             {
                 "available": "b",
@@ -98,7 +87,5 @@ SCHEMAS.update(
             },
             required=["action"],
         ),
-        "AssistantChangeList": obj({"changes": items({"type": "object"}), "next": {"type": ["string", "null"]}}),
-        "AssistantChangeResult": obj({"id": "s", "restored": "b", "already": "b", "object": "s"}),
     }
 )

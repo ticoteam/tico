@@ -7,8 +7,8 @@ import { accessQuery, ruleLinksQuery, type RuleLink } from './queries';
 import './company.css';
 
 /* Rules › Links (backend/rule_links.py): one table of the ways an agent's writes leave the company. A link is Enforced
-   or Informed only, with its last 30 days of checked writes; on an Informed only link, refused and held are what would
-   have happened. A Not covered path is not measured. */
+   (email and proxied tools: refused and held writes were stopped) or Informed only (refused and held are what would
+   have happened), with its last 30 days of checked writes. A Not covered path is not measured. */
 
 const MODE: Record<RuleLink['mode'], string> = { enforced: 'Enforced', informed: 'Informed only', not_covered: 'Not covered' };
 

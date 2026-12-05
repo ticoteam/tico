@@ -640,28 +640,6 @@ class TaskDetailTask(TaskFields):
 
 
 @answer
-class AssistantOkCited(TypedDict):
-    """The person's message an Assistant's OK was given on: open its chat at that message."""
-
-    message_id: str
-    conversation_id: str
-
-
-@answer
-class AssistantOkDelegation(TypedDict):
-    """An OK the person's own Assistant gave on their word (backend/assistant_oks.py): the line says "via assistant"."""
-
-    words: str
-    """Their words, as they were when the OK was written"""
-    cited: AssistantOkCited | None
-    """Their message, for a reader who may open that chat; null for anyone else"""
-    answer_id: str
-    """The answer this OK is (POST /api/v2/answers/{answer_id}/undo takes it back)"""
-    undone: bool
-    """Taken back since: the line stays, marked undone"""
-
-
-@answer
 class TaskDetailEvent(TypedDict):
     """One row of the task's history (backend/hubdb_history.py TASK_EVENT_COLUMNS), as the reader may read it."""
 
@@ -677,8 +655,6 @@ class TaskDetailEvent(TypedDict):
     via: str | None
     """Whose hand it went through for the actor (slack, report_manager, assistant…), or null"""
     source: MessageSource
-    delegation: NotRequired[AssistantOkDelegation]
-    """On an OK the person's Assistant gave on their word: their words and the message they came from"""
     move: NotRequired[str]
     """On a move: how it moved (forward, back, done, closed, reopen…)"""
     owner: NotRequired[str]

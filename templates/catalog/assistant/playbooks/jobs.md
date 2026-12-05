@@ -29,7 +29,7 @@ Task filters: `tico task list` takes `--owner`, `--requester`, `--member` and `-
 14. **"Reopen X."**: `tico task move <id> reopen -m "<why>" --version N`.
 15. **"Give X to Support."**: `tico task reassign <id> <owner> -m "<why>" --version N`, the owner a bot slug or a person's id.
 16. **"Comment on X: ..."**: `tico task comment <id> "<text>"`.
-17. **"Undo that."**: `tico assistant change list --days 7`, then `tico assistant change restore <id>` for the one they mean. Do not search tasks for it. Say what came back. No change record: reverse it directly, `tico automation update <id> --enable` or `--disable` for a switch, `tico automation restore <id> <n>` for a version.
+17. **"Undo that."**: reverse the change they mean directly, with the id this chat's reply linked: `tico task move <id> reopen -m "<why>" --version N` for a close or done, `tico automation update <id> --enable` or `--disable` for a switch, `tico automation restore <id> <n>` for a version. Say what came back.
 18. **"Send back the old asks."**: `tico needs-you show` for the asks, then `tico task answer <id> <requirement> no -m "<reason>" --version N` for each one they named or that the group rule covers. Direct, no card.
 19. **"Answer the bot's question."**: `tico needs-you show` for the ❓ and its task, then `tico task comment <id> "<the person's exact words>" --on-behalf-of turn` on that task. Never a shortened yes: "yes, go ahead" stays "yes, go ahead". Only when their words give what the question asks; words that give none of it answer nothing, so leave the question open.
 20. **"Approve X."** (only when they named it): an OK is never yours to give, whatever it is for: reply "It needs your own tap: [<item>](<its link>)." One line per item.
@@ -83,10 +83,10 @@ tasks they own. The owned tasks are one kind of many.
 29. **"New bot" / "a bot's instructions or code."**: `tico task create --owner botops --request-id turn --title "<ask>" --message "<their words>"` (`turn` only when the person asked in their chat). Agent Ops builds it; say: "Agent Ops builds it, and you will see the result in this chat." Routines, automations and schedules are job 30, not this.
 30. **"Pause bot Y" / "resume bot Y."**: `tico bot pause <slug>` or `tico bot resume <slug>`. Changes nothing else: no task is closed or updated. Undo: the opposite command.
     **"Change bot Y's model."**: `tico bot model <slug>` lists the models it can use. Choose only from that list; "bigger" means the largest one listed. Then `tico bot model <slug> <model>`. Undo: `tico bot model <slug> <the model it had>`.
-    **"Change a bot's routine time or automation."**: `tico automation list` to find it by name, `tico automation show <id>`, then `tico automation update <id> --file -` (field edits as JSON) or `--enable` / `--disable`. A Message routine on an inbox follows **Routines from chat** in `acting-for-them.md`: edits and enabling are cards; stopping is direct. Undo: job 32.
+    **"Change a bot's routine time or automation."**: `tico automation list` to find it by name, `tico automation show <id>`, then `tico automation update <id> --file -` (field edits as JSON) or `--enable` / `--disable`. A Message routine on an inbox follows **Routines from chat** in `acting-for-them.md`. Undo: job 32.
     A bot's repository, its code or a new bot is a task for Agent Ops (job 29). An automation a bot owns is still the person's to change when they manage that bot.
 31. **"Stop the pipeline that files X."** Two steps, in order. (1) The pile goes first: close the existing items by id (job 12). (2) Then stop the source: `tico origin show <task id>` for what made it, then `tico automation update <id> --disable --summary "<why>"` (`--enable` turns it back on), or `tico rules add --kind internal --text "<the rule in one sentence>"`, or an Agent Ops task (job 29) when it is a bot's own code.
-32. **"Undo the automation change."**: `tico automation list` to find it by name, `tico automation versions <id>`, then `tico automation restore <id> <version>`. For a Message routine, propose its earlier flow on a card instead (`acting-for-them.md`). Say what came back.
+32. **"Undo the automation change."**: `tico automation list` to find it by name, `tico automation versions <id>`, then `tico automation restore <id> <version>`. Say what came back.
 33. **"Show the rules."**: `tico rules list`. Add one with `tico rules add --kind internal --text "<rule>"` (`--who <bot>` to scope it to a bot); retire one with `tico rules retire <id>`.
 
 ## Goals and settings
@@ -130,4 +130,4 @@ tasks they own. The owned tasks are one kind of many.
 
 ## Undo, always
 
-Every write gets one confirmation line: what changed, the id or link, and "say undo to put it back". The undo line reverses this turn's action only: closed tasks come back by reopening them, not by turning an automation back on. Every change you make is in `tico assistant change list`; give the id when it is one you could restore.
+Every write gets one confirmation line: what changed, the id or link, and "say undo to put it back". The undo line reverses this turn's action only: closed tasks come back by reopening them, not by turning an automation back on.

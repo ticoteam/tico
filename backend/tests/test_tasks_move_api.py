@@ -7,7 +7,6 @@ import pytest
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
-from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
 
 
 def as_bot(api, slug="ops"):
@@ -283,27 +282,6 @@ def test_a_person_moves_a_task_into_a_private_pipeline_and_its_manager_reads_it(
     made = idea(api, "Into the vault", owner="ben")
     moved = post(api, f"tasks/{made['id']}/move", {"to_pipeline": "vault"}, token="ana-test")
     assert (moved["pipeline"]["id"], moved["stage"]["id"]) == ("vault", "kept")
-
-
-def test_an_assistant_move_to_another_pipeline_is_undone_back_to_its_stage(api):
-    boards(api)
-    made = idea(api, "Parked by the Assistant", owner="ben", token="ben-test")
-    _, attempt = assistant_turn(api, "ben-test", "Park the old idea")
-    asked(
-        api,
-        f"tasks/{made['id']}/move",
-        {"to_pipeline": "backlog", "to": "On ice", "why": "Parked", "version": made["version"]},
-        attempt["token"],
-        turn_message(api, attempt),
-    )
-    [change] = [
-        c for c in get(api, "assistant/changes?days=30", "ben-test")["changes"] if c["object"] == f"task:{made['id']}"
-    ]
-    assert change["undoable"] is True
-    r = api.post(f"/api/v2/assistant/changes/{change['id']}/restore", json={}, headers=headers("ben-test"))
-    assert r.status_code == 200, r.text
-    task = get(api, "tasks/" + made["id"])["task"]
-    assert (task["pipeline"]["id"], task["stage"]["id"]) == ("dev", "ideas")
 
 
 # ---------------------------------------------------------------- a stage's column, all at once (the board's ⋯)

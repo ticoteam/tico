@@ -180,15 +180,8 @@ def private_task_write(fn: Any) -> Any:
         private = bool(row and H.task_private(conn, row) or values.get('private'))
         token = H.PRIVATE_WRITE.set(H.PRIVATE_WRITE.get() or private)
         task_token = H.REFUSAL_TASK.set(cast('dict[str, Any]', row or {}).get('id') or H.REFUSAL_TASK.get())
-        from . import task_trigger_rules
-
         try:
-            with cast(Any, task_trigger_rules).pending(conn):
-                result: Any = fn(*args, **kwargs)
-            # Actions may have changed the task after the original write completed.
-            if fn.__name__ == 'task_update' and isinstance(result, dict) and cast('dict[str, Any]', result).get('id'):
-                result = {**cast('dict[str, Any]', result), **cast('dict[str, Any]', H.task(conn, result['id']) or {})}
-            return cast(Any, result)
+            return fn(*args, **kwargs)
         except H.Refused as exc:
             exc.private = H.PRIVATE_WRITE.get()
             raise

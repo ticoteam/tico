@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { timelineQuery } from '@/conversation';
-import { learnedQuery, viewersQuery, threadListQuery, threadQuery } from './queries';
+import { learnedQuery, threadListQuery, threadQuery } from './queries';
 
 /* What the routes read before they draw, and their search params. The page's main read throws to the router's fault
    page; a side read (the open thread, or the menu's list beside an open thread) never throws: its own part of the
@@ -38,7 +38,5 @@ export function loadThreads(qc: QueryClient, o: { thread?: string; preload?: boo
 }
 
 export function loadLearned(qc: QueryClient) {
-  // the readers are the page's last section: they come in after it draws
-  void qc.prefetchQuery(viewersQuery);
   return qc.ensureQueryData(learnedQuery);
 }

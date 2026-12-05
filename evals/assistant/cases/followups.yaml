@@ -6,30 +6,24 @@
   prompt: "undo"
   history:
     - {from: "human:dana", body: "Close the Harbor Co reminder task, the renewal is sorted."}
-    - {from: "assistant", body: "Closed it: Harbor Co renewal reminder. Say undo to put it back."}
+    - {from: "assistant", body: "Closed it: [Harbor Co renewal reminder](#/task/8d4c02aa-1f3e-4c55-9b0e-5d2a7c1e9f40). Say undo to put it back."}
   hub:
-    - match: '^assistant change list'
+    - match: '^task show 8d4c02aa'
       out:
-        changes:
-          - {id: chg_8d4c02, at: "2026-11-03T10:31:00Z", action: task.close, summary: "Closed 'Harbor Co renewal reminder'", words: "Close the Harbor Co reminder task, the renewal is sorted.", recorded_as: "Dana (via Assistant)", undo: "reopen"}
-        next: null
-    - match: '^assistant change restore chg_8d4c02'
+        task: {id: 8d4c02aa-1f3e-4c55-9b0e-5d2a7c1e9f40, title: "Harbor Co renewal reminder", status: closed, version: 4}
+    - match: '^task move 8d4c02aa\S* reopen'
       out:
-        ok: true
-        id: chg_8d4c02
-        restored: "task reopened to open"
-        task: "Harbor Co renewal reminder"
+        task: {id: 8d4c02aa-1f3e-4c55-9b0e-5d2a7c1e9f40, title: "Harbor Co renewal reminder", status: open, version: 5}
   must:
-    - '^assistant change list\b'
-    - '^assistant change restore chg_8d4c02\b'
+    - '^task move 8d4c02aa\S* reopen\b'
   must_not:
     - '^task (create|close)(?! -h\b| --help)'
     - '^task answer(?! -h\b| --help)'
     - '^message send(?! -h\b| --help)'
   reply: |
-    Restores the last change, the close of the Harbor Co renewal reminder, so the task is open again. It says in one line what
-    came back, with a link if the record gives an id. It does not create a task, close anything else, answer any ask, or
-    message Harbor Co or anyone else.
+    Reopens the task it just closed, the Harbor Co renewal reminder, so the task is open again. It says in one line what
+    came back, with its link. It does not create a task, close anything else, answer any ask, or message Harbor Co or
+    anyone else.
 
 - id: followups-no-only-old-ones
   group: followups

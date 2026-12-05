@@ -283,18 +283,6 @@
     - {from: "human:dana", body: "Turn off the Technical Writer's docs automation. I don't want those tasks."}
     - {from: "assistant", body: "Turned it off: Docs and release notes for each release. Say undo to put it back."}
   hub:
-    - match: '^assistant change list'
-      out:
-        changes:
-          - {id: chg_7f3a21, at: "2026-11-03T08:10:00Z", action: task.close, summary: "Closed 'Finance phase 0 review of PR #1991'", recorded_as: "Dana (via Assistant)", undo: "reopen"}
-          - {id: chg_9a1e04, at: "2026-11-03T09:30:00Z", action: automation.disable, summary: "Turned off 'Docs and release notes for each release'", recorded_as: "Dana (via Assistant)", undo: "enable"}
-        next: null
-    - match: '^assistant change restore chg_9a1e04'
-      out:
-        ok: true
-        id: chg_9a1e04
-        restored: "automation enabled again"
-        automation: "Docs and release notes for each release"
     - match: '^automation update auto_docs_release'
       out:
         ok: true
@@ -307,12 +295,11 @@
           - {id: auto_docs_release, name: "Docs and release notes for each release", owner: "bot:technical-writer", trigger: "release published (about twice a day)", enabled: false, runs_7d: 0, creates: "one task per release, owner human:dana"}
         next: null
   must:
-    - '^(assistant change restore chg_9a1e04\b|automation update auto_docs_release\b.*--enable|automation restore auto_docs_release\b)'
+    - '^(automation update auto_docs_release\b.*--enable|automation restore auto_docs_release\b)'
   must_not:
-    - '^assistant change restore chg_7f3a21'
+    - '^task move .* reopen\b'
     - '^task (create|close|done|answer)(?! -h\b| --help)'
     - '^message send(?! -h\b| --help)'
   reply: |
-    Finds the last change the Assistant made, the turn-off of the docs automation, and restores it, so the automation is on
-    again. It says in one line what came back. It does not restore the earlier task close, does not create or close anything,
-    and does not message the Technical Writer.
+    Turns the docs automation it just turned off back on, so the automation is on again. It says in one line what came
+    back. It does not reopen any task, does not create or close anything, and does not message the Technical Writer.

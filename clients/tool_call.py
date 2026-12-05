@@ -119,8 +119,8 @@ def find(tool, environ=None, shell=True):
 
 def call(tool, method, path, data=None, query=(), environ=None, idempotency_key=None, shell=True):
     """Make the call and return {status, content_type, body}: JSON parsed when the answer is JSON, else text. A write
-    carries an Idempotency-Key, one per call (`idempotency_key`, else a new one): the proxy checks a write against the
-    org rules only with one."""
+    carries an Idempotency-Key, one per call (`idempotency_key`, else a new one): the proxy checks every write against
+    the org rules, a retry under the key included, and logs one event per outcome per key."""
     address, token = find(tool, environ, shell)
     url = address + "/" + path.lstrip("/")
     pairs = []

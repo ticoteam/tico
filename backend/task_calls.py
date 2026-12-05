@@ -20,7 +20,8 @@ engine's modules reach back to hubdb and the store.
 
 import functools
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Concatenate, NoReturn, ParamSpec, TypeVar, cast
 
 from . import hubdb_core, task_effects
@@ -74,26 +75,22 @@ def _task_write(
     Callable[Concatenate["sqlite3.Connection", str, str, P], T],
 ]:
     """Around every call that writes: a private task's refusal is recorded without its words (the audit says only
-    that a private write was refused, as for any private task write), the refusal is counted against this task, and
-    the task trigger rules the write queues are judged once it is complete. `of` says what the third argument names."""
+    that a private write was refused, as for any private task write), and the refusal is counted against this task.
+    `of` says what the third argument names."""
 
     def wrap(
         fn: Callable[Concatenate["sqlite3.Connection", str, str, P], T],
     ) -> Callable[Concatenate["sqlite3.Connection", str, str, P], T]:
         @functools.wraps(fn)
         def run(conn: "sqlite3.Connection", actor: str, ident: str, *args: P.args, **kwargs: P.kwargs) -> T:
-            from . import task_trigger_rules
-
             H = _h()
-            triggers: Any = task_trigger_rules
             task_id = _task_of(conn, of, ident)
             row: Row | None = H.task(conn, task_id) if task_id else None
             private = bool(row and H.task_private(conn, row))
             token = H.PRIVATE_WRITE.set(H.PRIVATE_WRITE.get() or private)
             about = H.REFUSAL_TASK.set((row or {}).get("id") or H.REFUSAL_TASK.get())
             try:
-                with triggers.pending(conn):
-                    return fn(conn, actor, ident, *args, **kwargs)
+                return fn(conn, actor, ident, *args, **kwargs)
             except H.Refused as exc:
                 exc.private = H.PRIVATE_WRITE.get()
                 raise
@@ -739,18 +736,29 @@ def task_try_again(
 
 # ----------------------------------------------------------------------------- for code that acts for nobody
 def attempt(conn: "sqlite3.Connection", call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Run one task call that may be refused, for code nobody is waiting on. A refusal undoes that call alone, with
-    the task trigger events it queued, and returns None; whatever the caller wrote before stands. Any other error is
-    raised, undone the same way."""
-    from . import task_trigger_rules
-
+    """Run one task call that may be refused, for code nobody is waiting on. A refusal undoes that call alone and
+    returns None; whatever the caller wrote before stands. Any other error is raised, undone the same way."""
     H = _h()
-    triggers: Any = task_trigger_rules
     try:
-        with triggers.savepoint(conn):
+        with savepoint(conn):
             return call(conn, *args, **kwargs)
     except H.Refused:
         return None
+
+
+@contextmanager
+def savepoint(conn: "sqlite3.Connection") -> Generator[None]:
+    """One task write as a unit inside an enclosing one: whatever raises out of it is rolled back, and nothing else."""
+    conn.execute("SAVEPOINT task_write")
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO task_write")
+        raise
+    finally:
+        if conn.in_transaction:
+            conn.execute("RELEASE task_write")
 
 
 # ----------------------------------------------------------------------------- reads

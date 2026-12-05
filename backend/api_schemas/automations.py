@@ -87,9 +87,9 @@ SCHEMAS.update(
                 },
                 "problems": {
                     "type": "array",
-                    "description": "Wake rules that name a step their task type "
-                    "does not have (they never fire until changed): rule id, the step named and why",
-                    "items": obj({"rule": "s", "step": "s", "why": "s"}),
+                    "description": "Wake rules that never fire until changed: rule id and why, with the stage "
+                    "named that its pipeline does not have, or the task event no wake rule hears",
+                    "items": obj({"rule": "s", "stage": "s", "event": "s", "why": "s"}, required=["rule", "why"]),
                 },
                 "paused": {"type": "boolean", "description": "Off because an earlier run guard paused it"},
                 "ends_at": {"type": "string", "description": "When it stops starting new runs (UTC)"},

@@ -723,12 +723,11 @@ def _undoes_done(
     return left, done
 
 
-# What a Done reached since it was made, by the move's history row (`revision`) or its time (`at`): a task trigger
-# rule that acted on it (they run once the write is done), an outgoing webhook or an automation run about it, an
-# outside write queued for it, the task that filed it woken or moved on since (another filed task's end included), and
-# a task that depended on it until its release going on. Any of them refuses its Undo (`_undoes_done`).
+# What a Done reached since it was made (`at`): an outgoing webhook or an automation run about it, an outside write
+# queued for it, the task that filed it woken or moved on since (another filed task's end included), and a task that
+# depended on it until its release going on. Any of them, or a retired task trigger rule's receipt for its move
+# (`_legacy_trigger_fired`), refuses its Undo (`_undoes_done`).
 _CONSUMED_SQL = (
-    "SELECT 1 FROM rule_task_runs WHERE task_id=:task AND revision=:revision AND fired=1",
     "SELECT 1 FROM webhook_sends WHERE subject=:task AND created_at>=:at",
     "SELECT 1 FROM automation_runs WHERE trigger_ref LIKE '%:' || :task AND started_at>=:at",
     "SELECT 1 FROM outbound_actions WHERE task_id=:task AND created_at>=:at",
@@ -744,8 +743,23 @@ _CONSUMED_SQL = (
 
 
 def _consumed_since(conn: "sqlite3.Connection", task_id: str, revision: str, at: str) -> bool:
-    facts = {"task": task_id, "revision": revision, "at": at}
-    return any(conn.execute(sql + " LIMIT 1", facts).fetchone() for sql in _CONSUMED_SQL)
+    facts = {"task": task_id, "at": at}
+    return _legacy_trigger_fired(conn, task_id, revision) or any(
+        conn.execute(sql + " LIMIT 1", facts).fetchone() for sql in _CONSUMED_SQL
+    )
+
+
+def _legacy_trigger_fired(conn: "sqlite3.Connection", task_id: str, revision: str) -> bool:
+    """Whether a task trigger rule acted on this Done (by its move's history row) before the engine was retired: its
+    receipts stay in `rule_task_runs`, read only, so an Undo just after an upgrade still refuses what one reached."""
+    if not _h()._has_table(conn, "rule_task_runs"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM rule_task_runs WHERE task_id=? AND revision=? AND fired=1 LIMIT 1", (task_id, revision)
+        ).fetchone()
+        is not None
+    )
 
 
 def _holder(row: Row) -> Row:
@@ -756,7 +770,7 @@ def _holder(row: Row) -> Row:
 
 @contextmanager
 def _untriggered(quiet: bool) -> Generator[None]:
-    """With `quiet`, no task trigger rule, webhook or automation hears what is written inside (H.NO_TRIGGERS)."""
+    """With `quiet`, no webhook or automation hears what is written inside (H.NO_TRIGGERS)."""
     token = _h().NO_TRIGGERS.set(True) if quiet else None
     try:
         yield
@@ -1774,7 +1788,7 @@ def move(
         reached = bool(task_depends.release(conn, task_id, SYSTEM)) or reached
     # What a move causes beyond the task's own row: the events, a routine's day, stopping work on a closed task
     # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out. An Undo
-    # puts the task back as it was: it is recorded and counted, and no trigger rule, webhook or automation hears it.
+    # puts the task back as it was: it is recorded and counted, and no webhook or automation hears it.
     with _untriggered(bool(restored)):
         task_effects.moved(conn, row, moved, "side" if side else kind, by, why, revision)
     if ends_done:

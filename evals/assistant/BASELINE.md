@@ -68,7 +68,7 @@ case whose recorded result this touches is `background-daily-sweep`, which still
 
 - The queue cases (clear old tasks, release notices, why sent, undo, Needs you breakdown) fail on every model, mostly
   because the model does not run the command the case expects (`task bulk close`, `automation update`, `origin show`,
-  `needs-you show`, `assistant change list`). Several of those commands are new on the assistant tools branch; on main
+  `needs-you show`). Several of those commands are new on the assistant tools branch; on main
   the parser rejects them, which is the baseline behaviour the suite is meant to show. Some misses are real: the model
   puts done items on a card or does not look at the record.
 - `approvals-clear-stale-direct` and `approvals-clear-stale-one-card` fail on the card rule, not on a bad decline or answer.

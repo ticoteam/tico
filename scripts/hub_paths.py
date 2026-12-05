@@ -28,7 +28,6 @@ RUST = ROOT / "runner-rs" / "src" / "hosts" / "hub_paths.rs"
 
 HAND_READ_PATHS = (
     "agent pair show",
-    "assistant change list",
     "automation guide",
     "automation list",
     "automation runs",
@@ -168,7 +167,7 @@ MARKS = ("growth setup",)
 # `automations` spellings), `changelog list` and `general-manager status` were never in the hand list; the others are
 # Librarian and link reads. `task run` starts a
 # bot's task, but its tool (tico_task_run) is not marked a write, so it stays out until that tool says so. The Assistant
-# reads (a person's own chat, what it learned, a shared chat, the waiting cards) were never in the hand list either;
+# reads (a person's own chat, what it learned, the waiting cards) were never in the hand list either;
 # `meeting granola sync` starts a sync, a POST its tool does not mark as a write, and `meeting pending` was not listed.
 # The `tool`, `github` and `repo` reads were never in the hand list; `tool check` POSTs a fresh check of a tool's keys.
 # `event-types` was never in the hand list either.
@@ -176,8 +175,6 @@ UNDECIDED = (
     "assistant learned",
     "assistant proposals",
     "assistant read",
-    "assistant shared",
-    "assistant shared-read",
     "call token",
     "changelog list",
     "doc ask-status",

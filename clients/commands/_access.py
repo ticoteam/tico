@@ -97,7 +97,6 @@ ASSISTANT_WRITES = {
     "tico_assistant_propose",
     "tico_assistant_learn",
     "tico_assistant_withdraw",
-    "tico_assistant_change_restore",
     "tico_settings_set",
     "tico_rules_read",
     "tico_rules_ask",
@@ -257,14 +256,9 @@ AUDIENCE = {
     "tico_assistant_send": PEOPLE,
     "tico_needs_you_show": HUMANS_AND_ASSISTANT,  # views.human_only: a person's own list
     "tico_screen_show": HUMANS_AND_ASSISTANT,  # views.human_only: the person's own open app
-    "tico_assistant_change_list": HUMANS_AND_ASSISTANT,  # what the person's Assistant did for them
-    "tico_assistant_change_restore": HUMANS_AND_ASSISTANT,  # taking one back, as the person
     # A person's own layers (backend/learned.py): the person, or their own chat's turn; never a bot of its own.
     "tico_assistant_learn": HUMANS_AND_ASSISTANT,
     "tico_assistant_learned": HUMANS_AND_ASSISTANT,
-    # A chat a person shared with a bot they chose (backend/assistant_share.py): only that bot, in its own run.
-    "tico_assistant_shared": BOTS,
-    "tico_assistant_shared_read": BOTS,
     # Humans only (views.human_only and the batch routes refuse a bot); a bot's own posts are the other way round.
     "tico_brief": HUMANS_AND_ASSISTANT,
     "tico_bot_recent": HUMANS_AND_ASSISTANT,
@@ -416,12 +410,9 @@ ASSISTANT_TOOLS = frozenset(
         "tico_task_move",
         "tico_task_reassign",
         "tico_task_answer",
-        "tico_task_approve",
         "tico_task_ask",
         "tico_needs_you_show",
         "tico_origin_show",
-        "tico_assistant_change_list",
-        "tico_assistant_change_restore",
         # Its own proposals, what it learned, and the morning message.
         "tico_assistant_propose",
         "tico_assistant_learn",

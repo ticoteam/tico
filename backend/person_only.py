@@ -9,7 +9,7 @@ itself. Anyone else passes: their own rights are checked by the route."""
 
 from . import person_asks
 from . import hubdb as H
-from . import task_trigger_rules as triggers
+from . import task_calls
 
 STRATEGY_BOT = "bot:strategy-owner"
 
@@ -98,7 +98,7 @@ def settle(c, exc):
             # Private, between the owner and the Strategy Owner that asks: it may name a company task by its title,
             # which a person who reads the owner's work may not be allowed to open. The same thing tried again finds
             # the item already waiting (a duplicate), so it is filed once.
-            with triggers.savepoint(c):
+            with task_calls.savepoint(c):
                 ask = f"Decide on my proposal: {exc.what}"
                 said = f"I can't make it on my own: {exc.why}" if exc.why else "I can't make it on my own."
                 made = person_asks.ask(

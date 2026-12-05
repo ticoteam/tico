@@ -1,6 +1,5 @@
 # pyright: strict
-"""Rules › Links (docs/dev/rules-plan.md): the ways an agent's writes leave the company, and the org rule check on each,
-log-only for now.
+"""Rules › Links (docs/dev/rules-plan.md): the ways an agent's writes leave the company, and the org rule check on each.
 
 A link is one way out: a proxied tool (`tool:<id>`, backend/tool_proxy.py), outgoing webhooks (`webhook`), a release
 (`release`), a report to Tico support (`support`, checked at its first delivery to HQ: backend/modules/support/support.py) and email
@@ -13,20 +12,24 @@ a person's Assistant or Agent Ops acting for them (`org_rule_check.checked_as`).
 a read is never counted. A caller checks first, reading only, that the write would be made (its rights, not a replay),
 so no call is spent on a write that will not happen; the write's own checks still run inside it.
 
-Nothing here stops a write. `would` in an event's detail says the outcome was not carried out: the write went anyway.
-Email's own held path (backend/modules/channels/mail/email_sending.py `rule_gate`) does stop a mail, so email is the one Enforced link and
-its event says what happened, with the rules the mail's decision applied. The event is written in a savepoint: a
-failure to log never changes the write or its answer; the proxy writes it with the call's own row, after forwarding.
+Two links stop a write. Email's own held path (backend/modules/channels/mail/email_sending.py `rule_gate`) holds a mail,
+its event the rules the mail's decision applied. A proxied tool's write (`tool:<id>`) that breaks a Block or an Escalate
+rule is refused before the key goes in, nothing sent (backend/tool_proxy.py): a proxied call has no hold to wait in, so
+an Escalate rule refuses it too, and the refusal names the rules (`refusal`). Not judged (no judge, the judge out, a
+body no parse read) goes on unchecked. Every other link only logs: `would` in its event's detail says the outcome was not
+carried out, the write went anyway. The event is written in a savepoint: a failure to log never changes the write or
+its answer; the proxy writes it with the call's own row.
 
-A link's mode is what its path does (`mode`): Enforced for email, which holds mail, Informed only for the rest. No
+A link's mode is what its path does (`mode`): Enforced for email and proxied tools, Informed only for the rest. No
 setting changes it until a link can switch.
 
 What the check reads is names only, never a value (`proxy_output`): for a proxied write the tool's name, the HTTP
 method, an MCP call's method and tool name, and a JSON object body's top-level key names (short plain names: a key that
 could be a credential is left out); for a webhook send its event and endpoint names; for Release now nothing more. No
 path, query, header or value is read, so no credential can reach the judge. It runs before the proxy puts the key in.
-Events never carry the text. A proxied write is judged with or without an Idempotency-Key; with one, a retry under it
-within KEY_DAYS logs no second event.
+Events never carry the text. A proxied write is judged with or without an Idempotency-Key, a retry under one included
+(the same names are a cached verdict, no second call), so a retry never skips the rules; with one, a retry under it
+within KEY_DAYS with the same outcome logs no second event.
 
 Not covered: a tool whose key goes to computers (but an ads, payments or CRM tool's write keys, which reach runs only
 through the proxy: credentials.writes_by_proxy), a website tool's browser sign-in, and any call a computer makes
@@ -60,7 +63,8 @@ H: Any = _H
 Found = dict[str, Any]  # what `check_as` found and `record` writes
 LOG = logging.getLogger("tico.rule_links")
 ENFORCED, INFORMED, NOT_COVERED = "enforced", "informed", "not_covered"
-ENFORCED_LINKS = frozenset({"email"})  # the links whose path really stops a write; every other is Informed only
+ENFORCED_LINKS = frozenset({"email"})  # besides proxied tools (`tool:<id>`), the links whose path really stops a write
+TOOL = "tool:"  # a proxied tool's link: its id after this
 FIXED = {"email": "Email", "webhook": "Outgoing webhooks", "release": "Releases", "support": "Tico support"}
 UNCOVERED = {"computer": "Calls straight from computers"}  # unmeasured paths, besides tools
 CALLS_READ = 50  # the MCP calls of one batch the check reads (each one line), however many the batch holds
@@ -95,21 +99,30 @@ def proxy_output(
     """What the check reads of a proxied write, names only: the tool's name and the HTTP method; for MCP calls (`calls`,
     tool_proxy.rpc_calls) each call's method and tool name; for a JSON object body its top-level key names. Never a
     value, the path, the query or a header. `body` is None when it is not read (over MAX_JUDGED). `writes(call)`: whether
-    a call may write; those are read first when a batch holds more than CALLS_READ."""
+    a call may write. Without it the check reads a batch's first CALLS_READ calls; with it, every call that may write
+    (each line once, however long the batch: none is left out) and then reads up to CALLS_READ lines in all. A batch
+    whose writes do not fit beside the rules in one call is too large to check, decided by the strictest rule it meets
+    (`outcome`)."""
     lines = [f"{method} to {tool_name}"]
     every: list[tuple[Any, Any]] = calls or []
-    if writes and len(every) > CALLS_READ:
-        # The calls that may write (`writes`) first, in their order, then the rest: a long run of reads never pushes a
-        # write out of the calls the check reads.
-        every = [call for call in every if writes(call)] + [call for call in every if not writes(call)]
-    listed = every[:CALLS_READ]  # a batch of any size is classified in full; the check reads its first CALLS_READ
-    if len(every) > CALLS_READ:
-        lines.append(f"(the first {CALLS_READ} of {len(every)} MCP calls)")
-    for called, params in listed:
+
+    def line(call: tuple[Any, Any]) -> str | None:
+        called, params = call
         named = _name(called, METHOD)
-        if named:
-            tool = _name(cast("dict[str, Any]", params).get("name")) if called == "tools/call" else None
-            lines.append(f"MCP {named}" + (f" {tool}" if tool else ""))
+        if not named:
+            return None
+        tool = _name(cast("dict[str, Any]", params).get("name")) if called == "tools/call" else None
+        return f"MCP {named}" + (f" {tool}" if tool else "")
+
+    if writes and len(every) > CALLS_READ:
+        wrote = list(dict.fromkeys(x for x in (line(call) for call in every if writes(call)) if x))
+        read = [x for x in (line(call) for call in every if not writes(call)) if x][: max(CALLS_READ - len(wrote), 0)]
+        lines.append(f"({len(every)} MCP calls: each kind that may write, then the first {len(read)} that only read)")
+        lines += wrote + read
+    else:
+        if len(every) > CALLS_READ:
+            lines.append(f"(the first {CALLS_READ} of {len(every)} MCP calls)")
+        lines += [x for x in (line(call) for call in every[:CALLS_READ]) if x]
     if body and not calls:
         try:
             data: Any = json.loads(body)
@@ -122,12 +135,12 @@ def proxy_output(
     return "\n".join(lines)
 
 
-def mcp_endpoint(tool: Any, forwarded: str) -> bool:
-    """Whether the final address a proxied call is forwarded to (its query, the key's own parameters included) is exactly
-    the tool's MCP server, trailing slash included: the one address the gate's MCP read exemption and the read-only
-    hints it trusts cover. A tool whose key goes in the query never matches: its writes are all checked."""
+def mcp_endpoint(tool: Any, address: str) -> bool:
+    """Whether the address a proxied call goes to (its query included, without the parameters the key goes in:
+    tool_proxy.without_key) is exactly the tool's MCP server, trailing slash included: the one address the gate's MCP
+    read exemption and the read-only hints it trusts cover."""
     url = str(tool.get("mcp_url") or "")
-    return bool(url) and forwarded == url
+    return bool(url) and address == url
 
 
 # ----------------------------------------------------------------------------- the check and its one event
@@ -156,7 +169,10 @@ def check_as(
     store: Any, primary: Any, principal: str, sender: str, via: str, link: str, operation: str, output: str
 ) -> Found:
     """An agent's write on `link`, checked before it is made and never inside a transaction: what `record` writes. One
-    call at most (`CALLS`). A fault of the check itself is recorded as unchecked; the write goes on."""
+    call at most (`CALLS`). A fault of the check itself is recorded as unchecked; the write goes on. Every link check
+    is advisory for the budget (`decide.rules`, never the gate's reserved room): an Enforced link's write that goes
+    unchecked goes on, so it must not spend the room that task writes, which fail closed, are held on. An Enforced
+    link's check keeps the broken rules' text for its refusal (`refusal`)."""
     try:
         verdict: Any = ORC.check_as(
             store, primary, principal, sender, via, operation, output, most_calls=CALLS, first_only=True, advisory=True
@@ -164,6 +180,8 @@ def check_as(
     except Problem:
         verdict = {"outcome": "unchecked", "error": "check_failed", "rules": []}
     found, checked, broken, unchecked = outcome(verdict)
+    raw_rules: Any = verdict.get("rules") if isinstance(verdict, dict) else None
+    texts = {str(r["id"]): str(r["text"]) for r in (raw_rules or ()) if str(r["id"]) in broken}
     return {
         "link": link,
         "actor": sender,
@@ -173,7 +191,48 @@ def check_as(
         "rules": checked,
         "broken": broken,
         "unchecked": unchecked,
+        **({"texts": texts} if enforced(link) else {}),
     }
+
+
+def unread(store: Any, principal: str, sender: str, link: str, operation: str) -> Found:
+    """The outcome of an agent's write whose body was not read (an MCP POST over MAX_JUDGED: whether it writes, and
+    what, is unknown), decided as a write too large to check is: by the strictest rule it meets. A Block or an Escalate
+    rule refuses it on an Enforced link; with none (only Warn rules, or none in force) it goes unchecked."""
+    meets: list[Any] = ORC.meeting(store, principal)
+    stopping = [r for r in meets if r["if_broken"] in ("block", "escalate")]
+    found = unchecked(principal, sender, link, operation, "too_large")
+    if not stopping:
+        return found
+    strictest = max(stopping, key=lambda r: ORC.STRICT[r["if_broken"]])["if_broken"]
+    return {
+        **found,
+        "outcome": "refused" if strictest == "block" else "held",
+        "rules": sorted({str(r["id"]) for r in meets}),
+        "broken": sorted(str(r["id"]) for r in stopping),
+        **({"texts": {str(r["id"]): str(r["text"]) for r in stopping}} if enforced(link) else {}),
+    }
+
+
+def stops(found: Found | None) -> bool:
+    """Whether a checked write on an Enforced link is not made: a Block or an Escalate rule broken."""
+    return bool(found) and enforced(found["link"]) and found["outcome"] in ("refused", "held")
+
+
+def refusal(found: Found, name: str) -> str:
+    """What a refused proxied write answers its agent: the rules it broke, in their words, and what would let it go. An
+    Escalate rule refuses it too: a proxied call has no hold to wait in for review."""
+    texts: dict[str, str] = found.get("texts") or {}
+    quoted = "; ".join(f"'{texts[r]}'" if texts.get(r) else r for r in found["broken"]) or "an org rule"
+    large = found["unchecked"] == "too_large"
+    why = "is too large to check against" if large else "breaks"
+    rules = "rules" if len(found["broken"]) > 1 else "rule"
+    told = f"This write to {name} was refused before it was sent: it {why} the org {rules} {quoted}."
+    if large:
+        told += " Send it as smaller calls (under 1 MB, fewer MCP calls in one batch) so each can be checked."
+    if found["outcome"] == "held":
+        told += " The rule asks for review, and a tool call cannot wait for one: ask a person to make it."
+    return told + " An owner or an admin can change the rule in Rules."
 
 
 def agent_of(store: Any, who: Any) -> tuple[str, str, str] | None:
@@ -223,22 +282,34 @@ def key_digest(key: str) -> str:
     return hashlib.sha256(str(key).encode()).hexdigest()[:32]
 
 
-def logged(c: Any, actor: str, link: str, key: str) -> bool:
-    """Whether `actor`'s write on `link` under Idempotency-Key `key` already has its outcome event (within KEY_DAYS): a
-    retry, which is neither judged nor logged again. One seek on events_action_target."""
+def logged(
+    c: Any, actor: str, link: str, key: str, actions: tuple[str, ...] = OUTCOMES, would: bool | None = None
+) -> bool:
+    """Whether `actor`'s write on `link` under Idempotency-Key `key` already has an outcome event among `actions`
+    (within KEY_DAYS): a retry, which logs no second one. `would`: only an event that was (True) or was not (False) a
+    would-be outcome counts, so a logged would-be refusal never hides the first one carried out. One seek on
+    events_action_target per action."""
+    marked = "" if would is None else " AND ifnull(json_extract(detail, '$.would'), 0)=?"
     return bool(
         c.execute(
-            "SELECT 1 FROM events WHERE action IN (?,?,?,?) AND target=? AND created_at>=? AND actor=? "
-            "AND json_extract(detail, '$.key')=? LIMIT 1",
-            (*OUTCOMES, "link:" + link, H.shift(H.now(), days=-KEY_DAYS), actor, key_digest(key)),
+            f"SELECT 1 FROM events WHERE action IN ({','.join('?' * len(actions))}) AND target=? AND created_at>=? "
+            "AND actor=? AND json_extract(detail, '$.key')=?" + marked + " LIMIT 1",
+            (
+                *actions,
+                "link:" + link,
+                H.shift(H.now(), days=-KEY_DAYS),
+                actor,
+                key_digest(key),
+                *(() if would is None else (int(would),)),
+            ),
         ).fetchone()
     )
 
 
 def record(c: Any, found: Found | None, stopped: bool = False) -> Any:
     """The one outcome event of a checked write, in the caller's transaction, inside its own savepoint: a failure is
-    logged and leaves the write as it was. `stopped`: the write was not made because of it (email's held path);
-    otherwise a refusal or a hold is what would have happened."""
+    logged and leaves the write as it was. `stopped`: the write was not made because of it (email's held path, a
+    proxied tool's refusal: every Enforced link's); otherwise a refusal or a hold is what would have happened."""
     if not found:
         return None
     detail: dict[str, Any] = {"operation": found["operation"], "rules": found["rules"]}
@@ -246,19 +317,19 @@ def record(c: Any, found: Found | None, stopped: bool = False) -> Any:
         detail["broken"] = found["broken"]
     if found["unchecked"]:
         detail["unchecked"] = found["unchecked"]
-    if found["outcome"] != "passed" and not stopped:
+    if found["outcome"] != "passed" and not (stopped or enforced(found["link"])):
         detail["would"] = True
     if found["for"] != found["actor"]:
         detail["for"] = found["for"]
     target = "link:" + found["link"]
-    if found.get("key"):
-        # The caller's Idempotency-Key, as a digest: a retry under it within KEY_DAYS logs no second event (checked
-        # again here, for two tries racing past `logged`).
-        detail["key"] = key_digest(found["key"])
-        if logged(c, found["actor"], found["link"], found["key"]):
-            return None
     # Not judged (or the judge out) and nothing found: its own outcome, counted apart from a write that passed.
     action = "rules.unchecked" if found["unchecked"] and found["outcome"] == "passed" else "rules." + found["outcome"]
+    if found.get("key"):
+        # The caller's Idempotency-Key, as a digest: a retry under it within KEY_DAYS with the same outcome, carried out
+        # or not alike, logs no second event.
+        detail["key"] = key_digest(found["key"])
+        if logged(c, found["actor"], found["link"], found["key"], (action,), bool(detail.get("would"))):
+            return None
     c.execute("SAVEPOINT rule_link")
     try:
         row = H.event(c, found["actor"], action, target, detail)
@@ -314,9 +385,14 @@ def unchecked_for(store: Any, who: Any, link: str, operation: str, reason: str) 
 
 
 # ----------------------------------------------------------------------------- Rules › Links
+def enforced(link: str) -> bool:
+    """Whether a link's path stops a write that breaks a rule: email (ENFORCED_LINKS) and every proxied tool."""
+    return link in ENFORCED_LINKS or link.startswith(TOOL)
+
+
 def mode(link: str) -> str:
-    """A link's mode, what its path does: Enforced where it stops a write (ENFORCED_LINKS, email), else Informed only."""
-    return ENFORCED if link in ENFORCED_LINKS else INFORMED
+    """A link's mode, what its path does: Enforced where it stops a write (`enforced`), else Informed only."""
+    return ENFORCED if enforced(link) else INFORMED
 
 
 def counts(c: Any, links: dict[str, str]) -> dict[str, dict[str, int]]:
@@ -345,7 +421,7 @@ def listing(c: Any, who: Any, admins: Any, auth: Any, now: str | None = None) ->
     covered = {str(t["id"]): _proxied(t) for t in tools}  # each tool classified once
     links: list[tuple[str, str]] = [
         *FIXED.items(),
-        *(("tool:" + str(t["id"]), str(t["name"] or t["id"])) for t in tools if covered[str(t["id"])]),
+        *((TOOL + str(t["id"]), str(t["name"] or t["id"])) for t in tools if covered[str(t["id"])]),
     ]
     since = str(H.shift(now or H.now(), days=-DAYS))
     # A tool's counts start when this tool was made: events of an earlier tool under the same id are not its own.

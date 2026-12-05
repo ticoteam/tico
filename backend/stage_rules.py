@@ -476,12 +476,10 @@ def owner_check(conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str
 
 
 def from_rule() -> bool:
-    """Whether this write is a rule's own action (a Move back, a Task Trigger): it sets off no other rule."""
-    from . import task_trigger_rules as _TTR_mod
+    """Whether this write is a wake rule's own action (backend/rules.py `from_action`): it sets off no other rule."""
+    from . import rules
 
-    TTR: Any = _TTR_mod
-
-    return bool(TTR._CHAIN.get())
+    return rules.acting()
 
 
 def _picks_owner(stage_row: Any) -> bool:
