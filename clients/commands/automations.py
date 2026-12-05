@@ -89,7 +89,7 @@ _AUTO_FIELDS = {
 
 @tool(
     "tico_automation_list",
-    "The automations you may see, newest first, each with `can_edit` and `problems` (wake rules naming a missing step).",
+    "The automations you may see, newest first, each with `can_edit` and `problems` (wake rules naming a missing step or a task event).",
     {
         "owner": _s("Only this owner's"),
         "limit": {"type": "integer", "default": 50},
@@ -103,7 +103,7 @@ def automation_list(api, args):
 
 @tool(
     "tico_automation_get",
-    "One automation: its trigger, steps, version, today's counts, next run and `problems` (wake rules naming a missing step).",
+    "One automation: its trigger, steps, version, today's counts, next run and `problems` (wake rules naming a missing step or a task event).",
     {"id": _s("auto_...")},
     required=("id",),
 )

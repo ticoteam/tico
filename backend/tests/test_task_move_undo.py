@@ -158,6 +158,24 @@ def test_an_undo_of_a_done_a_webhook_heard_is_refused(c):
         _undo(c, row["id"], version=done["version"])
 
 
+def test_an_undo_of_a_done_a_retired_task_trigger_rule_acted_on_before_the_upgrade_is_refused(c):
+    """Task trigger rules no longer run, but a Done one fired on just before the upgrade keeps its receipt."""
+
+    def receipt(row, fired):
+        c.execute(
+            "INSERT INTO rule_task_runs(rule_id,task_id,event,revision,ran_at,fired) VALUES(?,?,?,?,?,?)",
+            ("rule_legacy", row["id"], "task.done", E._last_move(c, row["id"])["event"], H.now(), int(fired)),
+        )
+
+    row, done = _done(c)
+    receipt(row, fired=True)
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+    row, done = _done(c, pid="essays")
+    receipt(row, fired=False)  # judged, but its action never ran: nothing reached past the task
+    assert _undo(c, row["id"], version=done["version"])["status"] == "open"
+
+
 def test_an_undo_of_a_done_a_later_write_consumed_is_refused(c):
     """The task that filed two waits for both: the second one's Done wakes it, and the first one's Undo is too late.
     A task that waited on a Done until its release goes on later, from the release (task_depends._ship)."""

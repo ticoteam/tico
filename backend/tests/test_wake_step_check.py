@@ -184,3 +184,34 @@ def test_renaming_or_removing_a_stage_a_wake_rule_names_flags_the_rule(api):
     [problem] = detail(api, aid)["problems"]
     assert (problem["rule"], problem["stage"]) == ("rule_rej", "QA/PR Rejected")
     assert "Rejected" in problem["why"] and "Ready" in problem["why"]
+
+
+def test_a_stored_rule_on_a_task_event_is_flagged_and_does_not_block_an_unrelated_edit(api):
+    """No wake rule hears a task's own events (an automation's trigger does): a rule kept from before says so."""
+    pipe = build_pipeline(api)
+    add_wake_rules(api, ("pipeline", pipe["id"]), [wake_rule("rule_done", ("pipeline", pipe["id"]), "task.done")])
+    aid = wake_id(api, pipe)
+    [problem] = detail(api, aid)["problems"]
+    assert (problem["rule"], problem["event"]) == ("rule_done", "task.done")
+    assert "automation triggered by the event task.done" in problem["why"]
+    patch(api, aid, {"name": "Renamed wakes"})
+    patch(api, aid, {"steps": detail(api, aid)["steps"]})
+    assert [p["rule"] for p in detail(api, aid)["problems"]] == ["rule_done"]
+
+
+@pytest.mark.parametrize("how", ["new rule", "changed event"])
+def test_an_edit_that_puts_a_wake_rule_on_a_task_event_is_refused(api, how):
+    pipe = build_pipeline(api)
+    convert(api, pipe, [("rule_ok", "Ready")])
+    aid = wake_id(api, pipe)
+    flow = detail(api, aid)
+    rule = flow["steps"][0]["rules"][0]
+    if how == "new rule":
+        rule = copy.deepcopy(rule)
+        rule["then"][0]["args"]["rule"] = {}
+        flow["steps"][0]["rules"].append(rule)
+    [event] = [c for c in rule["when"] if c["field"] == "event"]
+    event["value"] = "task.step_changed"
+    r = patch(api, aid, {"steps": flow["steps"]}, expected=422)
+    assert "automation triggered by the event task.step_changed" in r.text
+    assert detail(api, aid)["problems"] == [], "a refused edit saves nothing"

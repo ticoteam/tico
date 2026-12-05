@@ -431,14 +431,31 @@ def _missing_why(value, names):
     )
 
 
+# A task's own events are an automation's trigger (backend/automation_triggers.py), not a wake rule's: no wake rule
+# hears them, so a What wakes rule on one would show as on and never run.
+TASK_EVENTS = ("task.created", "task.step_changed", "task.done", "task.closed", "task.reopened", "task.assigned")
+
+
+def _task_event_why(event):
+    return (
+        f"A wake rule never hears {event}: it judges messages to bots. "
+        f"Make an automation triggered by the event {event} instead."
+    )
+
+
 def wake_problems(c, aid, flow):
-    """The wake rules of one "What wakes" automation that name a stage its pipeline does not have: [{rule, stage,
-    why}]. Read for every automation payload, so a rule that stopped working says so; nothing here raises."""
+    """The wake rules of one "What wakes" automation that cannot run: [{rule, stage, why}] for one naming a stage its
+    pipeline does not have, [{rule, event, why}] for one on a task event. Read for every automation payload, so a rule
+    that stopped working says so; nothing here raises."""
     try:
         rows = wake_rules_of(aid, flow)
     except ValueError:
         return []
     return [
+        {"rule": row["id"], "event": row["event"], "why": _task_event_why(row["event"])}
+        for row in rows
+        if row["event"] in TASK_EVENTS
+    ] + [
         {"rule": row["id"], "stage": value, "why": _missing_why(value, names)}
         for row in rows
         for value, names in _missing_stages(c, flow.get("wakes") or {}, _json(row["condition"], {}))
@@ -447,10 +464,9 @@ def wake_problems(c, aid, flow):
 
 def check_wakes(flow, c=None, saved=None, aid=None):
     """On save (automations._checked): a "What wakes" automation is refused (422) when an edit is one its wake rules
-    cannot carry out, rather than saved to show one thing and do another. With `c`, a rule that names a stage its
-    pipeline does not have is refused too, with the pipeline's real stages; a rule that already named that missing
-    stage in `saved` (the version it changes) is not, so an unrelated edit does not trip over a rule that is already
-    flagged."""
+    cannot carry out, rather than saved to show one thing and do another. With `c`, a rule on a task event, or one
+    that names a stage its pipeline does not have, is refused too; a rule that already did so in `saved` (the version
+    it changes) is not, so an unrelated edit does not trip over a rule that is already flagged."""
     if not flow.get("wakes") or flow.get("readonly"):
         return
     try:
@@ -459,17 +475,21 @@ def check_wakes(flow, c=None, saved=None, aid=None):
         raise Problem("invalid", f"A What wakes automation holds wake rules: {exc}", 422)
     if c is None:
         return
-    kept = set()
+    kept, had = set(), set()
     if saved and aid and saved.get("wakes"):
         try:
-            kept = {
-                (row["id"], value.lower())
-                for row in wake_rules_of(aid, saved)
-                for value, _ in _missing_stages(c, saved["wakes"], _json(row["condition"], {}))
-            }
+            before = wake_rules_of(aid, saved)
         except ValueError:
-            kept = set()
+            before = []
+        had = {(row["id"], row["event"]) for row in before}
+        kept = {
+            (row["id"], value.lower())
+            for row in before
+            for value, _ in _missing_stages(c, saved["wakes"], _json(row["condition"], {}))
+        }
     for row in rows:
+        if row["event"] in TASK_EVENTS and (row["id"], row["event"]) not in had:
+            raise Problem("invalid", _task_event_why(row["event"]), 422)
         for value, names in _missing_stages(c, flow["wakes"], _json(row["condition"], {})):
             if (row["id"], value.lower()) not in kept:
                 raise Problem("invalid", _missing_why(value, names), 422)

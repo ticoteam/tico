@@ -702,7 +702,7 @@ def _undoes_done(
         no(f"It can't go back into {target['name']} as it was. Reopen it with a reason.")
     if (
         done.get("reached")
-        or _consumed_since(conn, row["id"], str(left["left_at"]))
+        or _consumed_since(conn, row["id"], str(done["event"]), str(left["left_at"]))
         or (
             release_closeout.primaries(conn, row["id"])
             and github_release.released_in(conn, row["id"], visit_id=left["id"])
@@ -725,7 +725,8 @@ def _undoes_done(
 
 # What a Done reached since it was made (`at`): an outgoing webhook or an automation run about it, an outside write
 # queued for it, the task that filed it woken or moved on since (another filed task's end included), and a task that
-# depended on it until its release going on. Any of them refuses its Undo (`_undoes_done`).
+# depended on it until its release going on. Any of them, or a retired task trigger rule's receipt for its move
+# (`_legacy_trigger_fired`), refuses its Undo (`_undoes_done`).
 _CONSUMED_SQL = (
     "SELECT 1 FROM webhook_sends WHERE subject=:task AND created_at>=:at",
     "SELECT 1 FROM automation_runs WHERE trigger_ref LIKE '%:' || :task AND started_at>=:at",
@@ -741,9 +742,24 @@ _CONSUMED_SQL = (
 )
 
 
-def _consumed_since(conn: "sqlite3.Connection", task_id: str, at: str) -> bool:
+def _consumed_since(conn: "sqlite3.Connection", task_id: str, revision: str, at: str) -> bool:
     facts = {"task": task_id, "at": at}
-    return any(conn.execute(sql + " LIMIT 1", facts).fetchone() for sql in _CONSUMED_SQL)
+    return _legacy_trigger_fired(conn, task_id, revision) or any(
+        conn.execute(sql + " LIMIT 1", facts).fetchone() for sql in _CONSUMED_SQL
+    )
+
+
+def _legacy_trigger_fired(conn: "sqlite3.Connection", task_id: str, revision: str) -> bool:
+    """Whether a task trigger rule acted on this Done (by its move's history row) before the engine was retired: its
+    receipts stay in `rule_task_runs`, read only, so an Undo just after an upgrade still refuses what one reached."""
+    if not _h()._has_table(conn, "rule_task_runs"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM rule_task_runs WHERE task_id=? AND revision=? AND fired=1 LIMIT 1", (task_id, revision)
+        ).fetchone()
+        is not None
+    )
 
 
 def _holder(row: Row) -> Row:

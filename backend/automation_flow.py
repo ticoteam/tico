@@ -1244,14 +1244,16 @@ Do not ask about anything a sensible default answers.
 
 ## What wakes
 A "What wakes" automation (`wakes: {scope_kind, scope_id}`) holds the wake rules of one scope: a bot, a pipeline, a
-department or the team. Each Filter rule matches one event (`event is <name>`: `task.created`, `task.step_changed`,
-`task.done`, `task.closed`, `task.reopened`, `task.assigned`; a stage rule is `task.step_changed` with
-`task.stage is <stage>`) and wakes a bot, notes, archives or leaves it for a person. Its trigger is `tico.wake`; keep
-`stop` on.
+department or the team. Each Filter rule matches one kind of message to a bot (`event is <name>`, such as `task_turn`,
+`person_message` or `comment`; `task.stage is <stage>` narrows it to tasks in one stage) and wakes the bot, notes,
+archives or leaves it for a person. Its trigger is `tico.wake`; keep `stop` on.
+- A task's own events (`task.created`, `task.step_changed`, `task.done`, `task.closed`, `task.reopened`,
+  `task.assigned`) never reach a wake rule, and a What wakes save that names one is refused. To act when one happens,
+  make an ordinary automation with an event trigger on it (`{"type": "event", "name": "task.done"}`).
 - A `task.stage` value is the exact name or id of a stage of that pipeline, ignoring case. `tico task show <id>` prints
   a task's pipeline and stage.
 - Read `problems` on `tico automation show <id>` and `tico automation list` before and after an edit. Each entry is a
-  rule naming a stage its pipeline lacks: fix every one.
+  rule naming a stage its pipeline lacks, or a rule on a task event: fix every one.
 - A save that names a missing stage is refused, and its message lists the pipeline's stages. Use one of them; do not
   retry the name.
 - To move a rule, set its `task.stage` condition and its `then[0].args.rule.when.stage` to the same stage, then save.
