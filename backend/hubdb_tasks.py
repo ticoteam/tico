@@ -1968,6 +1968,21 @@ def task_create(
             H._task_event(conn, row["id"], actor, "parent_id", None, parent["id"], "")
             H._task_event(conn, parent["id"], actor, "subtask", None, row["id"], "")
         H._set_task_tags(conn, actor, row["id"], labels)
+        if row["private"] and labels and "make-rule" in {str(k).strip().lower() for k in labels}:
+            # A "Make this a rule" clerk task must be adoptable by the company owner (org_rules._adopter):
+            # under Guard S4, Owner chain access is browser-only & read-only, so include the company owner as an
+            # explicit direct reader at filing time (leaving other Admins out unless explicitly shared).
+            from . import access
+
+            owner_email = access.load_owner(conn, getattr(conn, "settings", None))["email"]
+            if owner_email:
+                found_owner = conn.execute(
+                    "SELECT id FROM humans WHERE lower(email)=?", (owner_email.lower(),)
+                ).fetchone()
+                if found_owner:
+                    owner_actor = H.human_actor(found_owner["id"])
+                    if owner_actor and not H.task_private_readable(conn, owner_actor, H.task(conn, row["id"])):
+                        H.task_reach(conn, H.TICO_ACTOR, H.task(conn, row["id"]), owner_actor)
         if filer_reads:
             H.task_reach(conn, H.TICO_ACTOR, row, actor)
         if readers:
