@@ -6,8 +6,7 @@ count), and the share (the target is under 1 in 20, read three weeks after the r
 21`). A 👎 counts on the day it was last set.
 
 The guard: refusing badly written asks must not stop a bot asking at all. Each refusal of a bot's ask to a person (a
-rule that covers it, `task_rule`; a decision filed as a to-do, ask ingest's `decision`) is
-followed within a day by an ask of that bot's that got through. A refusal with none is `stuck`; one too recent to tell
+rule that covers it, `task_rule`) is followed within a day by an ask of that bot's that got through. A refusal with none is `stuck`; one too recent to tell
 (less than a day before the window's end) is not counted either way.
 
 Plain code over what is stored, no model; counts and bot names only, never an ask's words.
@@ -55,12 +54,6 @@ def per_bot(c: Any, start: str, end: str) -> list[dict[str, Any]]:
         f"SELECT actor, created_at FROM refusals WHERE rule IN ({marks}) AND actor LIKE 'bot:%' "
         "AND created_at>=? AND created_at<?",
         (*REFUSED_RULES, start, end),
-    ):
-        refused.setdefault(str(bot), []).append(str(created))
-    for bot, created in c.execute(
-        "SELECT asker, created_at FROM ask_ingest_items WHERE outcome='sent_back' AND reason='decision' "
-        "AND created_at>=? AND created_at<?",
-        (start, end),
     ):
         refused.setdefault(str(bot), []).append(str(created))
     # An ask that got through within a day after a refusal may fall after the window's end: read up to a day past it.

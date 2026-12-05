@@ -490,8 +490,6 @@ def test_an_unknown_shot_waits_on_the_cards_person_until_they_mark_it_reconciled
     assert shown("ben-test")[1] == ["Reconcile 1 shot"]
 
     assert [s["name"] for s in waits[0]["shots"]] == ["Kettle wide"]
-    with store.read() as c:  # shown to the person, never weighed in the load ask ingest counts
-        assert not [i for i in W.needs(c, "human:ben", own_work=True) if i["line"].startswith("Reconcile")]
     assert (
         api.post(f"/api/v2/tasks/{task['id']}/shots/reconcile", json={"shots": []}, headers=headers()).status_code
         == 422

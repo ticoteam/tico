@@ -7934,55 +7934,6 @@
       }
     },
     {
-      "id": "settings.askReset",
-      "title": "Use the team default for what agents may ask",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "settings.askRules",
-      "title": "Change what agents may ask a person",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "enum": [
-              "off",
-              "on"
-            ]
-          },
-          "budget": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 200
-          },
-          "criteria": {
-            "maxItems": 10,
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            }
-          },
-          "team": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "mode",
-          "budget",
-          "criteria"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "settings.cancelSignIn",
       "title": "Stop a sign-in",
       "kind": "change",

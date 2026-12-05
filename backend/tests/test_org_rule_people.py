@@ -221,7 +221,7 @@ def test_a_persons_message_goes_through_unchecked_when_the_check_fails(ruled, mo
     elif how == "budget":
         api.app.state.store.settings.decisions_monthly_usd = 1.0
         with api.app.state.store.transaction() as c:
-            H.event(c, H.TICO_ACTOR, "judge.spend", "person-ask-ingest@1", {"cost_usd": 5.0})
+            H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 5.0})
     else:
         judge.fail = RuntimeError("provider down")
     try:
@@ -351,7 +351,7 @@ def test_people_calls_and_spend_are_counted_apart_from_the_bots(ruled):
     with store.transaction() as c:
         H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"people": True, "cost_usd": 2.5})
         H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"cost_usd": 1.0})
-        H.event(c, H.TICO_ACTOR, "judge.call", "person-ask-ingest@1", {"people": True, "cost_usd": 4.0})
+        H.event(c, H.TICO_ACTOR, "judge.call", "task-creation-rule@2", {"people": True, "cost_usd": 4.0})
     with store.read() as c:
         assert limits.count(c, "rules:people", K.RULES_CALL, 0) == 1
         assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1

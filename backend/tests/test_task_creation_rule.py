@@ -466,3 +466,87 @@ def test_task_creation_rule_never_hides_live_replies_or_appears_as_standing_norm
         active = OR._active(c)
         assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.followed_by(c, "ops", active))
         assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.applies_to(c, "ops", active))
+
+
+def _own_task(api, token, title="Pick the launch date"):
+    r = api.post(
+        "/api/v2/tasks", json={"owner": "ops", "title": title, "body": "Dates and venue."}, headers=headers(token)
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["task"]
+
+
+def _hand_to_ben(api, token, task):
+    return api.post(
+        f"/api/v2/tasks/{task['id']}/owner",
+        json={"version": task["version"], "owner": "ben", "why": "Ben picks the date"},
+        headers=headers(token),
+    )
+
+
+def test_a_bot_handing_its_own_task_to_a_person_is_refused_by_the_rule_with_nothing_written(api):
+    """A handoff is no way around the rule: the bot's own task handed to a person is checked as a task filed for them."""
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    model = PlainDecide(noul=0.92, reason="It is the bot's own work")
+    api.app.state.judge = model
+    before = _snapshot(api)
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "ask_refused" and "the bot's own work" in r.json()["error"]["detail"]
+    assert _snapshot(api) == before
+    assert [call["label"] for call in model.calls] == [TCR.LABEL]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+
+
+def test_a_bot_handoff_that_passes_charges_the_persons_limit_and_a_persons_own_does_not(api, time_machine):
+    time_machine.move_to(datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc), tick=False)
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    api.app.state.judge = PlainDecide(noul=0.05)
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "human:ben"
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
+
+    # A person's hand-over is never checked or charged.
+    mine = api.post("/api/v2/tasks", json={"owner": "ana", "title": "Book the venue"}, headers=headers("ana-test"))
+    assert mine.status_code == 200, mine.text
+    mine = mine.json()["task"]
+    r = api.post(
+        f"/api/v2/tasks/{mine['id']}/owner",
+        json={"version": mine["version"], "owner": "ben", "why": "Ben books it"},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
+
+
+def test_a_rule_edited_while_a_bot_hands_over_is_checked_again_at_its_new_version(api):
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    calls = 0
+
+    def flip_rule():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            with api.app.state.store.transaction() as c:
+                c.execute(
+                    "UPDATE org_rules SET text=?, version=version+1 WHERE where_terms=?",
+                    ("Refuse anything about launch dates.", OR.TASK_FOR_PERSON_ONLY),
+                )
+
+    model = PlainDecide(noul=lambda _s, _q: 0.1 if calls == 1 else 0.95, reason="About dates", before=flip_rule)
+    api.app.state.judge = model
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
+    assert len(model.calls) == 2
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"

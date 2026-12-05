@@ -1,7 +1,7 @@
 """Auto dream (backend/dream_auto.py, docs/learnings.md): the Maintenance run's dream step starts a dream for each bot whose
 memory changed a lot since its last dream, under the gates, up to "Most bots per run"; a run claims its schedule bucket
 once; Run now ignores the schedule only; the requester is the bot's manager, else the owner; a question from the dream
-reaches the requester without ask ingest.
+reaches the requester.
 Synthetic fixtures: the api fixture's bots (backend/tests/helpers/api_app.py; Ana owns the company, Ben is an admin). Memory is
 written as memory_history.record stores it, except the one test that reports through the route."""
 
@@ -22,7 +22,7 @@ from backend import task_wakes
 from backend.maintenance_steps import dream as dream_step
 from backend.scheduler import Scheduler
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401  (fixtures)
-from backend.tests.helpers.ask_ingest import gate, plate  # noqa: F401  (the ask ingest fixture)
+from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401  (the fixture)
 
 QUESTIONS = "Should weekly reports go to Ana or the team?"
 LEARNINGS = "memory/learnings.md"
@@ -228,12 +228,12 @@ def test_an_auto_dream_is_ticos_routine_upkeep_routed_and_asked_for_the_manager(
     assert (seen["requester_id"], seen["routine"]) == (H.TICO_ACTOR, True)
 
 
-def test_a_private_auto_dream_stays_readable_and_askable_for_the_person_it_is_filed_for(gate):
+def test_a_private_auto_dream_stays_readable_and_askable_for_the_person_it_is_filed_for(asking_bot):  # noqa: F811
     """A bot whose tasks are private by default, with its manager named only in its configuration: Tico is the dream's
     requester, so Ben, the person it is filed for, reads it as a reader and is still asked on it."""
     from backend import bot_settings as BS
 
-    api, _model, token = gate
+    api, _model, token = asking_bot
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to=NULL WHERE bot='ops'")
         BS.update(c, "ops", {"private_tasks_default": True, "reports_to": "human:ben"})
@@ -299,18 +299,17 @@ def test_a_per_step_limit_of_one_starts_only_the_most_changed(api):
     assert not any(dream_rows(api, b) for b in ("ops", "cpo", "product-design", "finance"))
 
 
-def test_an_auto_dreams_question_reaches_its_manager_without_ask_ingest(gate):
-    api, model, token = gate
+def test_an_auto_dreams_question_reaches_its_manager(asking_bot):  # noqa: F811
+    api, model, token = asking_bot
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     aged(api)
     worked(api, "ops", 10)
-    plate(api, 15)  # a plate full enough that ingest would send a question back
     assert len(run(api)) == 1
     [row] = dream_rows(api, "ops")
     r = api.post(f"/api/v2/tasks/{row['id']}/questions", json={"to": "ben", "text": QUESTIONS}, headers=headers(token))
     assert r.status_code == 200, r.text
-    assert "ingest" not in r.json() and [x for x in model.calls if x["label"] != "rule-check@1"] == []
+    assert [x for x in model.calls if x["label"] != "rule-check@1"] == []
     with api.app.state.store.read() as c:
         waits = H.task_waits(c, [row["id"]])[row["id"]]
         assert [(w.state, w.who, w.ask) for w in waits][:1] == [("person", "human:ben", True)]

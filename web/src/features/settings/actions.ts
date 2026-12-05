@@ -91,11 +91,8 @@ import {
   type ProductRepoPreview,
 } from './queries';
 import {
-  askQuery,
   healthQuery,
   markChangelogRead,
-  resetAsk,
-  saveAsk,
 } from './queries';
 import { renameCompany } from './queries';
 import { askDestination } from './Destination';
@@ -1265,34 +1262,7 @@ export const repoCreate = defineAction({
   target: () => setting('repositories'),
 });
 
-// ---- tier 2 gaps (Tasks, Health, Changelog, Contacts): this builder's actions below ----
-
-const askInput = {
-  mode: z.enum(['off', 'on'] as const),
-  budget: z.int().check(z.minimum(1), z.maximum(200)),
-  criteria: z.array(z.string().check(z.minLength(1), z.maxLength(200))).check(z.maxLength(10)),
-};
-
-export const askRules = defineAction({
-  id: 'settings.askRules',
-  title: 'Change what agents may ask a person',
-  kind: 'change',
-  input: z.strictObject({ ...askInput, team: z.optional(z.boolean()) }),
-  run: (_ctx, { team, ...rules }) => saveAsk(rules, !!team),
-  did: () => 'Saved; the next ask uses it',
-  target: () => setting('ask'),
-});
-
-export const askReset = defineAction({
-  id: 'settings.askReset',
-  title: 'Use the team default for what agents may ask',
-  kind: 'change',
-  input: z.strictObject({}),
-  can: (ctx) => !!ctx.queryClient.getQueryData(askQuery.queryKey)?.settings.own,
-  run: () => resetAsk(),
-  did: () => 'Using the team default',
-  target: () => setting('ask'),
-});
+// ---- tier 2 gaps (Health, Changelog, Contacts): this builder's actions below ----
 
 export const healthCheck = defineAction({
   id: 'settings.checkHealth',

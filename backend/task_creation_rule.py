@@ -1,6 +1,7 @@
 """Server-owned Task Creation Rule (`kind:task_for_person`) + `task.for_person` rate limit.
 
-Replaces `ask_ingest.py` on the `POST /api/v2/tasks` create path without reusing normal hold-producing org-rule Blocks:
+Checks a bot's task for a person (`POST /api/v2/tasks`) and a bot handing its own task to one
+(`POST /api/v2/tasks/{tid}/owner`) without reusing normal hold-producing org-rule Blocks:
 - Evaluates active `org_rules` carrying `where=["kind:task_for_person"]` (pre-seeded once as an editable/removable
   Internal rule) via the single plain-English `holds` noul question (`questions/monitor.json`) in an isolated
   `decision_slots.Calls` pool outside the write transaction (`preflight`).

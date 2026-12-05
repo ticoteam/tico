@@ -10,7 +10,7 @@ operation), an edit as `threads_edit`. Every list is paged and byte-capped by th
 
 from . import views
 from . import question_marks
-from . import ask_ingest, strategy_bot
+from . import strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
 from . import connect_cards, holds
@@ -1900,7 +1900,7 @@ messages_router = api_routing.router()
 def say(request: Request, deps: Injected, body: M.MessageCreate):
     s = message_services(request)
     who = request.state.identity
-    rc, ingest = s.message_checks(who, body, retry=s.saved_retry(request, who))
+    rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
 
     def legacy_body(c, receipt):
         # Older checks hashed a bot's resolved Home. Use its saved destination:
@@ -1917,11 +1917,7 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
             return None
         return {**body.model_dump(), "conversation_id": cid}
 
-    return ask_ingest.judged(
-        deps.store,
-        ingest,
-        lambda: deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc, ingest), retry_body=legacy_body),
-    )
+    return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc), retry_body=legacy_body)
 
 
 @messages_router.post(
@@ -1952,14 +1948,8 @@ def chat_question(request: Request, deps: Injected, body: M.ChatQuestion):
     asking = question_marks.Asking(lambda c, author, recipients: s.rule_message_place(who, sent)(c, author, recipients))
     # The rules read its suggested answers with its words: a choice is what the person is shown, and sends.
     judged = sent.model_copy(update={"text": question_marks.with_choices(body.text, body.choices)})
-    rc, ingest = s.message_checks(
-        who, judged, retry=s.saved_retry(request, who), place=asking, operation="chat_question"
-    )
-    return ask_ingest.judged(
-        deps.store,
-        ingest,
-        lambda: deps.mutate(request, body, lambda c: s.chat_question_write(c, who, sent, rc, ingest, body.choices)),
-    )
+    rc = s.message_checks(who, judged, retry=s.saved_retry(request, who), place=asking, operation="chat_question")
+    return deps.mutate(request, body, lambda c: s.chat_question_write(c, who, sent, rc, body.choices))
 
 
 def ask_dm(store, auth, who, to):
@@ -2046,22 +2036,22 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
     )
     # A bot's message here is a message like any other: the same checks and write as `/messages`, held or warned
     # the same way, and replayed by Send anyway as one.
-    rc, ingest = s.message_checks(who, sent, retry=s.saved_retry(request, who), place=s.chat_place(who, bot))
+    rc = s.message_checks(who, sent, retry=s.saved_retry(request, who), place=s.chat_place(who, bot))
 
     def work(c):
         cleared = topic_change.apply(c, deps.settings, who, bot, topic)
-        message = s.message_write(c, who, sent, rc, ingest)
+        message = s.message_write(c, who, sent, rc)
         if "id" not in message:
             return message  # held by an org rule: the answer is the hold alone, and nothing was sent
-        # What the checks tell the sender (a warning, ask ingest's word) rides beside the message, not in it.
-        extra = {k: message.pop(k) for k in ("rule_warning", "ingest") if k in message}
+        # What the check tells the sender (a warning) rides beside the message, not in it.
+        extra = {k: message.pop(k) for k in ("rule_warning",) if k in message}
         if cleared:
             message = topic_change.record(c, who, message, topic)
             assert message is not None  # the message the topic change recorded
         request.app.state.onboarding.start_setup(c, who, bot)
         return {"conversation": H.conversation(c, message["conversation_id"]), "message": message, **extra}
 
-    return ask_ingest.judged(deps.store, ingest, lambda: deps.mutate(request, body, work))
+    return deps.mutate(request, body, work)
 
 
 def topic_check(request, deps, who, bot, body):
@@ -2116,17 +2106,12 @@ def messages(
     updates_routes): built once an app, in create_app. Its routes (`messages_router`) are added here, before
     updates_routes adds its own, where they always were."""
 
-    def message_ingest(who, body):
-        """Ask ingest judges a task for a person (backend/ask_ingest.py), never a message: a message no longer asks
-        anything (step 6c), so there is nothing to judge here."""
-        return None
-
     def routed_message(c, who, body):
         return body.model_copy(deep=True)
 
-    def message_write(c, who, body, rc=None, ingest=None, files=None):
+    def message_write(c, who, body, rc=None, files=None):
         """One message, as every route that sends one writes it (`/messages`, a conversation's `/messages`) and Send
-        anyway replays it: the org rule check's verdict, then ask ingest's, then the send. A hold names the audience the
+        anyway replays it: the org rule check's verdict, then the send. A hold names the audience the
         check read, so the audience is read again here, inside the write: a caller who lost access gets 404, and an
         audience that moved since the check is checked again (409)."""
         body = routed_message(c, who, body)
@@ -2147,8 +2132,6 @@ def messages(
                 "moved", "The conversation changed while the message was checked; send it again", 409, retryable=True
             )
         if rule and rule.get("held"):
-            if ingest:
-                ask_ingest.skipped(c, ingest, "held")
             return org_rule_check.held_answer(c, who, rule, auth=auth)
         sent = body.model_copy(update={"text": org_rule_check.warned_text(rule, body.text)}) if rule else body
         message = send(c, who, sent)
@@ -2156,11 +2139,11 @@ def messages(
         return {**message, **org_rule_check.answer(rule)}
 
     def message_checks(who, body, retry=False, place=None, operation="message"):
-        """Both checks of one message, outside the write: the rule check, then ask ingest (a held one skips it, and so
-        does a saved retry, `retry`: `mutate` replays its answer without the write). `place`: the message's place when
-        the route does not name a conversation (`rule_message_place`)."""
+        """The rule check of one message, outside the write (none for a saved retry, `retry`: `mutate` replays its
+        answer without the write). `place`: the message's place when the route does not name a conversation
+        (`rule_message_place`)."""
         if retry:
-            return None, None
+            return None
         with store.read() as c:
             body = routed_message(c, who, body)
         if body.conversation_id:
@@ -2221,16 +2204,15 @@ def messages(
                 in_reply_to=body.in_reply_to,
             ),
         )
-        rc = rule_check(
+        return rule_check(
             who,
             operation,
             body.text,
             lambda c: rule_message_audience(c, who, body),
             place=place or rule_message_place(who, body),
         )
-        return rc, (None if org_rule_check.holds(rc) or retry else message_ingest(who, body))
 
-    def chat_question_write(c, who, sent, rc, ingest, choices=()):
+    def chat_question_write(c, who, sent, rc, choices=()):
         """A ❓ in a direct chat, as the route writes it and Send anyway replays it: the message, then its mark, in one
         transaction. A Block or Escalate rule it breaks refuses it back to the bot, nothing written or held
         (task_rule_gate.refuse_question); a hold from before still replays here. Who it asks, and where, is checked
@@ -2239,7 +2221,7 @@ def messages(
         guarded.conversation_id = named_destination(c, who, guarded)
         recipient_gate.require_recipient(c, who, guarded.to, body=guarded, auth=auth)
         question_marks.clean_choices(c, who.actor, choices)  # refused before anything is written
-        message = message_write(c, who, sent, rc, ingest)
+        message = message_write(c, who, sent, rc)
         if not message.get("id"):
             return message
         # in the bot's direct chat with them, the ❓ waits on a private task of the two of them that the message names
@@ -2247,22 +2229,17 @@ def messages(
         said = {**message, **({"task_id": task["id"]} if task else {}), "question": question_marks.public(mark)}
         return question_marks.with_warning(said, mark)
 
-    def rule_prepare_message(store_, bot, replay):
-        return message_ingest(bot, M.MessageCreate.model_validate(replay["body"]))
-
-    @org_rule_check.replayer("message", prepare=rule_prepare_message)
-    def rule_replay_message(c, bot, hold, replay, ingest, gate=None):
+    @org_rule_check.replayer("message")
+    def rule_replay_message(c, bot, hold, replay, prepared, gate=None):
         # `send` checks the destination as the bot and its run (task_privacy.require_destination).
-        return message_write(
-            c, bot, M.MessageCreate.model_validate(replay["body"]), org_rule_check.decided(gate), ingest
-        )
+        return message_write(c, bot, M.MessageCreate.model_validate(replay["body"]), org_rule_check.decided(gate))
 
-    @org_rule_check.replayer("chat_question", prepare=rule_prepare_message)
-    def rule_replay_chat_question(c, bot, hold, replay, ingest, gate=None):
+    @org_rule_check.replayer("chat_question")
+    def rule_replay_chat_question(c, bot, hold, replay, prepared, gate=None):
         """Send anyway of a held ❓ in a direct chat, from before a ❓ was refused instead (so with no choices): the message
         and its mark, as the route writes them."""
         sent = M.MessageCreate.model_validate(replay["body"])
-        return chat_question_write(c, bot, sent, org_rule_check.decided(gate), ingest)
+        return chat_question_write(c, bot, sent, org_rule_check.decided(gate))
 
     def chat_upload_checks(request, who, bot, sent):
         """The checks of a person's chat message with files, outside the write: `message_checks` under its own operation,
@@ -2271,28 +2248,25 @@ def messages(
             who, sent, retry=saved_retry(request, who), place=chat_place(who, bot), operation="chat_upload"
         )
 
-    def chat_upload_write(c, who, bot, sent, rc, ingest, uploads, titles):
+    def chat_upload_write(c, who, bot, sent, rc, uploads, titles):
         """One chat message with files, as the route and Send anyway write it: the message (`message_write`: the verdict,
-        ask ingest, the send), then its files on it. Held, the message and its files wait in the hold; `uploads` are the
+        then the send), then its files on it. Held, the message and its files wait in the hold; `uploads` are the
         files' digests, sizes and names, whose bytes were kept before the check."""
-        message = message_write(c, who, sent, rc, ingest, {"uploads": uploads, "titles": list(titles or [])})
+        message = message_write(c, who, sent, rc, {"uploads": uploads, "titles": list(titles or [])})
         if "id" not in message:
             return message
-        extra = {k: message.pop(k) for k in ("rule_warning", "ingest") if k in message}
+        extra = {k: message.pop(k) for k in ("rule_warning",) if k in message}
         return {
             "conversation": H.conversation(c, message["conversation_id"]),
             "message": app.state.uploads.attach(c, who, bot, message, uploads, titles),
             **extra,
         }
 
-    def rule_prepare_chat_upload(store_, who, replay):
-        return message_ingest(who, M.MessageCreate.model_validate(replay["body"]))
-
     def rule_chat_upload_audience(c, who, replay):
         return rule_message_audience(c, who, M.MessageCreate.model_validate(replay["body"]))
 
-    @org_rule_check.replayer("chat_upload", prepare=rule_prepare_chat_upload, audience=rule_chat_upload_audience)
-    def rule_replay_chat_upload(c, who, hold, replay, ingest, gate=None):
+    @org_rule_check.replayer("chat_upload", audience=rule_chat_upload_audience)
+    def rule_replay_chat_upload(c, who, hold, replay, prepared, gate=None):
         sent = M.MessageCreate.model_validate(replay["body"])
         files = replay.get("files") or {}
         return chat_upload_write(
@@ -2301,7 +2275,6 @@ def messages(
             sent.to.removeprefix("bot:"),
             sent,
             org_rule_check.decided(gate),
-            ingest,
             files.get("uploads") or [],
             files.get("titles") or [],
         )

@@ -1,7 +1,7 @@
 """Budgets and limits: what Limits and Strategy › Budget show, set the way an owner sets them, after every run is in (so
 it is the last section). A monthly limit on the whole team, limits on a few groups and bots, one group and one bot near
-a limit, the runaway guards (a team default and two bots' own), Pace overrides (default per-task automatic run pace and
-one bot's run pace), and the task budget Settings › Tasks keeps (the team default, and Ana's own, checks On).
+a limit, the runaway guards (a team default and two bots' own), and Pace overrides (default per-task automatic run pace
+and one bot's run pace).
 
 A limit is sized from what its bots spent before the build, through the same spend the hub counts (backend/usage_limits.py):
 a comfortable one sits well under it in every window, a near one at about 86% of the window it is set on. The near
@@ -35,9 +35,6 @@ CONTENT = {
         "support-owner": {"turns_per_hour": 120, "turns_per_day": 1200},
         "sdr": {"turns_per_hour": 20, "turns_per_day": 150},
     },
-    # What bots may put on a person (backend/ask_ingest.py): the team default, and Ana's own with the checks On.
-    "tasks_team": {"mode": "on", "budget": 12},
-    "tasks_ana": {"mode": "on", "budget": 8},
 }
 
 # Pace overrides (backend/limits_catalog.py -> limit_overrides): default per-task automatic run pace + one bot's run pace.
@@ -147,7 +144,3 @@ def seed(b):
             "limits",
             {"target": "pace_override", "scope_id": f"bot:{bot}", "expected_revision": win["revision"], **ov},
         )
-
-    criteria = b.call("GET", "ask-ingest/settings")["team"]["criteria"]
-    b.call("PUT", "ask-ingest/settings", {**CONTENT["tasks_team"], "criteria": criteria, "team": True})
-    b.call("PUT", "ask-ingest/settings", {**CONTENT["tasks_ana"], "criteria": criteria, "team": False})

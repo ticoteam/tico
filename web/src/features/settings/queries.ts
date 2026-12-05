@@ -1416,45 +1416,7 @@ export interface GatewayStatus extends GatewayView {
   message?: string;
 }
 
-// ---- tier 2 gaps (Tasks, Health, Changelog, Contacts, stopped runs, search): this builder's calls below ----
-
-/** One set of rules for what agents may put on a person (backend/ask_ingest.py): Off or On, the open asks before the
-    check tightens, and up to ten lines the person wants to be asked about. `own`: theirs, not the team default. */
-export interface AskRules {
-  mode: 'off' | 'on' | string;
-  budget: number;
-  criteria: string[];
-  own?: boolean;
-}
-
-/** GET /api/v2/ask-ingest/settings: the person's own rules, the team default, and whether they may change the default.
-    A person's own setting: an agent's read is refused (403). */
-export interface AskView {
-  settings: AskRules;
-  team: AskRules;
-  may_edit_team?: boolean;
-}
-
-export const askQuery = queryOptions({
-  queryKey: ['settings', 'ask'],
-  queryFn: ({ signal }) => api.get<AskView>('/api/v2/ask-ingest/settings', { signal }),
-});
-
-/** Save the person's own rules, or the team default (`team`). The next ask uses them; nothing on a plate moves. */
-export const saveAsk = (rules: { mode: string; budget: number; criteria: string[] }, team: boolean) =>
-  write({
-    key: askQuery.queryKey,
-    optimistic: (v: AskView | undefined) => v && (team ? { ...v, team: { ...v.team, ...rules, own: true } } : { ...v, settings: { ...rules, own: true } }),
-    send: (idempotencyKey) => api.put('/api/v2/ask-ingest/settings', { ...rules, team }, { idempotencyKey }),
-  });
-
-/** Back to the team default: the person's own rules are removed. */
-export const resetAsk = () =>
-  write({
-    key: askQuery.queryKey,
-    optimistic: (v: AskView | undefined) => v && { ...v, settings: { ...v.team, own: false } },
-    send: (idempotencyKey) => api.delete('/api/v2/ask-ingest/settings', { idempotencyKey }),
-  });
+// ---- tier 2 gaps (Health, Changelog, Contacts, stopped runs, search): this builder's calls below ----
 
 /** An agent with queued work that is not starting, or left in setup (backend/health.py `_stuck`). */
 export type StuckAgent = HealthStuck;

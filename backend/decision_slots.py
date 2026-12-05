@@ -1,4 +1,4 @@
-"""Bounded calls for a server-side decision caller (ask ingest, rule checks): a pool of slots and a circuit breaker.
+"""Bounded calls for a server-side decision caller (Task Creation Rule, rule checks): a slot pool and a circuit breaker.
 
 Each caller keeps its own pool (`Calls`, one per store), so one caller's calls never take another's slots. At most
 `size` calls run at once in this process; with every slot in use the call is refused at once (`busy`), never waiting

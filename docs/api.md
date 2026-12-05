@@ -18,10 +18,10 @@ software: a web frontend your team builds, a script, another service. This page 
   connection is safe. The same key with a different body is `409 idempotency_conflict`.
   Message receipts saved before an upgrade still accept the same request when the earlier server hashed its
   resolved Home. The retry uses the saved room and recipient, even if routing has since changed.
-- **Bot asks to people:** a task, handoff, wait or question that fails the person’s asking criteria returns
-  `422 ask_refused`, with the reason and fix in `error.detail`. Nothing is created or changed, and it counts toward
-  no quarantine or org-rule hold. A progress note is refused with instructions to post an update. Chores use the
-  main ask budget. Merged repeats and fail-open behavior are unchanged.
+- **Bot tasks for people:** a bot's task filed for a person, or its own task handed to one, that breaks the Task
+  Creation Rule, or would pass the person's `task.for_person` limit, returns `422 ask_refused`, with the reason and fix
+  in `error.detail`. Nothing is created or changed, and it counts toward no quarantine or org-rule hold. When Decide
+  cannot answer, the rule lets it through; the limit still holds.
 - **Bot questions to people:** a question whose `if_no_answer` default is `reversible` returns
   `422 ask_default_go_ahead` (do the default and note it on the task; not when the owner turned off
   `bots_go_ahead`), and one an open question to the same person already covers (same task, same words, or nearly)

@@ -144,10 +144,9 @@ def _admin_or_manager(conn: "sqlite3.Connection", person: str, grant: Row) -> bo
     asker = str(grant.get("asked_by_id") or "")
     if not is_bot(asker):
         return False
-    from . import ask_ingest
+    from . import person_asks
 
-    module: Any = ask_ingest  # its functions are typed loosely
-    return str(module.manager_of(conn, asker)[0] or "") == person
+    return str(person_asks.manager_of(conn, asker)[0] or "") == person
 
 
 def _named_and_answerable(what: str) -> Callable[..., str | None]:
