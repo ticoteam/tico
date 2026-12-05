@@ -206,6 +206,8 @@ def of(c, task_id, bot, *, loads=None):
     next check model it moved to. A bot moved to another computer, or given a subscription for that tool, tries its
     first model again."""
     first = H.check_model(c, task_id, bot)
+    if first and _retired(first):
+        return None  # saved on a CLI Tico no longer runs: the bot's own model runs it
     from .agent_subscriptions import loaded_picks
     from .repositories import metadata
 
@@ -214,6 +216,7 @@ def of(c, task_id, bot, *, loads=None):
     )
     if (
         moved
+        and not _retired(moved)
         and _default_login(c, bot, first, moved["runner_id"])
         and _out_of_quota(c, moved["runner_id"], first["runtime"])
         and not _gateway_refused(c, moved)
@@ -222,6 +225,12 @@ def of(c, task_id, bot, *, loads=None):
     if first and _gateway_refused(c, first):
         return None  # saved before the company's choice stopped Gateway checks: the bot's own model runs it
     return _current(first)
+
+
+def _retired(check):
+    """A check saved on a runtime or model since retired (providers.retired_default: Muse Code, the Gemini CLI, Grok
+    Build, Cursor, Copilot): no computer starts that CLI any more, so the check is not pinned to it."""
+    return providers.retired_default(check.get("runtime"), check.get("model"))
 
 
 def _current(check):

@@ -141,11 +141,9 @@ do not enforce file isolation between groups.
 |---|---|
 | `codex` | `CODEX_HOME` points at `<profile>/codex` |
 | `claude` | `HOME` points at `<profile>/claude`, keeping the existing login layout; an inherited `CLAUDE_CONFIG_DIR` is dropped, since Claude Code would read it ahead of `HOME` |
-| `grok` | `HOME` points at `<profile>/grok`. Grok Build 1.0.30 also honours `GROK_HOME` (probed 2026-09-15), but one rule for both keeps a profile a single directory |
-| `gemini` | No variable in the run's environment: the Gemini host is handed `<profile>/gemini` and sets `GEMINI_CLI_HOME` and `GEMINI_CLI_SYSTEM_SETTINGS_PATH` itself |
 
 Because a relocated `HOME` is an empty home, `profile add` copies `~/.gitconfig` into the `claude`
-and `grok` homes, so a bot's commits still have an author. Edit them per environment if that is wrong.
+home, so a bot's commits still have an author. Edit them per environment if that is wrong.
 
 **Gemini is an API key, not an interactive login.** `profile login <name> gemini` says so and
 exits: store a Credential with **Bot variable name** `GEMINI_API_KEY` in **Tools → Add → Key**

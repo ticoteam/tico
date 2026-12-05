@@ -299,7 +299,7 @@ def subscription_show(api, args):
     "Change an agent's Paid by for one AI tool. Example: tico subscription set ops claude pool ana",
     {
         "bot": _s("Agent slug or id"),
-        "runtime": _s("AI tool", enum=["claude", "codex", "cursor"]),
+        "runtime": _s("AI tool", enum=["claude", "codex", "antigravity"]),
         "kind": _s("Paid by choice", enum=["pool", "plan", "key", "unset"]),
         "target": _s("Pool owner's person id, plan id or key id. Omit for unset."),
     },

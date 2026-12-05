@@ -8,11 +8,11 @@ import pytest
 from backend import check_models
 from backend.store import H, encode
 from backend.tests.helpers.api import assign, claim, get, post, runner  # noqa: F401  (api is a fixture)
-from backend.tests.helpers.check_models import GROK, company, finish, heartbeat, parent_turn
+from backend.tests.helpers.check_models import NEON, company, finish, grant_openrouter, heartbeat, parent_turn
 from backend.tests.usage_rows import segment
 
 
-def test_a_review_subtask_runs_on_grok_in_its_own_session_and_its_verdict_wakes_the_parent(api):
+def test_a_review_subtask_runs_on_antigravity_in_its_own_session_and_its_verdict_wakes_the_parent(api):
     machine, parent, turn = parent_turn(api)
     sub = post(
         api,
@@ -21,7 +21,7 @@ def test_a_review_subtask_runs_on_grok_in_its_own_session_and_its_verdict_wakes_
             "owner": "ops",
             "title": "Review PR 700 with another model",
             "body": "https://github.com/ticoteam/tico/pull/700",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "check_role": "review",
             "parent": parent["id"],
         },
@@ -31,9 +31,9 @@ def test_a_review_subtask_runs_on_grok_in_its_own_session_and_its_verdict_wakes_
 
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    assert check["task"]["check"] == {"runtime": "grok", "model": "grok-4.6", "role": "review"}
+    assert check["task"]["check"] == {"runtime": "antigravity", "model": "gemini-4-neon", "role": "review"}
     config = check["config"]
-    assert (config["runtime"], config["model"], config["harness"]) == ("grok", "grok-4.6", "grok")
+    assert (config["runtime"], config["model"], config["harness"]) == ("antigravity", "gemini-4-neon", "antigravity")
     assert config["fallback"] == {"off": True}, "a check never hops to another provider"
     assert config["session"] == "task" and config["subtask_session"] == "own"
     assert check["lane"] == "task:" + sub["id"] and check["task"]["session_task_id"] == sub["id"]
@@ -42,7 +42,7 @@ def test_a_review_subtask_runs_on_grok_in_its_own_session_and_its_verdict_wakes_
         api,
         machine,
         check,
-        GROK,
+        NEON,
         during=lambda: post(
             api,
             "tasks/" + sub["id"] + "/done",
@@ -51,8 +51,8 @@ def test_a_review_subtask_runs_on_grok_in_its_own_session_and_its_verdict_wakes_
         ),
     )
     shown = get(api, "tasks/" + sub["id"])
-    assert shown["runs"][0]["ran_on"]["segments"][0]["model"] == "grok-4.6"
-    assert shown["check_model"]["model"] == "grok-4.6" and shown["check_model"]["role"] == "review"
+    assert shown["runs"][0]["ran_on"]["segments"][0]["model"] == "gemini-4-neon"
+    assert shown["check_model"]["model"] == "gemini-4-neon" and shown["check_model"]["role"] == "review"
     # The parent's page reads its second review's state from its children (web: the ask card's review pill).
     kids = get(api, "tasks/" + parent["id"])["children"]
     assert [(k["id"], k["status"], k.get("role")) for k in kids] == [(sub["id"], "done", "review")]
@@ -77,9 +77,9 @@ def test_a_parents_turn_after_the_check_keeps_the_bots_own_session(api):
         "tasks",
         {
             "owner": "ops",
-            "title": "Check the migration with Grok",
+            "title": "Check the migration with Antigravity",
             "body": "Read the migration plan.",
-            "check_model": "grok:grok-4.6",
+            "check_model": "antigravity:gemini-4-neon",
             "parent": parent["id"],
         },
         turn["token"],
@@ -93,11 +93,43 @@ def test_a_parents_turn_after_the_check_keeps_the_bots_own_session(api):
 
 
 @pytest.mark.parametrize(
+    "runtime, model", [("grok", "grok-4.6"), ("cursor", "cursor-auto"), ("gemini", "gemini-3.8-flash")]
+)
+def test_a_check_saved_on_a_retired_cli_runs_on_the_bots_own_model(api, runtime, model):
+    """A check filed before its CLI was retired is not pinned to a runtime no computer starts any more: its turn runs
+    on the bot's own model, with the bot's own fallback, instead of waiting forever for that CLI."""
+    machine, parent, turn = parent_turn(api)
+    sub = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Review PR 702",
+            "body": "Read it.",
+            "check_model": "antigravity",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    finish(api, machine, turn)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE task_check_models SET runtime=?,model=?,harness=? WHERE task_id=?",
+            (runtime, model, runtime, sub["id"]),
+        )
+        assert check_models.of(c, sub["id"], "ops") is None
+    check = claim(api, machine)
+    assert check["task"]["id"] == sub["id"]
+    assert (check["config"]["runtime"], check["config"]["model"]) == ("claude", "claude-sonnet-5-5")
+    assert check["config"].get("fallback") != {"off": True}
+
+
+@pytest.mark.parametrize(
     "body, status, words",
     [
-        ({"check_model": "cursor"}, 422, "enabled"),  # the company has not enabled that provider
-        ({"check_model": "grok", "owner": "assistant"}, 422, "subtask it owns"),  # another bot's subtask
-        ({"check_model": "grok", "parent": None}, 422, "under a task you own"),
+        ({"check_model": "pi"}, 422, "enabled"),  # the company has not enabled that provider
+        ({"check_model": "antigravity", "owner": "assistant"}, 422, "subtask it owns"),  # another bot's subtask
+        ({"check_model": "antigravity", "parent": None}, 422, "under a task you own"),
     ],
 )
 def test_a_check_model_names_only_what_the_company_enabled_for_the_bots_own_subtask(api, body, status, words):
@@ -124,20 +156,20 @@ def test_a_person_cannot_file_one_and_a_signed_out_runtime_is_refused_and_not_ha
             "owner": "ops",
             "title": "Review it",
             "body": "Read it.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "parent": parent["id"],
         },
         expected=422,
     )
-    heartbeat(api, machine, grok="missing")
+    heartbeat(api, machine, antigravity="missing")
     refused = post(
         api,
         "tasks",
         {
             "owner": "ops",
-            "title": "Review it on Grok",
+            "title": "Review it on Antigravity",
             "body": "Read it.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "parent": parent["id"],
         },
         turn["token"],
@@ -150,21 +182,21 @@ def test_a_person_cannot_file_one_and_a_signed_out_runtime_is_refused_and_not_ha
         "tasks",
         {
             "owner": "ops",
-            "title": "Review it on Grok",
+            "title": "Review it on Antigravity",
             "body": "Read it.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "parent": parent["id"],
         },
         turn["token"],
     )
     finish(api, machine, turn)
-    heartbeat(api, machine, grok="missing")
-    assert claim(api, machine) is None, "a computer signed out of Grok is not handed the check"
+    heartbeat(api, machine, antigravity="missing")
+    assert claim(api, machine) is None, "a computer signed out of Antigravity is not handed the check"
     heartbeat(api, machine)
     assert claim(api, machine)["task"]["id"] == sub["id"]
 
 
-def check_filed(api, title="Review PR 701 on Grok"):
+def check_filed(api, title="Review PR 701 on Antigravity"):
     machine, parent, turn = parent_turn(api)
     sub = post(
         api,
@@ -173,7 +205,7 @@ def check_filed(api, title="Review PR 701 on Grok"):
             "owner": "ops",
             "title": title,
             "body": "Read it.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "check_role": "review",
             "parent": parent["id"],
         },
@@ -191,7 +223,7 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
     assert check["task"]["id"] == sub["id"]
     now = H.now()
     reset = H.shift(now, hours=2)[:19] + "Z"
-    post(api, f"attempts/{check['id']}/started", {"thread_id": "grok-limit"}, machine["token"])
+    post(api, f"attempts/{check['id']}/started", {"thread_id": "antigravity-limit"}, machine["token"])
     post(
         api,
         f"attempts/{check['id']}/events",
@@ -200,7 +232,10 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
                 {
                     "seq": 1,
                     "kind": "error",
-                    "payload": {"error": f"Grok quota exhausted. Your usage window resets at {reset}.", "limit": True},
+                    "payload": {
+                        "error": f"Antigravity quota exhausted. Your usage window resets at {reset}.",
+                        "limit": True,
+                    },
                 }
             ]
         },
@@ -215,9 +250,9 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
     with api.app.state.store.read() as c:
         status = H.status(c, "ops")
         assert status["state"] != "limited" and not cooling_off(c, api.app.state.store.settings, "ops"), (
-            "Grok's limit is not the bot's"
+            "Antigravity's limit is not the bot's"
         )
-        assert "grok usage limit on a check" in status["focus"] and "claude" not in status["focus"]
+        assert "antigravity usage limit on a check" in status["focus"] and "claude" not in status["focus"]
         assert limit_streak(c, "ops") == 0 and last_limit(c, "ops") is None, "a check's limits are not the bot's"
     person = post(
         api, "tasks", {"owner": "ops", "title": "Answer the customer", "body": "Reply to the import question."}
@@ -225,7 +260,7 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
     other = claim(api, machine)
     assert other["task"]["id"] == person["id"] and other["config"]["runtime"] == "claude"
     finish(api, machine, other)
-    assert claim(api, machine) is None, "the check waits for Grok's reset"
+    assert claim(api, machine) is None, "the check waits for Antigravity's reset"
     monkeypatch.setattr(H, "now", lambda: H.shift(reset, seconds=2))
     with api.app.state.store.transaction() as c:
         c.execute(
@@ -233,7 +268,7 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
         )  # the computer stayed in touch meanwhile
     heartbeat(api, machine)
     again = claim(api, machine)
-    assert again["task"]["id"] == sub["id"] and again["config"]["runtime"] == "grok"
+    assert again["task"]["id"] == sub["id"] and again["config"]["runtime"] == "antigravity"
 
 
 def test_a_check_handed_to_another_bot_is_that_bots_ordinary_task(api):
@@ -243,9 +278,9 @@ def test_a_check_handed_to_another_bot_is_that_bots_ordinary_task(api):
         "tasks",
         {
             "owner": "ops",
-            "title": "Review it on Grok",
+            "title": "Review it on Antigravity",
             "body": "Read it.",
-            "check_model": "grok",
+            "check_model": "antigravity",
             "parent": parent["id"],
         },
         turn["token"],
@@ -253,7 +288,7 @@ def test_a_check_handed_to_another_bot_is_that_bots_ordinary_task(api):
     post(api, "tasks/" + sub["id"] + "/owner", {"owner": "assistant", "version": sub["version"]}, turn["token"])
     with api.app.state.store.read() as c:
         assert H.check_model(c, sub["id"], "assistant") is None and H.check_model(c, sub["id"], "ops") is None
-        assert H.check_model(c, sub["id"])["model"] == "grok-4.6", "the record itself stays"
+        assert H.check_model(c, sub["id"])["model"] == "gemini-4-neon", "the record itself stays"
 
 
 def test_work_under_a_check_continues_the_checks_session_not_the_parents(api):
@@ -279,7 +314,7 @@ def test_a_check_handed_to_another_bot_mid_turn_still_completes_as_the_check(api
     machine, parent, sub = check_filed(api)
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    post(api, f"attempts/{check['id']}/started", {"thread_id": "grok-handoff"}, machine["token"])
+    post(api, f"attempts/{check['id']}/started", {"thread_id": "antigravity-handoff"}, machine["token"])
     post(api, "tasks/" + sub["id"] + "/owner", {"owner": "assistant", "why": "Coo takes the review."})
     post(
         api,
@@ -289,7 +324,7 @@ def test_a_check_handed_to_another_bot_mid_turn_still_completes_as_the_check(api
     )
     with api.app.state.store.read() as c:
         assert H.status(c, "ops")["state"] != "limited" and not cooling_off(c, api.app.state.store.settings, "ops")
-        assert "grok usage limit on a check" in H.status(c, "ops")["focus"]
+        assert "antigravity usage limit on a check" in H.status(c, "ops")["focus"]
         assert not c.execute("SELECT 1 FROM registry_metadata WHERE key LIKE 'check-attempt:%'").fetchone()
 
 
@@ -305,7 +340,7 @@ def all_ready(api, machine, signed_out=(), extra=()):
                 "schema_version": 1,
                 "runtimes": {
                     r: {"installed": True, "authenticated": "missing" if r in signed_out else "ready"}
-                    for r in ("claude", "codex", "grok", *extra)
+                    for r in ("claude", "codex", "antigravity", *extra)
                 },
                 "bots": {"ops": {"runtime": "claude", "ready": True}},
             },
@@ -315,9 +350,9 @@ def all_ready(api, machine, signed_out=(), extra=()):
 
 
 def codex_check(api):
-    """ops (Claude) with a review on Codex under its own task, the company also on Grok, the check claimed."""
+    """ops (Claude) with a review on Codex under its own task, the company also on Antigravity, the check claimed."""
     machine, parent, turn = parent_turn(api)
-    company(api, "anthropic", "openai", "xai")
+    company(api, "anthropic", "openai", "google")
     all_ready(api, machine)
     sub = post(
         api,
@@ -367,22 +402,22 @@ def test_a_check_moves_to_its_next_model_once_its_default_login_is_out_of_quota(
     again = claim(api, machine)
     assert again["task"]["id"] == sub["id"] and again["config"]["runtime"] == "codex"
     out_of_quota(api, machine, again)
-    # Two limits in a row with no reset time: Health marks the login out of quota, so the next turn runs on Grok
+    # Two limits in a row with no reset time: Health marks the login out of quota, so the next turn runs on Antigravity
     # at once instead of retrying Codex in half an hour.
     moved = claim(api, machine)
     assert moved["task"]["id"] == sub["id"]
-    assert (moved["config"]["runtime"], moved["config"]["model"]) == ("grok", "grok-4.6")
-    assert moved["task"]["check"] == {"runtime": "grok", "model": "grok-4.6", "role": "review"}
+    assert (moved["config"]["runtime"], moved["config"]["model"]) == ("antigravity", "gemini-4-neon")
+    assert moved["task"]["check"] == {"runtime": "antigravity", "model": "gemini-4-neon", "role": "review"}
     assert moved["config"]["fallback"] == {"off": True} and moved["config"]["subtask_session"] == "own"
     with api.app.state.store.read() as c:
-        assert "the check moved to grok" in H.status(c, "ops")["focus"]
+        assert "the check moved to antigravity" in H.status(c, "ops")["focus"]
         assert c.execute("SELECT count(*) FROM events WHERE action='attempt.check_moved'").fetchone()[0] == 1
         event = c.execute(
             "SELECT old,new,note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='check_model' "
             "AND old IS NOT NULL",
             (sub["id"],),
         ).fetchone()
-        assert (event["old"], event["new"]) == ("codex:gpt-6-luna", "grok:grok-4.6"), dict(event)
+        assert (event["old"], event["new"]) == ("codex:gpt-6-luna", "antigravity:gemini-4-neon"), dict(event)
     shown = get(api, "tasks/" + sub["id"])
     assert shown["check_model"]["model"] == "gpt-6-luna", "the check asked for stays on record"
 
@@ -402,7 +437,7 @@ def test_with_no_other_provider_left_the_check_moves_to_the_authors_own(api, mon
 
 def test_a_moved_review_skips_the_builders_maker_not_the_reviewers(api, monkeypatch):
     """#633: the reviewer (ops, Claude) has runs on work another bot (cpo) built on GPT. Out of Codex quota, the review
-    moves to Claude, the one maker that did not build it, not to Grok as if both makers had."""
+    moves to Claude, the one maker that did not build it, not to Antigravity as if both makers had."""
     machine, sub, check = codex_check(api)
     parent = get(api, "tasks/" + sub["id"])["task"]["parent_id"]
     with api.app.state.store.transaction() as c:
@@ -463,8 +498,8 @@ def test_a_moved_check_goes_back_to_its_first_model_once_that_login_works(api, m
     )
     out_of_quota(api, machine, check, reset)
     moved = claim(api, machine)
-    assert moved["config"]["runtime"] == "grok"
-    out_of_quota(api, machine, moved)  # Grok is busy too: the check waits on Grok, not Codex
+    assert moved["config"]["runtime"] == "antigravity"
+    out_of_quota(api, machine, moved)  # Antigravity is busy too: the check waits on Antigravity, not Codex
     assert claim(api, machine) is None
     if recovery == "completed":
         # A turn on the computer's default Codex login completes: it works again.
@@ -511,8 +546,8 @@ def test_a_check_on_a_subscription_profile_does_not_move(api, monkeypatch):
     assert claim(api, machine) is None, "a profile's limit holds the check as before"
 
 
-def moved_to_grok(api):
-    """Two limits in a row on the computer's default Codex login: the check has moved to Grok."""
+def moved_to_antigravity(api):
+    """Two limits in a row on the computer's default Codex login: the check has moved to Antigravity."""
     from backend.tests.helpers.maintenance_health import turn as finished_turn
 
     machine, sub, check = codex_check(api)
@@ -524,20 +559,20 @@ def moved_to_grok(api):
     )
     out_of_quota(api, machine, check)
     with api.app.state.store.read() as c:
-        assert check_models.of(c, sub["id"], "ops")["runtime"] == "grok"
+        assert check_models.of(c, sub["id"], "ops")["runtime"] == "antigravity"
     return machine, sub
 
 
 def test_a_moved_check_tries_its_first_model_again_on_another_computer(api):
     from backend.maintenance_health import out_of_quota_logins
 
-    machine, sub = moved_to_grok(api)
-    # The bot moves to a computer where Codex works and Grok is signed out; the first computer's login stays out.
+    machine, sub = moved_to_antigravity(api)
+    # The bot moves to a computer where Codex works and Antigravity is signed out; the first computer's login stays out.
     other = runner(api, label="Other Mac")
     with api.app.state.store.read() as c:
         generation = c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()[0]
     assign(api, other, "ops", generation=generation)
-    all_ready(api, other, signed_out=("grok",))
+    all_ready(api, other, signed_out=("antigravity",))
     again = claim(api, other)
     assert again["task"]["id"] == sub["id"]
     assert (again["config"]["runtime"], again["config"]["model"]) == ("codex", "gpt-6-luna")
@@ -547,8 +582,9 @@ def test_a_moved_check_tries_its_first_model_again_on_another_computer(api):
 
 def test_a_check_skips_a_next_model_its_computer_cannot_run(api):
     machine, parent, turn = parent_turn(api)
-    company(api, "anthropic", "openai", "xai", "cursor")
-    all_ready(api, machine, signed_out=("grok",), extra=("cursor",))
+    company(api, "anthropic", "openai", "google", "moonshot")
+    all_ready(api, machine, signed_out=("antigravity",), extra=("pi",))
+    grant_openrouter(api)
     sub = post(
         api,
         "tasks",
@@ -574,15 +610,15 @@ def test_a_check_skips_a_next_model_its_computer_cannot_run(api):
     check = claim(api, machine)
     out_of_quota(api, machine, check)
     moved = claim(api, machine)
-    assert moved["task"]["id"] == sub["id"] and moved["config"]["runtime"] == "cursor", "Grok is signed out here"
+    assert moved["task"]["id"] == sub["id"] and moved["config"]["runtime"] == "pi", "Antigravity is signed out here"
 
 
 def limited_check(api):
-    """A Grok review whose first turn stopped on Grok's usage limit: its job back in the queue, held."""
+    """A Antigravity review whose first turn stopped on Antigravity's usage limit: its job back in the queue, held."""
     machine, parent, sub = check_filed(api)
     check = claim(api, machine)
     assert check["task"]["id"] == sub["id"]
-    post(api, f"attempts/{check['id']}/started", {"thread_id": "grok-" + check["id"][:8]}, machine["token"])
+    post(api, f"attempts/{check['id']}/started", {"thread_id": "antigravity-" + check["id"][:8]}, machine["token"])
     post(
         api,
         f"attempts/{check['id']}/complete",
@@ -630,11 +666,11 @@ def test_a_check_its_limit_held_twelve_hours_is_one_setup_finding_until_a_turn_g
         since = c.execute("SELECT finished_at FROM attempts WHERE id=?", (check["id"],)).fetchone()[0]
     assert (found["key"], found["kind"]) == ("check_limited:" + sub["id"], "setup")
     assert found["detail"].startswith(
-        f"{name}'s check on Grok Build (grok-4.6) has been held by its usage limit for "
-        f"13 h (since {since[:16].replace('T', ' ')} UTC); Review PR 701 on Grok."
+        f"{name}'s check on Antigravity (gemini-4-neon) has been held by its usage limit for "
+        f"13 h (since {since[:16].replace('T', ' ')} UTC); Review PR 701 on Antigravity."
     )
     assert found["fix"].startswith(
-        "Agent Ops: wait for Grok Build (grok-4.6)'s limit to reset; or switch the check model"
+        "Agent Ops: wait for Antigravity (gemini-4-neon)'s limit to reset; or switch the check model"
     )
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (sub["id"],))
@@ -646,7 +682,7 @@ def test_a_check_its_limit_held_twelve_hours_is_one_setup_finding_until_a_turn_g
     later(api, monkeypatch, machine, H.shift(H.now(), minutes=31))
     again = claim(api, machine)
     assert again["task"]["id"] == sub["id"]
-    post(api, f"attempts/{again['id']}/started", {"thread_id": "grok-" + again["id"][:8]}, machine["token"])
+    post(api, f"attempts/{again['id']}/started", {"thread_id": "antigravity-" + again["id"][:8]}, machine["token"])
     post(
         api,
         f"attempts/{again['id']}/complete",

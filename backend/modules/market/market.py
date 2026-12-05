@@ -35,9 +35,7 @@ CURATOR = "bot:librarian"
 WRITERS = (CURATOR,)
 RETIRED_CURATOR = "market-analyst"  # the old separate curator bot, archived once at boot (`ensure_curator`)
 SEED_ACTOR = "seed"
-# The Directory's link keys (track 1). A link reads from its `from` end to its `to` end. The keys the market first used
-# are still accepted on every write and read: LEGACY_RELATIONS maps each to its key, swaps the ends when the direction
-# changed, and adds the properties it means (led_by is a works_at with role leader).
+# The Directory's link keys (track 1). A link reads from its `from` end to its `to` end.
 RELATIONS = (
     "competes_with",
     "partners_with",
@@ -56,12 +54,6 @@ RELATIONS = (
     "regulates",
     "located_in",
 )
-LEGACY_RELATIONS = {
-    "employs": ("works_at", True, {}),
-    "led_by": ("works_at", True, {"role": "leader"}),
-    "regulated_by": ("regulates", True, {}),
-    "invested_in": ("invests_in", False, {}),
-}
 SYMMETRIC = frozenset({"competes_with", "partners_with"})
 CLAIM_KINDS = ("entity", "edge", "evidence", "document")
 ENTITY_TYPES = ("organization", "product", "person", "segment", "channel", "place", "document", "event")
@@ -256,16 +248,6 @@ def with_turn_sources(conn, view):
     return view
 
 
-def _normalize_link(rel, src, dst, properties=None):
-    """The canonical key, ends and properties of a link written under any key the market has used."""
-    if rel in LEGACY_RELATIONS:
-        key, flip, extra = LEGACY_RELATIONS[rel]
-        if flip:
-            src, dst = dst, src
-        return key, src, dst, {**(properties or {}), **extra}
-    return rel, src, dst, properties
-
-
 def _confidence_label(value):
     """A stored confidence as the label the API has always returned."""
     if value is None:
@@ -408,8 +390,6 @@ def edges_of(conn, *, src=None, dst=None, rel=None, as_of=None):
     `as_of` keeps an edge whose since/until span covers that date. A null since or until is
     an unknown start or a current end, and both still cover the date.
     """
-    if rel:
-        rel, src, dst, _ = _normalize_link(rel, src, dst)
     where, args = [], []
     if rel:
         where.append("link_key=?")
@@ -1016,7 +996,6 @@ def create_edge(
 ):
     if actor != SEED_ACTOR:
         H._writer(conn, actor)
-    rel, src, dst, properties = _normalize_link(rel, src, dst, properties)
     if rel not in RELATIONS:
         H.refuse(conn, actor, "kind", f"a relation is {'|'.join(RELATIONS)}, not {rel}")
     if confidence not in CONFIDENCE:
@@ -1087,14 +1066,9 @@ def update_edge(
         H.refuse(conn, actor, "not-found", f"no edge {edge_id}")
     changes: dict[str, Any] = {}
     if rel is not None and rel != row["rel"]:
-        if rel not in RELATIONS and rel not in LEGACY_RELATIONS:
+        if rel not in RELATIONS:
             H.refuse(conn, actor, "kind", f"a relation is {'|'.join(RELATIONS)}, not {rel}")
-        key, src_now, dst_now, extra = _normalize_link(rel, row["src"], row["dst"], row["properties"])
-        for field, value in (("rel", key), ("src", src_now), ("dst", dst_now)):
-            if value != row[field]:
-                changes[field] = value
-        if extra != row["properties"]:
-            changes["properties"] = extra
+        changes["rel"] = rel
     if confidence is not None and confidence != row["confidence"]:
         if confidence not in CONFIDENCE:
             H.refuse(conn, actor, "kind", f"confidence is {'|'.join(CONFIDENCE)}, not {confidence}")
@@ -1424,7 +1398,7 @@ def _import_entity_line(conn, actor, item, index, insight_id):
 
 def _import_edge_line(conn, actor, item, ids, insight_id, today):
     src, dst = ids.get(item.get("src"), item.get("src")), ids.get(item.get("dst"), item.get("dst"))
-    rel, src, dst, properties = _normalize_link(item.get("rel"), src, dst, item.get("properties") or {})
+    rel, properties = item.get("rel"), item.get("properties") or {}
     same = [
         e
         for e in _same_pair(conn, rel, src, dst)

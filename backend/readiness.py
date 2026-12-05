@@ -5,7 +5,7 @@
 
 `runner` is a computer id (default: the computer the bot is on). The answer is judged from that computer's last
 heartbeat **for this bot** and its Paid by selection for the tool. With Paid by unset, the check uses the bot's
-API-key Credential for harnesses that take one (`api_keys = "bot"`: Gemini CLI, pi), the computer's own sign-in, or
+API-key Credential for harnesses that take one (`api_keys = "bot"`: pi), the computer's own sign-in, or
 the Gateway where configured.
 
     can_run      True, False, or None when nothing says (offline, an older computer, not checked yet, not applicable)

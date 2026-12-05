@@ -314,10 +314,10 @@ def check_stale(r, d):
 
 
 def listed_models(argv):
-    """The model names a CLI's model list (`model_list = "command"`, e.g. `grok models`) reports, or None if the call
+    """The model names a CLI's model list (`model_list = "command"`, e.g. `acme models`) reports, or None if the call
     did not work.
 
-    The listing is one model a line: `  * grok-4.6 (default)`, `  - grok-4.5`.
+    The listing is one model a line: `  * acme-2 (default)`, `  - acme-1`.
     """
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
@@ -340,10 +340,8 @@ def check_runtime(r, entry, defaults):
         # The registry names no runtime: the company's provider choice decides on the server.
         r.warn("runtime: none in the registry; the bot runs on the company default (Settings > Computers)")
         return
-    # A CLI that reads the registry's model and effort its own way (Grok Build) translates them first.
-    model_for, effort_for = REG.CLI_SETTINGS.get(runtime, (None, None))
-    model = model_for(e) if model_for else e.get("model", "default")
-    effort = (effort_for(e) or "default") if effort_for else e.get("reasoning_effort", "default")
+    model = e.get("model", "default")
+    effort = e.get("reasoning_effort", "default")
     r.ok(f"runtime: {runtime} model={model} effort={effort} max_run_minutes={e.get('max_run_minutes', 24 * 60)}")
     harness = harness_manifests.get(runtime)
     binary = harness["executable"] if harness else ""

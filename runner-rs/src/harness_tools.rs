@@ -32,7 +32,7 @@ const METHODS: &[&str] = &["npm", "pip", "script", "binary"];
 const POLICIES: &[&str] = &["latest", "pinned"];
 const AUTH_METHODS: &[&str] = &["device-code", "subscription", "api-key"];
 const ACTIONS: &[&str] = &["update", "pin", "unpin"];
-/// The adapters hosts/mod.rs has (a manifest's `host` must name one, unless it runs on the generic ACP host).
+/// The adapters hosts/mod.rs has (a manifest's `host` must name one).
 const HOSTS: &[&str] = &["antigravity", "claude", "codex", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
@@ -51,16 +51,6 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../harnesses/claude-code.toml"),
     ),
     ("codex.toml", include_str!("../harnesses/codex.toml")),
-    ("copilot.toml", include_str!("../harnesses/copilot.toml")),
-    (
-        "cursor-agent.toml",
-        include_str!("../harnesses/cursor-agent.toml"),
-    ),
-    (
-        "gemini-cli.toml",
-        include_str!("../harnesses/gemini-cli.toml"),
-    ),
-    ("grok.toml", include_str!("../harnesses/grok.toml")),
     ("pi.toml", include_str!("../harnesses/pi.toml")),
     (
         "antigravity.toml",
@@ -229,8 +219,6 @@ pub struct Manifest {
     /// Variables every command the runner runs with this harness sets (version probes, logins), e.g. an
     /// auto-updater's off switch. Sorted by name.
     pub env: Vec<(String, String)>,
-    /// `protocol = "acp"`: the CLI runs on the generic ACP host (hosts/acp_host.rs) as its `[acp]` table says.
-    pub acp: Option<crate::hosts::acp_host::AcpSpec>,
 }
 
 impl Manifest {
@@ -352,8 +340,6 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         "env",
         "runtime",
         "capabilities",
-        "protocol",
-        "acp",
     ];
     let mut extra: Vec<&String> = data
         .keys()
@@ -391,22 +377,10 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
     let Some(name) = name else {
         return Err(format!("{at}: name is required"));
     };
-    let acp = match data.get("protocol") {
-        None => false,
-        Some(toml::Value::String(p)) if p == "acp" => true,
-        Some(toml::Value::String(p)) if p == "native" => false,
-        Some(_) => return Err(format!("{at}: protocol is native or acp")),
-    };
-    if acp != data.contains_key("acp") {
-        return Err(format!(
-            "{at}: protocol = \"acp\" and an [acp] table go together"
-        ));
-    }
     let host = data.get("host").and_then(|v| v.as_str()).unwrap_or("");
-    // An ACP CLI needs no adapter of its own: its host is the name the runner knows it by.
-    if !name_re.is_match(host) || !(acp || HOSTS.contains(&host)) {
+    if !name_re.is_match(host) || !HOSTS.contains(&host) {
         return Err(format!(
-            "{at}: host '{host}' is not an adapter in runner-rs/src/hosts/ (an ACP CLI says protocol = \"acp\")"
+            "{at}: host '{host}' is not an adapter in runner-rs/src/hosts/"
         ));
     }
     let executable = data
@@ -684,37 +658,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             ))
         }
     };
-    // The runner finds an executable, login and [env] by host and capabilities by runtime: one name for both.
-    if acp && runtime != host {
-        return Err(format!(
-            "{at}: an ACP harness's runtime is its host ({host})"
-        ));
-    }
-    let acp = match data.get("acp") {
-        Some(raw) if acp => {
-            let mut spec = crate::hosts::acp_host::AcpSpec::parse(raw, executable, &at)?;
-            // Which `authenticate` method a session asks for depends on whether an API key signs the turn in.
-            spec.api_key_env = keys.clone();
-            // `load_minimum` reads the version as the manifest says the CLI tells it.
-            spec.version_args = version_args.clone();
-            spec.version_pattern = pattern.clone();
-            Some(spec)
-        }
-        _ => None,
-    };
     let capabilities = parse_capabilities(data.get("capabilities"), &at)?;
-    // An ACP agent takes a message mid-turn only through a method of its own: steering without one cannot work.
-    if capabilities.steer && acp.as_ref().is_some_and(|a| a.steer_method.is_empty()) {
-        return Err(format!(
-            "{at}: capabilities.steer on an ACP harness needs acp.steer_method"
-        ));
-    }
-    // The generic ACP host starts its agent as the bot user, not a leased per-turn user: it cannot keep that promise.
-    if acp.is_some() && capabilities.isolated_user {
-        return Err(format!(
-            "{at}: an ACP harness runs as the bot user; capabilities.isolated_user is not supported"
-        ));
-    }
     Ok(Manifest {
         id: ident.into(),
         name: name.into(),
@@ -735,7 +679,6 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         runtime,
         capabilities,
         env,
-        acp,
     })
 }
 
@@ -860,9 +803,9 @@ fn sign_in_status(v: &toml::Value, at: &str) -> Result<SignInStatus, String> {
             other => return Err(format!("{at}: unknown sign_in_status field {other}")),
         }
     }
-    if !["none", "command", "json", "file", "bot-key"].contains(&s.check.as_str()) {
+    if !["none", "command", "json", "bot-key"].contains(&s.check.as_str()) {
         return Err(format!(
-            "{at}: capabilities.sign_in_status.check is one of none, command, json, file, bot-key"
+            "{at}: capabilities.sign_in_status.check is one of none, command, json, bot-key"
         ));
     }
     Ok(s)
@@ -885,7 +828,7 @@ pub fn load_from(files: &[(String, String)]) -> Result<BTreeMap<String, Manifest
         found.insert(m.id.clone(), m);
     }
     let mut claimed: HashMap<(String, String), String> = HashMap::new();
-    // A provider may have more than one CLI (Google: the Gemini CLI and Antigravity); each CLI is one runtime.
+    // A provider may have more than one CLI; each CLI is one runtime.
     for m in found.values() {
         let pairs = [
             ("host", &m.host),
@@ -948,7 +891,7 @@ fn manifests() -> &'static BTreeMap<String, Manifest> {
     })
 }
 
-/// The program a runtime runs (`cursor` runs `cursor-agent`); the runtime's own name when no manifest says
+/// The program a runtime runs (`antigravity` runs `agy`); the runtime's own name when no manifest says
 /// otherwise. For readiness and hosts to find the executable (the parent wires it).
 pub fn executable_for(runtime: &str) -> String {
     manifests()
@@ -964,7 +907,7 @@ pub fn turn_executables() -> Vec<String> {
 }
 
 /// The login command (argv after the executable) and whether it needs a terminal, per host (login.py COMMANDS).
-/// The manifest's `[env]` for a host: set on its logins and version probes (e.g. Cursor's AGENT_CLI_CREDENTIAL_STORE).
+/// The manifest's `[env]` for a host: set on its logins and version probes (e.g. AGY_CLI_DISABLE_AUTO_UPDATE).
 pub fn env_for(runtime: &str) -> Vec<(String, String)> {
     manifests()
         .values()
@@ -990,11 +933,6 @@ pub fn compat_for(runtime: &str) -> crate::cli_compat::Compat {
     manifest_for(runtime)
         .map(|m| m.compat.clone())
         .unwrap_or_default()
-}
-
-/// How the generic ACP host runs `runtime`, when its manifest says `protocol = "acp"`.
-pub fn acp_spec(runtime: &str) -> Option<crate::hosts::acp_host::AcpSpec> {
-    manifest_for(runtime).and_then(|m| m.acp.clone())
 }
 
 /// The capabilities of `runtime`'s manifest, else every fallback (a runtime with no manifest).
@@ -2502,7 +2440,7 @@ pub fn turn_done(aid: &str) {
     turn_seen(&hosts.unwrap_or_else(every_host));
 }
 
-/// Every host a turn can run on: the adapters and each manifest's (the generic ACP host's CLIs among them).
+/// Every host a turn can run on: the adapters and each manifest's.
 fn every_host() -> Vec<String> {
     let mut all: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
     all.extend(manifests().values().map(|m| m.host.clone()));
@@ -2659,117 +2597,18 @@ mod tests {
         .unwrap()
     }
 
-    /// A manifest for a CLI that speaks ACP and has no Rust host: the whole registration.
-    const ACP_CLI: &str = r#"id = "acme-agent"
-name = "Acme Agent"
-host = "acme"
-executable = "acme"
-providers = ["acme"]
-protocol = "acp"
-
-[auth]
-methods = ["api-key"]
-api_key_env = ["ACME_API_KEY"]
-
-[acp]
-args = ["--acp", "--model", "{model}"]
-default_model = "acme-1"
-"#;
-
-    fn acp_manifest(text: &str) -> Result<Manifest, String> {
-        parse(&toml::from_str(text).unwrap(), "acme-agent.toml")
+    #[test]
+    fn a_host_without_a_rust_adapter_is_refused() {
+        let text = BUILT_IN[1].1.replace("host = \"codex\"", "host = \"acme\"");
+        let got = parse(&toml::from_str(&text).unwrap(), "codex.toml").unwrap_err();
+        assert!(got.contains("host 'acme' is not an adapter"), "{got}");
     }
 
     #[test]
-    fn an_acp_cli_is_registered_by_its_manifest_alone() {
-        let m = acp_manifest(ACP_CLI).unwrap();
-        assert_eq!((m.host.as_str(), m.runtime.as_str()), ("acme", "acme"));
-        let spec = m.acp.expect("protocol = \"acp\" carries its [acp] table");
-        assert_eq!(
-            spec.argv("acme", None, None),
-            ["acme", "--acp", "--model", "acme-1"]
-        );
-        assert_eq!(spec.label, "acme");
-        // GitHub Copilot, Grok Build, the Gemini CLI and Cursor's agent are four: their manifests, not Rust hosts, say how they run.
-        let all = built_in();
-        let acp: Vec<&str> = all
-            .iter()
-            .filter(|(_, m)| m.acp.is_some())
-            .map(|(id, _)| id.as_str())
-            .collect();
-        assert_eq!(acp, ["copilot", "cursor-agent", "gemini-cli", "grok"]);
-        assert_eq!(acp_spec("copilot"), all["copilot"].acp);
-        assert_eq!(executable_for("copilot"), "copilot");
-        assert_eq!(acp_spec("grok"), all["grok"].acp);
-        assert_eq!(acp_spec("gemini"), all["gemini-cli"].acp);
-        assert_eq!(acp_spec("cursor"), all["cursor-agent"].acp);
-        assert_eq!(
-            acp_spec("pi"),
-            None,
-            "pi keeps its own host until its ACP adapter is turned on"
-        );
-        assert_eq!(executable_for("grok"), "grok");
-
-        let cases = [
-            (ACP_CLI.replace("protocol = \"acp\"\n", ""), "protocol = \"acp\" and an [acp] table go together"),
-            (
-                ACP_CLI.replace("[acp]\nargs = [\"--acp\", \"--model\", \"{model}\"]\ndefault_model = \"acme-1\"\n", ""),
-                "protocol = \"acp\" and an [acp] table go together",
-            ),
-            (ACP_CLI.replace("protocol = \"acp\"", "protocol = \"mcp\""), "protocol is native or acp"),
-            (ACP_CLI.replace("protocol = \"acp\"", "protocol = \"native\""), "protocol = \"acp\" and an [acp] table go together"),
-            (ACP_CLI.replace("host = \"acme\"", "host = \"acme\"\nruntime = \"acme-cli\""), "an ACP harness's runtime is its host (acme)"),
-            (ACP_CLI.replace("default_model = \"acme-1\"\n", ""), "acp.default_model is needed"),
-            (ACP_CLI.replace("host = \"acme\"", "host = \"Acme\""), "host 'Acme' is not an adapter"),
-            (
-                format!("{ACP_CLI}\n[capabilities]\nisolated_user = true\n"),
-                "an ACP harness runs as the bot user; capabilities.isolated_user is not supported",
-            ),
-        ];
-        for (text, error) in cases {
-            let got = acp_manifest(&text).unwrap_err();
-            assert!(got.contains(error), "{got}");
-        }
-        // Without protocol = "acp" a host must be a Rust adapter, and Grok no longer has one.
-        let native = ACP_CLI.replace("protocol = \"acp\"\n", "").replace(
-            "[acp]\nargs = [\"--acp\", \"--model\", \"{model}\"]\ndefault_model = \"acme-1\"\n",
-            "",
-        );
-        assert!(acp_manifest(&native)
-            .unwrap_err()
-            .contains("host 'acme' is not an adapter"));
-        // Nor do the Gemini CLI and Cursor's agent since they moved onto the generic host.
-        for (file, host) in [
-            ("grok.toml", "grok"),
-            ("gemini-cli.toml", "gemini"),
-            ("cursor-agent.toml", "cursor"),
-        ] {
-            let text = BUILT_IN.iter().find(|(n, _)| *n == file).unwrap().1;
-            let mut native: toml::Table = toml::from_str(text).unwrap();
-            assert!(native.remove("protocol").is_some() && native.remove("acp").is_some());
-            let got = parse(&native, file).unwrap_err();
-            assert!(
-                got.contains(&format!("host '{host}' is not an adapter")),
-                "{got}"
-            );
-        }
-        // Two ACP CLIs are two hosts: each claims its own name.
-        let other = ACP_CLI
-            .replace("acme-agent", "beta-agent")
-            .replace("\"acme\"", "\"beta\"");
-        let both = load_from(&[
-            ("acme-agent.toml".into(), ACP_CLI.into()),
-            ("beta-agent.toml".into(), other),
-        ])
-        .unwrap();
-        assert_eq!(both.len(), 2);
-    }
-
-    #[test]
-    fn a_turn_not_yet_registered_holds_back_every_hosts_update_acp_clis_included() {
+    fn a_turn_not_yet_registered_holds_back_every_hosts_update() {
         let aid = format!("unregistered-{}", uuid::Uuid::new_v4().simple());
         let held = busy(&HashSet::from([aid]));
-        for host in ["claude", "codex", "gemini", "cursor", "grok"] {
+        for host in ["antigravity", "claude", "codex", "pi"] {
             assert!(
                 held.contains(host),
                 "{host} could update under a running turn: {held:?}"
@@ -2784,7 +2623,7 @@ default_model = "acme-1"
     #[test]
     fn shipped_manifests_parse_and_claim_once() {
         let all = built_in();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 4);
         let claude = &all["claude-code"];
         assert_eq!(
             (
@@ -2825,17 +2664,13 @@ default_model = "acme-1"
                 && all["codex"].capabilities.goal_runs_across_turns
                 && all["codex"].capabilities.persistent_session
         );
-        // Steering is declared, never inferred from a name: only Antigravity, Claude Code, Codex, Grok Build and pi take
-        // input mid-turn.
+        // Steering is declared, never inferred from a name: Antigravity, Claude Code, Codex and pi take input mid-turn.
         let steers: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.capabilities.steer)
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(
-            steers,
-            vec!["antigravity", "claude-code", "codex", "grok", "pi"]
-        );
+        assert_eq!(steers, vec!["antigravity", "claude-code", "codex", "pi"]);
         assert!(all["pi"].capabilities.persistent_session && all["pi"].capabilities.compaction);
         // Antigravity is a runtime of its own, kept between turns, installed by its script from Google's updater.
         let agy = &all["antigravity"];
@@ -2887,18 +2722,6 @@ default_model = "acme-1"
         assert!(parse(&data, "claude-code.toml")
             .unwrap_err()
             .contains("unknown capability compactoin"));
-        assert_eq!(
-            all["cursor-agent"].bin_relative(),
-            ".local/bin/cursor-agent"
-        );
-        assert_eq!(
-            all["cursor-agent"].env,
-            [
-                ("AGENT_CLI_CREDENTIAL_STORE", "file"),
-                ("NO_OPEN_BROWSER", "1")
-            ]
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-        );
         assert!(all["pi"].catch_all);
         let mut dup = BUILT_IN
             .iter()
@@ -3747,34 +3570,38 @@ default_model = "acme-1"
             uuid::Uuid::new_v4().simple()
         ));
         let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
-        h.choose(json!({"grok": false}).as_object().unwrap());
+        h.choose(json!({"antigravity": false}).as_object().unwrap());
         let mut rows = vec![
             json!({"config": {"runtime": "claude", "fallback": {"harness": "codex", "model": "gpt-6.1-sol"},
-                                             "task_model": {"runtime": "grok", "harness": "grok", "model": "grok-4.6"}}}),
+                                             "task_model": {"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon"}}}),
         ];
         let runtimes = crate::relays::harness_runtimes(&rows);
         assert_eq!(
             runtimes,
-            HashSet::from(["claude".into(), "codex".into(), "grok".into()])
+            HashSet::from(["claude".into(), "codex".into(), "antigravity".into()])
         );
         let required: Vec<String> = runtimes.into_iter().collect();
-        assert!(h.want(&required, &Vec::<String>::new()).contains("grok"));
-        assert!(!h.turned_off("grok"));
-        h.manifests.retain(|id, _| id == "grok");
-        h.manifests.get_mut("grok").unwrap().executable =
+        assert!(h
+            .want(&required, &Vec::<String>::new())
+            .contains("antigravity"));
+        assert!(!h.turned_off("antigravity"));
+        h.manifests.retain(|id, _| id == "antigravity");
+        h.manifests.get_mut("antigravity").unwrap().executable =
             format!("tico-missing-{}", uuid::Uuid::new_v4().simple());
         let job = h.next().unwrap();
         assert_eq!(
             (job.kind.as_str(), job.harness.as_str()),
-            ("install", "grok")
+            ("install", "antigravity")
         );
         rows[0]["config"]
             .as_object_mut()
             .unwrap()
             .remove("task_model");
         let required: Vec<String> = crate::relays::harness_runtimes(&rows).into_iter().collect();
-        assert!(!h.want(&required, &Vec::<String>::new()).contains("grok"));
-        assert!(h.turned_off("grok"));
+        assert!(!h
+            .want(&required, &Vec::<String>::new())
+            .contains("antigravity"));
+        assert!(h.turned_off("antigravity"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3785,7 +3612,7 @@ default_model = "acme-1"
         let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
         let rows = vec![json!({"config": {"runtime": "claude"}})];
         let runtimes = crate::relays::harness_runtimes(&rows);
-        let company = json!({"default_runtime": "codex", "gateway_runtime": "pi", "enabled_providers": ["gemini"]});
+        let company = json!({"default_runtime": "codex", "gateway_runtime": "pi", "enabled_providers": ["google"]});
         let defaults = crate::relays::harness_defaults(&runtimes, &company, true);
         let required: Vec<String> = runtimes.iter().cloned().collect();
         assert_eq!(

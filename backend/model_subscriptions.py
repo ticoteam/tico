@@ -108,28 +108,19 @@ KINDS: dict[str, dict[str, Any]] = {
         "secret_label": "API key",
         "help": "An OpenAI API key (sk-…).",
     },
-    "cursor_key": {
-        "name": "Cursor API",
-        "runtime": "cursor",
-        "label": "Cursor API key",
-        "env": "CURSOR_API_KEY",
-        "billing": "api",
-        "secret_label": "API key",
-        "help": "A Cursor API key.",
-    },
 }
-# A kind saved before its tool was retired (a `meta_key` row from Muse Code) reads as absent: every read of the plans
-# goes through SUBS, the grants' join below or KEY_SQL, and each keeps the current kinds only. Removing one (`remove`,
-# `owner_left`, `before_delete`) still finds it (`_retired_row`), so it never blocks a cleanup.
+# A kind saved before its tool was retired (a `meta_key` row from Muse Code, a `cursor_key` from Cursor) reads as
+# absent: every read of the plans goes through SUBS, the grants' join below or KEY_SQL, and each keeps the current kinds
+# only. Removing one (`remove`, `owner_left`, `before_delete`) still finds it (`_retired_row`), so it never blocks a
+# cleanup.
 _KNOWN_KINDS = ",".join(f"'{kind}'" for kind in KINDS)
 RUNTIMES: tuple[str, ...] = tuple(dict.fromkeys(k["runtime"] for k in KINDS.values()))
-# The same for a Paid by pick or a computer's grant on a retired runtime (`musecode`).
+# The same for a Paid by pick or a computer's grant on a retired runtime (`musecode`, `cursor`).
 KNOWN_RUNTIMES_SQL = ",".join(f"'{runtime}'" for runtime in RUNTIMES)
 RUNTIME_LABELS = {
     "claude": "Claude Code",
     "codex": "Codex",
     "antigravity": "Antigravity",
-    "cursor": "Cursor",
 }
 # The runtimes a Connect installs on a computer when no online one has the CLI (`_install_target`).
 INSTALL_ON_CONNECT = ("antigravity", "codex")
@@ -1823,10 +1814,12 @@ def _may_manage_provider(auth, who, sub):
     )
 
 
-def _manage_provider(c, auth, who, sid):
+def _manage_provider(c, auth, who, sid, *, retired=False):
+    """The provider `who` may manage, or a Problem. With `retired`, a row of a retired kind (`cursor_key`) too: reads
+    leave it out, but its owner or an admin can still delete it."""
     _reader(who)
     auth.sync_access(c)
-    sub = row(c, sid)
+    sub = row(c, sid) or (_retired_row(c, "id", sid) if retired else None)
     if not sub:
         raise Problem("not_found", "Subscription not found", 404)
     if not _may_manage_provider(auth, who, sub):
@@ -3631,7 +3624,7 @@ def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
     who = request.state.identity
 
     def work(c):
-        _manage_provider(c, auth, who, sid)
+        _manage_provider(c, auth, who, sid, retired=True)
         return remove(c, settings, who, sid, confirm, auth=auth)
 
     return mutate(request, Empty(), work)

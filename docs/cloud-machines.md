@@ -318,7 +318,7 @@ The base step (below) installs these, so every machine made from the snapshot ha
   ([Share internet with bots](computers.md#share-internet-with-bots)).
 - **Fonts** (`fonts-liberation`, `fonts-noto-color-emoji`).
 - **Node.js 22 or newer** and npm, from NodeSource's apt repository (a newer Node already on the image is kept). The
-  runner installs each harness its bots use (Claude Code, Codex, Pi, Gemini, Grok) with npm, as below.
+  runner installs each harness its bots use (Claude Code, Codex, Pi) with npm, as below.
 
 `base` installs no harness, but a machine can still start with one on `PATH`, as old as the snapshot. Tico owns this
 disk and nobody else updates such a copy, so the runner treats it as missing when a bot here wants that harness: it

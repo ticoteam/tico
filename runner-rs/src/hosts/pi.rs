@@ -542,7 +542,7 @@ pub fn sign_in(assignments: &[Value]) -> (&'static str, String) {
         .filter(|r| r["config"]["runtime"] == "pi")
         .filter(|r| needs_grant(&r["config"]))
         .map(|r| text_of(&r["bot"]))
-        .filter(|bot| !crate::hosts::gemini::has_grant(bot, "OPENROUTER_API_KEY"))
+        .filter(|bot| !crate::hosts::grants::has_grant(bot, "OPENROUTER_API_KEY"))
         .collect();
     missing.sort();
     if missing.is_empty() {

@@ -2990,7 +2990,7 @@ async fn a_turn_whose_tool_ran_never_takes_the_companys_fallback_either() {
 #[tokio::test]
 async fn a_harness_on_another_runtime_fails_the_turn_without_starting_any_cli() {
     // A server that has not moved Antigravity to its own runtime sends runtime gemini with harness antigravity:
-    // the Gemini CLI must not run its model.
+    // no CLI runs it.
     let old = json!({"runtime": "gemini", "harness": "antigravity", "model": "gemini-4-neon"});
     let ran = session_turns(false, true, &[("m4", json!({}), old)]).await;
     assert!(
@@ -5467,10 +5467,7 @@ fn relationship_turn_identity_preserves_harness_sign_in() {
     for (runtime, harness) in [
         ("claude", "claude"),
         ("codex", "codex"),
-        ("gemini", "gemini"),
         ("antigravity", "antigravity"),
-        ("grok", "grok"),
-        ("cursor", "cursor"),
     ] {
         let caps = crate::harness_tools::caps(runtime);
         assert!(!uses_turn_user(&caps, false, true, Isolated), "{harness}");

@@ -23,7 +23,7 @@ def _seed(api, tmp_path):
                 "INSERT INTO bot_config (bot, team, owner_id, description, reports_to, repo) VALUES (?,?,?,?,?,?)",
                 ("social-media-manager", "marketing", "ana", "Social Media Manager", "cmo", "bot-social-media-manager"),
             )
-            BS.write(c, "social-media-manager", {"runtime": "grok", "model": "grok-4.6", "host": "keeper"})
+            BS.write(c, "social-media-manager", {"runtime": "antigravity", "model": "gemini-4-neon", "host": "keeper"})
 
 
 def _librarian(api):

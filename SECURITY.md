@@ -62,7 +62,7 @@ SSH.
 ### A runner computer
 
 A computer that runs bots holds: the model sign-ins for the harnesses installed on it (Codex, Claude
-Code, Gemini CLI and so on), the credentials its bots need (`secrets/` in the workspace), and the bots'
+Code, Antigravity and so on), the credentials its bots need (`secrets/` in the workspace), and the bots'
 git repositories with their instructions, knowledge and memory. Someone who takes over that computer
 has all of that, plus whatever the OS account can reach. A runner's credential lets it claim work for
 the bots assigned to it; it does not give it team-wide authority on the server. Revoke a lost
@@ -120,7 +120,7 @@ work of any bot assigned to that computer, so code a bot runs must not be able t
   computer's tool chip says so.
 - **Not separated on the Docker runner, by design for now:**
   - Harnesses that keep owner-only sign-in state shared across turns: Claude Code (`~/.claude/.credentials.json`,
-    `~/.claude.json`), Codex (`~/.codex/auth.json`), Gemini CLI, Cursor, Grok and Antigravity. Their
+    `~/.claude.json`), Codex (`~/.codex/auth.json`) and Antigravity. Their
     sign-in files are 0600 and rewritten by the CLI, so another user could not sign in. Their turns run as `bot`,
     which owns every checkout and can enter any of them. So during a person's own Assistant chat, which works in a
     copy of its own, such a harness can still write the shared Assistant checkout by absolute path, and a later

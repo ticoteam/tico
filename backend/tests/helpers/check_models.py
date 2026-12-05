@@ -5,7 +5,7 @@ from backend.tests.helpers.api import assign, claim, post, runner
 from backend import bot_settings as BS
 
 
-GROK = {"model": "grok-4.6", "runtime": "grok", "harness": "grok", "billing": "api"}
+NEON = {"model": "gemini-4-neon", "runtime": "antigravity", "harness": "antigravity", "billing": "api"}
 
 
 def company(api, *enabled):
@@ -17,7 +17,7 @@ def company(api, *enabled):
         )
 
 
-def heartbeat(api, machine, grok="ready"):
+def heartbeat(api, machine, antigravity="ready"):
     post(
         api,
         "runners/heartbeat",
@@ -29,7 +29,7 @@ def heartbeat(api, machine, grok="ready"):
                 "schema_version": 1,
                 "runtimes": {
                     "claude": {"installed": True, "authenticated": "ready"},
-                    "grok": {"installed": True, "authenticated": grok},
+                    "antigravity": {"installed": True, "authenticated": antigravity},
                 },
                 "bots": {"ops": {"runtime": "claude", "ready": True}},
             },
@@ -38,14 +38,23 @@ def heartbeat(api, machine, grok="ready"):
     )
 
 
+def grant_openrouter(api, bot="ops"):
+    """The bot holds an OpenRouter key, pi's sign-in (a harness whose key each bot holds)."""
+    from backend.tests.helpers import credentials
+
+    credentials.setup(api)
+    key = credentials.create(api, name="OpenRouter", env="OPENROUTER_API_KEY", secret="openrouter-synthetic-key-4410")
+    post(api, f"credentials/{key['id']}/grants", {"subject": "bot:" + bot})
+
+
 def check_row(api, task_id):
     with api.app.state.store.read() as c:
         return c.execute("SELECT runtime,model,role FROM task_check_models WHERE task_id=?", (task_id,)).fetchone()
 
 
-def computer(api, machine, grok="ready"):
-    """Every runtime installed and signed in, Grok as given."""
-    runtimes = {name: {"installed": True, "authenticated": "ready"} for name in ("claude", "codex", "cursor")}
+def computer(api, machine, antigravity="ready"):
+    """Every runtime installed and signed in, Antigravity as given."""
+    runtimes = {name: {"installed": True, "authenticated": "ready"} for name in ("claude", "codex", "pi")}
     post(
         api,
         "runners/heartbeat",
@@ -55,7 +64,7 @@ def computer(api, machine, grok="ready"):
             "capabilities": ["task_lanes_v2", "session_roots_v1"],
             "readiness": {
                 "schema_version": 1,
-                "runtimes": {**runtimes, "grok": {"installed": True, "authenticated": grok}},
+                "runtimes": {**runtimes, "antigravity": {"installed": True, "authenticated": antigravity}},
                 "bots": {"ops": {"runtime": "claude", "ready": True}},
             },
         },
@@ -65,7 +74,7 @@ def computer(api, machine, grok="ready"):
 
 def parent_turn(api):
     """ops on Claude, working a person's task: its claimed turn."""
-    company(api, "anthropic", "xai")
+    company(api, "anthropic", "google")
     with api.app.state.store.transaction() as c:
         config = BS.read(c, 'ops')
         config.update(
