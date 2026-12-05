@@ -43,16 +43,18 @@ def test_which_routes_run_without_a_card_and_which_still_need_one():
     # The pasted sign-in code and personal tokens are never Agent Ops's.
     assert B.classify("POST", "computers/r1/logins/l1/code", {}, None, to_bot) is None
     assert B.classify("POST", "me/tokens", {}, None, to_bot) is None
-    # The owner's rule turns providers and limits back into cards, and nothing else.
-    tight = {"agent_ops_direct": False}
-    for method, path in (("PUT", "providers"), ("PUT", "usage/limits"), ("PUT", "usage/limits/ops")):
-        assert B.classify(method, path, {}, tight, to_bot) == "confirm", path
+    # Turning `delegated_bots_direct` / `agent_ops_direct` off turns all delegated writes into Confirm cards.
+    tight = {"delegated_bots_direct": False}
     for method, path in (
+        ("PUT", "providers"),
+        ("PUT", "usage/limits"),
+        ("PUT", "usage/limits/ops"),
         ("POST", "computers/r1/restart"),
         ("POST", "chat/ops"),
         ("POST", "credentials/c1/grants/g1/revoke"),
     ):
-        assert B.classify(method, path, {}, tight, to_bot) == "do", path
+        assert B.classify(method, path, {}, tight, to_bot) == "confirm", path
+        assert B.classify(method, path, {}, {"agent_ops_direct": False}, to_bot) == "confirm", path
 
 
 def test_agent_ops_restarts_a_computer_and_starts_a_model_sign_in_without_a_card(api, agent_ops):

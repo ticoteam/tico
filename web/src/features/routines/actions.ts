@@ -992,6 +992,7 @@ export const setReachAction = defineAction({
     book: z.optional(z.nullable(z.enum(['anyone', 'nearby', 'none'] as const))),
     chatsPerDay: z.optional(z.nullable(z.int().check(z.minimum(0), z.maximum(10_000)))),
     tasksPerDay: z.optional(z.nullable(z.int().check(z.minimum(0), z.maximum(10_000)))),
+    repliesOnly: z.optional(z.nullable(z.boolean())),
   }),
   run: (_ctx, i) =>
     said(
@@ -1000,6 +1001,7 @@ export const setReachAction = defineAction({
         ...(i.book !== undefined ? { book: i.book } : {}),
         ...(i.chatsPerDay !== undefined ? { chats_per_day: i.chatsPerDay } : {}),
         ...(i.tasksPerDay !== undefined ? { tasks_per_day: i.tasksPerDay } : {}),
+        ...(i.repliesOnly !== undefined ? { replies_only: i.repliesOnly } : {}),
       }),
     ),
   did: () => 'Saved',

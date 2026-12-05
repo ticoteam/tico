@@ -310,7 +310,6 @@ class BotDefinitionUpdate(Contract):
     display_name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
     reports_to: ID | None = None
-    bot_contact: Literal["open", "replies", "tasks"] | None = None
     status: Literal["active", "paused", "planned"] | None = None
     repo: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(repo_reference)] | None = None
     thread_mode: Literal["personal", "shared"] | None = None
@@ -636,27 +635,37 @@ class KeyGrantGrant(Contract):
 
 
 class AccessRules(Contract):
-    """Team rules the owner tightens (backend/team_rules.py); only what is sent changes."""
+    """Company permission rules (5 toggles) plus relocated operational shims and legacy aliases (backend/team_rules.py);
+    only what is sent changes."""
 
-    assistant_direct: bool | None = None
-    assistant_approvals: bool | None = None
-    # A Confirm card saved before the rename (#4863) still sends the rules' old names.
-    agent_ops_direct: bool | None = Field(
-        default=None, validation_alias=AliasChoices("agent_ops_direct", "botops_direct")
-    )
+    # The 5 canonical company permission toggles.
+    delegated_bots_direct: bool | None = None
     agent_ops_manages_bots: bool | None = Field(
         default=None, validation_alias=AliasChoices("agent_ops_manages_bots", "botops_manages_bots")
     )
-    admin_credentials: bool | None = None
+    managers_manage_reports: bool | None = None
+    members_add_bots_and_keys: bool | None = None
+    support_access: bool | None = None
+
+    # Legacy aliases consolidated into `delegated_bots_direct` and `members_add_bots_and_keys`.
+    assistant_direct: bool | None = None
+    assistant_approvals: bool | None = None
+    agent_ops_direct: bool | None = Field(
+        default=None, validation_alias=AliasChoices("agent_ops_direct", "botops_direct")
+    )
     members_store_credentials: bool | None = None
+
+    # Retired restrictive keys: stored False stays enforced and surfaced in `retired_overrides` until cleared.
+    admin_credentials: bool | None = None
     admin_sql: bool | None = None
     member_tokens: bool | None = None
+    clear_retired: list[Literal["admin_credentials", "admin_sql", "member_tokens"]] | None = None
+
+    # Relocated operational shims (Tasks, Rules, Limits, Support outbound).
     health_monitor_reports: bool | None = None
     bot_reports_direct: bool | None = None
     bots_go_ahead: bool | None = None
-    support_access: bool | None = None
     topic_fresh: bool | None = None
-    managers_manage_reports: bool | None = None
     org_rule_checks: bool | None = None
     go_ahead_days: Annotated[int, Field(strict=True, ge=1, le=14)] | None = None
     task_stale_hours: Annotated[int, Field(strict=True, ge=1, le=168)] | None = None

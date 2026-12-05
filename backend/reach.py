@@ -39,11 +39,11 @@ from .models import Contract
 from .store import Problem
 
 MAX = 100_000
-FIELDS = ("mode", "chats_per_day", "tasks_per_day", "book")
+FIELDS = ("mode", "chats_per_day", "tasks_per_day", "book", "replies_only")
 # With no mode set anywhere in its chain a bot (and so a team and Everyone, which bots inherit from) reaches only its
 # org-chart neighbors. A person reads open: nothing a person does is limited. `book` is who a bot may book on the
-# calendar (may_book), and anyone until a company narrows it.
-DEFAULTS = {"mode": "nearby", "chats_per_day": 999, "tasks_per_day": 999, "book": "anyone"}
+# calendar (may_book), and anyone until a company narrows it. `replies_only` stops unsolicited bot contact to the party.
+DEFAULTS = {"mode": "nearby", "chats_per_day": 999, "tasks_per_day": 999, "book": "anyone", "replies_only": False}
 
 
 def bot_mode():
@@ -114,6 +114,31 @@ def chain(ctx, party):
     return [party] + ["group:" + g for g in groups] + ["*"]
 
 
+def _shared_origin(ctx, party):
+    """The original bot party (`bot:<id>`) that a shared branch follows, or None."""
+    if not str(party or "").startswith("bot:"):
+        return None
+    configs = ctx.get("configs") or {}
+    bots = ctx.get("bots") or {}
+    by_slug = {str(b.get("slug") or ""): bid for bid, b in bots.items() if b.get("slug")}
+    seen = {party}
+    cur = party
+    orig = None
+    while cur.startswith("bot:"):
+        bid = cur[4:]
+        src = str((configs.get(bid) or {}).get("shared_from") or "").strip()
+        if not src:
+            break
+        src_id = src if (src in configs or src in bots) else by_slug.get(src, src)
+        nxt = "bot:" + src_id
+        if nxt in seen:
+            break
+        seen.add(nxt)
+        orig = nxt
+        cur = nxt
+    return orig
+
+
 def effective(ctx, party):
     """A party's mode and counts, each from the nearest party in its chain that sets it, else the default. `from` names
     that party for each field (null for the default)."""
@@ -122,8 +147,9 @@ def effective(ctx, party):
     for field in FIELDS:
         for at in parties:
             row = ctx["settings"].get(at)
-            if row and row[field] is not None:
-                out[field], came[field] = row[field], at
+            if row and row.get(field) is not None:
+                val = bool(row[field]) if field == "replies_only" else row[field]
+                out[field], came[field] = val, at
                 break
         else:
             default = (
@@ -132,6 +158,13 @@ def effective(ctx, party):
                 else (bot_mode() if field == "mode" else DEFAULTS[field])
             )
             out[field], came[field] = default, None
+    # Shared branches inherit their original's replies_only restriction unless explicitly overridden on the branch.
+    orig = _shared_origin(ctx, party)
+    if orig and came.get("replies_only") != party:
+        orig_eff = effective(ctx, orig)
+        if orig_eff.get("replies_only"):
+            out["replies_only"] = True
+            came["replies_only"] = orig_eff["from"].get("replies_only") or orig
     return {**out, "from": came}
 
 
@@ -226,6 +259,7 @@ def _setting_view(row):
         "chats_per_day": row["chats_per_day"],
         "tasks_per_day": row["tasks_per_day"],
         "book": row["book"],
+        "replies_only": None if row.get("replies_only") is None else bool(row["replies_only"]),
         "updated_at": row["updated_at"],
         "updated_by": row["updated_by_id"],
     }
@@ -244,6 +278,7 @@ def _line_core(row):
         "sender": row["sender_id"],
         "receiver": row["receiver_id"],
         "per_day": row["per_day"],
+        "blocked": bool(row.get("blocked")),
         "rule_id": row["org_rule_id"],
     }
 
@@ -261,11 +296,24 @@ def line_view(c, auth, who, row, ctx):
         "sender": row["sender_id"],
         "receiver": row["receiver_id"],
         "per_day": row["per_day"],
+        "blocked": bool(row.get("blocked")),
         "rule": _rule_of(c, row),
         "may_edit": may_edit(c, auth, who, row["sender_id"], ctx),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def _is_task_block_only(row):
+    """A reach_lines row that holds only a converted task_caps per_day=0 block (no explicit reach line)."""
+    if "explicit_line" in row:
+        return bool(row.get("task_blocked")) and not row.get("explicit_line")
+    return (
+        bool(row.get("task_blocked"))
+        and row.get("per_day") is None
+        and not row.get("blocked")
+        and not row.get("org_rule_id")
+    )
 
 
 def listing(c, auth, who):
@@ -292,7 +340,9 @@ def listing(c, auth, who):
         "settings": [_setting_view(r) for p, r in sorted(ctx["settings"].items()) if shown(p)],
         "effective": effective_view,
         "lines": [
-            line_view(c, auth, who, r, ctx) for r in ctx["lines"] if shown(r["sender_id"]) and shown(r["receiver_id"])
+            line_view(c, auth, who, r, ctx)
+            for r in ctx["lines"]
+            if not _is_task_block_only(r) and shown(r["sender_id"]) and shown(r["receiver_id"])
         ],
         "may_edit": [p for p in parties if may_edit(c, auth, who, p, ctx)],
     }
@@ -315,22 +365,39 @@ def save_setting(c, auth, who, party_value, changes):
             raise Problem("validation", "Who bots may book is anyone, nearby or none", 422)
         if field in ("chats_per_day", "tasks_per_day") and value is not None and not (0 <= int(value) <= MAX):
             raise Problem("validation", f"{field} is 0 to {MAX}", 422)
+        if field == "replies_only" and value is not None and not isinstance(value, bool):
+            raise Problem("validation", "replies_only is true, false or null", 422)
     before = ctx["settings"].get(party)
-    after = {f: (before or {}).get(f) for f in FIELDS}
+    after = {
+        f: (None if (before or {}).get(f) is None else bool(before[f]))
+        if f == "replies_only"
+        else (before or {}).get(f)
+        for f in FIELDS
+    }
     after.update({k: v for k, v in changes.items() if k in FIELDS})
+    replies_sql = None if after["replies_only"] is None else int(bool(after["replies_only"]))
     now = H.now()
     if all(after[f] is None for f in FIELDS):
         c.execute("DELETE FROM reach_settings WHERE party_id=?", (party,))
     elif before:
         c.execute(
-            "UPDATE reach_settings SET mode=?, chats_per_day=?, tasks_per_day=?, book=?, updated_at=?, updated_by_id=? "
-            "WHERE party_id=?",
-            (after["mode"], after["chats_per_day"], after["tasks_per_day"], after["book"], now, who.actor, party),
+            "UPDATE reach_settings SET mode=?, chats_per_day=?, tasks_per_day=?, book=?, replies_only=?, updated_at=?, "
+            "updated_by_id=? WHERE party_id=?",
+            (
+                after["mode"],
+                after["chats_per_day"],
+                after["tasks_per_day"],
+                after["book"],
+                replies_sql,
+                now,
+                who.actor,
+                party,
+            ),
         )
     else:
         c.execute(
-            "INSERT INTO reach_settings(id, party_id, mode, chats_per_day, tasks_per_day, book, created_at, updated_at, "
-            "updated_by_id) VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO reach_settings(id, party_id, mode, chats_per_day, tasks_per_day, book, replies_only, "
+            "created_at, updated_at, updated_by_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
                 H.new_id(),
                 party,
@@ -338,12 +405,23 @@ def save_setting(c, auth, who, party_value, changes):
                 after["chats_per_day"],
                 after["tasks_per_day"],
                 after["book"],
+                replies_sql,
                 now,
                 now,
                 who.actor,
             ),
         )
-    core_before = {"party": party, **{f: before[f] for f in FIELDS}} if before else None
+    core_before = (
+        {
+            "party": party,
+            **{
+                f: (None if before.get(f) is None else bool(before[f])) if f == "replies_only" else before.get(f)
+                for f in FIELDS
+            },
+        }
+        if before
+        else None
+    )
     core_after = None if all(after[f] is None for f in FIELDS) else {"party": party, **after}
     if core_before != core_after:
         audit_log.write(c, who.actor, "reach_setting:" + party, core_before, core_after, _via(who))
@@ -425,33 +503,59 @@ def _line_event(c, who, action, row, detail=None):
     )
 
 
+def _normalize_line_limit(per_day, blocked):
+    """Synchronously convert per_day=0 into blocked=1 with per_day=None; refuse blocked=True with per_day > 0."""
+    if blocked and per_day is not None and per_day > 0:
+        raise Problem("validation", "A blocked line cannot also have a positive daily limit", 422)
+    if per_day == 0 or blocked:
+        return None, 1
+    return per_day, 0
+
+
 def add_line(c, auth, who, body, via=None):
     ctx = context(c)
     sender, receiver = party_of(c, body.get("sender"), ctx), party_of(c, body.get("receiver"), ctx)
     if sender == receiver:
         raise Problem("validation", "A line runs between two parties", 422)
     _require_edit(c, auth, who, sender, ctx)
-    if c.execute("SELECT 1 FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)).fetchone():
+    existing_row = c.execute(
+        "SELECT * FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
+    ).fetchone()
+    if existing_row and not _is_task_block_only(dict(existing_row)):
         raise Problem("conflict", "There is already a line from that sender to that receiver: change it instead", 409)
     if len(ctx["lines"]) >= LINES_MAX:
         raise Problem("validation", f"A company keeps up to {LINES_MAX} lines", 422)
-    per_day = body.get("per_day")
+    per_day, blocked = _normalize_line_limit(body.get("per_day"), bool(body.get("blocked")))
     now = H.now()
-    row = {"id": H.new_id(), "sender_id": sender, "receiver_id": receiver, "per_day": per_day, "org_rule_id": None}
+    row = {
+        "id": str(existing_row["id"]) if existing_row else H.new_id(),
+        "sender_id": sender,
+        "receiver_id": receiver,
+        "per_day": per_day,
+        "blocked": blocked,
+        "org_rule_id": None,
+    }
     rule_id = _rule_write(c, auth, who, row, _rule_text(body.get("rule")))
-    c.execute(
-        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, org_rule_id, created_at, updated_at, "
-        "created_by_id, updated_by_id) VALUES(?,?,?,?,?,?,?,?,?)",
-        (row["id"], sender, receiver, per_day, rule_id, now, now, who.actor, who.actor),
-    )
+    if existing_row:
+        c.execute(
+            "UPDATE reach_lines SET per_day=?, blocked=?, explicit_line=1, org_rule_id=?, updated_at=?, "
+            "updated_by_id=? WHERE id=?",
+            (per_day, blocked, rule_id, now, who.actor, row["id"]),
+        )
+    else:
+        c.execute(
+            "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, explicit_line, org_rule_id, "
+            "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,?,?,1,?,?,?,?,?)",
+            (row["id"], sender, receiver, per_day, blocked, rule_id, now, now, who.actor, who.actor),
+        )
     stored = _line_row(c, row["id"])
     audit_log.write(c, who.actor, "reach_line:" + row["id"], None, _line_core(stored), via or _via(who))
-    _line_event(c, who, "added", stored, {"per_day": per_day})
+    _line_event(c, who, "added", stored, {"per_day": per_day, "blocked": bool(blocked)})
     return stored
 
 
 def edit_line(c, auth, who, line_id, changes, via=None):
-    """Change a line's sender, receiver, per_day or rule (the fields `changes` names). A changed pair (a flipped
+    """Change a line's sender, receiver, per_day, blocked or rule (the fields `changes` names). A changed pair (a flipped
     direction, say) must be the caller's to change on both senders, and must not already have a line."""
     row = _line_row(c, line_id)
     ctx = context(c)
@@ -472,8 +576,17 @@ def edit_line(c, auth, who, line_id, changes, via=None):
                 "conflict", "There is already a line from that sender to that receiver: change it instead", 409
             )
         sets["sender_id"], sets["receiver_id"] = sender, receiver
-    if "per_day" in changes:
-        sets["per_day"] = changes["per_day"]
+    if "per_day" in changes or "blocked" in changes:
+        next_per_day = (
+            changes["per_day"] if "per_day" in changes else (None if changes.get("blocked") else row["per_day"])
+        )
+        if "blocked" in changes:
+            next_blocked = bool(changes["blocked"])
+        elif "per_day" in changes and changes["per_day"] is not None and changes["per_day"] > 0:
+            next_blocked = False
+        else:
+            next_blocked = bool(row.get("blocked"))
+        sets["per_day"], sets["blocked"] = _normalize_line_limit(next_per_day, next_blocked)
     moved_row = {**row, "sender_id": sender, "receiver_id": receiver}
     if "rule" in changes:
         sets["org_rule_id"] = _rule_write(c, auth, who, moved_row, _rule_text(changes["rule"]), moved)
@@ -501,7 +614,15 @@ def remove_line(c, auth, who, line_id, via=None, checked=True):
         _require_edit(c, auth, who, row["sender_id"], context(c))
     if row["org_rule_id"]:
         _rule_write(c, auth, who, row, None)
-    c.execute("DELETE FROM reach_lines WHERE id=?", (line_id,))
+    if row.get("task_blocked"):
+        # Preserve an active task_caps zero block on this pair when removing the Rules › Internal reach line.
+        c.execute(
+            "UPDATE reach_lines SET per_day=NULL, blocked=0, explicit_line=0, org_rule_id=NULL, updated_at=?, "
+            "updated_by_id=? WHERE id=?",
+            (H.now(), who.actor, line_id),
+        )
+    else:
+        c.execute("DELETE FROM reach_lines WHERE id=?", (line_id,))
     audit_log.write(c, who.actor, "reach_line:" + line_id, _line_core(row), None, via or _via(who))
     _line_event(c, who, "removed", row)
     return {"id": line_id, "removed": True}
@@ -602,12 +723,28 @@ def nearby(ctx, actor):
     return out
 
 
-def line_for(ctx, sender, receiver):
+def line_for(ctx, sender, receiver, *, exclude_task_only=False):
     """The line that applies to this pair: the nearest one, the sender's side first (itself, its teams nearest first,
     Everyone), then the receiver's. None when no line names them."""
     senders, receivers = chain(ctx, sender), chain(ctx, receiver)
     best = None
     for line in ctx["lines"]:
+        if exclude_task_only and _is_task_block_only(line):
+            continue
+        if line["sender_id"] in senders and line["receiver_id"] in receivers:
+            rank = (senders.index(line["sender_id"]), receivers.index(line["receiver_id"]))
+            if best is None or rank < best[0]:
+                best = (rank, line)
+    return best[1] if best else None
+
+
+def _task_blocked_line(ctx, sender, receiver):
+    """The nearest matching reach_lines row with task_blocked=1 (converted task_caps per_day=0), or None."""
+    senders, receivers = chain(ctx, sender), chain(ctx, receiver)
+    best = None
+    for line in ctx["lines"]:
+        if not line.get("task_blocked"):
+            continue
         if line["sender_id"] in senders and line["receiver_id"] in receivers:
             rank = (senders.index(line["sender_id"]), receivers.index(line["receiver_id"]))
             if best is None or rank < best[0]:
@@ -639,6 +776,18 @@ class Decision:
     can_reach: tuple = ()
 
 
+def _is_manager_of(ctx, sender, receiver):
+    """Whether `sender` sits above `receiver` on the org chart (directly or via intermediate managers)."""
+    managers = _managers(ctx)
+    seen, cur = {receiver}, managers.get(receiver)
+    while cur and cur not in seen:
+        if cur == sender:
+            return True
+        seen.add(cur)
+        cur = managers.get(cur)
+    return False
+
+
 def decide(
     ctx,
     sender,
@@ -667,21 +816,35 @@ def decide(
         return Decision(True, "self")
     if system:
         return Decision(True, "system")
-    if is_helper(ctx, sender) or is_helper(ctx, receiver):
-        return Decision(True, "helper")
-    if str(receiver).startswith("human:"):
-        if own:
-            return Decision(True, "solicited")
-    elif on_task:
-        return Decision(True, "task")
-    elif solicited:
+    if str(receiver).startswith("human:") and own:
         return Decision(True, "solicited")
     eff = effective(ctx, sender)
-    line, why = line_for(ctx, sender, receiver), "open"
-    if line is not None and line["per_day"] is not None:
-        if line["per_day"] == 0 or count(("line", line)) >= line["per_day"]:
-            return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
+    line = line_for(ctx, sender, receiver, exclude_task_only=True)
+    if line is not None and (line.get("blocked") or line["per_day"] == 0):
+        return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
+    if kind == "task":
+        tb_line = _task_blocked_line(ctx, sender, receiver)
+        if tb_line is not None:
+            return _refused(ctx, "reach_line", sender, receiver, eff["mode"], tb_line, unseen=unseen)
+    if is_helper(ctx, sender) or is_helper(ctx, receiver):
+        return Decision(True, "helper")
+    if not str(receiver).startswith("human:") and solicited:
+        return Decision(True, "solicited")
+    if H.is_bot(receiver) and not _is_manager_of(ctx, sender, receiver):
+        if effective(ctx, receiver).get("replies_only"):
+            return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
+        orig = _shared_origin(ctx, receiver)
+        tasks_only = bool((ctx["settings"].get(receiver) or {}).get("tasks_only")) or (
+            orig is not None and bool((ctx["settings"].get(orig) or {}).get("tasks_only"))
+        )
+        if kind != "task" and tasks_only:
+            return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
+    if not str(receiver).startswith("human:") and on_task:
+        return Decision(True, "task")
+    why = "open"
     if line is not None:
+        if line["per_day"] is not None and count(("line", line)) >= line["per_day"]:
+            return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
         why = "line"
     elif receiver == _managers(ctx).get(sender):
         # A bot may always take a question or a hand-off to its own manager, in any mode: its refusals send it there.
@@ -702,7 +865,13 @@ def _reached(ctx, sender, mode):
     near = list(nearby(ctx, sender)) if mode == "nearby" else []
     senders = chain(ctx, sender)
     for line in ctx["lines"]:
-        if line["sender_id"] in senders and line["per_day"] != 0 and line["receiver_id"] not in near:
+        if (
+            not _is_task_block_only(line)
+            and line["sender_id"] in senders
+            and not line.get("blocked")
+            and line["per_day"] != 0
+            and line["receiver_id"] not in near
+        ):
             near.append(line["receiver_id"])
     return near
 
@@ -734,10 +903,16 @@ def _refused(ctx, code, sender, receiver, mode, line=None, cap=None, unseen=froz
     shown = ", ".join(name(ctx, a) for a in reached[:NAMES_SHOWN]) + (
         " and others" if len(reached) > NAMES_SHOWN else ""
     )
-    if code == "reach_line":
+    if code == "reach_replies_only":
+        head = (
+            f"{r} only takes replies from other bots. Ask its manager or a person to pass this on, "
+            "or reply on a task or conversation it opened with you."
+        )
+        return Decision(False, code, head + " Nothing was sent.", via, tuple(reached))
+    if code == "reach_line" and line is not None:
         head = (
             f"A line on Rules › Internal blocks {s} from reaching {r}."
-            if line["per_day"] == 0
+            if line.get("blocked") or line.get("task_blocked") or line["per_day"] == 0
             else f"{s} has reached {r} {line['per_day']} times today, the most its line on Rules › Internal allows."
         )
     elif mode == "nearby":
@@ -817,7 +992,15 @@ def may_book(c, actor, target, ctx=None):
     ctx = ctx or context(c)
     if not H.is_bot(actor):
         return True, "Only bots are limited by who bots may book."
-    if actor == target or is_helper(ctx, actor) or is_helper(ctx, target):
+    if actor == target:
+        return True, "Built-in helpers are never limited by who bots may book."
+    line = line_for(ctx, actor, target, exclude_task_only=True)
+    if line is not None and (line.get("blocked") or line["per_day"] == 0):
+        return (
+            False,
+            f"A line on Rules › Internal blocks {name(ctx, actor)} from booking {name(ctx, target)}. Nothing was booked.",
+        )
+    if is_helper(ctx, actor) or is_helper(ctx, target):
         return True, "Built-in helpers are never limited by who bots may book."
     found = effective(ctx, actor)
     value, came = found["book"], found["from"]["book"]
@@ -826,8 +1009,7 @@ def may_book(c, actor, target, ctx=None):
     if value == "anyone":
         return True, setting
     if value == "nearby":
-        line = line_for(ctx, actor, target)
-        allowed = (line["per_day"] != 0) if line is not None else (target in nearby(ctx, actor))
+        allowed = True if line is not None else (target in nearby(ctx, actor))
         if allowed:
             return True, setting
         return False, (
@@ -1245,16 +1427,32 @@ def check(
     found = decide(ctx, sender, receiver, kind, count=count)
     if found.allowed:
         return
+    # An explicit blocked line (or task_blocked on kind='task') is a synchronous hard block: never bypassed by
+    # shared-task or bot-solicited exemptions (a person's own reply `person_asked` still passes).
+    blocked_line = line_for(ctx, sender, receiver, exclude_task_only=True)
+    hard_blocked = found.why == "reach_line" and (
+        (blocked_line is not None and (blocked_line.get("blocked") or blocked_line["per_day"] == 0))
+        or (kind == "task" and _task_blocked_line(ctx, sender, receiver) is not None)
+    )
     task_id = task_of(c, task_id, _many(conversation_id)[0] if _many(conversation_id) else None)
     if receiver.startswith("human:"):
         if person_asked(c, sender, receiver, task_id, conversation_id, in_reply_to) or (
-            ask and assignee_of(c, sender, receiver, task_id)
+            not hard_blocked and ask and assignee_of(c, sender, receiver, task_id)
         ):
             return
-    elif (task_id and on_task(c, task_id, sender, receiver)) or solicited(
-        c, sender, receiver, conversation_id, in_reply_to
-    ):
-        return
+    elif not hard_blocked:
+        if found.why == "reach_replies_only":
+            # Replies-only / migrated tasks-only accepts only contact the receiver itself initiated (never arbitrary third-party shared tasks).
+            if solicited(c, sender, receiver, conversation_id, in_reply_to):
+                return
+            if task_id:
+                trow = c.execute("SELECT requester_id, owner_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+                if trow and trow["requester_id"] == receiver and trow["owner_id"] == sender:
+                    return
+        elif (
+            task_id and (on_task(c, task_id, sender, receiver) or _is_manager_of(ctx, sender, receiver))
+        ) or solicited(c, sender, receiver, conversation_id, in_reply_to):
+            return
     from .teammate_access import hidden
 
     unseen = hidden(c, who)
@@ -1390,18 +1588,20 @@ def check_delivered(c, who, message_id, task_id=None, conversation_id=None, in_r
 
 # ----------------------------------------------------------------------------------------------- HTTP
 class ReachSetting(Contract):
-    """Any of the four; null clears it (the party takes it from above again)."""
+    """Any of the five; null clears it (the party takes it from above again)."""
 
     mode: Literal["open", "nearby", "closed"] | None = None
     chats_per_day: int | None = Field(default=None, ge=0, le=MAX)
     tasks_per_day: int | None = Field(default=None, ge=0, le=MAX)
     book: Literal["anyone", "nearby", "none"] | None = None
+    replies_only: bool | None = None
 
 
 class ReachLine(Contract):
     sender: str = Field(min_length=1, max_length=210)
     receiver: str = Field(min_length=1, max_length=210)
     per_day: int | None = Field(default=None, ge=0, le=MAX)
+    blocked: bool = False
     rule: str | None = Field(default=None, max_length=1000)
 
 
@@ -1411,6 +1611,7 @@ class ReachLineEdit(Contract):
     sender: str | None = Field(default=None, min_length=1, max_length=210)
     receiver: str | None = Field(default=None, min_length=1, max_length=210)
     per_day: int | None = Field(default=None, ge=0, le=MAX)
+    blocked: bool | None = None
     rule: str | None = Field(default=None, max_length=1000)
 
 
@@ -1478,7 +1679,9 @@ def reach_line_edit(request: Request, line_id: str, body: ReachLineEdit, deps: I
     mutate = deps.mutate
     who = request.state.identity
     auth.domain(who)
-    changes = {k: getattr(body, k) for k in ("sender", "receiver", "per_day", "rule") if k in body.model_fields_set}
+    changes = {
+        k: getattr(body, k) for k in ("sender", "receiver", "per_day", "blocked", "rule") if k in body.model_fields_set
+    }
 
     def work(c):
         edit_line(c, auth, who, line_id, changes)

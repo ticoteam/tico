@@ -413,11 +413,14 @@ def test_owner_assistant_needs_the_same_confirmation_as_the_support_access_rule(
     who = api.app.state.auth.authenticate({name.lower(): value for name, value in headers(token).items()}, PATH, "PUT")
     assert who.role == "owner" and who.via == "assistant" and not who.support
     for on in (False, True):
-        for path, body in (("/api/v2/access/rules", {"support_access": on}), (PATH, {"on": on})):
+        for path, body, expected_code in (
+            ("/api/v2/access/rules", {"support_access": on}, "person_only"),
+            (PATH, {"on": on}, "confirm_required"),
+        ):
             assert not assistant.admits_on_turn("PUT", path, body)
             response = api.put(path, json=body, headers=headers(token))
             assert response.status_code == 403, response.text
-            assert response.json()["error"]["code"] == "confirm_required"
+            assert response.json()["error"]["code"] == expected_code
     assert hq.calls == [] and audit(api) == []
 
 
@@ -464,7 +467,13 @@ def test_cloud_support_catalogue_waits_for_the_owners_confirmation(api, hq, agen
     response = api.post(confirm, json={}, headers=headers())
     assert response.status_code == 200 and response.json()["action"]["status"] == "done", response.text
     assert hq.on is False and hq.calls == [("PUT", {"on": False, "revision": 1})]
-    assert audit(api) == [("human:ana", {"after": {"cloud_machine_support": False}, "via": via})]
+    [(who_actor, detail)] = audit(api)
+    assert who_actor == "human:ana"
+    assert detail["after"] == {"cloud_machine_support": False}
+    assert detail["via"] == via
+    assert detail["delegation_origin"]["kind"] == "confirm_card"
+    assert detail["delegation_origin"]["principal"] == "human:ana"
+    assert detail["delegation_origin"]["confirmed"] is True
 
 
 def test_only_a_boolean_is_accepted_and_no_extra_fields_are_sent(api, hq):

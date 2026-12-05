@@ -1,21 +1,26 @@
-"""Team rules: what is open by default and the owner can tighten (Settings > Humans).
+"""Company permission rules (5 toggles) and operational rule compatibility shims.
 
-One record, `rules`, holds only what the owner changed. Each rule is on by default, the fast way; turning it off puts
-back the click or the limit the product had before. They are read wherever the decision is made: the Assistant's
-direct writes (backend/assistant.py), what Agent Ops does without a card (backend/agent_ops_act.py), the bots Agent Ops
-manages in its own runs and who is a credential administrator (backend/auth.py), who stores a credential for their
-own bot (backend/credentials.py), the SQL page and personal tokens, whether a bot goes ahead on its own default when
-a person leaves its ask unanswered (backend/ask_deadlines.py), whether a bot's report to the Tico team goes without a card
-(backend/modules/support/support.py send_by_rule), whether Tico support may be let in (backend/modules/support/support_access.py), whether a direct
-chat starts fresh when the topic changes (backend/topic_change.py), and whether a bot manages its direct reports, and how many it may add or archive a week (backend/report_managers.py).
-Fresh topics are off by default; that and the org rule checks an admin may turn too (ADMIN_RULES), and the server's
-environment may set its default (ENV_DEFAULTS).
+One record, `rules`, holds only what the owner (or an admin for ADMIN_RULES) changed.
+
+The 5 real company permission toggles (`PERMISSION_RULES`):
+  1. `delegated_bots_direct`     Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
+                                 (merges legacy `assistant_direct`, `assistant_approvals`, `agent_ops_direct` via AND)
+  2. `agent_ops_manages_bots`    Agent Ops, in its own scheduled runs, manages every non-built-in bot
+  3. `managers_manage_reports`   Manager bots manage their direct reports' model, task model, name and description
+  4. `members_add_bots_and_keys` Members add bots (within Limits) and store vault keys for bots they manage
+  5. `support_access`            An owner or admin may let Tico support in from a ticket
+
+Non-permission operational settings (`RELOCATED_DEFAULTS`, `NUMBERS`) remain stored here as compatibility shims for
+their owning surfaces (Tasks, Rules, Limits, Support outbound) so nothing breaks while those surfaces own them.
+
+Retired restrictive keys (`RETIRED_KEYS`: `admin_credentials`, `admin_sql`, `member_tokens`): any stored `False` value
+is still enforced AND surfaced as a visible removable row (`retired_overrides`) until an owner explicitly clears it.
 """
 
 import json
 import os
 
-from .store import H
+from .store import H, Problem
 
 KEY = "rules"
 # What ends when the owner turns Support access off, fn(c, actor, reason): every live support session
@@ -28,46 +33,94 @@ def register_support_access_off(end):
         SUPPORT_ACCESS_OFF.append(end)
 
 
-DEFAULTS = {
-    "assistant_direct": True,  # the Assistant makes tasks (for a person or a bot), comments and messages to bots without a card
-    "assistant_approvals": True,  # a person may let their own Assistant decide their approvals (backend/assistant.py)
-    "agent_ops_direct": True,  # Agent Ops sets AI providers and raises limits without a card
-    "agent_ops_manages_bots": True,  # Agent Ops, in its own runs, manages every bot that is not built in (Auth.agent_ops_manages)
-    "admin_credentials": True,  # Admins store credentials, not only the owner
-    "members_store_credentials": True,  # anyone on the team stores a credential for a bot they manage
-    "admin_sql": True,  # Admins see the SQL page
-    "member_tokens": True,  # members make personal tokens
-    "bots_go_ahead": True,  # an ask with a reversible, internal default goes ahead after `go_ahead_days`
-    "health_monitor_reports": True,  # the Health Monitor, once turned on, files Tico bug reports without a card
-    "bot_reports_direct": True,  # a bot's report to the Tico team is sent without a card (backend/modules/support/support.py send_by_rule)
-    "support_access": True,  # an owner or admin may let Tico support in from a ticket (backend/modules/support/support_access.py)
-    "topic_fresh": False,  # a direct chat starts fresh when the topic changes (backend/topic_change.py)
-    "managers_manage_reports": True,  # a bot changes its direct reports' model, task model, name and description (backend/report_managers.py)
-    "org_rule_checks": True,  # a bot's outputs are checked against the org rules that apply to them (backend/org_rule_check.py)
+# The 5 real company permission toggles.
+PERMISSION_RULES = {
+    "delegated_bots_direct": True,  # Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
+    "agent_ops_manages_bots": True,  # Agent Ops, in its own runs, manages every bot that is not built in
+    "managers_manage_reports": True,  # a bot changes its direct reports' model, task model, name and description
+    "members_add_bots_and_keys": True,  # members add bots and store credentials for bots they manage
+    "support_access": True,  # an owner or admin may let Tico support in from a ticket
 }
-# The names two rules had before the rename to Agent Ops (#4863): a Confirm card saved then still sends them.
+
+# Non-permission operational toggles kept as compatibility shims for their owning surfaces.
+RELOCATED_DEFAULTS = {
+    "bots_go_ahead": True,  # Tasks: an ask with a reversible, internal default goes ahead after `go_ahead_days`
+    "health_monitor_reports": True,  # Support outbound: Health Monitor files Tico bug reports without a card
+    "bot_reports_direct": True,  # Support outbound: a bot's report to the Tico team goes without a card
+    "topic_fresh": False,  # Rules: a direct chat starts fresh when the topic changes
+    "org_rule_checks": True,  # Rules: a bot's outputs are checked against the org rules that apply to them
+}
+
+# Legacy keys consolidated into the 5 canonical permission toggles.
+DELEGATED_DIRECT_LEGACY = ("assistant_direct", "assistant_approvals", "agent_ops_direct", "botops_direct")
+MEMBERS_BOTS_KEYS_LEGACY = ("members_store_credentials",)
+
+# Retired restrictive keys: never silently widen a stored False; enforce and surface as `retired_overrides`.
+RETIRED_KEYS = ("admin_credentials", "admin_sql", "member_tokens")
+RETIRED_META = {
+    "admin_credentials": {
+        "label": "Admins store credentials",
+        "restriction": "Admins cannot store credentials",
+    },
+    "admin_sql": {
+        "label": "Admins see SQL",
+        "restriction": "Admins cannot see SQL",
+    },
+    "member_tokens": {
+        "label": "Members make personal tokens",
+        "restriction": "Members cannot make personal tokens",
+    },
+}
+
+# Active boolean rules (5 permission toggles + relocated operational shims).
+DEFAULTS = {**PERMISSION_RULES, **RELOCATED_DEFAULTS}
+
+# The names two rules had before the rename to Agent Ops (#4863): kept for idempotency retry hashing and old cards.
 OLD_NAMES = {"botops_direct": "agent_ops_direct", "botops_manages_bots": "agent_ops_manages_bots"}
-# Rules an admin may change too, not only the owner (Settings > General).
+
+# Rules an admin may change too, not only the owner (Settings > General / Rules).
 ADMIN_RULES = ("topic_fresh", "org_rule_checks")
-# The rules that grant access to credentials, personal tokens, the SQL page or Tico support: a turn never changes them.
-CREDENTIAL_RULES = ("admin_credentials", "members_store_credentials", "member_tokens", "admin_sql", "support_access")
-# A rule whose default the server's environment sets (`TICO_TOPIC_FRESH=1` on Tico Team's own server). A saved choice wins; until someone sets the rule it is not stored, so it keeps following the environment.
+
+# Rules that grant access to credentials, personal tokens, the SQL page, or Tico support: an Assistant turn puts them on a card.
+CREDENTIAL_RULES = (
+    "members_add_bots_and_keys",
+    "members_store_credentials",
+    "admin_credentials",
+    "member_tokens",
+    "admin_sql",
+    "support_access",
+)
+
+# Rules controlling delegated bots' own powers: always require the owner's own tap (never direct for Agent Ops or Assistant).
+OWN_POWER_RULES = (
+    "delegated_bots_direct",
+    "assistant_direct",
+    "assistant_approvals",
+    "agent_ops_direct",
+    "botops_direct",
+    "agent_ops_manages_bots",
+    "botops_manages_bots",
+    "managers_manage_reports",
+)
+
+# A rule whose default the server's environment sets (`TICO_TOPIC_FRESH=1` on Tico Team's own server).
 ENV_DEFAULTS = {"topic_fresh": "TICO_TOPIC_FRESH"}
-# Numbers the owner sets, with their default and bounds.
+
+# Relocated operational numbers (Tasks and Limits), with their default and bounds.
 NUMBERS = {
-    "go_ahead_days": (3, 1, 14),  # days an ask with a default waits for a person before the bot goes ahead
-    "task_stale_hours": (6, 1, 168),  # hours without an update before an open task's status dot shows it stale
-    # Most reports a manager bot may add, and most it may archive or restore, each rolling week, through Agent Ops
-    # (backend/report_managers.py). 0 turns that off.
-    "report_creates_per_week": (3, 0, 50),
-    "report_archives_per_week": (3, 0, 50),
+    "go_ahead_days": (3, 1, 14),  # Tasks: days an ask with a default waits before the bot goes ahead
+    "task_stale_hours": (6, 1, 168),  # Tasks: hours without an update before an open task shows stale
+    "report_creates_per_week": (3, 0, 50),  # Limits: reports a manager bot may add each rolling week
+    "report_archives_per_week": (3, 0, 50),  # Limits: reports a manager bot may archive/restore each rolling week
 }
 
 
 def default_of(name):
-    """A rule's default: DEFAULTS, or the server's environment for a rule in ENV_DEFAULTS that sets it."""
+    """A rule's default: DEFAULTS (or True for legacy/retired aliases), or ENV_DEFAULTS when set."""
     value = os.environ.get(ENV_DEFAULTS.get(name, ""), "").strip()
-    return value == "1" if value in ("0", "1") else DEFAULTS[name]
+    if value in ("0", "1"):
+        return value == "1"
+    return DEFAULTS.get(name, True)
 
 
 def _stored(c):
@@ -79,10 +132,39 @@ def _stored(c):
     return stored if isinstance(stored, dict) else {}
 
 
+def _resolve_delegated_direct(stored):
+    """Strictest AND of legacy direct-delegation keys when `delegated_bots_direct` is not yet stored."""
+    if "delegated_bots_direct" in stored:
+        return bool(stored["delegated_bots_direct"])
+    legacy = [bool(stored[k]) for k in DELEGATED_DIRECT_LEGACY if k in stored]
+    return all(legacy) if legacy else PERMISSION_RULES["delegated_bots_direct"]
+
+
+def _resolve_members_add_bots_and_keys(stored):
+    if "members_add_bots_and_keys" in stored:
+        return bool(stored["members_add_bots_and_keys"])
+    if "members_store_credentials" in stored:
+        return bool(stored["members_store_credentials"])
+    return PERMISSION_RULES["members_add_bots_and_keys"]
+
+
 def load(c):
-    """Every rule with its value: the stored choice, else its default."""
+    """Every rule with its effective value: the 5 canonical toggles, relocated operational keys, legacy aliases, and
+    any still-enforced retired restrictive keys."""
     stored = _stored(c)
+    delegated_direct = _resolve_delegated_direct(stored)
+    members_bots_keys = _resolve_members_add_bots_and_keys(stored)
     rules = {name: bool(stored[name]) if name in stored else default_of(name) for name in DEFAULTS}
+    rules["delegated_bots_direct"] = delegated_direct
+    rules["members_add_bots_and_keys"] = members_bots_keys
+    # Compatibility aliases for existing callers reading the pre-consolidation names.
+    rules["assistant_direct"] = delegated_direct
+    rules["assistant_approvals"] = delegated_direct
+    rules["agent_ops_direct"] = delegated_direct
+    rules["members_store_credentials"] = members_bots_keys
+    # Retired restrictive keys: any stored False remains enforced until explicitly cleared.
+    for key in RETIRED_KEYS:
+        rules[key] = False if stored.get(key) is False else True
     for name, (default, low, high) in NUMBERS.items():
         value = stored.get(name)
         rules[name] = (
@@ -91,31 +173,117 @@ def load(c):
     return rules
 
 
-def save(c, actor, changes):
-    """Set the rules named in `changes` (under a rule's old name too, OLD_NAMES); returns all of them."""
-    changes = {OLD_NAMES.get(name, name): value for name, value in changes.items()}
-    before = load(c)
-    after = {
-        **before,
-        **{name: bool(value) for name, value in changes.items() if name in DEFAULTS and value is not None},
-    }
-    for name, (_, low, high) in NUMBERS.items():
-        value = changes.get(name)
-        if value is not None:
-            after[name] = min(high, max(low, int(value)))
+def company_rules(c):
+    """The 5 real company permission toggles."""
+    loaded = load(c)
+    return {name: loaded[name] for name in PERMISSION_RULES}
+
+
+def retired_overrides(c):
+    """Stored False overrides for retired restrictive keys, surfaced as visible removable rows until cleared."""
     stored = _stored(c)
+    return [
+        {
+            "key": key,
+            "value": False,
+            "label": RETIRED_META[key]["label"],
+            "restriction": RETIRED_META[key]["restriction"],
+            "removable": True,
+        }
+        for key in RETIRED_KEYS
+        if stored.get(key) is False
+    ]
+
+
+def migrate_stored_dict(stored):
+    """Pure migration of a stored `rules` dict: collapses legacy direct keys via strictest AND into
+    `delegated_bots_direct`, migrates `members_store_credentials` -> `members_add_bots_and_keys`, preserves
+    relocated operational keys and any stored False retired keys."""
+    if not isinstance(stored, dict):
+        return {}
+    out = dict(stored)
+    if "delegated_bots_direct" not in out and any(k in out for k in DELEGATED_DIRECT_LEGACY):
+        out["delegated_bots_direct"] = _resolve_delegated_direct(out)
+    for k in DELEGATED_DIRECT_LEGACY:
+        out.pop(k, None)
+    if "botops_manages_bots" in out:
+        if "agent_ops_manages_bots" not in out:
+            out["agent_ops_manages_bots"] = bool(out["botops_manages_bots"])
+        out.pop("botops_manages_bots", None)
+    if "members_add_bots_and_keys" not in out and "members_store_credentials" in out:
+        out["members_add_bots_and_keys"] = bool(out["members_store_credentials"])
+    out.pop("members_store_credentials", None)
+    # Retired keys: keep False (never silently widen!), drop redundant True values.
+    for key in RETIRED_KEYS:
+        if key in out and out[key] is not False:
+            out.pop(key, None)
+    return out
+
+
+def save(c, actor, changes):
+    """Set the rules named in `changes` (canonical, relocated, legacy aliases, or retired overrides/clear_retired);
+    returns all effective rules."""
+    raw = dict(changes or {})
+    clear_retired = raw.pop("clear_retired", None) or ()
+    before = load(c)
+    stored = migrate_stored_dict(_stored(c))
+
+    # Map legacy aliases to canonical permission toggles using strictest AND when multiple are sent together.
+    delegated_sent = [
+        bool(raw[k]) for k in ("delegated_bots_direct", *DELEGATED_DIRECT_LEGACY) if raw.get(k) is not None
+    ]
+    members_sent = [
+        bool(raw[k]) for k in ("members_add_bots_and_keys", *MEMBERS_BOTS_KEYS_LEGACY) if raw.get(k) is not None
+    ]
+    manages_sent = [bool(raw[k]) for k in ("agent_ops_manages_bots", "botops_manages_bots") if raw.get(k) is not None]
+
+    if delegated_sent:
+        stored["delegated_bots_direct"] = all(delegated_sent)
+    if members_sent:
+        stored["members_add_bots_and_keys"] = all(members_sent)
+    if manages_sent:
+        stored["agent_ops_manages_bots"] = all(manages_sent)
+
+    for name in DEFAULTS:
+        if name in ("delegated_bots_direct", "members_add_bots_and_keys", "agent_ops_manages_bots"):
+            continue
+        if raw.get(name) is not None:
+            stored[name] = bool(raw[name])
+
+    for name, (_, low, high) in NUMBERS.items():
+        value = raw.get(name)
+        if value is not None:
+            stored[name] = min(high, max(low, int(value)))
+
+    # Retired restrictive keys: False stores/keeps the override; True or clear_retired removes it.
+    for key in RETIRED_KEYS:
+        if key in clear_retired:
+            stored.pop(key, None)
+        elif raw.get(key) is False:
+            stored[key] = False
+        elif raw.get(key) is True:
+            stored.pop(key, None)
+
     kept = {
         name: value
-        for name, value in after.items()
-        if name not in ENV_DEFAULTS or name in stored or changes.get(name) is not None
+        for name, value in stored.items()
+        if name not in ENV_DEFAULTS or name in stored or raw.get(name) is not None
     }
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (KEY, json.dumps(kept, sort_keys=True)),
     )
+    after = load(c)
     if after != before:
         H.event(c, actor, "access.rules_updated", "", {"before": before, "after": after})
     if before["support_access"] and not after["support_access"]:
         for end in SUPPORT_ACCESS_OFF:
             end(c, actor, "turned_off")
     return after
+
+
+def clear_retired_override(c, actor, key):
+    """Explicitly clear one stored retired override (`admin_credentials`, `admin_sql`, `member_tokens`)."""
+    if key not in RETIRED_KEYS:
+        raise Problem("not_found", f"Unknown retired rule override {key!r}", 404)
+    return save(c, actor, {"clear_retired": [key]})

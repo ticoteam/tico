@@ -8,7 +8,9 @@ import re
 import secrets
 import sqlite3
 import stat
+import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -129,6 +131,9 @@ class Identity:
     # The Confirm card that click runs (assistant_actions.id), verified with its secret: a route bound to one card
     # (a goal read-back, backend/goal_read_back.py) runs only for that card.
     action_id: str = ""
+    # Digest of the live confirm secret & optional batch step index, rechecked under the target write transaction lock.
+    confirm_hash: str = ""
+    action_step: int | None = None
     # Acting for a human does not grant a bot membership in that human's private tasks.
     task_actor: str = ""
     # A service key's scope (backend/service_keys.py ROUTES): "tasks" or "update"; "skills-device" for a person's skills
@@ -142,6 +147,12 @@ class Identity:
     # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
     # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
     direct_human: bool = False
+
+
+# Active confirmed Confirm-card Identity for the current HTTP request (set/reset in `app.py:request_guard`).
+# Checked inside `Store.transaction()` so EVERY confirmed write — including routes using raw `store.transaction()`
+# rather than `Store.mutate()` — is atomically fenced under the SQLite write lock.
+CURRENT_CONFIRMED_IDENTITY: ContextVar[Identity | None] = ContextVar("tico_confirmed_identity", default=None)
 
 
 def delegated_unconfirmed(who: Identity) -> bool:
@@ -310,6 +321,23 @@ def validate_identity(c, who):
             raise Problem("identity", "This person has left the company", 403)
         if barred == "off" and not (who.role == "owner" and _still_owner(c, who)):
             raise Problem("identity", "Sign-in is off for this account. Ask an admin to turn it on", 403)
+        if who.confirmed and who.action_id:
+            # Atomic fence under the write lock: a confirmed card that expired, reconciled, or lost ownership
+            # can NEVER commit a late in-flight write.
+            if who.role == "owner" and not _still_owner(c, who):
+                raise Problem("forbidden", "Ownership changed; this confirmed action is no longer valid", 403)
+            card = c.execute(
+                "SELECT status, confirm_hash, running_since FROM assistant_actions WHERE id=? AND owner=?",
+                (who.action_id, who.actor),
+            ).fetchone()
+            if (
+                not card
+                or card["status"] != "running"
+                or not card["confirm_hash"]
+                or (who.confirm_hash and not hmac.compare_digest(card["confirm_hash"], who.confirm_hash))
+                or str(card["running_since"] or "") < H.shift(H.now(), seconds=-120)
+            ):
+                raise Problem("assistant_action", "That confirmed action is no longer running", 409)
         return
     if who.role == "guest":
         from . import visibility
@@ -455,6 +483,7 @@ class Auth:
         self.owner_email = self.settings.owner_email
         self._owner_id = ""
         self._access_seen = None
+        self._access_lock = threading.Lock()
         self._credential_followed = None
         self._local_sessions: dict[str, tuple[str, float]] = {}
         self.proxy = identity_proxy.build(self.settings, store)
@@ -483,35 +512,43 @@ class Auth:
 
     def sync_access(self, c):
         """Adopt the stored owner and access list. One indexed read per request keeps a transfer
-        or a list change effective at once, with no restart."""
-        from . import row_clock
+        or a list change effective at once, with no restart. Serialized and published only after
+        all role fields are updated so concurrent threads never observe stale owner/admin roles."""
+        from . import access, row_clock
 
         rows = row_clock.access_rows(c)
         if rows == self._access_seen:
             return
-        from . import access
-
-        owner = access.load_owner(c, self.settings)
-        lists = access.load_access(c, self.settings)
-        self._access_seen = rows
-        self.owner_email = owner["email"]
-        self._owner_id = ""
-        self.bot_admins = set(lists["admins"])
-        self.allowed_emails, self.allowed_domains = set(lists["allowed"]), set(lists["allowed_domains"])
-        self.retired_emails = set(access.retired_emails(c))
-        # Everything that still reads the settings sees the owner in force.
-        previous, self.settings.owner_email = self.settings.owner_email, self.owner_email
-        # Unless the server names its own list (TICO_CREDENTIAL_ADMINS), the credential administrators are the owner
-        # and the Admins; the owner's rule "Admins store credentials" off leaves the vault to the owner alone.
-        if getattr(self.settings, "credential_admins_follow_owner", False):
-            expected = (
-                self._credential_followed
-                if self._credential_followed is not None
-                else ((previous,) if previous else ())
-            )
-            if tuple(self.settings.credential_admins) == expected:
-                self._credential_followed = followed_credential_admins(c, self.owner_email, lists["admins"])
-                self.settings.credential_admins = self._credential_followed
+        lock = getattr(self, "_access_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._access_lock = lock
+        with lock:
+            rows = row_clock.access_rows(c)
+            if rows == self._access_seen:
+                return
+            owner = access.load_owner(c, self.settings)
+            lists = access.load_access(c, self.settings)
+            self.owner_email = owner["email"]
+            self._owner_id = ""
+            self.bot_admins = set(lists["admins"])
+            self.allowed_emails, self.allowed_domains = set(lists["allowed"]), set(lists["allowed_domains"])
+            self.retired_emails = set(access.retired_emails(c))
+            # Everything that still reads the settings sees the owner in force.
+            previous, self.settings.owner_email = self.settings.owner_email, self.owner_email
+            # Unless the server names its own list (TICO_CREDENTIAL_ADMINS), the credential administrators are the owner
+            # and the Admins; the owner's rule "Admins store credentials" off leaves the vault to the owner alone.
+            if getattr(self.settings, "credential_admins_follow_owner", False):
+                expected = (
+                    self._credential_followed
+                    if self._credential_followed is not None
+                    else ((previous,) if previous else ())
+                )
+                if tuple(self.settings.credential_admins) == expected:
+                    self._credential_followed = followed_credential_admins(c, self.owner_email, lists["admins"])
+                    self.settings.credential_admins = self._credential_followed
+            # Publish the watermark LAST so no concurrent reader skips the refresh before role fields are visible.
+            self._access_seen = rows
 
     def admits(self, email):
         email = str(email or "").strip().lower()
@@ -989,6 +1026,12 @@ class Auth:
                 # only with the secret made at confirm time, for the exact method and path stored (or a step of a bulk card), within
                 # two minutes of the click.
                 aid, _, secret = action.partition(".")
+                raw_step = headers.get("x-tico-assistant-step", "").strip()
+                step_idx: int | None = None
+                if raw_step:
+                    if not raw_step.isdigit():
+                        raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                    step_idx = int(raw_step)
                 from .assistant import covers
 
                 row = c.execute(
@@ -996,6 +1039,7 @@ class Auth:
                     "WHERE id=? AND owner=? AND status='running'",
                     (aid, who.actor),
                 ).fetchone()
+                secret_hash = digest(secret) if secret else ""
                 if (
                     who.role not in ("owner", "human")
                     or who.via
@@ -1003,11 +1047,13 @@ class Auth:
                     or not secret
                     or not row
                     or not row["confirm_hash"]
-                    or not hmac.compare_digest(row["confirm_hash"], digest(secret))
-                    or not covers(row, method, path)
+                    or not hmac.compare_digest(row["confirm_hash"], secret_hash)
+                    or not covers(row, method, path, step=step_idx)
                     or str(row["running_since"] or "") < H.shift(H.now(), seconds=-120)
                 ):
                     raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                # Live-recheck caller authority right before running the confirmed action (never trust stale session state).
+                who = self.fresh_identity(c, who)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).
                 who = replace(
@@ -1022,6 +1068,8 @@ class Auth:
                     confirmed=True,
                     action_id=aid,
                     direct_human=False,
+                    confirm_hash=secret_hash,
+                    action_step=step_idx,
                 )
             return who
 
@@ -1422,21 +1470,24 @@ class Auth:
         return Identity(actor, role, email=email)
 
     def fresh_identity(self, c: Any, who: Identity) -> Identity:
-        """`who` with its owner role read again from the stored owner and access lists, for an owner or admin check
+        """`who` with its owner role read directly from the active transaction `c`, for an owner or admin check
         under a write's lock: a transfer or a demotion committed since the request authenticated takes effect at once
         (bot_admin reads the lists this synced). A person who left is refused, and one whose sign-in is off unless they
         are the owner now: the same rule as validate_identity."""
+        from . import access
+
         self.sync_access(c)
         if who.role not in ("owner", "human") or who.support:
             return who
         human = H.human(c, H.actor_id(who.actor)) if str(who.actor).startswith("human:") else None
         barred = standing(c, human["id"]) if human else "left"
         email = str((human or {}).get("email") or "").lower()
-        if not self.owner_email:
+        live_owner = access.load_owner(c, self.settings)["email"]
+        if not live_owner:
             # No owner is known here, so none was handed on: the role stays as signed in (validate_identity's rule).
             role = who.role
         else:
-            role = "owner" if email and email == self.owner_email else "human"
+            role = "owner" if email and email == live_owner else "human"
         if barred == "left" or (barred and role != "owner"):
             raise Problem("identity", "The person who requested this change is no longer on the roster", 403)
         return replace(who, role=role, email=email)
@@ -1444,112 +1495,6 @@ class Auth:
     def domain(self, who):
         if who.role == "runner":
             raise Problem("identity", "Runner credentials cannot act as a human or bot", 403)
-
-    @staticmethod
-    def bot_contact(c, who, slug, conversation_id=None, task_id=None, kind="message"):
-        """Whether this sender may open something with `slug`.
-
-        `tasks` is the strict one and the simplest to reason about: work arrives as a task and
-        nothing else. No other bot may chat it, ask it anything or steer it — not a bot holding
-        one of its tickets. A task is a thing to do and it is dispatched without a reply; a
-        message is a conversation, and a conversation between bots is a run spent on somebody
-        else's business. Bots file work on each other and walk away. Its manager (`reports_to`)
-        and Agent Ops still leave it notes, comments and messages: the one directs it, the other
-        keeps it running.
-
-        A bot set to `bot_contact: replies` does not take chats, questions or tasks from other
-        bots it has no business with. Every run costs its operator real money, and a bot with a
-        narrow job should not be a free help desk for the rest of the fleet.
-
-        People are never affected: the point is to stop bots pinging bots, not to make a bot
-        unreachable. Four things still get through, because each one is the protected bot's own
-        doing or its own chain of command:
-
-        - itself, and Tico (notices about its own tasks are written directly, not here)
-        - its direct bot manager named in `reports_to`; task comments and questions also
-          admit managers through the full org chain when they inherit a task party's rights
-        - a bot holding an open task this bot requested — how a ticket gets a question back
-        - a bot in a conversation this bot opened with it
-
-        The last two are scoped to that task and that conversation, so answering once does not
-        hand out a standing invitation. An answer to a waiting `ask` never comes through here at
-        all (`hubdb.answer` checks only that the ask was addressed to you), so refusing contact
-        cannot strand a bot that is blocking on a reply.
-        """
-        if who.role != "bot":
-            return True
-        sender = who.actor
-        if sender == "bot:" + slug or sender == H.TICO_ACTOR:
-            return True
-        row = read_cache.one(
-            c, f"SELECT {BS.CONFIG} AS config,bc.reports_to FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (slug,)
-        )
-        if not row:
-            return True
-        declared = json.loads(row["config"]) if row["config"] else {}
-        mode = declared.get("bot_contact", "open")
-        manager = H.bot_actor(row["reports_to"] or declared.get("reports_to") or "")
-        # Task comments/questions inherit a party's authority through the whole chart;
-        # this does not grant chat, credentials or other bot-wide access.
-        if task_id and kind in ("comment", "question"):
-            task = H.task(c, task_id)
-            if task and H.task_participant(c, sender, task):
-                if H.task_represents(c, sender, "bot:" + slug) and sender != "bot:" + slug:
-                    return True
-        if mode == "tasks":
-            return kind == "task" or sender in (manager, "bot:" + H.FLEET_MAINTAINER)
-        if mode != "replies":
-            return True
-        if manager == sender:
-            return True
-        asked = "bot:" + slug
-        if task_id:
-            task = c.execute("SELECT requester_id,owner_id FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if task and task["requester_id"] == asked and task["owner_id"] == sender:
-                return True
-        if c.execute(
-            "SELECT 1 FROM tasks WHERE requester_id=? AND owner_id=? AND status NOT IN "
-            "('done','closed','declined') LIMIT 1",
-            (asked, sender),
-        ).fetchone():
-            return True
-        if (
-            conversation_id
-            and c.execute(
-                "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND recipient_id=? LIMIT 1",
-                (conversation_id, asked, sender),
-            ).fetchone()
-        ):
-            return True
-        return False
-
-    @staticmethod
-    def require_bot_contact(c, who, actor, conversation_id=None, task_id=None, kind="message"):
-        """`bot_contact` as a gate. The refusal names the way back in, because the sending bot
-        reads it and has to decide what to do next."""
-        if not str(actor).startswith("bot:"):
-            return
-        slug = H.actor_id(actor)
-        if Auth.bot_contact(c, who, slug, conversation_id, task_id, kind):
-            return
-        row = BS.one(c, slug)
-        declared = json.loads(row["config"]) if row and row["config"] else {}
-        if declared.get("bot_contact") == "tasks":
-            raise Problem(
-                "bot_contact",
-                f"{slug} takes work as a task and nothing else (notes only from its manager "
-                "and Agent Ops). File one "
-                f"with `tico task create --owner {slug}`, say what you want "
-                "done in the body, and do not wait for it.",
-                403,
-            )
-        raise Problem(
-            "bot_contact",
-            f"{slug} does not take contact from other bots. Ask its "
-            "manager or a person to pass this on, or reply on a task or "
-            "conversation it opened with you.",
-            403,
-        )
 
     def target(self, c, who, target, need="see"):
         """The actor a request names. `need` is the level the caller must hold on it when it is a

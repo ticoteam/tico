@@ -33,6 +33,7 @@ from fastapi import Request
 
 from . import api_routing
 from . import page_owners
+from . import route_policy
 from . import strategy_bot
 from . import models as M
 from . import visuals
@@ -251,7 +252,15 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     as the person's own click, `trial`), with the same full link (`base`, the public URL)."""
     from . import settings_catalog
 
-    found = settings_catalog.stored_class(c, method, canonical(path) or "", _fields(body), trial)
+    p = canonical(path) or ""
+    fields = _fields(body)
+    found = settings_catalog.stored_class(c, method, p, fields, trial)
+    if allowed(method, p, fields) == PERSON_VERDICT:
+        e = found[0] if found else None
+        card = e.card if e else "#/settings/people"
+        link = (base.rstrip("/") + "/" + card) if base else card
+        why = (e.why if e and e.why else "") or PERSON_ONLY_HINT
+        raise Problem("person_only", why + ": open " + link, 403)
     if found and found[2] != "person":
         return
     e = found[0] if found else None
@@ -261,127 +270,18 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     raise Problem("person_only", (e.why or "That setting needs the person's own yes") + ": open " + link, 403)
 
 
-# What a person's own Assistant turn may write as them, on their cited words (`allowed`): everything the person may do
-# ("run": the route's own checks run as the person, so their rights are the ceiling), except two short lists.
-#
-# "person": only the person signed in to Tico does it. What hands a secret back into the chat (a token, a key, a
-# password, a 2FA code, an invite link, a credential's value: storing a key the person gave is "run", reading one back
-# never is), a sign-in to an outside account or a computer's, a computer's enrollment, the Assistant's own switches,
-# and an irreversible change to the whole company (its owner, an Admin, a person or team deleted, its server or storage).
-PERSON = [
-    (m, re.compile(p))
-    for m, p in (
-        # A secret handed back: issued tokens and keys, a credential's or a login's value, a 2FA code, signing secrets.
-        ("POST", r"/api/v2/me/tokens"),
-        ("POST", r"/api/v2/setup/handoff(/off)?"),
-        ("POST", r"/api/v2/service-keys"),
-        (None, r"/api/v2/skills/devices(/.*)?"),
-        ("POST", r"/api/v2/credentials/[^/]+/reveal"),
-        ("POST", r"/api/v2/website-tools/[^/]+/accounts/[^/]+/code"),
-        (None, r"/api/v2/bots/[^/]+/agent-credential(/revoke)?"),
-        (None, r"/api/v2/github/app/replace-lost-key"),
-        (None, r"/api/v2/triggers/[^/]+/signing"),
-        (None, r"/api/v2/webhooks/[^/]+/rotate"),
-        (None, r"/api/v2/hooks/wake-url"),
-        ("POST", r"/api/v2/access/humans/[^/]+/password"),
-        (None, r"/api/v2/setup/company/people/[^/]+/invite"),
-        (None, r"/api/v2/access/humans/[^/]+/invite"),
-        (None, r"/api/v2/runner-credential-(migration|imports)(/.*)?"),
-        # A sign-in to an outside account or a computer's: OAuth, single sign-on, a live browser, a model login.
-        (None, r"/api/v2/oauth(/.*)?"),
-        (None, r"/api/v2/directory(/.*)?"),
-        (None, r"/api/v2/mail/google/connect"),
-        (None, r"/api/v2/google/workspace(/.*)?"),
-        (None, r"/api/v2/google/oauth-client"),
-        (None, r"/api/v2/google/permissions"),
-        (None, r"/api/v2/finance/(connections|books/connect)(/.*)?"),
-        (None, r"/api/v2/website-tools/[^/]+/accounts/[^/]+/browser(/.*)?"),
-        (None, r"/api/v2/api-tools/[^/]+/sign-in"),
-        (None, r"/api/v2/computers/[^/]+/(shared-key|logins(/.*)?|logouts(/.*)?|keys(/.*)?)"),
-        (None, r"/api/v2/runner-logins/[^/]+/(report|subscription)"),
-        (None, r"/api/v2/model-subscriptions(/.*)?"),
-        (None, r"/api/v2/runner-model-subscription-refresh"),
-        (None, r"/api/v2/runner-claude-logins(/.*)?"),
-        (None, r"/api/v2/push/subscriptions"),
-        # A computer's enrollment, pairing and adoption: each carries the computer's own secret.
-        ("POST", r"/api/v2/enrollments"),
-        ("POST", r"/api/v2/runners/enroll"),
-        (None, r"/api/v2/runners/adopt"),
-        (None, r"/api/v2/agents/pairings(/.*)?"),
-        # The Assistant's own switches.
-        (None, r"/api/v2/assistant/settings"),
-        ("POST", r"/api/v2/assistant/turn-on"),
-        # Irreversible for the whole company: its owner, a person or team deleted, its server connection or storage, and
-        # the routes whose handler takes only the person's own tap.
-        (None, r"/api/v2/access/owner(/.*)?"),
-        ("DELETE", r"/api/v2/(humans|teams|groups)/[^/]+"),
-        ("DELETE", r"/api/v2/company/server-connection"),
-        ("DELETE", r"/api/v2/system/storage"),
-        ("POST", r"/api/v2/system/storage/move"),
-        # An owner's or admin's own: Letters out's settings and grants, Inbox linked to the company, the files' storage.
-        (None, r"/api/v2/letters/(settings|outboxes/[^/]+/grants/[^/]+/[^/]+|bots/[^/]+/settings)"),
-        ("POST", r"/api/v2/inbound/company-connection"),
-        ("PUT", r"/api/v2/system/storage"),
-        # Letting a bot view the app grants it a permission (backend/app_view.py): the owner's or admin's own tap.
-        ("POST", r"/api/v2/bots/[^/]+/app-view"),
-        # Raw SQL reads past the per-person privacy views, and the person's postal mail takes their own tap to lend.
-        (None, r"/api/v2/sql"),
-        (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
-    )
-]
-# Kept name: the person-only list.
+# Route policies for Assistant turns (run / card / person, secret storage) live in `backend/route_policy.py`.
+PERSON = route_policy.patterns_where(lambda p: p.assistant == "person")
 NEVER = PERSON
-# Making someone an Admin or not (an owner's own change, backend/access_routes.py) is the person's too.
-ROLE_FIELDS = ("role", "bot_admin")
-_PERSON_EDIT = re.compile(r"/api/v2/access/humans/[^/]+")
-# "card": a send outside the company as the person, or money spent past its caps. The turn puts it on a Confirm card
-# and the person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
-CARD = [
-    (m, re.compile(p))
-    for m, p in (
-        ("POST", r"/api/v2/postal/orders"),
-        ("POST", r"/api/v2/slack/(posts|dms)"),
-        ("POST", r"/api/v2/market/spend/research"),
-        (None, r"/api/v2/subscriptions(/.*)?"),
-        (None, r"/api/v2/runner-subscription-refreshes(/.*)?"),
-        ("PATCH", r"/api/v2/api-tools/billing"),
-        ("POST", r"/api/v2/bots/[^/]+/budget"),
-        ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
-        ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
-        ("PATCH", r"/api/v2/limits"),
-        ("POST", r"/api/v2/bots/[^/]+/cloud-machine(/replace)?"),
-        # A hire spends on each seat it fills.
-        ("POST", r"/api/v2/seats/[^/]+/hire"),
-        ("POST", r"/api/v2/team-build/hire"),
-        (None, r"/api/v2/cloud-machines/shared"),
-        # Tico support's access to the company's computers: a card, as the support_access team rule is.
-        ("PUT", r"/api/v2/cloud-machines/support"),
-    )
-]
-# The routes that store a secret the person gave (a credential, an API tool's key, a website login, a provider key, a
-# token for GitHub or Slack): a value in their body is what they are for, so the turn stores it. Each route writes it to
-# the vault and answers with names only; reading one back is "person" (above).
-STORES_SECRET = [
-    re.compile(p)
-    for p in (
-        r"/api/v2/credentials(/[^/]+)?",
-        r"/api/v2/credential-set",
-        r"/api/v2/credential-requests/[^/]+/save",
-        r"/api/v2/credential-imports",
-        r"/api/v2/api-tools(/[^/]+(/(keys|paste|settings)(/.*)?)?)?",
-        r"/api/v2/website-tools(/[^/]+(/accounts(/[^/]+)?)?)?",
-        r"/api/v2/providers(/.*)?",
-        r"/api/v2/github/token",
-        r"/api/v2/slack/tokens",
-        r"/api/v2/meeting-importers/[^/]+",
-    )
-]
+ROLE_FIELDS = route_policy.ROLE_FIELDS
+CARD = route_policy.patterns_where(lambda p: p.assistant == "card")
+STORES_SECRET = [pat for _, pat in route_policy.patterns_where(lambda p: p.stores_secret)]
 RUN, CARD_VERDICT, PERSON_VERDICT = "run", "card", "person"
 PERSON_ONLY_HINT = (
     "Only the person does this, signed in to Tico themselves: tell them where (a secret is never read back)"
 )
 # The team's rules that decide the Assistant itself (backend/team_rules.py): only the owner's own sign-in changes them.
-ASSISTANT_RULES = ("assistant_direct",)
+ASSISTANT_RULES = route_policy.ASSISTANT_RULES
 
 
 # The automation actions that send something outside the company (backend/automation_actions.py): a webhook, a reply
@@ -462,45 +362,8 @@ def settings_route_unmatched(method, path, body=None):
 
 
 def allowed(method, path, body=None, store=None):
-    """What a person's own Assistant turn does with this write on their cited words: "run" (as the person: the route's
-    own checks decide, with their rights), "card" (a Confirm card the person clicks: a send outside or a spend, an
-    automation that sends outside, a settings write that is not exactly one setting, a team rule that grants access to
-    credentials, a secret in a body that does not store it) or "person" (only the person, signed in: `PERSON`, a role
-    change, the Assistant's own rule). `store` reads a stored automation's steps; without it, only the body's are read."""
-    from . import agent_ops_act, team_rules
-
-    path = canonical(path)
-    if not path or method not in ("POST", "PUT", "PATCH", "DELETE"):
-        return PERSON_VERDICT
-    parsed = _json(body)
-    fields = parsed if isinstance(parsed, dict) else {}
-    # NEVER is written against the canonical spelling: an old route (`/runners/{id}/shared-key`) answers the same way.
-    if any(m in (None, method) and p.fullmatch(path) for m, p in PERSON):
-        return PERSON_VERDICT
-    if _PERSON_EDIT.fullmatch(path) and any(fields.get(k) is not None for k in ROLE_FIELDS):
-        return PERSON_VERDICT
-    if path == "/api/v2/limits" and fields.get("target") in ("alerts_company", "alerts_me"):
-        return PERSON_VERDICT
-    # The team's rules: a turn changes the ordinary ones (`{"stale_review": false}`) itself, the ones that grant access
-    # to credentials, tokens, the SQL page or support on a card, and never the Assistant's own (backend/team_rules.py).
-    rules = path == "/api/v2/access/rules"
-    if rules and any(fields.get(k) is not None for k in ASSISTANT_RULES):
-        return PERSON_VERDICT
-    if rules and any(fields.get(k) is not None for k in team_rules.CREDENTIAL_RULES):
-        return CARD_VERDICT
-    if any(m in (None, method) and p.fullmatch(path) for m, p in CARD):
-        return CARD_VERDICT
-    if settings_route_unmatched(method, path, body):
-        return CARD_VERDICT
-    if store is not None and automation_needs_confirm(store, method, path, parsed):
-        return CARD_VERDICT
-    if any(p.fullmatch(path) for p in STORES_SECRET):
-        return RUN
-    # A secret anywhere else (a task, a message, a setting) never goes through a chat: `secret_in_request` is the one
-    # decision, which on a tool route admits a `${VAR}` placeholder.
-    if isinstance(parsed, dict):
-        return CARD_VERDICT if agent_ops_act.secret_in_request(method, path, parsed) else RUN
-    return CARD_VERDICT if agent_ops_act.secret_in(parsed) is not None else RUN
+    """What a person's own Assistant turn does with this write on their cited words (`backend/route_policy.py`)."""
+    return route_policy.assistant_verdict(method, path, body=body, store=store)
 
 
 def admits_on_turn(method, path, body=None):
@@ -742,100 +605,11 @@ def require_on_task(c, auth, who, path):
     auth.task_row(c, who, row)
 
 
-# What may be proposed at all (method, normalized path). Anything else, and above all tokens, sign-in,
-# runner enrollment, this assistant and anything that hands back a secret, can never be proposed.
-_PROPOSABLE = [
-    (m, re.compile(p))
-    for m, p in (
-        ("PUT", r"/api/v2/letters/settings"),
-        ("PUT", r"/api/v2/letters/outboxes/company/grants/(bot|person)/[^/]+"),
-        ("DELETE", r"/api/v2/letters/outboxes/company/grants/(bot|person)/[^/]+"),
-        ("PUT", r"/api/v2/letters/bots/[^/]+/settings"),
-        ("POST", r"/api/v2/automations"),
-        ("PATCH", r"/api/v2/automations/[^/]+"),
-        ("POST", r"/api/v2/tasks/[^/]+/asks/[^/]+/(answer|give)"),
-        ("POST", r"/api/v2/tasks"),
-        ("POST", r"/api/v2/tasks/[^/]+"),
-        ("POST", r"/api/v2/tasks/[^/]+/(comments|links|labels|run-now|done|move|owner|snooze|unsnooze)"),
-        ("POST", r"/api/v2/messages"),
-        ("POST", r"/api/v2/chat/[^/]+"),
-        ("POST", r"/api/v2/notes"),
-        ("POST", r"/api/v2/assistant/batch"),
-        ("POST", r"/api/v2/seats/batch"),
-        # A hire spends on each seat it fills: the Assistant's run answers it with a card (CARD), confirmed here.
-        ("POST", r"/api/v2/seats/[^/]+/hire"),
-        ("POST", r"/api/v2/team-build/hire"),
-        ("POST", r"/api/v2/bots"),
-        ("POST", r"/api/v2/bots/[^/]+/(archive|definition|owners|co-owners|updates|goals)"),
-        ("POST", r"/api/v2/bots/[^/]+/(assignment|placement)"),
-        ("POST", r"/api/v2/credentials/[^/]+/grants"),
-        ("POST", r"/api/v2/humans/[^/]+"),
-        ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
-        ("PUT", r"/api/v2/providers"),
-        ("PATCH", r"/api/v2/files/[^/]+"),
-        ("PATCH", r"/api/v2/limits"),
-        # A goal read-back's own card (backend/goal_read_back.py): the tap saves exactly what Tico stored with it.
-        ("POST", r"/api/v2/goals/read-back/[^/]+/save"),
-    )
-]
-# What only Agent Ops may propose, for a person who asked it in chat (backend/agent_ops_act.py lists the routes it
-# answers with a card): the same click, on more routes.
-_PROPOSABLE_AGENT_OPS = [
-    (m, re.compile(p))
-    for m, p in (
-        ("PUT", r"/api/v2/access/(limits|allow)"),
-        ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
-        ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
-        ("DELETE", r"/api/v2/automations/[^/]+"),
-        ("POST", r"/api/v2/automations/[^/]+/delete"),
-        ("POST", r"/api/v2/(?:runners|computers)/[^/]+/(member-bots|revoke|restart|browser-host)"),
-        ("POST", r"/api/v2/credentials/[^/]+/grants/[^/]+/revoke"),
-        ("POST", r"/api/v2/system/update"),
-        ("POST", r"/api/v2/(?:goal-proposals|proposals)/[^/]+/decide"),
-        ("POST", r"/api/v2/support/tickets"),
-        ("PUT", r"/api/v2/directory"),
-        ("POST", r"/api/v2/directory/(sync|preview)"),
-        ("POST", r"/api/v2/(slack|github/app)/disconnect"),
-        ("DELETE", r"/api/v2/files/[^/]+"),
-        # Signing a PDF, and the signature it places, are the person's own act in their own session
-        # (backend/file_signings.py).
-        ("POST", r"/api/v2/files/[^/]+/signings"),
-        (None, r"/api/v2/me/signature"),
-        ("POST", r"/api/v2/access/owner"),
-        ("POST", r"/api/v2/enrollments"),
-        # A webhook moved to another destination while it holds secret headers (app.py `destination_card`).
-        ("POST", r"/api/v2/webhooks/[^/]+/update"),
-        # Settings a person may change only with a yes (backend/settings_entries.py, confirm): none hands back a secret, and
-        # each route takes the person's tap as their own click.
-        ("POST", r"/api/v2/assistant/turn-on"),
-        ("POST", r"/api/v2/system/usage-count/reset"),
-        ("DELETE", r"/api/v2/company/server-connection"),
-        ("DELETE", r"/api/v2/system/storage"),
-        ("POST", r"/api/v2/system/storage/move"),
-        ("DELETE", r"/api/v2/humans/[^/]+"),
-        ("POST", r"/api/v2/settings/turn-levels"),
-        ("POST", r"/api/v2/me/tokens/[^/]+/revoke"),
-        ("POST", r"/api/v2/bots/[^/]+/budget"),
-        ("POST", r"/api/v2/bots/[^/]+/cloud-machine(?:/replace)?"),
-        ("POST", r"/api/v2/cloud-machines/shared"),
-        ("DELETE", r"/api/v2/cloud-machines/shared"),
-        ("PUT", r"/api/v2/cloud-machines/support"),
-        ("POST", r"/api/v2/postal/orders"),
-        ("PUT", r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
-        ("DELETE", r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
-        ("PUT", r"/api/v2/postal/settings"),
-        ("POST", r"/api/v2/github/product-repos"),
-        ("POST", r"/api/v2/tasks/[^/]+/requesters"),
-        ("POST", r"/api/v2/tasks/[^/]+/requesters/[^/]+"),
-        ("POST", r"/api/v2/tasks/[^/]+/requesters/[^/]+/delete"),
-        ("POST", r"/api/v2/tasks/[^/]+/links"),
-        ("DELETE", r"/api/v2/tasks/[^/]+/links/[^/]+"),
-        ("POST", r"/api/v2/inbound/inboxes/[^/]+/release"),
-        ("POST", r"/api/v2/inbound/phone-requests(/[^/]+/accept)?"),
-        # Who reads an inbox (backend/inbound.py `set_audience`): owner and admins, on their own click.
-        ("PUT", r"/api/v2/inbound/inboxes/[^/]+/audience"),
-    )
-]
+# Proposable Confirm-card routes live in `backend/route_policy.py`.
+_PROPOSABLE = route_policy.patterns_where(lambda p: "assistant" in p.proposable)
+_PROPOSABLE_AGENT_OPS = route_policy.patterns_where(
+    lambda p: "botops" in p.proposable and "assistant" not in p.proposable
+)
 # An inbox is an email address in its path (`inboxes/ana@acme.example`): the one `@` a route may carry.
 _SHAPE = re.compile(r"/api/v2/(?:inboxes/[A-Za-z0-9_.+\-]+@[A-Za-z0-9.\-]+|[A-Za-z0-9_.:+\-/]+)")
 
@@ -862,26 +636,7 @@ def catalogue_card(method, path):
 
 
 def valid_operation(method, path, settings=None, proposer="assistant"):
-    path = normalize_path(path)
-    if not path or (settings is not None and path == "/api/v2/chat/" + settings.assistant_bot):
-        return False
-    routes = _PROPOSABLE + (_PROPOSABLE_AGENT_OPS if proposer == "botops" else [])
-    if any(m == method and p.fullmatch(path) for m, p in routes):
-        return True
-    if proposer == "assistant" and catalogue_card(method, path):
-        return True
-    # A send outside or a spend (`CARD`) is what a turn puts on a card for the person's click.
-    if proposer == "assistant" and any(m in (None, method) and p.fullmatch(path) for m, p in CARD):
-        return True
-    # Agent Ops also puts to a person, as a card, any change it makes for a person directly (a bot's hand-off that
-    # lends nothing: app.py `confirm_for_carried`). It runs only on their click, as them.
-    from . import agent_ops_act
-
-    return (
-        proposer == "botops"
-        and method != "GET"
-        and any(m == method and p.fullmatch(path) for m, p in agent_ops_act.DO + agent_ops_act.CONFIRM)
-    )
+    return route_policy.is_proposable(method, path, settings=settings, proposer=proposer)
 
 
 PREVIEW = 160
@@ -1549,12 +1304,72 @@ def teammate(who):
     return who.role in ("owner", "human", "bot")
 
 
-def covers(row, method, path):
-    """Whether a confirmed proposal covers this request: its own operation, or one step of a bulk card."""
+def _normalized_confirm_body(method, raw):
+    """Canonical JSON body for Confirm-card dispatch binding (strips confirm-stripped fields; empty for DELETE)."""
+    if method == "DELETE":
+        return {}
+    parsed = raw
+    if isinstance(raw, (bytes, str)):
+        if not raw or (isinstance(raw, bytes) and not raw.strip()) or (isinstance(raw, str) and not raw.strip()):
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+    if parsed is None:
+        return {}
+    if isinstance(parsed, dict):
+        return {k: v for k, v in parsed.items() if k not in PERSON_ONLY_FIELDS and k != "on_behalf_of"}
+    return parsed
+
+
+def _confirmed_target(row, step=None):
+    """Resolve the exact (method, path, expected_body) for a running Confirm card (or one indexed batch step)."""
     if row["path"] == BATCH_PATH:
-        steps = json.loads(row["body"] or "{}").get("actions") or []
-        return any(s.get("method") == method and s.get("path") == path for s in steps)
-    return row["method"] == method and row["path"] == path
+        try:
+            steps = (json.loads(row["body"] or "{}") or {}).get("actions") or []
+        except ValueError:
+            return None
+        if step is None or not isinstance(step, int) or step < 0 or step >= len(steps):
+            return None
+        item = steps[step]
+        if not isinstance(item, dict):
+            return None
+        sm = str(item.get("method") or "POST")
+        sp = str(item.get("path") or "")
+        sb = _normalized_confirm_body(sm, item.get("body") or {})
+        return (sm, sp, sb)
+    if step is not None:
+        return None
+    rm = str(row["method"] or "")
+    rp = str(row["path"] or "")
+    rb = _normalized_confirm_body(rm, row["body"] or "{}")
+    return (rm, rp, rb)
+
+
+def covers(row, method, path, step=None):
+    """Whether a confirmed proposal covers this request: its own operation, or the exact indexed step of a bulk card."""
+    target = _confirmed_target(row, step=step)
+    if not target:
+        return False
+    return target[0] == method and target[1] == path
+
+
+def matches_confirmed_body(c, aid, step, method, path, raw_body):
+    """Verify that a confirmed Confirm-card dispatch carries the exact normalized body stored on the card/step."""
+    row = c.execute(
+        "SELECT method,path,body FROM assistant_actions WHERE id=? AND status='running'",
+        (aid,),
+    ).fetchone()
+    if not row:
+        return False
+    target = _confirmed_target(dict(row), step=step)
+    if not target or target[0] != method or target[1] != path:
+        return False
+    actual = _normalized_confirm_body(method, raw_body)
+    if actual is None or target[2] is None:
+        return False
+    return actual == target[2]
 
 
 # Where a task is and who has it are not field edits (models.TaskUpdate): a card that says close, done or a new owner goes
@@ -1682,13 +1497,19 @@ def create_proposal(
         raise Problem(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
+    if route_policy.agent_ops_person_only(method, path, body):
+        raise Problem(
+            "operation",
+            "Only the person does this themselves in Tico; it cannot be proposed on a card",
+            422,
+        )
     from . import assistant_routines
 
     routine_route = (method == "POST" and path == assistant_routines.CREATE) or (
         method == "PATCH" and assistant_routines.EDIT.fullmatch(path)
     )
     if proposer == "assistant" and (
-        not any(m == method and p.fullmatch(path) for m, p in _PROPOSABLE)
+        not route_policy.is_assistant_direct_proposable(method, path)
         or (routine_route and not assistant_routines.request_is_message(c, method, path, body))
     ):
         # A setting the Assistant puts on a card is one catalogue entry's body, and never a person-only one.
@@ -1791,6 +1612,23 @@ def create_proposal(
         diff = [{"field": k, "new": v} for k, v in body.items()]
     if shown is not None:
         diff = shown
+    verified_cited = str((H.DELEGATION.get() or {}).get("cited") or "")
+    if not verified_cited and asked and getattr(who, "via", "") == "assistant":
+        try:
+            verified_cited = str((instruction(c, who, asked) or {}).get("cited") or "")
+        except Problem:
+            verified_cited = ""
+    origin = H.DELEGATION_ORIGIN.get() or H.make_delegation_origin(
+        principal=who.actor,
+        delegate=(
+            ("bot:" + proposer) if proposer and not str(proposer).startswith(("bot:", "page:")) else str(proposer or "")
+        ),
+        via="botops" if proposer == "botops" else "assistant" if proposer == "assistant" else "page_chat",
+        kind="proposed",
+        cited=verified_cited,
+        attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
+        confirmed=False,
+    )
     row = {
         "id": H.new_id(),
         "owner": who.actor,
@@ -1805,11 +1643,13 @@ def create_proposal(
         "description": what,
         "diff": json.dumps(diff, default=str),
         "proposer": proposer,
+        "delegation_origin": json.dumps(origin),
     }
     c.execute(
         "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,"
-        "proposed_via,created_at,description,diff,proposer) VALUES(:id,:owner,:conversation_id,:summary,"
-        ":method,:path,:body,:status,:proposed_via,:created_at,:description,:diff,:proposer)",
+        "proposed_via,created_at,description,diff,proposer,delegation_origin) VALUES(:id,:owner,:conversation_id,"
+        ":summary,:method,:path,:body,:status,:proposed_via,:created_at,:description,:diff,:proposer,"
+        ":delegation_origin)",
         row,
     )
     _needs_moved(c, who.actor)  # it waits in their Needs you (`tico_ok`) until they click or it expires
@@ -1831,7 +1671,13 @@ def create_proposal(
         who.actor,
         "assistant.action.proposed",
         row["id"],
-        {"summary": summary[:200], "method": method, "path": path, "proposer": proposer},
+        {
+            "summary": summary[:200],
+            "method": method,
+            "path": path,
+            "proposer": proposer,
+            "delegation_origin": origin,
+        },
     )
     return {"action": action_view(row, c), "message_id": card["id"]}
 
@@ -2027,6 +1873,8 @@ OLD_REPO_SUMMARY = re.compile(r"Set .+'s repository access to (own|all|chosen)\b
 
 def action_view(row, c=None):
     result = json.loads(row["result"]) if row.get("result") else None
+    origin_raw = row.get("delegation_origin")
+    origin = json.loads(origin_raw) if isinstance(origin_raw, str) and origin_raw else origin_raw
     view = {
         "id": row["id"],
         "owner": row["owner"],
@@ -2043,6 +1891,7 @@ def action_view(row, c=None):
         "description": row.get("description") or "",
         "diff": json.loads(row.get("diff") or "[]"),
         "result": result,
+        **({"delegation_origin": origin} if origin is not None else {}),
     }
     if c is not None and view["proposer"] == "assistant" and view["conversation_id"]:
         # A card the Strategy Owner put in the owner's earlier chat with it says it is the Strategy Owner's, by its name.
@@ -2124,12 +1973,13 @@ class Internal:
                 "content-type",
                 "idempotency-key",
                 "x-tico-assistant-action",
+                "x-tico-assistant-step",
                 "accept-encoding",
                 "if-none-match",
             )
         }
 
-    async def call(self, method, path, body=None, params=None, key=None):
+    async def call(self, method, path, body=None, params=None, key=None, step=None):
         transport = httpx.ASGITransport(app=self.app)
         async with httpx.AsyncClient(transport=transport, base_url=self.base, timeout=60) as client:
             headers = dict(self.headers)
@@ -2137,6 +1987,8 @@ class Internal:
                 headers["content-type"] = "application/json"
             if method != "GET":
                 headers["idempotency-key"] = key or str(uuid.uuid4())
+            if step is not None:
+                headers["x-tico-assistant-step"] = str(step)
             target = path if path.startswith("/api/v2/") else "/api/v2/" + path.lstrip("/")
             return await client.request(
                 method,
@@ -2693,6 +2545,243 @@ def morning(request: Request, body: M.AssistantMorning, deps: Injected):
     return deps.mutate(request, body, work)
 
 
+def _classify_receipt(rec, path):
+    """Classify a single idempotency row as ('done', item), ('failed', item), or ('unknown', None).
+
+    `Store.mutate` stores `{"_refusal": {...}}` after rolling back a domain write; those receipts
+    represent a clean refusal/rollback (`failed`), NEVER a committed write (`done`).
+    """
+    if not rec:
+        return "unknown", None
+    try:
+        payload = json.loads(rec["response"] or "")
+    except (TypeError, ValueError):
+        return "unknown", None
+    if isinstance(payload, dict) and isinstance(payload.get("_refusal"), dict):
+        ref = payload["_refusal"]
+        status_code = int(ref.get("status") or 409)
+        detail = str(ref.get("detail") or ref.get("code") or f"HTTP {status_code}")[:300]
+        return "failed", {"path": path, "status_code": status_code, "error": detail, "recovered": True}
+    if isinstance(payload, (dict, list)):
+        return "done", {"path": path, "status_code": 200, "error": None, "recovered": True}
+    return "unknown", None
+
+
+def _receipt_outcome(c, row, observed_items=None):
+    """Inspect durable idempotency receipts for an interrupted Confirm card without guessing.
+
+    Returns ("done", result_dict) if every underlying write committed, ("failed", result_dict) if every
+    underlying write cleanly recorded a rolled-back refusal (or failed), or ("outcome_unknown", result_dict)
+    so an interrupted card never falsely claims rollback or success.
+    """
+    if not H._has_table(c, "idempotency"):
+        return (
+            "outcome_unknown",
+            {
+                "status_code": 0,
+                "error": "The outcome could not be confirmed after an interruption. Check the target before retrying.",
+                "outcome_unknown": True,
+            },
+        )
+    aid, owner, path = row["id"], row["owner"], row["path"]
+    if path == BATCH_PATH:
+        try:
+            steps = (json.loads(row["body"] or "{}") or {}).get("actions") or []
+        except ValueError:
+            steps = []
+        if not steps:
+            return (
+                "outcome_unknown",
+                {
+                    "status_code": 0,
+                    "error": "The outcome could not be confirmed after an interruption. Check the target before retrying.",
+                    "outcome_unknown": True,
+                },
+            )
+        prior_items = observed_items
+        if prior_items is None:
+            try:
+                prior_items = (json.loads(row.get("result") or "{}") or {}).get("items") or []
+            except ValueError:
+                prior_items = []
+        items, completed_steps, failed_steps, unknown_steps = [], [], [], []
+        for i, step in enumerate(steps):
+            step_path = str((step or {}).get("path") or "")
+            prior = prior_items[i] if i < len(prior_items) and isinstance(prior_items[i], dict) else None
+            rec = c.execute(
+                "SELECT response, request_hash, created_at FROM idempotency "
+                "WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+                (owner, step_path, f"assistant-{aid}-{i}"),
+            ).fetchone()
+            rec_state, rec_item = _classify_receipt(rec, step_path)
+            if rec_state == "done":
+                items.append(rec_item)
+                completed_steps.append(i)
+            elif rec_state == "failed":
+                items.append(rec_item)
+                failed_steps.append(i)
+            elif prior and not prior.get("outcome_unknown") and int(prior.get("status_code") or 0) > 0:
+                items.append(prior)
+                if prior.get("error"):
+                    failed_steps.append(i)
+                else:
+                    completed_steps.append(i)
+            else:
+                unknown_steps.append(i)
+                items.append(
+                    prior
+                    if prior
+                    else {"path": step_path, "status_code": 0, "error": "Outcome unknown", "outcome_unknown": True}
+                )
+        if not unknown_steps:
+            failed = [item for item in items if item.get("error")]
+            ok = len(completed_steps) > 0
+            return (
+                "done" if ok else "failed",
+                {
+                    "status_code": int(failed[0].get("status_code") or 409) if failed and not ok else 200,
+                    "error": (
+                        f"{len(failed)} of {len(items)} did not go through: "
+                        + "; ".join(str(item["error"]) for item in failed)
+                    )[:300]
+                    if failed
+                    else None,
+                    "recovered": True,
+                    "items": items,
+                    "completed_steps": completed_steps,
+                    "failed_steps": failed_steps,
+                },
+            )
+        return (
+            "outcome_unknown",
+            {
+                "status_code": 0,
+                "error": "Some or all batch steps did not settle cleanly. Check targets before retrying.",
+                "outcome_unknown": True,
+                "items": items,
+                "completed_steps": completed_steps,
+                "failed_steps": failed_steps,
+                "unknown_steps": unknown_steps,
+            },
+        )
+    rec = c.execute(
+        "SELECT response, request_hash, created_at FROM idempotency "
+        "WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+        (owner, path, "assistant-" + aid),
+    ).fetchone()
+    rec_state, rec_item = _classify_receipt(rec, path)
+    if rec_state == "done":
+        return "done", {"status_code": 200, "error": None, "recovered": True}
+    if rec_state == "failed" and rec_item:
+        return "failed", {
+            "status_code": rec_item["status_code"],
+            "error": rec_item["error"],
+            "recovered": True,
+        }
+    return (
+        "outcome_unknown",
+        {
+            "status_code": 0,
+            "error": "The outcome could not be confirmed after an interruption. Check the target before retrying.",
+            "outcome_unknown": True,
+        },
+    )
+
+
+def _check_target_revision(c, settings, method, path, body):
+    """Verify the target's live revision right before Confirm-card execution when the card carries a revision guard.
+
+    Returns (status_code, detail) on mismatch, else None.
+    """
+    if not isinstance(body, dict) or not path:
+        return None
+    if method == "POST" and (m := re.fullmatch(r"/api/v2/tasks/([^/]+)(?:/(?:move|owner|done))?", path)):
+        if body.get("version") is not None:
+            task = H.task(c, m.group(1))
+            if task and int(task["version"]) != int(body["version"]):
+                return 409, "That task changed since this card was proposed; ask again"
+        return None
+    expected = body.get("expected_revision")
+    if expected is None:
+        return None
+    try:
+        expected_int = int(expected)
+    except (TypeError, ValueError):
+        return None
+    if method == "POST" and path == "/api/v2/access/owner":
+        from . import access as Access
+
+        if int(Access.load_owner(c, settings)["revision"]) != expected_int:
+            return 409, "Ownership settings changed since this card was proposed; ask again"
+    elif method == "PUT" and path == "/api/v2/access/allow":
+        from . import access as Access
+
+        if int(Access.load_access(c, settings)["revision"]) != expected_int:
+            return 409, "Sign-in allow list changed since this card was proposed; ask again"
+    elif method == "PUT" and path == "/api/v2/providers/gateway":
+        from . import gateway_connection
+
+        if int(gateway_connection.revision(c)) != expected_int:
+            return 409, "Gateway settings changed since this card was proposed; ask again"
+    elif method == "POST" and (m := re.fullmatch(r"/api/v2/webhooks/([^/]+)/update", path)):
+        row = c.execute("SELECT revision FROM webhooks WHERE id=? AND deleted_at IS NULL", (m.group(1),)).fetchone()
+        if row and int(row["revision"]) != expected_int:
+            return 409, "That webhook changed since this card was proposed; ask again"
+    elif method == "PUT" and path == "/api/v2/providers":
+        from . import providers as providers_mod
+
+        if int(providers_mod.load(c, settings).get("revision") or 0) != expected_int:
+            return 409, "AI provider settings changed since this card was proposed; ask again"
+    elif m := re.fullmatch(r"/api/v2/bots/([^/]+)(?:/.*)?", path):
+        resolved = H.resolve_bot(c, m.group(1))
+        bid = resolved["id"] if resolved else m.group(1)
+        row = c.execute("SELECT revision FROM bot_config WHERE bot=?", (bid,)).fetchone()
+        if row and int(row["revision"]) != expected_int:
+            return 409, "That bot changed since this card was proposed; ask again"
+    return None
+
+
+def _precheck_single(c, auth, settings, live_who, method, path, body):
+    from . import agent_ops_act, settings_catalog
+
+    if path == "/api/v2/seats/batch" and live_who.role != "owner":
+        return "authority", 403, "Only the owner may confirm a chart-model re-org"
+    if agent_ops_act.owner_only(method, path, body) and live_who.role != "owner":
+        return "authority", 403, "Only the owner can confirm this change"
+    if agent_ops_act.admin_only(method, path) and live_who.role != "owner" and not auth.bot_admin(live_who):
+        return "authority", 403, "Only the owner or an admin can confirm this change"
+    said = settings_catalog.raw_refusal(c, auth, live_who, method, path, body, settings.public_url)
+    if said:
+        return "authority", 403, said["fix"]
+    rev_err = _check_target_revision(c, settings, method, path, body)
+    if rev_err:
+        return "revision", rev_err[0], rev_err[1]
+    return None
+
+
+def _precheck_authority_and_revision(c, auth, settings, who, method, path, body):
+    """Atomically recheck live caller authority and target revision under the claim write lock.
+
+    Returns (reason, status_code, detail) if the card must be invalidated, else None.
+    """
+    try:
+        live_who = auth.fresh_identity(c, who)
+    except Problem as exc:
+        return "authority", exc.status, exc.detail
+    if path == BATCH_PATH:
+        steps = (body or {}).get("actions") if isinstance(body, dict) else ()
+        for step in steps or ():
+            if not isinstance(step, dict):
+                continue
+            sm = str(step.get("method") or "POST")
+            sp = normalize_path(step.get("path"))
+            sb = step.get("body") or {}
+            if err := _precheck_single(c, auth, settings, live_who, sm, sp, sb):
+                return err
+        return None
+    return _precheck_single(c, auth, settings, live_who, method, path, body)
+
+
 def _expiring(c):
     return c.execute(
         "SELECT 1 FROM assistant_actions WHERE status='running' AND running_since<? LIMIT 1",
@@ -2701,16 +2790,32 @@ def _expiring(c):
 
 
 def _expire(c):
-    """A confirm that never settled (a restart, a dropped connection) fails after two minutes."""
-    c.execute(
-        "UPDATE assistant_actions SET status='failed', decided_at=?, confirm_hash=NULL, result=? "
-        "WHERE status='running' AND running_since<?",
-        (
-            H.now(),
-            json.dumps({"status_code": 0, "error": "It did not finish; ask again"}),
-            H.shift(H.now(), seconds=-RUNNING_TTL_S),
-        ),
-    )
+    """A confirm that never settled (a restart, a dropped connection) is never guessed as rolled back:
+    check idempotency receipts first (`done`/`failed`), otherwise mark `outcome_unknown`."""
+    cutoff = H.shift(H.now(), seconds=-RUNNING_TTL_S)
+    rows = c.execute("SELECT * FROM assistant_actions WHERE status='running' AND running_since<?", (cutoff,)).fetchall()
+    now = H.now()
+    for r in rows:
+        row = dict(r)
+        resolved_status, result = _receipt_outcome(c, row)
+        cur = c.execute(
+            "UPDATE assistant_actions SET status=?, decided_at=?, confirm_hash=NULL, result=? "
+            "WHERE id=? AND status='running'",
+            (resolved_status, now, json.dumps(result), row["id"]),
+        )
+        if cur.rowcount == 1:
+            event_name = (
+                "assistant.action.reconciled"
+                if resolved_status in ("done", "failed")
+                else "assistant.action.outcome_unknown"
+            )
+            H.event(
+                c,
+                row["owner"],
+                event_name,
+                row["id"],
+                {"resolved_to": resolved_status, "via": "timeout_reconcile"},
+            )
 
 
 def _load(c, who, aid):
@@ -2727,15 +2832,40 @@ def _load(c, who, aid):
 def action_show(request: Request, aid: str, deps: Injected):
     who = _person(request, _settings(request))
     with deps.store.read() as c:
+        if not _expiring(c):
+            return {"action": action_view(_load(c, who, aid), c)}
+    with deps.store.transaction() as c:
+        _expire(c)
+    with deps.store.read() as c:
         return {"action": action_view(_load(c, who, aid), c)}
 
 
-def _settle(store: "Store", settings: "Settings", aid, who, status, result, note):
+def _settle(store: "Store", settings: "Settings", aid, who, status, result, note, confirm_hash=None):
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-        c.execute(
-            "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL WHERE id=?",
-            (status, H.now(), json.dumps(result), aid),
-        )
+        row = _load(c, who, aid)
+        if status == "outcome_unknown":
+            observed_items = result.get("items") if isinstance(result, dict) else None
+            status, result = _receipt_outcome(c, row, observed_items=observed_items)
+            if status == "done":
+                note = "Done: " + row["summary"] + (". " + str(result["error"]) if result.get("error") else "")
+            elif status == "failed":
+                note = "That did not go through: " + str(result.get("error") or "Refused")[:300]
+        if confirm_hash is not None:
+            cur = c.execute(
+                "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL "
+                "WHERE id=? AND owner=? AND status='running' AND confirm_hash=?",
+                (status, H.now(), json.dumps(result), aid, who.actor, confirm_hash),
+            )
+            if cur.rowcount != 1:
+                return {"action": action_view(_load(c, who, aid), c)}
+        else:
+            c.execute(
+                "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL "
+                "WHERE id=? AND owner=? AND status='running'",
+                (status, H.now(), json.dumps(result), aid, who.actor),
+            )
+        if status == "outcome_unknown":
+            H.event(c, who.actor, "assistant.action.outcome_unknown", aid, {"via": "interrupted_confirm"})
         row = _load(c, who, aid)
         room = H.conversation(c, row["conversation_id"]) if row["conversation_id"] else None
         if room and note:
@@ -2765,7 +2895,13 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
         row = _load(c, who, aid)
         if row["status"] != "pending":
             raise Problem("state", "This proposal is already " + row["status"], 409)
-        c.execute("UPDATE assistant_actions SET status='canceled', decided_at=? WHERE id=?", (H.now(), aid))
+        cur = c.execute(
+            "UPDATE assistant_actions SET status='canceled', decided_at=? WHERE id=? AND owner=? AND status='pending'",
+            (H.now(), aid, who.actor),
+        )
+        if cur.rowcount != 1:
+            latest = _load(c, who, aid)
+            raise Problem("state", "This proposal is already " + latest["status"], 409)
         _needs_moved(c, who.actor)
         H.event(c, who.actor, "assistant.action.canceled", aid, {})
         return {"action": action_view(_load(c, who, aid), c)}
@@ -2803,7 +2939,13 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
             else (H.resolve_bot(c, who.actor.removeprefix("bot:")) or {}).get("display_name")
             or who.actor.removeprefix("bot:")
         )
-        c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), aid))
+        cur = c.execute(
+            "UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=? AND status='pending'",
+            (H.now(), aid),
+        )
+        if cur.rowcount != 1:
+            latest = c.execute("SELECT status FROM assistant_actions WHERE id=?", (aid,)).fetchone()
+            raise Problem("state", "This proposal is already " + (latest["status"] if latest else "gone"), 409)
         _needs_moved(c, row["owner"])
         H.event(
             c,
@@ -2833,6 +2975,129 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
         }
 
     return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/assistant/actions/{aid}/reconcile",
+    **api_v2(
+        "Assistant",
+        "reconcileAssistantAction",
+        "Reconcile a Confirm card whose execution was interrupted (`outcome_unknown`): checks idempotency receipts without guessing or double-executing",
+    ),
+)
+def action_reconcile(request: Request, aid: str, deps: Injected, body: M.AssistantReconcile | None = None):
+    """Explicit recovery path for a Confirm card left in `outcome_unknown` (or stale `running`):
+    inspects idempotency receipts first (`done` if committed), never guesses rollback, and only marks `failed`
+    when the owner explicitly acknowledges after verifying target state."""
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+    if who.via_token:
+        raise Problem("forbidden", "Reconcile in " + settings.app_name + " itself, with your own click", 403)
+    resolution = body.resolution if body else "check"
+
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        who = deps.auth.fresh_identity(c, who)
+        _expire(c)
+        row = _load(c, who, aid)
+        if row["status"] == "running":
+            if resolution in ("acknowledge_failed", "acknowledge_done"):
+                raise Problem(
+                    "state",
+                    "This proposal is still running; wait for it to finish or expire before marking its outcome",
+                    409,
+                )
+            return {"action": action_view(row, c), "outcome": "running", "recovered": False}
+        if row["status"] == "outcome_unknown":
+            resolved_status, result = _receipt_outcome(c, row)
+            if resolved_status in ("done", "failed"):
+                cur = c.execute(
+                    "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL "
+                    "WHERE id=? AND owner=? AND status='outcome_unknown'",
+                    (resolved_status, H.now(), json.dumps(result), aid, who.actor),
+                )
+                if cur.rowcount == 1:
+                    H.event(
+                        c,
+                        who.actor,
+                        "assistant.action.reconciled",
+                        aid,
+                        {"resolved_to": resolved_status, "via": "idempotency_receipt"},
+                    )
+                return {
+                    "action": action_view(_load(c, who, aid), c),
+                    "outcome": resolved_status,
+                    "recovered": True,
+                }
+            if resolution == "acknowledge_done":
+                ack_result = {
+                    "status_code": 200,
+                    "error": None,
+                    "acknowledged_by": who.actor,
+                    "acknowledged_done": True,
+                    **(
+                        {
+                            k: result[k]
+                            for k in ("items", "completed_steps", "failed_steps", "unknown_steps")
+                            if k in result
+                        }
+                        if isinstance(result, dict)
+                        else {}
+                    ),
+                }
+                cur = c.execute(
+                    "UPDATE assistant_actions SET status='done', decided_at=?, result=?, confirm_hash=NULL "
+                    "WHERE id=? AND owner=? AND status='outcome_unknown'",
+                    (H.now(), json.dumps(ack_result), aid, who.actor),
+                )
+                if cur.rowcount == 1:
+                    H.event(
+                        c,
+                        who.actor,
+                        "assistant.action.reconciled",
+                        aid,
+                        {"resolved_to": "done", "via": "owner_acknowledged"},
+                    )
+                return {"action": action_view(_load(c, who, aid), c), "outcome": "done", "recovered": False}
+            if resolution == "acknowledge_failed":
+                ack_result = {
+                    "status_code": 0,
+                    "error": "Owner acknowledged after outcome_unknown verification",
+                    "acknowledged_by": who.actor,
+                    **(
+                        {
+                            k: result[k]
+                            for k in ("items", "completed_steps", "failed_steps", "unknown_steps")
+                            if k in result
+                        }
+                        if isinstance(result, dict)
+                        else {}
+                    ),
+                }
+                cur = c.execute(
+                    "UPDATE assistant_actions SET status='failed', decided_at=?, result=?, confirm_hash=NULL "
+                    "WHERE id=? AND owner=? AND status='outcome_unknown'",
+                    (H.now(), json.dumps(ack_result), aid, who.actor),
+                )
+                if cur.rowcount == 1:
+                    H.event(
+                        c,
+                        who.actor,
+                        "assistant.action.reconciled",
+                        aid,
+                        {"resolved_to": "failed", "via": "owner_acknowledged"},
+                    )
+                return {"action": action_view(_load(c, who, aid), c), "outcome": "failed", "recovered": False}
+            c.execute(
+                "UPDATE assistant_actions SET result=? WHERE id=? AND owner=? AND status='outcome_unknown'",
+                (json.dumps(result), aid, who.actor),
+            )
+            return {
+                "action": action_view(_load(c, who, aid), c),
+                "outcome": "outcome_unknown",
+                "recovered": False,
+                "detail": "No completed receipt was found; verify target state before acknowledging or proposing again.",
+            }
+        return {"action": action_view(row, c), "outcome": row["status"], "recovered": False}
 
 
 @router.get(
@@ -2888,40 +3153,39 @@ def proposals(request: Request, deps: Injected, proposer: str = "", owner: str =
     ),
 )
 async def action_confirm(request: Request, aid: str, deps: Injected, body: M.AssistantConfirm | None = None):
-    store, settings = deps.store, _settings(request)
+    store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
     if who.via_token:
         raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
     secret = secrets.token_urlsafe(24)
+    confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
             _expire(c)
             row = _load(c, who, aid)
+            if row["status"] == "outcome_unknown":
+                raise Problem(
+                    "outcome_unknown",
+                    "This proposal's outcome is unknown after an interruption; reconcile it before trying again",
+                    409,
+                )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
-            if row["created_at"] < H.shift(H.now(), hours=-CONFIRM_TTL_H):
-                # Recorded here, raised after the transaction commits (raising inside it rolls it back).
-                c.execute("UPDATE assistant_actions SET status='expired', decided_at=? WHERE id=?", (H.now(), aid))
-                return None
+            now = H.now()
+            if row["created_at"] < H.shift(now, hours=-CONFIRM_TTL_H):
+                # Recorded here via CAS, raised after the transaction commits (raising inside it rolls it back).
+                c.execute(
+                    "UPDATE assistant_actions SET status='expired', decided_at=? "
+                    "WHERE id=? AND owner=? AND status='pending'",
+                    (now, aid, who.actor),
+                )
+                _needs_moved(c, who.actor)
+                return ("expired", 409, "This proposal is more than a day old; ask again")
             if drop or str(row.get("proposer") or "").startswith("page:"):
                 # A page card names only the rows it runs, dropped or not, and stops offering drops.
                 keep_rows(c, row, drop)
-            # Only the run that holds this secret (the in-process call below) is "confirmed".
-            c.execute(
-                "UPDATE assistant_actions SET status='running', decided_at=?, running_since=?, "
-                "confirm_hash=? WHERE id=?",
-                (H.now(), H.now(), digest(secret), aid),
-            )
-            _needs_moved(c, who.actor)
-            H.event(
-                c,
-                who.actor,
-                "assistant.action.confirmed",
-                aid,
-                {"summary": row["summary"][:200], "method": row["method"], "path": row["path"]},
-            )
             # A card stored before its task change was made runnable (`runnable`) still runs, read as it is now.
             sent = json.loads(row["body"] or "{}")
             path = row["path"]
@@ -2929,15 +3193,97 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 sent = {"actions": [runnable_step(c, s) if isinstance(s, dict) else s for s in sent["actions"]]}
             else:
                 path, sent = runnable(c, row["method"], path, sent)
-            # Stored as it runs: the route checks the call against the card it was confirmed from.
-            c.execute("UPDATE assistant_actions SET path=?, body=? WHERE id=?", (path, json.dumps(sent), aid))
-            return {**row, "path": path, "body": json.dumps(sent)}
+            # Atomic live caller authority + target revision check right before claiming the card.
+            invalid = _precheck_authority_and_revision(c, auth, settings, who, row["method"], path, sent)
+            if invalid:
+                reason, status_code, detail = invalid
+                inv_result = {"status_code": status_code, "error": detail, "reason": reason}
+                cur = c.execute(
+                    "UPDATE assistant_actions SET status='invalidated', decided_at=?, result=?, confirm_hash=NULL "
+                    "WHERE id=? AND owner=? AND status='pending'",
+                    (now, json.dumps(inv_result), aid, who.actor),
+                )
+                if cur.rowcount != 1:
+                    latest = _load(c, who, aid)
+                    raise Problem("state", "This proposal is already " + latest["status"], 409)
+                _needs_moved(c, who.actor)
+                H.event(
+                    c,
+                    who.actor,
+                    "assistant.action.invalidated",
+                    aid,
+                    {"reason": reason, "status_code": status_code, "detail": detail[:200]},
+                )
+                return ("invalidated", status_code, detail, reason)
+            # Atomic CAS claim (`pending -> running`): at most one tap can win; only the run holding `secret` is confirmed.
+            cur = c.execute(
+                "UPDATE assistant_actions SET status='running', decided_at=?, running_since=?, "
+                "confirm_hash=?, path=?, body=? WHERE id=? AND owner=? AND status='pending'",
+                (now, now, confirm_hash, path, json.dumps(sent), aid, who.actor),
+            )
+            if cur.rowcount != 1:
+                latest = _load(c, who, aid)
+                raise Problem("state", "This proposal is already " + latest["status"], 409)
+            _needs_moved(c, who.actor)
+            proposer = row.get("proposer") or "assistant"
+            confirm_origin = H.make_delegation_origin(
+                principal=who.actor,
+                delegate=("bot:" + proposer) if not str(proposer).startswith(("bot:", "page:")) else str(proposer),
+                via=proposer if proposer in ("assistant", "botops") else "page_chat",
+                kind="confirm_card",
+                cited=aid,
+                confirmed=True,
+            )
+            H.event(
+                c,
+                who.actor,
+                "assistant.action.confirmed",
+                aid,
+                {
+                    "summary": row["summary"][:200],
+                    "method": row["method"],
+                    "path": path,
+                    "delegation_origin": confirm_origin,
+                },
+            )
+            return ("claimed", {**row, "path": path, "body": json.dumps(sent)})
 
-    row = await asyncio.to_thread(claim)
-    if row is None:
-        raise Problem("expired", "This proposal is more than a day old; ask again", 409)
-    ok, result = False, {"status_code": 0, "error": "It did not finish; ask again"}
+    claim_task = asyncio.create_task(asyncio.to_thread(claim))
+    try:
+        claimed = await asyncio.shield(claim_task)
+    except asyncio.CancelledError:
+        try:
+            done_claim = await asyncio.shield(claim_task)
+        except (Problem, sqlite3.Error, OSError, RuntimeError, ValueError, KeyError):
+            done_claim = None
+        if isinstance(done_claim, tuple) and done_claim[0] == "claimed":
+            await asyncio.shield(
+                asyncio.to_thread(
+                    _settle,
+                    store,
+                    settings,
+                    aid,
+                    who,
+                    "failed",
+                    {"status_code": 0, "error": "Canceled before dispatch"},
+                    "Canceled before dispatch.",
+                    confirm_hash,
+                )
+            )
+        raise
+    if claimed[0] == "expired":
+        raise Problem("expired", claimed[2], claimed[1])
+    if claimed[0] == "invalidated":
+        code = "version_conflict" if claimed[3] == "revision" else "invalidated"
+        raise Problem(code, claimed[2], claimed[1])
+    row = claimed[1]
+
+    settle_status = "failed"
+    result = {"status_code": 0, "error": "It did not finish; ask again"}
     shown = None
+    dispatched = False
+    settled = False
+    out = None
     try:
         path = normalize_path(row["path"])
         if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
@@ -2950,45 +3296,112 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
         if path == BATCH_PATH:
             # Each step through its own route, as the person; one that fails is reported and the rest still run.
             items = []
+            ambiguous = False
             for i, step in enumerate(batch_steps(sent, row.get("proposer") or "assistant")):
+                dispatched = True
                 try:
                     response = await api.call(
-                        step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}"
+                        step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}", step=i
                     )
-                    items.append({"path": step["path"], **outcome(response)})
+                    step_out = outcome(response)
+                    if response.status_code >= 500:
+                        ambiguous = True
+                        items.append(
+                            {
+                                "path": step["path"],
+                                "status_code": response.status_code,
+                                "error": "Outcome unknown: "
+                                + str(step_out["error"] or f"HTTP {response.status_code}")[:200],
+                                "outcome_unknown": True,
+                            }
+                        )
+                    else:
+                        items.append({"path": step["path"], **step_out})
                 except httpx.HTTPError as exc:
+                    ambiguous = True
                     items.append(
-                        {"path": step["path"], "status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
+                        {
+                            "path": step["path"],
+                            "status_code": 0,
+                            "error": "Outcome unknown: " + str(exc)[:200],
+                            "outcome_unknown": True,
+                        }
                     )
-            failed = [item for item in items if item["error"]]
-            ok = len(failed) < len(items)
-            result = {
-                "status_code": failed[0]["status_code"] if failed and not ok else 200,
-                "error": (
-                    f"{len(failed)} of {len(items)} did not go through: " + "; ".join(item["error"] for item in failed)
-                )[:300]
-                if failed
-                else None,
-                "items": items,
-            }
+            if ambiguous:
+                settle_status = "outcome_unknown"
+                result = {
+                    "status_code": 0,
+                    "error": "One or more batch steps were interrupted before settling; check targets before retrying.",
+                    "outcome_unknown": True,
+                    "items": items,
+                }
+            else:
+                failed = [item for item in items if item["error"]]
+                ok = len(failed) < len(items)
+                settle_status = "done" if ok else "failed"
+                result = {
+                    "status_code": failed[0]["status_code"] if failed and not ok else 200,
+                    "error": (
+                        f"{len(failed)} of {len(items)} did not go through: "
+                        + "; ".join(str(item["error"]) for item in failed)
+                    )[:300]
+                    if failed
+                    else None,
+                    "items": items,
+                }
         else:
+            dispatched = True
             response = await api.call(row["method"], path, body=sent, key="assistant-" + aid)
             result = outcome(response)
-            ok = result["error"] is None
-            if ok and path in SHOWN_ONCE:
-                shown = shown_once(response, SHOWN_ONCE[path])
+            if response.status_code >= 500:
+                settle_status = "outcome_unknown"
+                result = {**result, "outcome_unknown": True}
+            else:
+                ok = result["error"] is None
+                settle_status = "done" if ok else "failed"
+                if ok and path in SHOWN_ONCE:
+                    shown = shown_once(response, SHOWN_ONCE[path])
     except Problem as exc:
+        settle_status = "outcome_unknown" if dispatched else "failed"
         result = {"status_code": exc.status, "error": exc.detail[:300]}
-    except httpx.HTTPError as exc:
-        result = {"status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
+    except (httpx.HTTPError, asyncio.CancelledError, Exception) as exc:
+        if dispatched:
+            settle_status = "outcome_unknown"
+            result = {
+                "status_code": 0,
+                "error": "The outcome could not be confirmed after an interruption. Check the target before retrying.",
+                "outcome_unknown": True,
+            }
+        else:
+            settle_status = "failed"
+            result = {"status_code": 0, "error": "It could not be sent: " + str(exc)[:200]}
+        if isinstance(exc, asyncio.CancelledError):
+            settled = True
+            await asyncio.shield(
+                asyncio.to_thread(
+                    _settle,
+                    store,
+                    settings,
+                    aid,
+                    who,
+                    "outcome_unknown" if dispatched else "failed",
+                    result,
+                    "The outcome could not be confirmed after an interruption. Check the target before retrying.",
+                    confirm_hash,
+                )
+            )
+            raise
     finally:
-        note = (
-            ("Done: " + row["summary"] + (". " + result["error"] if result.get("error") else ""))
-            if ok
-            else ("That did not go through: " + str(result["error"])[:300])
-        )
-        # Off the event loop; the thread finishes the write even if the client went away.
-        out = await asyncio.to_thread(_settle, store, settings, aid, who, "done" if ok else "failed", result, note)
+        if not settled:
+            if settle_status == "done":
+                note = "Done: " + row["summary"] + (". " + str(result["error"]) if result.get("error") else "")
+            elif settle_status == "outcome_unknown":
+                note = "The outcome could not be confirmed after an interruption. Check the target before retrying."
+            else:
+                note = "That did not go through: " + str(result["error"])[:300]
+            # Off the event loop; the thread finishes the write even if the client went away.
+            out = await asyncio.to_thread(_settle, store, settings, aid, who, settle_status, result, note, confirm_hash)
+    assert out is not None
     # A one-time value (a computer's code) goes to the person who tapped, in this answer only: never stored on the
     # card, in its result or in the chat, where the bot that proposed it could read it.
     return {**out, "shown_once": shown} if shown else out

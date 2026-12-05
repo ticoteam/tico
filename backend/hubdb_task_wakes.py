@@ -29,7 +29,6 @@ is_human = _core.is_human
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
-    "tasks_only",
     "parked_bots",
     "setup_hold",
     "_session_lanes",
@@ -51,22 +50,6 @@ def _H() -> Any:
     from . import hubdb
 
     return hubdb
-
-
-def tasks_only(conn: Any, actor: Any):
-    """Whether this bot is set to `bot_contact: tasks`: work arrives as a task and nothing else.
-
-    Everything gated on this is opt-in per bot, so a fleet that has not asked for it keeps the
-    behaviour `policies/handoffs.md` describes.
-    """
-    H = _H()
-    if not is_bot(actor) or not H._has_table(conn, "bot_config"):
-        return False
-    row = H._one(conn, H.BS.ONE_SQL, (actor_id(actor),))
-    if not row or not row.get("config"):
-        return False
-    config: dict[str, Any] = H._json(row["config"], {}) or {}
-    return config.get("bot_contact") == "tasks"
 
 
 def parked_bots(conn: Any) -> set[str]:
@@ -289,7 +272,7 @@ def _wake(
     woken for it, whatever it opted into.
     """
     H = _H()
-    if quiet_bots and (quiet or tasks_only(conn, target)):
+    if quiet_bots and quiet:
         refs = {**(refs or {}), "quiet": True}
     if (
         is_bot(target)

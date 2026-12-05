@@ -18,7 +18,10 @@ def _manager(api, kind):
             p['reports_to'] = ''
         roster['org_groups'] = {'product': {'name': 'Product', 'reports_to': 'ben'}}
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(roster),))
-        c.execute("UPDATE humans SET teams='[\"sales\"]' WHERE id='ben'")  # not a mover
+        c.execute(
+            "INSERT OR REPLACE INTO registry_metadata VALUES('access',?)", (json.dumps({"admins": []}),)
+        )  # Ben is not an Admin/mover
+        c.execute("UPDATE humans SET teams='[\"sales\"]' WHERE id='ben'")
         c.execute("UPDATE bot_config SET reports_to='cpo' WHERE bot='ops'")
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='cpo'")
         c.execute("UPDATE bot_config SET reports_to='human:priya' WHERE bot='cmo'")
@@ -176,9 +179,8 @@ def _manager_comment_wakes_owner_without_mention(api, bot_manager):
         c.execute("INSERT INTO bot_config(bot,reports_to,owner_id) VALUES('middle','cpo','ana')")
         BS.write(c, 'middle', {})
         c.execute("UPDATE bot_config SET reports_to='middle' WHERE bot='ops'")
-        config = BS.read(c, 'ops')
-        config['bot_contact'] = 'tasks'
-        BS.write(c, 'ops', config)
+    r = api.put("/api/v2/reach/settings/bot:ops", json={"replies_only": True}, headers=headers())
+    assert r.status_code == 200, r.text
     result = post(
         api, 'tasks/' + task['id'] + '/comments', {'text': 'Please continue the work.', 'to': 'bot:ops'}, token=token
     )

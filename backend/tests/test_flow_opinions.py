@@ -253,9 +253,8 @@ def test_each_attempt_is_metered_and_over_the_cap_is_none_with_no_call(api, monk
             (
                 json.dumps(
                     {
-                        "monthly_cap_usd": round(
-                            (sum(s["cost_usd"] for s in spend(api)) + 0.000001) / judge.NON_GATE_SPEND_SHARE, 6
-                        )
+                        "monthly_cap_usd": (sum(s["cost_usd"] for s in spend(api)) + 0.000001)
+                        / judge.NON_GATE_SPEND_SHARE
                     }
                 ),
             ),

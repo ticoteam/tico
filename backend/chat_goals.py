@@ -346,7 +346,9 @@ def access(c, auth, who, cid):
     bot, supported, _ = capabilities(c, auth, conv)
     if bot:
         auth.require_write(c, who, bot)
-        auth.require_bot_contact(c, who, "bot:" + bot, cid, conv.get("task_id"), kind="message")
+        from . import reach
+
+        reach.check(c, who, "bot:" + bot, "chat", task_id=conv.get("task_id"), conversation_id=cid)
     if not supported:
         raise Problem("goal_unsupported", "This bot's harness doesn't support goals", 409)
     if conv.get("closed_at"):

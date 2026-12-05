@@ -476,25 +476,6 @@ def core(
         # A subtask for a person under a private task with no person on it, filed by the bot that owns it, makes them
         # its reader.
         reach_to = privacy.reach_for(c, source, owner, H.task(c, parent_id) if parent_id else None)
-        if not found:
-            auth.require_bot_contact(c, who, owner, task_id=parent_id, kind="task")
-        # A subtask is the shape that parks the filer as `waiting` and makes it care when the
-        # other one finishes. A bot set to `tasks` has opted out of that on both sides: it does
-        # not wait, and its own completions are quiet, so parking on one would wait for ever.
-        # Every other bot keeps the handoff flow in `policies/handoffs.md`.
-        if (
-            parent_id
-            and who.role == "bot"
-            and owner != who.actor
-            and str(owner).startswith("bot:")
-            and (H.tasks_only(c, who.actor) or H.tasks_only(c, owner))
-        ):
-            raise Problem(
-                "subtask",
-                "A bot set to tasks-only files work flat: give it its own "
-                "task without a parent, and do not wait for it.",
-                422,
-            )
         if parent_id:
             auth.task(c, who, parent_id)
         check, unchecked = None, None
@@ -765,6 +746,19 @@ def core(
             request_id = (H.DELEGATION.get() or {}).get("cited") or None
         if H.is_human(who.actor) and (request_id or inherited_request):
             c.execute("UPDATE tasks SET request_id=? WHERE id=?", (inherited_request or request_id, row["id"]))
+        origin = H.DELEGATION_ORIGIN.get()
+        if not origin and asked_agent_ops:
+            origin = H.make_delegation_origin(
+                principal=who.actor,
+                delegate=who.task_actor or ("bot:" + settings.assistant_bot),
+                via="assistant",
+                kind="assistant",
+                cited=str(asked_agent_ops.get("cited") or ""),
+                attempt_id=who.attempt_id or "",
+                confirmed=False,
+            )
+        if origin:
+            c.execute("UPDATE tasks SET delegation_origin=? WHERE id=?", (json.dumps(origin), row["id"]))
         for url in body.links:
             H.task_link(c, who.actor, row["id"], url, mover=True, plain_when_unsure=True)
         if primary:

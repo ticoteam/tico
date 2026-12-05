@@ -119,7 +119,12 @@ class SettingsAdmin:
         if who.role == "owner" or self.auth.bot_admin(who):
             return
         pid = H.actor_id(who.actor)
-        if who.role != "human" or not Access.can_create_bots(P.person(pid, self._roster(c)), "member"):
+        from . import team_rules
+
+        members_allowed = team_rules.load(c)["members_add_bots_and_keys"]
+        if who.role != "human" or not Access.can_create_bots(
+            P.person(pid, self._roster(c)), "member", members_allowed=members_allowed
+        ):
             raise Problem("forbidden", "You may not add bots. Ask an owner or an admin to let you", 403)
         limit = Access.load_access(c, self.settings)["member_bot_limit"]
         have = self.counted_bots(c, who.actor)
@@ -291,6 +296,9 @@ class SettingsAdmin:
             return
         if not H.bot(c, parent):
             raise Problem("not_found", "Reports-to bot was not found", 404)
+        parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (parent,)).fetchone()
+        if parent_access and BA.is_private_raw(parent_access["access"]):
+            raise Problem("private_manager", "A private bot cannot have direct reports", 422)
         seen, current = {bot}, parent
         while current:
             if current in seen:
@@ -314,7 +322,6 @@ class SettingsAdmin:
             "template": (_json(config["config"], {}) or {}).get("template") or "",
             "description": config["description"] or "",
             "reports_to": config["reports_to"],
-            "bot_contact": (_json(config["config"], {}) or {}).get("bot_contact") or "open",
             "private_tasks_default": H.private_tasks_default(c, "bot:" + bot),
             "status": row["state"],
             "repo": repo,
@@ -1044,6 +1051,7 @@ class SettingsAdmin:
 
     def _restored(self, c, who, bot, status):
         """The restore once its status is chosen: the bot's status back, its shared room and the event."""
+        BA.check_live_leaf_invariant(c, bot)
         self.update_bot(
             c, who, bot, M.BotDefinitionUpdate(status=status, expected_revision=self._config(c, bot)["revision"])
         )
@@ -1073,6 +1081,7 @@ class SettingsAdmin:
         )
 
     def ensure_activation(self, c, who, bot):
+        BA.check_live_leaf_invariant(c, bot)
         previous = H.bot(c, bot)["state"]
         c.execute("UPDATE bots SET state='active' WHERE id=?", (bot,))
         try:
@@ -1086,10 +1095,8 @@ class SettingsAdmin:
         if not branch and not repository_present(c, bot) and not self.computer_builds_repository(c, bot):
             raise Problem("repository_missing", "Its repository is not built yet. Ask Agent Ops to build it", 409)
 
-    # What Agent Ops' own run changes in another bot's definition (docs/permissions.md): its contact. Who it reports to,
-    # its repository, its status and its template stay with the people who manage it: `reports_to` makes a person its
-    # manager, and `repo` decides what the bot's token writes.
-    AGENT_OPS_OWN_DEFINITION = {"bot_contact"}
+    # Agent Ops' own run cannot edit another bot's definition fields directly; the people who manage it do.
+    AGENT_OPS_OWN_DEFINITION: frozenset[str] = frozenset()
 
     def update_bot(self, c, who, bot, body):
         asked = body.model_dump(exclude_unset=True, exclude={"expected_revision", "on_behalf_of"})
@@ -1209,7 +1216,6 @@ class SettingsAdmin:
                 "display_name": values["display_name"],
                 "description": values["description"],
                 "reports_to": values.get("reports_to"),
-                "bot_contact": values.get("bot_contact") or "open",
                 "private_tasks_default": values.get("private_tasks_default") is True,
                 "status": values["status"],
                 "repo": values["repo"],
@@ -1765,9 +1771,14 @@ class SettingsAdmin:
             H.event(c, who.actor, "settings.undo", bot, {"change": change_id, "field": change["field"]})
             return {"undone": True, "bot": bot, "field": change["field"], "revision": config["revision"] + 1}
         if change["field"] == "access":
-            c.execute(
-                "UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (BA.stored(BA.document(before)), bot)
-            )
+            restored_doc = BA.document(before)
+            if BA.is_private(restored_doc) and BA.has_reports(c, bot):
+                raise Problem(
+                    "private_has_reports",
+                    "A private bot cannot have direct reports; reparent its reports first",
+                    422,
+                )
+            c.execute("UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (BA.stored(restored_doc), bot))
             restored = self.snapshot(c, bot, "access")
             self.record(c, who.actor, bot, "access", after, restored)
             c.execute("UPDATE settings_changes SET undone_by=?,undone_at=? WHERE id=?", (who.actor, H.now(), change_id))
@@ -1959,6 +1970,12 @@ class SettingsAdmin:
                     (H.resolve_bot(c, ref) or {}).get("id", ref) for ref in asked[level].get("bots") or []
                 ]
         doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bot_roster(c)})
+        if BA.is_private(doc) and BA.has_reports(c, bot):
+            raise Problem(
+                "private_has_reports",
+                "A private bot cannot have direct reports; reparent its reports first",
+                422,
+            )
         before = self.snapshot(c, bot, "access")
         if before == doc:
             raise Problem("unchanged", "That is already who has access", 409)
@@ -2318,6 +2335,18 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         raise Problem("not_found", "Bot not found", 404)
     if successor and (successor == bot or not H.bot(c, successor) or H.bot(c, successor).get("state") == "archived"):
         raise Problem("not_found", "Successor bot not found", 404)
+    moving_reports = [
+        r["bot"]
+        for r in c.execute(
+            "SELECT bc.bot FROM bot_config bc JOIN bots b ON b.id=bc.bot "
+            "WHERE b.state<>'archived' AND (bc.reports_to=? OR bc.reports_to=?)",
+            (bot, "bot:" + bot),
+        ).fetchall()
+    ]
+    if successor and BA.is_private_bot(c, successor) and (moving_reports or BA.has_reports(c, bot)):
+        raise Problem(
+            "private_manager", "A Private bot cannot have direct reports; choose a non-Private successor", 422
+        )
     shared_bots.cascade_archive(c, actor, bot)
     ts, parent = H.now(), config["reports_to"]
     previous = H.bot(c, bot)["state"]
@@ -2325,9 +2354,10 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     declared.pop("branch_previous_status", None)
     declared["status"] = "archived"
     c.execute("UPDATE bots SET state='archived' WHERE id=?", (bot,))
-    from . import issue_sync, pages
+    from . import access_requests, issue_sync, pages
 
     pages.forget_audience_member(c, actor, "bots", bot)
+    access_requests.withdraw_for_bot(c, bot, actor=actor)
     BS.write(c, bot, declared, ts)
     c.execute(
         "UPDATE bot_config SET revision=revision+1,definition_updated_at=?,definition_updated_by=? WHERE bot=?",
@@ -2374,9 +2404,33 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
                 p[key] = None
     if (rooted and successor) or cleared:
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
-    for row in c.execute("SELECT bot FROM bot_config WHERE reports_to=?", (bot,)).fetchall():
-        if row["bot"] != successor or not rooted:
-            _set_parent(c, actor, row["bot"], successor or parent, ts)
+    fallback_parent = parent
+    if BA.is_private_bot(c, fallback_parent) or (successor and fallback_parent in (successor, "bot:" + successor)):
+        seen = {b for b in (bot, successor) if b}
+        cur = str(fallback_parent or "").strip()
+        fallback_parent = None
+        while cur:
+            if cur.startswith("human:"):
+                fallback_parent = cur
+                break
+            ref = cur[4:] if cur.startswith("bot:") else cur
+            if ref in seen:
+                break
+            seen.add(ref)
+            if not BA.is_private_bot(c, ref):
+                fallback_parent = ref
+                break
+            nxt = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (ref,)).fetchone()
+            cur = str((nxt["reports_to"] if nxt else "") or "").strip()
+    if successor and not rooted:
+        succ_row = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (successor,)).fetchone()
+        if succ_row and succ_row["reports_to"] in (bot, "bot:" + bot):
+            _set_parent(c, actor, successor, fallback_parent, ts)
+    for row in c.execute(
+        "SELECT bot FROM bot_config WHERE reports_to=? OR reports_to=?", (bot, "bot:" + bot)
+    ).fetchall():
+        if row["bot"] != successor:
+            _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
     heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
@@ -2449,6 +2503,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
 
 
 def _set_parent(c, actor, bot, parent, ts):
+    if BA.is_private_bot(c, parent):
+        raise Problem("private_manager", "A Private bot cannot have direct reports", 422)
     row = BS.one(c, bot)
     declared = _json(row["config"], {}) or {}
     declared["reports_to"] = parent

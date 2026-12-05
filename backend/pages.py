@@ -234,12 +234,72 @@ def access_reset(c):
     c.execute("INSERT INTO changes(topic,kind,ref,created_at) VALUES('tasks','bulk','page_access',?)", (H.now(),))
 
 
+def apply_audience(c, auth, who, row, value, *, files_svc=None, settle=True, attempt_ids=(), preserve_own=False):
+    """Canonical page-audience write: enforces in-person tap, bot anti-widening, and entity-memory guards; updates
+    pages.audience + own_permissions; revokes copied page counsel copies synchronously; logs page.access_changed;
+    touches linked task; resets access cache; and settles matching open page access requests when `settle` is True."""
+    if auth_mod.not_in_person(who, tap=True):
+        raise Problem("forbidden", "Changing page access requires confirmation", 403)
+    stored = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+    before, before_own = stored["audience"], int(stored["own_permissions"])
+    if who.role == "bot":
+        all_attempts = {*(str(a) for a in attempt_ids if a)}
+        if getattr(who, "attempt_id", ""):
+            all_attempts.add(str(who.attempt_id))
+        if value is None and before is not None:
+            before_aud = page_access.parse_stored_audience(before)
+            # Clearing `audience` to NULL persists only `audience=NULL, own_permissions=0` (never the
+            # editing run's unstored attempt), so predict readers from persisted container + stored versions only.
+            container_aud = page_access.effective_container_audience(c, row, include_versions=True)
+            if before_aud is not None and page_access.is_widening_beyond_audience(c, before_aud, container_aud):
+                raise Problem("forbidden", "A bot cannot widen a private page by resetting its access", 403)
+        if page_access.is_widening_beyond_container(c, row, value, attempt_ids=all_attempts, include_versions=True):
+            raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
+    if preserve_own:
+        next_own = 0 if value is None else before_own
+    else:
+        next_own = 0 if value is None else (1 if who.role in ("owner", "human") else before_own)
+    if before == value and before_own == next_own:
+        return
+    if (
+        page_access.is_restricted_audience(value)
+        and c.execute(
+            "SELECT 1 FROM page_links WHERE page_id=? AND role='memory' AND target LIKE 'entity:%' LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+    ):
+        raise Problem("conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409)
+    now = H.now()
+    c.execute(
+        "UPDATE pages SET audience=?,own_permissions=?,updated_at=? WHERE file_id=?",
+        (value, next_own, now, row["id"]),
+    )
+    from . import counsel
+
+    counsel.revoke_page_copies(c, auth, row["id"])
+    detail = {"before": H._json(before, None), "after": H._json(value, None)}
+    if files_svc is not None:
+        files_svc.activity(c, row["id"], who.actor, "page.access_changed", now=now, detail=detail)
+    H.event(c, who.actor, "page.access_changed", row["id"], detail)
+    # Task readers receive refreshed files; all open surfaces receive the existing reset invalidation.
+    if row["task_id"]:
+        c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
+    access_reset(c)
+    if settle:
+        from . import access_requests
+
+        access_requests.settled(c, who, resource_type="page", resource_id=row["id"], auth=auth)
+
+
 def group_access_changed(c):
     from . import files, counsel
 
     if any(H._json(row["audience"], {}).get("teams") for row in files.restricted_pages(c).values()):
         counsel.revoke_page_copies(c, None)
         access_reset(c)
+        from . import access_requests
+
+        access_requests.settled(c, resource_type="page")
 
 
 def forget_audience_member(c, actor, field, ident):
@@ -838,6 +898,10 @@ class Pages:
             H.event(
                 c, who.actor, "page.unlink" if remove else "page.link", fid, {"target": selected, "role": chosen_role}
             )
+            if not remove and chosen_role == "writer" and kind == "bot":
+                from . import access_requests
+
+                access_requests.settled(c, who, subject=selected, resource_type="page", resource_id=fid, auth=self.auth)
             can_share = page_access.can_human_share(c, self.auth, who, row)
             mode = page_access.audience_mode(row["audience"], row["own_permissions"])
             return {
@@ -957,48 +1021,10 @@ class Pages:
     def may_manage(self, c, who, row):
         return may_manage(c, self.auth, who, row)
 
-    def set_audience(self, c, who, row, value, *, attempt_ids=()):
+    def set_audience(self, c, who, row, value, *, attempt_ids=(), settle=True):
         if not self.may_manage(c, who, row):
             raise Problem("forbidden", "Only page managers change access", 403)
-        if auth_mod.not_in_person(who, tap=True):
-            raise Problem("forbidden", "Changing page access requires confirmation", 403)
-        stored = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)).fetchone()
-        before, before_own = stored["audience"], int(stored["own_permissions"])
-        if who.role == "bot":
-            all_attempts = {*(str(a) for a in attempt_ids if a)}
-            if getattr(who, "attempt_id", ""):
-                all_attempts.add(str(who.attempt_id))
-            if value is None and before is not None:
-                before_aud = page_access.parse_stored_audience(before)
-                # Clearing `audience` to NULL persists only `audience=NULL, own_permissions=0` (never the
-                # editing run's unstored attempt), so predict readers from persisted container + stored versions only.
-                container_aud = page_access.effective_container_audience(c, row, include_versions=True)
-                if before_aud is not None and page_access.is_widening_beyond_audience(c, before_aud, container_aud):
-                    raise Problem("forbidden", "A bot cannot widen a private page by resetting its access", 403)
-            if page_access.is_widening_beyond_container(c, row, value, attempt_ids=all_attempts, include_versions=True):
-                raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
-        next_own = 0 if value is None else (1 if who.role in ("owner", "human") else before_own)
-        if before == value and before_own == next_own:
-            return
-        if page_access.is_restricted_audience(value) and self.memory_of(c, row["id"]):
-            raise Problem(
-                "conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409
-            )
-        now = H.now()
-        c.execute(
-            "UPDATE pages SET audience=?,own_permissions=?,updated_at=? WHERE file_id=?",
-            (value, next_own, now, row["id"]),
-        )
-        from . import counsel
-
-        counsel.revoke_page_copies(c, self.auth, row["id"])
-        detail = {"before": H._json(before, None), "after": H._json(value, None)}
-        self.files.activity(c, row["id"], who.actor, "page.access_changed", now=now, detail=detail)
-        H.event(c, who.actor, "page.access_changed", row["id"], detail)
-        # Task readers receive refreshed files; all open surfaces receive the existing reset invalidation.
-        if row["task_id"]:
-            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
-        access_reset(c)
+        apply_audience(c, self.auth, who, row, value, files_svc=self.files, settle=settle, attempt_ids=attempt_ids)
 
     def convert(self, request, fid):
         """One-click Convert for a pre-migration inherited page (`own_permissions=0`): snapshots the
@@ -1134,9 +1160,11 @@ class Pages:
             if not self.may_manage(c, who, r) and not (archive_only and page_links.may_write(c, self.auth, who, r)):
                 raise Problem("forbidden", "Only page managers change page settings; writers may archive", 403)
             H._writer(c, who.actor, task_id=r["task_id"])
+            audience_changed = False
             if "audience" in body.model_fields_set:
                 value = body.audience.model_dump() if body.audience is not None else None
-                self.set_audience(c, who, r, checked_audience(c, value))
+                self.set_audience(c, who, r, checked_audience(c, value), settle=False)
+                audience_changed = True
             fields = {}
             if body.cadence is not None:
                 fields["cadence"] = check_cadence(body.cadence)
@@ -1174,6 +1202,15 @@ class Pages:
 
                     task_pages.submit_linked(c, fid, None, who.actor)
                     list_again(c, fid, own=True)
+                    if fields["archived"] == 1:
+                        from . import access_requests
+
+                        access_requests.settled(c, who, resource_type="page", resource_id=fid, auth=self.auth)
+            is_archived_after = fields.get("archived") == 1 or (fields.get("archived") is None and r["page_archived"])
+            if audience_changed and not is_archived_after:
+                from . import access_requests
+
+                access_requests.settled(c, who, resource_type="page", resource_id=fid, auth=self.auth)
             r = self.rows(c, [fid])[fid]
             return {"page": self.view(c, who, r, self.page_of(r), {}, include_audience=True)}
 

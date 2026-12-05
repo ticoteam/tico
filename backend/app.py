@@ -48,7 +48,7 @@ from . import task_privacy as privacy
 from . import task_text_keys
 from . import turns as turn_work
 from . import models as M
-from .auth import LOCAL_SIGNIN_PATH, LOGOUT_PATH, Auth
+from .auth import CURRENT_CONFIRMED_IDENTITY, LOCAL_SIGNIN_PATH, LOGOUT_PATH, Auth
 from .config import Settings
 from .observability import Observability, route as error_route
 from .execution import (
@@ -1050,7 +1050,7 @@ def _install_request_guard(
 
     def assistant_direct():
         with store.read() as c:
-            return team_rules.load(c)["assistant_direct"]
+            return team_rules.load(c)["delegated_bots_direct"]
 
     def assistant_confirm_hint():
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
@@ -1062,7 +1062,9 @@ def _install_request_guard(
 
     @app.middleware("http")
     async def request_guard(request, call_next):
-        via_reset = delegation_reset = run_reset = cause_reset = token_reset = share = None
+        via_reset = delegation_reset = origin_reset = confirmed_reset = run_reset = cause_reset = token_reset = (
+            share
+        ) = None
         try:
             # The sign-in exemptions below match on prefixes; a dot segment would carry one of
             # them onto the static files ("/download/../index.html").
@@ -1258,6 +1260,19 @@ def _install_request_guard(
                     # recorded via assistant, and unless the person just confirmed a proposal it may
                     # write only what is low-risk.
                     via_reset = H.VIA.set(who.via)
+                    if who.confirmed and who.action_id:
+                        confirmed_reset = CURRENT_CONFIRMED_IDENTITY.set(who)
+                        origin_reset = H.DELEGATION_ORIGIN.set(
+                            H.make_delegation_origin(
+                                principal=who.actor,
+                                delegate=who.task_actor or "",
+                                via=who.via,
+                                kind="confirm_card",
+                                cited=who.action_id,
+                                attempt_id=who.attempt_id or "",
+                                confirmed=True,
+                            )
+                        )
                 elif who.via_token:
                     # A personal token: what it writes in the person's name is not by their hand (H.delegated).
                     token_reset = H.BY_TOKEN.set(True)
@@ -1385,6 +1400,27 @@ def _install_request_guard(
                             request._body,
                             request.headers.get("content-type", ""),
                         )
+                    # Bind confirmed Confirm-card dispatches strictly to the normalized body & step index stored on the card.
+                    confirmed_who = getattr(request.state, "identity", None)
+                    if confirmed_who and confirmed_who.confirmed and confirmed_who.action_id:
+
+                        def _check_confirmed_body():
+                            with store.read() as c:
+                                return assistant_mod.matches_confirmed_body(
+                                    c,
+                                    confirmed_who.action_id,
+                                    confirmed_who.action_step,
+                                    request.method,
+                                    request.url.path,
+                                    request._body,
+                                )
+
+                        if not await asyncio.to_thread(_check_confirmed_body):
+                            raise Problem(
+                                "assistant_action",
+                                "Confirmed request body does not match the Confirm card",
+                                403,
+                            )
                 # assistant_owns reads the database: off the event loop.
                 if (
                     getattr(request.state, "identity", None)
@@ -1481,7 +1517,20 @@ def _install_request_guard(
                                 )
                             return record
 
-                    delegation_reset = H.DELEGATION.set(await asyncio.to_thread(cited))
+                    record = await asyncio.to_thread(cited)
+                    delegation_reset = H.DELEGATION.set(record)
+                    if isinstance(record, dict) and origin_reset is None:
+                        origin_reset = H.DELEGATION_ORIGIN.set(
+                            H.make_delegation_origin(
+                                principal=str(record.get("for") or request.state.identity.actor),
+                                delegate=request.state.identity.task_actor or ("bot:" + settings.assistant_bot),
+                                via="assistant",
+                                kind=str(record.get("run") or "asked"),
+                                cited=str(record.get("cited") or ""),
+                                attempt_id=request.state.identity.attempt_id or "",
+                                confirmed=False,
+                            )
+                        )
             early = None
             caller = getattr(request.state, "identity", None)
             if caller:
@@ -1560,6 +1609,8 @@ def _install_request_guard(
                         via_reset = H.VIA.set(acted.via if acted.via in tools_delegation.DELEGATE_VIAS else "botops")
                     if getattr(request.state, "delegation", None):
                         delegation_reset = H.DELEGATION.set(request.state.delegation)
+                    if getattr(request.state, "delegation_origin", None) and origin_reset is None:
+                        origin_reset = H.DELEGATION_ORIGIN.set(request.state.delegation_origin)
                     lent = (getattr(request.state, "delegation", None) or {}).get("for")
                     if H.is_human(lent) and cause_reset is not None:
                         # What Agent Ops does with a person's rights is that person's act: its notices wake as the same
@@ -1686,6 +1737,10 @@ def _install_request_guard(
                 H.BY_TOKEN.reset(token_reset)
             if delegation_reset is not None:
                 H.DELEGATION.reset(delegation_reset)
+            if origin_reset is not None:
+                H.DELEGATION_ORIGIN.reset(origin_reset)
+            if confirmed_reset is not None:
+                CURRENT_CONFIRMED_IDENTITY.reset(confirmed_reset)
             if run_reset is not None:
                 H.RUN.reset(run_reset)
             if cause_reset is not None:

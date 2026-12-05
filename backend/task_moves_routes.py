@@ -838,7 +838,6 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, verdict: Any
     target = auth.target(c, who, body.owner, need="write")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.target
     if target == row["owner_id"]:
         return None
-    auth.require_bot_contact(c, who, target, task_id=task_id, kind="task")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.require_bot_contact
     reach.check(c, who, target, "task", task_id=task_id)
     task_caps.check(c, who.actor, target)
     assistant_bot = str(auth.settings.assistant_bot)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings

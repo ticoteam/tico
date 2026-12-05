@@ -22,7 +22,6 @@ SETTINGS = {
     "session": "task",
     "wake_preset": "token-saver",
     "shared_from": "ops",
-    "bot_contact": "tasks",
     "repo_access_mode": "own",
     "folder": "acme",
     "github_login": "acme-bot",

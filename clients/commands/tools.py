@@ -282,15 +282,16 @@ def credential_request(api, args):
 
 @tool(
     "tico_access_request",
-    "Ask for a level on a tool in Tools or a GitHub repository that already exists, for yourself (Agent Ops, the Tools "
-    "Owner and people: `for_bot`). Read where Tico can hold it to reads is granted at once; anything else is one card "
-    "to each person who can grant it, and the first to act decides. Asking again adds nothing and notifies nobody. You "
-    "are woken on your task when it is granted, however it was given: work on something else or end your turn. Use "
-    "this for every access need instead of filing a task. A key that is not stored yet is tico_credential_request.",
+    "Ask for a level on a tool in Tools, a GitHub repository, or a Page that already exists, for yourself (Agent Ops, "
+    "the Tools Owner and people: `for_bot`). Read where Tico can hold it to reads is granted at once; anything else "
+    "(and all Page requests) is one card to each person who can grant it, and the first to act decides. Asking again "
+    "adds nothing and notifies nobody. You are woken on your task when it is granted, however it was given: work on "
+    "something else or end your turn. Use this for every access need instead of filing a task. A key that is not "
+    "stored yet is tico_credential_request.",
     {
         "resource": _s(
-            "The tool (its name or id, `tool:<name>`) or the repository (`owner/name`, its short name, `repo:<name>`). "
-            "When several tools give the same variable, name the one you need"
+            "The tool (its name or id, `tool:<name>`), repository (`owner/name`, its short name, `repo:<name>`), "
+            "or page (`page:<id>` or title). When several tools give the same variable, name the one you need"
         ),
         "level": _s("read (the default) or read_write", enum=["read", "read_write"]),
         "for_bot": _s("The bot that needs it; you, when you leave it out"),

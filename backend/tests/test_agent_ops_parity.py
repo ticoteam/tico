@@ -973,21 +973,12 @@ def test_agent_ops_own_run_manages_other_bots_unless_the_team_limits_it_and_a_bo
     from backend import team_rules
 
     own = _wake(api, agent_ops)
-    with api.app.state.store.read() as c:
-        revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
-    changed = act(api, own, "POST", "bots/ops/definition", {"bot_contact": "tasks", "expected_revision": revision})
-    assert changed.status_code == 200, changed.text
     assert act(api, own, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
     # Never a built-in bot, never its people.
     assert act(api, own, "POST", "bots/ops/co-owners", {"add": ["cara"]}).status_code == 403
     with api.app.state.store.transaction() as c:
         team_rules.save(c, "human:ana", {"agent_ops_manages_bots": False})
-    assert (
-        act(
-            api, own, "POST", "bots/ops/definition", {"bot_contact": "open", "expected_revision": revision + 1}
-        ).status_code
-        == 403
-    )
+    assert act(api, own, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 403
     with api.app.state.store.transaction() as c:
         team_rules.save(c, "human:ana", {"agent_ops_manages_bots": True})
     finish(api, agent_ops, own)
@@ -996,12 +987,6 @@ def test_agent_ops_own_run_manages_other_bots_unless_the_team_limits_it_and_a_bo
     with api.app.state.store.transaction() as c:
         H.task_create(c, "bot:finance", "Open up ops", "Let every bot chat ops.", "bot:botops", lint=False)
     asked = claim(api, agent_ops, "botops")
-    assert (
-        act(
-            api, asked, "POST", "bots/ops/definition", {"bot_contact": "open", "expected_revision": revision + 1}
-        ).status_code
-        == 403
-    )
     assert act(api, asked, "PUT", "bots/ops/repositories", {"mode": "all"}).status_code == 403
 
 
@@ -1158,7 +1143,7 @@ def test_only_the_daily_update_and_the_owners_automations_start_an_own_run(api, 
     assert act(api, daily, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
 
 
-def test_an_own_run_changes_contact_and_never_people_repository_or_status(api, agent_ops):
+def test_an_own_run_never_changes_people_repository_or_status(api, agent_ops):
     own = _wake(api, agent_ops)
     with api.app.state.store.read() as c:
         revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
@@ -1170,19 +1155,12 @@ def test_an_own_run_changes_contact_and_never_people_repository_or_status(api, a
         {"repo": "acme/product-monorepo"},
         {"status": "paused"},
         {"template": "message-bot"},
-        {"bot_contact": "tasks", "reports_to": "human:cara"},
     ):
         refused = act(api, own, "POST", "bots/ops/definition", {**change, "expected_revision": revision})
         assert refused.status_code == 403, (change, refused.text)
     with api.app.state.store.read() as c:
         assert tuple(c.execute("SELECT reports_to,repo FROM bot_config WHERE bot='ops'").fetchone()) == tuple(before)
         assert not api.app.state.auth.bot_manager(c, cara, "ops")
-    assert (
-        act(
-            api, own, "POST", "bots/ops/definition", {"bot_contact": "replies", "expected_revision": revision}
-        ).status_code
-        == 200
-    )
 
 
 def test_a_reopened_task_and_a_request_past_the_cap_lend_nothing(api, agent_ops):

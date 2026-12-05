@@ -130,16 +130,17 @@ def test_narrowing_an_audience_preserves_the_account_grant(website):
 
 
 def test_member_can_delegate_only_to_their_bot_and_the_parent_revoke_reaches_it(website):
-    """2,5: a member's bot uses its own grant, even on someone else's computer or in another team."""
+    """2,5 (Wave 3a): credential delegation (parent_id) is retired — only Owner/Admin grants accounts, even to a member's own bot."""
     s = website
     aid = add(s)
     with s.store.transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='cara',created_by='human:cara' WHERE bot='ops'")
     share(s, aid, "human:cara")
-    share(s, aid, "bot:ops", token="cara-test")
-    assert pick(s, "bot:ops")["account_id"] == aid
+    share(s, aid, "bot:ops", token="cara-test", expected=403)
     share(s, aid, "bot:finance", token="cara-test", expected=403)
-    share(s, aid, "human:cara", on=False)
+    share(s, aid, "bot:ops")
+    assert pick(s, "bot:ops")["account_id"] == aid
+    share(s, aid, "bot:ops", on=False)
     with pytest.raises(Problem) as refused:
         pick(s, "bot:ops")
     assert refused.value.code == "no_account"
@@ -336,7 +337,7 @@ def test_a_paused_or_deleted_bot_cannot_use_an_existing_grant(computers, state):
 def test_the_assistant_uses_its_persons_grants_and_never_the_assistant_bots(website):
     """4: an Assistant turn uses Cara's own account, and cannot borrow an account granted only to its bot."""
     s = website
-    shared, own = add(s), add(s, "human:cara")
+    shared, own = add(s), add(s, "human:cara", token="cara-test")
     share(s, shared, "bot:assistant")
     machine, attempt = assistant_turn(s.api, "cara-test")
     ready(s.api, machine, ["assistant"], capabilities=["browser_v1"])

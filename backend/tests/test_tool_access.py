@@ -143,6 +143,5 @@ def test_one_rule_decides_every_tools_change(api, world):
         # A hidden tool is answered as if it did not exist, not refused: its name is never confirmed.
         hidden = TA.decide(c, who["admin"], world["bank"], "", TA.AUDIENCE, admins=vault.admins, auth=auth)
         assert hidden.hidden and not hidden.why
-        # A holder passing a key on to a bot they own hangs the grant on their own.
         held = TA.decide(c, who["owner"], world["crm key"], "bot:ops", TA.GRANT, admins=vault.admins, auth=auth)
-        assert held.ok and held.parent is None  # the owner is an administrator: a direct grant
+        assert held.ok  # the owner is an administrator: a direct grant

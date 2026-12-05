@@ -1041,12 +1041,13 @@ def me(request: Request, deps: Injected):
         credential_access = can_open(c, who, admins)
         role = auth.company_role(who)
         domains_ = Access.company_domains(c, store.settings, auth.owner_email)
+        rules = team_rules.load(c)
         return {
             **person,
             "id": H.actor_id(who.actor),
             "email": who.email or person.get("email"),
             "company_role": role,
-            "can_create_bots": Access.can_create_bots(person, role),
+            "can_create_bots": Access.can_create_bots(person, role, members_allowed=rules["members_add_bots_and_keys"]),
             "can_add_people": Access.can_add_people(person, role, domains_),
             "company_domains": domains_,
             "member_bot_limit": Access.load_access(c, store.settings)["member_bot_limit"],

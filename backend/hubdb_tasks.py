@@ -1864,8 +1864,7 @@ def task_create(
                 conn,
                 actor,
                 "identity",
-                f"a task's number is given by a person on the "
-                f"{', '.join(H.MOVER_TEAMS)} teams, not by {H.actor_name(conn, actor)}",
+                f"a task's number is given by the Owner or an Admin, not by {H.actor_name(conn, actor)}",
             )
         number = H._number_free(conn, actor, number)
     if private:
@@ -2451,8 +2450,8 @@ def task_update(
             conn,
             actor,
             "identity",
-            f"{', '.join(wanted)} on a task {'is' if len(wanted) == 1 else 'are'} changed by a person on "
-            f"the {', '.join(H.MOVER_TEAMS)} teams, not by {H.actor_name(conn, actor)}",
+            f"{', '.join(wanted)} on a task {'is' if len(wanted) == 1 else 'are'} changed by "
+            f"the Owner or an Admin, not by {H.actor_name(conn, actor)}",
         )
     if labels is not None and not mover:
         H._label_writer(conn, actor, row, labels)

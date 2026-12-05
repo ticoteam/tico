@@ -178,6 +178,46 @@ describe('Settings › Directory sync SCIM & save fixes', () => {
   });
 });
 
+describe('Settings › Retired rule overrides', () => {
+  it('shows active retired restrictions with a Clear button for the owner and sends DELETE /api/v2/access/rules/retired/{key}', async () => {
+    const withRetired: AccessView = {
+      ...ACCESS,
+      rules: { admin_sql: false },
+      retired_overrides: [
+        {
+          key: 'admin_sql',
+          value: false,
+          label: 'Admins see SQL',
+          restriction: 'Admins cannot query SQL until this retired restriction is cleared.',
+          removable: true,
+        },
+      ],
+    };
+    serve((url, method) => {
+      if (url === '/api/v2/access/rules/retired/admin_sql' && method === 'DELETE') {
+        return { status: 200, body: { rules: { admin_sql: true }, retired_overrides: [] } };
+      }
+      if (url === '/api/v2/access' && method === 'GET') {
+        return { status: 200, body: { ...ACCESS, rules: { admin_sql: true }, retired_overrides: [] } };
+      }
+      return undefined;
+    });
+    queryClient.setQueryData(accessQuery.queryKey, withRetired);
+    queryClient.setQueryData(directorySyncQuery.queryKey, baseSync());
+    show(<SettingsPage section="people" />, '/settings/people');
+
+    expect(await screen.findByText('Retired restrictions')).toBeTruthy();
+    expect(screen.getByText('Admins see SQL')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }));
+
+    await waitFor(() =>
+      expect(sent.find((s) => s.url === '/api/v2/access/rules/retired/admin_sql' && s.method === 'DELETE')).toBeTruthy(),
+    );
+  });
+});
+
 describe('Settings › Account › One-time API token Copy', () => {
   const SECRET = 'tico_one_time_secret_123';
 

@@ -25,6 +25,8 @@ SRC: Any = sources  # untyped: read through Any, as strict modules read it
 __all__ = [
     "VIA",
     "DELEGATION",
+    "DELEGATION_ORIGIN",
+    "make_delegation_origin",
     "BY_TOKEN",
     "PRIVATE_WRITE",
     "CLOSE_PROBE",
@@ -65,6 +67,38 @@ VIA = contextvars.ContextVar("hub_via", default="")
 # (`by`).
 # The Assistant sets it too, for a task action the person asked for in their own Assistant chat (`asked`, the message cited).
 DELEGATION = contextvars.ContextVar("hub_delegation", default=None)
+
+# Stamped delegation provenance (NEVER an authorization grant; every write rechecks live authority).
+# Shape: {"principal", "delegate", "via", "kind", "cited", "attempt_id", "confirmed"}
+DELEGATION_ORIGIN: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "hub_delegation_origin", default=None
+)
+
+
+def make_delegation_origin(
+    *,
+    principal: str,
+    via: str,
+    delegate: str = "",
+    kind: str = "",
+    cited: str = "",
+    attempt_id: str = "",
+    confirmed: bool = False,
+) -> dict[str, Any]:
+    """Build a canonical, provenance-only delegation_origin record.
+
+    NEVER trust a stamped delegation_origin as an authorization grant: live authority
+    must always be rechecked at execution time.
+    """
+    return {
+        "principal": str(principal or ""),
+        "delegate": str(delegate or ""),
+        "via": str(via or ""),
+        "kind": str(kind or ""),
+        "cited": str(cited or ""),
+        "attempt_id": str(attempt_id or ""),
+        "confirmed": bool(confirmed),
+    }
 
 
 # A person's own identity used through a personal token for this request (backend/app.py request_guard): a message it
@@ -177,6 +211,23 @@ def event(conn: Any, actor: Any, action: Any, target: Any = "", detail: Any = No
         detail = {**cast("dict[str, Any]", detail or {}), "via": H.VIA.get()}
         if H.VIA.get() in ("botops", "assistant", "tools-owner") and H.DELEGATION.get():
             detail["delegation"] = H.DELEGATION.get()
+        origin = H.DELEGATION_ORIGIN.get()
+        if not origin and H.DELEGATION.get():
+            lent = cast("dict[str, Any]", H.DELEGATION.get())
+            via_str = str(H.VIA.get() or "")
+            origin = make_delegation_origin(
+                principal=str(lent.get("for") or actor),
+                delegate=str(lent.get("by") or ("bot:botops" if via_str == "botops" else "")),
+                via=via_str,
+                kind=str(lent.get("run") or ""),
+                cited=str(lent.get("cited") or ""),
+                attempt_id=str(H.RUN.get() or ""),
+                confirmed=False,
+            )
+        if origin:
+            detail["delegation_origin"] = origin
+    elif H.DELEGATION_ORIGIN.get() and (detail is None or isinstance(detail, dict)):
+        detail = {**cast("dict[str, Any]", detail or {}), "delegation_origin": H.DELEGATION_ORIGIN.get()}
     detail = SRC.stamp_data(detail, actor)  # what a Tico event was for (backend/sources.py), when a scope names it
     row = {
         "id": H.new_id(),

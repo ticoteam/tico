@@ -160,7 +160,6 @@ def file_task(c: Connection, auth: Any, who: Identity, row: Record, bot: str, as
     person = _personal_for(c, who, row, owner)
     task_caps.check(c, who.actor, owner)
     reach.check(c, who, owner, "task")
-    auth.require_bot_contact(c, who, owner, kind="task")
     say: list[Row] = c.execute(
         "SELECT speaker,text FROM live_meeting_chunks WHERE meeting_id=? ORDER BY seq DESC LIMIT ?",
         (row["live_meeting_id"], TRANSCRIPT_LINES),

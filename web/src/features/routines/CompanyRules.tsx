@@ -25,7 +25,17 @@ const BOOKS: { value: ReachBook; label: string }[] = [
   { value: 'nearby', label: 'Nearby' },
   { value: 'none', label: 'No one' },
 ];
-const FIELDS = { mode: 'Reach', book: 'Agents may book', chats_per_day: 'Chats a day', tasks_per_day: 'Tasks a day' } as const;
+const REPLIES: { value: 'any' | 'replies'; label: string }[] = [
+  { value: 'any', label: 'Any' },
+  { value: 'replies', label: 'Replies only' },
+];
+const FIELDS = {
+  mode: 'Reach',
+  book: 'Agents may book',
+  chats_per_day: 'Chats a day',
+  tasks_per_day: 'Tasks a day',
+  replies_only: 'From other bots',
+} as const;
 
 export { partiesOf };
 
@@ -214,6 +224,7 @@ export function CompanyRules({ who, panel, confirm, q }: { who: string; panel?: 
 function valueWords(f: keyof typeof FIELDS, v: unknown): string {
   if (f === 'mode') return MODES.find((m) => m.value === v)?.label ?? String(v);
   if (f === 'book') return BOOKS.find((b) => b.value === v)?.label ?? String(v);
+  if (f === 'replies_only') return v ? 'Replies only' : 'Any';
   return String(v);
 }
 
@@ -263,6 +274,17 @@ function Limits({ party, reach, name }: { party: string; reach: Reach; name: (p:
         <span className="set-name">{FIELDS.tasks_per_day}</span>
         <Num key={`t:${party}`} label={FIELDS.tasks_per_day} value={e.tasks_per_day ?? d.tasks_per_day} disabled={!can} onSave={(n) => set({ tasksPerDay: n })} />
         <span className="set-from">{from('tasks_per_day')}</span>
+      </div>
+      <div className="set">
+        <span className="set-name">{FIELDS.replies_only}</span>
+        <Segmented
+          label={FIELDS.replies_only}
+          options={REPLIES}
+          value={(e.replies_only ?? d.replies_only) ? 'replies' : 'any'}
+          onValueChange={(v) => set({ repliesOnly: v === 'replies' })}
+          disabled={!can}
+        />
+        <span className="set-from">{from('replies_only')}</span>
       </div>
     </section>
   );

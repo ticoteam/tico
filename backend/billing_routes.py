@@ -205,6 +205,8 @@ def access_view(request: Request, deps: Injected):
         return {
             **Access.view(c, settings, views.roster(c), settings.proxy_kind, auth.owner_id(c)),
             "rules": team_rules.load(c),
+            "company_rules": team_rules.company_rules(c),
+            "retired_overrides": team_rules.retired_overrides(c),
             "you": auth.company_role(who),
             # When each person was last sent an invite (backend/invites.py), and whether this install's
             # sign-in could send one at all: only the built-in sign-in, through a Tico account issuer.
