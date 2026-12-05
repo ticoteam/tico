@@ -28,7 +28,11 @@ def test_a_computer_gets_neither_the_team_provider_key_nor_credentials_a_bot_hol
     assert got.status_code == 200
     assert got.json() == {"credentials": []}
     assert computer_asks(api, machine["token"], "claude").json() == {"credentials": []}
-    assert computer_asks(api, machine["token"], "gemini").status_code == 422
+    # Older computers can still poll retired runtimes for pending key clears.
+    retired = computer_asks(api, machine["token"], "gemini")
+    assert retired.status_code == 200
+    assert retired.json() == {"credentials": []}
+    assert computer_asks(api, machine["token"], "unknown-runtime").status_code == 422
     # Only a computer asks, and the event that records it never holds the key.
     assert (
         api.get("/api/v2/runner-model-credentials", params={"runtime": "codex"}, headers=signed_in()).status_code == 403

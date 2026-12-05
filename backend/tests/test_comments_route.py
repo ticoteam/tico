@@ -176,7 +176,7 @@ def test_a_readers_mention_reaches_the_bot_but_delegates_nothing(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
         c.execute("DELETE FROM task_delegations")
-    sent = comment(api, row["id"], "@assistant can you check the May totals?", token="ben-test")["comment"]
+    sent = comment(api, row["id"], "@assistant can you check the May totals?", token="cara-test")["comment"]
     assert sent["recipient_id"] == "bot:assistant" and len(bot_jobs(api, "assistant")) == 1, (
         "the @mention is reached, queued"
     )

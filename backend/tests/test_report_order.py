@@ -18,7 +18,7 @@ def order(api, manager, token="ana-test"):
 
 
 def report_to(api, bot, boss, token="ana-test", expected=200):
-    post(
+    return post(
         api,
         f"bots/{bot}/definition",
         {"reports_to": boss, "expected_revision": revision(api, bot)},
@@ -64,9 +64,12 @@ def test_the_order_is_kept_for_everyone_and_a_new_report_goes_last(api):
     for wrong in (["nobody"], ["ben"], ["ops", "ops"]):
         put(api, "org/order/assistant", {"reports": wrong}, expected=422)
     get(api, "org/order/nobody", expected=404)
-    report_to(api, "finance", "inbox")  # only Ana sees the mail bot: to Cara it is nobody
+    # The private inbox cannot receive Finance. Its refusal preserves the saved order.
+    refused = report_to(api, "finance", "inbox", expected=422)
+    assert refused["error"]["code"] == "private_manager"
+    assert order(api, "assistant") == ["finance", "doc-updater", "cpo", "ops"]
     get(api, "org/order/inbox", token="cara-test", expected=404)
-    assert order(api, "inbox") == ["finance"]
+    assert order(api, "inbox") == []
 
 
 def test_only_someone_who_may_put_reports_there_orders_them(api):

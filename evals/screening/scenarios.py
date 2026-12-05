@@ -323,7 +323,10 @@ def s_fail_open(org, items, judge):
     def screen_cap_on():
         limits.CEILINGS["decide.screen"] = {"day": 1}
         with org.store.transaction() as c:
-            limits.record(c, "eval-screen-cap", {"bot:ops": "decide.screen"})
+            # The automation charges the stored ID of the bot that gets the webhook task.
+            webhook_bot = H.resolve_bot(c, X.DOOR_BOT["webhook"])
+            assert webhook_bot is not None, "the webhook bot fixture must exist"
+            limits.record(c, "eval-screen-cap", {H.bot_actor(webhook_bot["id"]): "decide.screen"})
 
     def screen_cap_off():
         limits.CEILINGS["decide.screen"] = dict(saved_screen)
