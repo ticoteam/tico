@@ -245,10 +245,20 @@ def test_each_attempt_is_metered_and_over_the_cap_is_none_with_no_call(api, monk
     assert opinions(api, [again])[again]["state"] == "ready" and len(writer.prompts) == 2
     assert [(s["label"], s["model"]) for s in spend(api)] == [("flow-opinion", "acme-opinion-model")] * 2
     store = api.app.state.store
+    from backend import judge
+
     with store.transaction() as c:  # a cap with no room for one more call: the meter refuses it
         c.execute(
             "INSERT INTO registry_metadata VALUES('maintenance', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (json.dumps({"monthly_cap_usd": sum(s["cost_usd"] for s in spend(api)) + 0.000001}),),
+            (
+                json.dumps(
+                    {
+                        "monthly_cap_usd": round(
+                            (sum(s["cost_usd"] for s in spend(api)) + 0.000001) / judge.NON_GATE_SPEND_SHARE, 6
+                        )
+                    }
+                ),
+            ),
         )
     writer = model(monkeypatch, GOOD)
     _, other = ask_ben(api, line="OK the second note?")

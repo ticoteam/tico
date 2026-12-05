@@ -2517,6 +2517,17 @@ def task_update(
         )
         paid_renders.holder_moved(conn, task_id, before)
         if args.get("private"):
+            # Made private: keep the human who made it private on `readers` so they don't lock themselves out of
+            # same-call reassignments or subsequent edits (Guard S4: Owner/chain access is browser-only & read-only).
+            if H.is_human(actor):
+                priv_row = H.task(conn, task_id)
+                if priv_row and not H.task_private_readable(conn, actor, priv_row):
+                    existing_readers = list(H.task_readers(priv_row))
+                    if actor not in existing_readers:
+                        conn.execute(
+                            "UPDATE tasks SET readers=? WHERE id=?",
+                            (H._dump([*existing_readers, actor]), task_id),
+                        )
             # Made private: a reconnect card's person may not read it now (backend/reconnects.py).
             from .reconnects import access_changed as reconnects_access_changed  # pyright: ignore[reportUnknownVariableType]
 

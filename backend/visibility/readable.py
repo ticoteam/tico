@@ -196,11 +196,12 @@ def taint_assistant_turn(
         taint_conversation(active_conn, root_id, actor=actor, source=source)
         return root_id
 
-    # 2. Resolve Store (explicitly passed or attached to pooled connection via `_store_ref`).
+    # 2. Resolve Store (explicitly passed or attached to pooled connection via weak `_store_ref`).
+    raw_ref = getattr(active_conn, "_store_ref", None)
     store = (
         store_or_conn
         if (hasattr(store_or_conn, "read") and hasattr(store_or_conn, "transaction"))
-        else getattr(active_conn, "_store_ref", None)
+        else (raw_ref() if callable(raw_ref) else raw_ref)
     )
     if store is not None:
         if active_conn is not None:
@@ -314,7 +315,8 @@ def record_chain_reads(
     if not pending:
         return 0
 
-    resolved_store = store or getattr(c, "_store_ref", None)
+    raw_ref = getattr(c, "_store_ref", None)
+    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
     if getattr(c, "write_transaction", False):
         _write_chain_entries(c, v, pending)
     elif resolved_store is not None and hasattr(resolved_store, "transaction"):
