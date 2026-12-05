@@ -1,6 +1,5 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useState, type FocusEvent, type FormEvent, type ReactNode } from 'react';
-import type { ApiOperations } from '@/api/schema';
 import { meQuery } from '@/data';
 import { limitsCatalogQuery } from '@/features/limits/exports';
 import { Button } from '@/kit/Button';
@@ -16,7 +15,7 @@ import { Ask, useAsk, useMay } from './dialogs';
 import { FIN, useFinanceHead } from './head';
 import { addMonths, budgetDay, budgetGroups, cash, centsOf, monShort, monthName, monthSpan, paceOf, type BudgetLine, type Period } from './model';
 import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, usePhone, usePress, useViewAs } from './parts';
-import { budgetHistoryQuery, budgetsQuery, growthReadQuery, pnlQuery, type Budget, type BudgetHistory, type GrowthRead } from './queries';
+import { budgetHistoryQuery, budgetsQuery, growthReadQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
 /** A line's own budget: on the line, for no team, teammate or vendor, under no other (finance-pnl.ts finLineBudget). */
@@ -83,10 +82,9 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const budgets = span ? inSpan(held, report.data) : held;
   const who = search.as ?? me;
   // Growth's channel budgets and the AI spend caps beside the operating ones. Neither read is view-as aware, so a
-  // teammate's view (My budget, or the owner reading as one) never even asks for them.
+  // teammate's view (My budget, or the owner reading as one) never asks for them: each section owns its read and is not
+  // drawn there, and leaving it for that view cancels a read still under way, its retry included.
   const others = !mine && !search.as;
-  const growth = useQuery({ ...growthReadQuery(undefined, now), enabled: others });
-  const caps = useQuery({ ...limitsCatalogQuery(), enabled: others });
 
   const made = budgetGroups(mine ? budgets.filter((b) => b.teammate === who) : budgets, lines, pace.pace);
   const { spent, amount } = made;
@@ -222,8 +220,8 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
               </Table>
             </div>
           )}
-          {others && <GrowthBudgets read={growth} ym={now} phone={phone} />}
-          {others && <AiSpend read={caps} phone={phone} />}
+          {others && <GrowthBudgets ym={now} phone={phone} />}
+          {others && <AiSpend phone={phone} />}
         </>
       }
       panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
@@ -280,10 +278,11 @@ function Brows({ label, cols, rows, phone }: { label: string; cols: ReactNode[];
   );
 }
 
-const usd = (d: number | null | undefined) => (d == null ? '' : fmtMoney(d));
+const usd = (d: number | null | undefined) => (d == null ? '' : fmtMoney(d, { cents: true }));
 
 /** Growth's own channel budgets for this month, whatever the period: the Growth Manager's, never in the Total above. */
-function GrowthBudgets({ read, ym, phone }: { read: UseQueryResult<GrowthRead>; ym: string; phone: boolean }) {
+function GrowthBudgets({ ym, phone }: { ym: string; phone: boolean }) {
+  const read = useQuery(growthReadQuery(undefined, ym));
   const name = `Growth channels, ${monthName(ym)}`;
   const state = readState(read);
   if (state === 'fault')
@@ -323,7 +322,8 @@ function GrowthBudgets({ read, ym, phone }: { read: UseQueryResult<GrowthRead>; 
 }
 
 /** The AI spend caps the viewer may see, read only: Limits is where they change. */
-function AiSpend({ read, phone }: { read: UseQueryResult<ApiOperations['GET /api/v2/limits']['response']>; phone: boolean }) {
+function AiSpend({ phone }: { phone: boolean }) {
+  const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
     <Link href="/limits" className="btn btn-sm btn-quiet">

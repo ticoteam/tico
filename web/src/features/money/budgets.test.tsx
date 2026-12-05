@@ -450,7 +450,7 @@ describe('Growth channels and AI spend on Budgets', () => {
     href: null,
     ...more,
   });
-  const GROWTH = ok({ channels: [CHANNEL('ads', 'Paid ads', 1000, 1200, 200), CHANNEL('seo', 'Search', 300, 100), CHANNEL('events', 'Events', null, 50)] });
+  const GROWTH = ok({ channels: [CHANNEL('ads', 'Paid ads', 1000, 1000.25, 0.25), CHANNEL('seo', 'Search', 300, 100), CHANNEL('events', 'Events', null, 50)] });
   const CAPS = ok({ money: { rows: [CAP('ai_company_pool', 'Company AI'), CAP('ai_agent', 'Hidden cap', { redacted: true })] } });
   const sideReads = () => gets.filter((u) => u.includes('/growth/read') || u.includes('/api/v2/limits'));
   const answer = (growth: Reply, caps: Reply) => (url: string) => {
@@ -471,8 +471,8 @@ describe('Growth channels and AI spend on Budgets', () => {
     expect(searchOf(ads.getAttribute('href'))).toEqual({ month: ym, panel: 'channel:ads' });
     expect(new URL(ads.getAttribute('href') ?? '', 'http://x').pathname).toBe('/company/growth');
     const adsRow = ads.closest('tr')!;
-    expect(within(adsRow).getByText('$1,200')).toBeTruthy();
-    expect(within(adsRow).getByText('−$200').className).toBe('word-late');
+    expect(within(adsRow).getByText('$1,000.25')).toBeTruthy();
+    expect(within(adsRow).getByText('−$0.25').className).toBe('word-late');
     expect(within(within(growth).getByRole('link', { name: 'Search' }).closest('tr')!).getAllByText('$200')).toHaveLength(1);
     expect(within(growth).queryByText('Events')).toBeNull();
     expect(gets.find((u) => u.includes('/growth/read'))).toContain(`period=${ym}`);
@@ -518,6 +518,25 @@ describe('Growth channels and AI spend on Budgets', () => {
     expect(sideReads()).toEqual([]);
     expect(screen.queryByRole('region', { name: growthName })).toBeNull();
     expect(screen.queryByRole('region', { name: 'AI spend' })).toBeNull();
+  });
+
+  it('switching to My budget while either read is under way cancels it', async () => {
+    const held: AbortSignal[] = [];
+    const reply = answer(GROWTH, CAPS);
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/growth/read') || u.includes('/api/v2/limits')) {
+        held.push(init!.signal!);
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(new Response(JSON.stringify(reply(u).body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    const router = show('/company/finance?tab=budgets');
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(held.some((s) => s.aborted)).toBe(false);
+    await router.navigate({ to: '/company/finance', search: { tab: 'mine' } as never });
+    expect(await screen.findByRole('table', { name: 'My budget' })).toBeTruthy();
+    await waitFor(() => expect(held.every((s) => s.aborted)).toBe(true));
   });
 
   it('a refused read, or one with nothing to show, leaves its section out; another failure says so in it; the operating budgets stay', async () => {
