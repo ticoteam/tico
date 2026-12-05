@@ -16,7 +16,7 @@ from backend.tests.helpers import bot_home_merge
 from backend.auth import Identity
 from backend.blobs import register
 from backend.files import series
-from backend.store import H, encode, task_message_page
+from backend.store import H, encode
 from backend.tests.helpers.api import headers, post, restrict  # noqa: F401
 from backend.tests.helpers.threads_private_execution import private_run, private_tasks_have_an_unrelated_manager  # noqa: F401
 
@@ -507,8 +507,6 @@ def test_a_tasks_history_keeps_every_home_through_two_archives(api, ops_rooms):
         assert len(landed) == 3, landed  # one Home each, the first merged one included
         ids = [m["id"] for m in H.task_comments(c, task_id)]
         assert [i for i in ids if i in notes] == notes, ids
-        page = task_message_page(c, H.task(c, task_id), limit=50)
-        assert [m["id"] for m in page["messages"] if m["id"] in notes] == notes, page
 
 
 def test_a_write_to_an_open_room_asks_for_no_home_lookup(api, ops_rooms):

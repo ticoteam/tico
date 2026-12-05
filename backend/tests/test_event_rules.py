@@ -132,7 +132,6 @@ def hooks(monkeypatch):
         return 1
 
     module.publish, module.Refused = publish, Refused
-    module.check_usable = lambda *args: None
     monkeypatch.setitem(sys.modules, "backend.webhooks", module)
     monkeypatch.setattr(sys.modules["backend"], "webhooks", module, raising=False)
     return module

@@ -383,13 +383,6 @@ function chatOf(c: Call | undefined): string | null {
   return c.thread_id === queryClient.getQueryData(ticoRoomQuery.queryKey) ? null : `thread:${c.thread_id}`;
 }
 
-/** The browser can send a screen (a phone cannot; the desktop app says when it may not). */
-export const canShare = (): boolean =>
-  !native() &&
-  typeof navigator !== 'undefined' &&
-  typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
-  !(window as { ticoScreenCaptureUnavailable?: boolean }).ticoScreenCaptureUnavailable;
-
 /** Start or stop sending my screen. False when the person said no in the browser's picker. */
 export async function shareScreen(on: boolean): Promise<boolean> {
   const r = room;
