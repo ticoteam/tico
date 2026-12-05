@@ -418,7 +418,7 @@ describe('Budgets @s404 @s462 @s463', () => {
   });
 });
 
-describe('Growth channels and AI spend on Budgets', () => {
+describe('Growth channels and spend limits on Budgets', () => {
   const CHANNEL = (slug: string, name: string, budget: number | null, cost: number, over_budget: number | null = null) => ({
     slug,
     name,
@@ -477,7 +477,7 @@ describe('Growth channels and AI spend on Budgets', () => {
     expect(within(growth).queryByText('Events')).toBeNull();
     expect(gets.find((u) => u.includes('/growth/read'))).toContain(`period=${ym}`);
 
-    const ai = await screen.findByRole('region', { name: 'AI spend' });
+    const ai = await screen.findByRole('region', { name: 'Spend limits' });
     expect(within(ai).getByText('Company AI')).toBeTruthy();
     expect(within(ai).queryByText('Hidden cap')).toBeNull();
     expect(within(ai).getByRole('link', { name: 'Change in Limits' }).getAttribute('href')).toBe('/limits');
@@ -500,7 +500,7 @@ describe('Growth channels and AI spend on Budgets', () => {
       const growth = await screen.findByRole('list', { name: 'Growth channels' });
       expect(within(growth).getAllByRole('listitem')).toHaveLength(2);
       expect(within(growth).getByRole('link', { name: 'Paid ads' })).toBeTruthy();
-      const ai = await screen.findByRole('list', { name: 'AI spend' });
+      const ai = await screen.findByRole('list', { name: 'Spend limits' });
       expect(within(ai).getAllByRole('listitem').map((r) => r.querySelector('.row-title')?.textContent)).toEqual(['Company AI']);
     } finally {
       delete document.documentElement.dataset.layout;
@@ -517,7 +517,7 @@ describe('Growth channels and AI spend on Budgets', () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(sideReads()).toEqual([]);
     expect(screen.queryByRole('region', { name: growthName })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'AI spend' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 
   it('switching to My budget while either read is under way cancels it', async () => {
@@ -546,7 +546,7 @@ describe('Growth channels and AI spend on Budgets', () => {
     await waitFor(() => expect(sideReads()).toHaveLength(2));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole('region', { name: growthName })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'AI spend' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 
   it('a failed read says so inside its own section, under the operating budgets', async () => {
@@ -554,7 +554,7 @@ describe('Growth channels and AI spend on Budgets', () => {
     show('/company/finance?tab=budgets');
     expect(await screen.findByRole('link', { name: 'Tools' })).toBeTruthy();
     expect(within(await screen.findByRole('region', { name: growthName })).getByText(/didn't load/)).toBeTruthy();
-    expect(within(await screen.findByRole('region', { name: 'AI spend' })).getByRole('link', { name: 'Change in Limits' })).toBeTruthy();
+    expect(within(await screen.findByRole('region', { name: 'Spend limits' })).getByRole('link', { name: 'Change in Limits' })).toBeTruthy();
     expect(screen.getByRole('table', { name: 'Budgets' })).toBeTruthy();
   });
 });

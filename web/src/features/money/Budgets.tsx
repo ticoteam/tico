@@ -81,7 +81,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const held = list.data?.budgets ?? [];
   const budgets = span ? inSpan(held, report.data) : held;
   const who = search.as ?? me;
-  // Growth's channel budgets and the AI spend caps beside the operating ones. Neither read is view-as aware, so a
+  // Growth's channel budgets and the spend limits beside the operating ones. Neither read is view-as aware, so a
   // teammate's view (My budget, or the owner reading as one) never asks for them: each section owns its read and is not
   // drawn there, and leaving it for that view cancels a read still under way, its retry included.
   const others = !mine && !search.as;
@@ -221,7 +221,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
             </div>
           )}
           {others && <GrowthBudgets ym={now} phone={phone} />}
-          {others && <AiSpend phone={phone} />}
+          {others && <SpendLimits phone={phone} />}
         </>
       }
       panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
@@ -321,8 +321,8 @@ function GrowthBudgets({ ym, phone }: { ym: string; phone: boolean }) {
   );
 }
 
-/** The AI spend caps the viewer may see, read only: Limits is where they change. */
-function AiSpend({ phone }: { phone: boolean }) {
+/** The spend limits the viewer may see (AI runs, letters, phone alerts), read only: Limits is where they change. */
+function SpendLimits({ phone }: { phone: boolean }) {
   const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
@@ -332,9 +332,9 @@ function AiSpend({ phone }: { phone: boolean }) {
   );
   if (state === 'fault')
     return (
-      <Section name="AI spend" actions={change}>
+      <Section name="Spend limits" actions={change}>
         <p className="none">
-          <ReadFault what="AI spend" reads={[read]} inline />
+          <ReadFault what="Spend limits" reads={[read]} inline />
         </p>
       </Section>
     );
@@ -352,8 +352,8 @@ function AiSpend({ phone }: { phone: boolean }) {
     }),
   );
   return (
-    <Section name="AI spend" count={rows.length} actions={change}>
-      <Brows label="AI spend" cols={['Cap', 'Limit', 'Spent', 'Window', 'Used']} rows={rows} phone={phone} />
+    <Section name="Spend limits" count={rows.length} actions={change}>
+      <Brows label="Spend limits" cols={['Cap', 'Limit', 'Spent', 'Window', 'Used']} rows={rows} phone={phone} />
     </Section>
   );
 }
