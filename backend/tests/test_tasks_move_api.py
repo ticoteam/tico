@@ -319,20 +319,22 @@ def last_seq(api):
 
 def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_them(api):
     boards(api)
-    mine = [idea(api, f"Ben's {n}", token="ben-test") for n in range(3)]
-    anas = idea(api, "Ana's")
+    # Wave 3a: MOVER_TEAMS retired; Owner/Admin (Ben) can move/close any task, while plain Member (Cara)
+    # only closes tasks she works/requested and skips Ana's.
+    mine = [idea(api, f"Cara's {n}", owner="cara", token="cara-test") for n in range(3)]
+    anas = idea(api, "Ana's", owner="ana")
     seq = last_seq(api)
     ids = [t["id"] for t in (*mine, anas)]
-    out = post(api, "tasks/move", {"ids": ids, "to": "closed"}, token="ben-test")
+    out = post(api, "tasks/move", {"ids": ids, "to": "closed"}, token="cara-test")
     assert sorted(out["moved"]) == sorted(t["id"] for t in mine)
-    # Ben reads Ana's task but does not work it: it stays, and the answer says why.
+    # Cara reads Ana's task but does not work it: it stays, and the answer says why.
     assert [(s["id"], s["code"]) for s in out["skipped"]] == [(anas["id"], "identity")]
     assert changes_since(api, seq) == ["bulk"], "one live change for the lot"
     for t in mine:
         task = get(api, "tasks/" + t["id"])["task"]
         assert (task["status"], task["pipeline"]["id"]) == ("closed", "dev")
     assert get(api, "tasks/" + anas["id"])["task"]["status"] == "open"
-    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "why": "Undone"}, token="ben-test")
+    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "why": "Undone"}, token="cara-test")
     assert sorted(back["moved"]) == sorted(out["moved"])
     assert {get(api, "tasks/" + t["id"])["task"]["status"] for t in mine} == {"open"}
 
