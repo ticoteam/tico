@@ -95,12 +95,19 @@ class BotSetup:
         a card that says `bootstrap: true`, and a starter bot that first run created (its config says
         `materialize: true`, which only onboarding writes): those are set up the moment they are
         placed, not on first use. A registration made before the catalog existed carries no template,
-        so the assistant and Agent Ops are recognized by their own slugs as well.
+        so the assistant and Agent Ops are recognized by their own slugs as well. A starter bot whose template this
+        release retired is set up from the catalog's base files (`catalog.BASE`), so it never waits for a repository
+        nothing will build.
         """
+        from clients.catalog import BASE
+
         named = _current(str((config or {}).get("template") or ""), cards)
         if named:
             card = cards.get(named) or {}
-            return named if card.get("bootstrap") or (card and (config or {}).get("materialize") is True) else ""
+            materialize = (config or {}).get("materialize") is True
+            if not card and materialize:
+                return BASE
+            return named if card.get("bootstrap") or (card and materialize) else ""
         template = BOOTSTRAP_TEMPLATES.get(bot, "")
         return template if template in cards else ""
 
@@ -181,14 +188,20 @@ class BotSetup:
         try:
             record = self.onboarding()
             chosen = (record.get("selected") or {}).get(bot) or {}
+            display_name = (config or {}).get("display_name") or chosen.get("display_name")
+            instructions = (config or {}).get("instructions") or chosen.get("instructions")
+            if template == catalog.BASE and not instructions:
+                # The base files have no AGENTS.md: the bot's own name and description are its first instructions.
+                about = str((config or {}).get("description") or (entry or {}).get("description") or "").strip()
+                instructions = f"# {display_name or bot}\n\n{about}".rstrip() + "\n"
             catalog.materialize(
                 template,
                 PUBLIC_SLUGS.get(bot, bot),  # the manifest names the bot by its slug; the folder stays its id's
                 Path(self.config["projects_dir"]),
                 self.names(),
                 record.get("answers") or {},
-                display_name=(config or {}).get("display_name") or chosen.get("display_name"),
-                instructions=(config or {}).get("instructions") or chosen.get("instructions"),
+                display_name=display_name,
+                instructions=instructions,
                 # The folder the runner works in: a bot made with a UUID id keeps its first slug's.
                 folder=Path(path).name or None,
             )

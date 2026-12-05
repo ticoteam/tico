@@ -120,6 +120,60 @@ def test_completing_twice_duplicates_neither_a_bot_nor_a_task(environment):
     assert len(tasks) == 1
 
 
+def _retire(api, template):
+    """An upgrade whose catalog no longer has `template`."""
+    import shutil
+
+    shutil.rmtree(Path(api.app.state.onboarding.settings.catalog_dir) / template)
+
+
+def _bot_row(api, slug):
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT b.id, c.description, c.reports_to FROM bots b JOIN bot_config c ON c.bot=b.id WHERE b.slug=?",
+            (slug,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def test_a_retry_after_a_role_is_retired_keeps_its_bot_and_queues_no_setup_for_it(environment):
+    api = environment()
+    draft(api, selected={"support": {"template": "support-owner", "display_name": "Help", "instructions": "# Help\n"}})
+    build_team(api)
+    support = _bot_row(api, "support")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET description='Answers the Acme inbox.' WHERE bot=?", (support["id"],))
+        declared = BS.read(c, support["id"])
+        declared.pop("setup_task_id", None)  # its setup task was settled; a retry must not file another
+        BS.write(c, support["id"], declared)
+    tasks = len(api.get("/api/v2/tasks", params={"owner": "botops"}, headers=signed_in()).json()["tasks"])
+    _retire(api, "support-owner")
+    build_team(api)
+    assert _bot_row(api, "support")["description"] == "Answers the Acme inbox."
+    with api.app.state.store.read() as c:
+        kept = BS.read(c, support["id"])
+    assert kept["template"] == "support-owner" and "setup_task_id" not in kept
+    assert len(api.get("/api/v2/tasks", params={"owner": "botops"}, headers=signed_in()).json()["tasks"]) == tasks
+
+
+def test_a_pick_reporting_to_a_retired_pick_is_made_without_that_line(environment):
+    api = environment()
+    picks = {
+        "support": {"template": "support-owner", "display_name": "Help"},
+        "sales": {"template": "inbound-sales-owner", "display_name": "Sales", "reports_to": "support"},
+    }
+    assert draft(api, selected=picks).status_code == 200
+    _retire(api, "support-owner")
+    build_team(api)
+    assert _bot_row(api, "support") is None
+    sales = _bot_row(api, "sales")
+    assert sales is not None and sales["reports_to"] in (None, "", "human:morgan")
+    from backend import onboarding
+
+    with api.app.state.store.read() as c:
+        assert onboarding.load(c)["selected"]["sales"].get("reports_to", "") != "support"
+
+
 def test_a_new_company_starts_with_nothing_new_in_whats_new(environment):
     api = environment()
 

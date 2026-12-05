@@ -773,17 +773,27 @@ class Onboarding:
         first = not record["completed"]
         names = display_names(self.settings, record)
         cards = {card["template"]: card for card in read_cards(self.settings)}
+        picked = self._plan(record, cards, names)
         plan = {
-            slug: choice
-            for slug, choice in self._plan(record, cards, names).items()
-            if choice.get("template") in cards or H.resolve_bot(c, slug)
+            slug: choice for slug, choice in picked.items() if choice.get("template") in cards or H.resolve_bot(c, slug)
         }
+        # A pick that reported to a dropped one (its retired role made no bot) loses that line and takes the one a pick
+        # naming no manager gets: the owner for a starter, the General team's for a built-in.
+        dropped = set(picked) - set(plan)
+        for slug, choice in plan.items():
+            if str(choice.get("reports_to") or "") in dropped:
+                plan[slug] = {**choice, "reports_to": ""}
         owner = self.auth.owner_id(c)
         home = "human:" + owner if owner and H.human(c, owner) else ""
         rank, parents, ids = 0, {}, {}
         for slug, choice in plan.items():
             raw = cards.get(choice["template"])
-            card = render(raw, names, choice["display_name"]) if raw else {}
+            if not raw:
+                # A bot made before its role was retired: it keeps its definition and gets no setup task for a
+                # template the catalog no longer has (a retry would otherwise blank its description).
+                ids[slug] = H.resolve_bot(c, slug)["id"]
+                continue
+            card = render(raw, names, choice["display_name"])
             starter = bool(card.get("starter")) and not card.get("bootstrap")
             reports_to = str(choice.get("reports_to") or "") or (home if starter else "")
             found = H.resolve_bot(c, reports_to) if reports_to and not reports_to.startswith("human:") else None
