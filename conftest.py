@@ -108,6 +108,20 @@ def _unix_socket_bind_outside_tmp_path(config):
     config.add_cleanup(lambda: setattr(socket.socket, "bind", bind))
 
 
+def _sqlite_is_the_ci_pin():
+    """CI's SQLite step (.github/actions/sqlite) sets TICO_SQLITE_VERSION to the pin it linked: a test interpreter on any
+    other SQLite stops here, before a plan test fails for its planner."""
+    want = os.environ.get("TICO_SQLITE_VERSION")
+    if want:
+        import sqlite3
+
+        if sqlite3.sqlite_version != want:
+            raise pytest.UsageError(
+                f"{sys.executable} runs SQLite {sqlite3.sqlite_version}, not {want} (TICO_SQLITE_VERSION): "
+                "run .github/actions/sqlite after setup-python, before the venv is made"
+            )
+
+
 def pytest_configure(config):
     """A bot's own run first takes one of the box's heavy-job slots (scripts/heavy_slot.py), before collection.
     A test path that does not exist is an error. Under -n (on by default here) xdist drops it without a word,
@@ -118,6 +132,7 @@ def pytest_configure(config):
     heavy_slot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(heavy_slot)
     heavy_slot.reexec()
+    _sqlite_is_the_ci_pin()
     _unix_socket_bind_outside_tmp_path(config)
     import stamina
 

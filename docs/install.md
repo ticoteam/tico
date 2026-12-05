@@ -1335,8 +1335,8 @@ TICO_RUNNER_IMAGE=tico-runner docker/smoke.sh     # local image checks
 
 Tool versions and their sha256 digests are in `docker/versions.env` and are checked during the build. The images
 run Python 3.15 on Debian trixie with SQLite from `SQLITE_VERSION` there, built from source by `docker/sqlite.sh`
-in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. CI jobs install
-the same build over the runner's Ubuntu SQLite (`.github/actions/sqlite`), and the Rust runner bundles the same
+in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. CI jobs link the
+same build to their Python's `sqlite3` alone (`.github/actions/sqlite`), and the Rust runner bundles the same
 release (`rusqlite` with `bundled`), so queries plan alike in tests and in production. The
 model CLIs are not in the image; the runner installs them (see [harnesses](harnesses.md)).
 

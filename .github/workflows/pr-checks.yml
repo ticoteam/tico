@@ -400,6 +400,8 @@ jobs:
           python-version: '3.15'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # Python's sqlite3 on the SQLite the images ship (docker/versions.env), not Ubuntu's 3.45.
+      - uses: ./.github/actions/sqlite
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/venv

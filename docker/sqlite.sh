@@ -1,11 +1,13 @@
 #!/bin/sh
-# sqlite.sh build DEST | install SRC | check: the SQLite every image runs, at SQLITE_VERSION from docker/versions.env.
+# sqlite.sh build DEST | install SRC | use SRC | key | check: the SQLite every image runs, at SQLITE_VERSION from
+# docker/versions.env (the images mount it at /tmp/versions.env; CI names it in TICO_VERSIONS_ENV).
 #   build    download the amalgamation (refused unless it matches SQLITE_SHA3_256) and compile libsqlite3.so.0 into DEST
-#   install  put SRC/libsqlite3.so.0 in place of Debian's copy, the one Python's _sqlite3 links, then check
+#   install  images: put SRC/libsqlite3.so.0 in place of Debian's copy, the one Python's _sqlite3 links, then check
+#   use      CI (.github/actions/sqlite): point only this Python's _sqlite3 at a copy of SRC/libsqlite3.so.0 beside it,
+#            leaving the runner's own SQLite (and /usr/bin/sqlite3) alone, then check
+#   key      the CI cache key of a build: OS release, CPU, this script and the SQLITE_* pin
 #   check    fail unless Python's sqlite3 reports SQLITE_VERSION with the features Tico uses
-# Debian's library stays diverted (dpkg-divert), so an apt install or upgrade later cannot put the old one back.
-# The images mount docker/versions.env at /tmp/versions.env; CI (.github/actions/sqlite) names it in TICO_VERSIONS_ENV,
-# and installs over the runner's Ubuntu SQLite the same way, so tests plan queries on the SQLite the images ship.
+# In the images Debian's library stays diverted (dpkg-divert), so an apt install or upgrade cannot put the old one back.
 set -eu
 # shellcheck disable=SC1090,SC1091
 . "${TICO_VERSIONS_ENV:-/tmp/versions.env}"
@@ -48,6 +50,25 @@ PY
       [ "$(readlink -f "$found")" = "$lib" ] || { echo "the loader still finds $found" >&2; exit 1; }
     done
     exec sh "$0" check ;;
+  use)
+    ext=$(python -c 'import _sqlite3; print(_sqlite3.__file__)')
+    dir=${ext%/*}
+    sudo=''
+    [ -w "$dir" ] || sudo=sudo
+    command -v patchelf >/dev/null \
+      || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends patchelf; }
+    # Its own name, so no other copy of libsqlite3.so.0 (LD_LIBRARY_PATH, the loader cache) can stand in for it.
+    $sudo install -m 0644 "$2/libsqlite3.so.0" "$dir/libtico-sqlite3.so.0"
+    $sudo patchelf --set-soname libtico-sqlite3.so.0 "$dir/libtico-sqlite3.so.0"
+    old=$(patchelf --print-rpath "$ext")
+    # $ORIGIN, for the loader: the extension's own folder.
+    $sudo patchelf --replace-needed libsqlite3.so.0 libtico-sqlite3.so.0 --set-rpath "\$ORIGIN${old:+:$old}" "$ext"
+    exec sh "$0" check ;;
+  key)
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    pin=$({ cat "$0"; grep '^SQLITE_' "${TICO_VERSIONS_ENV:-/tmp/versions.env}"; } | sha256sum | cut -c1-16)
+    echo "tico-sqlite-$ID$VERSION_ID-$(uname -m)-$pin" ;;
   check)
     python - "$SQLITE_VERSION" <<'PY'
 import sqlite3, sys
@@ -62,5 +83,5 @@ if missing:
 print(f"SQLite {want} ok")
 PY
     ;;
-  *) echo "usage: sqlite.sh build DEST | install SRC | check" >&2; exit 1 ;;
+  *) echo "usage: sqlite.sh build DEST | install SRC | use SRC | key | check" >&2; exit 1 ;;
 esac

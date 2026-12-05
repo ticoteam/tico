@@ -689,6 +689,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--fast", action="store_true", help="a fifth of the size")
     parser.add_argument("--db", type=Path, help="build the database here and keep it")
     args = parser.parse_args(argv)
+    # CI's SQLite step (.github/actions/sqlite) names the release it linked; these plans are that planner's.
+    want = os.environ.get("TICO_SQLITE_VERSION")
+    if want and sqlite3.sqlite_version != want:
+        parser.error(f"this Python runs SQLite {sqlite3.sqlite_version}, not {want} (TICO_SQLITE_VERSION)")
     with tempfile.TemporaryDirectory() as tmp:
         path = args.db or Path(tmp) / "scale.sqlite"
         if path.exists():

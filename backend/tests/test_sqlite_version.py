@@ -2,7 +2,8 @@
 
 The query planner changes between releases, and the plan tests (test_*_plan.py, scripts/check_scale_plans.py) pin the
 plans 3.54.1 picks: a hosted runner's Ubuntu SQLite (3.45.1) planned a full index scan where the images seek. The
-images build that SQLite (docker/sqlite.sh) and CI jobs install the same build (.github/actions/sqlite)."""
+images build that SQLite (docker/sqlite.sh) and CI jobs link the same build (.github/actions/sqlite); there
+conftest.py also holds every test interpreter to the exact pin (TICO_SQLITE_VERSION)."""
 
 import sqlite3
 from pathlib import Path
