@@ -650,35 +650,48 @@ def blob_for(c, auth, who, bid):
         if not scan:
             raise Problem("not_found", "File not found", 404)
         return row
-    # Ownership of the company account is not ordinary access to another person's
-    # private Tico attachment. Shared-room and task access is derived from the linked
-    # object below, using the same authorization as its conversation or task.
-    allowed = who.role in ("owner", "human") and row["owner"] == who.actor
+    # Derivative blobs (thumb/poster/preview) inherit their parent blob's container binding.
+    parent_media = c.execute(
+        "SELECT blob_id FROM blob_media WHERE poster_blob_id=? OR thumb_blob_id=? OR preview_html_blob_id=?",
+        (bid, bid, bid),
+    ).fetchone()
+    if parent_media and parent_media[0] != bid:
+        blob_for(c, auth, who, parent_media[0])
+        return row
+    # Raw attachments bind to their container via reference rows (media_assets, message_assets, task_assets),
+    # keeping blobs.owner as uploader provenance only. Unattached blobs remain readable by their uploader.
+    meetings = c.execute("SELECT meeting_id FROM media_assets WHERE blob_id=?", (bid,)).fetchall()
+    messages = c.execute(
+        "SELECT m.* FROM message_assets a JOIN messages m ON m.id=a.message_id WHERE a.blob_id=?", (bid,)
+    ).fetchall()
+    tasks = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (bid,)).fetchall()
+    bound = bool(meetings or messages or tasks)
+    allowed = (not bound) and who.role in ("owner", "human") and row["owner"] == who.actor
     if not allowed and who.role in ("owner", "human", "bot"):
-        for linked in c.execute("SELECT meeting_id FROM media_assets WHERE blob_id=?", (bid,)):
+        for linked in meetings:
             try:
                 authorized(c, who, linked[0])
                 allowed = True
                 break
             except Problem:
                 pass
-        for linked in c.execute(
-            "SELECT m.* FROM message_assets a JOIN messages m ON m.id=a.message_id WHERE a.blob_id=?", (bid,)
-        ):
-            try:
-                auth.conversation(c, who, linked["conversation_id"])
-                privacy.require_message(c, who, dict(linked))
-                allowed = True
-                break
-            except Problem:
-                pass
-        for linked in c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (bid,)):
-            try:
-                auth.task(c, who, linked[0])
-                allowed = True
-                break
-            except Problem:
-                pass
+        if not allowed:
+            for linked in messages:
+                try:
+                    auth.conversation(c, who, linked["conversation_id"])
+                    privacy.require_message(c, who, dict(linked))
+                    allowed = True
+                    break
+                except Problem:
+                    pass
+        if not allowed:
+            for linked in tasks:
+                try:
+                    auth.task(c, who, linked[0])
+                    allowed = True
+                    break
+                except Problem:
+                    pass
     if not allowed:
         raise Problem("forbidden", "You cannot access this file", 403)
     return row

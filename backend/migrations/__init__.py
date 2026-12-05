@@ -72,6 +72,8 @@ CUTOVER_PREREQUISITES = {
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
     "20261204205528_update_queue_batch_id": ("20261204013906_update_queue_asked_at.sql",),
+    # `pages.own_permissions` goes after `pages_live`'s `live`/`live_version`, whichever runs first.
+    "20261204223000_pages_own_permissions": ("20261125060624_pages_live.sql",),
     # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
     "20261204081402_universal_rate_limits": (
         "20261117061834_holds_runaway.sql",

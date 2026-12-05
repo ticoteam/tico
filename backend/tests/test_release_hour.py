@@ -159,3 +159,20 @@ def test_the_release_manager_is_found_by_the_release_owner_template_never_the_no
         assert RS.release_manager(c, {"bot": ""}) == "rm"
         c.execute("UPDATE bots SET state='archived' WHERE id='rm'")
         assert RS.release_manager(c, {"bot": ""}) is None  # a Release Notes Writer is not the Release Owner (D1)
+
+
+def test_what_waits_for_a_release_counts_only_the_tasks_a_reader_may_read(api):
+    """With a reader's `visible_sql` (the schedule page's count), a waiting task they may not read is left out; the
+    ones they may read stay, oldest first."""
+    setup(api)
+    with api.app.state.store.transaction() as c:
+        for title in ("Fix the signup form", "Fix the reset email"):
+            row = X.new_task(c, ANA, title, "ship", assignee="bot:ops")
+            X.say_done(c, row)
+            X.E.move(c, row["id"], X.E.NEXT, "bot:ops", seen_version=X.E.task(c, row["id"])["version"])
+    with api.app.state.store.read() as c:
+        everything = RS.pending(c)
+        assert len(everything) == 3
+        hidden = everything[1]
+        assert RS.pending(c, f"id != '{hidden}'") == [everything[0], everything[2]]
+        assert RS.pending(c, "0") == []

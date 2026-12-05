@@ -68,7 +68,10 @@ def test_an_app_is_its_own_version_served_sealed_with_a_key_only_while_current(a
     old = api.get(VISUALS + "/visuals/" + V.mint(key, viewer, fid, 2))
     assert old.status_code == 200 and b"data-tico-app" not in old.content
     assert "allow-same-origin" not in old.headers["content-security-policy"]
-    # With a shared hosted copy ready, a plain page is sent there; an app version never is.
+    # With a shared hosted copy ready, a non-restricted (Everyone) plain page is sent there; an app version never is.
+    # (A DM page starts Listed under Wave 1b, and Listed pages intentionally skip shared hosting.)
+    opened = api.patch(f"/api/v2/pages/{fid}", json={"audience": {"everyone": True}}, headers=headers("ben-test"))
+    assert opened.status_code == 200, opened.text
     from backend import tico_storage
 
     with monkeypatch.context() as m:
@@ -147,7 +150,10 @@ def test_filters_open_and_contacts_hold_to_both_readers(api, monkeypatch):
     assert result("open", ref="task:" + shared["id"]) == {"href": "/task/" + shared["id"]}
     assert call(api, fid, version, key, "open", ref="task:" + mine["id"]).status_code == 404
     assert call(api, fid, version, key, "open", ref="file:nope").status_code == 404
-    # This chat's page is out of its agent's own reach (an agent as itself), so it is not the app's to open either.
+    # A page that Ben reads but the app's writer (ops as itself) cannot read is not the app's to open either:
+    # test a pre-migration inherited DM page (audience=None), which ops cannot open without an active turn.
+    inherited = api.patch(f"/api/v2/pages/{fid}", json={"audience": None}, headers=headers("ben-test"))
+    assert inherited.status_code == 200, inherited.text
     assert call(api, fid, version, key, "open", ref="page:" + fid).status_code == 404
     assert call(api, fid, version, key, "open", ref="page:nope").status_code == 404
     assert call(api, fid, version, key, "open", ref="nowhere").status_code == 422

@@ -120,18 +120,43 @@ def technical_writer(c: Any, cfg: dict[str, Any] | None = None) -> str | None:
     return _named(c, (cfg or load(c))["writer"], (WRITER,))
 
 
+# The stages a release moves on: those with an "In a release" requirement.
+RELEASE_STAGES = (
+    "SELECT DISTINCT stage_id FROM requirements WHERE stage_id IS NOT NULL AND kind='item' AND source='github' "
+    "AND condition='in_release' AND withdrawn_at IS NULL"
+)
+# One release stage's open tasks, sought in tasks_stage (stage_id, status) on both columns: a stage keeps its done and
+# closed tasks, and a read of the stage alone would step through all of them. A row-value range of one value, not
+# `stage_id=? AND status='open'`: when ANALYZE finds every task in one stage, sqlite_stat1 says a stage matches every
+# row ("N N N"), and SQLite 3.45 (Ubuntu 24.04's, CI's) then scans all of tasks_stage for any equality on it, = or IN,
+# INDEXED BY or not, where 3.51 seeks. A range it costs without sqlite_stat1, and seeks on both (test_scheduler_lock).
+# Stage ids and statuses are text: the range is the one (stage, 'open') pair.
+IN_STAGE = (
+    "SELECT id, created_at FROM tasks INDEXED BY tasks_stage "
+    "WHERE (stage_id, status) >= (?1, 'open') AND (stage_id, status) <= (?1, 'open')"
+)
+
+
 def pending(c: Any, visible_sql: str | None = None) -> list[str]:
     """The open tasks waiting for a release: in a stage with an "In a release" requirement, oldest first. With
-    `visible_sql`, only those a reader may read: what a person is shown. A release itself moves them all."""
-    seen = f" AND t.id IN (SELECT id FROM tasks WHERE {visible_sql})" if visible_sql else ""
-    return [
-        r[0]
-        for r in c.execute(
-            "SELECT t.id FROM tasks t WHERE t.status='open' AND EXISTS (SELECT 1 FROM requirements r "
-            "WHERE r.stage_id=t.stage_id AND r.kind='item' AND r.source='github' AND r.condition='in_release' "
-            "AND r.withdrawn_at IS NULL)" + seen + " ORDER BY t.created_at, t.id"
-        )
-    ]
+    `visible_sql`, only those a reader may read: what a person is shown. A release itself moves them all.
+    The few release stages first, then each one's open tasks by stage: never a read of every open task, under the
+    scheduler's write lock at the release hour, whatever the planner's statistics say (IN_STAGE)."""
+    stages = [row[0] for row in c.execute(RELEASE_STAGES).fetchall()]
+    found = sorted(
+        (created or "", task) for stage in stages for task, created in c.execute(IN_STAGE, (stage,)).fetchall()
+    )
+    ids = [task for _, task in found]
+    if visible_sql and ids:
+        seen = {
+            row[0]
+            for row in c.execute(
+                f"SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({visible_sql})",
+                (json.dumps(ids),),
+            )
+        }
+        ids = [task for task in ids if task in seen]
+    return ids
 
 
 def next_at(cfg: dict[str, Any], at: datetime) -> datetime | None:

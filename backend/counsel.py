@@ -569,7 +569,7 @@ def page_copy_readable(c, read, viewer=None, auth=None):
     from . import teammate_access
 
     copied = page_copies(c).get(read.get("task_id"))
-    row = copied["page"] if copied else F.restricted_page_rows(c, [read["file_id"]]).get(read["file_id"])
+    row = copied["page"] if copied else F.page_audience_rows(c, [read["file_id"]]).get(read["file_id"])
     if not row:
         return True
     if row["state"] == "deleted":
@@ -580,9 +580,10 @@ def page_copy_readable(c, read, viewer=None, auth=None):
         auth = Auth.read_policy(c)
     asker = teammate_access._viewer_for(c, read["requested_by"])
     principals = [asker, Identity("bot:" + SLUG, "bot"), *([viewer] if viewer else [])]
+    owned = F.owned_page_rows(c, [row["id"]]).get(row["id"]) is not None
     return (
         all(who and F.page_audience_visible(c, auth, who, row, {}) for who in principals)
-        and (not row["task_id"] or F.privacy.task_readable(c, asker, H.task(c, row["task_id"])))
+        and (owned or not row["task_id"] or F.privacy.task_readable(c, asker, H.task(c, row["task_id"])))
         and bool(asker)
         and F.file_visible(c, auth, asker, row, {})
     )

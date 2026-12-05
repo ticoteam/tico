@@ -20,6 +20,9 @@ on:
       - scripts/rust_checks.sh
       - scripts/pinned_tool.sh
       - scripts/check_formal.py
+      - docker/sqlite.sh
+      - docker/versions.env
+      - .github/actions/sqlite/action.yml
       - '**/Cargo.lock'
       - '**/Cargo.toml'
       - .github/workflows/pr-cache.yml
@@ -88,6 +91,40 @@ jobs:
         if: steps.python.outputs.cache-hit != 'true' || steps.venv.outputs.cache-hit != 'true' || steps.node.outputs.cache-hit != 'true' || steps.browsers.outputs.cache-hit != 'true' || steps.system.outputs.cache-hit != 'true'
         timeout-minutes: 11
         run: bash scripts/ci_install.sh browser-cache
+
+  sqlite:
+    # The SQLite build every CI Python job restores (.github/actions/sqlite), per CPU. This is its only writer: those jobs
+    # restore only, so no pull request or dispatched run can put a library in main's cache.
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: |
+          key=$(TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh key)
+          [[ $key =~ ^tico-sqlite-[a-z0-9.]+-[a-z0-9_]+-[0-9a-f]{16}$ ]] || { echo "::error::bad SQLite cache key '$key'"; exit 1; }
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico-sqlite
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        # The build and the patchelf that links it, so a job that restores them needs no apt.
+        run: |
+          TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh build "$HOME/.cache/tico-sqlite"
+          TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh tools "$HOME/.cache/tico-sqlite"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico-sqlite
+          key: ${{ steps.key.outputs.key }}
 
   pinned-tools:
     # shellcheck, actionlint and OSV-Scanner (scripts/pinned_tool.sh): what the static checks, merge commit checks and
