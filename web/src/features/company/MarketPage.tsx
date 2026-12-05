@@ -7,6 +7,7 @@ import { Field } from '@/kit/Field';
 import { Markdown } from '@/kit/Markdown';
 import { MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Table, Td, Th, Tr } from '@/kit/Table';
 import { fmtAge, fmtDate } from '@/lib';
 import { Dashboard, faultHides, type Figure, FiguresStrip, PageMore, ReadFault, Section, SidePanel } from '@/pagekinds';
@@ -81,7 +82,9 @@ export function MarketPage({ search, watches }: { search: { panel?: string }; wa
     ...(total ? [{ label: 'Market', value: usdShort(total), sub: spend.data?.name ?? undefined, target: 'figure:market' }] : []),
     ...(daily.length ? [{ label: 'Buyer posts', value: sum(daily.find((d) => d.day === today)?.sources), sub: 'today', target: 'figure:posts' }] : []),
   ];
-  const pending = (spend.isPending && brief.isPending) || (blank && owner && setup.isPending);
+  // The owner's set-up questions load in their own place when the watches are on the page, so the watches stay mounted.
+  const setupPending = blank && owner && setup.isPending;
+  const pending = (spend.isPending && brief.isPending) || (setupPending && !watches);
   const failed = spend.isError && brief.isError;
   // With the watches on the page, an empty market or a failed read says so in place of the market's widgets.
   const state = pending ? 'loading' : watches ? 'ready' : failed ? 'fault' : blank && !owner ? 'empty' : 'ready';
@@ -108,7 +111,7 @@ export function MarketPage({ search, watches }: { search: { panel?: string }; wa
             </p>
           ) : blank ? (
             owner ? (
-              setup.data && <SetUp setup={setup.data} />
+              setupPending ? <SkeletonRows rows={3} /> : setup.data && <SetUp setup={setup.data} />
             ) : (
               <p className="none">Nothing here yet</p>
             )

@@ -26,7 +26,7 @@ spend. Then five questions, each with a one-line answer the Librarian writes wit
 
 **Open map** opens the graph and its notes (`#/strategy/market/map`); a note link opens the map at that note. The old
 view addresses (`#/strategy/market/briefing`, `/spend`, `/buyers`, `/growth`, `/value-chain`, `/listening`) open the page
-at their question (`/listening` opens Market's watches), and `/players` opens the map. How the market is defined, cut into segments and sized is in
+at their question (`#/strategy/market/listening` opens Market; its watches are the last section), and `/players` opens the map. How the market is defined, cut into segments and sized is in
 [Librarian](librarian.md#market-spend).
 
 Three activities make one loop:

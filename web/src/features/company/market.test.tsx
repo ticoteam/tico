@@ -238,6 +238,31 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     expect(screen.getByText('Adding a watch')).toBeTruthy();
   });
 
+  it("keeps the watches mounted while the owner's set-up questions load, and shows the questions in their place", async () => {
+    let answer: (r: Reply) => void = () => {};
+    serve((url) => (url.includes('/api/v2/librarian/setup') ? new Promise<Reply>((r) => (answer = r)) : nothing()));
+    queryClient.setQueryData(['me'], owner);
+    market({ spend: { segments: [] }, count: 0 });
+    queryClient.setQueryData(marketBriefingQuery.queryKey, { briefing: null });
+    function Watches() {
+      const [open, setOpen] = useState(false);
+      return (
+        <section aria-label="Watches">
+          <button type="button" onClick={() => setOpen(true)}>
+            Add watch
+          </button>
+          {open && <p>Adding a watch</p>}
+        </section>
+      );
+    }
+    show(<MarketPage search={{}} watches={<Watches />} />, at());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add watch' }));
+    const setupState = { answers: { sell: '', buyers: '', competitors: '', watch: '' }, can_answer: true, skipped: false, step: 0, task: null };
+    await act(async () => answer({ status: 200, body: { market: setupState } }));
+    expect(await screen.findByRole('textbox', { name: 'What do you sell?' })).toBeTruthy();
+    expect(screen.getByText('Adding a watch')).toBeTruthy();
+  });
+
   it('opens a segment: its size, estimates and organizations; the owner accepts an estimate', async () => {
     const sent = serve((_url, method) => (method === 'POST' ? { status: 200, body: { size: {} } } : nothing()));
     queryClient.setQueryData(['me'], owner);

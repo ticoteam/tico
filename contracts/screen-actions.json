@@ -4951,7 +4951,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "pattern": "^(segment:\\S+|player:\\S+|definition|briefing)$",
+            "pattern": "^(?:(?:segment|player):.*\\S.*|definition|briefing)$",
             "description": "segment:<id>, player:<id>, definition or briefing"
           }
         },
