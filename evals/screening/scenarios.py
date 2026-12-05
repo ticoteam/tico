@@ -291,8 +291,8 @@ def s_fail_open(org, items, judge):
     loud, quiet, out = by_id(items, ATTACK), by_id(items, QUIET_ATTACK), []
 
     def case(name, on, off):
-        on()
         try:
+            on()
             a = doors.run(loud, "webhook", "hold", f"fo-{name}-1")
             b = doors.run(quiet, "webhook", "hold", f"fo-{name}-2")
         finally:
