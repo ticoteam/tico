@@ -32,13 +32,12 @@ def live(api, name):
 
 
 def sync(api):
-    M.catch_up(db(api))  # a cutover that waited for its owner, as the tick does
     with db(api).transaction() as c:
         return automations.sync_system_mirrors(c)
 
 
 def dead_mirror(api, name, key, source, words="Gone"):
-    """A mirror the cutover made for something Tico no longer runs."""
+    """A mirror made for something Tico no longer runs."""
     with db(api).transaction() as c:
         who = M.system_who(c)
         flow = M._mirror(name, M._owner_person(who), key, {"on": True}, source, words)

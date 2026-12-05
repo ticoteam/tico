@@ -84,6 +84,8 @@ function mapped(path: string): PageAt {
       return page('goals', 'Alignment');
     case 'limits':
       return page('limits', 'Limits');
+    case 'permissions':
+      return page('settings', 'Permissions');
     case 'company': {
       if (a === 'strategy' && b === 'goals') return page('goals', 'Alignment');
       const [key, label] = own(COMPANY, a) ?? ['company', 'Company'];

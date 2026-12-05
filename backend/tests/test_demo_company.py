@@ -267,6 +267,12 @@ def test_run_and_task_budgets_are_set_for_the_team_two_bots_and_ana(ana):
     assert (
         tasks["settings"]["own"] and {k: tasks["settings"][k] for k in B.CONTENT["tasks_ana"]} == B.CONTENT["tasks_ana"]
     )
+    company_pace = {r["id"]: r for r in ana.get("/api/v2/limits").json()["pace"]["rows"]}
+    auto_hr = next(w for w in company_pace["task.auto_run"]["windows"] if w["window"] == "hr")
+    assert auto_hr["ceiling"] == 12 and auto_hr["origin"] == "company"
+    bot_pace = {r["id"]: r for r in ana.get("/api/v2/limits?scope=bot:support-owner").json()["pace"]["rows"]}
+    bot_min = next(w for w in bot_pace["bot.run"]["windows"] if w["window"] == "min")
+    assert bot_min["ceiling"] == 40 and bot_min["origin"] == "own"
 
 
 def test_the_team_has_closed_tasks_every_week_for_two_months(built):

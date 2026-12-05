@@ -1,10 +1,9 @@
 """A new company that makes no software starts with none of the software work: no Product or Engineering seats, bots or
 setup tasks, no Daily release with no Release Owner to ask, no two automations of one name, no Agent Ops task for GitHub
-or for the AI provider it has not chosen, and a new database's start says nothing about moving routines."""
+or for the AI provider it has not chosen."""
 
 import pytest
 
-from backend import redesign_migration
 from backend import system_routines as SR
 from backend.maintenance_steps import check_health
 from backend.tests.helpers.fresh_install import booted, environment, machine, rows, settings_for, signed_in  # noqa: F401
@@ -112,22 +111,3 @@ def test_a_new_company_files_no_agent_ops_task_for_github_or_for_the_provider_it
     _set_up(api, provider=False)
     titles = _health_titles(api)
     assert not [t for t in titles if "GitHub" in t or "Models" in t], titles
-
-
-def test_a_new_database_start_tells_no_one_it_was_migrated(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from backend.app import create_app
-
-    warned = []
-    monkeypatch.setattr(redesign_migration.log, "warning", lambda *args, **kw: warned.append(args))
-    printed = []
-    monkeypatch.setattr(redesign_migration, "_printed_to_stderr", lambda: printed.append(1) or True)
-    with TestClient(create_app(settings_for(tmp_path))) as client:
-        with client.app.state.store.read() as c:
-            record = redesign_migration.state(c)
-            marks = c.execute("SELECT count(*) FROM redesign_migrated WHERE told IS NULL").fetchone()[0]
-    assert record["state"] == "done" and record["new"] is True
-    assert marks == 0
-    assert [args for args in warned if "redesign cutover" in " ".join(map(str, args))] == []
-    assert printed == []

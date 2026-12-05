@@ -1,7 +1,7 @@
-"""Budgets: what Strategy › Budget shows, set the way an owner sets them, after every run is in (so it is the last
-section). A monthly limit on the whole team, limits on a few groups and bots, one group and one bot near a limit, the
-run budgets (a team default and two bots' own), and the task budget Settings › Tasks keeps (the team default, and
-Ana's own, checks On).
+"""Budgets and limits: what Limits and Strategy › Budget show, set the way an owner sets them, after every run is in (so
+it is the last section). A monthly limit on the whole team, limits on a few groups and bots, one group and one bot near
+a limit, the runaway guards (a team default and two bots' own), Pace overrides (default per-task automatic run pace and
+one bot's run pace), and the task budget Settings › Tasks keeps (the team default, and Ana's own, checks On).
 
 A limit is sized from what its bots spent before the build, through the same spend the hub counts (backend/usage_limits.py):
 a comfortable one sits well under it in every window, a near one at about 86% of the window it is set on. The near
@@ -11,6 +11,7 @@ as Ana."""
 
 import math
 from datetime import timedelta
+from typing import Any
 
 from backend import usage_limits as U
 
@@ -37,6 +38,14 @@ CONTENT = {
     # What bots may put on a person (backend/ask_ingest.py): the team default, and Ana's own with the checks On.
     "tasks_team": {"mode": "on", "budget": 12},
     "tasks_ana": {"mode": "on", "budget": 8},
+}
+
+# Pace overrides (backend/limits_catalog.py -> limit_overrides): default per-task automatic run pace + one bot's run pace.
+PACE_COMPANY: list[dict[str, Any]] = [
+    {"action": "task.auto_run", "window": "hr", "count": 12},
+]
+PACE_BOTS: dict[str, dict[str, Any]] = {
+    "support-owner": {"action": "bot.run", "window": "min", "count": 40},
 }
 
 
@@ -119,6 +128,25 @@ def seed(b):
     for bot, body in CONTENT["runs_bots"].items():
         revision = b.call("GET", f"bots/{bot}/budget")["revision"]
         b.call("POST", f"bots/{bot}/budget", {**body, "expected_revision": revision})
+
+    company_limits = b.call("GET", "limits")
+    company_pace = {r["id"]: r for r in company_limits["pace"]["rows"]}
+    for ov in PACE_COMPANY:
+        win = next(w for w in company_pace[ov["action"]]["windows"] if w["window"] == ov["window"])
+        b.call(
+            "PATCH",
+            "limits",
+            {"target": "pace_override", "scope_id": "company", "expected_revision": win["revision"], **ov},
+        )
+    for bot, ov in PACE_BOTS.items():
+        bot_limits = b.call("GET", f"limits?scope=bot:{bot}")
+        bot_pace = {r["id"]: r for r in bot_limits["pace"]["rows"]}
+        win = next(w for w in bot_pace[ov["action"]]["windows"] if w["window"] == ov["window"])
+        b.call(
+            "PATCH",
+            "limits",
+            {"target": "pace_override", "scope_id": f"bot:{bot}", "expected_revision": win["revision"], **ov},
+        )
 
     criteria = b.call("GET", "ask-ingest/settings")["team"]["criteria"]
     b.call("PUT", "ask-ingest/settings", {**CONTENT["tasks_team"], "criteria": criteria, "team": True})

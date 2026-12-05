@@ -214,6 +214,7 @@ def test_an_assistant_message_is_checked_and_held_as_the_person_it_is_written_fo
 def test_a_persons_message_goes_through_unchecked_when_the_check_fails(ruled, monkeypatch, how):
     api, judge = ruled
     block_everyone(api)
+    existing_threads = set(threading.enumerate()) if how == "timeout" else set()
     if how == "timeout":
         monkeypatch.setitem(K.DEADLINES, "low", 0.2)
         judge.hold = threading.Event()
@@ -223,9 +224,16 @@ def test_a_persons_message_goes_through_unchecked_when_the_check_fails(ruled, mo
             H.event(c, H.TICO_ACTOR, "judge.spend", "person-ask-ingest@1", {"cost_usd": 5.0})
     else:
         judge.fail = RuntimeError("provider down")
-    got = write(api, "cara-test", "Our favorite color is gold.")
-    if judge.hold:
-        judge.hold.set()
+    try:
+        got = write(api, "cara-test", "Our favorite color is gold.")
+    finally:
+        if judge.hold:
+            judge.hold.set()
+            # The timed-out worker still records model spend using this test's store.
+            for worker in threading.enumerate():
+                if worker.name == "org-rule-check" and worker not in existing_threads:
+                    worker.join(5)
+                    assert not worker.is_alive(), "rule-check worker did not finish after the model was released"
     assert "held" not in got and len(bodies(api, "favorite color is gold")) == 1
     [event] = events(api, "rules.unchecked")
     assert event["actor"] == "human:cara" and json.loads(event["detail"])["reason"] == how
