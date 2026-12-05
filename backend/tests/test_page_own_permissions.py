@@ -1279,9 +1279,14 @@ def test_origin_readable_cache_keys_include_viewer_identity_for_task_actor(api):
     # Restrict so neither Ben nor Ana is in `audience`, forcing both to hit `may_manage` + `_origin_readable`.
     edit(api, fid, {"people": ["cara"]})
     # Ben CAN read his DM (`_origin_readable` -> True); Ana (Owner) CANNOT read Ben's DM (`_origin_readable` -> False).
+    ben = Identity("human:ben", "human", "ben@acme.example")
+    ana = Identity("human:ana", "owner", "ana@acme.example")
     who = Identity("human:ben", "human", "ben@acme.example", task_actor="human:ana")
     with api.app.state.store.read() as c:
         row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+        shared_cache = {}
+        assert files_mod._origin_readable(c, api.app.state.auth, ben, row, shared_cache) is True
+        assert files_mod._origin_readable(c, api.app.state.auth, ana, row, shared_cache) is False
         assert files_mod.page_audience_visible(c, api.app.state.auth, who, row, {}) is False
 
 
@@ -1366,8 +1371,11 @@ def test_conversation_live_meeting_cycle_and_replay_share_offer_and_activity_sql
             "SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id WHERE a.id=?",
             (attempt["id"],),
         ).fetchone()[0]
+    from backend import live_privacy
+
     with store.transaction() as c:
         now = H.now()
+        old_room_key = c.execute("SELECT room_key FROM conversations WHERE id=?", (conv_id,)).fetchone()[0]
         c.execute(
             "INSERT INTO live_meetings(id,owner_actor,title,state,visibility,thread_id,window_ms,started_at,created_at,updated_at) "
             "VALUES('lm-cyc','human:ben','Cycle','ended','private',?,30000,?,?,?)",
@@ -1377,9 +1385,16 @@ def test_conversation_live_meeting_cycle_and_replay_share_offer_and_activity_sql
             "INSERT INTO live_meeting_access(meeting_id,actor,added_by,added_at) VALUES('lm-cyc','human:ben','human:ben',?)",
             (now,),
         )
+        c.execute(
+            "UPDATE conversations SET room_key=? WHERE id=?",
+            (live_privacy.ROOM_PREFIX + "lm-cyc", conv_id),
+        )
     with store.read() as c:
+        assert "lm-cyc" in live_privacy.sources(c).conversation(conv_id)
         aud = page_access._conversation_audience(c, conv_id)
         assert not aud["everyone"] and "ben" in aud["people"]
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET room_key=? WHERE id=?", (old_room_key, conv_id))
 
     # #7: idempotent replay of POST /pages/{fid}/links rebuilds fresh share_offer (omits after share).
     fid = page(api, attempt, title="Replay page").json()["page"]["file_id"]

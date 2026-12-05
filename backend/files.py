@@ -942,7 +942,9 @@ def page_event_readable(c, auth, who, target, detail):
     data = H._json(detail, {}) if isinstance(detail, str) else detail
     if page_ref_denials(c, auth, who, [target, data]):
         return False
-    names_audience = isinstance(data, dict) and any(k in data for k in ("before", "after", "added", "requester"))
+    names_audience = isinstance(data, dict) and (
+        any(k in data for k in ("before", "after", "requester")) or isinstance(data.get("added"), dict)
+    )
     # Audience-change details remain restricted to managers, including on tombstones.
     row = c.execute(
         "SELECT f.* FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id WHERE f.id=? AND (p.file_id IS NOT NULL OR ?)",
@@ -3262,7 +3264,9 @@ class Files:
                 if r["task_id"] and not privacy.task_readable(c, who, H.task(c, r["task_id"])):
                     continue
                 data = H._json(r["detail"], {}) if isinstance(r["detail"], str) else r["detail"]
-                if isinstance(data, dict) and any(k in data for k in ("before", "after", "added", "requester")):
+                if isinstance(data, dict) and (
+                    any(k in data for k in ("before", "after", "requester")) or isinstance(data.get("added"), dict)
+                ):
                     if not manager:
                         continue
                 if data and page_ref_denials(c, self.auth, who, [data], ref_cache):

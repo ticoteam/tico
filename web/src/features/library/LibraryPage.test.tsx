@@ -290,4 +290,61 @@ describe('LibraryPage sandbox', () => {
     );
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Convert' })).toBeNull());
   });
+
+  it('persists owned Listed permissions when saving a pre-migration inherited Listed page as Only listed', async () => {
+    queryClient.setQueryData(agentsQuery.queryKey, [] as never);
+    queryClient.setQueryData(peopleQuery.queryKey, [] as never);
+    queryClient.setQueryData(groupsQuery.queryKey, [] as never);
+    const shown = {
+      page: {
+        file_id: 'p1',
+        title: 'Legacy Listed',
+        bot_id: 'legal',
+        bot_name: 'Legal desk',
+        version: 1,
+        updated_at: '2026-11-01T00:00:00Z',
+        updated_by: 'human:ben',
+        cadence: 'none',
+        as_of: null,
+        stale_days: null,
+        replaced_by_id: null,
+        archived: false,
+        task_id: null,
+        src: null,
+        audience_mode: 'inherit',
+        audience_container: { kind: 'bot', id: 'legal', label: 'Legal desk' },
+        audience: { everyone: false, people: ['ben'], teams: [], bots: [] },
+      },
+      can_manage: true,
+      can_convert: true,
+      can_share: true,
+    } as never;
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+      return new Response(
+        JSON.stringify({
+          page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Only listed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.url.includes('/api/v2/pages/p1') &&
+            c.method === 'PATCH' &&
+            c.body?.includes('"people":["ben"]'),
+        ),
+      ).toBe(true),
+    );
+  });
 });

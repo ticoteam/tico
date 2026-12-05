@@ -204,9 +204,8 @@ function PageAudience({
         onValueChange={(value) => {
           const next = value as AccessMode;
           onModeChange(next);
-          if (next === 'inherit') onChange(null);
-          else if (next === 'everyone') onChange(everyoneAudience);
-          else onChange(current);
+          if (next === 'everyone') onChange(everyoneAudience);
+          else if (next === 'listed') onChange(current);
         }}
       />
       {mode === 'inherit' && canConvert && (
