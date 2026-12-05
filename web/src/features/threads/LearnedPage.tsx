@@ -1,45 +1,40 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { configQuery, useActors, type Actor } from '@/data';
+import { configQuery } from '@/data';
 import { Ago } from '@/kit/Ago';
-import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
-import { Combobox } from '@/kit/Combobox';
 import { Dialog } from '@/kit/Dialog';
 import { Field, Search } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
-import { List, PageMore, Section } from '@/pagekinds';
+import { List, Section } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
 import { Face, press, useMe } from './people';
-import { learnedQuery, viewersQuery, type LearnedEntry, type Viewers } from './queries';
+import { learnedQuery, type LearnedEntry } from './queries';
 import './threads.css';
 
 const MAX = 280;
 const has = (text: string, q: string) => !q || text.toLowerCase().includes(q.toLowerCase());
 
 /**
- * Learned: what Tico keeps about the person (and, for the owner, about the company), one sentence a line, and the
- * agents that may read the person's chat with Tico. The face on a line is who it came from: you, or Tico in a chat.
+ * Learned: what Tico keeps about the person (and, for the owner, about the company), one sentence a line. The face on a
+ * line is who it came from: you, or Tico in a chat.
  */
 export function LearnedPage() {
   const d = useSuspenseQuery(learnedQuery).data;
-  const viewers = useQuery(viewersQuery);
   const companyName = useQuery(configQuery).data?.company_name || 'About the company';
   const [words, setWords] = useState('');
   const [editing, setEditing] = useState<LearnedEntry | null>(null);
   const [deleting, setDeleting] = useState<LearnedEntry | null>(null);
-  const [adding, setAdding] = useState(false);
   const q = words.trim();
   const personal = d.personal.filter((e) => has(e.text, q));
   const company = d.company;
   const companyRows = (company?.entries ?? []).filter((e) => has(e.text, q));
   const vision = company?.vision?.trim() && has(company.vision, q) ? company.vision.trim() : null;
   const goals = (company?.priorities ?? []).filter((g) => has(g.title, q));
-  const readers = (viewers.data?.bots ?? []).filter((b) => has(b.name ?? b.slug ?? b.bot, q));
-  const nothing = !d.personal.length && !company?.entries.length && !vision && !goals.length && !viewers.data?.bots.length;
+  const nothing = !d.personal.length && !company?.entries.length && !vision && !goals.length;
   const chosen = (editing ?? deleting)?.id;
   const row = (e: LearnedEntry) => <Line key={e.id} e={e} on={e.id === chosen} onEdit={() => setEditing(e)} onDelete={() => setDeleting(e)} />;
 
@@ -50,11 +45,6 @@ export function LearnedPage() {
       path="/learned"
       lead={<Dot still size={28} />}
       search={<Search label="Search" placeholder="Search" value={words} onValueChange={setWords} />}
-      more={
-        <PageMore>
-          <MenuItem label="Add an agent" icon="plus" onSelect={() => setAdding(true)} />
-        </PageMore>
-      }
       state={nothing ? 'empty' : 'ready'}
       empty={{ title: 'Nothing learned yet' }}
       className="lr-page"
@@ -78,25 +68,11 @@ export function LearnedPage() {
               </Section>
             </div>
           )}
-          {viewers.data && (readers.length > 0 || !q) && (
-            <div className="lr-sec">
-              <Section
-                name="Can read Tico's chat"
-                count={readers.length}
-                actions={<IconButton icon="plus" label="Add an agent" size="sm" onClick={() => setAdding(true)} />}
-              >
-                {readers.map((b) => (
-                  <Reader key={b.bot} b={b} />
-                ))}
-              </Section>
-            </div>
-          )}
         </div>
       }
     />
     {editing && <EditLine e={editing} onClose={() => setEditing(null)} />}
     {deleting && <DeleteLine e={deleting} onClose={() => setDeleting(null)} />}
-    {adding && <AddReader have={viewers.data} onClose={() => setAdding(false)} />}
     </>
   );
 }
@@ -139,23 +115,6 @@ function LinkLine({ text, goal = false }: { text: string; goal?: boolean }) {
     <Link className="lr-row" to="/company/strategy" title="Open Strategy">
       {inner}
     </Link>
-  );
-}
-
-function Reader({ b }: { b: Viewers['bots'][number] }) {
-  const slug = b.slug ?? b.bot;
-  const name = b.name ?? slug;
-  return (
-    <div className="lr-row is-who">
-      <Face actor={`bot:${slug}`} name={name} />
-      <span className="lr-text">{name}</span>
-      <span />
-      <span className="lr-more">
-        <Menu trigger={<IconButton icon="more" label="More" size="sm" />}>
-          <MenuItem label="Stop reading" icon="close" onSelect={() => void press('learned.removeReader', { agent: slug })} />
-        </Menu>
-      </span>
-    </div>
   );
 }
 
@@ -211,41 +170,5 @@ function DeleteLine({ e, onClose }: { e: LearnedEntry; onClose: () => void }) {
         </>
       }
     />
-  );
-}
-
-function AddReader({ have, onClose }: { have: Viewers | undefined; onClose: () => void }) {
-  const actors = useActors();
-  const [picked, setPicked] = useState<Actor | null>(null);
-  const taken = new Set((have?.bots ?? []).flatMap((b) => [`bot:${b.bot}`, `bot:${b.slug ?? ''}`]));
-  const agents = actors.filter((a) => a.kind === 'agent' && !taken.has(a.id));
-  const add = async () => {
-    if (!picked) return;
-    if (await press('learned.addReader', { agent: picked.slug ?? picked.id.slice(4) })) onClose();
-  };
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && onClose()}
-      title="Add an agent"
-      description="It can read your chat with Tico."
-      actions={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!picked} onClick={() => add()}>
-            Add
-          </Button>
-        </>
-      }
-    >
-      <Combobox
-        label="Agent"
-        labelHidden
-        placeholder="Name an agent"
-        items={agents.map((a) => ({ value: a.id, label: a.name, lead: <Avatar kind="agent" name={a.name} hue={a.hue} size={16} decorative /> }))}
-        value={picked?.id ?? null}
-        onValueChange={(v) => setPicked(agents.find((a) => a.id === v) ?? null)}
-      />
-    </Dialog>
   );
 }

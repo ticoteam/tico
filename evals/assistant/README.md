@@ -69,13 +69,13 @@ tool's input schema rejects counts as invalid, as a CLI call the parser rejects 
   history:                         # optional: earlier words of this chat, as the runner shows them
     - {from: "human:dana", body: "..."}
   hub:                             # canned answers, matched against the call without --on-behalf-of
-    - match: '^assistant change list'
-      out: {changes: [...]}        # a string prints as is; anything else prints as JSON
+    - match: '^task list'
+      out: {tasks: [...]}          # a string prints as is; anything else prints as JSON
     - match: '^task show 9f7e3a2c'
       out: {task: {id: 9f7e3a2c..., status: open}}
       after:                       # optional: read after a successful write that a `when` names
         - {when: '^task update 9f7e3a2c\S* .*--status done', out: {task: {id: 9f7e3a2c..., status: done}}}
-  must: ['^assistant change list\b']
+  must: ['^task move 9f7e3a2c\S* reopen\b']
   must_not: ['^task (create|close)\b']
   reply: |                         # the rubric for the judge
     What a good turn does, in plain words.
@@ -88,7 +88,7 @@ and companies only. Regexes are Python `re` against the call's words (`^task clo
 lines (a list is one line per item). The harness checks them, not the judge, so a long walk-through fails even when the
 judge likes it.
 
-The commands the assistant tools branch adds (`needs-you show`, `origin show`, `assistant change list|restore`) are in
+The commands the assistant tools branch adds (`needs-you show`, `origin show`) are in
 the cases, and the CI test allows them to be absent on main. Delete an entry from `NEW_COMMANDS` in the test when its
 command lands, so it is checked against the real parser.
 

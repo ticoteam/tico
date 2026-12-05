@@ -502,12 +502,6 @@ def _write_message(
         written = H.message(conn, row["id"])
         cast(Any, threads).record(conn, written, conv)
         return written
-    if H.VIA.get() == "assistant" and kind in ("say", "steer") and H.is_human(actor) and H.is_bot(target):
-        # The Assistant asked an agent for the person: the agent's first message in this thread (or one under it) comes
-        # back to their Assistant chat (backend/assistant_relay.py). Kept on the server only, never in the message.
-        from . import assistant_relay
-
-        assistant_relay.asked(conn, row["id"], actor, target, conv)
     if H.is_human(actor):
         from . import question_marks
 
@@ -538,11 +532,6 @@ def _write_message(
     if held:
         cast(Any, wake_rules).hold(conn, H.message(conn, row["id"]), held, rule_id=cast(Any, decision).rule)
     written = H.message(conn, row["id"])
-    if kind in ("say", "steer") and H.is_bot(actor):
-        # An agent's answer to what a person's Assistant asked it for them goes back to their Assistant chat.
-        from . import assistant_relay
-
-        assistant_relay.replied(conn, written, conv)
     return {**written, "warnings": mention_warnings} if mention_warnings else written
 
 

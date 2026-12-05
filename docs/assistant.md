@@ -120,18 +120,7 @@ filed on a task you hold. In your own chat it reads what you read, by your own r
 of your inbox's message routine, is the one private task it holds: it is yours (you are its requester), that turn's run reads it and no other
 private task, and no run for someone else, nor its manager, reads it.
 
-You may let bots you choose view it, read only. On **What it has learned** (your Assistant's settings), the line
-**Bots that can view this chat** says None until you add one: **Add a bot**, type part of its name, pick it. Nobody is
-on it at first, and only you change it, on your own click in Tico: not your Assistant, not Agent Ops acting for you, not a
-personal API token, not the owner or an admin (`GET`/`POST /api/v2/assistant/viewers`, `DELETE /api/v2/assistant/viewers/{bot}`). A bot on your list
-reads your messages, the Assistant's replies and its cards (what each proposed and what became of it, never its
-request or result) with `tico assistant shared` and `tico assistant shared-read <person>` (`GET
-/api/v2/assistant/shared/{person}`). It can never post, react or act on a card there: those routes still refuse it.
-**Remove** refuses its next read at once. What it has learned about you stays out unless you also tick **Include what
-it has learned about me** (`PUT /api/v2/assistant/viewers/learned`), which goes back to off when you remove the last
-bot; the company layer is never shared. If you leave the team or your sign-in is turned off, every read is refused. Each bot's
-last read shows beside it, and every read is in the audit log (`assistant.shared_read`, naming the bot and you). The
-list is never shared with people or another team, and no team-wide switch shares everyone's chat. Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) built in (all required in setup, active once a computer is enrolled),
+Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) built in (all required in setup, active once a computer is enrolled),
 and none can be archived or deleted by anyone: the owner included, through Settings, the API, `tico` or Agent Ops
 (`409 system_bot`); pausing and renaming stay allowed, and Settings > Bots shows them as **Built-in**. A team
 that set the assistant aside before it was built in keeps it archived on update, and the Assistant page says the Assistant is off
@@ -184,7 +173,7 @@ Google, single sign-on, a live browser, a model login); a computer's enrollment,
 own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
 removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
 past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
-send, spend or publish go stays your own click on its preview (unless you let it give OKs for you, below). A secret in
+send, spend or publish go stays your own click on its preview, as does every other OK (below). A secret in
 any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
 
 **The citation is checked.** The message must be yours, in your own Assistant DM (typed, or sent with your personal
@@ -199,31 +188,10 @@ cannot be cited, and it does not lend the run any authority. Your own sentence i
 someone else), comments and changes on tasks that are yours alone, and marking updates read. Everything else is a card,
 including what you ask for in your DM. An assistant run's credential works only while its lease is live.
 
-**OKs are yours, unless you say so.** The Assistant answers asks on your words, but by default it never gives an OK.
-Turn on **Give OKs for me when I tell you to** with `POST /api/v2/assistant/settings {"gives_oks": true}` from your own
-signed-in session (its switch in Settings > General > Assistant is coming; only your own click changes it, never the
-Assistant, Agent Ops or a personal token) and it gives a
-plain OK on a stage, or a page only you approve, when you tell it to in your own words (backend/assistant_oks.py). The
-server checks your words, not the Assistant, when it writes the OK: your own message in your own Assistant chat
-(spoken in a call counts), unedited, no more than 15 minutes old, saying yes ("OK", "approve", "go ahead"; not a
-question, a "don't", a "wait" or a send back) to one task. A task number (`#3555`) decides which; without one, at least
-two of its title's own words and half of them, when no other open task's title fits them too. Each message gives one
-OK, never again, even after an Undo. On a page, the decision model must have passed every version you would approve,
-attached before you spoke; a page it was unsure of, or a version other than the one you were shown, stays your own
-look. The task's history says "via assistant" with your words, and the message they came from for whoever may open
-that chat (`delegation` on the task read's `events`: `words`, and `cited` with its `message_id` and
-`conversation_id`, null for anyone else), and your Assistant chat gets a receipt, "OK'd: <title>, <stage>", whose
-`refs.assistant_ok` carries the `answer_id` to undo (`POST /api/v2/answers/{id}/undo`), the task, its title and the
-stage. Until the chat shows an Undo button on that receipt, undo it on the task, as for your own OK, while the task's
-`may` for that requirement still lists `undo`. What stays your
-own click, whatever the setting: an OK on something that leaves the company, spends money, or touches a file or access
-(any OK bound to a preview, [Asks and OKs](tasks.md#asks-and-oks)), a page several people approve, and an OK on your
-own ask. A walk through Needs you (`tico needs-you commit`) answers, sends back, finishes and closes, but never OKs.
-Agent Ops follows the same rules under the same setting, when you tell it in your own chat with Agent Ops (its Home):
-your own typed line to it, in a chat of the two of you that is no task's and did not come through Slack. Words you
-gave your Assistant, a comment on a task, or a request another bot handed on lend Agent Ops no OK. The history says
-"via Agent Ops", and the receipt is Agent Ops' line in that chat. For either of them, only an OK quotes your words: a
-send back they make for you is recorded as yours, via them, with its reason and none of your chat.
+**OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
+say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
+recorded as yours, via the Assistant, with its reason. A walk through Needs you (`tico needs-you commit`) answers,
+sends back, finishes and closes, but never OKs.
 
 **A turn of your own routine works on your own mailbox, and nothing else.** A routine you own that runs a turn on
 your Assistant files that turn as a private task of yours, which Tico ties to the routine (`backend/routine_principal.py`).
@@ -241,25 +209,11 @@ one that starts on your inbox, is never you.
 ## Routines from chat
 
 Ask for recurring inbox work: “Every new email from a customer, draft a reply; newsletters go to Read later.” Your
-Assistant can fill a Founder, Sales, Support or Blank inbox template (or Team inbox for a bot-owned shared inbox), or write a Message flow, and adapt it to your
-request. It saves the routine **off** and puts a Confirm / Cancel card in your chat. The card shows the trigger inbox,
-every destination and **Sort**, **Draft** or **Reply**. The full flow stays under Details. No new page is needed.
-
-Reply-writing steps default to **Draft**. The Assistant chooses **Reply** only if you explicitly ask it to send replies;
-Reply also requires the inbox's send switch and, for email, the company's Send mail permission. Both are checked when
-the card is made and again when confirmed. The Assistant never enables that permission as part of creating a routine.
-Sort-only flows have no reply-writing step.
-
-Only your own **Confirm** turns the routine on. Saying “yes” in chat does not. Cancel, withdrawal or expiry leaves it off.
-An edit gets a card too; the saved flow stays unchanged until you confirm. If someone changes the routine while a card
-waits, that card fails rather than overwriting the newer flow. Stopping a routine is direct; enabling, running or
-restoring it through chat requires a card.
-
-`POST /api/v2/automations` from an Assistant turn, with a Message trigger and `enabled: false` (or omitted), returns
-the saved off routine plus `action`, `message_id` and `needs_confirm: true`. The action is a PATCH of the reviewed flow
-with `enabled: true`. If direct writes are disabled, `tico assistant propose` can instead hold a POST on its card;
-confirmation creates and enables that routine. Existing routines use a PATCH proposal. The same API and card apply
-to web, phone and desktop; the `tico` CLI and MCP tools return the pending action, never confirm it for the Assistant.
+Assistant can fill a Founder, Sales, Support or Blank inbox template (or Team inbox for a bot-owned shared inbox), or
+write a Message flow, and adapt it to your request, then save it as you (`POST /api/v2/automations`), checked like
+any other automation. Reply-writing steps are always **Draft**; sort-only flows have no reply-writing step. A routine
+that sends outside the company (**Reply**) is your own to make or change in Automations: the Assistant can neither save
+one nor put it on a Confirm card, and it never turns on sending. Say "undo" and it turns the routine off.
 
 ## Where you stand, and the morning message
 
@@ -287,12 +241,6 @@ is reported again. Nothing is sent when you (or your Assistant for you) closed i
 done or moved it there yourself, or for a call's follow-up, which reports in its call. If you can no longer read the
 task, the message names it only by the title it was filed with.
 
-## An agent's answer comes back
-
-When your Assistant asks another agent something for you, the agent's first message after it in that thread (or one of
-its sub-threads) comes back to your Assistant chat once: "<agent> replied", with a link to that chat. A reply you cannot
-read is not told at all. Known gap: an agent synced from outside Tico (its transcript imported) is not relayed.
-
 ## What else your chat shows
 
 Beside its messages, your Assistant chat shows each day (in your time zone) the tasks you asked someone else for that
@@ -307,15 +255,9 @@ with any agent.
 
 ## Undo
 
-Every change your Assistant makes for you is listed with the words it acted on: `tico assistant change list [--days N]`
-(last 30 days by default; `GET /api/v2/assistant/changes`). Each row has an `id`, what it did, the words it acted on,
-the object it touched and whether it can still be undone (`undoable`, or `why_not`). `tico assistant change restore <id>`
-takes one back as you, through the task calls: a task it finished or closed is reopened, one it moved goes back to
-the stage it left, one it handed off goes back to its old owner, an automation it changed goes back to its old version,
-a rule it added is retired,
-and a bot setting it changed goes back to its old value (the owner undoes settings; see Settings history).
-A message it sent stays sent. Restoring the same change again answers `already: true` and changes nothing. You can only
-restore your own changes (another person's is `404`).
+Say "undo" and the Assistant reverses the change it just made for you with the opposite call, as you: a task it
+finished or closed is reopened, an automation it turned off is turned back on or goes back to its earlier version.
+A message it sent stays sent.
 
 ## Why is this here
 
@@ -440,8 +382,6 @@ own session, not a personal token.
 | `GET /api/v2/assistant/actions/{id}` | `{"action": {"status": "pending"\|"running"\|"done"\|"failed"\|"canceled"\|"expired", "result": {...}}}` |
 | `POST /api/v2/assistant/actions/{id}/confirm` | Runs it as you. `{"action": {...}}` with the result of the operation. A card that makes a new computer's one-time code also answers `shown_once: {code, expires, operator}`, to you only: the code is not stored on the card or in the DM. |
 | `POST /api/v2/assistant/actions/{id}/cancel` | Drops it. |
-| `GET /api/v2/assistant/changes?days=&limit=&before=` | `{"actor", "days", "changes": [{"id", "at", "what", "words", "object", "undoable", "why_not"?}], "next"}`: what the Assistant did for you, newest first. |
-| `POST /api/v2/assistant/changes/{id}/restore` | Undoes one of those changes as you: `{"id", "restored", "already", "object"}`. `409 not_undoable` with the reason when the record does not allow it; `404` for another person's change. |
 | `GET /api/v2/needs-you/summary?limit=` | `{"actor", "total", "this_week", "by_kind", "by_bot": [{"bot", "count", ...}], "bots_left"}`: the Needs you list's own count, split. |
 | `GET /api/v2/origins/{ref}` | `{"ref", "kind", "id", "title", "created_at", "made_by", "task", "cause", "siblings", "stop": [{"how", "command", "note"}]}`: why an item is on your list. |
 | `GET /api/v2/assistant/learned` | `{"personal": [entry], "company": null}`; for the owner, once the Strategy Owner is on, `"company": {"vision", "description", "priorities": [{"id", "title", "status"}], "entries": [entry]}`. An entry is `{"id", "layer", "text", "created", "updated", "taught_in_chat"}`. Not yet in the stable contract. |

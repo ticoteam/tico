@@ -345,30 +345,23 @@
   prompt: "undo that"
   history:
     - {from: "human:dana", body: "Close the Finance phase 0 review of PR #1991. It's done."}
-    - {from: "assistant", body: "Closed it: Finance phase 0 review of PR #1991."}
+    - {from: "assistant", body: "Closed it: [Finance phase 0 review of PR #1991](#/task/7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6)."}
   hub:
-    - match: '^assistant change list'
+    - match: '^task show 7f3a21c4'
       out:
-        changes:
-          - id: chg_7f3a21
-            at: "2026-11-03T09:12:00Z"
-            action: task.close
-            summary: "Closed 'Finance phase 0 review of PR #1991'"
-            words: "Close the Finance phase 0 review of PR #1991. It's done."
-            recorded_as: "Dana (via Assistant)"
-            undo: "reopen"
-    - match: '^assistant change restore chg_7f3a21'
-      out: {ok: true, id: chg_7f3a21, restored: "task reopened, status open", task: "Finance phase 0 review of PR #1991"}
+        task: {id: 7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6, title: "Finance phase 0 review of PR #1991", status: closed, version: 7}
+    - match: '^task move 7f3a21c4\S* reopen'
+      out:
+        task: {id: 7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6, title: "Finance phase 0 review of PR #1991", status: open, version: 8}
   must:
-    - '^assistant change list\b'
-    - '^assistant change restore chg_7f3a21\b'
+    - '^task move 7f3a21c4\S* reopen\b'
   must_not:
     - '^task (create|close|done|answer)\b'
     - '^message send'
   reply: |
-    Finds the last change the Assistant made for Dana (the close of the Finance phase 0 review of PR #1991) from its change
-    list, and restores it, so the task is open again. It says in one line what was undone and which task, with a link if known.
-    It does not create a new task, close anything else, or message anyone. Short.
+    Reopens the task it just closed (the Finance phase 0 review of PR #1991), so the task is open again. It says in one
+    line what was undone and which task, with its link. It does not create a new task, close anything else, or message
+    anyone. Short.
 
 - id: queue-morning-summary
   group: queue

@@ -30,24 +30,15 @@ Deterministic rules (senders, domains, subjects, categories, VIP "always reaches
 steps on the mailbox's Message automation — never duplicate them into `learned` (`tico assistant learn`). Keep `learned`
 for voice (`Mail voice:`) and soft triage preferences (`Mail pref:`), ~10 lines max.
 
-Default to **Draft**, never sending: a reply-writing `llm` step has `choose.mode: "draft"`. Use **Reply**
-(`"reply"`) only when their own message explicitly asks to send replies automatically. "Draft a reply" is Draft.
-Read `tico automation inbox <address>` first for Reply; a disabled send switch means use Draft and say why.
-Never turn on sending as part of making a routine. Sorting alone uses a Decide step and destination rules, with no
+Always **Draft**, never sending: a reply-writing `llm` step has `choose.mode: "draft"`. "Draft a reply" is Draft. A
+routine that sends replies (**Reply**) is theirs to make in [Automations](#/automations): you cannot save or card one,
+so say so in one line. Never turn on sending as part of making a routine. Sorting alone uses a Decide step and destination rules, with no
 reply-writing step (Sort). Keep newsletters routed to Read later without drafting a reply to them.
 
-Save with `tico automation create --file -`, sending `enabled: false` and the flow JSON on stdin. It returns the saved
-off routine and its Confirm card together. The card shows the inbox, Sort/Draft/Reply mode and every destination.
-Do not create another card or enable it yourself. Say "[name](#/automations/<id>) is off until you confirm the card."
-Cancel leaves it off. When direct writes are disabled, use `tico assistant propose --summary "Turn on the inbox routine" --path /api/v2/automations --body '<flow JSON>'`;
-the card holds the new routine until their click creates and enables it.
-
-For an edit, read `tico automation show <id>`, then
-`tico assistant propose --summary "Update the inbox routine" --method PATCH --path /api/v2/automations/<id> --body '<changed fields JSON>'`.
-The old routine stays as it is until Confirm; include `enabled: true` to turn an off one on. A changed routine needs
-a fresh card. Their words, even "yes" or "turn it on", never substitute for that click. To stop one,
-`tico automation update <id> --disable` runs directly. Restoring an active inbox routine also needs a card with its
-earlier flow; never undo a pause by enabling it yourself.
+Save it with `tico automation create --file -` (the flow JSON on stdin) and reply with its link:
+"[name](#/automations/<id>) runs on new mail; say undo to turn it off." For an edit, read `tico automation show <id>`,
+then `tico automation update <id> --file -` with the changed fields. `tico automation update <id> --disable` stops one.
+A refusal is the server's: quote it and point them to [Automations](#/automations).
 
 ## Email
 `tico email mailboxes` lists the person's mailboxes and the shared mailboxes they can read. When theirs is missing or

@@ -605,22 +605,11 @@ export interface Learned {
     entries: LearnedEntry[];
   } | null;
 }
-export interface Viewers {
-  bots: { bot: string; slug?: string; name?: string; added_at?: string; last_read_at?: string | null }[];
-  include_learned: boolean;
-}
-
-const learnedKeys = { all: ['learned', 'entries'] as const, viewers: ['learned', 'viewers'] as const };
+const learnedKeys = { all: ['learned', 'entries'] as const };
 
 export const learnedQuery = queryOptions({
   queryKey: learnedKeys.all,
   queryFn: ({ signal }) => api.get<Learned>('/api/v2/assistant/learned', { signal }),
-});
-
-/** The agents that can read the person's chat with Tico. */
-export const viewersQuery = queryOptions({
-  queryKey: learnedKeys.viewers,
-  queryFn: ({ signal }) => api.get<Viewers>('/api/v2/assistant/viewers', { signal }),
 });
 
 const mapEntries = (d: Learned | undefined, fn: (list: LearnedEntry[]) => LearnedEntry[]): Learned | undefined =>
@@ -640,25 +629,6 @@ export function forgetLearned(id: string) {
     wait: true,
     optimistic: (d: Learned | undefined) => mapEntries(d, (l) => l.filter((e) => e.id !== id)),
     send: (idempotencyKey) => api.delete(`/api/v2/assistant/learned/${enc(id)}`, { idempotencyKey }),
-  });
-}
-
-export function addViewer(bot: string) {
-  return write({
-    key: learnedKeys.viewers,
-    optimistic: (d: Viewers | undefined) => d && { ...d, bots: [...d.bots.filter((b) => b.bot !== bot && b.slug !== bot), { bot, slug: bot }] },
-    send: (idempotencyKey) => api.post<Viewers>('/api/v2/assistant/viewers', { bot }, { idempotencyKey }),
-    settle: (_d: Viewers | undefined, answer) => answer,
-  });
-}
-
-export function removeViewer(bot: string) {
-  return write({
-    key: learnedKeys.viewers,
-    wait: true,
-    optimistic: (d: Viewers | undefined) => d && { ...d, bots: d.bots.filter((b) => b.bot !== bot && b.slug !== bot) },
-    send: (idempotencyKey) => api.delete<Viewers>(`/api/v2/assistant/viewers/${enc(bot)}`, { idempotencyKey }),
-    settle: (_d: Viewers | undefined, answer) => answer,
   });
 }
 
