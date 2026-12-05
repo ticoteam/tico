@@ -480,8 +480,8 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
     x = (alias + ".") if alias else "tasks."
     clauses: list[str] = []
     saved_private = (
-        "(lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private') "
-        "OR (coalesce(json_extract(m.metadata,'$.audience'),'')='' AND coalesce(json_extract(m.metadata,'$.private'),0)<>0))"
+        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
+        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
     )
     saved_ok = _saved_meeting_match_sql(v, table="m", allow_owner_bypass=False)
 
@@ -576,7 +576,9 @@ def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any]
     sub = v.org_subtree
     if not sub:
         return False
-    parties = (owner, row.get("requester_id"), row.get("assignee_id"))
+    assignee = row.get("assignee_id")
+    # Only human assignees (never bot assignees) confer org-chain access to a private task.
+    parties = (owner, row.get("requester_id"), assignee if H.is_human(assignee) else None)
     return any(p in sub for p in parties if p)
 
 
@@ -606,7 +608,9 @@ def task_chain_sql(c: Any, v: Viewer, alias: str = "") -> str:
     qsub = _qlist(sorted(sub))
     departed = _departed_humans(c)
     not_departed_owner = f"COALESCE({x}owner_id,'') NOT IN {_qlist(sorted(departed))}" if departed else "1"
-    return f"({contained} AND {not_departed_owner} AND ({x}owner_id IN {qsub} OR {x}requester_id IN {qsub} OR {x}assignee_id IN {qsub}))"
+    human_sub = sorted(a for a in sub if H.is_human(a))
+    assignee_cond = f"({x}assignee_id IN {_qlist(human_sub)})" if human_sub else "0"
+    return f"({contained} AND {not_departed_owner} AND ({x}owner_id IN {qsub} OR {x}requester_id IN {qsub} OR {assignee_cond}))"
 
 
 # ----------------------------------------------------------------------------- Threads (No Privacy Sanctuary + S1 + S4 + S11)
@@ -685,12 +689,12 @@ def normalize_meeting_visibility(value: Any) -> str:
 def meeting_visibility(meta_or_value: Any) -> str:
     """Unified `'company'` or `'private'` for a live meeting visibility string or saved meeting metadata dict."""
     if isinstance(meta_or_value, Mapping):
+        if meta_or_value.get("private"):
+            return "private"
         aud = str(meta_or_value.get("audience") or "").strip().lower()
         if aud in ("participants", "private"):
             return "private"
-        if aud in MEETING_COMPANY_VALUES:
-            return "company"
-        return "private" if meta_or_value.get("private") else "company"
+        return "company"
     return normalize_meeting_visibility(meta_or_value)
 
 
@@ -837,9 +841,8 @@ def _saved_meeting_match_sql(v: Viewer, *, table: str = "", allow_owner_bypass: 
         shared = "1"
     else:
         is_company = (
-            f"(lower(coalesce(json_extract({meta},'$.audience'),'')) IN ('company','team') "
-            f"OR (coalesce(json_extract({meta},'$.audience'),'')='' "
-            f"AND coalesce(json_extract({meta},'$.private'),0)=0))"
+            f"(coalesce(json_extract({meta},'$.private'),0)=0 "
+            f"AND lower(coalesce(json_extract({meta},'$.audience'),'')) IN ('company','team',''))"
         )
         shared = f"(json_extract({meta},'$.kind')='meeting' AND ({is_company} OR {listed}))"
     return f"(lower({x}owner)={email_q} OR CASE WHEN {audience} THEN {named} ELSE {shared} END)"

@@ -24,11 +24,16 @@ class Review(M.Contract):
 
 
 def participants_of(c, rid, record):
-    """The person it is filed for, and whoever (human or `guest:<email>`) was added to or joined the live meeting."""
+    """The person it is filed for, and whoever (human or `guest:<email>`) was added to or joined the live meeting.
+
+    When no linked live meeting exists (e.g. an imported meeting), preserves stored `guest:<email>` entries from
+    `audience_emails` so default approval never drops existing guest grants.
+    """
     from backend import visibility
 
     emails = {record['owner'].lower()}
-    for (live,) in c.execute('SELECT id FROM live_meetings WHERE imported_meeting_id=?', (rid,)):
+    live_ids = [row[0] for row in c.execute('SELECT id FROM live_meetings WHERE imported_meeting_id=?', (rid,))]
+    for live in live_ids:
         for (actor,) in c.execute(
             'SELECT actor FROM live_meeting_humans WHERE meeting_id=? UNION '
             'SELECT actor FROM live_meeting_access WHERE meeting_id=?',
@@ -38,6 +43,13 @@ def participants_of(c, rid, record):
                 emails.add(((H.human(c, H.actor_id(actor)) or {}).get('email') or '').lower())
             elif visibility.is_guest_actor(actor):
                 addr = visibility.guest_email(actor)
+                if addr:
+                    emails.add('guest:' + addr)
+    if not live_ids:
+        meta = record.get('metadata') if isinstance(record.get('metadata'), dict) else {}
+        for entry in meta.get('audience_emails') or record.get('audience_emails') or ():
+            if visibility.is_guest_actor(entry):
+                addr = visibility.guest_email(entry)
                 if addr:
                     emails.add('guest:' + addr)
     return sorted(emails - {''})

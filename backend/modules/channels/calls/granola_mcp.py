@@ -1631,5 +1631,5 @@ async def sync(request: Request, now: bool = False):
     who = _person(request)
     from backend import visibility
 
-    visibility.taint_assistant_turn(request.app.state.store, who, source="granola")
+    await asyncio.to_thread(visibility.taint_assistant_turn, request.app.state.store, who, source="granola")
     return await request.app.state.granola.trigger(who, now=now)

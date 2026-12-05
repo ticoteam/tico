@@ -1305,6 +1305,10 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
     raw = base64.urlsafe_b64encode(mime).decode().rstrip("=")
     thread = current["thread"] if msg["In-Reply-To"] or msg["References"] else ""
     snap = snapshot(raw, addr)
+    # Guard S1 + CR: commit personal taint BEFORE mutating Gmail (`draft_update`), so a failed taint write
+    # fails closed without leaving Gmail mutated ahead of a missing receipt!
+    if was_personal:
+        _taint_if_personal(store, who, addr, personal=True)
     with store.read() as c:
         access(c)  # again at the write: the files were read since
         reply_id = ES.resolve_reply(c, addr, snap, "", thread)[0] if thread else ""
@@ -1353,7 +1357,7 @@ def update_draft(request: Request, draft_id: str, body: DraftUpdateBody, deps: I
             visibility.taint_assistant_turn(c, who, source="personal_mail")
         return result
 
-    # Guard S1 + Blocker 3: taint BEFORE `store.mutate` so even a concurrent race replay taints before returning metadata!
+    # Guard S1 + Blocker 3: taint again if `access(c)` newly classified personal before `store.mutate`.
     if was_personal:
         _taint_if_personal(store, who, addr, personal=True)
     return store.mutate(who, request.url.path, key, body.model_dump(), record, check=access)

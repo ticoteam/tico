@@ -567,7 +567,8 @@ class ReadIndex:
             row = H.conversation(self.c, target)
             if row and row.get("personal_tainted"):
                 owner_id = row.get("owner_id")
-                if not owner_id or owner_id not in self.principals:
+                principals = self.principals if isinstance(self.principals, tuple) else (self.principals,)
+                if not owner_id or owner_id not in principals:
                     return False
         meeting = self.c.execute("SELECT * FROM live_meetings WHERE id=?", (target,)).fetchone()
         if meeting and not self.meetings.readable(self.principals, {target}):

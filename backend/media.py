@@ -1228,6 +1228,8 @@ def edit(request: Request, rid: str, body: Edit, deps: Injected):
             if not body.private:
                 meta.pop("audience", None)
                 meta.pop("audience_emails", None)
+            elif str(meta.get("audience") or "").strip().lower() in ("company", "team"):
+                meta.pop("audience", None)
         save(c, meta)
         c.execute("UPDATE media_control SET version=version+1 WHERE meeting_id=?", (rid,))
         return view(c, request.state.identity, rid, auth=auth)

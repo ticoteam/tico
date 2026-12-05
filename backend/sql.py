@@ -23,7 +23,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import cast
+from typing import Any, cast
 import weakref
 
 from fastapi import Request
@@ -1783,7 +1783,17 @@ def task_waits(conn, c, private, hidden):
 
 
 def connect(
-    path, c, auth, who, trace=None, seconds=None, statement="", pool=None, pool_age=0, assistant_bot="assistant"
+    path,
+    c,
+    auth,
+    who,
+    trace=None,
+    seconds=None,
+    statement="",
+    pool=None,
+    pool_age=0,
+    assistant_bot="assistant",
+    tracker: dict[str, Any] | None = None,
 ):
     """A read-only connection whose temp views and authorizer carry this caller's visibility.
 
@@ -2097,6 +2107,90 @@ def connect(
                 f"CREATE TEMP VIEW {inner(READABLE_MESSAGES)} AS SELECT * FROM {inner('messages')} AS source WHERE {readable[0]}"
             )
         in_time()
+        # Per-query SQLite row-provenance tracking (CR #10/#12): `deterministic=True` allows SQLite view flattening
+        # so outer filters (`WHERE private=0`, `WHERE id=...`) run BEFORE the tracker UDF fires — keeping non-Granola
+        # reads untainted and public-only queries free of false-positive chain audits, while still tracking aggregates,
+        # derived views, and aliased projections accurately.
+        if tracker is not None and tracker.get("exclude_granola") and "meetings" in tables:
+            pred, hidden_cols = tables["meetings"]
+            tables["meetings"] = (
+                f"({pred}) AND coalesce(json_extract(source.metadata,'$.source'),'')<>'granola'",
+                hidden_cols,
+            )
+        if tracker is not None and tracker.get("track_granola") and "meetings" in tables:
+
+            def _track_granola(is_granola):
+                if is_granola:
+                    tracker["granola"] = True
+                return 1
+
+            g_fn = fn_prefix + "privacy_granola_seen"
+            conn.create_function(g_fn, 1, _track_granola, deterministic=True)
+            conn._registered_functions.append((g_fn, 1))
+            pred, hidden_cols = tables["meetings"]
+            tables["meetings"] = (
+                f"({pred}) AND {function('granola_seen')}(json_extract(source.metadata,'$.source')='granola')",
+                hidden_cols,
+            )
+        if (
+            tracker is not None
+            and getattr(who, "direct_human", False)
+            and ("tasks" in tables or "conversations" in tables)
+        ):
+            from . import threads, visibility
+
+            vis_v = visibility.viewer_for(c, auth, who)
+            if "tasks" in tables:
+                t_chain_sql = visibility.task_chain_sql(c, vis_v)
+                chain_task_owners: dict[str, str | None] = {}
+                if t_chain_sql != "0":
+                    for trow in H._rows(
+                        c.execute(
+                            "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id "
+                            f"FROM tasks WHERE coalesce(private,1)<>0 AND ({t_chain_sql})"
+                        )
+                    ):
+                        if visibility.task_chain_only(c, auth, who, trow):
+                            chain_task_owners[trow["id"]] = trow.get("owner_id") or trow.get("requester_id")
+                if chain_task_owners:
+                    tasks_hit: set[tuple[str, str | None]] = tracker["tasks"]
+
+                    def _track_chain_task(tid):
+                        if tid in chain_task_owners:
+                            tasks_hit.add((tid, chain_task_owners[tid]))
+                        return 1
+
+                    ct_fn = fn_prefix + "privacy_chain_task"
+                    conn.create_function(ct_fn, 1, _track_chain_task, deterministic=True)
+                    conn._registered_functions.append((ct_fn, 1))
+                    pred, hidden_cols = tables["tasks"]
+                    tables["tasks"] = (f"({pred}) AND {function('chain_task')}(source.id)", hidden_cols)
+            if "conversations" in tables:
+                tv = threads.Viewer(auth, who)
+                c_chain_sql = visibility.thread_chain_sql(c, vis_v, "r")
+                chain_thread_owners: dict[str, str | None] = {}
+                if c_chain_sql != "0":
+                    for crow in H._rows(
+                        c.execute(
+                            "SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL "
+                            f"AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({c_chain_sql})"
+                        )
+                    ):
+                        if threads.chain_only(c, tv, crow):
+                            chain_thread_owners[crow["id"]] = crow.get("owner_id")
+                if chain_thread_owners:
+                    threads_hit: set[tuple[str, str | None]] = tracker["threads"]
+
+                    def _track_chain_thread(cid):
+                        if cid in chain_thread_owners:
+                            threads_hit.add((cid, chain_thread_owners[cid]))
+                        return 1
+
+                    cc_fn = fn_prefix + "privacy_chain_thread"
+                    conn.create_function(cc_fn, 1, _track_chain_thread, deterministic=True)
+                    conn._registered_functions.append((cc_fn, 1))
+                    pred, hidden_cols = tables["conversations"]
+                    tables["conversations"] = (f"({pred}) AND {function('chain_thread')}(source.id)", hidden_cols)
         for table, (predicate, _) in tables.items():
             masked = masks.get(table, {})
             projection = (
@@ -2215,6 +2309,10 @@ def connect(
             return sqlite3.SQLITE_OK if table in inner_names and reads(context) else sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_DENY
 
+    if tracker is not None:
+        tracker["granola"] = False
+        tracker["tasks"].clear()
+        tracker["threads"].clear()
     conn.set_authorizer(authorize)
     return conn
 
@@ -2382,6 +2480,13 @@ def query(request: Request, body: Query, deps: Injected):
             cap, seconds = LIMITS[principal.role]
             if body.max_rows:
                 cap = min(cap, body.max_rows)
+            has_attempt = bool(getattr(who, "attempt_id", "") or getattr(principal, "attempt_id", ""))
+            tracker: dict[str, Any] = {
+                "track_granola": has_attempt,
+                "granola": False,
+                "tasks": set(),
+                "threads": set(),
+            }
             conn = connect(
                 store.settings.db_path,
                 c,
@@ -2392,6 +2497,7 @@ def query(request: Request, body: Query, deps: Injected):
                 pool=pool,
                 pool_age=store.pool_age,
                 assistant_bot=store.settings.assistant_bot,
+                tracker=tracker,
             )
             try:
                 result = run(conn, body.sql, body.params, cap, seconds)
@@ -2399,10 +2505,58 @@ def query(request: Request, body: Query, deps: Injected):
             finally:
                 conn.close()
             if result["row_count"] > 0:
-                if getattr(who, "attempt_id", "") or getattr(principal, "attempt_id", ""):
-                    _taint_sql_granola(store, c, auth, who, principal, body.sql)
-                if principal.direct_human:
-                    _audit_sql_chain_reads(store, c, auth, principal, body.sql, result)
+                if tracker["granola"] and has_attempt:
+                    from . import visibility
+
+                    turn_who = who if getattr(who, "attempt_id", "") else principal
+                    if visibility.is_assistant_turn(c, turn_who):
+                        # Non-interference check (CR #10): taint ONLY if excluding Granola rows changes the query result.
+                        ng_conn = connect(
+                            store.settings.db_path,
+                            c,
+                            auth,
+                            principal,
+                            seconds=seconds,
+                            statement=body.sql,
+                            pool=pool,
+                            pool_age=store.pool_age,
+                            assistant_bot=store.settings.assistant_bot,
+                            tracker={"exclude_granola": True, "granola": False, "tasks": set(), "threads": set()},
+                        )
+                        try:
+                            ng_result = run(ng_conn, body.sql, body.params, cap, seconds)
+                        finally:
+                            ng_conn.close()
+                        if ng_result["rows"] != result["rows"]:
+                            visibility.taint_assistant_turn(store, turn_who, source="granola")
+                if principal.direct_human and (tracker["tasks"] or tracker["threads"]):
+                    from dataclasses import replace as _replace
+                    from . import visibility
+
+                    # Non-interference check (CR #12): audit ONLY if org-chain / Owner / Admin access actually
+                    # changed the query output (prevents false-positive audits on e.g. `WHERE private = 0`).
+                    no_chain_principal = _replace(principal, direct_human=False)
+                    nc_conn = connect(
+                        store.settings.db_path,
+                        c,
+                        auth,
+                        no_chain_principal,
+                        seconds=seconds,
+                        statement=body.sql,
+                        pool=pool,
+                        pool_age=store.pool_age,
+                        assistant_bot=store.settings.assistant_bot,
+                    )
+                    try:
+                        nc_result = run(nc_conn, body.sql, body.params, cap, seconds)
+                    finally:
+                        nc_conn.close()
+                    if nc_result["rows"] != result["rows"]:
+                        entries = [
+                            *[("task:" + tid, owner) for tid, owner in tracker["tasks"]],
+                            *[("thread:" + cid, owner) for cid, owner in tracker["threads"]],
+                        ]
+                        visibility.record_chain_reads(store, c, visibility.viewer_for(c, auth, principal), entries)
             return result
     except Problem as exc:
         detail["error"] = exc.code
@@ -2410,86 +2564,3 @@ def query(request: Request, body: Query, deps: Injected):
     finally:
         if audited:
             audit.record(who.actor, detail)
-
-
-def _referenced_base_tables(statement: str, role: str) -> tuple[set[str], set[str], bool]:
-    """Return `(raw_touched, expanded_guarded_tables, used_derived_view)` for a SQL statement."""
-    raw_touched = referenced_names(statement)
-    seeds = set(raw_touched & GUARDED_TABLES)
-    for name in raw_touched:
-        if name in DERIVED:
-            seeds.update(DERIVED[name][0])
-        if name in GRANTED:
-            seeds.update(GRANTED[name][0])
-    if "task_waits" in raw_touched:
-        seeds.add("tasks")
-    expanded = _expand_tables(seeds, role)
-    used_derived_view = bool(raw_touched - GUARDED_TABLES)
-    return raw_touched, expanded, used_derived_view
-
-
-def _taint_sql_granola(store, c, auth, who, principal, statement: str) -> None:
-    """Guard S1 + Blocker 3: taint an Assistant turn if SQL returns data from tables exposing Granola meetings."""
-    from . import visibility
-
-    _, expanded, _ = _referenced_base_tables(statement, principal.role)
-    meeting_tables = {"meetings", "meeting_items", "meeting_versions", "meeting_deliveries", "media_control"}
-    if not (expanded & meeting_tables):
-        return
-    turn_who = who if getattr(who, "attempt_id", "") else principal
-    if not visibility.is_assistant_turn(c, turn_who):
-        return
-    msql = visibility.meeting_sql(visibility.viewer_for(c, auth, principal))
-    has_granola = c.execute(
-        f"SELECT 1 FROM meetings WHERE json_extract(metadata,'$.source')='granola' AND ({msql}) LIMIT 1"
-    ).fetchone()
-    if has_granola:
-        visibility.taint_assistant_turn(store, turn_who, source="granola")
-
-
-def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: dict) -> None:
-    """Guard S3 + Blocker 7: audit any private tasks or threads disclosed to a `direct_human` caller via `tico sql`.
-
-    Expands derived SQL views (e.g. `human_touches_v`, `human_decisions_weekly`) via `_referenced_base_tables`,
-    NEVER lets caller-controlled output column aliases suppress the table-level chain audit, and never caps at 200.
-    """
-    from . import threads, visibility
-
-    _, expanded, _ = _referenced_base_tables(statement, principal.role)
-    task_tables = {"tasks", "task_roles", "task_assets", "task_relations", "task_tags", "history_events"}
-    conv_tables = {"conversations", "messages", "thread_members", "thread_followers"}
-    wants_tasks = bool(expanded & task_tables)
-    wants_convs = bool(expanded & conv_tables)
-    if not (wants_tasks or wants_convs):
-        return
-
-    entries: list[tuple[str, str | None]] = []
-    v = visibility.viewer_for(c, auth, principal)
-
-    if wants_tasks:
-        chain_sql = visibility.task_chain_sql(c, v)
-        if chain_sql != "0":
-            for trow in H._rows(
-                c.execute(
-                    "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id "
-                    f"FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql})"
-                )
-            ):
-                if visibility.task_chain_only(c, auth, principal, trow):
-                    entries.append(("task:" + trow["id"], trow.get("owner_id") or trow.get("requester_id")))
-
-    if wants_convs:
-        tv = threads.Viewer(auth, principal)
-        chain_sql = visibility.thread_chain_sql(c, v, "r")
-        if chain_sql != "0":
-            for crow in H._rows(
-                c.execute(
-                    "SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL "
-                    f"AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql})"
-                )
-            ):
-                if threads.chain_only(c, tv, crow):
-                    entries.append(("thread:" + crow["id"], crow.get("owner_id")))
-
-    if entries:
-        visibility.record_chain_reads(store, c, v, entries)

@@ -1812,6 +1812,19 @@ class Auth:
             if rows:
                 return rows[0]["id"]
 
+        def _audit_disclosed(disclosed_rows):
+            if not (who.direct_human and disclosed_rows):
+                return
+            from . import visibility
+
+            entries = [
+                ("task:" + r["id"], r.get("owner_id") or r.get("requester_id"))
+                for r in disclosed_rows
+                if visibility.task_chain_only(c, self, who, r)
+            ]
+            if entries:
+                visibility.record_chain_reads(self.store, c, visibility.viewer_for(c, self, who), entries)
+
         if TASK_PREFIX_MIN <= len(ident) < 36:
             rows = readable(
                 H._rows(
@@ -1825,13 +1838,15 @@ class Auth:
             if len(rows) == 1:
                 return rows[0]["id"]
             if rows:
+                shown = rows[:10]
+                _audit_disclosed(shown)
                 raise Problem(
                     "ambiguous_id",
                     "Task id %s matches %d tasks: %s. Use more characters of the id."
                     % (
                         ident,
                         len(rows),
-                        "; ".join("%s (%s)" % (r["id"][:TASK_PREFIX_MIN], r["title"]) for r in rows[:10]),
+                        "; ".join("%s (%s)" % (r["id"][:TASK_PREFIX_MIN], r["title"]) for r in shown),
                     ),
                     409,
                 )
@@ -1856,6 +1871,7 @@ class Auth:
                 closest = min(d for d, _ in near)
                 best = readable([row for d, row in near if d == closest])[:3]
                 if best:
+                    _audit_disclosed(best)
                     raise Problem(
                         "not_found",
                         "No task %s. Did you mean %s?"

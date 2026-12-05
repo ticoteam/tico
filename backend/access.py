@@ -535,23 +535,33 @@ def record_reports_to_change(
     bot_slug = assistant_bot or getattr(getattr(c, "settings", None), "assistant_bot", None) or "assistant"
     notified = None
     person_row = P.person(pid, roster) if isinstance(roster, dict) else None
-    if H.human(c, pid) and not (person_row and person_row.get("hidden")) and H.bot(c, bot_slug):
+    bot_row = H.bot(c, bot_slug)
+    if (
+        H.human(c, pid)
+        and not (person_row and person_row.get("hidden"))
+        and bot_row
+        and bot_row.get("state") == "active"
+    ):
         boss_name = (
             ((P.person(new_boss, roster) or {}).get("name") or new_boss) if new_boss else "the top of the org chart"
         )
-        room = _assistant.ensure_room(c, "human:" + pid, bot_slug, allow_held=True)
-        H._write_message(
-            c,
-            H.TICO_ACTOR,
-            "human:" + pid,
-            f"Your manager on the org chart was updated to {boss_name}.",
-            room,
-            "notice",
-            {"reports_to_changed": {"from": old_boss, "to": new_boss, "by": actor}},
-            None,
-            None,
-        )
-        notified = "human:" + pid
+        try:
+            room = _assistant.ensure_room(c, "human:" + pid, bot_slug, allow_held=True)
+            H._write_message(
+                c,
+                H.TICO_ACTOR,
+                "human:" + pid,
+                f"Your manager on the org chart was updated to {boss_name}.",
+                room,
+                "notice",
+                {"reports_to_changed": {"from": old_boss, "to": new_boss, "by": actor}},
+                None,
+                None,
+            )
+            notified = "human:" + pid
+        except (H.Refused, Problem):
+            # Best-effort notice when assistant is inactive/unstarted; never abort directory sync or offboarding.
+            notified = None
     H.event(
         c,
         actor,

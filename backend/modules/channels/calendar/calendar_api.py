@@ -920,7 +920,11 @@ def _gather(
                     else:
                         sources.append({**source, "ref": cal["ref"], "calendar": _obj(cal)})
                 if cal["type"] == "bot":
+                    from backend import visibility
+
                     for host in _bot_hosts(c, cal["id"]):
+                        if visibility.mailbox_is_personal(c, host):
+                            personal_refs.append("google:" + str(host).strip().lower())
                         sources.append(
                             {
                                 "as": host,
@@ -1105,6 +1109,17 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
         if words and "event" in kinds:
             meeting_hits, meeting_sources = _meeting_hits(c, who, caller, viewer, words)
             found += meeting_hits
+            if meeting_sources and not personal_refs:
+                from backend import visibility
+
+                for ms in meeting_sources:
+                    as_addr = str(ms.get("as") or "").strip().lower()
+                    cid_addr = str(ms.get("calendar_id") or "").strip().lower()
+                    if (as_addr and visibility.mailbox_is_personal(c, as_addr)) or (
+                        cid_addr and visibility.mailbox_is_personal(c, cid_addr)
+                    ):
+                        personal_refs.append("google:" + (as_addr or cid_addr))
+                        break
         remaining = max(0.0, SEARCH_SECONDS - (clock.monotonic() - began))
         google, google_errors, partial = _run_google(store, sources + meeting_sources, lo, hi, people, remaining)
         errors += google_errors

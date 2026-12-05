@@ -335,6 +335,10 @@ def test_guard_s1_sticky_taint_on_personal_mail_calendar_granola_not_shared_mail
             "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
             (H.now(),),
         )
+        c.execute(
+            "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
+            (H.now(),),
+        )
         attempt_id = H.new_id()
         c.execute(
             "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,state,lease_until,token_hash,created_at) "
@@ -2300,3 +2304,339 @@ def test_round3_b2_b3_b7_b9_b11_sf2_sf6_edge_cases(api, monkeypatch):
     )
     assert resp2.status_code == 200, resp2.text
     assert get(api, f"threads/{r_id2}", "cara-browser")["personal_tainted"] is True
+
+
+# ----------------------------------------------------------------------------- CodeRabbit PR #6043 Regression Tests
+def test_coderabbit_pr6043_fixes(api, monkeypatch):
+    """CodeRabbit PR #6043 security, privacy, data-integrity, and correctness fixes:
+    - CR #9: `ReadIndex.event` uses exact principal identity match (no substring match on `self.principals` str).
+    - CR #13: Bot assignee reporting to manager does NOT grant private task chain access (REST & SQL).
+    - CR #3: Marking a company/team meeting `private=True` clears company read access in Python, SQL & edit route.
+    - CR #1: `resolve_task` ambiguous-prefix (409) and near-match (404) errors audit disclosed chain-only task titles.
+    - CR #7: Default approval on imported participants-only meeting preserves stored `guest:<email>` grant.
+    - CR #10: SQL Granola taint fires ONLY when a Granola row actually participated (non-Granola reads stay untainted).
+    - CR #12: SQL chain-only audit does NOT record unrelated private tasks on `WHERE private=0` public-only queries.
+    - CR #4/#5: Calendar `_gather` bot-host personal mailboxes & `_search` meeting-linked Google sources taint.
+    - CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` (failed taint never mutates Gmail).
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    # --- CR #9: Substring matching in `privacy_index.py` ---
+    from backend.privacy_index import ReadIndex
+
+    with store.transaction() as c:
+        tainted_room = H.open_conversation(
+            c,
+            "human:cara",
+            ["human:cara", "bot:assistant"],
+            kind="chat",
+            subject="Cara Tainted",
+            scope=rooms.PERSONAL,
+            owner_actor="human:cara",
+            room_key=rooms.ASSISTANT_ROOM,
+        )
+        c.execute("UPDATE conversations SET audience='personal', personal_tainted=1 WHERE id=?", (tainted_room["id"],))
+    with store.read() as c:
+        # `"human:cara"` is a substring of `"human:cara-2"` -> MUST return False (exact match only)!
+        cara2_who = Identity("human:cara-2", "human", "cara2@acme.example")
+        idx_other = ReadIndex(c, cara2_who)
+        assert isinstance(idx_other.principals, str)
+        assert idx_other.event(tainted_room["id"], "human:cara", H.now(), "{}") is False
+        idx_owner = ReadIndex(c, store.settings.test_identities["cara-browser"])
+        assert idx_owner.event(tainted_room["id"], "human:cara", H.now(), "{}") is True
+
+    # --- CR #13: Bot assignee under manager does NOT confer private task chain access ---
+    make_bot(api, "mgr-bot")
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:mgr' WHERE bot='mgr-bot'")
+        eve_bot_task = H.task_create(c, "human:eve", "Eve private bot task", "secret", "human:eve", private=True)
+        c.execute("UPDATE tasks SET assignee_id='bot:mgr-bot' WHERE id=?", (eve_bot_task["id"],))
+    assert api.get(f"/api/v2/tasks/{eve_bot_task['id']}", headers=headers("mgr-browser")).status_code == 404
+    assert eve_bot_task["id"] not in _sql_ids(api, "tasks", "mgr-browser")
+    assert api.get(f"/api/v2/tasks/{eve_bot_task['id']}", headers=headers("eve-browser")).status_code == 200
+
+    # --- CR #3: Private meeting with stale `audience='company'`/`'team'` denies company members in Python, SQL & edit ---
+    with store.transaction() as c:
+        meta_stale = {
+            "id": "mtg-priv-stale",
+            "kind": "meeting",
+            "title": "Stale Private",
+            "private": True,
+            "audience": "company",
+            "owner": "cara@acme.example",
+            "created_at": H.now(),
+        }
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-priv-stale','Stale Private','cara@acme.example','live',?,'','',?,?)",
+            (json.dumps(meta_stale), H.now(), H.now()),
+        )
+        meta_edit = {
+            "id": "mtg-priv-edit",
+            "kind": "meeting",
+            "title": "Will Flip Private",
+            "private": False,
+            "audience": "team",
+            "owner": "cara@acme.example",
+            "created_at": H.now(),
+        }
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-priv-edit','Will Flip Private','cara@acme.example','live',?,'','',?,?)",
+            (json.dumps(meta_edit), H.now(), H.now()),
+        )
+        c.execute("INSERT INTO media_control(meeting_id,version) VALUES('mtg-priv-edit',1)")
+    assert api.get("/api/v2/meetings/mtg-priv-stale", headers=headers("eve-browser")).status_code in (403, 404)
+    assert "mtg-priv-stale" not in _sql_ids(api, "meetings", "eve-browser")
+    r_edit = api.post(
+        "/api/v2/meetings/mtg-priv-edit/edit",
+        json={"version": 1, "private": True},
+        headers=headers("cara-browser"),
+    )
+    assert r_edit.status_code == 200, r_edit.text
+    assert api.get("/api/v2/meetings/mtg-priv-edit", headers=headers("eve-browser")).status_code in (403, 404)
+    assert "mtg-priv-edit" not in _sql_ids(api, "meetings", "eve-browser")
+
+    # --- CR #1: `resolve_task` ambiguous-prefix (409) & near-match (404) audit disclosed chain-only tasks ---
+    with store.transaction() as c:
+        t1 = H.task_create(c, "human:cara", "Cara Secret Alpha", "body", "human:cara", private=True)
+        t2 = H.task_create(c, "human:cara", "Cara Secret Beta", "body", "human:cara", private=True)
+        # Force a shared 8-char prefix so resolving that prefix returns 409 ambiguous_id naming both titles!
+        c.execute("UPDATE tasks SET id=? WHERE id=?", ("deadbeef-1111-1111-1111-111111111111", t1["id"]))
+        c.execute("UPDATE tasks SET id=? WHERE id=?", ("deadbeef-2222-2222-2222-222222222222", t2["id"]))
+    with store.read() as c:
+        wm = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
+        with pytest.raises(AuthMod.Problem) as exc_amb:
+            auth.resolve_task(c, store.settings.test_identities["mgr-browser"], "deadbeef")
+        assert exc_amb.value.status == 409
+    with store.read() as c:
+        objs = {
+            r[0]
+            for r in c.execute(
+                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm,)
+            )
+        }
+    assert "task:deadbeef-1111-1111-1111-111111111111" in objs
+    assert "task:deadbeef-2222-2222-2222-222222222222" in objs
+    # Near-match (1 char off from 36-char UUID) -> 404 with `Did you mean ...` -> audits disclosed task!
+    with store.read() as c:
+        wm2 = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
+        with pytest.raises(AuthMod.Problem) as exc_near:
+            auth.resolve_task(c, store.settings.test_identities["mgr-browser"], "deadbeef-1111-1111-1111-111111111112")
+        assert exc_near.value.status == 404 and "Cara Secret Alpha" in exc_near.value.detail
+    with store.read() as c:
+        objs2 = {
+            r[0]
+            for r in c.execute(
+                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm2,)
+            )
+        }
+    assert "task:deadbeef-1111-1111-1111-111111111111" in objs2
+
+    # --- CR #7: Default approval on imported participants-only meeting preserves stored `guest:<email>` ---
+    with store.transaction() as c:
+        meta_imp = {
+            "id": "mtg-imp-guest",
+            "kind": "meeting",
+            "title": "Imported Guest Meeting",
+            "private": True,
+            "audience": "participants",
+            "audience_emails": ["cara@acme.example", "guest:vip@ext.example"],
+            "owner": "cara@acme.example",
+            "review_state": "pending",
+            "created_at": H.now(),
+        }
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-imp-guest','Imported Guest Meeting','cara@acme.example','pending',?,'','',?,?)",
+            (json.dumps(meta_imp), H.now(), H.now()),
+        )
+    r_imp_app = api.post(
+        "/api/v2/meetings/mtg-imp-guest/review", json={"action": "approve"}, headers=headers("cara-browser")
+    )
+    assert r_imp_app.status_code == 200, r_imp_app.text
+    store.settings.test_identities["guest-vip"] = Identity("guest:vip@ext.example", "guest", "vip@ext.example")
+    assert api.get("/api/v2/meetings/mtg-imp-guest", headers=headers("guest-vip")).status_code == 200
+
+    # --- CR #12: Public-only SQL query (`WHERE private=0`) records ZERO false-positive chain audits! ---
+    with store.transaction() as c:
+        H.task_create(c, "human:mgr", "Public Task", "public", "human:mgr", private=False)
+    with store.read() as c:
+        wm_pub = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
+    r_pub_sql = api.post(
+        "/api/v2/sql",
+        json={"sql": "SELECT COUNT(*) FROM tasks WHERE private = 0"},
+        headers=headers("mgr-browser"),
+    )
+    assert r_pub_sql.status_code == 200 and r_pub_sql.json()["rows"][0][0] >= 1
+    with store.read() as c:
+        pub_objs = {
+            r[0]
+            for r in c.execute(
+                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm_pub,)
+            )
+        }
+    assert pub_objs == set(), pub_objs
+
+    # --- CR #10: Non-Granola SQL meeting read leaves Assistant untainted; Granola SQL read taints! ---
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
+        msg = H._write_message(
+            c, "human:cara", "bot:assistant", "SQL check", tainted_room, "say", {"assistant": True}, None, None
+        )
+        jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
+        jid = jrow[0] if jrow else H.new_id()
+        if not jrow:
+            c.execute(
+                "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
+                (jid, "assistant", msg["id"], H.now()),
+            )
+        c.execute(
+            "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
+            (H.now(),),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
+            (H.now(),),
+        )
+        att_sql = H.new_id()
+        c.execute(
+            "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
+            "VALUES(?,?,?,?,?,1,'running',?,?,?)",
+            (att_sql, jid, "assistant", "r1", "cr10", H.shift(H.now(), seconds=300), "h-cr10", H.now()),
+        )
+        for mid, src in (("mtg-non-granola", "tico"), ("mtg-granola-cr10", "granola")):
+            c.execute(
+                "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+                "VALUES(?,?,'cara@acme.example','live',?,'','',?,?)",
+                (
+                    mid,
+                    mid,
+                    json.dumps(
+                        {"id": mid, "kind": "meeting", "source": src, "private": False, "owner": "cara@acme.example"}
+                    ),
+                    H.now(),
+                    H.now(),
+                ),
+            )
+    store.settings.test_identities["cr10-sql"] = Identity(
+        "human:cara",
+        "human",
+        "cara@acme.example",
+        via_token=True,
+        runner_id="r1",
+        task_actor="bot:assistant",
+        attempt_id=att_sql,
+    )
+    r_ng = api.post(
+        "/api/v2/sql",
+        json={"sql": "SELECT id FROM meetings WHERE id='mtg-non-granola'"},
+        headers=headers("cr10-sql"),
+    )
+    assert r_ng.status_code == 200 and r_ng.json()["row_count"] == 1
+    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is False
+    r_gr = api.post(
+        "/api/v2/sql",
+        json={"sql": "SELECT COUNT(*) FROM meetings"},
+        headers=headers("cr10-sql"),
+    )
+    assert r_gr.status_code == 200 and r_gr.json()["rows"][0][0] >= 2
+    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
+
+    # --- CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` ---
+    import base64
+    from backend.modules.channels.mail import mail as mail_mod
+
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
+    store.settings.test_identities["cr8-turn"] = Identity(
+        "human:cara",
+        "human",
+        "cara@acme.example",
+        via="assistant",
+        via_token=True,
+        runner_id="r1",
+        task_actor="bot:assistant",
+        attempt_id=att_sql,
+    )
+    draft_updated = [False]
+    raw_mime = (
+        base64.urlsafe_b64encode(b"From: cara@acme.example\r\nTo: doctor@clinic.example\r\nSubject: Note\r\n\r\nOld")
+        .decode()
+        .rstrip("=")
+    )
+    monkeypatch.setattr(
+        mail_mod,
+        "usable_mailboxes",
+        lambda c, who: {"cara@acme.example": {"address": "cara@acme.example", "kind": "personal"}},
+    )
+    monkeypatch.setattr(mail_mod, "_refused", lambda *a, **kw: None)
+    monkeypatch.setattr(mail_mod.gmail_live, "draft_resolve", lambda c, addr, ident: {"id": "d-cr8", "message": "m-1"})
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "draft_raw",
+        lambda c, addr, did: {"id": did, "message": "m-1", "thread": "", "raw": raw_mime},
+    )
+    monkeypatch.setattr(mail_mod.gmail_live, "draft_get", lambda c, addr, did: {"id": did, "message": "m-1"})
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "draft_update",
+        lambda *a, **kw: draft_updated.__setitem__(0, True) or {"id": "d-cr8", "message": "m-2", "thread": ""},
+    )
+    monkeypatch.setattr(
+        visibility.readable,
+        "taint_conversation",
+        lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("simulated taint failure")),
+    )
+    r_fail = api.patch(
+        "/api/v2/mail/drafts/d-cr8",
+        json={"mailbox": "cara@acme.example", "body": "New"},
+        headers={**headers("cr8-turn"), "Idempotency-Key": "cr8-key"},
+    )
+    assert r_fail.status_code >= 500, r_fail.text
+    assert draft_updated[0] is False  # Gmail was NEVER mutated when taint failed!
+
+    # --- CR #4 & #5: Calendar `_gather` bot-host personal mailboxes & `_search` meeting-linked Google sources taint! ---
+    monkeypatch.undo()
+    from backend.modules.channels.calendar import calendar_api as cal_mod
+
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
+        c.execute(
+            "INSERT OR IGNORE INTO mailboxes(id,address,kind,person_id,status,created_by,created_at,updated_at) "
+            "VALUES(?,'cara@acme.example','personal','cara','active','human:cara',?,?)",
+            (H.new_id(), H.now(), H.now()),
+        )
+    monkeypatch.setattr(cal_mod, "_bot_hosts", lambda c, bot_id: ["cara@acme.example"])
+    monkeypatch.setattr(cal_mod, "_run_google", lambda *a, **kw: ([], [], False))
+    r_g = api.get(
+        "/api/v2/calendar/events",
+        params={"ref": "bot:ops", "start": "2026-12-01T00:00:00Z", "end": "2026-12-10T00:00:00Z"},
+        headers=headers("cr8-turn"),
+    )
+    assert r_g.status_code == 200, r_g.text
+    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
+
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
+    monkeypatch.setattr(cal_mod, "_viewer_google", lambda c, caller: None)
+    monkeypatch.setattr(
+        cal_mod,
+        "_meeting_hits",
+        lambda c, who, caller, viewer, words: (
+            [],
+            [
+                {
+                    "as": "cara@acme.example",
+                    "calendar_id": "cara@acme.example",
+                    "mode": "events",
+                    "ref": "google:cara@acme.example",
+                }
+            ],
+        ),
+    )
+    r_s = api.get("/api/v2/calendar/search", params={"q": "roadmap"}, headers=headers("cr8-turn"))
+    assert r_s.status_code == 200, r_s.text
+    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
