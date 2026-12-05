@@ -9,6 +9,8 @@ import subprocess
 import pytest
 import yaml
 
+from scripts import release_increment as increment
+
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
 CORE = {"validated", "release"}
@@ -675,6 +677,7 @@ def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complet
     # A shard without a report (or no reports at all) leaves the record as it is.
     assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r2", "release-junit-7-", matrix.replace("browser-1", "browser-2")) == ["browser-2"]
     assert latest_reports.collect(tmp_path / "none", tmp_path / "r3", "release-junit-7-", matrix) == ["every shard"]
+    assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r4", "release-junit-7-", "") == ["the gate's shard list"]
 
     jobs = _workflow("ci.yml")[0]["jobs"]
     steps = jobs["test-timings"]["steps"]
@@ -724,3 +727,8 @@ def test_the_api_spec_is_generated_outside_the_verdict():
     assert not any("openapi" in str(step) for step in jobs["scale-plans"]["steps"])
     upload = spec["steps"][-1]
     assert "upload-artifact" in upload["uses"] and upload["with"]["name"] == "api-spec"
+    # A job timeout is a cancel (continue-on-error does not absorb it); a step timeout is a failure, which it does.
+    slow = [step for step in spec["steps"] if "sqlite" in step.get("uses", "") or "openapi" in step.get("run", "")]
+    assert len(slow) == 2 and all(step["timeout-minutes"] * 2 < spec["timeout-minutes"] for step in slow)
+    # Optional: a failed spec is never one of a failed run's parts to rerun or blame.
+    assert "api-spec" in increment.IGNORED_JOBS

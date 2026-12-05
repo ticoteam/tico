@@ -42,7 +42,10 @@ def collect(artifacts, dest, prefix, matrix):
         for report in folder.rglob("*"):
             if report.is_file():
                 shutil.copy2(report, Path(dest) / report.name)
-    return sorted(expected(matrix) - chosen.keys()) if chosen else ["every shard"]
+    shards = expected(matrix)
+    if not shards:
+        return ["the gate's shard list"]  # an unreadable matrix fails closed
+    return sorted(shards - chosen.keys()) if chosen else ["every shard"]
 
 
 def main(argv):

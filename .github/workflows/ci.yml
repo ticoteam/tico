@@ -878,7 +878,8 @@ jobs:
     needs: candidate
     runs-on: ubuntu-24.04
     continue-on-error: true
-    timeout-minutes: 5
+    # Step timeouts under the job's: a slow step fails (which continue-on-error absorbs), a job timeout is a cancel.
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -899,8 +900,10 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./validation-control/.github/actions/sqlite
+        timeout-minutes: 3
       - run: rm -rf validation-control
       - name: Generate the public API spec for release.yml
+        timeout-minutes: 3
         run: |
           python3 -m venv "$RUNNER_TEMP/spec-venv"
           python3 -m pip install --disable-pip-version-check uv==0.13.9

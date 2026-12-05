@@ -54,7 +54,7 @@ WEB_INPUTS = (
     "package.json",
     "package-lock.json",
 )
-IGNORED_JOBS = {"release-check", "test-timings"}  # a consequence of a failed part, or optional
+IGNORED_JOBS = {"release-check", "test-timings", "api-spec"}  # a consequence of a failed part, or optional
 # Gate parts no validation runs any more, read only in older runs: the desktop part (cargo test of app/) was retired.
 # A commit can no longer fix or select its failure, so it names nothing, and it never hides the other parts' failures.
 RETIRED_JOBS = {"desktop"}
