@@ -558,8 +558,10 @@ def chain_only(c: Any, v: Any, row: Any) -> bool:
     if audience == "members":
         normal = _is_member(c, v, root["id"])
     elif audience == "personal":
+        key = root.get("room_key") or ""
         normal = (
-            (bool(root.get("room_key")) and v.actor == personal_owner(root)) or _is_member(c, v, root["id"])
+            (bool(key) and v.actor == personal_owner(root))
+            or (key in ("", "assistant") and _is_member(c, v, root["id"]))
         ) and not _strategy_refused(v, root)
     else:
         normal = _participates(v.actor, root)
@@ -628,11 +630,14 @@ def denial(c: Any, v: Any, row: Any):
         bot = H.actor_id(home_owner(root) or "")
         return None if bot and v.shared_slugs(c, [bot]) else _MISSING
     if audience == "personal":
-        # A special room (room_key: a bot's personal chat, Strategy) opens to its owner and any explicit
-        # thread_members (e.g. a call participant added to the room); a DM (no room_key) reads by its membership,
-        # so whoever leaves it stops reading, its starter too.
+        # A keyed personal room (a bot's 1:1 personal chat, Strategy) is strictly its owner's (ignoring stray
+        # thread_members rows), except an Assistant room (`room_key='assistant'`) which also honors explicit
+        # thread_members (when no private call is active); a DM (no room_key) reads by its membership.
         # Untainted personal rooms & DMs also admit direct-human org-chain managers, Admins, and Owner (Guards S1-S4/S11).
-        normal = (bool(root.get("room_key")) and v.actor == personal_owner(root)) or _is_member(c, v, root["id"])
+        key = root.get("room_key") or ""
+        normal = (bool(key) and v.actor == personal_owner(root)) or (
+            key in ("", "assistant") and _is_member(c, v, root["id"])
+        )
         if normal and not _strategy_refused(v, root):
             return None
         return None if visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
@@ -989,7 +994,7 @@ def can_post(c: Any, v: Any, thread: Any):
         and root.get("room_key")
         and v.is_person
         and v.actor != personal_owner(root)
-        and not _is_member(c, v, root["id"])
+        and not (root.get("room_key") == "assistant" and _is_member(c, v, root["id"]))
     ):
         return False
     return True
@@ -1238,7 +1243,7 @@ def readable_sql(
         f"WHEN 'home' THEN {home} "
         f"WHEN 'shared' THEN substr(COALESCE({r}.owner_id,''),5) IN {_qlist(shared)} "
         f"WHEN 'personal' THEN ((((COALESCE({r}.room_key,'')<>'' AND COALESCE({r}.owner_id,{first_human})={me}) "
-        f"OR {member}) AND {strategy}) OR {chain_sql}) "
+        f"OR (COALESCE({r}.room_key,'') IN ('','assistant') AND {member})) AND {strategy}) OR {chain_sql}) "
         f"WHEN 'participants' THEN (CASE WHEN COALESCE({r}.personal_tainted,0)<>0 THEN {direct_participant} "
         f"ELSE ({direct_participant} OR {chain_sql}) END) "
         f"WHEN 'meeting' THEN {meeting_term} "

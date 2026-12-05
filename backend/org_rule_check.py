@@ -2703,11 +2703,27 @@ def send(c, who, hold_id, nonce, ingest=None, table=None, check=None, auth=None,
         result = fn(c, bot, hold, replay, ingest.ingest, gate, ingest.inputs)
     else:
         result = fn(c, bot, hold, replay, ingest, gate)
-    if isinstance(result, dict) and result.get("refs"):
-        from .files import readable_page_refs
+    if isinstance(result, dict):
+        if result.get("refs"):
+            from .files import readable_page_refs
 
-        # The reviewer reads what was sent: each page it names only as they may read it (a thread post or edit).
-        result = {**result, "refs": readable_page_refs(c, auth, who, result["refs"])}
+            # The reviewer reads what was sent: each page it names only as they may read it (a thread post or edit).
+            result = {**result, "refs": readable_page_refs(c, auth, who, result["refs"])}
+        if hold["operation"] == "chat_question":
+            from . import task_privacy
+
+            # A direct-chat ❓ creates a private DM message + task of the bot and recipient; never leak them (or abort
+            # Send anyway in require_payload) when the rule reviewer cannot read that private task or message.
+            principal = task_privacy.actor(who)
+            tid = result.get("task_id") or (
+                result["question"].get("task_id") if isinstance(result.get("question"), dict) else None
+            )
+            task_ok = not tid or task_privacy.readable(c, principal, {tid}, who=who)
+            msg_ok = not (result.get("conversation_id") and result.get("id")) or task_privacy.message_readable(
+                c, principal, result
+            )
+            if not (task_ok and msg_ok):
+                result = {"sent": True}
     return {"hold": view_hold(c, who, _hold(c, hold_id), "reviewer", auth=auth), "result": result}
 
 
