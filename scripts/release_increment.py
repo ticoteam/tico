@@ -40,9 +40,11 @@ PRODUCT_INPUTS = (
     "runner_support/tests/test_isolation_docker.py",
     "scripts/journey-test.sh",
 )
-# The web app's journeys (ci.yml web-journeys): every validation runs them, outside the gate's matrix. What they run is
-# the app's build and the server it talks to, so a change to either selects them: a fix to a red journey wakes the train.
+# The web app's journeys (ci.yml web-journeys): every validation runs them, outside the gate's matrix, on three VMs
+# (web-journeys-1 to -3; one VM named web-journeys in older runs). What they run is the app's build and the server it
+# talks to, so a change to either selects them: a fix to a red journey wakes the train.
 WEB = "web-journeys"
+WEB_JOB = re.compile(r"web-journeys(-\d+)?")
 WEB_INPUTS = (
     "web/",
     "backend/",
@@ -95,8 +97,10 @@ def failed_tokens(jobs):
     for name, log in jobs:
         if name in IGNORED_JOBS or name in RETIRED_JOBS:
             continue
-        if name in (PRODUCT, WEB):
+        if name == PRODUCT:
             tokens.add(name)
+        elif WEB_JOB.fullmatch(name):
+            tokens.add(WEB)
         elif re.fullmatch(r"python-\d+", name):
             found = failure_tokens(log)
             if not found:
@@ -513,14 +517,18 @@ def plan_json(plan):
     return json.dumps(plan, separators=(",", ":"), sort_keys=True)
 
 
-# The full validation's python VMs (about 25,800 one-worker seconds of tests): 36 of them hold about 720 one-worker
-# seconds each, about 3 minutes of tests with setup on top, so none runs past 7 minutes. 28 ran 5-7.7 minutes each (Nov 9, run 42540470617).
-FULL_PYTHON_SHARDS = 36
+# The full validation's python VMs (about 39,000 one-worker seconds of tests on v0.6.457, run 47447090976): shards 1-2
+# hold the native files (about 720 s each); the other 42 about 890 s each, about 4 minutes of tests with about a minute
+# of setup on top, so each ends about when the product part does. With 36, balanced, the slowest ran about 6.5 minutes.
+FULL_PYTHON_SHARDS = 44
+# The full validation's product part runs the journey, the Docker smoke checks and the isolation tests side by side,
+# and is the validation's longest part: it gets 8 vCPUs (the same two pytest workers).
+PRODUCT_RUNNER = "8cpu-linux-x64"
 
 
 def full_matrix():
     """The full validation's gate VMs: the product part and FULL_PYTHON_SHARDS python shards."""
-    jobs = [{"name": "product", "part": "product", "shard": "", "workers": "2", "runner": RUNNER}]
+    jobs = [{"name": "product", "part": "product", "shard": "", "workers": "2", "runner": PRODUCT_RUNNER}]
     jobs += [
         {
             "name": f"python-{k}",

@@ -101,7 +101,7 @@ def test_mac_probe_stops_on_missing_assets_and_retries_transient_errors(
     monkeypatch.setenv('ERROR', error)
     monkeypatch.setenv('FAILURES', failures)
     monkeypatch.setenv('GITHUB_REPOSITORY', 'acme/example')
-    steps = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']['runner-changes']['steps']
+    steps = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']['release']['steps']
     script = next(step['run'] for step in steps if step.get('id') == 'diff')
     probe = script[script.index('has_mac() {') : script.index('if [ "$PUBLISHED" = true ]')]
     result = shell(probe + '\nhas_mac v0.0.1')

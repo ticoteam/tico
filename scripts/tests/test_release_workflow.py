@@ -10,7 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-CORE = {"validated", "runner-changes", "release"}
+CORE = {"release"}
 
 
 def _runs(jobs, name, results, outputs, *, cancelled=False, inherited=(), ref="v0.6.1"):
@@ -54,11 +54,12 @@ def _runs(jobs, name, results, outputs, *, cancelled=False, inherited=(), ref="v
 
 def _schedule(*, published=False, dry_run=False, build=True, failures=(), ref="v0.6.1"):
     outputs = {
-        "validated": {
+        "release": {
             "published": "true" if published else "false",
-            "dry_run": "" if "validated" in failures else str(dry_run).lower(),
+            "dry_run": "" if "release" in failures else str(dry_run).lower(),
+            "build": str(build).lower(),
         },
-        **{name: {"build": str(build).lower()} for name in ("runner-changes", "electron-changes")},
+        "electron-changes": {"build": str(build).lower()},
     }
     results = {}
     for name in JOBS:
@@ -74,18 +75,17 @@ def test_release_build_and_carry_forward_schedules(published):
     # The desktop app is the Electron one (desktop/, desktop.yml) alone: no other desktop or company app job remains.
     assert set(JOBS) == CORE | {"macos", "macos-assets", "electron-changes", "electron", "electron-assets"}
     assert JOBS["electron"]["uses"] == "./.github/workflows/desktop.yml"
+    # One job between the tag and the published release, which always runs: a published rebuild skips its publishing
+    # steps, not the job, so the Mac and desktop jobs after it still run.
+    assert "needs" not in JOBS["release"] and "if" not in JOBS["release"]
     results = _schedule(published=published)
-    assert {name for name, result in results.items() if result == "success"} == JOBS.keys() - (
-        {"release"} if published else set()
-    )
+    assert {name for name, result in results.items() if result == "success"} == set(JOBS)
 
     results = _schedule(published=published, build=False)
     assert {name for name, result in results.items() if result == "success"} == {
-        "validated",
-        "runner-changes",
+        "release",
         "electron-changes",
         "electron-assets",
-        *([] if published else ["release"]),
     }
 
 
@@ -100,23 +100,22 @@ def test_a_prerelease_builds_the_desktop_app_and_the_mac_binaries(ref):
 def test_dry_run_and_failed_validation_never_start_optional_jobs():
     dry = _schedule(dry_run=True)
     assert {name for name, result in dry.items() if result == "success"} == CORE
-    failed = _schedule(failures={"validated"})
-    assert failed["validated"] == "failure"
-    assert all(result == "skipped" for name, result in failed.items() if name != "validated")
+    failed = _schedule(failures={"release"})
+    assert failed["release"] == "failure"
+    assert all(result == "skipped" for name, result in failed.items() if name != "release")
 
 
 @pytest.mark.parametrize(
     ("failed", "blocked"),
     [
         ("release", JOBS.keys() - CORE),
-        ("runner-changes", {"macos", "macos-assets"}),
         ("macos", {"macos-assets"}),
         ("electron-changes", {"electron", "electron-assets"}),
         ("electron", {"electron-assets"}),
     ],
 )
 def test_failed_prerequisites_block_dependents_even_with_outputs(failed, blocked):
-    # A failed job can leave outputs behind. A published rebuild isolates runner-changes from release's own gate.
+    # A failed job can leave outputs behind.
     results = _schedule(published=failed != "release", failures={failed})
     assert results[failed] == "failure"
     assert all(results[name] == "skipped" for name in blocked)
@@ -409,10 +408,16 @@ def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it
 
 
 def test_the_train_checks_out_the_whole_tree_it_diffs_and_never_keeps_its_token():
+    """The train diffs main's history and reads the tags; it fetches only those (not every branch's history), with the
+    token passed to that one command, never stored in the checkout."""
     train, _ = _workflow("train.yml")
-    checkout = next(step for step in train["jobs"]["train"]["steps"] if step.get("id") == "checkout")
-    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    steps = train["jobs"]["train"]["steps"]
+    checkout = next(step for step in steps if step.get("id") == "checkout")
+    assert checkout["with"] == {"persist-credentials": False}
     assert "sparse-checkout" not in checkout["with"]
+    fetch = steps[steps.index(checkout) + 1]["run"]
+    assert "--unshallow" in fetch and "refs/heads/main:refs/remotes/origin/main" in fetch and "refs/tags/*:refs/tags/*" in fetch
+    assert "git -c" in fetch and "git config" not in fetch
 
 
 def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
@@ -490,7 +495,7 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     )
     assert '[ "$LATEST" = false ] && flags+=(--latest=false)' in steps["Publish the release"]
     # On a tag ref, a dispatched run takes its commit and version from the tag, as a push does.
-    validated = JOBS["validated"]["steps"][0]["run"]
+    validated = JOBS["release"]["steps"][0]["run"]
     assert 'echo "sha=$GITHUB_SHA"; echo "version=$GITHUB_REF_NAME"' in validated
     assert JOBS["electron-changes"]["steps"][-1]["env"]["FORCE"] == (
         "${{ github.event_name == 'workflow_dispatch' && inputs.desktop }}"
@@ -598,11 +603,14 @@ def test_every_validation_opens_the_app_in_a_browser_and_a_red_journey_fails_the
     jobs = ci["jobs"]
     web = jobs["web-journeys"]
     assert web["needs"] == "candidate" and "if" not in web and "continue-on-error" not in web
+    # Split in three by test; the verdict needs every shard (a matrix job's result fails when any shard does).
+    assert web["strategy"]["matrix"]["shard"] == [1, 2, 3] and web["strategy"]["fail-fast"] is False
     assert "runs-on=" in str(web["runs-on"])
     checkout = next(step for step in web["steps"] if "actions/checkout" in step.get("uses", ""))
     assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
     run = next(step for step in web["steps"] if step.get("name") == "The web app's journeys")
     assert run["working-directory"] == "web" and "npm run e2e" in run["run"]
+    assert '--shard="$SHARD"' in run["run"] and run["env"]["SHARD"] == "${{ matrix.shard }}/3"
     assert "web-journeys" in jobs["release-check"]["needs"]
 
 

@@ -9,8 +9,11 @@
 # Tool versions and sha256 digests come from docker/versions.env, so the server and runner
 # images pin the same things.
 # Health checks probe every 2 seconds while a container starts (Docker 25+), so an update sees it healthy at once.
-# Layer order is for release speed: system packages, tools and the venv come first, and the source tree is
-# copied last, so a release that changes only source rebuilds one small layer per image.
+# Layer order is for release speed: system packages, tools and the venv come first, then the source tree, and the Rust
+# binary (stamped with the release's version, so new in every release) last, so a release that changes only source
+# rebuilds two small layers per image. The server and runner images are two stages each: everything but the binary
+# (server-without-binary, runner-without-binary), which Release validation builds while the binaries compile (ci.yml
+# images), then the binary and the image's settings.
 # The Rust runner and screen relay are compiled here by default. Release validation instead passes the static
 # binaries it built and tests (NATIVE=prebuilt, with dist/native/amd64/ and dist/native/arm64/ in the context), so a
 # release ships exactly the binaries its gate ran.
@@ -106,7 +109,9 @@ ARG TICO_VERSION=dev
 ARG TICO_COMMIT
 ARG TICO_REPOSITORY
 WORKDIR /opt/tico
-COPY . /opt/tico
+# dist/ holds only Release validation's prebuilt binaries (runner-bin-prebuilt reads them), never source: left out,
+# this stage does not wait for them.
+COPY --exclude=dist . /opt/tico
 COPY --from=web-build /src/build/web /opt/tico/build/web
 # Deployed task completion needs the source commit, not just the version label.
 RUN python - <<'PY'
@@ -155,7 +160,7 @@ COPY --chmod=0755 dist/native/${TARGETARCH}/tico-runner /out/tico-runner
 
 FROM runner-bin-${NATIVE} AS runner-bin
 
-FROM python AS runner
+FROM python AS runner-without-binary
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git curl openssh-client build-essential ripgrep jq procps \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 \
@@ -179,8 +184,6 @@ RUN --mount=type=bind,source=docker/versions.env,target=/tmp/versions.env \
     sh /tmp/sqlite.sh check
 COPY --from=node /opt/node /opt/node
 COPY --from=gh /out/gh /usr/local/bin/gh
-# The runner (TICO_RUNNER_BIN): docker/runner-entrypoint.sh enrolls with it and execs it.
-COPY --from=runner-bin /out/tico-runner /usr/local/bin/tico-runner
 # node and npm are here for the runner's own installs of model CLIs (runner-rs/src/harness_tools.rs).
 RUN ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /usr/local/bin/
 COPY docker/runner-entrypoint.sh /usr/local/bin/tico-runner-entrypoint
@@ -198,8 +201,12 @@ RUN chmod 0755 /usr/local/bin/tico-runner-entrypoint \
     && install -d -m 0700 -o ticorun -g ticorun /home/runner /home/runner/workspace /home/runner/workspace/secrets
 COPY --from=venv /opt/tico/.venv /opt/tico/.venv
 COPY --from=source /opt/tico /opt/tico
-ARG TICO_VERSION=dev
 WORKDIR /opt/tico
+
+FROM runner-without-binary AS runner
+# The runner (TICO_RUNNER_BIN): docker/runner-entrypoint.sh enrolls with it and execs it.
+COPY --from=runner-bin /out/tico-runner /usr/local/bin/tico-runner
+ARG TICO_VERSION=dev
 # The tools directory is in the volume, so installed model CLIs survive a restart or a new image. It is
 # last on PATH, so `docker exec` shells find the CLIs the runner installed.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TICO_VERSION=${TICO_VERSION} TICO_RELEASE=${TICO_VERSION} \
@@ -227,7 +234,7 @@ COPY --chmod=0755 dist/native/${TARGETARCH}/tico-screen-relay /out/tico-screen-r
 
 FROM screen-bin-${NATIVE} AS screen-bin
 
-FROM python AS server
+FROM python AS server-without-binary
 # poppler-utils (+34 MiB) draws a PDF's first page for its preview, under backend/limited.py's limits. ffmpeg (+409 MiB,
 # three times this image) stays out: a video shows without a poster unless one is supplied or a custom image adds it.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl poppler-utils \
@@ -239,7 +246,6 @@ RUN --mount=type=bind,source=docker/versions.env,target=/tmp/versions.env \
     --mount=type=bind,source=docker/sqlite.sh,target=/tmp/sqlite.sh \
     sh /tmp/sqlite.sh check
 COPY --from=litestream /out/litestream /usr/local/bin/litestream
-COPY --from=screen-bin /out/tico-screen-relay /usr/local/bin/tico-screen-relay
 COPY docker/entrypoint.sh /usr/local/bin/tico-entrypoint
 # A named volume copies the ownership of the directory it first covers.
 RUN chmod 0755 /usr/local/bin/tico-entrypoint \
@@ -247,10 +253,13 @@ RUN chmod 0755 /usr/local/bin/tico-entrypoint \
     && install -d -m 0755 -o tico -g tico /tunnel /caddy-generated
 COPY --from=venv /opt/tico/.venv /opt/tico/.venv
 COPY --from=source /opt/tico /opt/tico
+WORKDIR /opt/tico
+
+FROM server-without-binary AS server
+COPY --from=screen-bin /out/tico-screen-relay /usr/local/bin/tico-screen-relay
 ARG TICO_VERSION=dev
 # The commit is also in release-manifest.json, which the flight recorder checks against the release tag (backend/flight.py).
 ARG TICO_COMMIT
-WORKDIR /opt/tico
 ENV PATH=/opt/tico/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TICO_VERSION=${TICO_VERSION} TICO_RELEASE=${TICO_VERSION}
 # Threaded Python on a small host: glibc's per-thread malloc arenas fragmented until a 3.8 GB host was OOM-killed.

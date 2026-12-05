@@ -131,9 +131,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history and tree at main: an incremental validation's plan selects the changes since its anchor
-          # (scripts/release_increment.py), with the same selection the merge queue uses.
-          fetch-depth: 0
+      # The whole history of main and every tag, and no other branch: an incremental validation's plan selects the
+      # changes since its anchor (scripts/release_increment.py), with the same selection the merge queue uses, and the
+      # train diffs releases by tag. fetch-depth 0 fetched all of the repository's ~1,100 branches (about 20 s). The
+      # token is passed to this one command, never stored in the checkout.
+      - name: Fetch main's history and the tags
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --unshallow origin \
+            '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:

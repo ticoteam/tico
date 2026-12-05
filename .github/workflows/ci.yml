@@ -136,6 +136,8 @@ jobs:
   # The runner and screen relay for Linux, built once from the candidate, reusing compiled dependencies from a cache only
   # main writes. Linux builds are static (musl): the images, Linux checkouts and
   # the gate all run these same files. Spot VMs: an interrupted build is rerun automatically and pushes by digest again.
+  # The x86_64 build is on the validation's critical path (its images, then the product part, wait for it) and took
+  # 117 s on 4 vCPUs (v0.6.457) where arm64 took 67 s: it builds on 8.
   native-linux:
     needs: candidate
     strategy:
@@ -143,7 +145,7 @@ jobs:
         include:
           - {arch: x64, name: linux-x86_64, target: x86_64-unknown-linux-musl}
           - {arch: arm64, name: linux-arm64, target: aarch64-unknown-linux-musl}
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}', github.run_id, matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 20
     steps:
       - name: Free disk on a GitHub-hosted runner (about 14 GB free there; RunsOn's volume is 30 GB)
@@ -156,9 +158,11 @@ jobs:
       - name: Install Rust and musl
         env:
           TARGET: ${{ matrix.target }}
+        # The two installs side by side (about 24 s one after the other); both must succeed.
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -q && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -q musl-tools
+          (sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -q && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -q musl-tools) & musl=$!
           rustup toolchain install 1.99 --profile minimal --target "$TARGET" && rustup default 1.99
+          wait "$musl" || { echo "::error::musl-tools did not install"; exit 1; }
       # Every gate part waits for this build (about 3 min uncached). Cache compiled dependencies as on macOS: keyed on
       # Cargo.lock, toolchain and target; only Release validation runs on main write it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -204,8 +208,9 @@ jobs:
 
   # The three images for both architectures, with the version baked in and the binaries above copied in, pushed by
   # digest only: no tag points at them until release.yml promotes this run's digests for the version tag.
-  # They start with the candidate, not after native-linux: VM start, checkout and buildx setup run while the binaries
-  # build, and the server and runner images wait for them below (the updater image has no Rust binaries).
+  # They start with the candidate, not after native-linux: VM start, checkout, buildx setup and everything in the server
+  # and runner images but the binary (the source tree, the web build, the venv) run while the binaries build, and those
+  # two images wait for them below (the updater image has no Rust binaries).
   images:
     needs: candidate
     strategy:
@@ -234,6 +239,35 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # The image's stage without the binary (Dockerfile server-without-binary, runner-without-binary), built into this
+      # builder's cache with the build arguments below, so the build after the binaries arrive only adds the binary and
+      # the image's settings (the tico-runner build took 107 s after the binaries on v0.6.457). A candidate frozen before
+      # those stages has nothing to warm; a failure here only leaves that work to the build below.
+      - name: Does the candidate's Dockerfile build the image without its binary
+        id: warm
+        if: matrix.image != 'tico-updater'
+        env:
+          STAGE: ${{ matrix.image == 'tico' && 'server-without-binary' || 'runner-without-binary' }}
+        run: |
+          if grep -q "^FROM .* AS $STAGE\$" Dockerfile; then echo "stage=$STAGE" >> "$GITHUB_OUTPUT"; fi
+      - name: Build everything but the binary while the Linux binaries build
+        if: steps.warm.outputs.stage != ''
+        continue-on-error: true
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          target: ${{ steps.warm.outputs.stage }}
+          platforms: linux/${{ matrix.platform }}
+          build-args: |
+            NATIVE=prebuilt
+            TICO_VERSION=${{ needs.candidate.outputs.version }}
+            TICO_COMMIT=${{ needs.candidate.outputs.sha }}
+            TICO_REPOSITORY=${{ github.repository }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
       - name: Wait for the release Linux binaries
         if: matrix.image != 'tico-updater'
         env:
@@ -443,6 +477,29 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium webkit
+      # Tests that build other Rust code still find a toolchain. Installed before the waits below, so it overlaps them.
+      - name: Install Rust
+        if: matrix.part != 'browser'
+        run: |
+          rustup toolchain install 1.99 --profile minimal
+          rustup default 1.99
+      # The product part's work that needs no candidate image, started in the background while this VM waits for the
+      # binaries and the images: the previous release's three images (the journey installs them, the isolation test's
+      # handoff starts from that runner, and the candidate's pulls reuse the layers they share), and the runner's test
+      # build the isolation test makes (`cargo test --no-run`, 122 s of its setup on v0.6.457), which the test's own
+      # identical call then finds up to date. Both only fill caches the gate fills itself (a published tag never
+      # changes; cargo locks its build directory), so a failure here costs time, never a result.
+      - name: Start the product part's image-free downloads and builds in the background
+        if: matrix.part == 'product'
+        working-directory: candidate
+        run: |
+          for image in tico tico-runner tico-updater; do
+            nohup docker pull -q "ghcr.io/ticoteam/$image:$PREVIOUS_RELEASE" < /dev/null > "$RUNNER_TEMP/warm-$image.log" 2>&1 &
+          done
+          if grep -q 'def probe_binary' runner_support/tests/test_isolation_docker.py 2>/dev/null; then
+            nohup cargo test --locked --manifest-path runner-rs/Cargo.toml --no-run --message-format=json \
+              < /dev/null > "$RUNNER_TEMP/warm-runner-tests.log" 2>&1 &
+          fi
       # The release's own Linux binaries, where a checkout's build would be; hosted_release_check.py run checks on
       # every VM that their build ids match the candidate's sources. Setup above overlaps their build: wait for the
       # native-linux x86_64 job to finish, and fail this part if that build did not succeed. Only product and
@@ -464,7 +521,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for _ in $(seq 150); do
+          for _ in $(seq 300); do
             job="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
               -q '[.jobs[] | select((.name | startswith("native-linux (")) and (.name | contains("linux-x86_64"))) | {status, conclusion}]')" || { sleep 10; continue; }  # a 502 or dropped connection is one more poll
             [ "$(jq 'length' <<<"$job")" = 1 ] || { echo "::error::The native-linux x86_64 build was not found."; exit 1; }
@@ -472,7 +529,7 @@ jobs:
               [ "$(jq -r '.[0].conclusion' <<<"$job")" = success ] && exit 0
               echo "::error::The release Linux binaries did not build."; exit 1
             fi
-            sleep 10
+            sleep 5
           done
           echo "::error::The release Linux binaries were not built within 25 minutes."; exit 1
       - if: steps.binaries.outputs.needed == 'true'
@@ -488,12 +545,6 @@ jobs:
           gunzip -c "$RUNNER_TEMP/native/tico-runner-linux-x86_64.gz" > runner-rs/target/release/tico-runner
           gunzip -c "$RUNNER_TEMP/native/tico-screen-relay-linux-x86_64.gz" > relay-rs/target/release/tico-screen-relay
           chmod 0755 runner-rs/target/release/tico-runner relay-rs/target/release/tico-screen-relay
-      # Tests that build other Rust code still find a toolchain.
-      - name: Install Rust
-        if: matrix.part != 'browser'
-        run: |
-          rustup toolchain install 1.99 --profile minimal
-          rustup default 1.99
       # The product part tests the release's own images (amd64, this VM's architecture), pulled by digest, once the
       # three amd64 builds have finished. The arm64 builds finish on their own; release-check needs every image.
       - if: matrix.part == 'product'
@@ -501,13 +552,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for _ in $(seq 120); do
+          for _ in $(seq 240); do
             images="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
               -q '[.jobs[] | select((.name | startswith("images (")) and (.name | contains("amd64"))) | {status, conclusion}]')" || { sleep 10; continue; }  # a 502 or dropped connection is one more poll
             failed="$(jq '[.[] | select(.status == "completed" and .conclusion != "success")] | length' <<<"$images")"
             [ "$failed" = 0 ] || { echo "::error::An image build did not succeed."; exit 1; }
             [ "$(jq '[.[] | select(.status == "completed")] | length' <<<"$images")" = 3 ] && exit 0
-            sleep 10
+            sleep 5
           done
           echo "::error::The images were not built within 20 minutes."
           exit 1
@@ -570,8 +621,12 @@ jobs:
 
   # Per-file and per-script seconds from this gate's reports, in the format PR checks size their groups from
   # (scripts/pr_checks.py durations). Optional: it never changes the release verdict or the run's conclusion.
+  # It also refreshes the python shards' record (scripts/test-timings.json 'release', release_checks.py
+  # --record-shard-timings) from these reports: when its notice names many files that ran without a record, commit the
+  # test-timings-json artifact's file. A stale record never drops a test; it only unbalances the shards (v0.6.457: 601 of
+  # 1,438 files ran unrecorded and the 36 shards took 268-601 s).
   test-timings:
-    needs: gate
+    needs: [candidate, gate]
     # A full validation's timings only: an incremental one measures a part of the gate.
     if: inputs.anchor == ''
     runs-on: ubuntu-24.04
@@ -596,6 +651,28 @@ jobs:
         with:
           name: test-timings
           path: durations.json
+          retention-days: 30
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Refresh the python shards' timings record from this run
+        run: |
+          python3 - ci-results candidate/scripts/test-timings.json <<'PY'
+          import json, sys
+          from pathlib import Path
+          from xml.etree import ElementTree
+          ran = {case.get('file') for path in Path(sys.argv[1]).rglob('*.xml') for case in ElementTree.parse(path).iter('testcase')}
+          recorded = json.loads(Path(sys.argv[2]).read_text()).get('release', {})
+          missing = sorted(name for name in ran - set(recorded) if name)
+          print(f'::notice::{len(missing)} of {len(ran)} test files ran without a shard timing record')
+          PY
+          python3 candidate/scripts/release_checks.py --record-shard-timings ci-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-timings-json
+          path: candidate/scripts/test-timings.json
           retention-days: 30
 
   # The runner's contract with the real `claude` and `codex` CLIs (runner-rs/src/cli_contract.rs): the newest of each,
@@ -659,10 +736,17 @@ jobs:
   # The web app's journeys (web/e2e/journeys.ts): Playwright clicks through the candidate's built app on a made-up
   # company (web/e2e/hub/seeded.py), as a person does, and fails on any page error, console error or refused call.
   # Part of the verdict, in every validation: v0.6.278-282 shipped with every /next page broken (an import cycle left
-  # one feature's actions undefined at load) because no part of this check opened the app. One 4-vCPU VM beside the
-  # gate, about 5 minutes; the journeys run one at a time, each on a fresh company, with no retries.
+  # one feature's actions undefined at load) because no part of this check opened the app. Three 4-vCPU VMs beside the
+  # gate, each running a third of the journeys (Playwright --shard, by test: the journeys took 7.7 minutes on one VM on
+  # v0.6.457, about 17 s each); on each, they run one at a time, each on a fresh company, with no retries. The verdict
+  # needs every one of the three (a matrix job succeeds only when all its jobs do), and none cancels another.
   web-journeys:
     needs: candidate
+    name: web-journeys-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && 'ubuntu-24.04' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
     timeout-minutes: 25
     env:
@@ -704,15 +788,19 @@ jobs:
           ln -s "$RUNNER_TEMP/venv" .venv
       - name: The web app's journeys
         working-directory: web
-        # The browsers of web's own Playwright (a no-op when it matches the root's, which ci_install.sh installed)
+        # The browsers of web's own Playwright (a no-op when it matches the root's, which ci_install.sh installed).
+        # --fully-parallel lets --shard split by test rather than by file (journeys.ts holds all but one); the config's
+        # one worker still runs them one at a time.
+        env:
+          SHARD: ${{ matrix.shard }}/3
         run: |
           npm ci --no-audit --no-fund
           npx --no-install playwright install chromium
-          npm run e2e
+          npm run e2e -- --fully-parallel --shard="$SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: web-journeys
+          name: web-journeys-${{ matrix.shard }}
           path: build/web-e2e
           retention-days: 7
           if-no-files-found: ignore
@@ -762,6 +850,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/scale-venv"
           python3 -m pip install --disable-pip-version-check uv==0.13.9
           python3 -m uv pip install --python "$RUNNER_TEMP/scale-venv/bin/python" -r backend/requirements.txt
+      # The public API spec the release publishes (openapi-v2.json, what GET /api/v2/openapi.json serves), generated here
+      # from the candidate with the same runtime requirements and SQLite pin as release.yml would, so publishing does
+      # not wait about 50 s for it. Not part of the verdict: when it fails or is missing, release.yml generates it.
+      - name: Generate the public API spec for release.yml
+        id: spec
+        if: steps.has.outputs.check == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          mkdir -p "$RUNNER_TEMP/api-spec"
+          "$RUNNER_TEMP/scale-venv/bin/python" -m backend.openapi_v2 > "$RUNNER_TEMP/api-spec/openapi-v2.json"
+          python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$RUNNER_TEMP/api-spec/openapi-v2.json"
+      - if: steps.spec.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-spec
+          path: ${{ runner.temp }}/api-spec/openapi-v2.json
+          retention-days: 30
+          if-no-files-found: error
       - name: Hot query plans on a company-sized database
         if: steps.has.outputs.check == 'true'
         run: '"$RUNNER_TEMP/scale-venv/bin/python" scripts/check_scale_plans.py'

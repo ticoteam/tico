@@ -11,9 +11,9 @@
 # afterwards, its update feeds (latest*.yml) uploaded last, and a desktop failure leaves the server release in place. See
 # docs/releasing.md.
 # Linux jobs run on RunsOn Spot VMs in Tico's own AWS account: an interrupted job is rerun automatically, and every upload
-# uses --clobber with the manifest last, so a rerun finishes the same release. The three jobs between the tag and the
-# published release (validated, runner-changes, release) run on GitHub-hosted Ubuntu, which starts faster and is never
-# interrupted. macOS builds stay on GitHub-hosted runners.
+# uses --clobber with the manifest last, so a rerun finishes the same release. The one job between the tag and the
+# published release (release) runs on GitHub-hosted Ubuntu, which starts faster and is never interrupted. macOS builds
+# stay on GitHub-hosted runners.
 # Optional build fan-out starts after publication so it cannot compete for job slots with the core release.
 name: Release
 
@@ -42,27 +42,40 @@ permissions:
   contents: read
 
 jobs:
-  # A tag publishes only a commit that passed Release validation (ci.yml) exactly, as this version, and only what that
-  # run built. A manual rebuild may reuse an already published release; an unpublished tag still needs its validation.
-  # The job always runs (never skipped), because a skipped job would also skip every job after it.
-  validated:
-    # GitHub-hosted (free for this public repo, never interrupted): starts in seconds where a RunsOn VM boots for ~25 s,
-    # and these two jobs are on the path from the tag to the published release.
+  # Between the tag and the published release, one GitHub-hosted job (it starts in seconds where a RunsOn VM boots for
+  # ~25 s, and is never interrupted). It used to be three in a row (validated, runner-changes, release), each a fresh VM
+  # with its own checkout; the checks they made are its first steps, before it downloads or uploads anything, and no step
+  # before them runs code from the tag. It always runs (never skipped, because a skipped job would also skip every job
+  # after it): a manual rebuild of an already published release stops after the checks, and its Mac and desktop jobs
+  # follow from the outputs.
+  #   1. A tag publishes only a commit that passed Release validation (ci.yml) exactly, as this version, and only what
+  #      that run built. A manual rebuild may reuse an already published release; an unpublished tag still needs its
+  #      validation.
+  #   2. Do the Mac binaries need building? Only when what the runner or relay is built from changed since the previous
+  #      release, or that release lacks them; otherwise they are carried forward. A manual rebuild of a published
+  #      release builds them only if it lacks them. A dry run decides too.
+  #   3. Publish: the validated binaries and image digests, the installer, the API spec.
+  release:
     runs-on: ubuntu-24.04
     permissions:
-      actions: read   # lists Release validation runs
-      contents: read  # verifies an existing release before allowing a manual rebuild
+      actions: read     # lists Release validation runs; downloads their binaries, image digests and API spec
+      contents: write   # creates the GitHub release
+      packages: write   # points the version tags at the validated image digests
     outputs:
       run: ${{ steps.find.outputs.run }}
       sha: ${{ steps.find.outputs.sha }}
       version: ${{ steps.find.outputs.version }}
       dry_run: ${{ steps.find.outputs.dry_run }}
       published: ${{ steps.find.outputs.published }}
+      build: ${{ steps.diff.outputs.build }}
+      previous: ${{ steps.diff.outputs.previous }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}
     steps:
       - name: A successful Release validation of this exact commit as this version
         id: find
         env:
-          GH_TOKEN: ${{ github.token }}
           DRY_RUN_RUN: ${{ inputs.validation_run }}
         run: |
           if [ "$GITHUB_REF_TYPE" != tag ]; then
@@ -99,30 +112,24 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "Release validation run $run passed for $GITHUB_SHA as $GITHUB_REF_NAME."
-
-  # Do the Mac binaries need building? Only when what the runner or relay is built from changed since the previous
-  # release, or that release lacks them; otherwise release carries them forward. A manual rebuild of a published
-  # release builds them only if it lacks them. Always runs (a dry run too): release needs it.
-  runner-changes:
-    needs: validated
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      build: ${{ steps.diff.outputs.build }}
-      previous: ${{ steps.diff.outputs.previous }}
-    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validated.outputs.sha }}
-          fetch-depth: 0
+          ref: ${{ steps.find.outputs.sha }}
           persist-credentials: false
+      # The Mac decision diffs this commit against the newest release tag in its history: the tags and the history
+      # behind them, without file contents (the diff compares the trees' object ids) and without the repository's
+      # other branches. The token is passed to this one command, never stored in the checkout.
+      - name: Fetch the release tags and their history
+        if: steps.find.outputs.published != 'true'
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags \
+            --filter=blob:none --unshallow origin '+refs/tags/*:refs/tags/*'
       - id: diff
         env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.validated.outputs.sha }}
-          VERSION: ${{ needs.validated.outputs.version }}
-          PUBLISHED: ${{ needs.validated.outputs.published }}
+          SHA: ${{ steps.find.outputs.sha }}
+          VERSION: ${{ steps.find.outputs.version }}
+          PUBLISHED: ${{ steps.find.outputs.published }}
         run: |
           # The four Mac binaries are on the release and its checksum files list them: macos-assets uploads the
           # checksum files last, so one it did not finish counts as missing (a Mac checkout downloads only what they list).
@@ -157,27 +164,10 @@ jobs:
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "Mac binaries: build=$build (previous release $previous)"
-
-  release:
-    needs: [validated, runner-changes]
-    if: needs.validated.outputs.published != 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read     # downloads the validation run's binaries and image digests
-      contents: write   # creates the GitHub release
-      packages: write   # points the version tags at the validated image digests
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RUN: ${{ needs.validated.outputs.run }}
-      VERSION: ${{ needs.validated.outputs.version }}
-      DRY_RUN: ${{ needs.validated.outputs.dry_run }}
-      LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validated.outputs.sha }}
-          persist-credentials: false
       - name: Download the validated runner binaries and image digests
+        if: steps.find.outputs.published != 'true'
+        env:
+          RUN: ${{ steps.find.outputs.run }}
         run: |
           bash scripts/ci/retry.sh --clear "$RUNNER_TEMP/runner" -- gh run download "$RUN" -R "$GITHUB_REPOSITORY" -p 'runner-linux-*' -D "$RUNNER_TEMP/runner"
           bash scripts/ci/retry.sh --clear "$RUNNER_TEMP/images" -- gh run download "$RUN" -R "$GITHUB_REPOSITORY" -p 'image-*' -D "$RUNNER_TEMP/images"
@@ -191,9 +181,9 @@ jobs:
       # Same runner and relay sources as the previous release: its Mac binaries are this release's (a Mac checkout
       # checks a binary's --build-id, the source fingerprint, not the release it was first built for).
       - name: Carry the previous release's Mac binaries forward
-        if: needs.runner-changes.outputs.build != 'true'
+        if: steps.find.outputs.published != 'true' && steps.diff.outputs.build != 'true'
         env:
-          PREVIOUS: ${{ needs.runner-changes.outputs.previous }}
+          PREVIOUS: ${{ steps.diff.outputs.previous }}
         run: |
           bash scripts/ci/retry.sh -- gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -D dist/runner --clobber \
             -p 'tico-runner-macos-*.gz' -p 'tico-screen-relay-macos-*.gz'
@@ -204,24 +194,50 @@ jobs:
           done
           echo "Mac binaries carried forward from $PREVIOUS"
       - name: Checksum the runner binaries
+        if: steps.find.outputs.published != 'true'
         run: |
           (cd dist/runner && sha256sum tico-runner-*.gz > tico-runner-SHA256SUMS)
           (cd dist/runner && sha256sum tico-screen-relay-*.gz > tico-screen-relay-SHA256SUMS)
           cat dist/runner/*SHA256SUMS
       - name: Build the installer and its compose bundle
+        if: steps.find.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
         run: |
           python3 scripts/build_install_bundle.py --version "$VERSION" --output dist/install
           shellcheck -s sh dist/install/install.sh
           grep -q "TICO_VERSION_BAKED='$VERSION'" dist/install/install.sh
           grep -q "Baked = '$VERSION'" dist/install/install-wsl.ps1
-      # The public API spec, generated from this tag: the docs link to releases/latest/download/openapi-v2.json. It is the
-      # document GET /api/v2/openapi.json serves, built with the runtime requirements the image installs (Dockerfile).
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # The public API spec: the docs link to releases/latest/download/openapi-v2.json. It is the document
+      # GET /api/v2/openapi.json serves, built with the runtime requirements the image installs (Dockerfile). The
+      # validation run generated it from this commit (ci.yml scale-plans, artifact api-spec), so publishing does not
+      # wait for it; a run without one (from before, or where that optional step failed) has it generated here from the
+      # tag, as before (about 50 s).
+      - name: Take the API spec from the validation run
+        id: spec
+        if: steps.find.outputs.published != 'true'
+        env:
+          RUN: ${{ steps.find.outputs.run }}
+        run: |
+          mkdir -p dist
+          if bash scripts/ci/retry.sh --clear "$RUNNER_TEMP/api-spec" --max-attempts 3 \
+               --permanent 'no artifact matches|HTTP (404|410)' \
+               -- gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n api-spec -D "$RUNNER_TEMP/api-spec" \
+             && python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$RUNNER_TEMP/api-spec/openapi-v2.json"; then
+            cp "$RUNNER_TEMP/api-spec/openapi-v2.json" dist/openapi-v2.json
+            echo "API spec from Release validation run $RUN: $(wc -c < dist/openapi-v2.json) bytes"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+            echo "Release validation run $RUN has no API spec; generating it from the tag."
+          fi
+      - if: steps.spec.outputs.generate == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
       # Python's sqlite3 on the SQLite the images ship (the spec generator migrates a database): the tag's pin, built
       # by the workflow's own action and script (a sparse checkout, removed after); a tag without a pin fails here.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.spec.outputs.generate == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: validation-control
@@ -230,55 +246,32 @@ jobs:
             docker/sqlite.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: ./validation-control/.github/actions/sqlite
-      - run: rm -rf validation-control
+      - if: steps.spec.outputs.generate == 'true'
+        uses: ./validation-control/.github/actions/sqlite
+      - if: steps.spec.outputs.generate == 'true'
+        run: rm -rf validation-control
       - name: Generate the API spec from the tag
+        if: steps.spec.outputs.generate == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/spec-venv"
           "$RUNNER_TEMP/spec-venv/bin/python" -m pip install --disable-pip-version-check --retries 1 --timeout 30 -r backend/requirements.txt
           "$RUNNER_TEMP/spec-venv/bin/python" -m backend.openapi_v2 > dist/openapi-v2.json
           python3 -c 'import json, sys; json.load(open(sys.argv[1]))' dist/openapi-v2.json
           echo "API spec: $(wc -c < dist/openapi-v2.json) bytes"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Check if Sentry uploads are enabled
-        id: sentry
-        if: env.DRY_RUN == 'false'
-        continue-on-error: true
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: |
-          if [ -n "$SENTRY_AUTH_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Build private web source maps
-        id: sentry_maps
-        if: steps.sentry.outcome == 'success' && steps.sentry.outputs.enabled == 'true'
-        continue-on-error: true
-        run: |
-          docker buildx build --target web-sourcemaps --output "type=local,dest=$RUNNER_TEMP/web-sourcemaps" . \
-            || { echo "::warning::Building web source maps for Sentry failed"; exit 1; }
-      - name: Upload web source maps to Sentry
-        if: steps.sentry_maps.outcome == 'success'
-        continue-on-error: true
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: tico-ws
-          SENTRY_PROJECT: '4512298593681408'
-        run: |
-          docker run --rm -e SENTRY_AUTH_TOKEN -e SENTRY_ORG -e SENTRY_PROJECT \
-            -v "$RUNNER_TEMP/web-sourcemaps:/work:ro" \
-            getsentry/sentry-cli:3.8.2@sha256:633122f5fbd774716a0ebbcd7ece9c0584aa781cc61a84e7ce57964c635d6559 \
-            sourcemaps upload --release "$VERSION" --url-prefix 'app:///next/assets' /work \
-            || { echo "::warning::Web source map upload to Sentry failed"; exit 1; }
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - if: steps.find.outputs.published != 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Before the release exists, so an installer never runs against a tag whose images are missing. A prerelease
       # (v1.2.0-rc1) never moves latest, nor does latest=false (the release train moves it after the canary); a dry run
-      # only prints the manifests it would push.
+      # only prints the manifests it would push. imagetools reads and writes the registry directly: it needs no builder.
       - name: Point the version tags at the validated images
+        if: steps.find.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+          DRY_RUN: ${{ steps.find.outputs.dry_run }}
         run: |
           # The three images at once, each in its own subshell; any failure fails the step.
           point() {
@@ -308,6 +301,10 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit $failed
       - name: Publish the release
+        if: steps.find.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+          DRY_RUN: ${{ steps.find.outputs.dry_run }}
         run: |
           files=(dist/install/install.sh dist/install/install-wsl.ps1 "dist/install/tico-bundle-$VERSION.tar.gz" dist/install/SHA256SUMS
                  dist/runner/tico-runner-*.gz dist/runner/tico-runner-SHA256SUMS
@@ -323,15 +320,50 @@ jobs:
           case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
           [ "$LATEST" = false ] && flags+=(--latest=false)
           gh release create "$VERSION" "${files[@]}" --title "$VERSION" --notes "" --verify-tag "${flags[@]}"
+      # The web source maps for Sentry, after the publication (the train waits for the published release, not for this
+      # job): best effort, as before.
+      - name: Check if Sentry uploads are enabled
+        id: sentry
+        if: steps.find.outputs.published != 'true' && steps.find.outputs.dry_run == 'false'
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.sentry.outcome == 'success' && steps.sentry.outputs.enabled == 'true'
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build private web source maps
+        id: sentry_maps
+        if: steps.sentry.outcome == 'success' && steps.sentry.outputs.enabled == 'true'
+        continue-on-error: true
+        run: |
+          docker buildx build --target web-sourcemaps --output "type=local,dest=$RUNNER_TEMP/web-sourcemaps" . \
+            || { echo "::warning::Building web source maps for Sentry failed"; exit 1; }
+      - name: Upload web source maps to Sentry
+        if: steps.sentry_maps.outcome == 'success'
+        continue-on-error: true
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: tico-ws
+          SENTRY_PROJECT: '4512298593681408'
+        run: |
+          docker run --rm -e SENTRY_AUTH_TOKEN -e SENTRY_ORG -e SENTRY_PROJECT \
+            -v "$RUNNER_TEMP/web-sourcemaps:/work:ro" \
+            getsentry/sentry-cli:3.8.2@sha256:633122f5fbd774716a0ebbcd7ece9c0584aa781cc61a84e7ce57964c635d6559 \
+            sourcemaps upload --release "$VERSION" --url-prefix 'app:///next/assets' /work \
+            || { echo "::warning::Web source map upload to Sentry failed"; exit 1; }
 
-  # The Mac runner and relay, built from the tag when runner-changes says so, after the publication. A GitHub-hosted
+  # The Mac runner and relay, built from the tag when release decided so, after the publication. A GitHub-hosted
   # macOS runner can take 5-15 minutes to start; nothing waits for it but macos-assets.
   macos:
-    needs: [validated, runner-changes, release]
+    needs: release
     if: >-
-      ${{ !cancelled() && needs.validated.result == 'success' && needs.runner-changes.result == 'success'
-      && (needs.release.result == 'success' || needs.release.result == 'skipped')
-      && needs.validated.outputs.dry_run != 'true' && needs.runner-changes.outputs.build == 'true' }}
+      ${{ !cancelled() && needs.release.result == 'success'
+      && needs.release.outputs.dry_run != 'true' && needs.release.outputs.build == 'true' }}
     strategy:
       matrix:
         include:
@@ -344,7 +376,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validated.outputs.sha }}
+          ref: ${{ needs.release.outputs.sha }}
           persist-credentials: false
       - name: Install Rust
         env:
@@ -354,7 +386,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           NAME: ${{ matrix.name }}
-          TICO_VERSION: ${{ needs.validated.outputs.version }}
+          TICO_VERSION: ${{ needs.release.outputs.version }}
         run: |
           # Two crates with their own target directories, built side by side; both must succeed.
           (cd runner-rs && cargo build --release --locked --target "$TARGET") & runner=$!
@@ -376,16 +408,15 @@ jobs:
   # Adds the new Mac binaries to the published release, then rewrites both checksum files with their lines: a Mac
   # checkout downloads only a binary its release's checksum file lists, so it never fetches one that is not there yet.
   macos-assets:
-    needs: [validated, release, macos]
+    needs: [release, macos]
     if: >-
-      ${{ !cancelled() && needs.validated.result == 'success' && needs.macos.result == 'success'
-      && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+      ${{ !cancelled() && needs.release.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write   # uploads the Mac binaries to the published release
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.validated.outputs.version }}
+      VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -416,11 +447,9 @@ jobs:
   # Does this tag need a new Electron app? Only when desktop/ or its build workflow changed since the previous release,
   # or that release has no Electron update feed. Tests and Markdown under desktop/ do not enter the app.
   electron-changes:
-    needs: [validated, release]
+    needs: release
     if: >-
-      ${{ !cancelled() && needs.validated.result == 'success'
-      && (needs.release.result == 'success' || needs.release.result == 'skipped')
-      && needs.validated.outputs.dry_run != 'true' }}
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.dry_run != 'true' }}
     runs-on: runs-on=${{ github.run_id }}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64
     permissions:
       contents: read
@@ -474,8 +503,7 @@ jobs:
   electron-assets:
     needs: [release, electron-changes, electron]
     if: >-
-      ${{ !cancelled() && needs.electron-changes.result == 'success'
-      && (needs.release.result == 'success' || needs.release.result == 'skipped')
+      ${{ !cancelled() && needs.electron-changes.result == 'success' && needs.release.result == 'success'
       && (needs.electron.result == 'success' || needs.electron.result == 'skipped') }}
     runs-on: runs-on=${{ github.run_id }}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64
     permissions:

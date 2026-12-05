@@ -563,7 +563,7 @@ def red(api, run, runs, git, root, dry_run, bisecting=False):
             continue
         if names:
             tests.update(dict.fromkeys(names))
-        elif job["name"] == "web-journeys":
+        elif re.fullmatch(r"web-journeys(-\d+)?", job["name"]):  # one VM per third of the journeys
             pw = playwright_failures(log_text)
             detail = "; ".join(pw[:5]) if pw else (job.get("html_url") or "no test named in the log")
             unattributed.append("%s: %s" % (job["name"], detail))

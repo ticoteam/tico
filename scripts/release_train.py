@@ -116,6 +116,11 @@ UPDATE_PATH = "/api/v2/system/update"
 # (TIDY) went unanswered about one train step in two while it was up, and each such miss failed the whole step.
 READ_TRIES = 3
 POLL = 20
+# How often a wait reads again once the train has asked for something: an install's update status while it updates
+# (the canary reported healthy up to 20 s before the train saw it), and GitHub, for the release it started or the
+# validation run it dispatched (two reads a poll). READ_TRIES' retries of an unreadable status stay POLL apart.
+UPDATE_POLL = 5
+GITHUB_POLL = 5
 # The speed check (backend/flight.py `update_speed`): each route's p95 since an install took a release against the hour
 # before. A route answering SPEED_SLOWER times slower, with SPEED_MIN requests in both windows and at least
 # SPEED_FLOOR_MS more, holds stable when the canary shows it; any route over SPEED_TARGET_MS at p95 is listed. The
@@ -330,8 +335,9 @@ def reason_ok(reason):
 def fail_fast_cancelled(job):
     """Whether a cancelled gate part was cut short by fail fast rather than stopped by its own 45-minute timeout, which
     GitHub also reports as cancelled: a part that ran out its time hung, a failure nobody can name, and stays one."""
-    # The web journeys are outside the gate's matrix: fail fast never cancels them, so their cancel is their own.
-    if job.get("conclusion") != "cancelled" or job.get("name") == increment.WEB:
+    # The web journeys are outside the gate's matrix (and their own never fails fast): fail fast never cancels them, so
+    # their cancel is their own.
+    if job.get("conclusion") != "cancelled" or increment.WEB_JOB.fullmatch(job.get("name") or ""):
         return False
     started, completed = parse_time(job.get("started_at")), parse_time(job.get("completed_at"))
     return started is None or completed is None or completed - started < FAIL_FAST_UNDER
@@ -873,7 +879,7 @@ def update_install(target, version, timeout=UPDATE_WAIT):
     started = isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
     deadline, state = time.monotonic() + timeout, ""
     while time.monotonic() < deadline:
-        sleep(POLL)
+        sleep(UPDATE_POLL)
         status = update_status(target)
         if status is None:
             started = True  # the server is restarting
@@ -1344,7 +1350,7 @@ def wait_release(gh, version, since, timeout=RELEASE_WAIT):
                 )
         if time.monotonic() >= deadline:
             raise Fail("no GitHub release for %s after %d minutes" % (version, timeout // 60))
-        sleep(POLL)
+        sleep(GITHUB_POLL)
 
 
 def dispatch_candidate(
@@ -1374,7 +1380,7 @@ def dispatch_candidate(
             if run.get("display_title") == want and started and started >= since:
                 note("Validation run: %s" % run.get("html_url"))
                 return run
-        sleep(POLL)
+        sleep(GITHUB_POLL)
     note("The dispatched validation was not listed within %d s; the next event finds it" % timeout)
     return None
 
