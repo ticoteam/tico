@@ -492,6 +492,18 @@ describe('Growth channels and spend limits on Budgets', () => {
     expect(gets.filter((u) => u.includes('/growth/read'))).toHaveLength(1);
   });
 
+  it('with a budget open beside, each gives up a column as the operating table does', async () => {
+    serve(answer(GROWTH, CAPS));
+    show('/company/finance?tab=budgets&panel=budget:b1');
+    expect(await screen.findByRole('complementary', { name: 'Tools' })).toBeTruthy();
+    const growth = await screen.findByRole('table', { name: 'Growth channels' });
+    expect(within(growth).queryByRole('columnheader', { name: 'Left' })).toBeNull();
+    expect(within(growth).getByRole('columnheader', { name: 'Budget' })).toBeTruthy();
+    const limits = await screen.findByRole('table', { name: 'Spend limits' });
+    expect(within(limits).queryByRole('columnheader', { name: 'Window' })).toBeNull();
+    expect(within(limits).getAllByRole('cell').map((c) => c.textContent)).toEqual(['Company AI', '$500 a month', '$120', '']);
+  });
+
   it('on a phone each is a list of cards under its own head', async () => {
     document.documentElement.dataset.layout = 'cards';
     try {

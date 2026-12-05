@@ -220,8 +220,8 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
               </Table>
             </div>
           )}
-          {others && <GrowthBudgets ym={now} phone={phone} />}
-          {others && <SpendLimits phone={phone} />}
+          {others && <GrowthBudgets ym={now} phone={phone} narrow={!!id} />}
+          {others && <SpendLimits phone={phone} narrow={!!id} />}
         </>
       }
       panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
@@ -239,34 +239,45 @@ interface Brow {
   bar: ReactNode;
 }
 
-function Brows({ label, cols, rows, phone }: { label: string; cols: ReactNode[]; rows: Brow[]; phone: boolean }) {
+/** A column between the name and the meter: a figure by default; `words` is text in a wider column that clips; a
+    `spare` one gives way while a budget is open beside, as the operating table's Left does. */
+interface Bcol {
+  label: string;
+  words?: 't-col' | 't-src';
+  spare?: boolean;
+}
+
+function Brows({ label, name, cols, bar, rows, phone, narrow }: { label: string; name: string; cols: Bcol[]; bar: ReactNode; rows: Brow[]; phone: boolean; narrow: boolean }) {
   if (phone) return <PhoneRows label={label} groups={[{ rows: rows.map((r) => ({ key: r.key, title: r.name, sub: r.sub, fig: r.fig, bar: r.bar })) }]} />;
+  const shown = cols.map((c, i) => ({ ...c, i })).filter((c) => !(narrow && c.spare));
   return (
     <div className="t-scroll">
       <Table label={label}>
         <colgroup>
           <col />
-          {cols.slice(1, -1).map((_, i) => (
-            <col key={i} className="t-col" />
+          {shown.map((c) => (
+            <col key={c.i} className={c.words ?? 't-col'} />
           ))}
           <col className="t-meter" />
         </colgroup>
         <thead>
           <tr>
-            {cols.map((c, i) => (
-              <th key={i} scope="col" className={i > 0 && i < cols.length - 1 ? 'num' : undefined}>
-                {c}
+            <th scope="col">{name}</th>
+            {shown.map((c) => (
+              <th key={c.i} scope="col" className={c.words ? undefined : 'num'}>
+                {c.label}
               </th>
             ))}
+            <th scope="col">{bar}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.key}>
               <td className="t-name">{r.name}</td>
-              {r.cells.map((c, i) => (
-                <td key={i} className="num">
-                  {c}
+              {shown.map((c) => (
+                <td key={c.i} className={c.words ? 't-words' : 'num'}>
+                  {r.cells[c.i]}
                 </td>
               ))}
               <td className="t-bar">{r.bar}</td>
@@ -281,14 +292,14 @@ function Brows({ label, cols, rows, phone }: { label: string; cols: ReactNode[];
 const usd = (d: number | null | undefined) => (d == null ? '' : fmtMoney(d, { cents: true }));
 
 /** Growth's own channel budgets for this month, whatever the period: the Growth Manager's, never in the Total above. */
-function GrowthBudgets({ ym, phone }: { ym: string; phone: boolean }) {
+function GrowthBudgets({ ym, phone, narrow }: { ym: string; phone: boolean; narrow: boolean }) {
   const read = useQuery(growthReadQuery(undefined, ym));
   const name = `Growth channels, ${monthName(ym)}`;
   const state = readState(read);
   if (state === 'fault')
     return (
       <Section name={name}>
-        <p className="none">
+        <p className="fold">
           <ReadFault what="Growth channels" reads={[read]} inline />
         </p>
       </Section>
@@ -316,13 +327,21 @@ function GrowthBudgets({ ym, phone }: { ym: string; phone: boolean }) {
   });
   return (
     <Section name={name} count={rows.length}>
-      <Brows label="Growth channels" cols={['Channel', 'Spent', 'Budget', 'Left', pace.words]} rows={rows} phone={phone} />
+      <Brows
+        label="Growth channels"
+        name="Channel"
+        cols={[{ label: 'Spent' }, { label: 'Budget' }, { label: 'Left', spare: true }]}
+        bar={pace.words}
+        rows={rows}
+        phone={phone}
+        narrow={narrow}
+      />
     </Section>
   );
 }
 
 /** The spend limits the viewer may see (AI runs, letters, phone alerts), read only: Limits is where they change. */
-function SpendLimits({ phone }: { phone: boolean }) {
+function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
   const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
@@ -333,7 +352,7 @@ function SpendLimits({ phone }: { phone: boolean }) {
   if (state === 'fault')
     return (
       <Section name="Spend limits" actions={change}>
-        <p className="none">
+        <p className="fold">
           <ReadFault what="Spend limits" reads={[read]} inline />
         </p>
       </Section>
@@ -353,7 +372,15 @@ function SpendLimits({ phone }: { phone: boolean }) {
   );
   return (
     <Section name="Spend limits" count={rows.length} actions={change}>
-      <Brows label="Spend limits" cols={['Cap', 'Limit', 'Spent', 'Window', 'Used']} rows={rows} phone={phone} />
+      <Brows
+        label="Spend limits"
+        name="Cap"
+        cols={[{ label: 'Limit', words: 't-src' }, { label: 'Spent' }, { label: 'Window', words: 't-col', spare: true }]}
+        bar="Used"
+        rows={rows}
+        phone={phone}
+        narrow={narrow}
+      />
     </Section>
   );
 }
