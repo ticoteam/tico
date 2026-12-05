@@ -17,7 +17,6 @@ import yaml
 
 from backend import bot_repo_maker as maker
 from backend import heartbeat
-from backend.company_file import chart_formula
 from backend.tests.helpers.github_app import gh  # noqa: F401
 from backend.tests.helpers.fresh_install import booted, environment, machine, rows, signed_in  # noqa: F401
 
@@ -26,8 +25,7 @@ CATALOG = Path(__file__).resolve().parents[2] / "templates" / "catalog"
 
 def _default_team():
     """The default company's bots: each required catalog card (the built-ins, Tools Owner included; a card's slug is its
-    bot's) and each live seat of the chart a company starts with when setup picks none (chart_formula's default, whose
-    live seats company_import makes bots). The company below picks nothing, so these are all of its bots."""
+    bot's). The company below picks nothing, so these are all of its bots."""
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     cards = [
         yaml.load((folder / "card.yaml").read_text(), Loader=loader)
@@ -35,8 +33,7 @@ def _default_team():
         if (folder / "card.yaml").is_file()
     ]
     required = {card.get("slug") or card["template"] for card in cards if card.get("required")}
-    live = {seat["id"] for seat in chart_formula.build({})["employees"] if seat["live"]}
-    return sorted(required | live)
+    return sorted(required)
 
 
 DEFAULT_TEAM = _default_team()
@@ -148,13 +145,13 @@ def test_every_bot_gets_its_repository_without_anyone_asking_once_each_and_a_few
     connect(api)
     team = bots(api)
     assert team == DEFAULT_TEAM and "archive" not in team
-    before = token(api, gh, "feature-owner")
+    before = token(api, gh, "librarian")
     assert before.status_code == 409 and before.json()["error"]["code"] == "github_repo_missing", before.text
     assert progress(api) == {"made": 0, "taken": 0, "waiting": TEAM, "problem": ""}
     # That refused token leaves a "not reachable" row for a repository GitHub does not have; it must not count as made
     # or as someone else's.
     listed = api.get("/api/v2/repositories", headers=signed_in()).json()["repositories"]
-    assert [r["reachable"] for r in listed if r["full_name"] == f"{ORG}/bot-feature-owner"] == [False]
+    assert [r["reachable"] for r in listed if r["full_name"] == f"{ORG}/bot-librarian"] == [False]
 
     # The server's own poll makes them: nobody asked Agent Ops, and nobody ran `tico bot repo-create`.
     ctx = SimpleNamespace(app=api.app, store=api.app.state.store, settings=api.app.state.store.settings)
@@ -315,44 +312,3 @@ def test_a_second_return_from_github_lands_on_tools_and_changes_nothing(company,
         follow_redirects=False,
     )
     assert stale.headers["location"] == "/#/tools/github?github=expired"
-
-
-def test_one_tap_on_the_product_repository_gives_each_seat_its_access(company, gh):
-    api = company
-    connect(api)
-    make(api)
-    listed = api.get("/api/v2/repositories", headers=signed_in()).json()
-    # Nothing is put In use for the person; the one product repository is there to choose.
-    assert [r["full_name"] for r in listed["repositories"] if not r["bot_repo"] and not r["enabled"]] == [f"{ORG}/tico"]
-    assert not [r for r in listed["repositories"] if r["enabled"]]
-    tapped = api.put(f"/api/v2/repositories/{ORG}/tico", json={"enabled": True}, headers=signed_in())
-    assert tapped.status_code == 200, tapped.text
-    want = {
-        "feature-owner": "write",
-        "release-owner": "write",
-        "reviewer-1": "read",
-        "reviewer-2": "read",
-        "qa-owner": "read",
-        "product-manager": "read",
-        "engineering-manager": "read",
-        # A seat whose card names no access reads every repository in use, as any new agent does.
-        "general-manager": "read",
-        "growth-manager": "read",
-    }
-    for slug, level in want.items():
-        answer = token(api, gh, slug).json()
-        mine = [t for t in answer["tokens"] if f"{ORG}/tico" in t["repositories"]]
-        assert [t["access"] for t in mine] == [level], f"{slug} should {level} {ORG}/tico: {json.dumps(answer)[:300]}"
-    # The write is the seat's by role, with no card for the owner: a push or a pull request is never a third sign-off.
-    assert not rows(api, "SELECT 1 FROM assistant_actions")
-    needs = api.get("/api/v2/needs-you", headers=signed_in()).json()
-    assert not [i for i in needs.get("items", []) if "repositor" in json.dumps(i).lower()], needs
-    # A person sees it on the bot's Repositories: All repos in use, Write (the older github-repos list stays empty).
-    seen = api.get("/api/v2/bots/feature-owner/repositories", headers=signed_in()).json()
-    assert (seen["mode"], seen["all_access"]) == ("all", "write")
-    assert {"full_name": f"{ORG}/tico", "access": "write"}.items() <= next(
-        r for r in seen["effective"] if r["full_name"] == f"{ORG}/tico"
-    ).items()
-    assert api.get("/api/v2/bots/feature-owner/github-repos", headers=signed_in()).json()["repositories"] == []
-    for slug in ("assistant", "botops"):
-        assert f"{ORG}/tico" not in token(api, gh, slug).json()["repositories"], slug

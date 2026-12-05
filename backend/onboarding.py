@@ -4,13 +4,12 @@ A company starts with four built-in bots: the assistant, which is each person's 
 chat (backend/assistant.py) and works in the background (Slack routing, meetings' Auto delivery),
 Agent Ops, which builds every other bot, the Librarian, which answers questions from the company's
 docs (backend/librarian.py), and the Strategy Owner, which keeps the KPIs (docs/goals-and-kpis.md). Onboarding
-names the company, asks the first-run questions, and records the org chart the owner builds department by
-department (the suggestions are backend/recruit.py), and on completion defines the chosen bots. A starter is
-created at once, `needs_setup`, and its repository is materialized by the computer; every other template is
-still a task for Agent Ops. Nothing here reaches a machine: it writes definitions and tasks.
+names the company, asks the first-run questions, and on completion defines the built-in bots. Every other teammate
+is added later from scratch on the org chart. A starter is created at once, `needs_setup`, and its repository is
+materialized by the computer; every other template is still a task for Agent Ops. Nothing here reaches a machine: it
+writes definitions and tasks.
 """
 
-import difflib
 import json
 import os
 import re
@@ -19,7 +18,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from clients.manifest import group_of, manifest_path, routines_of
+from clients.manifest import manifest_path, routines_of
 from . import area_hooks
 from . import goals as G
 from . import models as M
@@ -64,8 +63,7 @@ EMPTY_NAMES = {
     "website": "",
 }
 # `pains`, `pains_text` and `tools` are no longer asked. An older record keeps them and a client may still send them;
-# nothing reads them. `departments` are the org builder's chosen departments, in order, and `briefings` the one-line
-# answer given for each. `building` is setup's first step: the owner's one line, or a new idea in a few sentences.
+# nothing reads them. `building` is setup's first step: the owner's one line, or a new idea in a few sentences.
 EMPTY_ANSWERS = {
     "building": "",
     "what_we_do": "",
@@ -77,15 +75,11 @@ EMPTY_ANSWERS = {
     "pains_text": "",
     "tools": [],
     "software_product": "",
-    "departments": [],
-    "briefings": {},
-    # Where the company serves (a company file's company.regions); [] is none given.
+    # Where the company serves; [] is none given.
     "regions": [],
-    # The default chart's teams setup's Your team step switched off (company_import.default_chart); [] keeps them all.
-    "teams_off": [],
-    # The first job picked on the Your team step (company_import.FIRST_JOBS); "" keeps every live seat of the chart.
-    "first_job": "",
 }
+# The retired org builder's and starter chart's answers: an older record may hold them, and nothing reads them.
+RETIRED_ANSWERS = ("never_without_person", "departments", "briefings", "teams_off", "first_job")
 ANSWER_LABELS = (
     ("building", "What we're building"),
     ("what_we_do", "What we do"),
@@ -95,7 +89,6 @@ ANSWER_LABELS = (
     ("work_arrives", "Work arrives by"),
     ("repetitive_work", "Repetitive work"),
     ("software_product", "Software is the product"),
-    ("departments", "Departments"),
 )
 
 
@@ -190,16 +183,8 @@ def _card(document, instructions):
         "shared": bool(document.get("shared")),
         # Unset follows the default (every task its own session); a card names `task` or `bot` only to differ.
         "session": document.get("session") if document.get("session") in ("task", "bot") else None,
-        # The template that heads its department in the org builder (templates/groups.yaml `head`).
-        "lead": bool(document.get("lead")),
-        # Where the org builder shows it (backend/recruit_rank.py): its department (else its `pack`'s),
-        # its Material Symbols icon, the words it matches, and whether it is pre-checked (`default`),
-        # shown (`common`) or under More (`niche`).
-        "department": str(group_of(document) or ""),
+        # Its Material Symbols icon.
         "icon": str(document.get("icon") or ""),
-        "tags": _strings(document.get("tags")),
-        "suggest": str(document.get("suggest") or ""),
-        "team_templates": _strings(document.get("team_templates")),
         # A helper sits outside the org chart and is offered on its own.
         "kind": "helper" if document.get("kind") == "helper" else "role",
         # A retired card is offered nowhere; a bot already built from it keeps it (`Onboarding.catalog`).
@@ -238,7 +223,7 @@ def _card(document, instructions):
 # A template's avatar symbol: a Material Symbols name (card.yaml `icon`). Read on every bot list, so
 # the names are parsed again only when a card file changes.
 ICON_NAME = re.compile(r"^[a-z0-9_]{1,48}$")
-_icon_cache = {"key": None, "icons": {}, "helpers": frozenset(), "leads": frozenset()}
+_icon_cache = {"key": None, "icons": {}, "helpers": frozenset()}
 
 
 def template_icons(settings):
@@ -251,20 +236,15 @@ def helper_templates(settings):
     return _template_marks(settings)["helpers"]
 
 
-def lead_templates(settings):
-    """The templates whose card says `lead: true`: a department's Head (backend/recruit_rank.py)."""
-    return _template_marks(settings)["leads"]
-
-
 def _template_marks(settings):
     root = Path(settings.catalog_dir)
     try:
         files = sorted(root.glob("*/" + CARD_FILE))
         key = (str(root), tuple((p.name, p.parent.name, p.stat().st_mtime_ns) for p in files))
     except OSError:
-        return {"icons": {}, "helpers": frozenset(), "leads": frozenset()}
+        return {"icons": {}, "helpers": frozenset()}
     if _icon_cache["key"] != key:
-        icons, helpers, leads = {}, set(), set()
+        icons, helpers = {}, set()
         for path in files:
             try:
                 document = yaml.safe_load(path.read_text())
@@ -277,9 +257,7 @@ def _template_marks(settings):
                 icons[template] = icon
             if template and document.get("kind") == "helper":
                 helpers.add(template)
-            if template and document.get("lead") is True:
-                leads.add(template)
-        _icon_cache.update(key=key, icons=icons, helpers=frozenset(helpers), leads=frozenset(leads))
+        _icon_cache.update(key=key, icons=icons, helpers=frozenset(helpers))
     return _icon_cache
 
 
@@ -289,8 +267,8 @@ _YAML = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # libyaml when the wheel 
 
 def read_cards(settings):
     """Every template on disk, unrendered. A missing or half-written catalog yields the cards
-    that do parse: onboarding still runs, it just has less to offer. Parsing 90-odd cards takes
-    seconds, and a save asks once per bot it holds, so they are parsed again only when a file changes."""
+    that do parse: onboarding still runs, it just has less to offer. A save asks once per bot it holds, so the cards
+    are parsed again only when a file changes."""
     root = Path(settings.catalog_dir)
     try:
         folders = sorted(p for p in root.iterdir() if p.is_dir())
@@ -368,27 +346,24 @@ def load(c):
         "names": {**EMPTY_NAMES, **(stored.get("names") or {})},
         "answers": {
             **EMPTY_ANSWERS,
-            **{k: v for k, v in (stored.get("answers") or {}).items() if k != "never_without_person"},
+            **{k: v for k, v in (stored.get("answers") or {}).items() if k not in RETIRED_ANSWERS},
         },
         "selected": dict(stored.get("selected") or {}),
         "completed": stored.get("completed") or None,
         "assigned_to": stored.get("assigned_to") or None,
-        "company_import": stored.get("company_import") or None,
-        # {pick: seat id}: the roles setup laid out as Recruiting seats (`Onboarding.complete`).
-        "seats": dict(stored.get("seats") or {}),
-        # A company a setup file made before its owner signed in: the owner still goes live in the app (connect a plan,
-        # stay in touch), once. Cleared by their finish (`Onboarding.complete`).
-        "live_owed": bool(stored.get("live_owed")),
         # The app's first run handed the setup to Tico: the owner's "Set up my company." waits for the Assistant to run
         # (`Onboarding.hand_off`).
         "hand_off_owed": bool(stored.get("hand_off_owed")),
+        # A setup file made the company and its owner has not gone live in the app yet. Only an install from before
+        # setup files were retired holds it; the owner's finish clears it (`Onboarding.complete`).
+        "live_owed": bool(stored.get("live_owed")),
         "updated_at": stored.get("updated") or "",
         "updated_by": stored.get("updated_by") or "",
     }
 
 
 def regions(c):
-    """Where the company serves (a company file's company.regions, or the setup page's): [] when none is given."""
+    """Where the company serves (the setup page's answer): [] when none is given."""
     return list(load(c)["answers"].get("regions") or [])
 
 
@@ -409,13 +384,13 @@ def display_names(settings, record):
 def needed(c, who, record):
     """Whether the owner still owes us the first run: Tico's setup in its chat (web/src/features/start).
 
-    A company a setup file made (`live_owed`) owes it until the owner finishes it, though the file completed setup. A company that already runs active bots is past its first run even if nobody ever finished
-    the wizard: deployments older than onboarding, or one set up by hand, must not be sent back
-    to screen one.
+    A company a setup file made (`live_owed`) owes it until the owner finishes it, though the file completed setup. A
+    company that already runs active bots is past its first run even if nobody ever finished the wizard: deployments
+    older than onboarding, or one set up by hand, must not be sent back to screen one.
     """
     if who is None or who.role != "owner":
         return False
-    if record.get("live_owed"):
+    if record["live_owed"]:
         return True
     if record["completed"]:
         return False
@@ -536,10 +511,6 @@ def _answer_lines(answers):
         joiner = "; " if key == "regions" else ", "  # places are free text, so they are split by a semicolon
         text = joiner.join(str(item) for item in value) if isinstance(value, list) else str(value or "")
         lines.append("- " + label + ": " + (text or "not answered"))
-    # What the owner said about each department in the org builder, so a bot starts from their own words.
-    for department, text in (answers.get("briefings") or {}).items():
-        if str(text or "").strip():
-            lines.append("- " + str(department) + " today: " + str(text).strip())
     return lines
 
 
@@ -588,56 +559,6 @@ def setup_body(slug, choice, answers):
             *_answer_lines(answers),
         ]
     )
-
-
-def job_description(card, names, reason="", instructions="", display_name=""):
-    """A seat's job description as setup writes it: the role's text from its template (what it does and owns), why the
-    company chart has it, then what the owner changed in the template's instructions during setup. Those changes are
-    the duties and limits the owner reviewed, so recruiting must see them; the template's own instructions stay with the
-    template, which keeps the description short. Unedited or empty instructions add nothing. Anyone with access to the
-    seat edits it from there."""
-    raw = card or {}
-    card = render(raw, names) if raw else {}
-    parts = [str(card.get("summary") or "").strip()]
-    owns = [line for line in card.get("owns") or [] if str(line).strip()]
-    if owns:
-        parts.append("Owns:\n" + "\n".join("- " + str(line).strip() for line in owns))
-    if str(reason or "").strip():
-        parts.append("Why this role is on the company chart:\n" + str(reason).strip())
-    parts.append(_instruction_changes(raw, names, instructions, display_name))
-    return "\n\n".join(part for part in parts if part)
-
-
-def _instruction_changes(card, names, instructions, display_name=""):
-    """The lines the owner added to or took out of a template's instructions, or "" when they left them as shown. The
-    wizard shows them filled with the company's names and, once saved, the role's own name (`Onboarding.catalog`)."""
-    text = str(instructions or "").strip()
-    if not text or not card:
-        return ""
-    shown = [render(card, names, name)["instructions"].strip() for name in ("", display_name)]
-    if text in shown:
-        return ""
-    base = min(
-        shown,
-        key=lambda default: sum(
-            1 for line in difflib.ndiff(default.splitlines(), text.splitlines()) if line[:1] in "+-"
-        ),
-    )
-    added, removed, kept = [], [], 0
-    for line in difflib.ndiff(base.splitlines(), text.splitlines()):
-        if line[:2] in ("+ ", "- ") and line[2:].strip():
-            (added if line[0] == "+" else removed).append(line[2:].rstrip())
-        elif line[:2] == "  " and line[2:].strip():
-            kept += 1
-    if len(removed) > kept:
-        # Mostly rewritten: the owner's text is the instructions, and a list of the template's lines would bury it.
-        return "The owner wrote this role's instructions in setup:\n" + text
-    out = ["The owner changed this role's instructions in setup."]
-    if added:
-        out.append("Added:\n" + "\n".join(added))
-    if removed:
-        out.append("Taken out:\n" + "\n".join(removed))
-    return "\n\n".join(out) if added or removed else ""
 
 
 class Onboarding:
@@ -693,42 +614,12 @@ class Onboarding:
         owner = self.auth.owner_id(c)
         # Where every department head reports: the owner, at the top of the chart.
         home = "human:" + owner if owner and H.human(c, owner) else ""
-        from . import company_import, invites
-
-        imported = record.get("company_import")
-        if imported and imported.get("people"):
-            sent = invites.sent(c)
-            # The email each was given in setup, to invite them with: the owner's own read alone, signed in themselves
-            # (company_import.owner_emails), never Agent Ops, the Assistant, a token or support reading as them.
-            own = who.role == "owner" and not (who.via or who.via_token or who.support or who.view)
-            emails = company_import.owner_emails(c) if own and H.by_own_hand(who.actor) else {}
-            record = {
-                **record,
-                "company_import": {
-                    **imported,
-                    "people": [
-                        {
-                            **person,
-                            "invited_at": (sent.get(person.get("person") or "") or {}).get("at"),
-                            **({"email": emails[person["id"]]} if person.get("id") in emails else {}),
-                        }
-                        for person in imported["people"]
-                    ],
-                },
-            }
         return {
             **record,
             "home": home,
             "bots": self._bots(c),
             "machine": self._machine(c, self.settings),
             "needed": needed(c, who, record),
-            "company_import_failed": company_import.failure(c),
-            # The chart a setup with no roles picked creates, by team, for the Your team step; nothing once completed.
-            "default_chart": [] if record["completed"] else company_import.default_teams(self, c, home),
-            # Its "Start with" line: the first jobs offered and the one shown picked.
-            "first_jobs": {"choices": [], "picked": ""}
-            if record["completed"]
-            else company_import.first_jobs(self, c, home),
         }
 
     def _bots(self, c):
@@ -833,10 +724,6 @@ class Onboarding:
         )
         if "regions" not in body.answers.model_fields_set:  # a client that never asks keeps where the company serves
             answers["regions"] = record["answers"].get("regions") or []
-        if "teams_off" not in body.answers.model_fields_set:  # and the teams it switched off
-            answers["teams_off"] = record["answers"].get("teams_off") or []
-        if "first_job" not in body.answers.model_fields_set:  # and the first job it picked
-            answers["first_job"] = record["answers"].get("first_job") or ""
         if (
             not names["website"]
             and not answers["building"]
@@ -864,55 +751,49 @@ class Onboarding:
         elif reports_to == slug:
             raise Problem("hierarchy", "A bot cannot report to itself", 422)
 
-    def complete(self, c, who, seats=True, finish=True, hand_off=False):
-        """Deploy the chart setup picked (docs/onboarding.md, "Setup picks the chart"): the built-ins (Agent Ops, the
-        Librarian, the Strategy Owner and the Assistant) are created as bots, Active from day one, and every other role is
-        laid out as a Recruiting seat with its reporting line: no bot, repository, computer slot or Agent Ops task until
-        someone recruits it. `seats` False creates every pick as a bot (tests that need the bots themselves).
+    def complete(self, c, who, hand_off=False):
+        """Deploy what setup picked (docs/onboarding.md): the built-ins (Agent Ops, the Librarian, the Strategy Owner,
+        the Assistant and the helpers) are created as bots, Active from day one. Every other teammate is added later, on
+        the org chart, from scratch. A pick whose template the catalog no longer has (a retired role) makes no bot.
+        Every completion ends with what a start does to complete a company (complete_company), so nothing waits for a
+        restart.
 
-        A new company's first completion ends with the finish every setup path shares (company_import.finish_new_company:
-        the live seats' bots). With no role picked at all, its chart is the default one
-        (company_import.default_chart), the chart the site's file gives a company that picked nothing. Every completion
-        ends with what a start does to complete a company (complete_company), so nothing waits for a restart. `finish`
-        False leaves all three to the caller: a company file's import lays out its own chart after this, then finishes.
-
-        A company a setup file made is laid out once: its owner's finish only says they are live, and a finish again (a
-        lost answer retried) changes nothing. `hand_off` (the app's first run): a new company's first completion also
-        owes the owner's "Set up my company." to their Assistant, kept in this write and said once the Assistant runs
-        (`hand_off`), so a reload, a lost answer or a company with no computer yet never leaves it live with Tico not
-        asked; Tico's set-up-the-company skill takes it from there."""
-        from . import company_import
-
+        `hand_off` (the app's first run): a new company's first completion also owes the owner's "Set up my company." to
+        their Assistant, kept in this write and said once the Assistant runs (`hand_off`), so a reload, a lost answer or
+        a company with no computer yet never leaves it live with Tico not asked; Tico's set-up-the-company skill takes
+        it from there."""
         self._owner(who)
         record = load(c)
-        if record["completed"] and record["company_import"]:
+        if record["completed"] and record["live_owed"]:
             # A setup file already made the team: the owner's finish only says they are live; nothing is laid out again.
-            if record["live_owed"]:
-                record["live_owed"] = False
-                self._store(c, record, who.actor)
-                H.event(c, who.actor, "onboarding.live", "", {})
+            record["live_owed"] = False
+            self._store(c, record, who.actor)
+            H.event(c, who.actor, "onboarding.live", "", {})
             return self.view(c, who)
         first = not record["completed"]
         names = display_names(self.settings, record)
         cards = {card["template"]: card for card in read_cards(self.settings)}
-        plan = self._plan(record, cards, names)
+        picked = self._plan(record, cards, names)
+        plan = {
+            slug: choice for slug, choice in picked.items() if choice.get("template") in cards or H.resolve_bot(c, slug)
+        }
+        # A pick that reported to a dropped one (its retired role made no bot) loses that line and takes the one a pick
+        # naming no manager gets: the owner for a starter, the General team's for a built-in.
+        dropped = set(picked) - set(plan)
+        for slug, choice in plan.items():
+            if str(choice.get("reports_to") or "") in dropped:
+                plan[slug] = {**choice, "reports_to": ""}
         owner = self.auth.owner_id(c)
         home = "human:" + owner if owner and H.human(c, owner) else ""
-        roles = {}
-        if seats:
-            for slug, choice in plan.items():
-                raw = cards.get(choice["template"]) or {}
-                # A helper (`kind: helper`) is never on the chart, so it is made as a bot like the built-ins; only a role
-                # becomes a seat.
-                if not (
-                    raw.get("required") or raw.get("bootstrap") or raw.get("kind") == "helper"
-                ) and not H.resolve_bot(c, slug):
-                    roles[slug] = choice
-            plan = {slug: choice for slug, choice in plan.items() if slug not in roles}
         rank, parents, ids = 0, {}, {}
         for slug, choice in plan.items():
             raw = cards.get(choice["template"])
-            card = render(raw, names, choice["display_name"]) if raw else {}
+            if not raw:
+                # A bot made before its role was retired: it keeps its definition and gets no setup task for a
+                # template the catalog no longer has (a retry would otherwise blank its description).
+                ids[slug] = H.resolve_bot(c, slug)["id"]
+                continue
+            card = render(raw, names, choice["display_name"])
             starter = bool(card.get("starter")) and not card.get("bootstrap")
             reports_to = str(choice.get("reports_to") or "") or (home if starter else "")
             found = H.resolve_bot(c, reports_to) if reports_to and not reports_to.startswith("human:") else None
@@ -940,56 +821,22 @@ class Onboarding:
             # A new company's built-ins take their lines from setup, not from the seed roster: each one whose pick
             # names no manager gets the built-ins' own (ensure_general_team).
             self.ensure_general_team(c, laid=[slug for slug, choice in plan.items() if not choice.get("reports_to")])
-        # The team builder builds the chart by group: each bot goes in the group of its template, made if the team
-        # has none yet (backend/groups.py).
-        before = set(Groups._roster(c)["org_groups"])
-        Groups.place(c, self.settings, [ids[slug] for slug in plan], group_order=record["answers"]["departments"])
-        laid = self._lay_out(c, who, record, roles, cards, names, home)
-        chart, teams = {}, {}
-        finishing = finish and seats and first
-        if finishing and not roles and not laid and company_import.new_company(c):
-            chart = company_import.default_chart(self, c, home)
-            laid, teams = company_import.lay_out_chart(self, c, who, chart)
-        self._link_bets(c, record, before)
+        Groups.place(c, self.settings, [ids[slug] for slug in plan])
         if not record["completed"]:
             # A new company starts caught up: the releases shipped before it existed are not news to its owner.
             changelog.mark_read(
                 c, self.settings, who.actor, [row["id"] for row in changelog.products(c, self.settings)]
             )
-        # Completing twice keeps the moment the company actually finished; the chart's picks stay in `selected`.
-        record.update(selected={**plan, **roles}, completed=record["completed"] or H.now(), seats=laid)
+        # Completing twice keeps the moment the company actually finished.
+        record.update(selected=plan, completed=record["completed"] or H.now())
         if hand_off and first:
             record["hand_off_owed"] = True  # said to Tico once it runs (`hand_off`, a step of complete_company)
         self._wire(c, record, who.actor)
         self._store(c, record, who.actor)
-        if finishing:
-            company_import.finish_new_company(self, c, who, chart, laid, teams)
         self._market_task(c, who, record)
-        # Setting the team up here is one of the two ways out Health offers for a setup file that wasn't imported.
-        company_import.clear_failure(c)
-        H.event(c, who.actor, "onboarding.completed", "", {"bots": sorted(plan), "seats": sorted(roles)})
-        if finish:
-            self.complete_company(c)  # what the next start would do, now (a file's import does it when it finishes)
+        H.event(c, who.actor, "onboarding.completed", "", {"bots": sorted(plan)})
+        self.complete_company(c)  # what the next start would do, now
         return self.view(c, who)
-
-    def _link_bets(self, c, record, before):
-        """Each group this setup made that clearly serves one of the strategy draft's bets names it (`bet_id`): the
-        same match the org builder showed (backend/recruit.py `bet_for`), from the department and the owner's answer
-        for it. With no bets, nothing."""
-        from . import recruit
-
-        bets = recruit.strategy_bets(c)
-        made = set(Groups._roster(c)["org_groups"]) - before
-        if not bets or not made:
-            return []
-        value = recruit.catalog(self.settings)
-        briefings = record["answers"].get("briefings") or {}
-        links = {}
-        for gid in made:
-            served = recruit.bet_for(value, gid, bets, str(briefings.get(gid) or ""))
-            if served:
-                links[gid] = served["id"]
-        return Groups.link_bets(c, links)
 
     def _market_task(self, c, who, record):
         """Setup gave the team's website: the Librarian's "Set up the market map" is filed from it now, once, unless
@@ -1026,53 +873,6 @@ class Onboarding:
         LS._save(c, who.actor, LS.MARKET_KEY, {**state, "answers": answers, "task_id": task["id"], "skipped": False})
         H.event(c, who.actor, "getting_started.market_requested", LIBRARIAN, {"task": task["id"], "setup": True})
         return task
-
-    def _lay_out(self, c, who, record, roles, cards, names, home):
-        """The picked roles as Recruiting seats (backend/lifecycle.py `lay_out`), each with the job description its
-        template gives and its reporting line. Completing twice lays out none again: {pick: seat id} is kept on the
-        record."""
-        laid = dict(record.get("seats") or {})
-        todo = {slug: choice for slug, choice in roles.items() if slug not in laid}
-        if not todo:
-            return laid
-        teams = Groups.seat_teams(
-            c,
-            self.settings,
-            sorted({choice["template"] for choice in todo.values()}),
-            group_order=record["answers"]["departments"],
-        )
-
-        def line(choice):
-            parent = str(choice.get("reports_to") or "")
-            if parent in todo:
-                return parent
-            if parent in laid:
-                return lifecycle.SEAT_PREFIX + laid[parent]
-            found = H.resolve_bot(c, parent) if parent else None
-            if parent.startswith("human:") or found:
-                return found["id"] if found else parent
-            return home
-
-        rows = {
-            slug: {
-                "title": choice["display_name"],
-                "template": choice["template"],
-                "team": teams.get(choice["template"], ""),
-                "description": job_description(
-                    cards.get(choice["template"]) or {},
-                    names,
-                    choice.get("reason", ""),
-                    choice.get("instructions", ""),
-                    choice["display_name"],
-                ),
-                # The owner reviewed the setup description and edited duties/limits before it became a seat.
-                # Keep those words instead of asking the Strategy Owner to replace them on the first open.
-                "description_by": who.actor,
-                "reports_to": line(choice),
-            }
-            for slug, choice in todo.items()
-        }
-        return {**laid, **lifecycle.lay_out(c, who.actor, rows)}
 
     def _make_starter(self, c, who, slug, template, rank=None):
         """A starter template's bot, as first run creates it: it records the template and its version,
@@ -1641,9 +1441,7 @@ class Onboarding:
 
     def seat_repositories(self, c):
         """At startup (an update) and at the end of a first run: each bot that fills a seat and whose repository access
-        nobody has chosen gets its template's (repositories.seat_default: the Builder and the Release Owner write on
-        every repository In use, the reviewers, QA Owner, Product Owner, Product Manager and Engineering Manager read). A bot a person
-        changed, or one the company's New bots get put on All repos in use, is left as it is, so this does something
+        nobody has chosen gets what its template's card declares (repositories.seat_default). A bot a person changed, or one the company's New bots get put on All repos in use, is left as it is, so this does something
         once per bot at most. An archived bot is left alone. Audited as the system's. Returns the bots it changed."""
         from . import repositories
 

@@ -34,11 +34,13 @@ OWNER = "owner"
 
 
 def build(out):
+    import importlib
     from fastapi.testclient import TestClient
 
     from backend import cloud_access
     from backend.app import create_app
-    from backend.company_file import starter
+
+    starter = importlib.import_module("backend.company_file.starter")
     from backend.tests.helpers.agent_ops_parity import act
     from backend.tests.helpers.cloud_access import signals
     from backend.tests.helpers.cloud_machines import FakeHQ
@@ -47,7 +49,7 @@ def build(out):
         from backend.tests.helpers.fresh_install import OWNER_EMAIL, rows, settings_for, signed_in
     except ImportError:  # 0.6.0 named it sample_company
         from backend.tests.helpers.sample_company import OWNER_EMAIL, rows, settings_for, signed_in
-    from backend.tests.helpers.template_renames import employees_file
+    employees_file = importlib.import_module("backend.tests.helpers.template_renames").employees_file
     from clients.environments import seed_registry
 
     logging.disable(logging.CRITICAL)

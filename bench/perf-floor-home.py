@@ -251,7 +251,6 @@ SPANS = (
             "_failed",
             "refused_queues",
             "_fallback_lines",
-            "company_import_failed",
             "runner_route_latency",
             "_listening",
             "storage_settings",

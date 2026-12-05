@@ -17,7 +17,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Keep webhooks while the server is off | Settings → Providers → Tico Gateway → Webhooks |
 | Stop a hosted server when idle | Settings → Computers → Sleep when idle ([Account](account.md#sleep-when-idle)) |
 | See or change what wakes a bot | Automations → What wakes bots, or What wakes <bot> |
-| Add, assign or set up a bot | Settings → Bots → Add from template; then the bot → Set up |
+| Add, assign or set up a bot | Team → + → New agent; then the bot's page |
 | Change Instructions | Bot → More → Instructions → Edit Instructions → Ask Agent Ops to change |
 | Change model, effort, owners or status | Settings → Bots |
 | Register or remove a Computer | Settings → Computers → Add computer; open a computer → Revoke computer |

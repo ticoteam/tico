@@ -32,7 +32,7 @@ CHECK_ALSO = {
     "backend/thread_record.py": _THREAD_SQL,
     "backend/thread_post.py": _THREAD_SQL,
     "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
-    "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
+    "templates/catalog/*/card.yaml": ("clients/tests/test_catalog.py",),
     # operation_issues builds the issues Health lists; test_health.py reads them through the endpoint, two hops away.
     "backend/views_machines.py": ("backend/tests/test_health.py",),
 }

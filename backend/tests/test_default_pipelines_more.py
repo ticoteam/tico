@@ -2,8 +2,8 @@
 "Default pipelines"): a new company gets Growth Experiments, Growth Monitoring, Lead and Opportunity in the Growth factory
 and Customer, Success Experiments and Success Monitoring in the Success factory, once; nothing it retired comes back; no
 stage is left without an owner; an experiment goes live only once a person approves its Release report. Legal and
-Finance (private, in the Corporate factory) are made once their owner bot is: the sample company has both, the
-Bookkeeper and the Legal Owner."""
+Finance (private, in the Corporate factory) are made once their owner bot is: a fresh install has the built-in Finance
+Owner (Legal starts once a company adds a Legal Owner)."""
 
 import pytest
 
@@ -36,7 +36,7 @@ FACTORIES = [
     ("product", ["engineering", "product"]),
     ("growth", ["growth-experiments", "growth-monitoring", "lead", "opportunity"]),
     ("success", ["customer", "success-experiments", "success-monitoring"]),
-    ("corporate", ["finance", "legal"]),
+    ("corporate", ["finance"]),
 ]
 
 
@@ -81,7 +81,7 @@ def test_a_new_company_gets_every_default_pipeline_in_its_factory(environment):
     api = _new_company(environment)
     layout, live = _layout(api)
     assert [(f, sorted(p)) for f, p in FACTORIES] == layout
-    assert live == {"general", "product", "engineering", "finance", "legal", *NEW}
+    assert live == {"general", "product", "engineering", "finance", *NEW}
     stages = [r["name"] for r in rows(api, "SELECT name FROM stages WHERE pipeline_id='lead' ORDER BY position")]
     assert stages == ["Targets", "Outreach", "Replies", "Qualified", "Done", "Closed"]
     stages = [

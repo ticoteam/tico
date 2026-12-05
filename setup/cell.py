@@ -252,6 +252,7 @@ CELL_ENV_KEYS = frozenset(
         "TICO_BACKUP_ENDPOINT",
         "LITESTREAM_ACCESS_KEY_ID",
         "LITESTREAM_SECRET_ACCESS_KEY",
+        # An older release's starter plan: nothing reads these now, and a carried env never brings them back.
         "TICO_COMPANY_FILE",
         "TICO_COMPANY_FILE_SHA256",
         "TICO_COMPANY_FILE_B64",
@@ -818,7 +819,6 @@ def parser() -> Parser:
     a.add_argument("--backup-url", help="s3://bucket/prefix, a prefix of this company's own")
     a.add_argument("--backup-region")
     a.add_argument("--backup-credentials-file", metavar="F", help="this company's own scoped access key (0600)")
-    a.add_argument("--company-file", metavar="F", help="the company YAML from the org-chart picker")
 
     def kms_flags(c):
         c.add_argument(
@@ -831,7 +831,7 @@ def parser() -> Parser:
         )
 
     kms_flags(a)
-    a.add_argument("--company-name", help="the team's name when there is no --company-file (default from the slug)")
+    a.add_argument("--company-name", help="the team's name (default from the slug)")
     a.add_argument("--memory", help=f"memory limit (default {MEMORY_DEFAULT})")
     a.add_argument("--version", help="the release to run, vX.Y.Z (default the installer's own release)")
     a.add_argument("--hosted", choices=list(st.HOSTED), help=f"TICO_HOSTED (default {HOSTED_DEFAULT})")
@@ -2425,16 +2425,6 @@ class Cell:
         if args.env_file:
             carried = carried_env(read_secret(args.env_file, "--env-file"))
             self.secrets += [v for v in carried.values() if v]
-        plan = None
-        if args.company_file:
-            from .wizard import gather_company_file
-
-            probe = st.Settings()
-            try:
-                gather_company_file(argparse.Namespace(company_file=args.company_file, company=None), probe)
-            except MissingInput as e:
-                raise CellError("company_file", str(e)) from None
-            plan = (probe.company_file_data, probe.company)
 
         with self.lock("company-" + slug), contextlib.ExitStack() as cleanup:
             if self.load(slug) is None:
@@ -2511,15 +2501,7 @@ class Cell:
                     c["slack"] = True
                 if (old or {}).get("pending"):  # an update not yet seen healthy: this start is still guarded by it
                     c["pending"] = old["pending"]
-                if plan is None and (d / contract.COMPANY_FILE_DIR / contract.COMPANY_FILE_NAME).exists():
-                    data = (d / contract.COMPANY_FILE_DIR / contract.COMPANY_FILE_NAME).read_text().strip()
-                    plan = (data, old_env.get("TICO_TEAM_NAME", ""))
-                name = (
-                    (plan[1] if plan else "")
-                    or args.company_name
-                    or old_env.get("TICO_TEAM_NAME")
-                    or slug.replace("-", " ").title()
-                )
+                name = args.company_name or old_env.get("TICO_TEAM_NAME") or slug.replace("-", " ").title()
                 s = st.Settings(
                     target="local",
                     domain=domain,
@@ -2538,7 +2520,6 @@ class Cell:
                     support="on",
                     gateway_invite=old_env.get("TICO_GATEWAY_INVITE", "") if invite is None else invite,
                     tag=c["version"],
-                    company_file_data=plan[0] if plan else "",
                     owner_link_hash=old_env.get("TICO_OWNER_LINK_HASH", ""),
                 )
                 if keys:
@@ -2569,7 +2550,6 @@ class Cell:
                     TICO_PORT=str(c["port"]),
                     COMPOSE_PROFILES="",
                     COMPOSE_PROJECT_NAME=project(slug),
-                    TICO_COMPANY_FILE_DIR=str(d / contract.COMPANY_FILE_DIR),
                 )
                 env.update(self.kms_values(slug, old_env, kms_arn, kms_keys, cell.get("kms_key")))
                 env = cell_env(env, c, meet)
@@ -2590,7 +2570,7 @@ class Cell:
                 if staged:
                     self.place_import(staged, d)
                     changed = True
-                changed = self.write_company(c, envfile.render(env), s.company_file_data) or changed
+                changed = self.write_company(c, envfile.render(env)) or changed
                 self.save(c)
             before = self.containers(slug).get(slug, {})
             routed = []
@@ -2710,17 +2690,10 @@ class Cell:
             raise CellError("bad_args", "no release to run: pass --version vX.Y.Z")
         return v
 
-    def write_company(self, c: dict, env_text: str, plan: str) -> bool:
+    def write_company(self, c: dict, env_text: str) -> bool:
         d = self.dir(c["slug"])
         changed = self.write_compose(c)
-        changed = _write_atomic(d / ".env", env_text, 0o600) or changed
-        files = d / contract.COMPANY_FILE_DIR
-        if plan:
-            f = files / contract.COMPANY_FILE_NAME
-            if _write_atomic(f, plan + "\n", 0o600):
-                changed = True
-            self.system.chown(f, SERVER_UID, SERVER_UID)
-        return changed
+        return _write_atomic(d / ".env", env_text, 0o600) or changed
 
     def write_compose(self, c: dict) -> bool:
         """The files `add` and `update` derive from the record and this core alone: the server's folders, the stock
@@ -2731,7 +2704,7 @@ class Cell:
         except OSError:
             raise CellError("internal", f"no compose.yaml at {self.compose_source}") from None
         data = d / "data"
-        for p in (data, d / contract.COMPANY_FILE_DIR, d / "control"):
+        for p in (data, d / "control"):
             p.mkdir(exist_ok=True)
             os.chmod(p, 0o700)
             self.system.chown(p, SERVER_UID, SERVER_UID)

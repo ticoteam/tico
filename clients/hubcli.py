@@ -1327,16 +1327,10 @@ def parser(off=frozenset()):
     cli_spec.add(sub, org_commands.HUMAN)  # tico human: clients/commands/org.py
     cli_spec.add(sub, admin_commands.GROUP)  # tico group: clients/commands/admin.py
     setup = sub.add_parser("setup", help="Finish setup, the welcome wizard (the owner)").add_subparsers(dest="sub")
-    setup.add_parser(
-        "show", help="where it stands: the wizard, the people the company file names, the checklist"
-    ).set_defaults(fn="setup show")
+    setup.add_parser("show", help="where it stands: the wizard and the checklist").set_defaults(fn="setup show")
     setup.add_parser("complete", help="the owner finishes the wizard with its saved answers").set_defaults(
         fn="setup complete"
     )
-    s = setup.add_parser("invite", help="the owner invites a person the company file from setup names")
-    s.add_argument("person_key", help="their id in the company file (tico setup show: company_import.people[].id)")
-    s.add_argument("--email", help="their email; leave out to use the one they were added with")
-    s.set_defaults(fn="setup invite")
     s = sub.add_parser("api", help="Agent Ops: any v2 route, as the person who asked")
     s.add_argument("method", type=str.upper, choices=["GET", "POST", "PUT", "PATCH", "DELETE"])
     s.add_argument("path", help="/api/v2/... or the part after it")

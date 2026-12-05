@@ -125,7 +125,7 @@ def test_agent_ops_changes_automations_and_quarantines_only_as_a_person_who_mana
     assert call(api, "post", clear, attempt["token"], cited).status_code == 403  # Cara does not manage ops
     finish(api, agent_ops, attempt)
     # A human-created task carries its requester’s full management rights.
-    call(api, "post", "bots/register", "ana-test", {"slug": "built", "template": "qa-owner"})
+    call(api, "post", "bots/register", "ana-test", {"slug": "built", "template": "librarian"})
     with api.app.state.store.transaction() as c:
         H.task_create(c, "human:ana", "Build the bot", "Please.", "bot:botops")
     setup = claim(api, agent_ops, "botops")

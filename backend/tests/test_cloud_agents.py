@@ -22,7 +22,7 @@ from backend.tests.helpers.onboarding import as_person, environment, signed_in  
 from backend.tests.helpers.support import hq  # noqa: F401
 from backend import bot_settings as BS
 
-SHIPPED = Path(__file__).resolve().parents[2] / "templates" / "catalog"  # Recruit's candidates
+SHIPPED = Path(__file__).resolve().parents[2] / "templates" / "catalog"
 
 
 def filed(hq):
@@ -239,45 +239,19 @@ def _adding_a_supported_agent_hires_a_bot_on_its_harness_and_fills_the_seat(api,
     assert _open_ids(api) == before and hq.seen == []
 
 
-def _an_added_supported_agent_lands_in_onboarding_like_a_template_hire(api, hq):
-    before = _open_ids(api)
-    hired_seat = ask(api, "seats", {"title": "Support lead", "description": "Runs the support queue"})
-    added_seat = ask(api, "seats", {"title": "Support lead", "description": "Runs the support queue"})
-    top = ask(api, f"seats/{hired_seat['id']}/recruit", {})["candidates"][0]["template"]
-    hired = ask(api, f"seats/{hired_seat['id']}/hire", {"template": top})
-    added = ask(api, "cloud-agents/claude/add", {"seat_id": added_seat["id"]})
-    assert added["template"] == hired["template"] == top
-    assert onboarding_artifacts(api, added["bot"]) == onboarding_artifacts(api, hired["slug"])
-    assert onboarding_artifacts(api, added["bot"])["state"] == lifecycle.statuses.NEEDS_SETUP
-    assert _open_ids(api) == before
-
-
 def _adding_without_a_seat_opens_a_seat_in_the_team_and_fills_it(api, hq):
     before = _open_ids(api)
     team = ask(api, "groups", {"name": "Engineering"})["id"]
     added = ask(api, "cloud-agents/codex/add", {"team": team})
-    assert added["seat"] and added["template"] and added["harness"] == "codex"
+    assert added["seat"] and added["harness"] == "codex"
     with api.app.state.store.read() as c:
         assert H.bot(c, added["bot"])["display_name"] == "Codex"
         assert c.execute("SELECT team FROM bot_config WHERE bot=?", (added["bot"],)).fetchone()[0] == team
         config = BS.read(c, added["bot"])
         assert config["team"] == team  # group membership reads the bot's own config
         assert c.execute("SELECT filled_by FROM seats WHERE id=?", (added["seat"],)).fetchone()[0] == added["bot"]
-    assert onboarding_artifacts(api, added["bot"])["state"] == lifecycle.statuses.NEEDS_SETUP
+    assert onboarding_artifacts(api, added["bot"])["template"] is None  # made from scratch, not from a template
     assert _open_ids(api) == before
-
-
-def _a_seatless_add_no_template_fits_leaves_no_seat_and_no_bot(api, hq):
-    before, seats_before = bot_count(api), _open_ids(api)
-    assert ask(api, "cloud-agents/codex/add", {}, expected=409)["error"]["code"] == "template"
-    assert bot_count(api) == before and _open_ids(api) == seats_before
-
-
-def _a_seat_no_template_fits_refuses_the_add_and_builds_nothing(api, hq):
-    seat = ask(api, "seats", {"title": "Support lead"})
-    before = bot_count(api)
-    assert ask(api, "cloud-agents/claude/add", {"seat_id": seat["id"]}, expected=409)["error"]["code"] == "template"
-    assert bot_count(api) == before and [s["id"] for s in seats(api)] == [seat["id"]]
 
 
 def _only_connected_agents_are_added_and_a_seat_with_a_request_takes_no_bot(api, hq):
@@ -360,15 +334,6 @@ def _a_seat_with_no_team_under_a_bot_in_a_team_asks_that_teams_rule(api, hq):
         )
 
 
-def _a_seat_only_unmatched_templates_rank_for_refuses_the_add(api, hq):
-    before = _open_ids(api)
-    seat = ask(api, "seats", {"title": "Qzxv wplk"})
-    assert all(not c["match"] for c in ask(api, f"seats/{seat['id']}/recruit", {})["candidates"])
-    count = bot_count(api)
-    assert ask(api, "cloud-agents/claude/add", {"seat_id": seat["id"]}, expected=409)["error"]["code"] == "template"
-    assert bot_count(api) == count and _open_ids(api) == before + [seat["id"]]
-
-
 def _a_request_for_a_seat_with_no_team_under_a_teamed_bot_asks_that_teams_rule(api, hq):
     team = ask(api, "groups", {"name": "Data"})["id"]
     quinn = as_person(api, "quinn")
@@ -436,11 +401,11 @@ def _a_refused_retry_of_a_stale_seatless_request_still_releases_it(api, hq):
 
 
 def _a_refused_seat_action_still_keeps_the_recovery_it_made(api, hq):
-    """A dead request's own seat (made by it) is recovered, which closes it: the hire on it is then refused, and the
+    """A dead request's own seat (made by it) is recovered, which closes it: a change to it is then refused, and the
     recovery holds rather than rolling back with the refusal."""
     seat = ask(api, "seats", {"title": "Devin"})
     plant_stale_filing(api, seat["id"], made=1)
-    ask(api, f"seats/{seat['id']}/hire", {"template": "anything"}, expected=404)
+    ask(api, f"seats/{seat['id']}/close", {}, expected=404)
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM seat_requests WHERE seat_id=?", (seat["id"],)).fetchone()[0] == 0
 
@@ -604,18 +569,16 @@ def test_the_agent_catalog_and_its_requests_story(environment, hq, subtests):
 
 
 def test_adding_a_supported_agent_on_the_shipped_catalog_story(environment, hq, subtests):
-    """Adding a supported agent on the shipped catalog: it is hired like a template and its seat fills."""
+    """Adding a supported agent on the shipped catalog: it is made from scratch and its seat fills."""
     api = environment(catalog_dir=SHIPPED)
     for check in (
         _adding_a_supported_agent_hires_a_bot_on_its_harness_and_fills_the_seat,
-        _an_added_supported_agent_lands_in_onboarding_like_a_template_hire,
         _adding_without_a_seat_opens_a_seat_in_the_team_and_fills_it,
         _an_added_bot_joins_the_seats_team,
         _a_seat_under_an_open_seat_adds_its_bot_above_it_and_moves_it_under_the_manager_when_that_fills,
         _a_team_add_or_request_needs_the_rule_every_add_to_a_team_obeys,
         _a_seat_with_no_team_under_a_bot_in_a_team_asks_that_teams_rule,
         _a_request_for_a_seat_with_no_team_under_a_teamed_bot_asks_that_teams_rule,
-        _a_seat_only_unmatched_templates_rank_for_refuses_the_add,
     ):
         with subtests.test(check.__name__):
             _fresh(hq)
@@ -623,11 +586,9 @@ def test_adding_a_supported_agent_on_the_shipped_catalog_story(environment, hq, 
 
 
 def test_refused_adds_requests_and_recoveries_story(environment, hq, subtests):
-    """Adds, requests and recoveries on the fixture catalog (no template fits any seat): each refusal builds nothing."""
+    """Adds, requests and recoveries on the fixture catalog: each refusal builds nothing."""
     api = environment()
     for check in (
-        _a_seatless_add_no_template_fits_leaves_no_seat_and_no_bot,
-        _a_seat_no_template_fits_refuses_the_add_and_builds_nothing,
         _only_connected_agents_are_added_and_a_seat_with_a_request_takes_no_bot,
         _a_person_placing_a_bot_under_someone_else_is_refused,
         _a_member_cannot_request_an_agent_for_a_seat_in_a_team_they_cannot_add_to,
@@ -767,10 +728,7 @@ def test_a_seat_being_filed_or_requested_takes_no_bot_and_no_hire(environment, h
     entered, release, during = threading.Event(), threading.Event(), []
 
     def refused_meanwhile():
-        for path, body in (
-            ("cloud-agents/claude/add", {"seat_id": seat["id"]}),
-            (f"seats/{seat['id']}/hire", {"template": "any"}),
-        ):
+        for path, body in (("cloud-agents/claude/add", {"seat_id": seat["id"]}),):
             r = api.post("/api/v2/" + path, json=body, headers=signed_in())
             during.append((r.status_code, r.json()["error"]["code"]))
 
@@ -785,12 +743,10 @@ def test_a_seat_being_filed_or_requested_takes_no_bot_and_no_hire(environment, h
     assert entered.wait(10)
     release.set()
     asking.join(20)
-    assert answer["r"].status_code == 200 and during == [(409, "filing"), (409, "filing")]
+    assert answer["r"].status_code == 200 and during == [(409, "filing")]
     assert bot_count(api) == before
     added = api.post("/api/v2/cloud-agents/claude/add", json={"seat_id": seat["id"]}, headers=signed_in())
     assert added.status_code == 409 and added.json()["error"]["code"] == "requested"
-    hired = api.post(f"/api/v2/seats/{seat['id']}/hire", json={"template": "any"}, headers=signed_in())
-    assert hired.status_code == 409 and hired.json()["error"]["code"] == "requested"
     assert bot_count(api) == before
 
 

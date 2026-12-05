@@ -1,12 +1,11 @@
 """No stage of Product or Engineering is left without an owner (docs/dev/pipelines-v3.md "Default pipelines", the ladder):
 a role no bot fills goes up to the pipeline's manager, and a manager no bot fills to the General Manager, until the
-role's bot appears (pipeline_settings.preset, _fill). A company whose file lists none of the roles stands for one set up
-without them."""
+role's bot appears (pipeline_settings.preset, _fill). A new company has none of the roles: setup makes only the
+built-ins."""
 
-from backend import company_file as C
-from backend.auth import Identity
+from backend import bot_settings as BS
+from backend import hubdb as H
 from backend.tests.helpers.fresh_install import (  # noqa: F401
-    OWNER_EMAIL,
     booted,
     environment,
     machine,
@@ -27,21 +26,9 @@ ENGINEERING = (
 
 
 def _no_roles(environment):
-    """A new company whose company file lists only the Assistant and Agent Ops, then a computer."""
+    """A new company set up in the app, so only the built-ins, then a computer."""
     api = environment()
-    draft = C.blank()
-    draft["company"]["signals"] = ["sells_services"]
-    draft = C.Turn(draft).finish()
-    draft["company"].update(name="Kiln & Co", about="We make pottery.")
-    draft["bots"] = [b for b in draft["bots"] if b["template"] in ("assistant", "agent-ops")]
-    body = {"company_yaml": C.to_yaml(draft)}
-    preview = api.post("/api/v2/setup/company/preview", json=body, headers=signed_in())
-    assert preview.status_code == 200, preview.text
-    done = api.post(
-        "/api/v2/setup/company/import",
-        json={**body, "fingerprint": preview.json()["fingerprint"]},
-        headers=signed_in(),
-    )
+    done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert done.status_code == 200, done.text
     machine(api)
     return api
@@ -113,38 +100,13 @@ def test_a_half_staffed_company_is_staffed_on_its_next_start(environment):
 
 
 def test_a_role_bot_that_appears_later_takes_its_stages_from_the_stand_in(environment):
+    """A bot that names a role's template (an install's own, or one made before the catalog was cut) fills it."""
     api = _no_roles(environment)
-    onboarding = api.app.state.onboarding
-    who = Identity("human:owner", "owner", OWNER_EMAIL)
-    with api.app.state.store.transaction() as c:
-        for slug, template in (("reviewer-1", "reviewer"), ("product-manager", "product-manager")):
-            choice = {"template": template, "display_name": slug, "instructions": ""}
-            onboarding._define(c, who, slug, choice, onboarding._template(template))
+    for slug, template in (("reviewer-1", "reviewer"), ("product-manager", "product-manager")):
+        body = {"slug": slug, "display_name": slug, "description": "A role", "status": "active"}
+        made = api.post("/api/v2/bots", json=body, headers={**signed_in(), "Idempotency-Key": slug})
+        assert made.status_code == 200, made.text
+        with api.app.state.store.transaction() as c:
+            BS.update(c, H.resolve_bot(c, slug)["id"], {"template": template})
     # Product's stages go to the new manager until the Product Owner comes; Review takes its reviewer.
     assert _staffing(_restart(environment)) == _expected("product-manager", **{"engineering-review-1": "reviewer-1"})
-
-
-def test_a_new_company_on_the_default_chart_is_staffed_while_its_release_manager_is_planned(environment):
-    """The default chart's live seats start planned until Agent Ops sets them up; the Release Owner is found then too."""
-    api = environment()
-    done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
-    assert done.status_code == 200, done.text
-    assert rows(api, "SELECT state FROM bots WHERE slug='release-owner'")[0]["state"] == "planned"
-    assert [
-        r["id"] for r in rows(api, "SELECT id FROM pipelines WHERE id IN ('product','engineering') ORDER BY id")
-    ] == [
-        "engineering",
-        "product",
-    ]
-    # The default chart has no Builder yet: its stages wait with the Engineering Manager (the spec's named risk).
-    assert _staffing(api) == {
-        "product": ("product-manager", dict.fromkeys(PRODUCT, "feature-owner")),
-        "engineering": (
-            "engineering-manager",
-            {
-                **dict.fromkeys(ENGINEERING, "engineering-manager"),
-                "engineering-review-1": "reviewer-1",
-                "engineering-release": "release-owner",
-            },
-        ),
-    }

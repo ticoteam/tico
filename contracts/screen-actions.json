@@ -7570,6 +7570,16 @@
                 "type": "null"
               }
             ]
+          },
+          "repliesOnly": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -11430,7 +11440,6 @@
             "enum": [
               "pick",
               "new",
-              "template",
               "person",
               "cloud"
             ]

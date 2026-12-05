@@ -188,3 +188,28 @@ def test_a_bot_whose_template_is_gone_is_left_alone_and_reported_once(tmp_path, 
     config["template_missing"] = "seo-specialist"  # what the server recorded
     catalog_job.handle({}, client, request)
     assert len(client.posts) == 1
+
+
+def test_a_starter_whose_template_was_retired_is_set_up_from_the_base_files(tmp_path, monkeypatch):
+    # An upgrade retired the template of a starter first run made but no computer has set up yet: left waiting, the
+    # runner would look for a repository nothing builds. It starts from the base files with its own name and job.
+    from runner_support import catalog_job
+
+    root = catalog(tmp_path / "catalog")
+    (root / "_base" / "knowledge").mkdir(parents=True)
+    (root / "_base" / "knowledge" / "README.md").write_text("Notes for {{bot_name}} at {{company_name}}.\n")
+    monkeypatch.setenv("TICO_CATALOG_DIR", str(root))
+    projects = tmp_path / "Companies/Acme"
+    projects.mkdir(parents=True)
+    path = projects / "bot-pr-writer"
+    config = entry("pr-writer", "pr-writer", materialize=True, display_name="Pat", description="Writes press notes.")
+    request = {"bots": [{"bot": "pr-writer", "entry": config, "path": str(path), "action": "bootstrap"}]}
+    answer = catalog_job.handle({"projects_dir": str(projects)}, FakeClient(), request)
+    assert answer == {"pr-writer": {"materialized": "materialized from catalog: _base", "problem": ""}}
+    assert (path / "AGENTS.md").read_text() == "# Pat\n\nWrites press notes.\n"
+    assert (path / "knowledge" / "README.md").read_text() == "Notes for Pat at Acme Ltd.\n"
+    # A bot with a retired template that first run never asked to materialize is still Agent Ops' to build.
+    other = entry("seo2", "gone-template")
+    request = {"bots": [{"bot": "seo2", "entry": other, "path": str(projects / "bot-seo2"), "action": "bootstrap"}]}
+    assert catalog_job.handle({"projects_dir": str(projects)}, FakeClient(), request)["seo2"]["materialized"] == ""
+    assert not (projects / "bot-seo2").exists()

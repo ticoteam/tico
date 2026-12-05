@@ -183,8 +183,9 @@ def files(template, directory=None):
     """{relative path: file on disk} of every file a bot made from `template` starts with, unfilled: the catalog's
     `_base/` less the card's `base_skip`, then each `_shared/` path the card's `shared_files` names, then the template's
     own folder. A later layer's file replaces an earlier one at the same path. Never the card: it describes the template
-    to a person choosing and is not part of the bot's repository."""
-    source = template_dir(template, directory)
+    to a person choosing and is not part of the bot's repository. `BASE` is the base files alone: what a bot whose
+    template this release no longer has starts with."""
+    source = catalog_dir(directory) / BASE if template == BASE else template_dir(template, directory)
     found = card(template, directory) or {}
     root = catalog_dir(directory)
     skip = _paths(found, "base_skip", template)

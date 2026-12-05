@@ -8,7 +8,7 @@ attached. It is named "Strategy Owner" unless the owner renames it (`name`); the
 - `migrate` (every start, backend/store.py) names the bot "Strategy Owner" where it still had an old name. It records
   `on` in this install's `registry_metadata` row, which says the one-time part ran; no person sees it or turns it off.
 - The org chart (`chart_entries`) shows it under the owner, and under it the bots that would hang straight under the
-  owner and are a Head or have no manager, and (`chart_groups`) the top-level groups those Heads are in. Built-in bots,
+  owner with no manager, and (`chart_groups`) the top-level groups those bots are in. Built-in bots,
   helpers and message bots stay where they are. The chart is the only thing that moves: `bot_config.reports_to` is never
   written, so who manages whom (the access chain in backend/auth.py, goal rights in backend/goals.py, `bot_contact`) is
   exactly what it was.
@@ -135,7 +135,7 @@ def chart_hidden_row(slug, hidden):
 
 def chart_entries(c, settings, roster, entries, archived=(), hidden=False):
     """`entries` as the org chart draws them. The Strategy Owner reports to the owner, and so do on the chart the bots
-    that hang straight under the owner and are a Head (a `lead: true` card) or have no manager at all. Built-in bots,
+    that hang straight under the owner with no manager at all. Built-in bots,
     helpers and message bots stay where they are, and so does anyone under a group or another person. A copy; with no
     Strategy Owner (or no owner on the roster) yet, or on the chart of a person who hid it (`hidden`, from `hidden_for`),
     `entries` itself; and when the Strategy Owner reports to a bot, as it does to the General Manager in a company
@@ -151,7 +151,7 @@ def chart_entries(c, settings, roster, entries, archived=(), hidden=False):
         return entries
     from . import onboarding as O
 
-    helpers, leads = O.helper_templates(settings), O.lead_templates(settings)
+    helpers = O.helper_templates(settings)
     inboxes = {p.get("inbox_bot") for p in (roster or {}).get("people") or [] if p.get("inbox_bot")}
     top = "p:" + owner["id"]
     out = dict(entries)
@@ -159,9 +159,7 @@ def chart_entries(c, settings, roster, entries, archived=(), hidden=False):
         if slug in archived or slug in inboxes or _outside(slug, entry, settings.assistant_bot, helpers):
             continue
         entry = entry or {}
-        if (P._clean(entry.get("reports_to")) and str(entry.get("template") or "") not in leads) or P.org_parent(
-            "bot", slug, roster, entries, archived, True
-        ) != top:
+        if P._clean(entry.get("reports_to")) or P.org_parent("bot", slug, roster, entries, archived, True) != top:
             continue
         out[slug] = {**entry, "reports_to": SLUG}
     out[SLUG] = {**(entries[SLUG] or {}), "reports_to": "human:" + owner["id"]}
@@ -169,8 +167,8 @@ def chart_entries(c, settings, roster, entries, archived=(), hidden=False):
 
 
 def chart_groups(roster, entries, chart, groups, archived=(), hidden=False):
-    """`groups` (`org_view` rows) as the chart draws them. A Head is usually in a group of its own department, which
-    sits at the top of the chart: a top-level group that holds a bot the Strategy Owner heads on the chart (`chart`, from
+    """`groups` (`org_view` rows) as the chart draws them. A bot with no manager is usually in a group of its own
+    department, which sits at the top of the chart: a top-level group that holds a bot the Strategy Owner heads on the chart (`chart`, from
     `chart_entries`) hangs under the Strategy Owner, so the department sits in its subtree. Never the group the owner is
     in, since the Strategy Owner hangs under the owner. With nothing moved, or on the chart of a person who hid the
     Strategy Owner (`hidden`), `groups` itself."""

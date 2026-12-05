@@ -159,8 +159,6 @@ from .models_team import (
     SeatCreate as SeatCreate,
     SeatBatchCreate as SeatBatchCreate,
     SeatUpdate as SeatUpdate,
-    SeatDraft as SeatDraft,
-    SeatHire as SeatHire,
     BotArchive as BotArchive,
     BotDefinitionUpdate as BotDefinitionUpdate,
     BotGoals as BotGoals,
@@ -1180,10 +1178,6 @@ class UsageCountNotice(Contract):
     state: Literal["shown", "dismissed"]
 
 
-# The org builder's departments (templates/groups.yaml, backend/recruit_rank.py DEPARTMENT_IDS).
-Department = Literal["sales", "marketing", "support", "finance", "operations", "legal", "hr", "product", "engineering"]
-
-
 class OnboardingNames(Contract):
     """What this company calls itself, its app, and the assistant people talk to."""
 
@@ -1199,11 +1193,18 @@ class OnboardingNames(Contract):
 
 
 def _places_rule(places):
-    """Where the company serves, held to the company file's rule (draft.regions), so a place reads the same in a file,
-    on the setup page and here."""
-    from .company_file import draft as company_draft  # local: keeps company_file out of the selector's fan-in
-
-    return company_draft.regions(places, "regions")
+    """Where the company serves: free text places, each 1..60 characters once control characters (a newline, a tab)
+    become one space and it is trimmed. A repeat, whatever its case, is dropped and the order kept."""
+    out, seen = [], set()
+    for i, item in enumerate(places):
+        text = re.sub("[\ud800-\udfff]", "", item)  # a lone surrogate from JSON is no text
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", text).strip()
+        if not 1 <= len(text) <= 60:
+            raise ValueError("regions[%d] must be 1 to 60 characters" % i)
+        if text.casefold() not in seen:
+            seen.add(text.casefold())
+            out.append(text)
+    return out
 
 
 class OnboardingAnswers(Contract):
@@ -1226,17 +1227,15 @@ class OnboardingAnswers(Contract):
         default_factory=list, max_length=6
     )
     software_product: Literal["yes", "no", ""] = ""
-    # The org builder: the departments chosen, in order, and the one-line answer to each department's question.
-    departments: list[Department] = Field(default_factory=list, max_length=9)
-    briefings: dict[Department, Annotated[str, Field(max_length=500)]] = Field(default_factory=dict, max_length=9)
-    # Where the company serves (a company file's company.regions): free text, 0..12 places, each 1..60 characters.
+    # Where the company serves: free text, 0..12 places, each 1..60 characters.
     regions: Annotated[list[str], AfterValidator(_places_rule)] = Field(default_factory=list, max_length=12)
-    # The default chart's teams switched off on setup's Your team step, by name ("Growth"); the rest are created.
-    teams_off: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=20)
-    # The first job picked on the Your team step's "Start with" line (company_import.FIRST_JOBS): its one seat is the
-    # default chart's only live seat that is not a built-in. "" is none picked: every live seat of the chart is live.
-    # "none": no seat is live; Tico hires once the owner has said what winning looks like (the app's first run).
-    first_job: Literal["plan", "grow", "customers", "legal", "none", ""] = ""
+    # The retired org builder's and starter chart's answers: still accepted from older clients, never stored or read.
+    departments: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=9, exclude=True)
+    briefings: dict[str, Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=dict, max_length=9, exclude=True
+    )
+    teams_off: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=20, exclude=True)
+    first_job: str = Field(default="", max_length=20, exclude=True)
 
 
 class OnboardingSelection(Contract):
@@ -1262,31 +1261,6 @@ class SetupComplete(Contract):
     Assistant, written with the finish, so Tico takes the setup over in its chat (Onboarding.complete)."""
 
     hand_off: bool = False
-
-
-class OnboardingCompanyFile(Contract):
-    # Any file the reader takes (company_file/yamlfile.py FILE_CHARS); backend/app.py lets its request through.
-    company_yaml: str = Field(min_length=1, max_length=4000000)
-
-
-class OnboardingCompanyImport(OnboardingCompanyFile):
-    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
-class OnboardingInvite(Contract):
-    """The email for a person the company file from setup names; Invite adds them and sends the invite. Empty once
-    they are on the roster: Invite then sends to the address they were added with."""
-
-    email: str = Field(default="", max_length=320)
-
-
-class Recruit(Contract):
-    """One department's answer in the org builder, asking which bots to suggest. `share` is the person's own toggle on
-    the card ("Suggestions from Tico HQ"); the server sends the answer only when it is on and the install allows it."""
-
-    department: Department
-    briefing: str = Field(default="", max_length=500)
-    share: bool = False
 
 
 class Claim(Contract):

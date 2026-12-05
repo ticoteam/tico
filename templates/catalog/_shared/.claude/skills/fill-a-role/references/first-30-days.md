@@ -7,16 +7,15 @@ contractor: narrow first job, close reading, a verdict from results.
 
 Give Agent Ops these in one message or task:
 
-- the template (folder name from `tico template list`);
+- that it is a new bot made from scratch;
 - the display name. Use a plain role name: "Freight Claims", not a mascot;
 - who it reports to and which group it sits in;
 - a link to the role scorecard in `knowledge/roles/<role-slug>.md`;
-- the differences from the template, if any, as three lists: add to Owns, remove from Owns, add to "you do not";
+- what it owns and what it never does, as two lists;
 - the Tools it needs, and for each one whether it reads or also writes;
 - the sending setting for anything that leaves the team. Start on "Never" or "Ask first".
 
-Agent Ops creates the bot from the template, runs its preflight check and makes it live. The new bot starts in setup and
-answers its template's onboarding questions. You do not need to do Agent Ops's part; if a step fails, Agent Ops reports it on
+Agent Ops creates the bot, writes its instructions from the scorecard, runs its preflight check and makes it live. You do not need to do Agent Ops's part; if a step fails, Agent Ops reports it on
 the task.
 
 What good instructions look like, so you can read what Agent Ops wrote: one to two pages; a Role section that includes
@@ -55,7 +54,7 @@ bot's next run. Model, name and description you may change yourself (`tico bot m
 
 After three clean runs in a row:
 
-- add one routine from the template's `first_routine` or playbooks (`tico automation guide` shows the format);
+- add one routine for the work it does on a schedule (`tico automation guide` shows the format);
 - create a KPI for each scorecard outcome (`tico kpi create`) and link it to its goal (`tico kpi link`);
 - log the baseline reading with its source and date.
 
@@ -104,7 +103,7 @@ Publish one page (`tico page publish reports/role-<slug>-day30.html --title "<Ro
 | Keep | Every outcome green or yellow and not getting worse; guardrail holds; cost inside ceiling | Next review in 90 days; consider widening one line |
 | Fix | An outcome is red and the cause is found in the instructions, a Tool, effort or model | Change one thing; review in 14 days; one round only |
 | Narrow | Some outcomes green, others red with no fixable cause | Cut Owns to the green part; take the rest back to "try the cheaper answers" |
-| Replace | Red after a fix round, a guardrail broken, or two failed day-7 checks | Archive with a successor for open tasks; try another template, or write the "bot can't" reason |
+| Replace | Red after a fix round, a guardrail broken, or two failed day-7 checks | Archive with a successor for open tasks; try again with a sharper brief, or write the "bot can't" reason |
 
 **The order of fixes.** Try them in this order, one at a time, because each is cheaper than the next:
 

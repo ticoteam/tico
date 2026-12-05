@@ -1,7 +1,6 @@
-"""The two standard-library schema checks read JSON Schema as jsonschema does, in 2020-12 (MCP's dialect when a schema
-names none): the hub's company file actions (backend/company_file/actions.py, which the install bundle runs on the
-host's python3, so it takes no dependency) and the MCP tool table's (clients/commands/_mcp.py, run by `tico` on
-computers that have only the standard library and PyYAML). jsonschema is the referee here, a test dependency only."""
+"""The standard-library schema check reads JSON Schema as jsonschema does, in 2020-12 (MCP's dialect when a schema names
+none): the MCP tool table's (clients/commands/_mcp.py, run by `tico` on computers that have only the standard library
+and PyYAML), which also checks the screen actions' inputs. jsonschema is the referee here, a test dependency only."""
 
 import itertools
 import json
@@ -10,24 +9,33 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from backend.company_file.actions import SPEC, schema_error
 from clients.commands._mcp import argument_error
 from clients.commands._registry import TOOLS
 
 ROOT = Path(__file__).resolve().parents[2]
 SCREEN = json.loads((ROOT / "contracts/screen-actions.json").read_text())["actions"]
-HUB_KEYWORDS = {"type", "properties", "required", "additionalProperties", "enum", "items", "description"}
-CLIENT_KEYWORDS = HUB_KEYWORDS | {"anyOf", "minItems", "maxItems", "minLength", "maxLength", "pattern", "minimum"}
+CLIENT_KEYWORDS = {
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "enum",
+    "items",
+    "description",
+    "anyOf",
+    "minItems",
+    "maxItems",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minimum",
+}
 CLIENT_KEYWORDS |= {"maximum", "additionalProperties (a schema)", "default", "title", "examples"}
 # Strings that fit the patterns the shipped schemas use, so every schema gets a valid input to break.
 PATTERNED = tuple(
     "2026-11-19 2026-11 2026-11-19T10:00:00Z human:ana bot:ops agent:ops * https://acme.example/x ana@acme.example "
     "acme/repo /tasks c1 #abc ab abc US never auto timer bearer segment:a API_KEY word".split()
 ) + ("0" * 40, "0 9 * * 1")
-
-
-def hub_ok(schema, value):
-    return schema_error(schema, value) is None
 
 
 def client_ok(schema, value):
@@ -53,7 +61,7 @@ def client_ok(schema, value):
 def test_integers_enums_and_null_read_as_jsonschema_reads_them(schema, values):
     referee = Draft202012Validator(schema)
     for value in values:
-        assert hub_ok(schema, value) == referee.is_valid(value) == client_ok(schema, value), value
+        assert referee.is_valid(value) == client_ok(schema, value), value
 
 
 def sample(schema):
@@ -93,7 +101,6 @@ def variants(schema, value):
 
 
 def shipped():
-    yield from (("actions:" + name, action["input_schema"]) for name, action in SPEC.items())
     yield from (("mcp:" + tool["name"], tool["inputSchema"]) for tool in TOOLS)
     yield from (("screen:" + action["id"], action.get("input") or {}) for action in SCREEN)
 
@@ -108,18 +115,14 @@ def test_every_shipped_schema_is_checked_as_jsonschema_checks_it():
             )  # every input would be refused, so the comparison would prove little: add to PATTERNED
         for value in variants(schema, sample(schema)):
             expected = referee.is_valid(value)
-            if (
-                client_ok(schema, value) != expected
-                or name.startswith("actions:")
-                and hub_ok(schema, value) != expected
-            ):
+            if client_ok(schema, value) != expected:
                 wrong.append((name, json.dumps(value)[:80], expected))
     assert not wrong, wrong[:5]
     assert not unseeded, unseeded
 
 
 def keywords(schema):
-    """Every keyword a schema uses, with additionalProperties as a schema named apart (the hub reads only false)."""
+    """Every keyword a schema uses, with additionalProperties as a schema named apart."""
     yield from schema
     if schema.get("additionalProperties") not in (None, False, True):
         yield "additionalProperties (a schema)"
@@ -132,7 +135,6 @@ def keywords(schema):
 @pytest.mark.parametrize(
     "source,allowed",
     [
-        ("actions", HUB_KEYWORDS),
         ("mcp", CLIENT_KEYWORDS),
         ("screen", CLIENT_KEYWORDS),
     ],

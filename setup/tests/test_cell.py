@@ -260,7 +260,7 @@ def test_add_makes_the_hosted_server_and_answers_once_healthy(ready):
     assert env["TICO_INSTALL_PRESET"] == "recommended" and len(env["TICO_OWNER_LINK_HASH"]) == 64
     assert env["TICO_TRUSTED_PROXIES"] == "127.0.0.1/32,::1/128,10.208.0.1/32,10.224.0.1/32"
     assert env["TICO_CLIENT_IP_HEADER"] == "cf-connecting-ip" and env["TICO_EDGE_SUBNET"] == "10.224.0.0/28"
-    assert env["TICO_COMPANY_FILE_DIR"] == str(d / "company-file") and env["TICO_TEAM_NAME"] == "Boatyard"
+    assert env["TICO_TEAM_NAME"] == "Boatyard" and not [k for k in env if k.startswith("TICO_COMPANY_FILE")]
     # No front door, updater sidecar or profile of its own: the cell's router and tunnel are the front door.
     for key in ("COMPOSE_PROFILES", "CLOUDFLARE_TUNNEL_TOKEN"):
         assert key not in env
@@ -336,28 +336,13 @@ def test_add_refuses_when_containers_could_reach_the_metadata_service(ready):
     assert answer["error"] == "not_initialized" and "metadata" in answer["detail"]
 
 
-def test_a_company_file_becomes_the_servers_starter_plan(ready):
-    from backend import company_file as C
-
-    draft = C.Turn(C.blank()).finish()
-    draft["bots"] = draft["bots"][:5]
-    draft["company"]["name"] = "Boatyard Marine"
+def test_a_company_file_is_refused_before_anything_is_made(ready):
+    # A team is set up in the app now; an older caller's file is refused rather than dropped without a word.
     path = ready.tmp / "tico.company.yaml"
-    path.write_text(C.to_yaml(draft))
-    assert ready(*add_args(ready, "boatyard", "--company-file", str(path)))["ok"]
-    d = ready.root / "companies" / "boatyard"
-    env = envfile.parse((d / ".env").read_text())
-    plan = d / "company-file" / "plan.b64"
-    assert env["TICO_TEAM_NAME"] == "Boatyard Marine"
-    assert env["TICO_COMPANY_FILE"] == "/run/tico/company-file/plan.b64" and "TICO_COMPANY_FILE_B64" not in env
-    assert stat.S_IMODE(plan.stat().st_mode) == 0o600 and (str(plan), 10001, 10001) in ready.system.chowns
-    assert ready(*add_args(ready))["changed"] is False  # left out again: the saved plan stays
-
-
-def test_a_bad_company_file_is_refused(ready):
-    path = ready.tmp / "bad.yaml"
-    path.write_text("not: [a, company")
-    assert ready(*add_args(ready, "boatyard", "--company-file", str(path)))["error"] == "company_file"
+    path.write_text("company:\n  name: Boatyard Marine\n")
+    answer = ready(*add_args(ready, "boatyard", "--company-file", str(path)))
+    assert answer["error"] == "bad_args", answer
+    assert not (ready.root / "companies" / "boatyard").exists()
 
 
 # --- ports and networks ---------------------------------------------------------------------------------------

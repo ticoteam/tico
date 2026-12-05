@@ -22,7 +22,7 @@ and a **Recruiting** mark where its reporting line puts it: under its bot or hum
 chart lays out roles under roles, `reports_to: seat:<id>`). Hover it for its job description. It is not dragged and nothing
 is dropped on it; under a bot you may not see it hangs from the next row up, and it is left out of the recently-opened list.
 The sidebar reads seats from `seats` on `GET /api/humans`, the same rows as `seats` on `GET /api/v2/org`.
-The built-in **Strategy Owner** ([Your Strategy Owner](strategy-bot.md)) is on every install. In a company started on the Manager chart it reports to the General Manager and the chart is the reporting lines as they are. Where it reports to a person, the server hangs the Heads, each in its department's group, and the bots that report to no one under it, and the app shows them under the owner.
+The built-in **Strategy Owner** ([Your Strategy Owner](strategy-bot.md)) is on every install. In a company started on the Manager chart it reports to the General Manager and the chart is the reporting lines as they are. Where it reports to a person, the server hangs the bots that report to no one under it, each in its group, and the app shows them under the owner.
 Explicitly marked helper bots stay apart; the built-in bots are in the General group. Only the chart moves: nobody's `reports_to` and
 nobody's access changes, and `tico team show` still gives each bot the `reports_to` it has.
 Assigning a mailbox to a bot does not make it a helper: it stays on Team and Goals under its manager, or at the top
@@ -75,15 +75,10 @@ direct reports' ([Updates](using-tico.md#updates)).
 
 ## Groups
 
-The **+** beside **Team** offers **Post a job**, **Build a team**, **Cloud agents**, **From scratch**, **Add existing bot**,
-**Add section** and **Add human**, according to your permissions and what this Tico has loaded. Each group's **+** offers the
-same, with **Add group** (a group inside it) and no **Add human**. **Add section** and **Add group** open the inline
-group-name field. **Post a job** asks for a job title (its description is drafted as you leave the title), makes a
-Recruiting seat (a role with no bot yet) under the manager you choose and opens its Applicants page
-([Recruiting a seat](onboarding.md#recruiting-a-seat)). From a group's **+** the seat is in that group and reports to its
-head by default. **From scratch** opens the bot editor. **Add existing bot** opens
-[Connect an external agent](connect-an-agent.md). Open seats show on the chart under their manager with a **Recruiting**
-mark, or their applicant count once listed; clicking one opens its Applicants page.
+The **+** beside **Team** opens **Add teammate**: a **New agent** made from scratch (its name, role and computer), **Invite a
+person**, or **Cloud agents** ([Adding a bot later](onboarding.md#adding-a-bot-later)). Each group's **+** offers the same, in
+that group. Open seats (`tico seat create`, or a cloud agent's request) show on the chart under their manager with a
+**Recruiting** mark.
 
 Clicking a group's name opens its page and unfolds it; its arrow folds it.
 
@@ -123,11 +118,8 @@ Owners and admins change groups; everyone else reads them.
 Naming a group in an access list (`group:legal`, [permissions.md](permissions.md)) or in a human's `primary_for` names everyone in that
 group and in the groups nested in it.
 
-**The team builder.** Finish setup builds the chart by group: each bot goes in the group its template belongs to (Marketing, Product,
-Engineering and so on), and the group is made if the team has none yet. A group with the same name that the team already has is reused.
-
 **Older rosters.** Before groups there were three overlapping ideas: `teams` (a group with a root bot, everything under it), org groups
-(labels on the chart) and a bot's department (its template's group in the team builder, or its manager's). The first time a team
+(labels on the chart) and a bot's department (its template's group, or its manager's). The first time a team
 starts on this version, each becomes a group and each bot becomes a member of the group it had; a human's `team` that named no group
 becomes one too. Nobody changes group and `reports_to` is not touched. It runs once and is safe to run again.
 

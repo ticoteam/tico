@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import os
 import re
@@ -56,7 +55,6 @@ SECRET_FIELDS = (
     "inbound_key",
     "inbound_url",
     "visual_secret",
-    "company_file_data",
 )
 # This run's only, never saved: a re-run without the flag must not inherit permission to repoint a record.
 TRANSIENT_FIELDS = ("runner_given", "confirm_dns")
@@ -69,6 +67,7 @@ STRICT_FIELDS = {
     "dns_zone_id": "",
     "dns_records": [],
     "dns_pending": [],
+    "env_param_advanced": False,
 }
 # Only these named settings migrate from the private env; never copy ambient or arbitrary keys.
 RUNTIME_ENV = {
@@ -116,7 +115,6 @@ class Settings:
     front_door: str = "caddy"
     updater: bool = True
     company: str = ""
-    company_file_data: str = field(default="", repr=False)
     owner_email: str = ""
     auth: str = "google"
     tenant: str = ""
@@ -154,9 +152,9 @@ class Settings:
         DEFAULT_PREFIX  # --asset-prefix: the first word of every AWS name; saved the first time, then fixed
     )
     aws_permissions_boundary: str = ""
-    plan_bucket: str = ""  # --plan-bucket: the starter plan goes to the server by this S3 bucket, not in the env
-    plan_bucket_region: str = ""
-    plan_bucket_managed: bool = False  # setup's private, expiring bucket; never configure a caller-supplied bucket
+    # An older release kept its starter plan in the AWS settings parameter, at the Advanced tier, and a parameter never
+    # goes back to Standard: each later write names the tier again.
+    env_param_advanced: bool = False
     cloud_location: str = ""
     cloud_size: str = ""
     cloud_ssh_key: str = ""
@@ -199,13 +197,6 @@ class Settings:
     caddy_address: str = ""
     cloudflared_address: str = ""
 
-    def private_env(self, env_text: str) -> str:
-        """The .env this computer keeps. With --plan-bucket the server's env names only the plan's key, so the copy here
-        keeps the plan itself too, for a re-run without --company-file."""
-        if self.company_file_data and (self.plan_bucket or self.target in ("ssh", "local")):
-            return env_text + envfile.render({"TICO_COMPANY_FILE_B64": self.company_file_data}).split("\n", 1)[1]
-        return env_text
-
     def public(self) -> dict:
         validate_runtime(self)
         out = {k: v for k, v in asdict(self).items() if k not in SECRET_FIELDS + TRANSIENT_FIELDS}
@@ -229,15 +220,6 @@ class Settings:
     def dns(self) -> str:
         return self.dns_name or self.domain
 
-    def plan_sha256(self) -> str:
-        return hashlib.sha256(self.company_file_data.encode()).hexdigest()
-
-    def plan_key(self) -> str:
-        """plans/<name>/<sha256>: the server's role may read only plans/<its own name>/*."""
-        from .aws import slug
-
-        return f"plans/{self.aws_name or slug(self.domain)}/{self.plan_sha256()}"
-
     def to_env(self) -> dict[str, str]:
         validate_runtime(self)
         # Keep the alias too: a pinned older server can use the generated settings.
@@ -253,9 +235,6 @@ class Settings:
         }
         if self.front_door == "cloudflared":
             e["CLOUDFLARE_TUNNEL_TOKEN"] = self.tunnel_token
-        if self.target in ("aws", "ssh", "local"):
-            # Absolute, for compose.yaml's starter plan mount: the updater's Compose resolves ./ against its own /project.
-            e["TICO_COMPANY_FILE_DIR"] = f"{contract.REMOTE_DIR}/{contract.COMPANY_FILE_DIR}"
         e.update({key: getattr(self, name) for name, key in RUNTIME_ENV.items() if getattr(self, name)})
         if self.effective_runner_url():
             e["TICO_RUNNER_URL"] = self.effective_runner_url()
@@ -295,21 +274,6 @@ class Settings:
             )
         if self.support == "off":  # an install that turned Support off keeps it off, with or without the preset again
             e["TICO_SUPPORT"] = "off"
-        if self.company_file_data and self.plan_bucket:
-            # Only where it is and its sha256: the server copies the plan to a file at first boot (remote.py pull-env.sh).
-            e.update(
-                TICO_COMPANY_FILE_S3=f"s3://{self.plan_bucket}/{self.plan_key()}",
-                TICO_COMPANY_FILE_S3_REGION=self.plan_bucket_region or self.aws_region,
-                TICO_COMPANY_FILE_SHA256=self.plan_sha256(),
-                TICO_COMPANY_FILE=f"{contract.COMPANY_FILE_MOUNT}/{contract.COMPANY_FILE_NAME}",
-            )
-        elif self.company_file_data and self.target in ("ssh", "local"):
-            e.update(
-                TICO_COMPANY_FILE=f"{contract.COMPANY_FILE_MOUNT}/{contract.COMPANY_FILE_NAME}",
-                TICO_COMPANY_FILE_SHA256=self.plan_sha256(),
-            )
-        elif self.company_file_data:
-            e["TICO_COMPANY_FILE_B64"] = self.company_file_data
         if self.inbound_key:
             e["TICO_INBOUND_KEY"] = self.inbound_key
         if self.inbound_url:
@@ -339,7 +303,6 @@ class Settings:
                 self.inbound_key,
                 self.inbound_url,
                 self.visual_secret,
-                self.company_file_data,
             )
             if v
         ]
@@ -367,7 +330,8 @@ def from_saved(saved: dict, env_text: str) -> Settings:
     s.inbound_key = e.get("TICO_INBOUND_KEY", "")
     s.inbound_url = e.get("TICO_INBOUND_URL", "")
     s.visual_secret = e.get("TICO_VISUAL_SECRET", "")
-    s.company_file_data = e.get("TICO_COMPANY_FILE_B64", "")
+    if e.get("TICO_COMPANY_FILE_B64") and not saved.get("plan_bucket"):
+        s.env_param_advanced = True
     for name, key in RUNTIME_ENV.items():
         # Empty public values are durable clears, even when an older private copy still has a value.
         if name not in saved:

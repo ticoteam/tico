@@ -1,17 +1,13 @@
 """Account routes: onboarding, local sign-in, sign-out, the manifest, personal tokens, agent skill."""
 
 import re
-import sqlite3
-from contextlib import AbstractContextManager
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from clients.agent_skill import WHO_NEEDS_ME
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from urllib.parse import urlparse
-from . import api_routing, invites, models as M, personal_tokens
+from . import api_routing, models as M, personal_tokens
 from .auth import LOCAL_COOKIE, LOCAL_COOKIE_DAYS, LOCAL_SIGNIN_PATH, LOGOUT_PATH
 from .observability import browser_config, staff_display_name
 from .store import H, Problem, encode
@@ -20,7 +16,6 @@ from .deps import Injected
 
 if TYPE_CHECKING:
     from .onboarding import Onboarding
-    from .recruit import Recruiter
 
 # The web manifest: the app at / installs as one window, with the icons in backend/assets (backend/brand_icons.py).
 MANIFEST = {
@@ -39,20 +34,6 @@ MANIFEST = {
         {"src": "/assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
     ],
 }
-
-
-@dataclass(frozen=True)
-class Services:
-    owner_only: Callable[..., Any]  # create_app's owner check: (who, what) raises unless the caller is the owner
-    recruiter: "Recruiter"
-
-
-def wire(app: Any, *, owner_only: Callable[..., Any], recruiter: "Recruiter") -> None:
-    app.state.account_routes_services = Services(owner_only=owner_only, recruiter=recruiter)
-
-
-def _services(request: Request) -> Services:
-    return request.app.state.account_routes_services
 
 
 router = api_routing.router()
@@ -106,94 +87,12 @@ def onboarding_save(request: Request, body: M.OnboardingDraft, deps: Injected):
     return mutate(request, body, lambda c: onboarding.save(c, who, body))
 
 
-@router.get("/api/v2/setup/groups")
-def onboarding_departments(request: Request):
-    """The org builder's departments and cards, and whether this install may ask Tico HQ for suggestions."""
-    recruiter = _services(request).recruiter
-    return recruiter.departments(request.state.identity)
-
-
-@router.post("/api/v2/setup/recruit")
-def onboarding_recruit(request: Request, body: M.Recruit):
-    """Suggested bots for one department. A sync handler, so the call to Tico HQ runs off the event loop; it
-    writes nothing, so it is not a `mutate`."""
-    recruiter = _services(request).recruiter
-    return recruiter.recruit(request.state.identity, body)
-
-
 @router.post("/api/v2/setup/complete")
 def onboarding_complete(request: Request, body: M.SetupComplete, deps: Injected):
     mutate = deps.mutate
     onboarding: Onboarding = request.app.state.onboarding
     who = request.state.identity
     return mutate(request, body, lambda c: onboarding.complete(c, who, hand_off=body.hand_off))
-
-
-@router.post("/api/v2/setup/company/preview")
-def onboarding_company_preview(request: Request, body: M.OnboardingCompanyFile, deps: Injected):
-    store = deps.store
-    onboarding: Onboarding = request.app.state.onboarding
-    from . import company_import
-
-    with store.read() as c:
-        return company_import.preview(onboarding, c, request.state.identity, body.company_yaml)
-
-
-@router.post("/api/v2/setup/company/import")
-def onboarding_company_import(request: Request, body: M.OnboardingCompanyImport, deps: Injected):
-    mutate = deps.mutate
-    onboarding: Onboarding = request.app.state.onboarding
-    from . import company_import
-
-    return mutate(
-        request,
-        body,
-        lambda c: company_import.apply(onboarding, c, request.state.identity, body.company_yaml, body.fingerprint),
-    )
-
-
-@router.post("/api/v2/setup/company/import-failure/dismiss")
-def onboarding_company_import_failure_dismiss(request: Request, body: M.Empty, deps: Injected):
-    """The owner leaves a kept setup-file failure they won't fix by importing (Health and setup)."""
-    mutate = deps.mutate
-    onboarding: Onboarding = request.app.state.onboarding
-    from . import company_import
-
-    return mutate(request, body, lambda c: company_import.dismiss(onboarding, c, request.state.identity))
-
-
-@router.post("/api/v2/setup/company/people/{key}/invite")
-def onboarding_company_invite(request: Request, key: str, body: M.OnboardingInvite, deps: Injected):
-    """Invite one person the company file from setup names: they go on the roster with this email (the seats that
-    waited with the owner now report to them), then Tico's own sign-in mail invites them (backend/invites.py).
-    Added but not sent is a Problem the owner sees; Invite again sends again."""
-    store = deps.store
-    auth = deps.auth
-    settings = deps.settings
-    onboarding: Onboarding = request.app.state.onboarding
-    owner_only = _services(request).owner_only
-    from . import company_import
-
-    who = request.state.identity
-    owner_only(who, "invites the people from setup")
-    invites.request_key(request)  # checked before anything is written, as `mutate` checks it
-    bound = invites.replay(store, who, request, body)  # a bound key answers before the roster is touched
-    if bound is not None:
-        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-            # A repeat records a send whose record was lost, unless the person has since been removed.
-            if bound not in invites.sent(c) and c.execute("SELECT 1 FROM humans WHERE id=?", (bound,)).fetchone():
-                invites.record(c, who.actor, bound)
-            return onboarding.view(c, who)
-    # Not `mutate`: the invite binding below is this request's record under the same key (one row per key).
-    # add_invitee answers the same roster row again when the person is already added.
-    row = cast(
-        "dict[str, Any]", store.write(who, lambda c: company_import.add_invitee(onboarding, c, who, key, body.email))
-    )
-    sent = invites.once(store, auth, settings, who, request, body, row)
-    with store.transaction() as c:  # not a second `mutate`: one request has one idempotency key
-        if sent or row["id"] not in invites.sent(c):  # a repeat keeps the first send's time
-            invites.record(c, who.actor, row["id"])
-        return onboarding.view(c, who)
 
 
 @router.get(LOCAL_SIGNIN_PATH)

@@ -330,8 +330,7 @@ channel history is owner-only in this view.
 **How do I add a human or a bot?**
 A human: **Settings → People → Add manually** (an owner or admin), or sync them from the team's
 directory there; behind Cloudflare Access, also allow the address in its policy ([People](people.md)). A
-bot: **Settings > Bots > Add from template**, or ask Agent Ops to build it. Open the bot and press **Set up** to finish its
-first thread. See [Creating bots](creating-bots.md) for custom Instructions and manual setup.
+bot: **Team → + → New agent** with its name and role, or ask Agent Ops to build it. See [Creating bots](creating-bots.md) for custom Instructions and manual setup.
 
 **How do I use my own branch of a bot?**
 Its owner enables **Allow branches**. Choose **Make my branch** on its page and your computer.

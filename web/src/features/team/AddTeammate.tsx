@@ -5,7 +5,7 @@ import { useAction } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
-import { Field, Search } from '@/kit/Field';
+import { Field } from '@/kit/Field';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
@@ -14,23 +14,19 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { ReadFault } from '@/pagekinds';
 import type { AddStep } from './actions';
 import { seatHref } from './model';
-import { cloudAgentsQuery, computersQuery, groupsQuery, isOpenRequest, seatsQuery, templatesQuery } from './queries';
+import { cloudAgentsQuery, computersQuery, groupsQuery, isOpenRequest, seatsQuery } from './queries';
 import './team.css';
 
 const TITLE: Record<AddStep, string> = {
   pick: 'Add teammate',
   new: 'New agent',
-  template: 'From a template',
   person: 'Invite a person',
   cloud: 'Cloud agents',
 };
-const PICKS: [AddStep, IconName, string][] = [
-  ['new', 'spark', 'New agent'],
-  ['template', 'library', 'From a template'],
-];
+const PICKS: [AddStep, IconName, string][] = [['new', 'spark', 'New agent']];
 
 /**
- * Add teammate (mates.js ADD): a new agent, one from a template, an invite for a person, or a cloud agent (the mock's
+ * Add teammate (mates.js ADD): a new agent made from scratch, an invite for a person, or a cloud agent (the mock's
  * External agent line, the old app's Cloud agents). The step is in the address (`?add=`), so Back steps back.
  */
 export function AddTeammate({
@@ -95,7 +91,6 @@ export function AddTeammate({
         </>
       )}
       {step === 'new' && <NewAgent team={team} />}
-      {step === 'template' && <FromTemplate team={team} />}
       {step === 'person' && <Invite team={team} />}
       {step === 'cloud' &&
         (requesting ? (
@@ -152,40 +147,6 @@ function NewAgent({ team: start }: { team: string }) {
           busy={add.pending}
           disabled={!name.trim() || add.pending}
           onClick={() => add.run({ name: name.trim(), role: role.trim() || undefined, team: team || undefined, computer: computer || undefined })}
-        >
-          Add agent
-        </Button>
-      </div>
-    </>
-  );
-}
-
-function FromTemplate({ team }: { team: string }) {
-  const add = useAction('agents.add');
-  const { data: templates } = useQuery(templatesQuery);
-  const [q, setQ] = useState('');
-  const [on, setOn] = useState('');
-  const shown = (templates ?? []).filter((t) => !q.trim() || `${t.name} ${t.summary ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()));
-  const chosen = templates?.find((t) => t.slug === on);
-  return (
-    <>
-      <Search label="Search templates" placeholder={`Search ${templates?.length ?? ''} templates`} value={q} onValueChange={setQ} wide autoFocus />
-      <div className="tpl-list" role="listbox" aria-label="Templates">
-        {shown.map((t) => (
-          <button key={t.slug} type="button" role="option" aria-selected={t.slug === on} className={t.slug === on ? 'tpl is-on' : 'tpl'} onClick={() => setOn(t.slug)}>
-            <Avatar kind="agent" name={t.name} size={28} />
-            <span className="tpl-name">{t.name}</span>
-            <span className="tpl-line">{t.summary}</span>
-            <span className="tpl-check">{t.slug === on && <Icon name="check" />}</span>
-          </button>
-        ))}
-      </div>
-      <div className="modal-row">
-        <Button
-          variant="primary"
-          busy={add.pending}
-          disabled={!chosen || add.pending}
-          onClick={() => chosen && void add.run({ name: chosen.name, template: chosen.slug, team: team || undefined })}
         >
           Add agent
         </Button>

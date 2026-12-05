@@ -17,7 +17,7 @@ from ..updates import ZONE as DEFAULT_ZONE
 
 HERE = Path(__file__).resolve().parent
 ORDER = ("founder", "support", "sales", "team-inbox", "blank")
-# A role is a catalog template (backend/company_file/roles.json). The bots made from its templates fill it: each
+# A role is a set of template slugs, as an older install's bots name them. The bots made from its templates fill it: each
 # template's bots in chart order by id, the first template's before the next's. The work goes to the first of them that
 # can take it (_pick), so a bot that cannot is skipped, not failed.
 ROLES = {

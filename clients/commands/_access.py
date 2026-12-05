@@ -167,7 +167,6 @@ AUDIENCE = {
     **{name: PEOPLE for name in ("tico_token_list", "tico_token_create", "tico_token_revoke")},  # people's own
     "tico_setup_show": ("owner", "admin"),
     "tico_setup_complete": ("owner",),
-    "tico_setup_invite": ("owner",),
     "tico_skill_submit": PEOPLE + BOTS,  # any person or bot proposes; an admin approves (backend/skills.py)
     "tico_repo_review": ("bot", "botops"),
     "tico_repo_product_create": ("owner", "bot", "botops"),  # a bot needs Create product repositories (server)
@@ -280,7 +279,6 @@ AUDIENCE = {
     "tico_bot_ready": BOTS,  # an onboarding bot's own "I'm ready" (backend/lifecycle.py)
     # A seat is placed by a person under themselves (views and rights in backend/lifecycle.py).
     **{name: PEOPLE for name in ("tico_seat_create", "tico_seat_update", "tico_seat_close")},
-    "tico_org_models": KINDS,
     # Files are a bot's own: only a bot, or the computer running it, publishes them.
     **{name: BOTS for name in ("tico_file_publish", "tico_file_link", "tico_file_touch", "tico_file_import")},
     "tico_email_attachment_file": BOTS,  # an email's attachment saved as a file is a bot's file, as a publish is

@@ -357,24 +357,6 @@ WELCOME = "#/welcome"
 SETUP_HOLD_MINUTES = 60  # a bot still onboarding holds its work; this long and nobody is finishing it
 
 
-def company_import_failed(c):
-    """The chosen chart from setup that could not be imported on server start (backend/company_import.py `start`):
-    red until an import works, so a failed import never looks like a team that is simply empty."""
-    from .company_import import failure
-
-    found = failure(c)
-    if not found:
-        return None
-    return _check(
-        "company_import",
-        "Company file from setup not imported",
-        "bad",
-        f"{found.get('reason') or 'It could not be applied'}. Nothing from it was created and no sample team "
-        "took its place. Set your team up in setup, from the default team or a fixed company file.",
-        [_fix("Open setup", WELCOME)],
-    )
-
-
 def unfinished_setup(c):
     """Active bots still onboarding whose held work is older than SETUP_HOLD_MINUTES: [(id, name, count, what, oldest)].
     An onboarding bot takes no task and no notice until a person marks its onboarding complete, so its watchers' tasks
@@ -1204,8 +1186,6 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 items=refused,
             )
         )
-    if full and (company := company_import_failed(c)):
-        checks.append(company)
     if (full or kind == "bot") and (latency := runner_route_latency(c)):
         checks.append(latency)
     if full:

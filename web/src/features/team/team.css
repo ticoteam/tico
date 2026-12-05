@@ -104,15 +104,12 @@
 .tpl-list{display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);margin:calc(var(--s-1)*-1) calc(var(--s-2)*-1)}
 .tpl{height:44px;display:grid;grid-template-columns:var(--av-md) 164px minmax(0,1fr) 16px;align-items:center;column-gap:var(--s-2h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-ctl)}
 .tpl:hover{background:var(--raised-hover)}
-.tpl.is-on{background:var(--raised-hover)}
 .tpl-name{font-weight:var(--w-strong);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tpl-line{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
-.tpl-check{display:grid}
-.tpl-check .ico{stroke-width:2.2}
 /* The mock draws these as links; here they are buttons, and the base reset (parts.css) keeps the browser's border and fill. */
-button.add-pick,button.add-person,button.tpl{border:0;background:none;text-align:left}
-button.add-pick:hover,button.add-person:hover,button.tpl:hover,button.tpl.is-on{background:var(--raised-hover)}
-/* a cloud agent: the template row's face, name and line, with its one verb at the right; the row itself is not pressed */
+button.add-pick,button.add-person{border:0;background:none;text-align:left}
+button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
+/* a cloud agent: a face, name and line, with its one verb at the right; the row itself is not pressed */
 .cloud{grid-template-columns:var(--av-md) 164px minmax(0,1fr) auto;padding-right:var(--s-2)}
 .cloud:hover{background:none}
 .cloud-act{display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1)}
@@ -350,7 +347,6 @@ button.add-pick:hover,button.add-person:hover,button.tpl:hover,button.tpl.is-on{
   .tpl .av{grid-area:av}
   .tpl-name{grid-area:name}
   .tpl-line{grid-area:line}
-  .tpl-check{grid-area:check}
   .cloud{grid-template-columns:var(--av-md) minmax(0,1fr) auto;grid-template-areas:"av name act" "av line act";padding-right:var(--s-2)}
   .cloud-act{grid-area:act}
   .status{padding:var(--s-3) var(--s-2)}

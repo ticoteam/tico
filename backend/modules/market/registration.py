@@ -5,8 +5,7 @@ calling it again changes nothing. Market is always registered: it has no Off (ba
 backend/app.py adds Market's routes.
 
 What Core reaches: who may post the week's briefing, the post (market_briefing.py), the page monitors' daily read
-(market_watch.py), the company file's market part (market_company_file.py), a watched page's read and change
-(listening), and the market pages and who may write them (the Librarian's research requests); the market notes, the
+(market_watch.py), a watched page's read and change (listening), and the market pages and who may write them (the Librarian's research requests); the market notes, the
 Librarian's market history, a claim readable in a task, when the daily curate routine (as shipped) has nothing to read,
 and at a store's start the Librarian's market routines and the market snapshot (market.py).
 
@@ -18,12 +17,11 @@ from typing import Any
 
 from backend import area_hooks
 
-from . import market, market_briefing, market_company_file, market_watch
+from . import market, market_briefing, market_watch
 
 _market: Any = market  # untyped or loosely typed modules, used with the types they have
 _market_briefing: Any = market_briefing
 _market_watch: Any = market_watch
-_market_company_file: Any = market_company_file
 
 
 class Market:
@@ -36,27 +34,6 @@ class Market:
 
     def watch_tick(self, store: Any, at: Any) -> None:
         _market_watch.tick(store, at)
-
-    def company_file_segments(
-        self, c: Any, actor: str, market: dict[str, Any], company: str, skipped: list[dict[str, Any]]
-    ) -> dict[str, str]:
-        return _market_company_file.import_segments(c, actor, market, company, skipped)
-
-    def company_file_players(
-        self,
-        c: Any,
-        actor: str,
-        players: list[dict[str, Any]],
-        segments: dict[str, str],
-        company: str,
-        skipped: list[dict[str, Any]],
-    ) -> list[str]:
-        return _market_company_file.import_players(c, actor, players, segments, company, skipped)
-
-    def company_file_posts(
-        self, c: Any, actor: str, posts: list[dict[str, Any]], skipped: list[dict[str, Any]]
-    ) -> list[str]:
-        return _market_company_file.import_posts(c, actor, posts, skipped)
 
     def read_page(self, url: str) -> dict[str, Any]:
         return _market_watch.read(url)

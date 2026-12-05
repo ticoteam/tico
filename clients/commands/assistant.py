@@ -284,9 +284,8 @@ def write_fixture(found, parent):
     "version tico_task_show printed). An OK goes on a card only when the person's message names "
     "it (approve, merge, publish, send, spend); 'clear my queue' never OKs anything. The Strategy "
     "Owner may propose one owner-confirmed org change as POST /api/v2/seats/batch with "
-    "{\"seats\":[{\"title\":\"..\",\"description\":\"..\",\"reports_to\":\"..\",\"team\":\"..\"}]}; use "
-    "tico_org_models for published recommendations, and no seat is added before the owner "
-    "confirms. A task action the person clearly asked for needs no card: pass on_behalf_of "
+    "{\"seats\":[{\"title\":\"..\",\"description\":\"..\",\"reports_to\":\"..\",\"team\":\"..\"}]}; no seat "
+    "is added before the owner confirms. A task action the person clearly asked for needs no card: pass on_behalf_of "
     "instead.",
     {
         "summary": _s("One plain sentence saying what will happen if they confirm"),

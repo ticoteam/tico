@@ -333,8 +333,6 @@ def test_a_bill_emailed_to_the_address_lands_once_in_the_library_and_in_the_book
 
 
 def test_a_retired_template_is_offered_nowhere_but_a_bot_built_from_it_keeps_its_card(environment):
-    from backend import recruit
-
     api = built(environment)
     settings = api.app.state.store.settings
     # A retired card of its own: no catalog template is retired today, so the test makes one from the Finance Owner's.
@@ -346,7 +344,6 @@ def test_a_retired_template_is_offered_nowhere_but_a_bot_built_from_it_keeps_its
     onboarding = api.app.state.onboarding
     with api.app.state.store.read() as c:
         assert "old-books" not in {card["template"] for card in onboarding.catalog(c)}
-    assert "old-books" not in {card["template"] for card in recruit.catalog(settings)["cards"]}
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('old-books','old-books','Acme Books','active')")
         assert "old-books" in {card["template"] for card in onboarding.catalog(c)}

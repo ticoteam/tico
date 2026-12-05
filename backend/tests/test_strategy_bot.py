@@ -1,6 +1,6 @@
 """The Strategy Owner on every install (backend/strategy_bot.py; spec: Head of Product, Strategy Owner v3): the built-in bot
-that was the Goal Manager is named the Strategy Owner everywhere and heads the org chart under the owner, with the Heads
-and the bots that report to no one under it. There is no switch a person sees. Only the chart moves: every stored
+that was the Goal Manager is named the Strategy Owner everywhere and heads the org chart under the owner, with the bots
+that report to no one under it. There is no switch a person sees. Only the chart moves: every stored
 `reports_to` stays as it was, and so does who may do what. Only the owner renames it."""
 
 from backend import strategy_bot
@@ -26,7 +26,6 @@ LEAD_CARD = {
     "name": "Growth Manager",
     "required": False,
     "bootstrap": False,
-    "lead": True,
     "summary": "Runs growth.",
     "owns": ["the pipeline"],
     "never": ["sends"],
@@ -48,7 +47,7 @@ HELPER_CARD = {
 }
 CARDS = BASE + [(LEAD_CARD, ""), (SUPPORT_CARD, SUPPORT_AGENT), (HELPER_CARD, "")]
 TEAM = {
-    "growth-manager": ("growth-manager", "human:morgan"),  # a Head under the owner
+    "growth-manager": ("growth-manager", "human:morgan"),  # a Head the owner manages
     "eng-lead": ("growth-manager", ""),  # a Head with no manager
     "support": ("support-owner", "growth-manager"),  # under a Head: stays there
     "scribe": ("support-owner", ""),  # no manager at all
@@ -76,8 +75,14 @@ def company(environment):
         },
     )
     build_team(api)
-    # The team builder put the Heads and their reports in the Heads' department (Marketing, the Growth Manager's). The outside helper bots (no
-    # team of their own) sit in the General group, which Tico keeps (the Assistant is in none); the owner has no group yet.
+    # The owner puts the Heads and their reports in Marketing. The outside helper bots (no team of their own) sit in the
+    # General group, which Tico keeps (the Assistant is in none); the owner has no group yet.
+    marketing = api.post(
+        "/api/v2/groups",
+        json={"name": "Marketing", "add": {"bots": ["growth-manager", "eng-lead", "support"]}},
+        headers=signed_in(),
+    )
+    assert marketing.status_code == 200, marketing.text
     names = labels(api)
     assert {
         g["id"]: sorted(names.get(bot, bot) for bot in g["bots"])
@@ -210,7 +215,8 @@ def test_the_strategy_bot_heads_the_chart_and_gains_no_access(environment):
     bots = chart(api)
     assert bots["strategy-owner"][:1] == ("p:morgan",) and bots["strategy-owner"][2] == "Strategy Owner"
     under_strategy = {slug for slug, (parent, _, _) in bots.items() if parent == "b:strategy-owner"}
-    assert under_strategy == {"growth-manager", "eng-lead", "scribe"}
+    assert under_strategy == {"eng-lead", "scribe"}  # bots with no manager; a bot that names the owner stays there
+    assert bots["growth-manager"][0] == "p:morgan"
     assert bots["support"][0] == "b:growth-manager"
     # The Head's department hangs under the Strategy Owner with it; the owner's own group stays, or the chart would loop.
     # The General group is top level, not under the Strategy Owner even though strategy-owner sits in it.

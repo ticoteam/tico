@@ -299,7 +299,7 @@ CHECK, with `needs_onboarding` mapped to `needs_setup`. NULL is a bot with no se
 - `needs_setup`: a starter bot that has not finished its setup. Parked: it claims no work and answers only its setup.
 - `onboarded`: setup finished.
 
-Transitions: a starter bot is written `needs_setup` when created (`backend/onboarding.py`, `backend/recruiting.py`), and
+Transitions: a starter bot is written `needs_setup` when created (`backend/onboarding.py`), and
 `onboarded` when its setup finishes (`onboarding.py`).
 
 ### automation_versions.status

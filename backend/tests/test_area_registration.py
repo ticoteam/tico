@@ -91,8 +91,8 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
 
 
 def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_when_they_run(monkeypatch):
-    """Company import, listening, the Librarian and inbound mail (C-5d) reach Market and the bills address through the
-    hooks: stand-ins swapped in after register_modules are what they call."""
+    """Listening, the Librarian and inbound mail (C-5d) reach Market and the bills address through the hooks: stand-ins
+    swapped in after register_modules are what they call."""
     from types import SimpleNamespace
 
     from backend.modules.finance import registration as finance_reg
@@ -100,15 +100,6 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
 
     api_routing.register_modules()
     calls: list[tuple[object, ...]] = []
-    company_file = SimpleNamespace(
-        import_segments=lambda c, actor, market, company, skipped: (
-            calls.append(("segments", market)) or {"k": "segment/k"}
-        ),
-        import_players=lambda c, actor, players, segments, company, skipped: (
-            calls.append(("players", segments)) or ["p"]
-        ),
-        import_posts=lambda c, actor, posts, skipped: calls.append(("posts", posts)) or ["i"],
-    )
     watch = SimpleNamespace(
         read=lambda url: {"status": "ok", "text": url},
         normalize=lambda text: text.strip(),
@@ -118,7 +109,6 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         MIN_CHANGE=2,
         excerpt=lambda removed, added: f"-{removed[0]} +{added[0]}",
     )
-    monkeypatch.setattr(market_reg, "_market_company_file", company_file)
     monkeypatch.setattr(market_reg, "_market_watch", watch)
     monkeypatch.setattr(
         market_reg, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
@@ -132,9 +122,6 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         ),
     )
     market = area_hooks.market()
-    assert market.company_file_segments(None, "a", {"m": 1}, "Co", []) == {"k": "segment/k"}
-    assert market.company_file_players(None, "a", [], {"k": "segment/k"}, "Co", []) == ["p"]
-    assert market.company_file_posts(None, "a", [{"url": "u"}], []) == ["i"]
     assert market.read_page("https://x") == {"status": "ok", "text": "https://x"}
     assert market.page_text("  abcdef ") == "abc"
     assert market.page_change("old", "new") == ("new", "-old +new")
@@ -146,9 +133,6 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
     finance.bill_emailed(None, {"id": 1})
     finance.bills_drain("service", "store", "blobs", "files")
     assert calls == [
-        ("segments", {"m": 1}),
-        ("players", {"k": "segment/k"}),
-        ("posts", [{"url": "u"}]),
         "who",
         ("emailed", {"id": 1}),
         ("drain", "service", "store", "blobs", "files"),

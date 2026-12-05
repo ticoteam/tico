@@ -10,12 +10,9 @@ import {
   finishSetup,
   githubAuthorizeLink,
   githubSetup,
-  inviteFromFile,
-  invitees,
   needsSetup,
   replaceGithubKey,
   saveKey,
-  setupQuery,
 } from './queries';
 
 const isOwner = () => queryClient.getQueryData(meQuery.queryKey)?.role === 'owner';
@@ -77,26 +74,8 @@ export const pasteKey = defineAction({
   target: () => TICO_SHEET,
 });
 
-/* Inviting someone sends mail outside the company: the owner's own press on Tico's card, never Tico's. One person, by
-   their id in the setup file. */
-export const invite = defineAction({
-  id: 'setup.invite',
-  title: 'Invite a person from the setup file',
-  kind: 'change',
-  tico: false,
-  input: z.strictObject({ person: z.string().check(z.minLength(1), z.maxLength(200)) }),
-  can: () => isOwner(),
-  run: async (_ctx, i) => {
-    const person = invitees(await queryClient.fetchQuery(setupQuery)).find((p) => p.id === i.person);
-    if (person) await inviteFromFile(person);
-  },
-  did: () => 'Invited',
-  target: () => TICO_SHEET,
-});
-
-/* The owner's finish, from their press in the first run. A company a setup file made goes live and lands on Tasks;
-   one set up here gets its starting team, and Tico takes the setup over in its chat (the server asks it in the same
-   write). Answers which: 'live' or 'handed'. */
+/* The owner's finish, from their press in the first run: Tico takes the setup over in its chat (the server asks it in
+   the same write). */
 export const finish = defineAction({
   id: 'setup.finish',
   title: 'Go live',
@@ -104,12 +83,8 @@ export const finish = defineAction({
   tico: false,
   input: z.strictObject({}),
   can: () => isOwner(),
-  run: async ({ router }) => {
-    const { fromFile } = await finishSetup();
-    if (fromFile) {
-      await router.navigate({ to: '/tasks' });
-      return 'live';
-    }
+  run: async () => {
+    await finishSetup();
     return 'handed';
   },
   did: () => 'Went live',

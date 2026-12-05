@@ -7,15 +7,13 @@ time. Who reports to whom (`reports_to`) is a separate thing and is never touche
 
   rows(...)                a group's row: id, name, parent, people, bots
   create / update / delete the changes the API and the tools make
-  place(...)               the team builder: bots into the groups of their templates, made if they are not there yet
-  team_groups(...)         a company file's team names as groups, one per name (company_import)
-  link_bets(...)           setup's links from the groups it made to the strategy bets they serve
+  place(...)               setup's built-ins and helpers into the General group
   migrate(c, settings)     once, for a team that had `teams`, org groups or derived departments: every one becomes a
                            group and every bot its group's member (idempotent; `groups_migrated` in the roster)
 
 Built-in bots (Agent Ops, the Librarian, the Strategy Owner) and helpers are not made members by hand: they are the General
 Manager's team, the General group (`BUILT_IN`), which Tico keeps (it cannot be renamed, moved or deleted). The Assistant
-reports to its person and is in no group. The company file puts the Finance Owner in its own team's group (`move_bot`).
+reports to its person and is in no group.
 """
 
 import json
@@ -584,9 +582,9 @@ def delete(c, auth, who, gid):
     return {"id": gid, "deleted": True, "moved_to": up}
 
 
-# ----------------------------------------------------------------------------- the team builder
+# ----------------------------------------------------------------------------- setup's built-ins
 def ensure(roster, gid, name):
-    """The id of the group for a template group: the one with that id, else with that name, else a new one."""
+    """The id of a group: the one with that id, else with that name, else a new one."""
     groups = roster["org_groups"]
     if gid in groups:
         return gid
@@ -605,89 +603,22 @@ def _general(settings, slug, roster):
     return ensure(roster, BUILT_IN, BUILT_IN_NAME)
 
 
-def move_bot(c, slug, gid):
-    """Put one bot in the group `gid` (made by the caller), as the company file's chart does for its own seats."""
-    _set_bot(c, slug, gid)
-    refresh_teams(c)
-
-
-def place(c, settings, slugs, group_order=(), seat_groups=None):
-    """The team builder made these bots: each one goes in the group of its template (the group its card is in), which
-    is made when the team has none yet. A built-in bot goes in the General group, unless `seat_groups` ({slug: group id},
-    made by the caller) names its group; the Assistant reports to its person and goes in none. A bot that already has a
-    group of its own keeps it."""
-    from . import recruit
-
+def place(c, settings, slugs):
+    """Setup made these bots: a built-in bot or helper goes in the General group, made when the company has none; the
+    Assistant reports to its person and goes in none. Any other bot, and one that already has a group of its own, is
+    left where it is."""
     configs = _configs(c)
     todo = [s for s in slugs if s in configs and configs[s].get("team") is None]
     if not todo:
         return
-    homes = recruit.template_groups(settings)
     roster = _roster(c)
     made = set(roster["org_groups"])
-    # Stored JSON sorts object keys, so bot creation order cannot preserve the wizard's chart order.
-    # Only newly made groups take this order; an existing team's groups keep their positions.
-    rank = {gid: i for i, gid in enumerate(group_order)}
-    todo.sort(key=lambda slug: rank.get(homes.get(str(configs[slug].get("template") or ""), {}).get("id"), len(rank)))
-    for slug in todo:
+    for slug in sorted(todo):
         if outside(settings, slug, configs[slug]):
-            _set_bot(c, slug, (seat_groups or {}).get(slug) or _general(settings, slug, roster))
-            continue
-        home = homes.get(str(configs[slug].get("template") or ""))
-        if home:
-            gid = ensure(roster, home["id"], home["name"])
-            _set_bot(c, slug, gid)
+            _set_bot(c, slug, _general(settings, slug, roster))
     if set(roster["org_groups"]) != made:
         _save(c, roster)
     refresh_teams(c, roster)
-
-
-def link_bets(c, links):
-    """Setup's links from the groups it made to the strategy bets they serve ({group id: bet id}, from
-    backend/recruit.py `bet_for`). A group already linked keeps its bet. Returns the group ids linked."""
-    roster = _roster(c)
-    done = []
-    for gid, bet_id in (links or {}).items():
-        group = roster["org_groups"].get(gid)
-        if group and bet_id and not group.get("bet_id"):
-            group["bet_id"] = bet_id
-            done.append(gid)
-    if done:
-        _save(c, roster)
-    return done
-
-
-def seat_teams(c, settings, templates, group_order=()):
-    """{template: group id} for seats setup lays out (backend/lifecycle.py `lay_out`): the group a bot of that template
-    would go in (`place`), made when the team has none yet, new groups in `group_order` as `place` makes them. A template
-    with no group gets none."""
-    from . import recruit
-
-    homes = recruit.template_groups(settings)
-    roster = _roster(c)
-    made, out = set(roster["org_groups"]), {}
-    rank = {gid: i for i, gid in enumerate(group_order)}
-    for template in sorted(templates, key=lambda t: rank.get((homes.get(str(t or "")) or {}).get("id"), len(rank))):
-        home = homes.get(str(template or ""))
-        if home:
-            out[template] = ensure(roster, home["id"], home["name"])
-    if set(roster["org_groups"]) != made:
-        _save(c, roster)
-    return out
-
-
-def team_groups(c, names):
-    """{team name: group id} for a company file's teams, `names` in file order. A name is the group with that name (any
-    case, as `ensure` finds it), else a new group made at the top with the name's id: an id is never another group's,
-    so a team named like a group of another name gets a group of its own. Made once per name."""
-    roster = _roster(c)
-    made, out = set(roster["org_groups"]), {}
-    for name in names:
-        if name not in out:
-            out[name] = ensure(roster, _new_id(roster["org_groups"], name), name)
-    if set(roster["org_groups"]) != made:
-        _save(c, roster)
-    return out
 
 
 # ----------------------------------------------------------------------------- the migration
@@ -696,8 +627,8 @@ def migrate(c, settings):
 
     * a `teams` entry (a group with a root bot) and an org group are one group each, by id; a human's `team` that
       names neither becomes one too;
-    * a bot with no group of its own takes what the old rules gave it: its team, else its template's group in the
-      team builder's catalog, else its manager's, up the `reports_to` chain;
+    * a bot with no group of its own takes what the old rules gave it: its team, else its manager's, up the
+      `reports_to` chain;
     * every live bot then names its group in its config (`team`, "" for none), the roots go, and the roster says
       `groups_migrated`. `reports_to` is not touched.
     """
@@ -726,35 +657,18 @@ def migrate(c, settings):
                 person["team"] = gid
                 retagged.append(person)
     configs, archived = _configs(c), _archived(c)
-    homes = []
-
-    def template_home(template):
-        if not homes:  # the catalog is read once, and only if a bot needs it
-            from . import recruit
-
-            homes.append(recruit.template_groups(settings))
-        return homes[0].get(template)
-
     from . import onboarding as O
 
     helpers = O.helper_templates(settings)
     own = {}
-    for slug, config in configs.items():
+    for slug in configs:
         if slug in archived:
             continue
         team = P.team_of(slug, configs, roster)
-        if (
-            team is None
-            and config.get("team") is None
-            and config.get("template")
-            and not outside(settings, slug, config, helpers)
-        ):
-            home = template_home(str(config["template"]))
-            team = ensure(roster, home["id"], home["name"]) if home else None
         if team:
             own[slug] = team
     placed = {}
-    for slug, config in configs.items():
+    for slug in configs:
         if slug in archived:
             continue
         at, seen = slug, set()

@@ -185,7 +185,6 @@ def ssh_steps(
     compose_url: str,
     say: Callable[[str], None] = print,
     scrub: Callable[[str], str] = lambda s: s,
-    company_file_data: str = "",
 ) -> list[Step]:
     """Idempotent: each step checks before it changes, so a re-run only does what is missing."""
     d = contract.REMOTE_DIR
@@ -193,19 +192,6 @@ def ssh_steps(
 
     def files() -> None:
         h.ex(f"mkdir -p {d} && chmod 755 {d}", "Creating " + d)
-        h.ex(" && ".join(company_file_dir_lines()), "Creating the private starter plan folder")
-        if company_file_data:
-            f = f"{d}/{contract.COMPANY_FILE_DIR}/{contract.COMPANY_FILE_NAME}"
-            sha = hashlib.sha256(company_file_data.encode("ascii")).hexdigest()
-            # The payload travels only on SSH stdin; verify and set the container user's ownership before rename.
-            h.ex(
-                f"umask 077; cat > {f}.new && "
-                f'test "$(sha256sum {f}.new | cut -d" " -f1)" = {sha} && '
-                f"chown 10001:10001 {f}.new && chmod 600 {f}.new && mv {f}.new {f} "
-                f"|| {{ rm -f {f}.new; exit 1; }}",
-                "Writing the starter plan",
-                company_file_data.encode("ascii"),
-            )
         if compose is not None:
             h.ex(
                 f"cat > {d}/compose.yaml.new && mv {d}/compose.yaml.new {d}/compose.yaml",
@@ -226,22 +212,7 @@ def ssh_steps(
         h.write_private(f"{d}/.env", env_text.encode(), "Writing .env")
 
     def up() -> None:
-        if company_file_data:
-            h.ex(
-                "\n".join(
-                    [
-                        "set -eu",
-                        f"cd {d}",
-                        "docker compose pull --quiet",
-                        *plan_read_lines(running=False),
-                        "docker compose up -d",
-                        *plan_read_lines(),
-                    ]
-                ),
-                "Starting Tico with the selected starter plan",
-            )
-        else:
-            h.ex(f"cd {d} && docker compose pull --quiet && docker compose up -d", "docker compose up -d")
+        h.ex(f"cd {d} && docker compose pull --quiet && docker compose up -d", "docker compose up -d")
 
     return [
         Step(
@@ -391,7 +362,7 @@ def bootstrap_script(
     q = shlex.quote
     L = ["#!/bin/bash", "set -eu", f"exec > >(tee -a {BOOT_LOG}) 2>&1", "echo tico-setup: start $(date -u)"]
     L += docker_install_lines(os_family, need_aws_cli=bool(env_param))
-    L += [f"mkdir -p {d}", *company_file_dir_lines()]
+    L += [f"mkdir -p {d}"]
     if compose is not None:
         L += [f"echo {_b64gz(compose)} | base64 -d | gunzip > {d}/compose.yaml"]
     else:
@@ -452,7 +423,7 @@ ENV_REQUIRED_KEYS = ("TICO_DOMAIN", "TICO_AUTH_PROXY")
 
 
 def pull_env_install_lines(name: str, region: str, keys: Sequence[str] = ()) -> list[str]:
-    """Install pull-env.sh (by rename): read the stored parameter into .env, then copy the starter plan. `keys` are the
+    """Install pull-env.sh (by rename): read the stored parameter into .env. `keys` are the
     keys of the env setup just stored. .env is replaced only by a complete read: a failed or partial one keeps the old
     .env and fails loudly, so a re-run never leaves the server restart-looping on an empty .env."""
     d, q = contract.REMOTE_DIR, shlex.quote
@@ -479,125 +450,25 @@ def pull_env_install_lines(name: str, region: str, keys: Sequence[str] = ()) -> 
         + ' "$key; kept the old .env" >&2; exit 7; }',
         "done",
         f'mv "$new" {d}/.env',
-        *plan_copy_lines(),
         "EOS",
         f"chmod 700 {d}/pull-env.sh.$$",
         f"mv {d}/pull-env.sh.$$ {d}/pull-env.sh",
     ]
 
 
-def rerun_script(
-    *, compose: bytes | None, compose_url: str, plan: bool, env_param: tuple[str, str], env_keys: Sequence[str] = ()
-) -> str:
-    """A re-run on an existing AWS server, by SSM: refresh the env and restart, or finish a first boot that stopped. With
-    the plan bucket it first installs this release's compose.yaml, the folder it mounts and the copy step (a server set up
-    before them has none), pulls this release's image, and checks that the running app reads the plan: setup deletes
-    the bucket's copy only after that. Any failure stops here with its line, the bucket's copy kept for the next run."""
-    d, q = contract.REMOTE_DIR, shlex.quote
+def rerun_script(*, env_param: tuple[str, str], env_keys: Sequence[str] = ()) -> str:
+    """A re-run on an existing AWS server, by SSM: refresh the env and restart, or finish a first boot that stopped."""
+    d = contract.REMOTE_DIR
     L = ["set -eu", "umask 077", *finish_boot_guard_lines()]
-    if plan:
-        L += company_file_dir_lines()
-        L += [
-            f"echo {_b64gz(compose)} | base64 -d | gunzip > {d}/compose.yaml.new"
-            if compose is not None
-            else f"curl -fsSL {q(compose_url)} -o {d}/compose.yaml.new",
-            f"mv {d}/compose.yaml.new {d}/compose.yaml",
-        ]
-    # This release's pull-env.sh, with the plan's copy step: the one from the server's first boot may predate both.
+    # This release's pull-env.sh: the one from the server's first boot may be older.
     L += [*pull_env_install_lines(*env_param, env_keys), f"{d}/pull-env.sh"]
-    L += [
-        f"cd {d}",
-        *(["docker compose pull --quiet", *plan_read_lines(running=False)] if plan else []),
-        "docker compose up -d",
-    ]
-    if plan:
-        L += plan_read_lines()
+    L += [f"cd {d}", "docker compose up -d"]
     L += [
         f"if [ ! -f {d}/.bootstrapped ]; then",
         f"  touch {d}/.bootstrapped && echo \"tico-setup: done, finished by a re-run of setup $(date -u)\" >> {BOOT_LOG}",
         "fi",
     ]
     return "\n".join(L) + "\n"
-
-
-# Run by the server's image with the plan's sha256: exits 0 only when the app's own reader returns exactly that plan, so
-# an image from before TICO_COMPANY_FILE, an older plan left in place or a plan in the env never passes.
-PLAN_READ = (
-    "import hashlib, sys; from backend.config import _company_file_data as f; "
-    "data, _, _ = f(); "
-    "sys.exit(0 if hashlib.sha256(data.encode('ascii')).hexdigest() == sys.argv[1] else 1)"
-)
-
-
-def plan_read_lines(running: bool = True) -> list[str]:
-    """In the server's folder: the app reads the plan setup selected. Before `docker compose up -d` (running=False) a
-    one-off container of the pulled image checks it, so an image that cannot read it is never started; after, the running
-    server checks it."""
-    d, q = contract.REMOTE_DIR, shlex.quote
-    run = (
-        "docker compose exec -T server python"
-        if running
-        else "docker compose run --rm --no-deps -T --entrypoint python server"
-    )
-    return [
-        f"plan_sha=$(sed -n 's/^TICO_COMPANY_FILE_SHA256=//p' {d}/.env)",
-        "plan_try=1",
-        f'until {run} -c {q(PLAN_READ)} "$plan_sha" >/dev/null 2>&1; do',
-        '  [ "$plan_try" -ge '
-        + ("12" if running else "1")
-        + ' ] && { echo "tico-setup: FAILED: the '
-        + ("running app" if running else "image")
-        + ' does not read the starter plan; the plan is kept for a retry" >&2; exit 6; }',
-        "  plan_try=$((plan_try + 1)); sleep 10",
-        "done",
-    ]
-
-
-def company_file_dir_lines() -> list[str]:
-    """The folder compose.yaml mounts read-only into the server (contract.COMPANY_FILE_MOUNT), there even without a plan,
-    readable only by the server's user (10001, Dockerfile)."""
-    f = f"{contract.REMOTE_DIR}/{contract.COMPANY_FILE_DIR}"
-    return [f"mkdir -p {f}", f"chown 10001:10001 {f}", f"chmod 700 {f}"]
-
-
-def plan_copy_lines() -> list[str]:
-    """pull-env.sh, after the .env: with TICO_COMPANY_FILE_S3 set (--plan-bucket), copy the starter plan once with the
-    server's role and check its sha256. A mismatch stops the boot, so a wrong team never installs. A copy already in
-    place with the right sha256 is kept: setup deletes the bucket's copy once the server is up."""
-    d = contract.REMOTE_DIR
-    f = f"{d}/{contract.COMPANY_FILE_DIR}/{contract.COMPANY_FILE_NAME}"
-    return [
-        f"plan_src=$(sed -n 's/^TICO_COMPANY_FILE_S3=//p' {d}/.env)",
-        'if [ -n "$plan_src" ]; then',
-        f"  plan_sha=$(sed -n 's/^TICO_COMPANY_FILE_SHA256=//p' {d}/.env)",
-        f"  plan_region=$(sed -n 's/^TICO_COMPANY_FILE_S3_REGION=//p' {d}/.env)",
-        f'  if [ "$(sha256sum {f} 2>/dev/null | cut -d" " -f1)" != "$plan_sha" ]; then',
-        f'    rm -f {f}.new',
-        # A role just given the read (a reused server) can take a few seconds to be allowed it.
-        '    plan_try=1',
-        f'    until aws s3 cp --only-show-errors --region "$plan_region" "$plan_src" {f}.new; do',
-        '      [ "$plan_try" -ge 6 ] && { echo "tico-setup: FAILED: cannot copy the starter plan from $plan_src" >&2; exit 4; }',
-        '      plan_try=$((plan_try + 1)); sleep 10',
-        '    done',
-        f'    plan_got=$(sha256sum {f}.new | cut -d" " -f1)',
-        '    if [ "$plan_got" != "$plan_sha" ]; then',
-        f'      rm -f {f}.new',
-        '      echo "tico-setup: FAILED: the starter plan from $plan_src has sha256 $plan_got, not $plan_sha; '
-        'not starting Tico" >&2',
-        '      exit 3',
-        '    fi',
-        # Each step fails on its own: under `set -e` a failure on the left of `&&` does not stop the script.
-        *[
-            f'    {step} || {{ rm -f {f}.new; echo "tico-setup: FAILED: cannot {what} the starter plan; not starting Tico" >&2; exit 7; }}'
-            for step, what in (
-                (f"chown 10001:10001 {f}.new", "give the server's user"),
-                (f"chmod 0400 {f}.new", "make read-only"),
-                (f"mv -f {f}.new {f}", "put in place"),
-            )
-        ],
-        '  fi',
-        'fi',
-    ]
 
 
 def env_b64(env_text: str) -> str:

@@ -9,13 +9,11 @@ from pathlib import Path
 import yaml
 
 from backend import agent_ops_act, team_rules
-from backend import company_file as C
 from backend import bot_settings as BS
 from backend.slugs import slugify
 from backend.store import H
 from backend import models as M
 from backend.tests.helpers.api import assign, get, headers, post, put, runner
-from backend.tests.helpers.template_renames import employees_file
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401  (the fixture)
 from clients import catalog
 from runner_support import catalog_job
@@ -77,16 +75,6 @@ def test_a_fresh_agent_ops_checkout_from_its_template_is_the_config_its_runner_i
         BS.update(c, "botops", {"name": "ops-desk"})
     (row,) = [a for a in get(api, "runners/assignments", token=machine["token"]) if a["bot"] == H.FLEET_MAINTAINER]
     assert row["config"]["name"] == json.loads(row["config_json"])["name"] == "ops-desk"
-
-
-def test_an_old_company_file_reads_the_new_name_unless_a_person_chose_one():
-    rows = [
-        {"id": "ops", "template": "botops", "title": "BotOps", "department": "engineering"},
-        {"id": "fixer", "template": "botops", "title": "Fleet Fixer", "department": "engineering"},
-    ]
-    bots = {b["id"]: b for b in C.from_yaml(employees_file(rows))["bots"]}
-    assert (bots["ops"]["template"], bots["ops"]["title"]) == ("agent-ops", "Agent Ops")
-    assert bots["fixer"]["title"] == "Fleet Fixer"
 
 
 def test_a_registered_agent_ops_takes_its_slug_and_a_second_is_refused(api):
@@ -199,15 +187,6 @@ def test_a_rules_change_retried_across_the_update_matches_its_first_request(api)
         c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(legacy)), key))
     again = api.put("/api/v2/access/rules", json=body, headers=headers("ana-test", key))
     assert again.status_code == 200, again.text
-
-
-def test_only_the_renamed_cards_exact_old_title_reads_the_new_name():
-    from backend.company_file import draft as D
-
-    assert D.renamed({"template": "botops", "title": "BotOps"})["title"] == "Agent Ops"
-    assert D.renamed({"template": "botops", "title": "Fleet Fixer"})["title"] == "Fleet Fixer"
-    assert "title" not in D.renamed({"template": "botops"})  # no default title for a row that had none
-    assert D.renamed({"template": "agent-ops", "title": "BotOps"}) == {"template": "agent-ops", "title": "BotOps"}
 
 
 def test_a_held_slug_moves_to_the_first_free_one_even_before_the_built_in_exists(company):

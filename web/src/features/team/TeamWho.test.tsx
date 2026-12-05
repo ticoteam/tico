@@ -917,15 +917,14 @@ describe("A person's Slack @s626", () => {
 });
 
 describe('Add teammate', () => {
-  it('offers a new agent, one from a template and inviting a person, then goes to the one picked @s656', async () => {
+  it('offers a new agent and inviting a person, with no template step @s656', async () => {
     serve();
     show(<AddAgentButton team="g1" />, '/settings/agents');
     fireEvent.click(await screen.findByRole('button', { name: 'Add agent' }));
     const dialog = await screen.findByRole('dialog', { name: 'Add teammate' });
     expect(within(dialog).getByRole('button', { name: /Invite a person/ })).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: /New agent/ })).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: /From a template/ }));
-    expect(await screen.findByRole('dialog', { name: 'From a template' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /From a template/ })).toBeNull();
   });
 
   it('adds a new agent with its role on the team @s633 @s718', async () => {
@@ -936,18 +935,6 @@ describe('Add teammate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
     await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/groups/g1'))?.body).toEqual({ add: { bots: ['max'] } }));
     expect(sent[0]?.body).toEqual({ display_name: 'Max', description: 'Writes the posts', status: 'active' });
-  });
-
-  it('adds an agent from the template picked @s631 @s712', async () => {
-    serve((url, method) => {
-      if (url.includes('/api/v2/templates')) return ok({ cards: [{ slug: 'writer', name: 'Writer', summary: 'Writes posts' }, { slug: 'scout', name: 'Scout', summary: 'Finds leads' }] });
-      if (method === 'POST' && url.endsWith('/api/v2/bots')) return ok({ slug: 'writer' });
-      return undefined;
-    });
-    show(<AddTeammate step="template" team="" onStep={() => {}} onClose={() => {}} />, '/team/design');
-    fireEvent.click(await screen.findByRole('option', { name: /Writer/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
-    await waitFor(() => expect(sent[0]?.body).toEqual({ display_name: 'Writer', description: '', status: 'active', template: 'writer' }));
   });
 
   it('invites a person by email onto the team @s662', async () => {

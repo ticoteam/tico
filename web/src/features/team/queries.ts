@@ -513,19 +513,6 @@ export const accessQuery = queryOptions({
   },
 });
 
-export interface Template {
-  slug: string;
-  name: string;
-  summary?: string;
-  retired?: boolean;
-}
-
-export const templatesQuery = queryOptions({
-  queryKey: ['team', 'templates'] as const,
-  queryFn: async ({ signal }) =>
-    ((await api.get<{ cards?: Template[] }>('/api/v2/templates', { signal })).cards ?? []).filter((t) => !t.retired),
-});
-
 /* ---------------------------------------------------------------- computers */
 
 export interface Computer {

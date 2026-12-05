@@ -4,43 +4,29 @@ How to set up a bot that works, and how to write the instructions it reads every
 
 Two readers: the owner standing up the first bots in a new environment, and the human (or bot)
 writing a bot's `AGENTS.md`. Installation of the server, the runner and the model CLIs is in the
-[Install](install.md); this page starts where you can open **Settings > Bots > Add from template**. See also
+[Install](install.md); this page starts where you can open **Team → + → New agent**. See also
 [How it works](how-it-works.md), [Using Tico](using-tico.md), [Routines](routines.md) and
 [Shared credentials](credential-vault.md).
 
 Agent Ops takes a bot all the way to working when a human asks in a DM: it builds it, opens a card for any credential it needs, puts it on a computer,
 turns it on, starts its setup and runs one small test, then reports in one message ([permissions](permissions.md#agent-ops-uses-the-requesters-rights)).
 
-## Start from a template, and let Agent Ops build it
+## Make a bot from scratch, and let Agent Ops build it
 
-Very little of this has to be done by hand. `templates/catalog/<template>/` holds the bot templates
-this product ships: a card saying what the bot owns and what it never does, and the repository the
-bot is created from, with your team's names filled in and the setup answers written into
-`knowledge/company.md`. **Settings → Bots → Add from template** is how a bot is added after
-Finish setup, and the wizard uses the same templates. A starter is created parked in **Needs setup**; its assigned computer
-materializes the repository, and **Set up** opens its first conversation. Answer its questions and review its first draft.
-For another template, a task goes to Agent Ops to build the repository, apply the reviewed Instructions and check readiness.
-You can also ask Agent Ops for a custom bot in a DM; it takes the bot through placement and setup as you.
-Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner and Design Owner are Built-in bots; they cannot be archived or deleted.
+Very little of this has to be done by hand. **Team → + → New agent** (or **Settings → Agents → Add agent**) makes a bot
+from scratch: its name, its role in one line and the computer it runs on. Its manager and instructions are set on its
+page. You can also ask Agent Ops for a custom bot in a DM; it builds the repository, applies the instructions, and takes
+the bot through placement and setup as you.
 
-The 108 role templates, in eleven groups with a Leadership extra, are described in
-[Starter bots](starter-bots.md), with the card fields and the quality bar this page's advice is
-measured against.
+`templates/catalog/<template>/` holds the built-in bots' templates: a card saying what the bot owns and what it never
+does, and the repository the bot is created from, with your team's names filled in and the setup answers written into
+`knowledge/company.md`. Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner and Design Owner
+are Built-in bots; they cannot be archived or deleted. The card fields and the quality bar this page's advice is
+measured against are in [Bot templates](starter-bots.md).
 
 Read this page when you are writing those instructions, tailoring what Agent Ops produced, or standing
-a bot up outside that flow. The wizard, the template folder format and the ways to add a bot later
-are in [Finish setup](onboarding.md).
-
-## Add a bot without a job description
-
-1. Open **Settings > Bots > Add bot**.
-2. Choose **From scratch**, **From a template** or **Existing agent**.
-3. Click **Continue**.
-
-You reach the bot editor, template choices or connection guide, respectively. You can leave the job description empty on these paths.
-For example, choose **From scratch** and enter **Support helper** as the role title to open its editor.
-
-**Recruit candidates** needs a role title and a job description. If either is missing, the form explains what to enter before continuing.
+a bot up outside that flow. The template folder format and the ways to add a bot later are in
+[Finish setup](onboarding.md).
 
 ## Save or archive a bot
 
@@ -714,7 +700,7 @@ or the bot will not run, which is why the plainest repository names neither.
 
 ## 8. A bot's first week
 
-1. **Create it `planned`.** **Settings → Bots → Add bot**, then copy `templates/employee-repo/` to
+1. **Create it.** **Team → + → New agent**, then copy `templates/employee-repo/` to
    `<workspace>/bot-<slug>` on the computer that will run it, fill in `AGENTS.md` and `bot.yaml`,
    commit, push, and record the repository link on the bot. Leave its sending at Never in Tico and
    add no routines yet.
@@ -793,7 +779,7 @@ Use `tico tool add <bot> <service> --can <verbs> --dry-run` to validate an entry
 ### Templates over MCP
 
 `tico_bot_create` with `template` uses the Team default model. Starter templates build directly on
-their assigned Computer, like Add from template in the app; other templates queue Agent Ops and return
+their assigned Computer; other templates queue Agent Ops and return
 `setup_task_id` to watch with `tico_task_show`. Generated tasks carry the human requester's rights.
 `description` preserves the requested scope and limits; `instructions` overrides the template Instructions,
 and `title_prefix` prefixes a generated setup task. New bots report to their requester unless `reports_to`
@@ -801,7 +787,7 @@ is supplied. Leave `slug` out: Tico picks a free one from `name` (else the templ
 reserved slugs, and returns it. Restore an archived bot only when asked.
 Use `build: false` to register only the record,
 for example when building it yourself on a Computer. Agent Ops defaults to record-only registration.
-An empty model in Add from template also inherits the Team default; choose one in Settings > Agents > Defaults
+An empty model on a new bot also inherits the Team default; choose one in Settings > Agents > Defaults
 if none is saved. `tico_template_list` includes Setup questions, first-routine output and draft-only status,
 and the example result. Unknown templates are refused before creating a record. To correct an existing
 record, update its `template` through the definition API or `tico_bot_update`; this changes metadata,

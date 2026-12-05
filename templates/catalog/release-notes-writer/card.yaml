@@ -2,6 +2,9 @@ template: release-notes-writer
 slug: release-notes-writer
 name: "Release Notes Writer"
 required: false
+# Offered nowhere. Kept because the release train loads software/rollout.py (scripts/release_train.py),
+# and a bot already built from it keeps its card.
+retired: true
 bootstrap: false
 group: engineering
 pack: engineering

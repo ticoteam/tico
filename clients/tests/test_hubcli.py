@@ -1546,20 +1546,10 @@ class _Me:
         return {"actor": "bot:ops"}
 
 
-def test_org_models_reaches_its_tool_and_is_not_renamed(monkeypatch, capsys):
-    """`tico org models` is not renamed to `tico team show` (only bare `tico org` is) and reaches tico_org_models."""
-    from clients import remotecli
-    from clients.hubtools import BY_NAME
-
-    sent = []
-    monkeypatch.setitem(BY_NAME["tico_org_models"], "fn", lambda api, args: sent.append(args) or {"models": []})
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: _Me())
-    monkeypatch.setenv("HUB_API_URL", "https://synthetic.invalid/api/v2")
-    for argv in (["org", "models"], ["org", "order", "ops"], ["org", "reports-to", "bot:ops", "human:ana"]):
+def test_org_subcommands_are_not_renamed():
+    """Only bare `tico org` is renamed to `tico team show`; its subcommands are not."""
+    for argv in (["org", "order", "ops"], ["org", "reports-to", "bot:ops", "human:ana"]):
         assert hubcli.rename_argv(argv) == (argv, None)
-    assert hubcli.main(["org", "models"]) == 0
-    assert len(sent) == 1
-    assert "is now" not in capsys.readouterr().err
 
 
 def test_chat_send_runs_message_send_with_a_notice(monkeypatch):

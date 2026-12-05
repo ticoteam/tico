@@ -53,40 +53,15 @@ export interface SetupNames {
   team_domain: string;
   website: string;
 }
-export interface SetupTeam {
-  team: string;
-  on: boolean;
-  locked?: boolean;
-}
-/** One person the setup file names (backend/company_import.py `apply`): `email` only when the visitor typed it on the
-    setup page (format 0.4), `invited_at` once Invite sent theirs. */
-export interface FilePerson {
-  id: string;
-  name: string;
-  title?: string;
-  email?: string;
-  person?: string;
-  invited_at?: string | null;
-}
-/** What a setup file left (backend/company_import.py `apply`). `drafts` (format 0.4): how many of the file's drafts
-    wait on the owner in Needs you, were approved, skipped, or had no agent. `tools` (format 0.5): the tools the visitor
-    named, for setup to offer connecting. */
-export interface FileImport {
-  fingerprint: string;
-  people?: FilePerson[];
-  drafts?: { waiting?: number; approved?: number; skipped?: number; unowned?: number };
-  tools?: { id: string; name: string }[];
-}
 export interface SetupRecord {
   names: SetupNames;
-  answers: Record<string, unknown> & { first_job?: string; teams_off?: string[] };
+  answers: Record<string, unknown>;
   selected: Record<string, unknown>;
   completed: string | null;
   needed: boolean;
-  /** A setup file made the company; its owner still goes live here (backend/onboarding.py `needed`). */
+  /** A setup file made the company (an install from before setup files were retired); its owner still goes live here
+      (backend/onboarding.py `needed`). */
   live_owed?: boolean;
-  company_import?: FileImport | null;
-  default_chart?: SetupTeam[];
 }
 
 const SETUP = ['setup'] as const;
@@ -100,44 +75,25 @@ export const setupQuery = queryOptions({
 /** A PUT replaces names, answers and choices whole, so each save sends the record as held with its change. */
 const draftOf = (r: SetupRecord) => ({ names: r.names, answers: r.answers, selected: r.selected });
 
-/** The people from the setup file who have an email and no invite yet: Tico offers to invite them. */
-export const invitees = (record: SetupRecord | undefined): FilePerson[] =>
-  (record?.company_import?.people ?? []).filter((p) => !!p.email?.trim() && !p.invited_at);
-
-/** Invite one person the setup file names, with the email they gave (backend/invites.py sends Tico's sign-in mail). */
-export async function inviteFromFile(person: FilePerson): Promise<void> {
-  const record = await api.post<SetupRecord>(
-    `/api/v2/setup/company/people/${encodeURIComponent(person.id)}/invite`,
-    { email: person.email ?? '' },
-  );
-  queryClient.setQueryData(SETUP, record);
-}
-
 /**
- * The owner's finish. A company a setup file made already has its team: the server only marks it live, and its bots
- * are pinged for the setup questions they still have. A company set up here gets the chart setup offers first (every
- * seat Recruiting) and the owner's "Set up my company." to Tico in the same write; Tico then sets the rest up with
- * the owner in its chat, so no bot is pinged. Names, setup state and Tico change for the whole app, so they are read again.
+ * The owner's finish: the owner's "Set up my company." goes to Tico in the same write, and Tico sets the rest up with the
+ * owner in its chat. Names, setup state and Tico change for the whole app, so they are read again.
  */
-export async function finishSetup(): Promise<{ fromFile: boolean }> {
+export async function finishSetup(): Promise<void> {
   const record = await queryClient.fetchQuery(setupQuery);
-  const fromFile = !!record.company_import;
   // A finish whose answer was lost already completed it: the starting team is saved once.
   if (!record.completed) {
     // No seat starts on a guess: Tico asks what winning looks like first, then hires for it (its set-up-the-company skill).
-    const teams_off = (record.default_chart ?? []).filter((t) => !t.on && !t.locked).map((t) => t.team);
-    const next: SetupRecord = { ...record, answers: { ...record.answers, departments: [], briefings: {}, first_job: 'none', teams_off }, selected: {} };
+    const next: SetupRecord = { ...record, selected: {} };
     await write<SetupRecord>({
       key: SETUP,
       optimistic: () => next,
       send: (idem) => api.put<SetupRecord>('/api/v2/setup', draftOf(next), { idempotencyKey: idem }),
     });
   }
-  // One set up here hands the rest to Tico in the same write (backend/onboarding.py `complete`, hand_off): a reload or a
-  // lost answer cannot leave it live with no one asked.
-  await api.post('/api/v2/setup/complete', fromFile ? {} : { hand_off: true });
-  // A ping that fails leaves the bots to ask on their own.
-  if (fromFile) await operation('POST /api/v2/flow/ping', { body: { scope: 'setup' } }).catch(() => undefined);
+  // The hand-off is in the finish's own write (backend/onboarding.py `complete`, hand_off): a reload or a lost answer
+  // cannot leave it live with no one asked.
+  await api.post('/api/v2/setup/complete', { hand_off: true });
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: SETUP }),
     queryClient.invalidateQueries({ queryKey: configQuery.queryKey }),
@@ -146,7 +102,6 @@ export async function finishSetup(): Promise<{ fromFile: boolean }> {
     queryClient.invalidateQueries({ queryKey: ['tico'] }),
     queryClient.invalidateQueries({ queryKey: ticoRoomQuery.queryKey }),
   ]);
-  return { fromFile };
 }
 
 export type KeyKind = 'anthropic_key' | 'openai_key';

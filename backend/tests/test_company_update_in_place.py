@@ -23,14 +23,12 @@ from fastapi.testclient import TestClient
 
 from backend import cloud_access, migrations
 from backend.app import create_app
-from backend.company_file import starter
 from backend.execution import AWAKE_SETTLE
 from backend.observability import Observability
 from backend.store import H
 from backend.tests.helpers.cloud_access import signals
 from backend.tests.helpers.cloud_machines import FakeHQ
 from backend.tests.helpers.fresh_install import OWNER_EMAIL, settings_for, signed_in
-from backend.tests.helpers.template_renames import CHARTS, employees_file
 from backend.tests.helpers.upgrade import FIXTURES
 from clients.environments import seed_registry
 
@@ -302,13 +300,11 @@ class Company:
         self.db = tmp_path / "hub.db"
         with gzip.open(FIXTURES / f"company-{release}.sqlite.gz") as source, open(self.db, "wb") as target:
             shutil.copyfileobj(source, target)
-        # A hosted server keeps its registry files and the company file HQ gave it across an update.
+        # A hosted server keeps its registry files across an update.
         seed_registry(
             tmp_path, "Owner", OWNER_EMAIL, {"company_name": "Acme", "app_name": "Tico", "assistant_name": "Assistant"}
         )
         self.settings = settings_for(tmp_path, hosted="own", enabled_providers=("anthropic", "openai"))
-        self.settings.company_file_data = starter.pack(employees_file(CHARTS["hotmic"]), starter.MAX_PACKED)
-        self.settings.company_file_configured = True
         self.before = seen(self.db)
         self.expected = updated(intended(self.before))  # what the update may change on purpose
         # What the person had waiting on the last release, as its own page listed it.
@@ -348,9 +344,9 @@ class Company:
             assert needs.status_code == 200, needs.text
             tasks = api.get("/api/v2/tasks", headers=signed_in())
             assert tasks.status_code == 200, "The task list does not load after the update: " + tasks.text[:300]
-            setup = api.get("/api/v2/setup", headers=signed_in()).json()
+            setup = api.get("/api/v2/setup", headers=signed_in())
+            assert setup.status_code == 200, "Setup does not load after the update: " + setup.text[:300]
         assert not self.failed, f"Start jobs failed on the updated company (captured, never shown): {self.failed}"
-        assert setup["company_import_failed"] is None, setup["company_import_failed"]
         tasks = self.after()["tasks"]
         titles = {
             tasks[item["task_id"]]["title"] if item.get("task_id") else f"{item['kind']}: {item['line']}"

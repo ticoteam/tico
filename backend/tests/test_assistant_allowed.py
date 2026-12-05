@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import app_view, assistant, team_build
+from backend import app_view, assistant
 from backend.auth import Identity, delegated_unconfirmed
 from backend.modules.channels.mail import letters
 from backend.store import Problem
@@ -49,8 +49,6 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/bots/ops/budget", {"daily": 100}, "card"),
         ("PUT", "/api/v2/usage/limits", {"daily": 100}, "card"),
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
-        ("POST", "/api/v2/seats/s1/hire", {"template": "researcher"}, "card"),
-        ("POST", "/api/v2/team-build/hire", {"team": "Ops", "picks": []}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin.
@@ -181,8 +179,6 @@ def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
     assert assistant.valid_operation("POST", "/api/v2/postal/orders", None, "assistant")
     assert assistant.valid_operation("POST", "/api/v2/bots/ops/budget", None, "assistant")
     assert not assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
-    assert assistant.valid_operation("POST", "/api/v2/seats/s1/hire", None, "assistant")
-    assert assistant.valid_operation("POST", "/api/v2/team-build/hire", None, "assistant")
 
 
 def test_a_key_card_is_canceled_on_the_turn(api):
@@ -230,38 +226,14 @@ def test_the_letters_admin_reads_refuse_the_assistants_turn(api):
         assert api.get(path, headers=headers()).status_code == 200, path
 
 
-def test_a_hire_the_assistant_puts_on_a_card_runs_on_the_persons_click(api):
-    from backend.tests.helpers.api import post
-    from backend.tests.helpers.recruiting import providers
-
-    providers(api, "anthropic", "openai")
-    seat = post(api, "seats", {"title": "Support lead", "reports_to": "assistant"})
-    template = post(api, f"seats/{seat['id']}/recruit", {})["candidates"][0]["template"]
-    _, attempt = assistant_turn(api, "ana-test", "Hire a support lead")
-    path = f"/api/v2/seats/{seat['id']}/hire"
-    asked = api.post(
-        path, json={"template": template}, headers={**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
-    )
-    assert asked.status_code == 403 and asked.json()["error"]["code"] == "confirm_required", asked.text
-    operation = {"summary": "Hire a support lead", "method": "POST", "path": path, "body": {"template": template}}
-    action = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
-    assert action["status"] == "pending"
-    done = post(api, f"assistant/actions/{action['id']}/confirm", {}, token="ana-test")["action"]
-    assert done["status"] == "done" and done["result"]["status_code"] == 200, done["result"]
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT filled_by FROM seats WHERE id=?", (seat["id"],)).fetchone()[0]
-
-
 def test_moved_guards_refuse_agent_ops_until_the_person_confirms(api):
     auth = api.app.state.auth
     lent = Identity("human:ana", "owner", via="botops")
     assert delegated_unconfirmed(lent) and not delegated_unconfirmed(replace(lent, confirmed=True))
-    for guard in (team_build._may_build, lambda who: letters.require_admin(auth, who)):
-        with pytest.raises(Problem) as refused:
-            guard(lent)
-        assert refused.value.status == 403
-        guard(replace(lent, confirmed=True))  # the person's own click on its Confirm card
-    team_build._may_build(Identity("human:ana", "owner", via="assistant"))  # met `allowed` at the door
+    with pytest.raises(Problem) as refused:
+        letters.require_admin(auth, lent)
+    assert refused.value.status == 403
+    letters.require_admin(auth, replace(lent, confirmed=True))  # the person's own click on its Confirm card
     with pytest.raises(Problem):  # Letters out's GETs never meet `allowed`: its guard refuses the turn itself
         letters.require_admin(auth, Identity("human:ana", "owner", via="assistant"))
 

@@ -87,7 +87,7 @@ team on localhost with no setup ([docs/demo.md](docs/demo.md)).
 | [docs/meetings.md](docs/meetings.md) | Meetings and call transcripts |
 | [docs/creating-bots.md](docs/creating-bots.md), [docs/onboarding.md](docs/onboarding.md) | Creating bots and finishing setup |
 | [docs/connect-tools.md](docs/connect-tools.md) | Connect common tools (Jira, Confluence, Linear, PostHog, Sentry, GitHub): a vendor's MCP server if it takes an API token, else a REST skill |
-| [docs/starter-bots.md](docs/starter-bots.md) | The 124 role templates by group, their card fields and what a good bot looks like |
+| [docs/starter-bots.md](docs/starter-bots.md) | Bot templates: the card fields, what a starter does and what a good bot looks like |
 | [docs/software-factory.md](docs/software-factory.md) | The software factory: Tico's recommended roles and models for building software with bots |
 | [docs/onboarding-guide.md](docs/onboarding-guide.md) | Picking your first bots, writing good instructions, what needs your OK, and reviewing a bot's first week |
 | [docs/environments.md](docs/environments.md) | Sign-in options, environments, profiles, removal |
@@ -115,8 +115,8 @@ is one team; several can run side by side on one Mac.
 
 For the shortest trial, use Docker above. For a native development setup, follow [Environments](docs/environments.md)
 and [register a Mac computer](docs/install.md#mac). Open the app, complete **Finish setup**, join the
-computer and sign in to your model provider. All four built-in repositories are created automatically. Each other role waits as a Recruiting seat; a bot is created only
-when you recruit one, and it is parked in **Needs setup** until you open it and press **Start onboarding**; then follow [Your first result](docs/install.md#your-first-result).
+computer and sign in to your model provider. All four built-in repositories are created automatically. Add every other teammate on the team chart: a person, or a
+bot made from scratch with its name, role and instructions; then follow [Your first result](docs/install.md#your-first-result).
 Bots can allow [branches](docs/creating-bots.md#branches): personal tasks and chats on your computer, following the original's instructions and repository. Independent copies keep using `tico bot copy`.
 
 See [Setup reference](docs/onboarding.md) for the wizard's saved fields and [Creating bots](docs/creating-bots.md) for custom bots.
@@ -159,9 +159,9 @@ repository holds `AGENTS.md`, playbooks, knowledge and memory; the server holds 
 effort, assignment and tasks. The runner looks for the checkout at
 `<workspace>/bot-<slug>` (an older `emp-<slug>` folder keeps working) unless the registration's `repos` map says otherwise.
 
-A new bot starts from a template, `templates/catalog/<template>/`. Use **Settings > Bots > Add from template**, or ask
-Agent Ops to build a bot from your brief. A starter is created parked in **Needs setup**; its computer materializes the repository,
-and **Set up** starts its first conversation. For other templates, Agent Ops builds the repository and reports when it is ready.
+A new bot is made from scratch: **Team → + → New agent** with its name and role, or ask Agent Ops to build a bot from your
+brief. The built-in bots start from their templates in `templates/catalog/<template>/`; their computer materializes the
+repository. For a bot made from scratch, Agent Ops builds the repository and reports when it is ready.
 Read [Creating bots](docs/creating-bots.md) for Instructions, Tools, Routines and the first week. One rule belongs here: **the bot's repository
 link is stored on the bot in Settings**, not in a configuration file. It may be a bare name, an
 `owner/name` pair, or an https URL; a bare name is completed by the environment's GitHub owner.

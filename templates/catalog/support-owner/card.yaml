@@ -2,6 +2,9 @@ template: support-owner
 slug: support-owner
 name: "Support Owner"
 required: false
+# Offered nowhere. Kept because Tico HQ's support intake runs its watchers (backend/modules/support/support_triage.py),
+# and a bot already built from it keeps its card.
+retired: true
 bootstrap: false
 group: success
 pack: support

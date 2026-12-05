@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 
-from backend import company_file as C
 from setup import cli, dns, verify
 from setup.tests import fakes
 from setup.tests.fakes import CaptureIO
@@ -383,17 +382,6 @@ class Route53:
         return {"ChangeInfo": {"Id": "/change/C1", "Status": "PENDING"}}
 
 
-@pytest.fixture
-def chart(tmp_path):
-    from backend.tests.helpers.company_file import chart
-
-    draft = chart(3)
-    draft["company"].update(name="Acme", about="We make things.")
-    path = tmp_path / "tico.company.yaml"
-    path.write_text(C.to_yaml(draft))
-    return path
-
-
 @pytest.fixture(autouse=True)
 def steady(monkeypatch):
     """The same secrets and ids every run, so the recorded arguments compare."""
@@ -403,8 +391,8 @@ def steady(monkeypatch):
     monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=next(n)))
     # gzip's header is the interpreter's, not setup's: Python 3.15 made level 6 the default (XFL byte 0, was 2 at 9) and
     # the OS byte is whatever its zlib build writes (19 for the macOS Python this was recorded with, 255 for python.org
-    # builds). The starter plan's S3 key is the sha256 of its gzip and user data inlines gzipped scripts, so pin both
-    # to the recording's: level 9 when the caller names none, OS byte 19. The compressed data itself is unchanged.
+    # builds). User data inlines gzipped scripts, so pin both to the recording's: level 9 when the caller names none,
+    # OS byte 19. The compressed data itself is unchanged.
     real_compress = gzip.compress
 
     def compress(data, compresslevel=9, *, mtime=None):
@@ -474,13 +462,13 @@ RUNNER = [
 ]
 
 
-def calls(chart, flag=()) -> dict[str, list]:
+def calls(flag=()) -> dict[str, list]:
     log: list = []
     d = world(log)
     out: dict[str, list] = {}
     steps = {
-        "install": [*INSTALL, "--company-file", str(chart)],
-        "rerun": [*INSTALL, "--company-file", str(chart)],
+        "install": INSTALL,
+        "rerun": INSTALL,
         "runner": RUNNER,
         "backup-storage": ["backup-storage", "--domain", DOMAIN, "--aws-region", REGION],
         "destroy": ["destroy", "--domain", DOMAIN, "--dns", "--yes"],
@@ -495,10 +483,10 @@ def calls(chart, flag=()) -> dict[str, list]:
 
 
 @pytest.mark.parametrize("flag", [(), ("--asset-prefix", "tico")], ids=["no flag", "--asset-prefix tico"])
-def test_the_default_prefix_makes_exactly_the_calls_it_made_before_asset_prefix(chart, flag):
+def test_the_default_prefix_makes_exactly_the_calls_it_made_before_asset_prefix(flag):
     if flag and os.environ.get("TICO_GOLDEN_WRITE"):
         pytest.skip("the no-flag run records it")
-    got = calls(chart, flag)
+    got = calls(flag)
     if os.environ.get("TICO_GOLDEN_WRITE"):
         here = {"setup_digest": setup_digest(SETUP)}
         Path(os.environ["TICO_GOLDEN_WRITE"]).write_text(json.dumps({"_recorded_on": here, **got}, indent=1) + "\n")

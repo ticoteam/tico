@@ -2598,15 +2598,3 @@ def ensure_private(conn: "sqlite3.Connection") -> list[str]:
     one every start runs, so the factories keep their order (Corporate after the others). Returns the private ids it
     made."""
     return [pid for pid in ensure_presets(conn) if pid in more.PRIVATE]
-
-
-def from_preset(conn: "sqlite3.Connection") -> list[str]:
-    """The pipelines a company has only because every company of its kind gets them: presets nobody changed that hold
-    no task. `company_import.new_company` passes over them."""
-    return [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT p.id FROM pipelines p WHERE p.preset IS NOT NULL AND p.settings_version=1 "
-            "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.pipeline_id = p.id)"
-        ).fetchall()
-    ]

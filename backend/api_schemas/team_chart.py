@@ -89,71 +89,6 @@ SCHEMAS.update(
             },
             required=["id", "kind", "stage", "title", "description", "reports_to", "can_edit"],
         ),
-        "SeatDrafted": obj(
-            {"description": "s", "source": {"enum": ["catalog", "model", "none"]}}, required=["description", "source"]
-        ),
-        "SeatNeed": obj(
-            {"tool": "s", "label": "s", "required": "b", "state": {"enum": ["connected", "on_hire", "not_set"]}},
-            required=["tool", "label", "required", "state"],
-        ),
-        "SeatCandidate": obj(
-            {
-                "template": "s",
-                "name": "s",
-                "icon": "s",
-                "department": "s",
-                "department_id": "s",
-                "line": "s",
-                "summary": "s",
-                "tags": items({"type": "string"}),
-                "owns": items({"type": "string"}),
-                "never": items({"type": "string"}),
-                "onboarding": items({"type": "string"}),
-                "prerequisites": items(ref("SeatNeed")),
-                "match": {"enum": ["strong", "good", ""]},
-                "source": {"enum": ["template"]},
-                "starter": "b",
-                "model": "s",
-                "model_name": "s",
-                "effort": "s",
-            },
-            required=[
-                "template",
-                "name",
-                "icon",
-                "department",
-                "line",
-                "tags",
-                "owns",
-                "prerequisites",
-                "match",
-                "source",
-                "model",
-                "model_name",
-            ],
-        ),
-        "SeatCandidates": obj(
-            {
-                "seat": ref("SeatDetail"),
-                "candidates": items(ref("SeatCandidate")),
-                "models": items(obj({"id": "s", "name": "s", "provider": "s"}, required=["id", "name"])),
-            },
-            required=["seat", "candidates", "models"],
-        ),
-        "SeatHired": obj(
-            {
-                "slug": "s",
-                "name": "s",
-                "seat": "s",
-                "stage": {"enum": ["onboarding"]},
-                "reports_to": "s",
-                "template": "s",
-                "model": "s",
-                "setup_task_id": "n",
-                "note": "n",
-            },
-            required=["slug", "seat", "stage", "reports_to", "template"],
-        ),
         "Audience": obj(
             {
                 "everyone": "b",
@@ -213,12 +148,6 @@ SCHEMAS.update(
                 "teams": "o",
             }
         ),
-        "OrgModelSeat": obj({"team": "s", "template": "s", "title": "s"}, required=["team", "template"]),
-        "OrgModel": obj(
-            {"model": "s", "name": "s", "about": "s", "seats": items(ref("OrgModelSeat"))},
-            required=["model", "name", "about", "seats"],
-        ),
-        "OrgModels": obj({"models": items(ref("OrgModel"))}, required=["models"]),
         "SeatBatch": obj({"seats": items(ref("Seat"))}, required=["seats"]),
         # Cloud agents (backend/cloud_agents.py): a seat asks Tico's team to connect an agent it does not connect yet.
         "CloudAgent": obj(

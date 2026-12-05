@@ -39,9 +39,6 @@ def server(tmp_path, monkeypatch, param: str, aws_exit: int = 0):
     )
     (root / "pull-env.sh").chmod(0o755)
     script = remote.rerun_script(
-        compose=None,
-        compose_url="",
-        plan=False,
         env_param=("/tico/example/env", "us-west-2"),
         env_keys=["TICO_DOMAIN", "TICO_AUTH_PROXY", "TICO_TAG"],
     )

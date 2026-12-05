@@ -57,7 +57,6 @@ from .execution import (
     reset_bot_sessions,
 )
 from .onboarding import AGENT_OPS, Onboarding
-from .recruit import Recruiter
 from . import names as actor_names
 from . import api_routing, deps
 from . import settings_catalog
@@ -137,7 +136,6 @@ def create_app(settings=None):
     execution = Execution(store, auth)
     settings_admin = SettingsAdmin(store, auth, execution, MODEL_BY_ID, reset_bot_sessions)
     onboarding = Onboarding(store, auth, settings_admin, execution, MODEL_BY_ID)
-    recruiter = Recruiter(store, auth, settings)
     execution.runner_enrolled = onboarding.on_runner_enrolled
 
     lifespan = _lifespan(
@@ -163,7 +161,6 @@ def create_app(settings=None):
         execution,
         settings_admin,
         onboarding,
-        recruiter,
         telemetry,
         census,
         recorder,
@@ -173,7 +170,7 @@ def create_app(settings=None):
 
 
 def _configure_app(
-    app, settings, store, auth, execution, settings_admin, onboarding, recruiter, telemetry, census, recorder, flight
+    app, settings, store, auth, execution, settings_admin, onboarding, telemetry, census, recorder, flight
 ):
     assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal = (
         _install_request_guard(
@@ -261,7 +258,6 @@ def _configure_app(
     api_routing.include(app, access_routes.people_router)
 
     api_routing.include(app, access_routes.router)
-    account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
     api_routing.include(app, account_routes.router)
     api_routing.include(app, oidc.router)
     owner_link.wire(app)
@@ -503,18 +499,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         cloud_access.current(store)  # a lock kept from before the restart holds from the first request
         workers.job("auth_warm", auth.warm)  # Cloudflare's keys, before anyone signs in
         workers.job("vault_start", _vault_start, store, app.state.vault.cipher)
-        # The company file stays before serving: on a first start the first page shows the company it makes, and the
-        # owner's first answer must not race it; on any later start it is a quick check.
-        if settings.company_file_configured or settings.company_file_data:
-            # A file that can't be applied is kept for the owner to see.
-            from . import company_import
-
-            company_import.start(onboarding, store, telemetry)
-        else:
-            # The file setting was removed: a failure kept from it no longer describes this install.
-            from . import company_import
-
-            company_import.forget(store)
         # Finance on every install (backend/modules/finance/finance/setup.py): idempotent, after the migrations, one short transaction.
         try:
             from . import area_hooks
@@ -1346,8 +1330,6 @@ def _install_request_guard(
                     if captured
                     else 20_000_000
                     if docs_import or upload and request.state.identity.role in ("human", "owner")
-                    else 16_100_000  # a company file of up to 4,000,000 characters (models.OnboardingCompanyFile)
-                    if request.url.path in ("/api/v2/setup/company/preview", "/api/v2/setup/company/import")
                     else 14_200_000  # a website tool's upload, 10 MB in base64 (backend/browser_commands.py)
                     if request.url.path == "/api/v2/browser/commands"
                     else 20_100_000  # a website tool's download, from the computer
@@ -2837,9 +2819,6 @@ def _install_features(
     from . import groups
 
     api_routing.include(app, groups.router)
-    from .team_build import router as team_build_router
-
-    api_routing.include(app, team_build_router)
     from . import report_order
 
     api_routing.include(app, report_order.router)

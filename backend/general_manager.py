@@ -3,7 +3,7 @@
 It is the manager of the General pipeline, so a General task's Monitors (the Stuck check, backend/stage_rule_timers.py)
 tell it when one stalls, and the engine hands it one with no assignee. Its rights on a task are narrow
 (`H.general_manager_acts`): notes, a move and a reassignment within the owner's department (`same_department`). A
-department is one of the org chart's fixed departments (templates/groups.yaml), a group inside one counting as it; an
+department is one of the org chart's fixed departments (backend/task_rules.py), a group inside one counting as it; an
 owner in none is in "Company"."""
 
 from dataclasses import dataclass
@@ -37,12 +37,12 @@ class Chart:
     """Which department an actor is in, read from the roster and the bot configs once."""
 
     def __init__(self, c):
-        from . import groups, people, recruit_rank
+        from . import groups, people, task_rules
 
         self.people = people
         self.roster = groups._roster(c)
         self.configs = groups._configs(c)
-        self.allowed = set(recruit_rank.DEPARTMENT_IDS)
+        self.allowed = set(task_rules.DEPARTMENT_IDS)
         self.cache = {}
 
     def of(self, actor):

@@ -4,39 +4,34 @@ name, tag, path, policy or bucket says tico, names on the server itself (/opt/ti
 in strict mode (setup/owned.py): it acts only on what it proves is this install's."""
 
 import gzip
-import hashlib
 import json
 import re
 
 import pytest
 
-from backend import company_file as C
-from backend.tests.helpers.company_file import chart
 from setup import aws, backup, dns, owned, remote, route53, runner_setup, signin, state, wizard
 from setup.settings import Settings
 from setup.ui import MissingInput
 from setup.tests import fakes
 from setup.tests.fakes import FakeRoute53, aws_clients
-from setup.tests.helpers.plan_bucket import ClientError
 from setup.tests.helpers.wizard import BASE, go, secret_env  # noqa: F401 (secret_env: autouse)
 
 ACCOUNT = "123456789012"
 
 
-def etag(body: bytes) -> str:
-    """As S3 gives a single-part upload: the MD5 of its bytes, whatever its metadata or when it was written."""
-    return f'"{hashlib.md5(body).hexdigest()}"'
+class ClientError(Exception):
+    """As botocore raises it, carrying AWS's error code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
 
 
 class S3:
-    """Every S3 call, recorded; a bucket exists once it is created. Objects too, as S3 keeps them: a put with
-    IfNoneMatch="*" fails where one exists (S3's conditional write); an ETag is a function of the bytes alone, so the same
-    bytes written again keep it; in a bucket with versioning on, each put is a new VersionId and a delete naming one
-    removes only that version; a delete with IfMatch fails unless the current ETag is that one."""
+    """Every S3 call, recorded; a bucket exists once it is created."""
 
     def __init__(self):
-        self.calls, self.tagsets, self.objects, self.puts = [], {}, {}, 0
-        self.versioned, self.versions = set(), {}  # versions: (bucket, key) -> older versions still kept
+        self.calls, self.tagsets, self.versioned = [], {}, set()
 
     def _rec(self, name, kw):
         self.calls.append((name, kw))
@@ -58,49 +53,10 @@ class S3:
         self._rec("get_bucket_tagging", kw)
         return {"TagSet": self.tagsets[kw["Bucket"]]}
 
-    def put_object(self, **kw):
-        self._rec("put_object", kw)
-        at = (kw["Bucket"], kw["Key"])
-        if kw.get("IfNoneMatch") == "*" and at in self.objects:
-            raise ClientError("PreconditionFailed")
-        self.puts += 1
-        obj = {"Body": kw["Body"], "Metadata": kw.get("Metadata", {}), "ETag": etag(kw["Body"])}
-        if kw["Bucket"] in self.versioned:
-            obj["VersionId"] = f"v{self.puts}"
-            if at in self.objects:
-                self.versions.setdefault(at, []).append(self.objects[at])
-        self.objects[at] = obj
-        return {k: obj[k] for k in ("ETag", "VersionId") if k in obj}
-
     def put_bucket_versioning(self, **kw):
         self._rec("put_bucket_versioning", kw)
         if kw["VersioningConfiguration"]["Status"] == "Enabled":
             self.versioned.add(kw["Bucket"])
-
-    def head_object(self, **kw):
-        self._rec("head_object", kw)
-        at = (kw["Bucket"], kw["Key"])
-        rows = [self.objects[at]] if at in self.objects else []
-        rows += self.versions.get(at, [])
-        o = next((r for r in rows if not kw.get("VersionId") or r.get("VersionId") == kw["VersionId"]), None)
-        if o is None:
-            raise ClientError("404")
-        return {k: o[k] for k in ("ETag", "Metadata", "VersionId") if k in o}
-
-    def delete_object(self, **kw):
-        self._rec("delete_object", kw)
-        at = (kw["Bucket"], kw["Key"])
-        if kw.get("IfMatch") and (at not in self.objects or self.objects[at]["ETag"] != kw["IfMatch"]):
-            raise ClientError("PreconditionFailed")
-        if kw.get("VersionId"):
-            if (self.objects.get(at) or {}).get("VersionId") == kw["VersionId"]:
-                self.objects.pop(at)
-                if self.versions.get(at):
-                    self.objects[at] = self.versions[at].pop()
-            else:
-                self.versions[at] = [v for v in self.versions.get(at, []) if v.get("VersionId") != kw["VersionId"]]
-            return
-        self.objects.pop(at, None)
 
     def __getattr__(self, name):
         return lambda **kw: self._rec(name, kw)
@@ -382,8 +338,8 @@ def test_the_prefix_is_checked_and_a_saved_one_wins():
 def test_the_longest_names_fit_every_aws_limit(prefix):
     n, name, domain = aws.Names(prefix), "n" * 39 + "9", "x" * 60 + ".example.com"
     bucket_re = re.compile(r"(?!xn--|sthree-)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")  # this setup never uses dots
-    for b in (n.backup_bucket(domain, ACCOUNT), n.plan_bucket("f" * 32)):
-        assert bucket_re.fullmatch(b) and "--" not in b, b
+    b = n.backup_bucket(domain, ACCOUNT)
+    assert bucket_re.fullmatch(b) and "--" not in b, b
     iam_re = re.compile(r"[\w+=,.@-]{1,64}")
     for iam_name in (n.resource(name), n.backup_user(name), n.role_policy, n.backup_policy):
         assert iam_re.fullmatch(iam_name), iam_name
@@ -396,7 +352,7 @@ def test_the_longest_names_fit_every_aws_limit(prefix):
 
 
 def test_hub_server_names_tags_and_policies():
-    p = hub_plan(plan_bucket="hub-setup-plans-abc")
+    p = hub_plan()
     d, ec2, iam, ssm = deployed(p)
     named = HUB_OURS + [{"Key": "Name", "Value": "hub-hotmic"}]
     (sg,) = ec2.called("create_security_group")
@@ -410,7 +366,6 @@ def test_hub_server_names_tags_and_policies():
     assert inline["PolicyName"] == "hub-env"
     assert [s["Resource"] for s in json.loads(inline["PolicyDocument"])["Statement"]] == [
         f"arn:aws:ssm:us-west-2:{ACCOUNT}:parameter/hub/hotmic/env",
-        "arn:aws:s3:::hub-setup-plans-abc/plans/hotmic/*",
     ]
     assert iam.called("create_instance_profile") == [{"InstanceProfileName": "hub-hotmic", "Tags": HUB_OURS}]
     assert ssm.called("put_parameter")[0]["Name"] == d.param_name == "/hub/hotmic/env"
@@ -700,10 +655,6 @@ def hub_world():
 
 
 def hub_args(tmp_path, *extra):
-    path = tmp_path / "plan.yaml"
-    draft = chart(5)
-    draft["company"]["name"] = "HotMic"
-    path.write_text(C.to_yaml(draft))
     return [
         "--non-interactive",
         "--yes",
@@ -721,8 +672,6 @@ def hub_args(tmp_path, *extra):
         "cid.apps.googleusercontent.com",
         "--owner-email",
         "me@hotmicapp.com",
-        "--company-file",
-        str(path),
         *extra,
     ]
 
@@ -776,7 +725,6 @@ def test_a_hub_install_sends_no_tico_in_any_aws_name_tag_path_policy_or_bucket(t
         "put_bucket_policy",
         "create_user",
         "put_user_policy",
-        "put_object",
         "change_resource_record_sets",
         "send_command",
         "terminate_instances",
@@ -795,7 +743,6 @@ def test_a_hub_install_sends_no_tico_in_any_aws_name_tag_path_policy_or_bucket(t
     assert "--name /hub/hotmic/env " in user_data and "/tico/hotmic" not in user_data
     install = state.load(DOMAIN)[0]["install_id"]  # buckets under another prefix end in the install id
     assert f"TICO_BACKUP_URL=s3://hub-backup-hub-hotmicapp-com-{install}/hub" in user_data
-    assert re.search(rf"TICO_COMPANY_FILE_S3=s3://hub-setup-plans-{install}/plans/hotmic/[0-9a-f]{{64}}", user_data)
 
 
 def test_later_runs_read_the_saved_prefix_and_refuse_another(tmp_path):
@@ -1065,18 +1012,6 @@ def test_a_route53_record_setup_did_not_make_is_refused_and_changed_by_hand(tmp_
     assert len(r53.called("change_resource_record_sets")) == before
 
 
-def test_strict_mode_uploads_the_plan_only_to_a_bucket_it_recorded_making(tmp_path):
-    # Codex review 5, case 10: an install tag on a --plan-bucket is not proof that setup made it. Strict mode refuses a
-    # --plan-bucket before any AWS write; leave it out and setup makes (and records) its own.
-    d, ec2, iam, ssm, s3, log = hub_world()
-    s3.tagsets["prod-assets"] = PRODUCTION
-    code, out = go(
-        hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic", "--plan-bucket", "prod-assets"), deps=d
-    )
-    assert code == 2 and "--plan-bucket" in out and "prod-assets" in out, out
-    assert [n for n, _ in log if not n.startswith(READS)] == []
-
-
 def test_an_alias_or_cname_at_the_hostname_is_refused_too(tmp_path):
     for existing in (
         {"Name": f"{DOMAIN}.", "Type": "A", "AliasTarget": {"DNSName": "lb.example.", "HostedZoneId": "Z2"}},
@@ -1253,28 +1188,17 @@ def test_a_bucket_that_appears_between_the_read_and_the_create_is_never_adopted(
         assert [n for n, _ in s3.calls] == ["head_bucket", "create_bucket", "get_bucket_tagging"]
 
 
-def test_an_untagged_bucket_is_never_adopted():
-    # Codex review 3, case 4: someone else's untagged bucket of the name was adopted and retagged. Strict mode's buckets
-    # are tagged in the create call, so none of setup's is untagged.
-    s3 = S3()
-    s3.tagsets["hub-setup-plans-x"] = []
-    with pytest.raises((MissingInput, SystemExit), match="refusing to reuse"):
-        strict_dep(hub_plan(region="us-east-1", plan_bucket="hub-setup-plans-x"), None, None, None).ensure_plan_bucket(
-            s3, "us-east-1"
-        )
-    assert not s3.called("put_bucket_tagging") and not s3.called("create_bucket")
-
-
 def test_a_boto3_too_old_to_tag_a_bucket_at_creation_stops_before_making_one():
     class ParamValidationError(Exception):
         pass
 
-    s3 = S3()
+    s3, iam = S3(), IAM()
     s3.create_bucket = lambda **kw: (_ for _ in ()).throw(ParamValidationError("Unknown parameter Tags"))
-    p = hub_plan(plan_bucket="hub-setup-plans-x")
     with pytest.raises(SystemExit, match="pip install -U boto3"):
-        strict_dep(p, None, None, None).ensure_plan_bucket(s3, "us-west-2")
-    assert "hub-setup-plans-x" not in s3.tagsets
+        owned.create_s3(
+            s3, iam, domain="tico.example.com", region="us-west-2", account_id=ACCOUNT, name="acme", names=HUB
+        )
+    assert not s3.tagsets and not iam.called("create_user")
 
 
 def saved_install(domain="x.example.com", prefix="hub", **extra):
@@ -1491,43 +1415,6 @@ def test_a_new_hub_installs_buckets_end_in_its_install_id_and_an_existing_name_i
         assert not s3.called("create_bucket") and not [n for n, _ in iam.calls if not n.startswith(READS)]
 
 
-def test_the_plan_goes_only_to_a_bucket_setup_recorded_making_and_its_objects_are_never_overwritten():
-    # Codex review 3, case 8 and review 5, case 10: owned by the account, or tagged for this install, is not enough when
-    # the account holds production's buckets; an object at the plan's key was overwritten, then deleted.
-    install, saved = "0123456789abcdef", []
-    p = aws.plan_aws(
-        domain="a.example",
-        front_door="caddy",
-        region="us-east-1",
-        name="acme",
-        plan_bucket="hub-setup-plans-x",
-        prefix="hub",
-        install_id=install,
-    )
-    d = strict_dep(p, None, None, None, ids={}, save=lambda: saved.append(dict(d.ids)))
-    s3 = S3()
-    s3.tagsets["hub-setup-plans-x"] = d.n.tags("acme")  # tagged for this install, but setup never recorded making it
-    with pytest.raises(MissingInput, match="--plan-bucket hub-setup-plans-x"):
-        d.verify_plan_bucket(s3)
-    key = "plans/acme/" + "a" * 64
-    with pytest.raises(MissingInput):
-        d.put_plan(s3, key, "ours")
-    assert not s3.called("put_object") and not s3.called("delete_object")
-    d.ids["plan_bucket"] = "hub-setup-plans-x"  # the one it recorded making
-    theirs = {"Body": b"production's", "Metadata": {}, "ETag": '"theirs"'}
-    s3.objects[("hub-setup-plans-x", key)] = theirs
-    with pytest.raises(MissingInput, match="did not record writing it"):
-        d.put_plan(s3, key, "ours")
-    assert s3.objects[("hub-setup-plans-x", key)] == theirs and d.delete_plan(s3, key)
-    assert s3.objects[("hub-setup-plans-x", key)] == theirs and not s3.called("delete_object")
-    # Its own: written only where nothing is, recorded, and only then deleted; a retry of a lost response is its own.
-    other = "plans/acme/" + "b" * 64
-    d.put_plan(s3, other, "ours")
-    assert {k: saved[-1]["plan_object"][k] for k in ("key", "etag")} == {"key": other, "etag": etag(b"ours")}
-    d.put_plan(s3, other, "ours")
-    assert d.delete_plan(s3, other) == "" and ("hub-setup-plans-x", other) not in s3.objects
-
-
 def test_a_create_whose_answer_was_lost_is_known_for_its_own_on_the_retry_and_destroyed(tmp_path):
     # Codex review 3, case 12: Route 53 applied the CREATE but its answer never came back, and the retry left the record
     # unowned, so destroy --dns left it behind. The CREATE is journalled before it is sent.
@@ -1715,7 +1602,6 @@ class Lost(Exception):
 STOPS = [
     "create_bucket",
     "put_public_access_block",
-    "put_bucket_ownership_controls",
     "put_bucket_encryption",
     "put_bucket_lifecycle_configuration",
     "put_bucket_versioning",
@@ -1723,7 +1609,6 @@ STOPS = [
     "create_user",
     "put_user_policy",
     "create_access_key",
-    "put_object",
     "create_security_group",
     "authorize_security_group_ingress",
     "allocate_address",
@@ -1737,7 +1622,6 @@ STOPS = [
     "associate_address",
     "change_resource_record_sets",
     "send_command",
-    "delete_object",
 ]
 
 
@@ -1783,10 +1667,7 @@ def test_a_hub_install_in_us_east_1_stopped_anywhere_finishes_on_a_plain_retry_a
         code, out = go(argv, deps=d)
     except Lost:  # some steps let the error end the run as it is (a traceback, as on main)
         code, out = None, ""
-    # The plan's delete comes last, after the server works: a lost answer there is reported, not a failed install.
-    assert fired == [stop] and (code != 0 or stop == "delete_object" and "Could not delete the starter plan" in out), (
-        out
-    )
+    assert fired == [stop] and code != 0, out
     code, out = go(argv, deps=d)
     if stop == "change_resource_record_sets":  # review 5, case 7: the one stop a person settles, by --confirm-dns
         assert code == 2 and f"--confirm-dns {DOMAIN}" in out, out
@@ -1816,7 +1697,7 @@ def test_lost_cut_short_or_edited_state_never_adopts_or_deletes_what_carries_the
     argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
     assert go(argv, deps=d)[0] == 0
     good = state.load(DOMAIN)[0]
-    kinds = ("instance", "eip", "sg", "role", "profile", "param", "plan_bucket", "backup_bucket", "backup_user")
+    kinds = ("instance", "eip", "sg", "role", "profile", "param", "backup_bucket", "backup_user")
     assert set(kinds) <= set(good["aws_ids"]) and not good["aws_ids"].get("intents")
 
     def writes():
@@ -1835,7 +1716,7 @@ def test_lost_cut_short_or_edited_state_never_adopts_or_deletes_what_carries_the
         )
         code, out = go(rerun, deps=d)
         assert code == 2 and "never recorded making it" in out and "Check it by hand" in out, (kind, out)
-        if kind not in ("plan_bucket", "backup_bucket", "backup_user"):  # destroy leaves the buckets and user alone
+        if kind not in ("backup_bucket", "backup_user"):  # destroy leaves the bucket and user alone
             code, out = go(destroy, deps=d)
             assert code == 2 and "nothing was deleted" in out, (kind, out)
         assert len(writes()) == before, (kind, writes()[before:])
@@ -2081,74 +1962,6 @@ def test_an_instance_profile_role_or_backup_user_is_read_again_right_before_each
                 s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="acme", names=HUB, ids={}
             )
         assert not iam.called("delete_access_key") and not iam.called("create_access_key")
-
-
-def test_the_plan_bucket_and_object_are_proved_before_each_write_and_a_lost_put_is_known_by_its_hash():
-    # Codex review 4: the plan bucket was proved once, then configured, written to and deleted from without a fresh
-    # read; a lost put_object answer left the re-run refusing its own object; delete_plan deleted whatever was at the
-    # key. Now: the bucket (tags and recorded name, or the explicit install tag) is read before each write; the put is
-    # journalled (key and sha256) first and carries the hash in its metadata, so a 412 on the re-run is accepted only for
-    # this install's own bytes; and the delete happens only while the object's ETag is the one recorded.
-    install = "0123456789abcdef"
-    names = aws.Names("hub", install)
-    p = aws.plan_aws(
-        domain="a.example",
-        front_door="caddy",
-        region="us-east-1",
-        name="acme",
-        prefix="hub",
-        install_id=install,
-        plan_bucket="hub-plans-x",
-    )
-    ours = names.tags("acme")
-    for write in ("put_public_access_block", "put_bucket_ownership_controls", "put_bucket_encryption"):
-        s3 = S3()
-        real_hook = getattr(s3, write)
-
-        def retag(*, s3=s3, real_hook=real_hook, **kw):
-            real_hook(**kw)
-            s3.tagsets["hub-plans-x"] = PRODUCTION  # deleted and made again by someone else, in this account
-
-        setattr(s3, write, retag)
-        d = strict_dep(p, None, None, None, ids={})
-        with pytest.raises(MissingInput, match="hub-plans-x"):
-            d.ensure_plan_bucket(s3, "us-east-1")
-        assert not s3.called("put_bucket_lifecycle_configuration"), write
-    s3, saved = S3(), []
-    d = strict_dep(p, None, None, None, ids={}, save=lambda: saved.append(json.loads(json.dumps(d.ids))))
-    d.ensure_plan_bucket(s3, "us-east-1")
-    key = "plans/acme/" + "c" * 64
-    real_put = s3.put_object
-
-    def lost(**kw):
-        real_put(**kw)
-        raise ConnectionError("read timeout")
-
-    s3.put_object = lost
-    with pytest.raises(ConnectionError):
-        d.put_plan(s3, key, "ours")
-    assert saved[-1]["intents"]["plan_object"]["key"] == key  # journalled before the put
-    s3.put_object = real_put
-    again = strict_dep(p, None, None, None, ids=json.loads(json.dumps(saved[-1])))
-    again.ensure_plan_bucket(s3, "us-east-1")
-    again.put_plan(s3, key, "ours")  # 412: its own bytes, known by the hash in the object's metadata
-    assert {k: again.ids["plan_object"][k] for k in ("key", "etag")} == {"key": key, "etag": etag(b"ours")}
-    s3.objects[("hub-plans-x", key)]["ETag"] = '"replaced"'  # written over since (by someone else)
-    assert again.delete_plan(s3, key) and ("hub-plans-x", key) in s3.objects
-    s3.objects[("hub-plans-x", key)]["ETag"] = etag(b"ours")
-    s3.tagsets["hub-plans-x"] = PRODUCTION
-    assert again.delete_plan(s3, key) and ("hub-plans-x", key) in s3.objects
-    with pytest.raises(MissingInput, match="hub-plans-x"):
-        again.put_plan(s3, key, "ours")
-    s3.tagsets["hub-plans-x"] = ours
-    assert again.delete_plan(s3, key) == "" and ("hub-plans-x", key) not in s3.objects
-    other = "plans/acme/" + "d" * 64  # someone else's bytes at a key this install journalled
-    third = strict_dep(
-        p, None, None, None, ids={**again.ids, "intents": {"plan_object": {"key": other, "sha256": "e" * 64}}}
-    )
-    s3.objects[("hub-plans-x", other)] = {"Body": b"x", "Metadata": {"sha256": "f" * 64}, "ETag": '"x"'}
-    with pytest.raises(MissingInput, match="did not record writing it"):
-        third.put_plan(s3, other, "ours")
 
 
 def test_iam_reads_right_after_a_create_wait_out_iam_lag_and_a_lost_launch_answer_makes_no_second_server():
@@ -2516,40 +2329,6 @@ def test_only_an_access_key_this_install_recorded_making_is_ever_deleted():
         assert ids["backup_keys"] == [k for k in recorded_keys if k != gone] + [new]
 
 
-def test_the_plan_object_is_deleted_only_by_its_recorded_version_or_a_delete_conditional_on_its_etag():
-    # Codex review 5, case 9: the plan object was read (HEAD), then deleted unconditionally, so one replaced in between
-    # was deleted; and the fake's new ETag per put hid that the same bytes written again keep their ETag. In a bucket
-    # with versioning on, exactly the recorded version is deleted; with it off, the delete carries IfMatch.
-    p = hub_plan(domain=DOMAIN, plan_bucket="hub-plans-x")
-    key = "plans/hotmic/" + "c" * 64
-    for versioned, body in ((False, b"someone else's"), (True, b"ours")):
-        s3 = S3()
-        d = strict_dep(p, None, None, None, ids={})
-        d.ensure_plan_bucket(s3, "us-west-2")
-        if versioned:
-            s3.put_bucket_versioning(Bucket="hub-plans-x", VersioningConfiguration={"Status": "Enabled"})
-        d.put_plan(s3, key, "ours")
-        assert d.ids["plan_object"]["etag"] == etag(b"ours")
-        assert ("version_id" in d.ids["plan_object"]) == versioned
-        real = s3.delete_object
-
-        def replaced_first(s3=s3, real=real, body=body, **kw):
-            # Written over in the instant before the delete arrives (versioned: the same bytes, so the same ETag).
-            s3.delete_object = real
-            s3.put_object(Bucket="hub-plans-x", Key=key, Body=body, Metadata={"owner": "production"})
-            real(**kw)
-
-        s3.delete_object = replaced_first
-        result = d.delete_plan(s3, key)
-        now = s3.objects.get(("hub-plans-x", key))
-        assert now is not None and now["Metadata"] == {"owner": "production"}, (versioned, result)
-        if versioned:
-            assert result == "" and s3.called("delete_object")[-1]["VersionId"] == d.ids["plan_object"]["version_id"]
-            assert not s3.versions.get(("hub-plans-x", key))  # this install's own version is gone
-        else:
-            assert result == "ChangedSinceWritten" and s3.called("delete_object")[-1]["IfMatch"] == etag(b"ours")
-
-
 def test_an_elastic_ip_is_released_only_when_a_fresh_read_shows_it_associated_with_nothing():
     # Codex review 5, case 4: an address associated with a network interface (no InstanceId) passed the check, and
     # ReleaseAddress in a default VPC disassociates it on its own. Right before the release, a read by its allocation id
@@ -2883,44 +2662,6 @@ def test_every_recorded_resource_is_read_by_its_id_and_a_gone_one_is_never_made_
         assert snap[key] == ids[key] and len(s3.called("create_bucket")) == 1 and len(iam.called("create_user")) == 1
         s3.tagsets.update(keep[0])
         iam.users.update(keep[1])
-
-
-def test_a_plan_upload_retry_never_replaces_its_recorded_version_or_adopts_an_object_that_was_already_there():
-    # Codex review 6, part 1, case 9: another writer put a version v2 with identical bytes and matching sha256 metadata;
-    # the re-run's put got 412, HEAD showed v2, and setup recorded v2 over its own v1, so cleanup then deleted the other
-    # writer's version. And an intent written by this very call made an object already at the key look like its own.
-    p = hub_plan(domain=DOMAIN, plan_bucket="hub-plans-x")
-    key = "plans/hotmic/" + hashlib.sha256(b"ours").hexdigest()
-    s3, ids = S3(), {}
-    d = strict_dep(p, None, None, None, ids=ids)
-    d.ensure_plan_bucket(s3, "us-west-2")
-    s3.put_bucket_versioning(Bucket="hub-plans-x", VersioningConfiguration={"Status": "Enabled"})
-    d.put_plan(s3, key, "ours")
-    v1 = ids["plan_object"]["version_id"]
-    meta = dict(s3.objects[("hub-plans-x", key)]["Metadata"])
-    s3.put_object(Bucket="hub-plans-x", Key=key, Body=b"ours", Metadata=meta)  # v2: the same bytes and metadata
-    with pytest.raises(MissingInput, match="refusing"):
-        strict_dep(p, None, None, None, ids=ids).put_plan(s3, key, "ours")
-    assert ids["plan_object"]["version_id"] == v1  # the recorded evidence is kept
-    assert d.delete_plan(s3, key) == "" and s3.called("delete_object")[-1]["VersionId"] == v1
-    assert s3.objects[("hub-plans-x", key)]["Metadata"] == meta  # the other writer's version stays
-
-    # An object already at the key, with this install's bytes and even its sha256 and install metadata: never adopted
-    # by an intent this call wrote, and the intent is closed (S3's 412 proves this put wrote nothing).
-    for versioned in (False, True):
-        s3, ids = S3(), {}
-        d = strict_dep(p, None, None, None, ids=ids)
-        d.ensure_plan_bucket(s3, "us-west-2")
-        if versioned:
-            s3.put_bucket_versioning(Bucket="hub-plans-x", VersioningConfiguration={"Status": "Enabled"})
-        there = {"install": INSTALL, "sha256": hashlib.sha256(b"ours").hexdigest()}
-        s3.put_object(Bucket="hub-plans-x", Key=key, Body=b"ours", Metadata=there)
-        with pytest.raises(MissingInput, match="did not record writing it"):
-            d.put_plan(s3, key, "ours")
-        assert "plan_object" not in ids and not (ids.get("intents") or {}).get("plan_object"), versioned
-        with pytest.raises(MissingInput, match="did not record writing it"):  # nor on a re-run
-            strict_dep(p, None, None, None, ids=ids).put_plan(s3, key, "ours")
-        assert d.delete_plan(s3, key) == "NotWrittenByThisInstall" and ("hub-plans-x", key) in s3.objects
 
 
 def test_every_command_that_changes_a_strict_install_must_name_its_prefix_again(tmp_path, monkeypatch):

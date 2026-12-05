@@ -55,26 +55,6 @@ a local server, with no Open link.
 
 ## Quick start on your own computer
 
-To use a team selected in the org-chart picker, export `tico.company.yaml` and pass it to the setup wizard:
-
-```
-python3 -m pip install PyYAML
-python3 -m setup --company-file ./tico.company.yaml
-```
-
-Choose this server, an existing SSH server, or AWS; the wizard configures the usual sign-in, DNS and HTTPS.
-The same flag works with the non-interactive cloud setup. The company YAML file and its normalized plan must each
-fit within 512 KiB (524,288 bytes). Setup refuses larger files or plans before provisioning. It validates the file, uses its
-company name, and carries the normalized plan privately to the server. On first startup the app creates the selected
-AI employees and reporting lines, adds its built-in roles once, and leaves employees marked **later** paused.
-It preserves the plan across retries and refuses to replace an existing company. Charts up to 300 seats fit. AWS setup creates a private, encrypted bucket in
-your account, with public access blocked and a one-day expiry rule. It copies the plan to the server and deletes the
-bucket's copy once the app reads it. SSH and local setup write the plan to a private file, checking its checksum before
-starting Tico. The chart stays out of the server's environment and AWS Parameter Store size limit.
-See [Finish setup](onboarding.md) for file support and choices saved for later. You can also install without
-`--company-file`, then on the first Welcome step in Tico, under **Already chose your team?**, choose the file in
-**Company YAML file** and click **Use this team**.
-
 Nothing to set up first: no domain, no DNS, no sign-in provider. Tico runs on this computer only, at
 `http://127.0.0.1:8765`, and you sign in as the owner with a token kept on this computer. Add a domain and sign-in
 later, when other people need in. It takes about two minutes and needs Docker: on a Mac or a Windows PC, open Docker Desktop
@@ -91,7 +71,6 @@ run `sudo apt-get install -y curl` first. That installs the newest release; to p
 Files go to `/opt/tico` on Linux (it uses `sudo`) and to `~/tico` on a Mac (no `sudo`); `--dir` changes it. Port 8765 is the default; use `--port 8877` if it is occupied. By hand, set `TICO_PORT=8877` in `.env`.
 The public, runner and MCP addresses follow this port. `TICO_PUBLIC_URL` and `TICO_RUNNER_URL` override their defaults.
 To prefill Finish setup, add `--owner-name "Ana" --team-name "Acme"` to the local installer command; `--company` remains an alias.
-To start with a team exported from tico.team/setup, add `--company-file ~/tico.company.yaml`: the installer packs it with the server's own code and the team loads on the first start (with `--recommended` too).
 
 It prints a reusable private owner sign-in link. Keep it private: anyone with the link on this computer can sign in as you.
 Recover the token any time with `docker compose exec server cat /data/local-owner.token` in the install directory.
@@ -103,13 +82,12 @@ Open the link in your browser: the app opens on **Finish setup**. Then:
    to run; until then each bot says "Add an AI provider", and **Settings > Providers** adds it.
    With a gateway key from Tico, the [Tico AI Gateway](ai-gateway.md) card there adds the Tico picks (level, Fast, version).
    With no provider yet, the Bets step needs one bet and one line under **What we won't do**; any short sentence works.
-2. **Name the team**, say what it does, and pick its groups. A few bots are suggested for each group. For the first result
-   below, pick **Marketing** and keep **Content Owner** (`content-owner`) checked; untick the other suggestions if you want only it.
+2. **Name the team** and say what it does.
 3. **Add computer**: choose *A Linux or cloud server (Docker)*, press **Add computer**, and run the line it shows on this computer.
    It joins the server's own Docker network, so it needs no domain, and the computer shows online in a few seconds.
 4. **Create my team.** Eleven built-in bots are created automatically: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager,
-   Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner. Each other role you picked waits as a Recruiting seat;
-   recruiting one creates a bot in **Needs setup** until you talk to it.
+   Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner. Every other teammate is
+   added on the team chart.
 5. **Sign in to your models.** For either Claude and ChatGPT subscription choice, sign in to each model subscription you chose:
    Claude Code and Codex (ChatGPT through Codex). One signed-in model is enough for the first result; Health lists the others
    until you sign in. **Tico Gateway only** needs no model sign-in. In **Settings > Computers**, wait for each
@@ -124,7 +102,7 @@ The Computer step shows sign-in commands for your provider choice ([Finish setup
 
 ### Your first result
 
-One bot, one fictional input, one reviewed draft: **Content Owner** writes a short blog post about a made-up product, a
+One bot, one fictional input, one reviewed draft: **Content Writer** writes a short blog post about a made-up product, a
 person reviews it, and the person who asked closes the task. [Demo mode](demo.md) does not run bots, so do this on an install
 like the one above.
 
@@ -138,12 +116,10 @@ a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No 
    With no spending limit set (the default) there is no cap. A bot that reaches an hourly, daily, weekly or monthly limit (its own, its group's or the team's) takes no new work
    ("Paused: over its daily limit") until the period turns over or someone raises it; a run already in progress finishes.
    Runs on a ChatGPT or Claude sign-in count toward a limit too, unless you turn off **Count subscription runs**.
-2. **Hire Content Owner.** On the team chart, open each seat and press **Hire** on its template, in any order. A seat hired
-   before its manager reports to the nearest hired manager above it until that manager is hired, then moves under it. On
-   Content Owner's page, press **Start onboarding**. Paste the [sample answers](#sample-answers-for-content-marketer)
-   and answer anything else it asks. It posts a first draft in the same DM, labelled "First draft, not yet reviewed".
-   Outbound sending stays off until you turn it on for that bot.
-3. **Give it one task.** On **Tasks**, press **+** (New task) and assign Content Owner: “Draft a 200-word blog post introducing our example app to project teams from these facts:
+2. **Add Content Writer.** **Team → + → New agent**: name it **Content Writer**, role "Drafts the team's blog posts", and
+   pick the joined computer. Open its DM and paste the [sample brief](#sample-brief-for-content-writer). Outbound sending
+   stays off until you turn it on for that bot.
+3. **Give it one task.** On **Tasks**, press **+** (New task) and assign Content Writer: “Draft a 200-word blog post introducing our example app to project teams from these facts:
    our example app keeps tasks and meeting notes together; readers can try it locally; use a plain, friendly voice and invent
    no claims. Return a draft on this task.”
 4. **Review the draft.** When it finishes, the bot marks the task **Done** with a note, and the draft file (`post.md`, from its
@@ -154,13 +130,14 @@ a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No 
 Success: a draft file on the task, read by a person, and a task its requester closed, with the computer online and no blocking
 Health issue.
 
-**Next: meeting notes.** Once this works, add **Project Coordinator** (`project-coordinator`, in **Operations**, or **Settings > Bots >
-Add from template**), add a fictional transcript with **Meetings > Log a meeting (the notes icon) > Paste** ([Meetings](meetings.md)), and ask it for a
+**Next: meeting notes.** Once this works, add a **Project Coordinator** the same way, add a fictional transcript with **Meetings > Log a meeting (the notes icon) > Paste** ([Meetings](meetings.md)), and ask it for a
 summary with decisions and action items. Close that task the same way.
 
-### Sample answers for Content Owner
+<a id="sample-answers-for-content-marketer"></a>
 
-Paste this into its Setup DM (or replace it with your own facts):
+### Sample brief for Content Writer
+
+Paste this into its DM (or replace it with your own facts):
 
 > Our readers are project teams; the next step is to try our example app locally. Plan a weekly blog post and a short
 > social version; keep both as drafts for me. Two voice examples: “Keep the next task beside the meeting notes.” and

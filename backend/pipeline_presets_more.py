@@ -109,8 +109,8 @@ def _pipeline(
     }
 
 
-# Jev reads the page's text: a link's target is not in it, and the thing that goes live is its copy or a picture of it
-# (playbooks/build-a-bet.md). The lines say what Jev can see and that watching and worked-once are both "worked": with
+# Jev reads the page's text: a link's target is not in it, and the thing that goes live is its copy or a picture of it.
+# The lines say what Jev can see and that watching and worked-once are both "worked": with
 # "as it will look", "links" and the tags unexplained, a good ad page scored 0.71 to 0.82 and a good watching page 0.33
 # to 0.45 (Nov 11).
 # The brand line is one a new company can meet on day one: with no brand card published there is nothing to check
