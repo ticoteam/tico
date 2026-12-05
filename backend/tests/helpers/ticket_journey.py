@@ -1,5 +1,5 @@
-"""A ticket's whole journey on the default company (test_ticket_journey.py): the company as setup makes it, its seat
-bots live on one computer, and hands for a person and for each bot.
+"""A ticket's whole journey (test_ticket_journey.py) with the Features teammates live on one computer, and hands
+for a person and for each bot.
 
 Nothing here stands in for Tico. A person acts through the API with their sign-in. A bot acts only inside a turn the
 computer claimed for it, with that turn's token, through the real `tico` CLI against a listening server (`Turn.cli`) or
@@ -14,37 +14,51 @@ import re
 import sys
 import uuid
 
+from backend import bot_settings as BS
 from backend import never_stuck, page_verdicts
 from backend import source_actions as SA
 from backend.item_sources import github as GS
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.fresh_install import machine, rows, signed_in
+from backend.tests.helpers.fresh_install import machine, planned_bot, queue_agent_ops_task, rows, signed_in
 from clients import hubcli
 
 REPO = "acme/app"
-SEATS = (
-    "product-manager",
-    "feature-owner",
-    "engineering-manager",
-    "reviewer-1",
-    "reviewer-2",
-    "qa-owner",
-    "release-owner",
-)
+FEATURES_TEAMS = {
+    "Product": (
+        ("product-manager", "product-manager", "human:owner"),
+        ("feature-owner", "feature-owner", "product-manager"),
+    ),
+    "Engineering": (
+        ("engineering-manager", "engineering-manager", "human:owner"),
+        ("reviewer-1", "reviewer", "engineering-manager"),
+        ("reviewer-2", "reviewer", "engineering-manager"),
+        ("qa-owner", "qa-owner", "engineering-manager"),
+        ("release-owner", "release-owner", "engineering-manager"),
+    ),
+}
 
 
 def _headers(token):
     return {"Authorization": "Bearer " + token, "Idempotency-Key": str(uuid.uuid4())}
 
 
-def default_company(environment, before=None):
-    """The default company as setup makes it (onboarding with no chart picked), with its computer. Returns the API
-    client and the computer's enrolment. `before(conn)` runs in a transaction before setup finishes."""
+def features_company(environment, preset):
+    """Set up the company with the teammates needed by its legacy Features pipeline."""
     api = environment()
-    if before:
-        with api.app.state.store.transaction() as c:
-            before(c)
+    roles = {}
+    for group, members in FEATURES_TEAMS.items():
+        slugs = []
+        for slug, role, manager in members:
+            roles[planned_bot(api, slug, reports_to=manager)] = role
+            slugs.append(slug)
+        made = api.post("/api/v2/groups", json={"name": group, "add": {"bots": slugs}}, headers=signed_in())
+        assert made.status_code == 200, made.text
+    with api.app.state.store.transaction() as c:
+        # Legacy Features resolves its stage owners from stored role names.
+        for bot, role in roles.items():
+            BS.update(c, bot, {"template": role})
+        preset(c)
     done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert done.status_code == 200, done.text
     return api, machine(api)
@@ -180,13 +194,13 @@ class Company:
 
     @property
     def owner(self):
-        """The slug of the feature owner the journey's tasks are given to: the default chart's first, found by its role
+        """The slug of the feature owner the journey's tasks are given to: the Features team's owner, found by its role
         (pipeline_seats.PRODUCT_OWNER), whatever the seat is called."""
         from backend import pipeline_seats as S
 
         with self.api.app.state.store.read() as c:
             actor = S.resolve(c)[S.PRODUCT_OWNER]
-        assert actor, "the default company has no feature owner"
+        assert actor, "the Features team has no feature owner"
         return self.slug_of(actor)
 
     def slug_of(self, actor):
@@ -255,17 +269,15 @@ class Company:
             self.report()
 
     def go_live(self):
-        """Agent Ops takes every seat bot live in its first run, with `tico bot go-live`, once the computer has their
-        repositories: what the "Set up" tasks of a new company ask of it."""
+        """Agent Ops takes the Features teammates live with the CLI from a claimed task."""
         self.report()
-        agent_ops = self.turn("agent-ops")
-        assert agent_ops, "Agent Ops has no run queued on a new company: nobody would take the seat bots live"
-        seats = self.rows(
-            "SELECT b.slug FROM bots b JOIN bot_settings s ON s.bot_id=b.id "
-            "WHERE json_extract(s.extra,'$.goes_live_on_setup')"
+        task = queue_agent_ops_task(
+            self.api, "Take the Features team live", "Start the teammates for the Features pipeline."
         )
-        for row in seats:
-            agent_ops.cli("bot", "go-live", row["slug"])
+        agent_ops = self.turn_on("agent-ops", task)
+        for members in FEATURES_TEAMS.values():
+            for slug, _, _ in members:
+                agent_ops.cli("bot", "go-live", slug)
         agent_ops.end()
         self.report()
         asleep = self.rows("SELECT slug FROM bots WHERE state NOT IN ('active','archived')")
