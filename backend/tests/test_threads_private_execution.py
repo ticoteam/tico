@@ -299,7 +299,7 @@ def test_a_private_run_writes_on_every_route_into_a_company_thread(api):
     assert timeline.status_code == 200 and "Shared" in timeline.text, timeline.text
 
 
-def test_a_private_run_files_private_subtasks_for_their_assignee_when_asked_or_public_ones(api):
+def test_a_private_run_files_subtasks_with_the_requested_privacy(api):
     row, attempt = private_run(api)
     ask = {"title": "Check the vendor terms", "body": "Read the terms and say what they cost."}
     # `private: true`: the assignee reads it, the rest of the company does not.
@@ -321,17 +321,28 @@ def test_a_private_run_files_private_subtasks_for_their_assignee_when_asked_or_p
     )
     assert plain.status_code == 200, plain.text
     assert plain.json()["task"]["private"] is False
-    # `private: false` files it company-visible, under the private task too.
-    for parent in ({}, {"parent": row["id"]}):
-        public = api.post(
-            "/api/v2/tasks",
-            json={"owner": "ana", **ask, "title": "Publish the price list", "private": False, **parent},
-            headers=headers(attempt["token"]),
-        )
-        assert public.status_code == 200, public.text
-        made = public.json()["task"]
-        assert made["private"] is False
-        assert api.get(f"/api/v2/tasks/{made['id']}", headers=headers("cara-test")).status_code == 200
+    public = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ana", **ask, "title": "Publish the price list", "private": False, "parent": row["id"]},
+        headers=headers(attempt["token"]),
+    )
+    assert public.status_code == 200, public.text
+    made = public.json()["task"]
+    assert made["private"] is False
+    assert api.get(f"/api/v2/tasks/{made['id']}", headers=headers("cara-test")).status_code == 200
+
+
+def test_a_private_run_files_a_public_standalone_task_when_asked(api):
+    _, attempt = private_run(api)
+    public = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ana", "title": "Publish the price list", "body": "Post the approved prices.", "private": False},
+        headers=headers(attempt["token"]),
+    )
+    assert public.status_code == 200, public.text
+    made = public.json()["task"]
+    assert made["private"] is False
+    assert api.get(f"/api/v2/tasks/{made['id']}", headers=headers("cara-test")).status_code == 200
 
 
 def test_a_non_reader_still_sees_neither_the_private_task_nor_its_thread(api):
