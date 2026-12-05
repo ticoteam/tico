@@ -2117,7 +2117,7 @@ export const libraryPageQuery = (id: string) =>
   });
 
 /** A page's address under `base`, with whatever filters the list it opened from carries (Pages' or Files'). */
-export function pageHref(search: { file?: string; v?: number; vs?: number }, base = '/library/pages') {
+export function pageHref(search: { file?: string; v?: number; vs?: number; [filter: string]: unknown }, base = '/library/pages') {
   const { file, v, vs, ...filters } = search;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
