@@ -361,9 +361,14 @@ def test_a_converted_bot_grant_becomes_an_exact_paid_by_key(environment):
             [(bot, box["runner_id"], H.now(), "human:owner") for bot in (mailer, writer)],
         )
         c.execute("DELETE FROM agent_subscriptions WHERE bot IN (?,?)", (mailer, writer))
+        had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
+        if not had_parent:
+            c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
         people = migration.active_people(c)
         migration.copy_bindings(c, people)
         migration.copy_key_grants(c, people)
+        if not had_parent:
+            c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
         providers = dict(c.execute("SELECT credential_id,id FROM model_subscriptions").fetchall())
     assert (
         call(api, "GET", "bots/mailer/subscriptions")["subscriptions"]["codex"]["subscription_id"] == providers[private]
