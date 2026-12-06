@@ -538,6 +538,8 @@ def _native_propose(
             raise Problem("validation", "Only a rule in force on this scope's pipeline is changed or retired", 422)
         if p.op == "update" and not fields:
             raise Problem("validation", "A stage rule update says what changes", 422)
+        if p.op == "update" and rule.get("stages") and "stages" in fields and not fields["stages"]:
+            raise Problem("validation", stage_rules_api.ON_A_STAGE, 422)  # as the native route refuses it
         made = (
             stage_rules.edit(c, who.actor, target, fields)
             if p.op == "update"

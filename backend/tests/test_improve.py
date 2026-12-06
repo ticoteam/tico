@@ -425,6 +425,7 @@ def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(a
     task(api, "Deal stuck", pipeline="sales")
     with api.app.state.store.transaction() as c:
         stage_rule(c, "sr-live")
+        c.execute("UPDATE stage_rules SET stages='[\"sales-qualify\"]' WHERE id='sr-live'")
     run_step(api)
     sales = scope_task(api, "pipeline", "sales")
     out = propose(
@@ -447,6 +448,13 @@ def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(a
             },
             {
                 "object": "stage_rule",
+                "op": "update",
+                "title": "Off its stage",
+                "target": "sr-live",
+                "change": {"stages": []},
+            },
+            {
+                "object": "stage_rule",
                 "op": "add",
                 "title": "All of Sales",
                 "change": {
@@ -460,8 +468,8 @@ def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(a
         ],
     )
     # A new rule names its stages, as on the native route.
-    assert [o["status"] for o in out] == ["refused", "refused", "refused"]
-    assert out[2]["reason"] == ON_A_STAGE
+    assert [o["status"] for o in out] == ["refused", "refused", "refused", "refused"]
+    assert out[2]["reason"] == out[3]["reason"] == ON_A_STAGE
     with api.app.state.store.read() as c:
         assert c.execute("SELECT COUNT(*) FROM stage_rules WHERE suggests='sr-live'").fetchone()[0] == 0
 
