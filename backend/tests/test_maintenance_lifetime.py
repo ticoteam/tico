@@ -6,6 +6,7 @@ Synthetic fixtures only: a fresh database per test, and the api fixture's people
 
 import dataclasses
 import threading
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from backend import lifespan_workers, migrations
 from backend import maintenance as M
 from backend.app import create_app
-from backend.store import StoreClosed
+from backend.store import Problem, StoreClosed
 from backend.tests.helpers.api import api_settings
 from backend.tests.helpers.api import get, headers  # noqa: F401  (fixtures and helpers)
 
@@ -105,13 +106,17 @@ def owned(api):
 
 
 def test_a_run_started_once_the_way_out_has_begun_does_not_start_and_is_finished_stopped(owned, monkeypatch):
+    """A scheduled run claimed before the stop and launched after it (Run now claims nothing once its lifespan's way out
+    has begun: test_a_run_now_accepted_by_a_lifespan_that_has_gone_claims_nothing)."""
     store, auth, runs = owned
     launched = []
     monkeypatch.setattr(M, "_execute", lambda *args, **kwargs: launched.append(args))
+    with store.transaction() as c:
+        run_id = M._insert(c, "schedule:test", "schedule", None, M.H.now())
     runs.stop()
-    run, started = M.run_now(store, auth, "human:ana")
-    assert started and launched == [] and runs.running() == []
-    done = M.get_run(store, run["id"])
+    M._start(store, auth, run_id, None, False)
+    assert launched == [] and runs.running() == []
+    done = M.get_run(store, run_id)
     assert (done["finished_at"] is not None, done["ok"], done["result"]) == (True, 0, "Stopped: ServerStopping")
     assert done["steps"] == []
 
@@ -265,4 +270,220 @@ def test_a_run_whose_last_step_was_in_progress_when_the_way_out_began_ends_stopp
     M._execute(store, auth, run_id, M.ORDER[0], stopping=stopping)
     done = M.get_run(store, run_id)
     assert [(step["step"], step["status"]) for step in done["steps"]] == [(M.ORDER[0], "ran")]
+    assert (done["ok"], done["result"]) == (0, "Stopped: ServerStopping")
+
+
+@pytest.mark.parametrize("released", ["in the next start's preflight", "once the next start owns its runs"])
+def test_a_run_now_held_after_its_claim_never_reaches_the_reopened_store_or_the_next_starts_owner(
+    tmp_path, monkeypatch, released
+):
+    """Run now belongs to the lifespan that accepted it (#6574). A request thread that loses the processor after its claim
+    and receipt commit, past the way out's deadline, and resumes while the next start opens the store: it launches its
+    run neither on a thread of its own nor into the next start's owner, and does not read the run back from the reopened
+    store. It answers 503, and its Idempotency-Key's receipt still names the run it claimed."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    claimed, release, done = threading.Event(), threading.Event(), threading.Event()
+    executed, outcome, caller = [], {}, {}
+    real_transaction = store.transaction
+
+    @contextmanager
+    def transaction(*args, **kwargs):
+        with real_transaction(*args, **kwargs) as c:
+            yield c
+        if threading.current_thread() is caller.get("thread") and not claimed.is_set():
+            claimed.set()  # the claim and its receipt have committed
+            assert release.wait(20), "released"
+
+    def manual():
+        try:
+            outcome["answer"] = M.run_now(store, auth, "human:ana", key="held")
+        except Problem as exc:
+            outcome["problem"] = (exc.status, exc.code)
+        except Exception as exc:
+            outcome["raised"] = type(exc).__name__
+        finally:
+            done.set()
+
+    monkeypatch.setattr(M, "_execute", lambda *args, **kwargs: executed.append(args))
+    monkeypatch.setattr(store, "transaction", transaction)
+    caller["thread"] = threading.Thread(target=manual, daemon=True)
+    caller["thread"].start()
+    assert claimed.wait(20), "the request claimed its run"
+    first.stop()  # the way out: its deadline passes with the request still held
+    M.release(store, first)
+    store.close()
+    second = None
+    try:
+        if released == "in the next start's preflight":
+            with migrations.read_only(store.settings.db_path):  # what the next start's preflight holds open
+                release.set()
+                assert done.wait(20)
+            store.initialize()
+            second = M.own(store)
+        else:
+            store.initialize()
+            second = M.own(store)
+            release.set()
+            assert done.wait(20)
+        assert executed == [] and second.running() == [], "the held request launched its run"
+        assert outcome == {"problem": (503, "unavailable")}
+        with store.read() as c:
+            (run_id,) = c.execute(
+                "SELECT maintenance_run_id FROM maintenance_requests WHERE request_key='held'"
+            ).fetchone()
+        again, started = M.run_now(store, auth, "human:ana", key="held")  # the receipt holds in the next start
+        assert (again["id"], started, again["steps"]) == (run_id, False, [])
+        assert executed == []
+        with store.transaction() as c:  # the next start writes
+            c.execute("UPDATE maintenance_steps SET enabled=enabled")
+    finally:
+        if second is not None:
+            M.release(store, second)
+        store.close()
+
+
+@pytest.mark.parametrize("held_in", ["the claim read", "the wait for the step's start write"])
+def test_a_step_not_yet_admitted_when_the_way_out_begins_does_not_start(owned, monkeypatch, held_in):
+    """A step is admitted by its start write (#6574). The way out beginning while the run's thread waits before that write,
+    in the read that checks the run is still its own or for the write lock, keeps the step from starting: no step row,
+    its handler never called, and the run ends "Stopped". A step admitted before the way out drains (the test above)."""
+    store, auth, runs = owned
+    key = M.ORDER[0]
+    invoked, holding, release = [], threading.Event(), threading.Event()
+    monkeypatch.setitem(M.LIVE, key, lambda c, ctx: invoked.append(ctx["run_id"]) or {"status": "ran"})
+    if held_in == "the claim read":
+        real_claimed = M._claimed
+
+        def claimed(store, run_id):
+            answer = real_claimed(store, run_id)
+            holding.set()
+            assert release.wait(20), "released"
+            return answer
+
+        monkeypatch.setattr(M, "_claimed", claimed)
+    else:
+        real_transaction, held = store.transaction, []
+
+        @contextmanager
+        def transaction(*args, **kwargs):
+            if threading.current_thread().name == "maintenance-run" and not held:
+                held.append(True)
+                holding.set()  # the run's thread is about to wait for the write lock of its step's start
+                assert release.wait(20), "released"
+            with real_transaction(*args, **kwargs) as c:
+                yield c
+
+        monkeypatch.setattr(store, "transaction", transaction)
+    run, started = M.run_now(store, auth, "human:ana", step=key)
+    assert started and holding.wait(20), "the run's thread is at its hold point"
+    runs.stop()
+    release.set()
+    assert all(ended.wait(20) for ended in runs.running())
+    done = M.get_run(store, run["id"])
+    assert invoked == [] and done["steps"] == [], "a step started after the way out began"
+    assert (done["ok"], done["result"]) == (0, "Stopped: ServerStopping")
+
+
+def test_run_now_takes_the_lifespan_that_accepted_the_request_from_its_lifespan_state(api, monkeypatch):
+    """The route passes Run now the owner in the request's lifespan state, which the server copies into each request as
+    it arrives (#6574): a request delayed before its handler runs still belongs to the lifespan that accepted it."""
+    seen = []
+    real_run_now = M.run_now
+
+    def run_now(*args, **kwargs):
+        seen.append(kwargs.get("runs"))
+        return real_run_now(*args, **kwargs)
+
+    monkeypatch.setattr(M, "run_now", run_now)
+    monkeypatch.setattr(M, "_execute", lambda *args, **kwargs: None)
+    newer = M.own(api.app.state.store)  # a newer owner, as Run now would pick by the time a delayed handler runs
+    try:
+        response = api.post("/api/v2/maintenance/run", json={}, headers=headers("ana-test"))
+    finally:
+        M.release(api.app.state.store, newer)
+    assert response.status_code == 200, response.text
+    assert seen == [api.app.state.maintenance] and seen[0] is not None
+
+
+@pytest.mark.parametrize(
+    "resumed", ["once the way out has begun", "in the next start's preflight", "once the next start owns its runs"]
+)
+def test_a_run_now_accepted_by_a_lifespan_that_has_gone_claims_nothing(tmp_path, monkeypatch, resumed):
+    """A request accepted by one lifespan (its owner taken as it arrived) whose handler reaches Run now only after that
+    lifespan's way out began, or after the next start reopened the store: nothing is claimed, no receipt written, nothing
+    launched into the next start's owner or onto a thread of its own. It answers 503, and the key is free to use again."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    accepted = M.own(store)  # the request arrived while this lifespan ran
+    executed, second = [], None
+    monkeypatch.setattr(M, "_execute", lambda *args, **kwargs: executed.append(args))
+    accepted.stop()
+
+    def late():
+        with pytest.raises(Problem) as refused:
+            M.run_now(store, auth, "human:ana", key="late", runs=accepted)
+        assert (refused.value.status, refused.value.code) == (503, "unavailable")
+
+    try:
+        if resumed == "once the way out has begun":
+            late()
+        else:
+            M.release(store, accepted)
+            store.close()
+            if resumed == "in the next start's preflight":
+                with migrations.read_only(store.settings.db_path):  # what the next start's preflight holds open
+                    late()
+                store.initialize()
+                second = M.own(store)
+            else:
+                store.initialize()
+                second = M.own(store)
+                late()
+        assert executed == [] and (second is None or second.running() == [])
+        with store.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM maintenance_runs").fetchone()[0] == 0, "a run was claimed"
+            assert c.execute("SELECT COUNT(*) FROM maintenance_requests").fetchone()[0] == 0, "a receipt was written"
+    finally:
+        if second is not None:
+            M.release(store, second)
+        M.release(store, accepted)
+        store.close()
+
+
+def test_a_step_admitted_just_before_the_way_out_runs_and_the_drain_waits_for_it(owned, monkeypatch):
+    """Admission is the stop check made inside the step's start write (#6574). The way out beginning right after that
+    check, before the row is written: the step was admitted, so it writes its row and runs once, its run stays among
+    those the way out's drain waits for until it ends, and the run ends "Stopped"."""
+    store, auth, runs = owned
+    key = M.ORDER[0]
+    invoked, running, finish, checked = [], threading.Event(), threading.Event(), threading.Event()
+
+    def step(c, ctx):
+        invoked.append(ctx["run_id"])
+        running.set()
+        assert finish.wait(20), "finished"
+        return {"status": "ran"}
+
+    class StopRightAfterTheCheck(threading.Event):
+        def is_set(self):
+            answer = super().is_set()
+            if threading.current_thread().name == "maintenance-run" and not checked.is_set():
+                checked.set()
+                runs.stop()  # the way out begins between the admission check and the start write
+            return answer
+
+    monkeypatch.setitem(M.LIVE, key, step)
+    monkeypatch.setattr(runs, "stopping", StopRightAfterTheCheck())
+    run, started = M.run_now(store, auth, "human:ana", step=key)
+    assert started and running.wait(20), "the admitted step runs"
+    pending = runs.running()
+    assert len(pending) == 1 and not pending[0].is_set(), "the drain waits for the admitted step"
+    finish.set()
+    assert pending[0].wait(20)
+    done = M.get_run(store, run["id"])
+    assert len(invoked) == 1 and [(s["step"], s["status"]) for s in done["steps"]] == [(key, "ran")]
     assert (done["ok"], done["result"]) == (0, "Stopped: ServerStopping")
