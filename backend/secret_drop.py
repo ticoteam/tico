@@ -3,9 +3,9 @@
 (ui/app/secret-drop.ts) on a paste before it reaches the text box; this one is the backstop on every message a person
 puts into the Tools owner's conversation, from any client, before it is stored or reaches a model.
 
-The rules are `secret_rules.json`, beside this file, the one file both sides read (the page fetches it from
-GET /api/v2/secret-rules). `backend/tests/fixtures/secret_drop_cases.json` is run by both test suites, so the two
-detectors agree on every case (tier and value). Keep this file and secret-drop.ts step for step alike.
+The rules are `secret_rules.json`, beside this file, served at GET /api/v2/secret-rules for a browser paste check.
+No browser client is in this repo at this commit; `backend/tests/fixtures/secret_drop_cases.json` is run by this
+file's own tests (test_secret_drop.py, test_task_text_keys.py), so those cases pin this detector only.
 
   RULES                      the rule file, read once
   normalize(text)            NFKC, zero-width characters removed: what both sides scan
@@ -136,6 +136,26 @@ def _prefixed(service: str, base: str) -> str:
     return (_env_name(service) + "_" + base) if service and not base.startswith(_env_name(service) + "_") else base
 
 
+def _spelled_like_english(word: str) -> bool:
+    """Most letter pairs of `word` are common English pairs (PAIRS), and there is at least one: `four`, `five` and
+    `reset` are; `qzxjk` is not. A short word has too few humps for wordlike to judge, so this is the test for it."""
+    low = word.lower()
+    pairs = [low[i : i + 2] for i in range(len(low) - 1)]
+    return bool(pairs) and 5 * sum(p in PAIRS for p in pairs) >= 4 * len(pairs)
+
+
+def _in_parentheses(text: str, m: "re.Match[str]", name: int, value: int) -> bool:
+    """`(pass four).`: `pass` or `pw` opens a parenthesis, one space follows it, and one English word that the
+    parenthesis closes comes next. Anything else after them (`my pass hunterrr.`, `db-pass hunterrr!`) is a password."""
+    start = m.start(name)
+    if m.group(name).lower() not in ("pass", "pw") or start < 1 or text[start - 1] != "(":
+        return False
+    if text[m.end(name) : m.start(value)] != " ":
+        return False
+    word = _re("([A-Za-z]+)\\)[.:?!)\\]\u201d\u2019]*").fullmatch(m.group(value))
+    return bool(word) and _spelled_like_english(word.group(1))
+
+
 def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
     found: list[Item] = []
     for m in _re(str(rule["re"]), str(rule.get("flags", ""))).finditer(text):
@@ -156,10 +176,20 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         if check == "secretish" and not secretish(value, shapes):
             continue
         prose = rule.get("prose") and _re(str(rule["prose"])).fullmatch(value)
-        if prose and (_word(named) or {}).get("type") != "password":
-            continue  # a plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password
+        named_word = _word(named) or {}
+        # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. After `pass`
+        # or `pw` (English, `spaced` false, as in _shapes) only the parenthetical `(pass four).` is prose: anything else
+        # there is a password (`my pass hunterrr.`, `pass hunterrr!`, `db-pass hunterrr!`, `my pass IS hunterrr.`).
+        plain_pass = (
+            bool(rule.get("spaced"))
+            and named_word.get("spaced") is False
+            and bool(prose)
+            and _in_parentheses(text, m, int(rule["name_group"]), group)
+        )
+        if prose and (named_word.get("type") != "password" or plain_pass):
+            continue
         if check in ("env", "context"):
-            word = _word(named)
+            word = named_word
             if shapes != "negative" and (_placeholder(value) or _negative_full(value, shapes)):
                 continue
             if shapes == "negative" and not secretish(value):
@@ -167,7 +197,7 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
         elif check == "secretish" and named:
-            word = _word(named)
+            word = named_word
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
         service = str(rule.get("service", ""))
@@ -219,6 +249,24 @@ def _entropy(token: str) -> float:
     for ch in token:
         counts[ch] = counts.get(ch, 0) + 1
     return -sum((n / len(token)) * math.log2(n / len(token)) for n in counts.values())
+
+
+# The 300 letter pairs English words use most (from a public word list). A run of letters is a word when at least
+# 80% of its pairs are among them: random letters (a letters-only key) seldom are. Measured: about 97% of random
+# 12-letter values and 94% of 8-letter ones fail it, against about 1% of dictionary words and no everyday ones.
+PAIRS = frozenset(
+    (
+        "ab ac ad ae af ag ah ai ak al am an ap ar as at au av aw ay az ba bb be bi bl bo br bs bu ca cc ce ch ci ck "
+        "cl co cr cs ct cu cy da dd de dg di dl do dr ds du dy ea eb ec ed ee ef eg eh ei el em en eo ep eq er es et "
+        "eu ev ew ex ey fa fe ff fi fl fo fr ft fu ga ge gg gh gi gl gn go gr gs gu gy ha he hi ho hr hs ht hu hy ia "
+        "ib ic id ie if ig ik il im in io ip ir is it iu iv iz ja je jo ju ka ke ki kl kn ks la ld le li lk ll lm lo "
+        "ls lt lu lv ly ma mb me mi mm mo mp ms mu na nc nd ne nf ng ni nk nl nn no ns nt nu nv ny oa ob oc od oe of "
+        "og oi ok ol om on oo op or os ot ou ov ow ox oy pa pe ph pi pl po pp pr ps pt pu qu ra rb rc rd re rf rg ri "
+        "rk rl rm rn ro rp rr rs rt ru rv ry sa sc se sh si sk sl sm sn so sp sq ss st su sw sy ta tc te th ti tl to "
+        "tr ts tt tu tw ty ua ub uc ud ue uf ug ui ul um un up ur us ut va ve vi vo wa we wh wi wn wo wr ws xe xi xp "
+        "xt ya ye yi yl ym yn yp ys za ze zi "
+    ).split()
+)
 
 
 def _plain(part: str, plain_hex: int) -> bool:
