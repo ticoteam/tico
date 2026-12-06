@@ -78,6 +78,7 @@ LIST_FILTERS = frozenset(
         "entity",
         "claimable",
         "rank",
+        "thread",
     }
 )
 # `on_behalf_of`, read by the Agent Ops middleware (above).
@@ -246,6 +247,9 @@ router = api_routing.router()
             "changed_after, counts or sort=priority (422)",
             "claimable": "The person's team work and public Support work with no assignee or an off assignee. "
             "Use a full read because team membership and availability can change independently of tasks",
+            "thread": "One of the caller's own Assistant threads, by id: only the tasks made from it "
+            "(`origin_thread_id`). `main`, or the Main thread's id (their oldest open Assistant chat), also keeps the "
+            "tasks made from no thread. Any other id answers 422 `thread`",
         },
     ),
 )
@@ -291,6 +295,7 @@ def tasks(
     entity: str | None = None,
     claimable: bool = False,
     rank: str | None = None,
+    thread: str | None = None,
 ):
     """Tasks this reader may read. `pipeline` (an id) and `stage` (an id, or a name: in `pipeline`, else in any
     pipeline) keep a pipeline's or a stage's tasks;
@@ -400,6 +405,8 @@ def tasks(
             filters["match"] = [*filters.get("match", ()), _linked_url(c, auth, who, link_url)]
         if claimable:
             filters["match"] = [*filters.get("match", ()), claimable_match(c, auth, who)]
+        if thread is not None:
+            filters["match"] = [*filters.get("match", ()), _from_thread(c, who, thread)]
         if entity is not None:
             from . import page_links
             from .entities import store as ES
@@ -774,6 +781,26 @@ def _linked_url(c, auth, who, url):
     return ("tasks.id IN (SELECT task_id FROM task_links WHERE url COLLATE NOCASE IN (?, ?, ?))", forms)
 
 
+def _from_thread(c, who, thread):
+    """The list's `thread` filter: the tasks made from one of the caller's own Assistant threads
+    (`tasks.origin_thread_id`). `main`, or the Main thread's id (the oldest open one, assistant.find_room), also keeps
+    the tasks made from none: theirs from before threads, and every task no thread made. 422 `thread` for any room that
+    is not the caller's own Assistant thread, so the list never says which tasks another person's thread made."""
+    from . import assistant, rooms
+
+    main = assistant.find_room(c, who.actor)
+    if thread == "main" or (main and thread == main["id"]):
+        return ("(tasks.origin_thread_id IS NULL OR tasks.origin_thread_id=?)", ((main or {}).get("id") or "",))
+    room = H.conversation(c, thread) or {}
+    if (
+        room.get("scope") != rooms.PERSONAL
+        or room.get("room_key") != rooms.ASSISTANT_ROOM
+        or room.get("owner_id") != who.actor
+    ):
+        raise Problem("thread", "thread is main or the id of one of your own Assistant threads", 422)
+    return ("tasks.origin_thread_id=?", (room["id"],))
+
+
 def _keyset_token(key):
     return base64.urlsafe_b64encode(json.dumps(key, separators=(",", ":")).encode()).decode().rstrip("=")
 
@@ -1142,6 +1169,8 @@ def readers(auth):
         value["readers"] = H.task_readers(row) if value["private"] else []
         if not value.get("occurrence"):
             value.pop("occurrence", None)  # only a due-date routine's task has one: a board of 500 carries none
+        if not value.get("origin_thread_id"):
+            value.pop("origin_thread_id", None)  # only a task made from an Assistant thread has one
         if value.get("routine"):
             value["routine"] = True
         else:

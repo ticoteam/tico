@@ -286,11 +286,15 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
         body, refs = said, {**refs, "task": task_id}
     else:
         body = f"{plain_line(filed.get('title'))} has ended"
-    assistant_line(conn, person, body, refs, key)
+    assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"))
 
 
-def assistant_line(conn: "sqlite3.Connection", person: str, body: str, refs: Row, key: str) -> None:
-    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back. The room is opened if missing, a paused Assistant too, and a
+def assistant_line(
+    conn: "sqlite3.Connection", person: str, body: str, refs: Row, key: str, thread: str | None = None
+) -> None:
+    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back. It goes to
+    `thread`, the Assistant thread the task was made from, while that is still the person's own, open and not archived;
+    else to their Main thread (assistant.ensure_room). The room is opened if missing, a paused Assistant too, and a
     deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record."""
     H = _h()
     from . import assistant, rooms
@@ -305,7 +309,15 @@ def assistant_line(conn: "sqlite3.Connection", person: str, body: str, refs: Row
         "AND closed_at IS NULL AND deleted_at IS NOT NULL",
         (H.now(), person, place.ASSISTANT_ROOM),
     )
-    room = helper.ensure_room(conn, person, slug, allow_held=True)
+    room = H.conversation(conn, thread) if thread else None
+    if not (
+        room
+        and room.get("scope") == place.PERSONAL
+        and room.get("owner_id") == person
+        and room.get("room_key") == place.ASSISTANT_ROOM
+        and not (room.get("closed_at") or room.get("archived_at") or room.get("deleted_at"))
+    ):
+        room = helper.ensure_room(conn, person, slug, allow_held=True)
     message = H._write_message(conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now())
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, message["id"]))
 
