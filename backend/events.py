@@ -259,10 +259,10 @@ def inbox_ranked(c, person):
 
 def _own(who):
     """The person a stream's stage orders are for: `who` signed in as themselves, or None for anyone acting for them
-    (an agent, Agent Ops, their Assistant, a view), whose stream is sent none (needs_order.person_of)."""
-    from . import needs_order
+    (an agent, Agent Ops, their Assistant, a view), whose stream is sent none (stage_order.person_of)."""
+    from . import stage_order
 
-    return needs_order.person_of(who)
+    return stage_order.person_of(who)
 
 
 # ---------------------------------------------------------------- what a computer is told
@@ -1982,8 +1982,8 @@ def _needs_list(view, rows, task_view, held=None):
         "stages": dict(stages),
         "by_kind": dict(by_kind),
     }  # whole-list facts, even on a page
-    # Items that stayed but changed places (Tico sorted the list, backend/needs_order.py): no ids say that, so the
-    # page reads the list whole; `changed` still names what is new, for a notice of it.
+    # Items that stayed but changed places: no ids say that, so the page reads the list whole; `changed` still names
+    # what is new, for a notice of it.
     if [k for k in before if k in marks] != [k for k in marks if k in before]:
         entry["moved"] = True
     held.update(marks=marks, version=version)  # shared, never changed: the next build replaces it whole

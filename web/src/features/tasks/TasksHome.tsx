@@ -8,8 +8,7 @@ import { List, ReadFault, type PageTab } from '@/pagekinds';
 import { usePref } from '@/prefs';
 import { AskSheet, useAskSheet } from './AskSheet';
 import { forYouCount } from './needs';
-import { NeedsYouList } from './NeedsYouList';
-import { NeedsYouSnoozedAsks, useNeedsYouSorting } from './NeedsYouPage';
+import { ForYouList, SnoozedAsks } from './ForYou';
 import { NewTask } from './NewTask';
 import { flowQuery, flowSnoozedAsksQuery, pipelinesQuery } from './queries';
 import { LAST_PREF } from './search';
@@ -32,8 +31,6 @@ export function TasksHome() {
   const pill: HomePill = useLocation({ select: (l) => ((l.search as { pill?: unknown }).pill === 'snoozed' ? 'snoozed' : 'for-you') });
   const flow = useQuery(flowQuery);
   const snoozed = useQuery(flowSnoozedAsksQuery).data?.items.length ?? 0;
-  // For you here is the Needs you page: it asks Tico to sort it, as the page does (never the list beside a task)
-  const sorting = useNeedsYouSorting(true);
   const rows = flow.data ? forYouCount(flow.data) : 0;
   // an ask with no task opens its sheet over For you (`?ask=`), from its row or from a link
   const asking = useAskSheet(pill === 'for-you');
@@ -55,16 +52,14 @@ export function TasksHome() {
         actions={into && <IconButton icon="plus" label="New task" onClick={() => setAdding(true)} data-target="tasks:new" data-phone="" />}
         className="tasks-page tasks-home"
         tabs={tabs}
-        // always there on For you, the same height either way, so the rows never shift when it clears
-        tabsAfter={pill === 'for-you' ? <span className="flow-sorting" role="status">{sorting ? 'Tico is sorting…' : ''}</span> : undefined}
         state="ready"
         sections={
           <>
             {pill === 'snoozed' ? (
-            <NeedsYouSnoozedAsks bare />
+            <SnoozedAsks />
           ) : flow.data ? (
             rows > 0 ? (
-              <NeedsYouList sorting={sorting} />
+              <ForYouList bare />
             ) : (
               <Empty title="Nothing waits on you" />
             )

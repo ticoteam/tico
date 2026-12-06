@@ -826,15 +826,15 @@ def _priority_list(c, visible_tasks, who, owner, requester, stage_id, filters, l
     filters select, by id, arranged by the reader's saved order (the person's own only: a delegated read, an
     agent's or a view's has none, and gets the quick rule) and the quick rule, then its first `limit` rows (at most
     500, as a pipeline page). (rows, {sorting, sorting_until, truncated when rows were left out})."""
-    from . import needs_order, stage_order
+    from . import stage_order
 
     selected = visible_tasks(c, who, owner, requester, ids_only=True, **filters)
-    held = stage_order.saved(c, who, stage_id) if needs_order.person_of(who) else None
+    held = stage_order.saved(c, who, stage_id) if stage_order.person_of(who) else None
     ordered = stage_order.arrange(c, str(who.actor), selected, held)
     page = ordered[:limit]
     found = visible_tasks(c, who, owner, requester, limit=len(page), **{**filters, "ids": page})[0] if page else []
     by_id = {row["id"]: row for row in found}
-    state = needs_order.state(held)
+    state = stage_order.state(held)
     if len(ordered) > len(page):
         state["truncated"] = True
     return [by_id[t] for t in page if t in by_id], state

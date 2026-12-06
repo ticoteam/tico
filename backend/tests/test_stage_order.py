@@ -1,5 +1,4 @@
-"""Tico sorts a stage by priority (backend/stage_order.py, on Needs you's machinery in backend/needs_order.py): a stage's
-list read with `sort=priority` shows in the person's saved order, tasks the order does not hold go in by the quick rule
+"""Tico sorts a stage by priority (backend/stage_order.py): a stage's list read with `sort=priority` shows in the person's saved order, tasks the order does not hold go in by the quick rule
 (waiting on them, then due soon, above it; the rest below, newest first) and pages cut that one order. Only the person's
 own ask (`POST /api/v2/stages/{id}/sort`) claims one background model call per person and stage when it is due; the
 result, or on a failure the order shown, is saved, the claim cleared, and a `setup` change sent to that person alone."""

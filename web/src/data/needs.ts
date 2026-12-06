@@ -12,14 +12,6 @@ const PAGES = 50;
 export const needsWaits = (it: NeedsYouItem): NeedsYouItem[] =>
   it.children?.length ? it.children.map((w) => (w.task === undefined && it.task !== undefined ? { ...w, task: it.task } : w)) : [it];
 
-/** The kinds a task's row holds every wait of (backend/views_needs.py GROUPED_KINDS). */
-const GROUPED = new Set<NeedsYouItem['kind']>(['ask', 'question', 'task']);
-
-/** An item's place in Tico's saved order (backend/needs_order.py row_key): every wait on one task is that task's row,
-    `task:<id>`, so answering the wait that leads it keeps the row's place; any other item is its own id. */
-export const needsRowKey = (it: Pick<NeedsYouItem, 'id' | 'kind' | 'task_id'>): string =>
-  it.task_id && GROUPED.has(it.kind) ? `task:${it.task_id}` : it.id;
-
 /**
  * Every item of the Needs you list (GET /api/v2/needs-you), page after page, each task's waits one by one (needsWaits): a page names the next with `next`. A
  * cursor from a list that moved meanwhile starts again from the top (`restart`), so what was read before it is dropped.
@@ -28,18 +20,15 @@ export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[
   return (await needsYouRead(signal)).items;
 }
 
-/** needsYouItems, in Tico's order, with whether Tico is sorting the list in the background (`sorting`, until
-    `sortingUntil`): a `needs` event follows with the new order. `nextWake` is when a snooze, Confirm card or notice in
+/** needsYouItems, in the server's order. `nextWake` is when a snooze, Confirm card or notice in
     it next ends, on this page's clock (`performance.now()`), counted from the server's `snooze_refresh_in_ms` so the
     browser's own clock never moves it; null when nothing ends. `version` is the server's version of the list read
     (backend/views_needs.py needs_marks: every item and its place), which a live `needs` event names too. */
 export async function needsYouRead(
   signal?: AbortSignal,
-): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null; nextWake: number | null; version: string | null }> {
+): Promise<{ items: NeedsYouItem[]; nextWake: number | null; version: string | null }> {
   // owned here and appended to page by page: a restart empties it in place (never a copy of every row per page)
   const items: NeedsYouItem[] = [];
-  let sorting = false;
-  let sortingUntil: string | null = null;
   let wakeAt: number | null = null;
   let version: string | null = null;
   let cursor: string | null | undefined = null;
@@ -52,8 +41,6 @@ export async function needsYouRead(
     if (r.restart) items.length = 0;
     for (const it of r.items) for (const w of needsWaits(it)) items.push(w);
     if (!cursor || r.restart) {
-      sorting = !!r.sorting;
-      sortingUntil = r.sorting_until ?? null;
       wakeAt = r.snooze_refresh_in_ms == null ? null : performance.now() + r.snooze_refresh_in_ms;
       // every page after this one is cut from the same version, or restarts from the top with its own
       const v = (r as { version?: unknown }).version;
@@ -62,7 +49,7 @@ export async function needsYouRead(
     cursor = r.next;
     if (!cursor) break;
   }
-  return { items, sorting, sortingUntil, nextWake: wakeAt, version: cursor ? null : version };
+  return { items, nextWake: wakeAt, version: cursor ? null : version };
 }
 
 /** Needs-you items the person's own write took away (`ids`): a reply sent in a chat. Their asks leave the Agent bar now

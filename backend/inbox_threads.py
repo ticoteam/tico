@@ -1,21 +1,38 @@
 """The Inbox's Threads lane (backend/inbox.py): each thread root with something new for the person or an open @ of them.
 
 Catch up's own walk (backend/thread_rail.py `_walk`, with its read checks, its order and its caps), less the writes held
-for the person's review, which the Tasks lane lists (`include_held` False: one item each), and with the open @mentions
-on a task's own thread (open_mentions.ON_TASK_THREADS), which the walk does not read. A root is one item, whichever
-way it came in. Every message passes the thread and per-message check before its root is listed.
+for the person's review, which the Tasks lane lists (`include_held` False: one item each), with a message only written to
+the person (`to_actor`) read as unread until read, never an open @ (`open_only`, thread_rail.OPEN_FOR_READER), and with
+the open @mentions on a task's own thread (TASK_MENTIONS_SQL), which the walk does not read. A root is one item,
+whichever way it came in, however many messages raised it. Every message passes the thread and per-message check
+before its root is listed.
+
+A bot and a person are read alike: a bot's @ of the person, its reply to a message of theirs and its unread DM each
+raise a root as a person's do. None of it is a wait: a task waits on a person only by an ask or a ❓ (the task-turn
+contract, docs/dev/pipelines-v3-cutover.md, C28), and those are in the Tasks lane. So that a crowd of bots cannot
+bury a person's own threads, a root raised by bots alone (of what raises it, its open @s, replies and asks of the person
+and its new messages they may read, none is a person's, and the newest is a bot's) takes a place in the main list only
+for BOT_ROOTS_EACH roots a bot and BOT_ROOTS in all, the newest raising message first (`left_out`, which the Inbox
+applies once each item has its section, so a Done, snoozed or hidden root takes no place); the rest stay readable in
+Threads and Catch up, unread as they were. That is a rule, not a read cut short, so it leaves `partial` (and the Inbox
+count's 99+) as it was. A root the person pinned is always listed.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
 the next message. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`)
-until CATCH_UP_SHOWN others are found, so a hundred Done threads never hide the next one that needs them. `partial`
-says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN mentions, the CATCH_UP_SHOWN items a count shows,
-or TASK_MENTIONS on task threads) and the lane may hold more. Each item's `line` is the newest message of its root the
-person may read, its first line clipped, or "", and its `sender` who wrote that message, when the person may be told.
+and past the roots bots alone raised until CATCH_UP_SHOWN others are found, so a hundred Done threads or bot @s never
+hide the next one that needs them. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN roots
+with open mentions, the CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS roots on task threads) and the lane may
+hold more. Each item's `line` is the newest
+message of its root the person may read, its first line clipped, or "", and its `sender` who wrote that message, when
+the person may be told.
+
+The threads sidebar ranks first the roots `attention` names: the same open @s and asks, writes held for the person's
+review, and unread DMs.
 """
 
+import itertools
 import json
 
-from . import open_mentions
 from . import teammate_access
 from . import thread_rail as R
 from . import threads as T
@@ -24,10 +41,59 @@ from .store import H
 TASK_MENTIONS = 200  # open mentions on task threads read for one Inbox
 LINE_MAX = 240
 LINE_TRIES = 3  # newest messages of a root read for its line: the first the person may read is it
+BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
+BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots together
+RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
+
+# The delivery reasons that need the person: an @ of them (threads' delivery trigger), and a reply to a message of theirs
+# (threads' reply trigger). Every other reason only marks the thread unread.
+MENTION = "mention"
+REPLY = "reply"
+# The delivery states that still wait on the person.
+WAITING = ("pending", "delivered", "read")
+# The partial index message_deliveries_addressed (migration 0056, redefined in 20261106040000) holds these reasons in these
+# states. SQLite uses a partial index only when the query names its terms, so the query lists the index's reasons and
+# narrows to the reasons that count (MENTION and REPLY, in the WHERE below): `reason = 'mention'` alone plans a scan of
+# the person's every delivery (a follower's many follower rows), which is what the index exists to avoid.
+INDEXED_REASONS = ("mention", "ask", "assign", "addressed", "reply")
+
+
+def _in(values):
+    return ",".join(f"'{v}'" for v in values)
+
+
+# The open @mentions of a person on tasks' own threads, of the TASK_MENTIONS roots with the newest, the newest
+# thread_rail.ATTENTION_EACH of each (thread_rail.newest_roots), newest first, with `restricted` and `legacy_audience`,
+# which the per-message check reads (thread_rail._readable_rows). Open: its delivery still waits on the person (pending,
+# delivered or read: not moot after an edit or a delete, not held or capped), its message is neither deleted nor
+# superseded, its conversation is open, and the person has posted nothing in that conversation since. A bot's @ or reply
+# counts as a person's does. Parameters: the person, three times, then the roots and the mentions of each.
+TASK_MENTIONS_SQL = R.newest_roots(
+    "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, "
+    "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
+    # Pin the partial index: the general recipient index would expand this to all of the person's deliveries. CROSS JOIN
+    # keeps deliveries first whatever sqlite_stat1 says, then each message and conversation by key.
+    "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
+    "CROSS JOIN messages m ON m.id=d.message_id CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+    f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
+    "AND m.sender_id<>? "
+    f"AND (d.reason IN ('{REPLY}','{MENTION}') OR {R.REPLIED_TO_RECIPIENT}) "
+    f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
+    "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
+    "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
+    "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
+    "AND cv.task_id IS NOT NULL"
+)
 
 
 def viewer(auth, who):
     return T.viewer(auth, who)
+
+
+def task_mentions(c, me, limit=TASK_MENTIONS):
+    """The open @mentions of `me` on tasks' own threads (TASK_MENTIONS_SQL: of `limit` roots), newest first, as dicts,
+    unchecked: each reader checks what `me` may read of each."""
+    return [dict(r) for r in c.execute(TASK_MENTIONS_SQL, (me, me, me, limit, R.ATTENTION_EACH))]
 
 
 def versions(c, roots):
@@ -42,15 +108,18 @@ def versions(c, roots):
 
 
 def _lines(c, v, roots):
-    """{root id: (the first line of its newest message the reader may read, clipped; who wrote it)}."""
+    """{root id: (the first line of its newest message the reader may read, clipped; who wrote it)}, of each root's
+    newest LINE_TRIES messages."""
     rows = []
-    for rid in roots:
+    for part in H.chunks(sorted(roots)):
         rows += [
             dict(r)
             for r in c.execute(
-                f"SELECT m.id, m.conversation_id, m.sender_id, m.body, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
-                "AND m.deleted_at IS NULL AND m.superseded_at IS NULL ORDER BY m.seq DESC LIMIT ?",
-                (rid, LINE_TRIES),
+                "SELECT id, conversation_id, sender_id, body, plain FROM (SELECT m.id, m.conversation_id, m.sender_id, "
+                f"m.body, {R.PLAIN} AS plain, ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.seq DESC) "
+                "AS k FROM messages m WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
+                "AND m.deleted_at IS NULL AND m.superseded_at IS NULL) WHERE k<=? ORDER BY conversation_id, k",
+                (json.dumps(part), LINE_TRIES),
             )
         ]
     out = {}
@@ -70,14 +139,17 @@ def _from(c, known, root, wrote):
     return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
 
 
-def _card(c, v, row, activity, mention, new_count, line="", sender=None):
+def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None):
+    """One root's item. `bot` (the bot that alone raised it, and when: `_raisers`) is private (`_bot`, `_bot_at`), for
+    the cap on such roots (`left_out`)."""
     return {
         **(sender or {}),
+        **({"_bot": bot[0], "_bot_at": bot[1]} if bot else {}),
         "item_ref": "thread:" + row["id"],
         "lane": "threads",
         "kind": "thread",
         "thread_id": row["id"],
-        "title": str(T.shown_name(c, v, row) or "")[:200],
+        "title": str((T.shown_name(c, v, row) if name is None else name) or "")[:200],
         "line": line,
         "audience": T.audience_of(row),
         "task_id": row.get("task_id"),
@@ -89,58 +161,226 @@ def _card(c, v, row, activity, mention, new_count, line="", sender=None):
     }
 
 
-def _task_mentions(c, v, me, roots):
-    """{root id: root row} of open mentions on task threads the walk did not list, each readable; and whether the read
-    reached TASK_MENTIONS."""
-    rows = [
-        {**dict(r), "root": r["root_id"]} for r in c.execute(open_mentions.ON_TASK_THREADS, (me, me, me, TASK_MENTIONS))
-    ]
-    capped = len(rows) >= TASK_MENTIONS
-    readable = R._readable_rows(c, v, rows, {})
-    found = {}
-    wanted = sorted({str(r["root"]) for r in readable} - set(roots))
-    for rid, row in R._rows_by_id(c, wanted).items():
-        if row.get("parent_id") is None and not row.get("archived_at") and not row.get("closed_at"):
-            found[rid] = T.thread_row(c, row)
-    return found, capped, {str(r["root"]) for r in readable}
+def _task_mentions(c, v, me):
+    """({root id: [(message id, sender, created_at)]} of the open mentions on task threads the reader may read, newest
+    first; whether the read reached TASK_MENTIONS roots)."""
+    rows = task_mentions(c, me)
+    out = {}
+    for r in R._readable_rows(c, v, rows, {}):
+        out.setdefault(str(r["root"]), []).append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
+    return out, len({r["root"] for r in rows}) >= TASK_MENTIONS
 
 
-def items(c, auth, who, marked=None):
-    """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root, version,
-    mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a snoozed one
-    listed for the Snoozed section; neither counts toward the CATCH_UP_SHOWN the walk stops at."""
-    v = R._viewer(viewer(auth, who))
-    stats = {}
-    flags = R._flags(c, v, include_held=False, stats=stats)
-    task_mentions, capped, mentioned = _task_mentions(c, v, str(who.actor), set())
-    found, snoozed, scanned = [], [], 0
-    for it in R._walk(c, v, flags, include_held=False):
-        scanned = int(it["scanned"])
-        rid = it["row"]["id"]
-        it["mention"] = bool(it["mention"]) or rid in mentioned
-        section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
-        if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
-            snoozed.append(it)
-        if section:
+def _opened(c, ids):
+    """{message id: (message id, sender, created_at)} of these messages."""
+    out = {}
+    for part in H.chunks(sorted(ids)):
+        for r in c.execute(
+            "SELECT id, sender_id, created_at FROM messages WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            out[str(r[0])] = (str(r[0]), str(r[1] or ""), str(r[2] or ""))
+    return out
+
+
+def _raisers(c, v, roots, opened, seen):
+    """{root id: (the bot that alone raised it, when)} of `roots`. What raises a root is its open @s, replies and asks
+    of the reader (`opened`: {root id: [(message id, sender, created_at)]}, each already checked) and the new messages
+    of its open subtree past the reader's mark (thread_reads._subtree_unread_sql), the newest RAISER_TRIES of a person's
+    and RAISER_TRIES of anyone else's, each through the thread and per-message check (`seen`, as
+    thread_rail._readable_rows): never a message the reader already read, nor one they may not read. A bot alone raised
+    it when none of those is a person's and the newest is that bot's; `when` is that message's time."""
+    found = {rid: list(opened.get(rid, ())) for rid in roots}
+    rows = []
+    for part in H.chunks(list(found)):
+        unread_sql, args = T._subtree_unread_sql(c, v, part)
+        rows += [
+            dict(r)
+            for r in c.execute(
+                f"WITH unread AS ({unread_sql}) SELECT root, id, conversation_id, plain, sender_id, created_at FROM ("
+                "SELECT u.root, u.id, u.thread AS conversation_id, u.plain, m.sender_id, m.created_at, ROW_NUMBER() "
+                "OVER (PARTITION BY u.root, m.sender_id LIKE 'human:%' ORDER BY m.created_at DESC, m.id DESC) AS k "
+                "FROM unread u CROSS JOIN messages m ON m.id=u.id) WHERE k<=:tries",
+                {**args, "tries": RAISER_TRIES},
+            )
+        ]
+    for r in R._readable_rows(c, v, rows, seen):
+        found[str(r["root"])].append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
+    out = {}
+    for rid, raised in found.items():
+        if not raised or any(H.is_human(s) and s != v.actor for _, s, _ in raised):
             continue
-        found.append(it)
-        if len(found) >= R.CATCH_UP_SHOWN:
+        _, sender, at = max(raised, key=lambda m: (m[2], m[0]))
+        if sender.startswith("bot:"):
+            out[rid] = (sender, at)
+    return out
+
+
+def left_out(cards):
+    """The item refs of `cards` (the Inbox's main list's threads, less the pinned ones) that the cap on roots bots alone
+    raised (`_bot`) leaves out: past BOT_ROOTS_EACH for their bot or BOT_ROOTS in all, the newest raising message
+    first. Done, snoozed and hidden roots are not in the main list, so they take no place."""
+    each, total, out = {}, 0, set()
+    for cd in sorted(
+        (cd for cd in cards if cd.get("_bot")), key=lambda cd: (cd["_bot_at"], cd["item_ref"]), reverse=True
+    ):
+        bot = cd["_bot"]
+        if each.get(bot, 0) >= BOT_ROOTS_EACH or total >= BOT_ROOTS:
+            out.add(cd["item_ref"])
+            continue
+        each[bot] = each.get(bot, 0) + 1
+        total += 1
+    return out
+
+
+def items(c, auth, who, marked=None, pinned=frozenset()):
+    """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
+    version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
+    snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
+    Inbox applies once it has each item's section (`left_out`). The walk stops once CATCH_UP_SHOWN roots in neither
+    section that a person raised or the person pinned are found: roots bots alone raised never stop it, so however many
+    bots write, an older root of a person's is still read. `pinned`: the root ids the person pinned."""
+    v = R._viewer(viewer(auth, who))
+    stats, seen = {}, {}
+    flags = R._flags(c, v, include_held=False, stats=stats, open_only=True)
+    on_tasks, capped = _task_mentions(c, v, str(who.actor))
+    walk = R._walk(c, v, flags, include_held=False)
+    found, snoozed, scanned, people, full = [], [], 0, 0, False
+    while not full:
+        batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
+        if not batch:
             break
-    partial = bool(stats.get("capped")) or len(found) >= R.CATCH_UP_SHOWN or scanned >= R.CATCH_UP_SCAN
+        listed = []
+        for it in batch:
+            scanned = int(it["scanned"])
+            rid = it["row"]["id"]
+            it["mention"] = bool(it["mention"]) or rid in on_tasks
+            section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
+            if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
+                snoozed.append(it)
+            if not section:
+                listed.append(it)
+        opened = _opened(c, {m for it in listed for m in it.get("attention") or ()})
+        bots = _raisers(
+            c,
+            v,
+            [it["row"]["id"] for it in listed if it["row"]["id"] not in pinned],
+            {
+                it["row"]["id"]: [opened[m] for m in it.get("attention") or () if m in opened]
+                + on_tasks.get(it["row"]["id"], [])
+                for it in listed
+            },
+            seen,
+        )
+        for it in listed:
+            it["bot"] = bots.get(it["row"]["id"])
+            found.append(it)
+            if it["bot"] is None:
+                people += 1
+                if people >= R.CATCH_UP_SHOWN:
+                    full = True
+                    break
+    partial = bool(stats.get("capped")) or full or scanned >= R.CATCH_UP_SCAN
     walked = found + snoozed
     roots = {it["row"]["id"] for it in walked}
-    extra = {rid: row for rid, row in task_mentions.items() if rid not in roots and row}
+    rows = R._rows_by_id(c, sorted(set(on_tasks) - roots))
+    open_rows = {
+        rid: T.thread_row(c, row)
+        for rid, row in rows.items()
+        if row.get("parent_id") is None and not row.get("archived_at") and not row.get("closed_at")
+    }
+    activity = versions(c, list(open_rows))
+    extra = {}
+    for rid, row in open_rows.items():
+        if row and (marked(rid, activity.get(rid, "0"), True) if marked else None) != "done":
+            extra[rid] = row
+    bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
     lines = _lines(c, v, [*roots, *extra])
+    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()))
     known = teammate_access.Known(c, who, auth)
 
-    def card(row, activity, mention, new_count):
+    def card(row, activity_, mention, new_count, bot):
         line, wrote = lines.get(row["id"], ("", ""))
-        return _card(c, v, row, activity, mention, new_count, line, _from(c, known, row["id"], wrote))
+        sender = _from(c, known, row["id"], wrote)
+        return _card(c, v, row, activity_, mention, new_count, line, sender, names.get(row["id"], ""), bot)
 
-    out = [card(it["row"], it["activity"], it["mention"], it["new_count"]) for it in walked]
-    activity = versions(c, list(extra))
-    out += [card(row, activity.get(rid, "0"), True, 1) for rid, row in extra.items()]
+    out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
+    out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
     return out, partial or capped
+
+
+def attention(c, v):
+    """{root id: extra row fields} for the threads sidebar's first group (thread_views._attention_roots), read once a
+    snapshot: the roots with an open @, reply or ask for the viewer, by a person or a bot, until they post after it
+    (thread_rail._flags with `open_only`: never a message only written to them; on a task's own thread
+    TASK_MENTIONS_SQL), marked `mentioned`, with `new_at` where
+    the oldest is when a sub-thread holds it; the roots a write held for their review would land in; and their unread
+    DMs, but a DM with one bot and no one else, whose bot's row in Team counts it (threads.bot_dm_unread). Each copy is
+    the caller's."""
+    from . import read_cache
+
+    v = R._viewer(v)
+    found = read_cache.value(c, ("inbox_threads.attention", v.auth, v.who), lambda: _attention(c, v), shared=True)
+    return {root: dict(fields) for root, fields in found.items()}
+
+
+def _attention(c, v):
+    # A root Catch up flags only for an @ past the reader's mark (`_mentioned`, no message ids) waits on nothing more
+    # once they have answered it: the sidebar keeps the open ones.
+    flagged, held, _homes = R._flags(c, v, open_only=True)
+    mentions = {root: found for root, found in flagged.items() if found}
+    out = {}
+    for r in R._readable_rows(c, v, task_mentions(c, v.actor), {}):
+        mentions.setdefault(str(r["root"]), []).append(str(r["id"]))
+    where = {}
+    ids = sorted({m for found in mentions.values() for m in found})
+    for chunk in range(0, len(ids), 500):
+        for r in c.execute(
+            "SELECT id, conversation_id, created_at FROM messages WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids[chunk : chunk + 500]),),
+        ):
+            where[str(r[0])] = (str(r[2] or ""), str(r[1]))
+    for root, found in mentions.items():
+        oldest = min((where[m] + (m,) for m in found if m in where), default=None)
+        new_at = {"thread_id": oldest[1], "message_id": oldest[2]} if oldest and oldest[1] != root else None
+        out[root] = {"new_at": new_at, "mentioned": True}
+    for root in held:
+        out.setdefault(root, {"new_at": None})
+    for root in _unread_dms(c, v):
+        out.setdefault(root, {"new_at": None})
+    return out
+
+
+def _unread_dms(c, v):
+    """The viewer's open DMs, not muted (not one with a single bot), with a message past their read point that is unread
+    for them (threads.unread_message_sql: a group DM's bot post reaches each member by a delivery, with no
+    `to_actor`) and that they may read."""
+    me = v.actor
+    found = c.execute(
+        "SELECT cv.id, f.last_read_seq FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id "
+        "WHERE f.actor=? AND f.following=1 AND f.notify<>'muted' "
+        "AND (cv.audience='personal' OR (cv.audience='participants' AND cv.parent_id IS NULL)) "
+        "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.last_unread_seq>f.last_read_seq",
+        (me,),
+    ).fetchall()
+    # Each DM's row and members are read together (threads.read_threads), not once per DM.
+    rows, members = T.read_threads(c, v, [cv["id"] for cv in found])
+    out, seen = [], {}
+    for cv in found:
+        if not T.readable(c, v, rows[cv["id"]]):
+            continue
+        others = [a for a in T._dm_members(c, rows[cv["id"]], rows=members[cv["id"]]) if a != me]
+        if len(others) == 1 and others[0].startswith("bot:"):
+            continue
+        for m in c.execute(
+            f"SELECT m.id, m.conversation_id, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? AND m.seq>? "
+            f"AND {T.unread_message_sql()} ORDER BY m.seq DESC",
+            (cv["id"], cv["last_read_seq"], me, me),
+        ):
+            if R._readable_rows(c, v, [dict(m)], seen):
+                out.append(cv["id"])
+                break
+    return out
 
 
 def readable_version(c, auth, who, root_id):

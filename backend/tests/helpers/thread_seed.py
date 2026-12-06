@@ -1,4 +1,4 @@
-"""Helpers that other tests share, moved out of test_thread_attention.py so they import no test file."""
+"""Threads, posts and held writes that tests of the Inbox and the threads sidebar share."""
 
 from backend import threads
 from backend import hubdb as H

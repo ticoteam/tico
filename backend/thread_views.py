@@ -1000,35 +1000,17 @@ def read_marks(c: Any, v: Any, thread_ids: Any) -> dict[Any, int]:
 
 
 def _attention_roots(c: Any, v: Any) -> dict[Any, Any]:
-    """{root id: extra row fields}: the roots of what waits on the viewer in Needs attention (thread_attention: open
-    mentions and asks, unread DMs, held messages), and every root they are in whose bots' wakes the loop guard holds
-    (`capped`): a person's post there lets them go. `new_at` says where the oldest item is, when a sub-thread holds it.
-    `mentioned` marks a root with an open @ of the viewer (open_mentions): Needs you lists no @, so a task's thread with
-    one is listed in Threads (#4762)."""
+    """{root id: extra row fields}: the roots of what waits on the viewer by the Inbox's rule (inbox_threads.attention:
+    open @s and asks, by a person or a bot, writes held for their review, unread DMs), and every root they are in whose
+    bots' wakes the loop guard holds (`capped`): a person's post there lets them go. `new_at` says where the oldest @ is,
+    when a sub-thread holds it. `mentioned` marks a root with an open @ of the viewer: Needs you lists no @, so a task's
+    thread with one is listed in Threads (#4762)."""
     T = _T()
-    from . import thread_attention
+    from . import inbox_threads
 
-    roots: dict[Any, Any] = {}
-    items: list[Any] = list(cast(Any, thread_attention).items(c, None, v, with_capped=False))
+    roots: dict[Any, Any] = cast(Any, inbox_threads).attention(c, v)
     capped_rows = list(T.capped(c, v))
-    # Each item's thread and each capped root, read together (one query a chunk), not one read per item.
-    found, _ = T.read_threads(
-        c,
-        v,
-        [item.get("conversation_id") or item.get("thread_id") for item in items]
-        + [row["root_id"] for row in capped_rows],
-    )
-    for item in items:
-        place = item.get("conversation_id") or item.get("thread_id")
-        thread = found.get(place) if place else None
-        if thread is not None:
-            root = thread.get("root_id") or thread["id"]
-            roots.setdefault(root, {}).setdefault(
-                "new_at",
-                None if thread["id"] == root else {"thread_id": thread["id"], "message_id": item.get("message_id")},
-            )
-            if item.get("kind") == "thread_mention":
-                roots[root]["mentioned"] = True
+    found, _ = T.read_threads(c, v, [row["root_id"] for row in capped_rows])
     for row in capped_rows:
         root = found.get(row["root_id"])
         if root is not None and T._involved(c, v, root):
@@ -1047,7 +1029,8 @@ def _history_only_roots(c: Any, v: Any) -> list[Any]:
 
 def bot_dm_unread(c: Any, v: Any):
     """{bot actor: unread count}: the viewer's DMs with one bot and no one else that have unread for them. These DMs are
-    not Needs attention (thread_attention): the Team chart shows each count on its bot, whose page holds the DM."""
+    not in the sidebar's first group (inbox_threads.attention): the Team chart shows each count on its bot, whose page
+    holds the DM."""
     T = _T()
     return {a: n for a, n in T.one_dm_unread(c, v).items() if a.startswith("bot:")}
 

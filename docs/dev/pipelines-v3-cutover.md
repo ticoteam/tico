@@ -170,8 +170,8 @@ write carries the same fields.
 - `waiting_on.needs(person)`: every requirement with their name, every task they own, every Paused cause they can fix;
 - every bot's ❓ for them (backend/question_marks.py).
 
-An @ alone is not on Needs you (C28): a person's @ is in the threads sidebar's Needs attention until they reply, and a
-bot's @ only marks the task unread. A task never waits on an @.
+An @ alone is not on Needs you (C28): an @ or a reply, a person's or a bot's alike, is in the Inbox's Threads lane and
+first in the threads sidebar until they reply (backend/inbox_threads.py). A task never waits on an @.
 
 Each item has `kind` (`task`, `ask`, `paused`, `question`), the brief task, and for an ask the fields of `to_leave`
 below. An ask's `id` is `<visit>:<requirement>`: a stage's requirement is on every task in the stage, so each task's

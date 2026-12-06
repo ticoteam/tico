@@ -650,8 +650,6 @@ KEEP = frozenset(
         "ask_opinions",
         # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
         "inbox_marks",
-        # Tico's order of each person's Needs you (backend/needs_order.py): kept with its tasks.
-        "needs_you_orders",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
         "stage_orders",
         # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.

@@ -13,7 +13,7 @@ from backend import hubdb as H
 from backend import inbox as I
 from backend import threads
 from backend.tests.helpers.api import get, post, put
-from backend.tests.helpers.thread_attention import members_thread
+from backend.tests.helpers.thread_seed import members_thread
 
 ANA, BEN = "human:ana", "human:ben"
 

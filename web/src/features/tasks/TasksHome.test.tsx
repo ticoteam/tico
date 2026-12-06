@@ -264,26 +264,13 @@ describe('Tasks', () => {
     expect(screen.queryByRole('region', { name: 'Asks' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
     await waitFor(() => expect(screen.queryByTitle('Approve the transfer')).toBeNull());
-    expect(posts.filter((p) => p.url !== '/api/v2/needs-you/sort')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: SNOOZED_ASK.id } }]);
+    expect(posts).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: SNOOZED_ASK.id } }]);
     expect(await screen.findByText('Nothing snoozed')).toBeTruthy();
     expect((await pills())[1]).toEqual(['Snoozed', '', '/tasks?pill=snoozed']);
   });
 
-  it("Needs you's old views keep their addresses: All, Snoozed and Done each open as before", async () => {
-    for (const [view, title] of [
-      ['all', 'Sort the inbox'],
-      ['snoozed', 'Call the plumber'],
-      ['done', 'Pay the invoice'],
-    ] as const) {
-      const router = show(`/needs-you?view=${view}`);
-      await waitFor(() => expect(router.state.location.pathname).toBe('/needs-you'));
-      expect(await screen.findByTitle(title)).toBeTruthy();
-      cleanup();
-    }
-  });
-
-  it('a plain old Needs you address opens the Inbox and Flow opens Tasks; one that names a view opens that view', async () => {
-    for (const at of ['/needs-you', '/needs-you?view=mine']) {
+  it('an old Needs you address, whatever view it names, opens the Inbox; an old Flow one opens Tasks, or the Inbox for a view', async () => {
+    for (const at of ['/needs-you', '/needs-you?view=mine', '/needs-you?view=all', '/needs-you?view=snoozed', '/flow?view=done']) {
       const router = show(at);
       await waitFor(() => expect(router.state.location.pathname).toBe('/inbox'));
       expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeTruthy();
@@ -293,18 +280,12 @@ describe('Tasks', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
     expect(await screen.findByRole('navigation', { name: 'Tasks pages' })).toBeTruthy();
     cleanup();
-    for (const at of ['/needs-you?view=all', '/flow?view=all']) {
-      const router = show(at);
-      await waitFor(() => expect(router.state.location.pathname).toBe('/needs-you'));
-      expect(router.state.location.search).toEqual({ view: 'all' });
-      expect(await screen.findByTitle('Sort the inbox')).toBeTruthy();
-      cleanup();
-    }
     // an open chat in the old address stays open
     for (const [at, to, search] of [
       ['/needs-you?chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
+      ['/needs-you?view=all&chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
       ['/flow?chat=agent%3Alo', '/tasks', { chat: 'agent:lo' }],
-      ['/flow?view=all&chat=agent%3Alo', '/needs-you', { view: 'all', chat: 'agent:lo' }],
+      ['/flow?view=all&chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
     ] as const) {
       const router = show(at);
       await waitFor(() => expect(router.state.location.pathname).toBe(to));

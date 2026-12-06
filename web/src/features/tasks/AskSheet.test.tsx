@@ -94,7 +94,6 @@ beforeEach(() => {
     const u = new URL(String(url), 'http://x');
     const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     // For you asks Tico to sort it as it opens: not an answer
-    if (u.pathname === '/api/v2/needs-you/sort') return reply({ sorting: false });
     if (init?.method === 'POST') {
       posts.push({ url: u.pathname, body: JSON.parse(String(init.body ?? '{}')) });
       if (holdPosts) await new Promise<void>((resolve) => held.push({ url: u.pathname, let: resolve }));

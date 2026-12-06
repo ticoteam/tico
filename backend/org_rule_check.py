@@ -2281,6 +2281,33 @@ def held_for(c, who, operations, limit=None):
     return out
 
 
+# The held writes that are a message: a chat's and a run's, and a native thread's post and edit.
+HELD_OPERATIONS = ("message", "reply", "threads", "threads_edit")
+
+
+def held_messages(c, viewer, limit=None, operations=HELD_OPERATIONS):
+    """held_for for a thread viewer (threads.viewer): the oldest `limit` held writes of `operations` a person reads as
+    reviewer, author or the person a bot of theirs is held for; none for anyone but a person. The Inbox's Tasks lane
+    lists these, and a held native post or edit flags its thread in Catch up (thread_rail._flags)."""
+    return held_for(c, viewer.who, operations, limit) if viewer.is_person else []
+
+
+def held_thread(c, viewer, hold_id):
+    """The thread a held native post or edit would land in, when this person reads it; None for any other hold and for
+    a post that would start its thread."""
+    row = c.execute(
+        "SELECT json_extract(payload,'$.replay.thread_id') AS thread, "
+        "json_extract(payload,'$.replay.message_id') AS message FROM org_rule_holds "
+        "WHERE id=? AND operation IN ('threads','threads_edit')",
+        (hold_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    message = H.message(c, row["message"]) if row["message"] and not row["thread"] else None
+    place = row["thread"] or (message or {}).get("conversation_id")
+    return place if place and T.readable(c, viewer, place) else None
+
+
 def _page(c, who, where, args, cursor, limit, auth, fallback):
     """One page of the holds `where` selects that the caller may read, oldest first, as summaries: at most `limit`
     and at most HOLD_LIST_BYTES. `next_cursor` continues it."""

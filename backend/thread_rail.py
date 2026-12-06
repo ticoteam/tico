@@ -38,7 +38,8 @@ COUNT_ROUNDS = 4  # rounds `_count_exact` shares CATCH_UP_COUNTED over, at most
 CATCH_UP_SCAN = 1000  # roots one Catch up looks at, over all its pages
 CATCH_UP_BATCH = 100  # roots read and checked together
 CATCH_UP_SHOWN = 99  # `count` stops here (the sidebar badge), and the rail's `unread` with it
-ATTENTION_SCAN = 500  # open mentions and asks read for one Catch up
+ATTENTION_SCAN = 500  # roots with open mentions and asks read for one Catch up, the newest first
+ATTENTION_EACH = CATCH_UP_MESSAGES  # open mentions and asks read of one root, the newest first: what its card shows
 DONE = 0  # a rail cursor's list that has no more rows
 EVERYONE_REFUSED = ("home", "shared", "task", "meeting")
 log = logging.getLogger(__name__)
@@ -623,6 +624,7 @@ def _readable_rows(c, v, rows, seen):
     `seen` ({message id: readable}) holds the answers already given in this snapshot, to this reader: a message that
     another of `_flags`' reads found too is not checked again."""
     todo = list({r["id"]: r for r in rows if r["id"] not in seen}.values())
+    task_privacy.prime_rooms(c, {r["conversation_id"] for r in todo})  # each room's checks read together, not per room
     found, _ = T.read_threads(c, v, [r["conversation_id"] for r in todo])
     threads_ok = [
         r
@@ -642,48 +644,82 @@ def _bot_home(cv):
     )
 
 
-def _flags(c, v, include_held=True, stats=None):
+# A reply to a message of the recipient's in the same thread root, as threads._replied_author reads it: the reply target's
+# sender decides, not the delivery's winning reason (a reply that also addresses the person may keep another reason, since
+# threads.plan ranks the reasons). A Tico message is read as the message it carries. Over a delivery `d`, its message `m`
+# and that message's conversation `cv`.
+REPLIED_TO_RECIPIENT = (
+    "(EXISTS (SELECT 1 FROM messages p JOIN conversations pc ON pc.id=p.conversation_id "
+    "WHERE p.id=m.in_reply_to AND p.sender_id=d.recipient AND COALESCE(pc.root_id,pc.id)=COALESCE(cv.root_id,cv.id)) "
+    "OR EXISTS (SELECT 1 FROM messages p JOIN messages k ON k.id=json_extract(CASE WHEN json_valid(p.refs) THEN p.refs END,'$.carries') "
+    "JOIN conversations kc ON kc.id=k.conversation_id "
+    f"WHERE p.id=m.in_reply_to AND p.sender_id='{H.TICO_ACTOR}' AND k.sender_id=d.recipient "
+    "AND COALESCE(kc.root_id,kc.id)=COALESCE(cv.root_id,cv.id)))"
+)
+
+# What waits on the reader until they post after it, for the Inbox and the threads sidebar: an @ of them, a reply to a
+# message of theirs, an ask, or a person's assignment. A message only written to them (`to_actor`, delivery reason
+# `addressed`) is unread until read, no more.
+OPEN_FOR_READER = (
+    "(m.kind='ask' OR d.reason IN ('mention','reply') OR (m.sender_id LIKE 'human:%' AND d.reason IN ('ask','assign')) "
+    f"OR {REPLIED_TO_RECIPIENT})"
+)
+
+
+def newest_roots(found_sql):
+    """SQL over `found_sql` (rows with `id`, `root` and `created_at`): its rows of the roots with the newest rows, at
+    most `?` roots, and of each root its newest `?` rows, newest first. One busy root then takes one place of the cap,
+    never every place."""
+    return (
+        f"WITH found AS ({found_sql}), roots AS (SELECT root FROM found GROUP BY root "
+        "ORDER BY MAX(created_at) DESC, root DESC LIMIT ?) SELECT * FROM (SELECT f.*, ROW_NUMBER() OVER "
+        "(PARTITION BY f.root ORDER BY f.created_at DESC, f.id DESC) AS k FROM found f "
+        "WHERE f.root IN (SELECT root FROM roots)) WHERE k<=? ORDER BY created_at DESC, id DESC"
+    )
+
+
+def _flags(c, v, include_held=True, stats=None, open_only=False):
     """({root id: [message ids]}, {root ids}, {root id: count}): the roots that mention the reader, with their open
-    mentions' and asks' messages (Catch up's own rule, wider than Needs attention's open_mentions; ids only, the newest
-    ATTENTION_SCAN); the roots of writes held for their review (none with `include_held` False: the Inbox lists a held
-    write once, in its Tasks lane); and the bots' Homes with a reply or mention for them past their mark
-    (`_home_replies`). Every message passes the thread and the per-message check; only one that can hide is read whole.
-    A bot's reply in its own Home is not an open item: it counts while unread (`_home_replies`), so reading it clears
-    it. `stats`, when given, gets `capped`: whether the mentions read reached ATTENTION_SCAN."""
-    from . import thread_attention
+    mentions' and asks' messages (Catch up's own rule, OPEN_FOR_READER; ids only, the ATTENTION_SCAN roots with the
+    newest, ATTENTION_EACH of each); the roots of writes held for their review (none with `include_held` False: the
+    Inbox lists a held write once, in its Tasks lane); and the bots' Homes with a reply or mention for them past their
+    mark (`_home_replies`). Every message passes the thread and the per-message check; only one that can hide is read
+    whole. A bot's reply in its own Home is not an open item: it counts while unread (`_home_replies`), so reading it
+    clears it. `stats`, when given, gets `capped`: whether the roots read reached ATTENTION_SCAN. `open_only` keeps only
+    what waits on the reader until they post (OPEN_FOR_READER): the Inbox and the threads sidebar read a message only
+    written to them as unread until read, where Catch up lists it with its mentions."""
+    from . import org_rule_check
 
     me, seen = v.actor, {}
-    rows = [
-        dict(r)
-        for r in c.execute(
-            f"SELECT m.id, m.conversation_id, {PLAIN} AS plain, COALESCE(cv.root_id, cv.id) AS root "
-            "FROM message_deliveries d CROSS JOIN messages m ON m.id=d.message_id "
-            "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
-            "WHERE d.recipient=? AND d.reason IN ('mention','ask','assign','addressed','reply') "
-            "AND d.state IN ('pending','delivered','read') AND m.sender_id<>? "
-            f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
-            "AND (m.sender_id LIKE 'human:%' OR m.kind='ask' OR d.reason IN ('mention','reply')) "
-            "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND (m.kind<>'ask' OR m.answered_by_id IS NULL) "
-            "AND cv.task_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
-            f"AND NOT (d.reason='reply' AND m.sender_id LIKE 'bot:%' AND {_bot_home('cv')}) "
-            "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
-            "AND r.created_at>m.created_at AND r.deleted_at IS NULL) ORDER BY m.created_at DESC LIMIT ?",
-            (me, me, me, ATTENTION_SCAN),
-        )
-    ]
+    found = (
+        f"SELECT m.id, m.conversation_id, {PLAIN} AS plain, COALESCE(cv.root_id, cv.id) AS root, m.created_at "
+        "FROM message_deliveries d CROSS JOIN messages m ON m.id=d.message_id "
+        "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+        "WHERE d.recipient=? AND d.reason IN ('mention','ask','assign','addressed','reply') "
+        "AND d.state IN ('pending','delivered','read') AND m.sender_id<>? "
+        f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
+        "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND (m.kind<>'ask' OR m.answered_by_id IS NULL) "
+        "AND cv.task_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
+        f"AND NOT (d.reason='reply' AND m.sender_id LIKE 'bot:%' AND {_bot_home('cv')}) "
+        "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
+        "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
+        "AND (m.sender_id LIKE 'human:%' OR m.kind='ask' OR d.reason IN ('mention','reply'))"
+        + (f" AND {OPEN_FOR_READER}" if open_only else "")
+    )
+    rows = [dict(r) for r in c.execute(newest_roots(found), (me, me, me, ATTENTION_SCAN, ATTENTION_EACH))]
     if stats is not None:
-        stats["capped"] = len(rows) >= ATTENTION_SCAN
+        stats["capped"] = len({r["root"] for r in rows}) >= ATTENTION_SCAN
     mentions = {}
     for r in _readable_rows(c, v, rows, seen):
         mentions.setdefault(r["root"], []).append(r["id"])
     for root in _mentioned(c, v, seen):
         mentions.setdefault(root, [])
     held = set()
-    # Only a held native post or edit has a place in a thread (`_held_thread`), so only those are read: the reader's
+    # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
     # own candidates, through an index, the oldest ATTENTION_SCAN (org_rule_check.held_for).
-    holds = thread_attention._holds(c, v, ATTENTION_SCAN, ("threads", "threads_edit")) if include_held else []
+    holds = org_rule_check.held_messages(c, v, ATTENTION_SCAN, ("threads", "threads_edit")) if include_held else []
     for hold in holds:
-        place = thread_attention._held_thread(c, v, hold["id"])
+        place = org_rule_check.held_thread(c, v, hold["id"])
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])

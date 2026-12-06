@@ -14,9 +14,8 @@ import { writePref } from '@/prefs';
 import { dragTo } from '@/test/drag';
 import type * as VirtualListModule from '@/kit/VirtualList';
 import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
-import { NeedsYouPage } from './NeedsYouPage';
-import { NeedsYouViews } from './NeedsYouViews';
-import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
+import { ForYouList, SnoozedAsks } from './ForYou';
+import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
 import { NEW_TITLE } from './search';
 
@@ -61,13 +60,11 @@ function show(node: ReactNode, at: string, state?: Record<string, unknown>) {
       );
     },
   });
-  // the Needs you page as its route was before it moved to the top of Tasks: Mine's list read first
+  // For you as a route of its own: its list read first
   const needs = createRoute({
     getParentRoute: () => root,
     path: '/needs-you',
-    validateSearch: (s: Record<string, unknown>): { view?: 'all' } => (s.view === 'all' ? { view: 'all' } : {}),
-    loaderDeps: ({ search }) => ({ all: search.view === 'all' }),
-    loader: ({ deps }) => (deps.all ? undefined : queryClient.ensureQueryData(flowQuery)),
+    loader: () => queryClient.ensureQueryData(flowQuery),
     component: () => node,
   });
   const routeTree = flow ? root.addChildren([needs]) : root;
@@ -176,7 +173,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], rowIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], version: null, itemIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -207,7 +204,7 @@ it('a list row shows its shots to reconcile, as its card does', async () => {
 
 it('keeps Needs you cached when returning to Tasks, where the live needs topic stays followed', async () => {
   seed([]);
-  show(<NeedsYouPage />, '/needs-you');
+  show(<ForYouList />, '/needs-you');
   await screen.findByRole('heading', { name: 'Nothing waits on you' });
   cleanup();
   expect(queryClient.getQueryState(flowQuery.queryKey)?.isInvalidated).toBe(false);
@@ -921,147 +918,22 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
 
 describe('Needs you @s5 @s112', () => {
   const item = { id: 'a1', number: 7, title: 'Approve the copy', pipeline_id: 'eng', stage_id: 's2', owner_id: null, late: false, stuck: false, since: ago(5) };
-  // what waits on you and its Snoozed view (a link in its head on Tasks), side by side
+  // what waits on you and its Snoozed pill's asks, side by side
   const MineAndSnoozed = () => (
     <>
-      <NeedsYouPage />
-      <NeedsYouViews view="snoozed" />
+      <ForYouList />
+      <section aria-label="Asks">
+        <SnoozedAsks />
+      </section>
     </>
   );
-
-  it('keeps the top 5 rows on the page live while Tico sorts, applies the order when the push lands below the row you are on', async () => {
-    const tasks = [1, 2, 3, 4, 5, 6].map((n) => `t${n}`);
-    const order0 = ['r1', 't1', 't2', 't3', 't4', 't5', 't6'];
-    const need = (id: string) => id === 'r1'
-      ? { kind: 'access', id: 'r1', from_id: 'bot:tools', line: 'Tools asks for the repo', since: ago(70), access: { id: 'x1', subject: 'bot:tools', subject_name: 'Tools', resource_name: 'the repo', level: 'read' } }
-      : { kind: 'ask', id: `v:${id}`, task_id: id, requirement_id: `r${id}`, line: '', since: ago(60),
-        task: { id, number: tasks.indexOf(id) + 1, title: `Task ${tasks.indexOf(id) + 1}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null, ...(id === 't5' || id === 't1' ? { entity_id: 'organization/acme' } : {}) } };
-    let order = order0;
-    let sorting = true;
-    serve((url) => {
-      if (url.endsWith('/entities/names')) return { status: 200, body: { names: { 'organization/acme': 'Acme' } } };
-      if (!url.includes('/needs-you?limit=')) return { status: 200, body: { items: [] } };
-      return { status: 200, body: { items: order.map(need), next: null, sorting, sorting_until: sorting ? new Date(Date.now() + 60_000).toISOString() : null } };
-    });
-    show(<NeedsYouPage />, '/needs-you');
-    const item = async (n: number) => (await screen.findByTitle(`Task ${n}`)).closest('.flow-item')!;
-    const shown = () => [...document.querySelectorAll('.flow-item')].map((r) => r.querySelector('[title^="Task "]')?.getAttribute('title') ?? 'request');
-    const dimmed = () => [...document.querySelectorAll('.flow-item')].map((r) => r.classList.contains('flow-wait'));
-    const status = await screen.findByText('Tico is sorting…');
-    expect(status.closest('.flow-mine')).toBeNull(); // in the page's header line, not above the rows
-    await item(6);
-    // One list in Tico's order, the request among the rows: the first five on the page are live, whatever their kind.
-    expect(shown()).toEqual(['request', 'Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5', 'Task 6']);
-    expect(dimmed()).toEqual([false, false, false, false, false, true, true]);
-    await waitFor(() => expect(within(screen.getByTitle('Task 5')).getByText('Acme')).toBeTruthy());
-
-    fireEvent.pointerDown((await item(2)).querySelector('a')!); // the person is on Task 2
-    order = ['t6', 't5', 't4', 't3', 'r1', 't2', 't1'];
-    sorting = false;
-    act(() => dispatch('needs', [{ seq: 2, count: 7 }]));
-    await waitFor(() => expect(screen.queryByText('Tico is sorting…')).toBeNull());
-    expect(document.querySelector('.flow-sorting')).toBeTruthy(); // still there, empty: nothing below it moves
-    // The rows down to Task 2 stay where they were; only the rows below it take the new order.
-    expect(shown()).toEqual(['request', 'Task 1', 'Task 2', 'Task 6', 'Task 5', 'Task 4', 'Task 3']);
-    expect(dimmed().some(Boolean)).toBe(false);
-  });
-
-  it('only the Needs you page asks Tico to sort: the shared list read and its refresh never do', async () => {
-    const urls: string[] = [];
-    const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
-      task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
-    serve((url) => {
-      urls.push(url);
-      return { status: 200, body: url.includes('/needs-you?') ? { items: [1, 2].map(need), next: null, sorting: false } : { items: [] } };
-    });
-    const sorts = () => urls.filter((u) => u.endsWith('/needs-you/sort')).length;
-    const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {}); // Tools, a task's chat, the Tracker
-    await waitFor(() => expect(urls.some((u) => u.includes('/needs-you?limit='))).toBe(true));
-    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] })); // the five-minute refresh
-    expect(urls.filter((u) => u.includes('/needs-you?limit=200')).length).toBe(2);
-    expect(sorts()).toBe(0);
-    stop();
-    show(<NeedsYouPage />, '/needs-you');
-    expect(await screen.findByTitle('Task 2')).toBeTruthy();
-    await waitFor(() => expect(sorts()).toBe(1));
-    const reads = urls.length;
-    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] })); // a push or the refresh reads the list again
-    expect(urls.length).toBeGreaterThan(reads);
-    expect(sorts()).toBe(1); // the same items: no second ask
-  });
-
-  it('shows the list live again when a sort’s claim runs out with no push, and reads it again, even if that read fails', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-    try {
-      let reads = 0;
-      const until = new Date(Date.now() + 60_000).toISOString();
-      const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
-        task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
-      serve((url) => {
-        if (!url.includes('/needs-you?limit=')) return { status: 200, body: { items: [] } };
-        // The read again fails, and for good: a retryable failure would be read again for a minute (api/client.ts
-        // RETRY_FOR_MS), past this test and into the next ones' mocks.
-        if (++reads > 1) return { status: 500, body: { error: { code: 'internal', detail: 'The read failed', retryable: false } } };
-        return { status: 200, body: { items: [1, 2, 3, 4, 5, 6].map(need), next: null, sorting: true, sorting_until: until } };
-      });
-      show(<NeedsYouPage />, '/needs-you');
-      await vi.waitFor(() => expect(screen.getByText('Tico is sorting…')).toBeTruthy());
-      expect(document.querySelector('.flow-wait')).toBeTruthy();
-      await act(() => vi.advanceTimersByTimeAsync(60_000)); // the claim runs out, with no push
-      await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
-      expect(screen.queryByText('Tico is sorting…')).toBeNull();
-      expect(document.querySelector('.flow-wait')).toBeNull();
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
-  });
-
-  it("asks Tico to sort again when a new task joins the list, never for a second thing on a task's row", async () => {
-    const urls: string[] = [];
-    const ask = (n: number, id = `v:t${n}`) => ({ kind: 'ask', id, task_id: `t${n}`, requirement_id: id, line: '', since: ago(60 - n),
-      task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
-    let items = [ask(1), ask(2)];
-    serve((url) => {
-      urls.push(url);
-      return { status: 200, body: url.includes('/needs-you?') ? { items, next: null, sorting: false } : { items: [] } };
-    });
-    const sorts = () => urls.filter((u) => u.endsWith('/needs-you/sort')).length;
-    show(<NeedsYouPage />, '/needs-you');
-    expect(await screen.findByTitle('Task 2')).toBeTruthy();
-    await waitFor(() => expect(sorts()).toBe(1));
-    items = [ask(1), ask(1, 'v:t1:second'), ask(2)]; // the same two rows, three things asked: Tico's order is the same
-    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
-    expect(sorts()).toBe(1);
-    items = [...items, ask(3)];
-    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
-    await waitFor(() => expect(sorts()).toBe(2));
-  });
-
-  it('a slow answer to the ask to sort never dims a list whose newer order is already shown', async () => {
-    let answer!: (r: Reply) => void;
-    const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
-      task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
-    serve((url) => {
-      if (url.endsWith('/needs-you/sort')) return new Promise<Reply>((r) => (answer = r));
-      return { status: 200, body: url.includes('/needs-you?') ? { items: [1, 2, 3, 4, 5, 6].map(need), next: null, sorting: false } : { items: [] } };
-    });
-    show(<NeedsYouPage />, '/needs-you');
-    expect(await screen.findByTitle('Task 6')).toBeTruthy();
-    await waitFor(() => expect(answer).toBeTruthy());
-    // That sort ran and finished before its answer came: the list read since says it is done.
-    await act(async () => answer({ status: 200, body: { sorting: true, sorting_until: new Date(Date.now() + 60_000).toISOString() } }));
-    await waitFor(() => expect(queryClient.getQueriesData({ queryKey: ['needs-you-sort'] }).map(([, d]) => d)).toEqual([expect.objectContaining({ sorting: true })]));
-    expect(screen.queryByText('Tico is sorting…')).toBeNull();
-    expect(document.querySelector('.flow-wait')).toBeNull();
-  });
 
   it('lets go of the row the person was on once they click or focus anything outside the list', async () => {
     const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
       task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
     let order = [1, 2, 3];
-    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null, sorting: false } : { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null } : { items: [] } }));
+    show(<ForYouList />, '/needs-you');
     const shown = () => [...document.querySelectorAll('.flow-item [title^="Task "]')].map((r) => r.getAttribute('title'));
     fireEvent.pointerDown((await screen.findByTitle('Task 3')).closest('.flow-item')!.querySelector('a')!); // the last row
     order = [3, 2, 1];
@@ -1075,8 +947,8 @@ describe('Needs you @s5 @s112', () => {
     const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
       task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
     let order = [1, 2, 3, 4, 5, 6];
-    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null, sorting: false } : { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null } : { items: [] } }));
+    show(<ForYouList />, '/needs-you');
     const shown = () => [...document.querySelectorAll('.flow-item [title^="Task "]')].map((r) => r.getAttribute('title'));
     const row = async (n: number) => (await screen.findByTitle(`Task ${n}`)).closest('.flow-item')!.querySelector('a')!;
     fireEvent.pointerDown(await row(3));
@@ -1091,8 +963,8 @@ describe('Needs you @s5 @s112', () => {
     const need = (n: number) => ({ kind: 'ask', id: `v:t${n}`, task_id: `t${n}`, requirement_id: `r${n}`, line: '', since: ago(60 - n),
       task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
     let order = Array.from({ length: 12 }, (_, i) => i + 1);
-    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null, sorting: false } : { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    serve((url) => ({ status: 200, body: url.includes('/needs-you?') ? { items: order.map(need), next: null } : { items: [] } }));
+    show(<ForYouList />, '/needs-you');
     fireEvent.pointerDown((await screen.findByTitle('Task 12')).closest('.flow-item')!.querySelector('a')!); // the last row
     order = [13, ...order];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
@@ -1109,7 +981,7 @@ describe('Needs you @s5 @s112', () => {
       { ...item, ...entity, entity_id: 'organization/acme-partners', id: 'a3', number: 9, title: 'Sign the lease' },
       { ...item, id: 'a4', number: 10, title: 'Review the agenda' },
     ] });
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     const row = await screen.findByTitle('Needs your approval');
     expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
     await waitFor(() => expect(within(row).getByText('Acme')).toBeTruthy());
@@ -1132,7 +1004,7 @@ describe('Needs you @s5 @s112', () => {
       if (url.includes('/needs-you?limit=')) return answered ? new Promise<Reply>(() => {}) : { status: 200, body: { items: [question], next: null } };
       return { status: 200, body: { items: [] } };
     });
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     // the row says what it asks, without its mark; it opens the task
     const row = await screen.findByTitle('Switch the HeyGen check to the new address?');
     expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
@@ -1185,7 +1057,7 @@ describe('Needs you @s5 @s112', () => {
     rows[0] = { ...rows[0]!, questions: [{ id: 'qmark:q1', line: 'Ship it on Friday?', choices: ['Yes'], by: 'bot:gm' }] } as (typeof rows)[number];
     queryClient.setQueryData(flowQuery.queryKey, { count: rows.length, items: rows, order: rows.map((r) => r.id) });
     serve(() => ({ status: 200, body: { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     fireEvent.click(await screen.findByRole('button', { name: '110 more' }));
     await waitFor(() => expect(virtual.measure.length).toBeGreaterThan(0));
     expect(virtual.measure.every((m) => m === true)).toBe(true); // a computer as a phone: no fixed 34 px rows
@@ -1200,7 +1072,7 @@ describe('Needs you @s5 @s112', () => {
     const renew = { kind: 'ask', id: 'ask:t2', task_id: 't2', requirement_id: 'r-lease', line: 'Renew for a year?', since: ago(7), task: lease };
     const question = { kind: 'question', id: 'qmark:q1', task_id: 't1', from_id: 'bot:so', line: '❓ Cc the landlord too?', choices: ['Yes', 'No'], since: ago(5), task: dana };
     serve((url) => (url.includes('/needs-you?limit=') ? { status: 200, body: { items: [email, renew, question], next: null } } : { status: 200, body: { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     await screen.findByTitle('Renew for a year?');
     const rows = [...document.querySelectorAll('.flow-item')];
     const said = (r: Element, attr: string) => [...r.querySelectorAll('.task')].map((t) => t.getAttribute(attr));
@@ -1226,153 +1098,13 @@ describe('Needs you @s5 @s112', () => {
       ];
     }).flat();
     serve((url) => (url.includes('/needs-you?limit=') ? { status: 200, body: { items: needs, next: null } } : { status: 200, body: { items: [] } }));
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     fireEvent.click(await screen.findByRole('button', { name: '110 more' }));
     await waitFor(() => expect(virtual.keys.length).toBeGreaterThan(0));
     const keys = virtual.keys.at(-1)!;
     expect(keys).toHaveLength(120);
     expect(new Set(keys).size).toBe(120);
     expect(keys.slice(0, 2)).toEqual(['task:t0', 'task:t1']);
-  });
-
-  it('All (its link picks it) lists claimable work and explains a row on demand; no tabs, no archive of its own', async () => {
-    const reads: string[] = [];
-    const relationship = { entity_id: 'organization/acme' };
-    const active = task('a2', 8, 'Help with the order', 's1', { ...relationship });
-    serve((url) => {
-      reads.push(url);
-      if (url.endsWith('/entities/names')) return { status: 200, body: { names: { [relationship.entity_id]: 'Acme' } } };
-      if (url.includes('/origins/')) return { status: 200, body: { cause: { type: 'automation', name: 'Support intake' } } };
-      if (url.includes('claimable=true')) return { status: 200, body: { tasks: [active] } };
-      return { status: 200, body: { items: [] } };
-    });
-    show(<NeedsYouPage />, '/needs-you?view=all');
-    expect((await screen.findByTitle('Help with the order')).getAttribute('href')).toBe('/task/8');
-    expect(screen.getByRole('heading', { level: 1, name: 'All' })).toBeTruthy();
-    // one list, each row's relationship a chip on it, never a section of its own
-    await waitFor(() => expect(within(screen.getByTitle('Help with the order')).getByText('Acme')).toBeTruthy());
-    expect(screen.queryByRole('region', { name: 'Acme' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Tasks' })).getByTitle('Help with the order')).toBeTruthy();
-    // the link in Needs you's head on Tasks picked the view; Snoozed and Done are its other links
-    for (const name of ['Mine', 'All']) expect(screen.queryByRole('link', { name })).toBeNull();
-    for (const name of ['Snoozed', 'Done', 'Hide archive']) expect(screen.queryByRole('button', { name })).toBeNull();
-    expect(reads.some((u) => u.includes('/needs-you/sort'))).toBe(false);
-
-    // Why here is a quiet ⓘ, always there, named for its row
-    const why = screen.getByRole('button', { name: 'Why here for Help with the order' });
-    expect(why.className).toContain('ib-quiet');
-    expect(why.textContent).toBe('');
-    fireEvent.click(why);
-    expect(await within(await screen.findByRole('dialog', { name: 'Why here' })).findByText('Support intake')).toBeTruthy();
-  });
-
-  it('opens All independently of Needs you and keeps later pages when a task is completed live', async () => {
-    queryClient.removeQueries({ queryKey: flowCountQuery.queryKey });
-    const active = task('a1', 7, 'Approve the copy', 's1');
-    let done = false;
-    let reads = 0;
-    let needsReads = 0;
-    serve((url) => {
-      const search = new URL(url, 'http://localhost').searchParams;
-      if (search.has('count')) return { status: 200, body: { count: 2, flow_count: 2 } };
-      if (!search.has('claimable')) {
-        needsReads += 1;
-        return { status: 503, body: {} };
-      }
-      reads += 1;
-      return {
-        status: 200,
-        body: search.has('after')
-          ? { tasks: [task('a3', 9, 'Review the agenda', 's1')], cursor: done ? '2.read' : '1.read' }
-          : { tasks: [...(done ? [] : [active]), task('a2', 8, 'Check the totals', 's1')], next_after: 'page-2', cursor: done ? '2.read' : '1.read' },
-      };
-    });
-    show(<NeedsYouPage />, '/needs-you?view=all');
-    expect(await screen.findByTitle('Approve the copy')).toBeTruthy();
-    await waitFor(() => expect(queryClient.getQueryData<{ count: number }>(flowCountQuery.queryKey)?.count).toBe(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
-    expect(await screen.findByTitle('Review the agenda')).toBeTruthy();
-    done = true;
-    act(() => dispatch('tasks', [{ seq: 2, id: active.id, kind: 'update', task: { ...active, status: 'done', version: 2 } }]));
-    await waitFor(() => expect(screen.queryByTitle('Approve the copy')).toBeNull());
-    expect(screen.getByTitle('Check the totals')).toBeTruthy();
-    expect(screen.getByTitle('Review the agenda')).toBeTruthy();
-    expect(reads).toBe(4);
-    expect(needsReads).toBe(0);
-  });
-
-  it('removes a reassigned task from Snoozed on a live event', async () => {
-    const held = task('a3', 9, 'Send the quote', 's1', { owner_id: ME, snoozed: true });
-    let reassigned = false;
-    serve((url) => {
-      if (url.includes('snoozed=only')) return { status: 200, body: { tasks: reassigned ? [] : [held], cursor: '1.read' } };
-      return { status: 200, body: { items: [] } };
-    });
-    show(<NeedsYouViews view="snoozed" />, '/needs-you?view=snoozed');
-    expect(await screen.findByTitle('Send the quote')).toBeTruthy();
-    reassigned = true;
-    act(() => dispatch('tasks', [{ seq: 2, id: held.id, kind: 'update', task: { ...held, owner_id: 'human:teammate', version: 2 } }]));
-    await waitFor(() => expect(screen.queryByTitle('Send the quote')).toBeNull());
-  });
-
-  it('refreshes All after a task completes during its first read', async () => {
-    const active = task('a1', 7, 'Approve the copy', 's1');
-    let finishFirst: ((reply: Reply) => void) | undefined;
-    let reads = 0;
-    serve(() => {
-      reads += 1;
-      if (reads > 1) return { status: 200, body: { tasks: [], cursor: '2.read' } };
-      return new Promise((resolve) => { finishFirst = resolve; });
-    });
-    show(<NeedsYouPage />, '/needs-you?view=all');
-    await waitFor(() => expect(finishFirst).toBeDefined());
-    await act(async () => {
-      dispatch('tasks', [{ seq: 2, id: active.id, kind: 'update', task: { ...active, status: 'done', version: 2 } }]);
-      finishFirst?.({ status: 200, body: { tasks: [active], cursor: '1.read' } });
-    });
-    expect(await screen.findByText('No work to claim')).toBeTruthy();
-    expect(reads).toBe(2);
-  });
-
-  it('drops a revoked relationship\'s chip when Contacts is read again', async () => {
-    const related = { ...item, entity_id: 'organization/acme-shop' };
-    const shelf = task('a3', 9, 'Send the quote', 's1', { owner_id: ME, snoozed: true, entity_id: related.entity_id });
-    let visible = true;
-    let taskReads = 0;
-    serve((url) => {
-      if (url.endsWith('/entities/names')) return { status: 200, body: { names: visible ? { [related.entity_id]: 'Acme Shop' } : {} } };
-      if (url.includes('/tasks?')) {
-        taskReads++;
-        return { status: 200, body: { tasks: [shelf] } };
-      }
-      if (url.includes('/needs-you?limit=')) {
-        taskReads++;
-        return { status: 200, body: { items: [{ kind: 'task', id: 'n1', task: related }] } };
-      }
-      return { status: 200, body: { items: [] } };
-    });
-    show(<MineAndSnoozed />, '/needs-you');
-    await waitFor(() => expect(screen.getAllByText('Acme Shop')).toHaveLength(2));
-    visible = false;
-    await act(() => queryClient.invalidateQueries({ queryKey: ['contacts', 'names'] }));
-    await waitFor(() => expect(screen.queryByText('Acme Shop')).toBeNull());
-    expect(within(screen.getByRole('region', { name: 'Needs you' })).getByTitle('Approve the copy')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Tasks' })).getByTitle('Send the quote')).toBeTruthy();
-    expect(taskReads).toBe(2);
-  });
-
-  it('refreshes claimable work when availability changes', async () => {
-    const held = task('a1', 7, 'Help with the order', 's1');
-    let off = true;
-    serve((url) => ({
-      status: 200,
-      body: url.includes('claimable=true') ? { tasks: off ? [held] : [] } : { items: [] },
-    }));
-    show(<NeedsYouPage />, '/needs-you?view=all');
-    expect(await screen.findByTitle('Help with the order')).toBeTruthy();
-    off = false;
-    act(() => dispatch('setup', [{ area: 'availability' }]));
-    expect(await screen.findByText('No work to claim')).toBeTruthy();
   });
 
   it('marks cached Needs you pages stale when the all-task subscription ends', async () => {
@@ -1415,7 +1147,7 @@ describe('Needs you @s5 @s112', () => {
     fireEvent.click(within(shelf).getByRole('button', { name: 'Unsnooze' }));
     // back in Mine, named by what it asks
     await waitFor(() => expect(document.querySelector('.flow-item [title="Approve the transfer"]')).toBeTruthy());
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Asks' })).toBeNull());
+    expect(await within(shelf).findByText('Nothing snoozed')).toBeTruthy();
     expect(posts).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: ask.id } }]);
   });
 
@@ -1448,8 +1180,8 @@ describe('Needs you @s5 @s112', () => {
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       await vi.waitFor(() => {
         expect(mine()).toBeTruthy();
-        // Snoozed holds no ask now (its Asks go)
-        expect(screen.queryByRole('region', { name: 'Asks' })).toBeNull();
+        // Snoozed holds no ask now
+        expect(within(screen.getByRole('region', { name: 'Asks' })).getByText('Nothing snoozed')).toBeTruthy();
       });
       expect(posts).toEqual([]);
     } finally {
@@ -1467,34 +1199,14 @@ describe('Needs you @s5 @s112', () => {
       }
       return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { items: [] } };
     });
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     await waitFor(() => expect(queryClient.getQueryData(flowQuery.queryKey)).toBeTruthy());
     cleanup();
     // a snooze ended in another tab: its ask is not in this list's Agent bar, so nothing here is taken out of it
     act(() => dispatch('needs', [{ count: 1, version: 2, base: 1, changed: ['ask:pay'], removed: ['ask:elsewhere'] }]));
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     await waitFor(() => expect(reads).toBe(2));
     await waitFor(() => expect(queryClient.getQueryData<{ nextWake: number }>(flowQuery.queryKey)!.nextWake - performance.now()).toBeLessThanOrEqual(5_000));
-  });
-
-  it('refreshes the count on All at expiry and on the five-minute backstop', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-    try {
-      queryClient.removeQueries({ queryKey: flowCountQuery.queryKey });
-      let count = 0;
-      serve((url) => url.includes('count=true')
-        ? { status: 200, body: { count: ++count, flow_count: 0, snooze_refresh_in_ms: count === 1 ? 60_000 : null } }
-        : { status: 200, body: { tasks: [] } });
-      show(<NeedsYouPage />, '/needs-you?view=all');
-      await vi.waitFor(() => expect(queryClient.getQueryData<{ count: number }>(flowCountQuery.queryKey)?.count).toBe(1));
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
-      await vi.waitFor(() => expect(queryClient.getQueryData<{ count: number }>(flowCountQuery.queryKey)?.count).toBe(2));
-      await act(() => vi.advanceTimersByTimeAsync(STATUS_BACKSTOP_MS));
-      await vi.waitFor(() => expect(queryClient.getQueryData<{ count: number }>(flowCountQuery.queryKey)?.count).toBe(3));
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
   });
 
   it('reads every page of what waits on you, starting over when the list moved between pages', async () => {
@@ -1512,7 +1224,7 @@ describe('Needs you @s5 @s112', () => {
       return { status: 200, body: { actor: ME, items: [need('a2', 8, 'Check the totals')], version: 'v2', next: null } };
     });
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     expect(await screen.findByTitle('Check the totals')).toBeTruthy();
     expect(screen.getByTitle('Sign the lease')).toBeTruthy();
     expect(screen.queryByTitle('Approve the copy')).toBeNull();
@@ -1531,7 +1243,7 @@ describe('Needs you @s5 @s112', () => {
       if (layout) document.documentElement.dataset.layout = layout;
       try {
         queryClient.removeQueries({ queryKey: ['flow'] });
-        show(<NeedsYouPage />, '/needs-you');
+        show(<ForYouList />, '/needs-you');
         expect((await screen.findByTitle('Pay 540.00 USD to Figma by ach')).closest('a')?.getAttribute('href')).toBe('/task/10');
         expect(screen.queryByTitle('OK a Finance action')).toBeNull();
         // One row, named by the ask's `about`, keeping its oldest item's own fields (no ask: a mention's).
@@ -1549,11 +1261,9 @@ describe('Needs you @s5 @s112', () => {
     serve(() => ({ status: 200, body: {} }));
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
     queryClient.setQueryData(['flow'], { count: 0, items: [] });
-    show(<NeedsYouPage />, '/needs-you');
+    show(<ForYouList />, '/needs-you');
     expect(await screen.findByRole('heading', { name: 'Nothing waits on you' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Tasks' }).getAttribute('href')).toBe('/tasks');
-    // a plain list under its own name: no Flow to enter or leave
-    expect(screen.getByRole('heading', { level: 1, name: 'Needs you' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Flow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Exit Flow' })).toBeNull();
   });

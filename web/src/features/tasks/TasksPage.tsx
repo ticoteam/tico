@@ -26,7 +26,7 @@ import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE
 import { FilterItems, FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
 import { forYouCount, useNeedsYou, yoursFirst } from './needs';
-import { NeedsYouList } from './NeedsYouList';
+import { ForYouList } from './ForYou';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe } from './parts';
@@ -402,7 +402,7 @@ function PillRows({ on, body, filters }: { on: Exclude<PillOn, 'all'>; body: Bod
   const flow = useQuery(flowQuery);
   if ('stage' in on) return <StageRows {...body} stage={on.stage} filters={filters} />;
   if (on.pill !== 'for-you') return <ShelfRows p={body.p} filters={filters} shelf={on.pill} />;
-  if (flow.data) return <NeedsYouList sorting={false} pipeline={body.p.id} none={<p className="flow-shelf-state">Nothing in {body.p.name} waits on you</p>} />;
+  if (flow.data) return <ForYouList bare pipeline={body.p.id} none={<p className="flow-shelf-state">Nothing in {body.p.name} waits on you</p>} />;
   return <p className="flow-shelf-state" role="status">Loading</p>;
 }
 

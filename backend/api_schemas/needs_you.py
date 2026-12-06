@@ -228,15 +228,6 @@ SCHEMAS.update(
                         "type": ["integer", "null"],
                         "description": "Milliseconds from this answer until `snoozed_until`, by the server's clock, or null",
                     },
-                    sorting={
-                        "type": "boolean",
-                        "description": "Tico is sorting the list in the background: a `needs` event follows with its order",
-                    },
-                    sorting_until={
-                        "type": ["string", "null"],
-                        "description": "While `sorting`: when the sort's claim runs out; stop showing it and read the list "
-                        "again then",
-                    },
                 ),
                 obj(
                     {"actor": "s", "count": "i"},
@@ -271,11 +262,12 @@ SCHEMAS.update(
                 },
             }
         ),
-        "NeedsYouSort": obj(
+        "StageSort": obj(
             {
                 "sorting": {
                     "type": "boolean",
-                    "description": "Tico is sorting the list in the background: a `needs` event follows with its order",
+                    "description": "Tico is sorting the stage in the background: a `setup` event (area `stage_order`) "
+                    "follows for you alone",
                 },
                 "sorting_until": {
                     "type": ["string", "null"],

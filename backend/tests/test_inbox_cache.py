@@ -24,7 +24,7 @@ from backend import inbox as I
 from backend import inbox_cache as C
 from backend import judge
 from backend.tests.helpers.api import get, put
-from backend.tests.helpers.thread_attention import members_thread, say
+from backend.tests.helpers.thread_seed import members_thread, say
 
 ANA, BEN = "human:ana", "human:ben"
 

@@ -16,7 +16,7 @@ from backend import bot_settings as BS
 from backend import decision_slots as CS
 from backend import org_rule_check as K
 from backend import roadmaps
-from backend import thread_attention, threads, updates
+from backend import threads, updates
 from backend.auth import Identity
 from backend.names import SUPPORT_ACTOR, SUPPORT_NAME
 from backend.store import H, Problem
@@ -723,7 +723,7 @@ def ben_needs_you(api):
     """The held writes Ben's Needs you lists (thread attention reads the same rows)."""
     who = SimpleNamespace(actor="human:ben", via="", task_actor="", role="person")
     with api.app.state.store.read() as c:
-        return [row["id"] for row in K.held_for(c, who, thread_attention.HELD_OPERATIONS)]
+        return [row["id"] for row in K.held_for(c, who, K.HELD_OPERATIONS)]
 
 
 def test_a_held_write_nobody_decides_for_a_day_is_kept_unsent_and_its_bot_is_told(ruled):

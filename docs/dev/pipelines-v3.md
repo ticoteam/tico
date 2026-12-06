@@ -167,10 +167,12 @@ Close calls that change behavior, C1 to C31. They are part of sign-off A. Text i
   person's OK; the words ("15 wait on a person") are its label and tooltip only, on desktop and phone. The
   setting is called Limit. The word "pool" is gone.
 - **C28.** Needs you is the one place to check, and it holds only what someone asks of you: every requirement with your
-  name. An @ alone is not on it (Nov 19): a person's @ of you is in the threads sidebar's Needs attention until you
-  reply. A task you own with nothing asked of you is in Tasks. A bot's @ on a task only marks it unread: a bot that
-  needs you has to use a requirement. A task never waits on an @, and an @ sends no push. A bot that @s someone and stops
-  is still the one whose turn it is. *Today an @ on a task reaches no list. Channels are not changed.*
+  name. An @ alone is not on it (Nov 19): an @ of you, or a reply to you, by a person or a bot alike, is in the Inbox's
+  Threads lane and first in the threads sidebar until you reply (backend/inbox_threads.py), on a task's own thread too.
+  A task you own with nothing asked of you is in Tasks. A bot that needs you has to use a requirement or a ❓. A task
+  never waits on an @, and an @ sends no push. A bot that @s someone and stops is still the one whose turn it is. The
+  Inbox lists the threads bots alone raised for at most five a bot and twenty in all, so a crowd of bots cannot bury a
+  person's own threads; the rest stay unread in Threads. *Channels are not changed.*
 - **C29.** Only a requirement a person can meet with a button can name a person: OK from someone, a page's OK. "Checks pass" can't. If a person has to make it pass, that is a sub-task.
 - **C30.** Anyone working a task can add an OK from someone to it. It lasts for this stage.
 - **C31.** In a release on a repo that publishes no releases is met once the PR merged, with the line "This repo
