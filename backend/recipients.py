@@ -150,7 +150,8 @@ def require_recipient(
         if not info["available"]:
             raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
         body.to = info["bot"]
-        body.conversation_id = assistant.chat_room(c, settings, who)["id"]
+        # The Assistant thread they named (one of their own, checked above), else Main.
+        body.conversation_id = body.conversation_id or assistant.chat_room(c, settings, who)["id"]
     to = auth.target(c, who, body.to)
     if not body.conversation_id:
         from .shared_bots import route

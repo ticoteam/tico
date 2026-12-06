@@ -11,6 +11,13 @@ the rail: you ask the Assistant, and it hands its helpers what needs them (below
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
 
+That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
+`GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
+turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
+Main is never archived, and writing in an archived one brings it back. `thread` on `GET /api/v2/assistant` and
+`POST /api/v2/assistant/messages` names one; without it they use Main. Only Main shows in the menu; the others are the
+Assistant's own.
+
 In the thread the Assistant's turns are plain text; yours are dark bubbles on the right. The live dot stays in the
 header: opening flies it up from the row (or tab) to its place beside the name, quickly, closing flies it back down; while the
 panel is open a close mark holds the dot's place. The thread holds only your conversation and the Confirm previews of
@@ -235,8 +242,11 @@ now?"). Say "that's enough" or "later" and it stops offering in that chat. It ne
 ## Back on a task you handed off
 
 When work the Assistant handed off for you ends (Done or Closed), it tells you once in your Assistant chat: "Back on
-<title>: <closing note>", or "<title> ended without a result", with a link to the task. A reopened task that ends again
-is reported again. Nothing is sent when you (or your Assistant for you) closed it, marked it
+<title>: <closing note>", or "<title> ended without a result", with a link to the task. The message goes to the thread
+the task was made from (the chat where you asked, spoke in a call or confirmed its card; a sub-task filed outside any of
+these takes its parent's) while that thread is open, and to your Main chat once it is archived or closed. The task
+list's `thread` filter (`GET /api/v2/tasks?thread=`) lists a thread's tasks; `thread=main` also lists every task no
+thread made. A reopened task that ends again is reported again. Nothing is sent when you (or your Assistant for you) closed it, marked it
 done or moved it there yourself, or for a call's follow-up, which reports in its call. If you can no longer read the
 task, the message names it only by the title it was filed with.
 

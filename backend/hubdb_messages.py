@@ -497,9 +497,17 @@ def _write_message(
         cast(Any, threads).record(conn, written, conv)
         return written
     if H.is_human(actor):
-        from . import person_asks
+        from . import person_asks, rooms
 
         room = conv or cast("dict[Any, Any]", {})
+        if (
+            room.get("archived_at")
+            and room.get("scope") == rooms.PERSONAL
+            and room.get("room_key") == rooms.ASSISTANT_ROOM
+            and room.get("owner_id") == actor
+        ):
+            # Writing in an archived Assistant thread of their own brings it back to their open threads.
+            conn.execute("UPDATE conversations SET archived_at=NULL, updated_at=? WHERE id=?", (H.now(), room["id"]))
         person_asks.replied(conn, row, room, actor)  # their reply to a question put to them resumes its task
         if room.get("task_id"):
             from . import setup_drafts

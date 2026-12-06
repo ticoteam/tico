@@ -444,6 +444,11 @@ def update(c: Any, principal: Any, thread_id: Any, *, title: Any = None, archive
     actor, v, row = T._require_thread(c, principal, thread_id)
     if v is not None and not T.can_manage(c, v, row):
         raise Problem("forbidden", "Only the thread's owner changes it", 403)
+    if archived:
+        from . import rooms
+
+        if row.get("scope") == rooms.PERSONAL and rooms.main_assistant_id(c, row.get("owner_id")) == row["id"]:
+            raise Problem("main_thread", "Main can't be archived", 409)
     before = {"title_length": len(row.get("subject") or ""), "archived_at": row.get("archived_at")}
     now = T._now()
     if title is not None:

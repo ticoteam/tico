@@ -282,11 +282,13 @@ def view(
     dm: Any = None,
     pins: Any = None,
     calls: Any = None,
+    firsts: Any = None,
 ):
     """A thread as `principal` reads it. `summary` (subtree_summaries) makes `me.unread` and `me.activity` the whole
     subtree's, as a root row in a list shows them, in place of this thread's own, and adds `new_at`. `dm` is this row's
     entry from `dm_with`, for a list that read them together; `pins` the viewer's pin rows by root (`pin_rows`);
-    `calls` the live calls by thread (`live_calls`), so a list reads them once a page.
+    `calls` the live calls by thread (`live_calls`), so a list reads them once a page; `firsts` the first message bodies
+    of its untitled Assistant threads (`first_bodies`).
     `pinned_for_everyone` and `me.pinned` are the root's: a sub-thread shows its root's pin."""
     T = _T()
     v = T._as_viewer(principal)
@@ -317,10 +319,20 @@ def view(
         "personal_tainted": bool(root.get("personal_tainted")),
         "visibility_label": visibility.thread_visibility_label(root),
     }
+    from . import rooms
+
+    if root.get("scope") == rooms.PERSONAL and root.get("room_key") == rooms.ASSISTANT_ROOM:
+        # One of a person's Assistant threads, and whether it is their Main (rooms.main_assistant_room).
+        out["assistant"] = True
+        out["main"] = rooms.main_assistant_id(c, root.get("owner_id")) == root["id"]
     # The thread's live call, for its row's mark; the row is only built for a reader of the thread.
     out["live_call"] = (calls if calls is not None else T.live_calls(c, [out["id"]])).get(out["id"])
     # What the thread is called: its title, or the name its people give it (`_name`). Never stored.
     out["name"] = T._name(c, v, root, out["title"])
+    if out.get("assistant") and not out["main"] and not out["title"] and not row.get("parent_id"):
+        # An untitled Assistant thread beside Main reads as what it was opened with, not as the Assistant's name again.
+        first = (firsts if firsts is not None else T.first_bodies(c, [row["id"]])).get(row["id"])
+        out["name"] = (T.sub_thread_title(first) if first else "") or out["name"]
     if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
     elif v is not None:
@@ -371,6 +383,22 @@ def view(
         # A list's rows are the rail's own, already filtered, so they are not asked again (summary is set).
         if summary is None and root is not None and root.get("task_id") and T.task_hidden(c, v, root["id"]):
             out["task_hidden"] = True
+    return out
+
+
+def first_bodies(c: Any, ids: Any) -> dict[Any, Any]:
+    """{thread id: its first undeleted message's body} for these threads, in one query a chunk."""
+    out: dict[Any, Any] = {}
+    for part in H.chunks(list(dict.fromkeys(ids))):
+        out.update(
+            (r[0], r[1])
+            for r in c.execute(
+                "SELECT conversation_id, body FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages "
+                "WHERE conversation_id IN (%s) AND deleted_at IS NULL GROUP BY conversation_id)"
+                % ",".join("?" * len(part)),
+                part,
+            )
+        )
     return out
 
 
@@ -1077,10 +1105,17 @@ def _one_dm_pairs(c: Any, v: Any) -> dict[Any, Any]:
     # Every such DM, read or not: what is unread may be in a sub-thread, which the subtree's summary counts.
     pairs: dict[Any, Any] = {}
     rows, members = T.read_threads(c, v, ids)
+    from . import rooms
+
+    main: list[Any] = []  # the viewer's Main, read only when an Assistant thread is among their DMs
     for thread_id in ids:
         root = rows.get(thread_id)
         if root is None or T.audience_of(root) not in ("personal", "participants") or not T.thread_readable(c, v, root):
             continue
+        if root.get("room_key") == rooms.ASSISTANT_ROOM and root.get("scope") == rooms.PERSONAL:
+            main = main or [rooms.main_assistant_id(c, v.actor)]
+            if thread_id != main[0]:
+                continue  # the viewer's Assistant counts in Team as its Main alone; its other threads are its own list's
         others = [a for a in T._dm_members(c, root, rows=members[thread_id]) if a != v.actor]
         if len(others) == 1:
             pairs[thread_id] = others[0]
@@ -1346,10 +1381,13 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # their own. The full Threads page, the Tasks page and search still show it.
     is_task = "COALESCE(r.audience,'participants')='task'"
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
+    from . import rooms
+
     where = [
         "r.parent_id IS NULL",
         "r.archived_at IS NULL",
         "r.closed_at IS NULL",
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
         f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
         f"(r.audience IN ('company','team') OR r.owner_id=:me OR {is_needing} OR EXISTS (SELECT 1 FROM "
         f"thread_members m WHERE m.thread_id=r.id AND m.actor IN ({marks})) OR r.id IN (SELECT s.root_id FROM "

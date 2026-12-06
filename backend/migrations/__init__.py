@@ -85,6 +85,8 @@ CUTOVER_PREREQUISITES = {
     ),
     # Wave 3b appends `tasks.delegation_origin` after `task_routine`'s column, whichever runs first.
     "20261204235000_permissions_w3b_rules_and_delegation_origin": ("20261130232612_task_routine.sql",),
+    # `tasks.origin_thread_id` goes after `delegation_origin`, whichever runs first.
+    "20261206082520_task_origin_thread": ("20261204235000_permissions_w3b_rules_and_delegation_origin.py",),
     # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
     "20261204081402_universal_rate_limits": (
         "20261117061834_holds_runaway.sql",

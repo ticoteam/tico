@@ -296,10 +296,13 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const files = s.files ?? [];
   const opts = { idempotencyKey };
   if (s.variant === 'tico') {
-    if (!files.length) return api.post<Sent>('/api/v2/assistant/messages', { text: s.text, ...(s.from && { from_page: s.from }) }, opts);
+    // one of the person's other threads with Tico names itself; Main, the room, goes as before (the server's default)
+    const thread = s.id !== queryClient.getQueryData(ticoRoomQuery.queryKey) ? s.id : undefined;
+    if (!files.length) return api.post<Sent>('/api/v2/assistant/messages', { text: s.text, ...(s.from && { from_page: s.from }), ...(thread && { thread }) }, opts);
     const f = new FormData();
     f.set('text', s.text);
     if (s.from) f.set('from_page', JSON.stringify(s.from));
+    if (thread) f.set('thread', thread);
     for (const file of files) f.append('files', file);
     return api.post<Sent>('/api/v2/uploads/assistant/messages', f, opts);
   }

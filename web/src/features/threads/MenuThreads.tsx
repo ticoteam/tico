@@ -60,7 +60,7 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
     ),
     ...contactsOf((faultHides(texts) ? undefined : texts.data)?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
   ].sort((a, b) => b.at - a.at);
-  const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t));
+  const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t) && !t.assistant);
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (

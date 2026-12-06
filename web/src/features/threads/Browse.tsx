@@ -23,7 +23,8 @@ export function Browse({ onClose }: { onClose: () => void }) {
   const found = useInfiniteQuery(browseQuery(q));
   const archived = useInfiniteQuery({ ...archivedQuery, enabled: view === 'archived' });
   const list = view === 'open' ? found : archived;
-  const rows = list.data?.pages.flatMap((p) => p.threads) ?? [];
+  // Your Assistant's archived threads are its own list's (GET /api/v2/assistant/threads), not Browse's.
+  const rows = (list.data?.pages.flatMap((p) => p.threads) ?? []).filter((t) => !t.assistant);
   const shown = view === 'archived' && q ? rows.filter((t) => t.title.toLowerCase().includes(q.toLowerCase())) : rows;
 
   const join = async (t: BrowseRow) => {

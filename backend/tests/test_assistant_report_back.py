@@ -7,7 +7,7 @@ import json
 
 from backend import answers as A
 from backend import auth as auth_module
-from backend import assistant, task_effects
+from backend import task_effects
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -309,10 +309,10 @@ def test_a_closed_or_deleted_assistant_room_gives_way_to_a_new_one(api):
 def test_a_report_that_fails_never_undoes_the_move(api, monkeypatch):
     [made], _ = handoff(api)
 
-    def paused(*_):
+    def paused(*_, **__):
         raise RuntimeError("the Assistant is paused")
 
-    monkeypatch.setattr(assistant, "ensure_room", paused)
+    monkeypatch.setattr(task_effects, "assistant_line", paused)
     end(api, made["id"], E.DONE, why="Shipped.")
     with api.app.state.store.read() as c:
         assert E.task(c, made["id"])["status"] == "done"

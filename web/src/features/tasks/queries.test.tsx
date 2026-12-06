@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { keys } from '@/data/keys';
-import { createTask, flowCountQuery, listParams, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
+import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -125,5 +125,17 @@ describe('createTask', () => {
     answer(json({ task: row('t9') }));
     await made;
     expect(queryClient.getQueryData<TaskPage>(key)?.tasks.map((t) => t.id)).toEqual(['t9', 't1']);
+  });
+});
+
+describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
+  it('read again only for a change to one of its tasks, a task the person asked for (a new one from the thread), or a bulk change', () => {
+    const held = new Set(['t1']);
+    const me = 'human:maya';
+    expect(movesThread([{ id: 't1', kind: 'update' }], held, me)).toBe(true);
+    expect(movesThread([{ id: 't9', kind: 'create', task: { id: 't9', requester_id: me } }], held, me)).toBe(true);
+    expect(movesThread([{ bulk: true }] as never, held, me)).toBe(true);
+    // another person's task, or another of the company's, moves nothing here
+    expect(movesThread([{ id: 't8', kind: 'update', task: { id: 't8', requester_id: 'human:dana' } }], held, me)).toBe(false);
   });
 });

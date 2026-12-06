@@ -29,7 +29,7 @@ function closeArtifact(router: AppRouter, up: string | undefined) {
  * The page's head, one height on every page (`--head-h`). The title holds only the name: where it sits is the frame's
  * trail, over every page (shell/Trail.tsx). A task's stage and owner (`sub`) stay in its small where line. Then the
  * controls, "⋯" last, then a button for each sheet the frame tucked behind the page, then ✕ when the page was opened
- * from a thread (`close`). On a phone, Back goes one step up the trail, or where the page says (`onBack`).
+ * from a thread (`close`) or the frame can put it away (the desk's panel, a page in Tico's place). On a phone, Back goes one step up the trail, or where the page says (`onBack`).
  */
 export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb, crumbUp }: PageHeadProps) {
   const sheet = useSheet();
@@ -120,7 +120,12 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       {sheet.tucked.map((t) => (
         <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
       ))}
-      {closes && <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />}
+      {/* the desk's panel or a page in Tico's place: its ✕ puts it away (shell/desk) */}
+      {closes ? (
+        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
+      ) : sheet.close && !over ? (
+        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} />
+      ) : null}
     </header>
   );
 }

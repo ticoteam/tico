@@ -56,15 +56,12 @@ def assistant_root_for_attempt(c: Any, attempt_id: str) -> str | None:
         root = rooms.assistant_root(c, row["conversation_id"])
         if root:
             return str(root["id"])
-    # Voice session pinned to a person in their own Assistant room.
+    # Voice session pinned to a person in their own Assistant room: their Main.
     person = rooms.pinned_person(c, attempt_id)
     if person:
-        found = c.execute(
-            "SELECT id FROM conversations WHERE scope=? AND room_key=? AND owner_id=? AND closed_at IS NULL LIMIT 1",
-            (rooms.PERSONAL, rooms.ASSISTANT_ROOM, person),
-        ).fetchone()
+        found = rooms.main_assistant_id(c, person)
         if found:
-            return str(found["id"])
+            return str(found)
     return None
 
 

@@ -172,6 +172,18 @@ def _views(c, v, rows, *, summaries=None):
     dms = T.dm_with(c, v, rows)
     pins = T.pin_rows(c, v.actor, ids)
     calls = T.live_calls(c, ids)
+    from . import rooms
+
+    # The untitled Assistant threads' first messages, which name them (`view`), read together.
+    untitled = [
+        r["id"]
+        for r in rows
+        if r.get("scope") == rooms.PERSONAL
+        and r.get("room_key") == rooms.ASSISTANT_ROOM
+        and not r.get("subject")
+        and not r.get("parent_id")
+    ]
+    firsts = T.first_bodies(c, untitled)
     _prime_names(c, v, rows)
     out = {}
     for r in rows:
@@ -185,6 +197,7 @@ def _views(c, v, rows, *, summaries=None):
             follower=followers.get(r["id"], {}),
             pins=pins,
             calls=calls,
+            firsts=firsts,
         )
         if summary.get("last_message_at"):
             item["last_message_at"] = summary["last_message_at"]
@@ -525,7 +538,15 @@ def archived(c, v, *, cursor=None, limit=None):
     limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
     after = _decode(cursor, 2)
     args = {"me": v.actor, **{f"name{i}": n for i, n in enumerate(v.member_names(c))}}
-    where = ["r.parent_id IS NULL", "r.archived_at IS NOT NULL", "r.deleted_at IS NULL", T.readable_sql(c, v, "r")]
+    from . import rooms
+
+    where = [
+        "r.parent_id IS NULL",
+        "r.archived_at IS NOT NULL",
+        "r.deleted_at IS NULL",
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # archived Assistant threads list at GET /api/v2/assistant/threads
+        T.readable_sql(c, v, "r"),
+    ]
     rows, position, fetch = [], after, limit + 20
     more = False
     while True:
@@ -563,6 +584,45 @@ def archived(c, v, *, cursor=None, limit=None):
     return {
         "threads": items,
         "next_cursor": _encode([last["activity"], last["id"]]) if (more or cut) and last else None,
+    }
+
+
+def assistant_threads(c, v, *, archived=False, cursor=None, limit=None):
+    """The reader's own Assistant threads (rooms.ASSISTANT_ROOM), open or `archived`, newest activity first, in pages:
+    each row the thread view as a list shows it. A deleted or closed one is not listed. Main (rooms.main_assistant_room)
+    is never archived."""
+    from . import rooms
+
+    v = _viewer(v)
+    limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
+    after = _decode(cursor, 2)
+    cond, at = "", {}
+    if after:
+        if not isinstance(after[0], int) or isinstance(after[0], bool) or not isinstance(after[1], str):
+            raise Problem("cursor", "Unknown cursor", 422)
+        cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
+        at = {"at_seq": after[0], "at_id": after[1]}
+    found = [
+        T.thread_row(c, dict(r))
+        for r in c.execute(
+            f"SELECT * FROM (SELECT r.*, {ACTIVITY} AS activity FROM conversations r WHERE r.scope='personal' "
+            "AND r.owner_id=:me AND r.room_key=:key AND r.closed_at IS NULL AND r.deleted_at IS NULL "
+            f"AND r.parent_id IS NULL AND r.archived_at IS {'NOT ' if archived else ''}NULL)"
+            f"{cond} ORDER BY activity DESC, id DESC LIMIT :fetch",
+            {"me": v.actor, "key": rooms.ASSISTANT_ROOM, **at, "fetch": limit + 1},
+        )
+    ]
+    rows = found[:limit]
+    v._members = {}
+    try:
+        shown = _views(c, v, rows)
+    finally:
+        v._members = None
+    items, cut = _fits([shown[r["id"]] for r in rows], T.MAX_PAGE_BYTES // 2)
+    last = rows[len(items) - 1] if items else None
+    return {
+        "threads": items,
+        "next_cursor": _encode([last["activity"], last["id"]]) if (len(found) > limit or cut) and last else None,
     }
 
 

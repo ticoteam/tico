@@ -3,7 +3,7 @@ import { fmtAge } from '@/lib';
 import { defineSearch, type SearchHit } from '@/search/define';
 import { faceOf, fetchFor, HITS } from '@/search/helpers';
 import { matches } from '@/search/results';
-import { isDm, othersOf, rowsOf, titleOf } from './model';
+import { isDm, isSideAssistant, othersOf, rowsOf, titleOf } from './model';
 import { threadListQuery, threadSearchQuery } from './queries';
 
 /** Messages asked of the server for one search: enough that a chatty thread still leaves room for others. */
@@ -23,6 +23,7 @@ export const threadsSearch = defineSearch({
     const nameOf = (actor: string) => directory?.byId[actor]?.name;
     const out = [];
     for (const t of rowsOf(list)) {
+      if (isSideAssistant(t)) continue;
       const title = titleOf(t, me?.id, nameOf);
       if (!matches(title, q)) continue;
       const at = t.last_message_at || t.created_at;

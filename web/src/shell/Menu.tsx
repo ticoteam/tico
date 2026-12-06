@@ -118,7 +118,7 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'company', label: 'Company', icon: 'company' },
   { id: 'library', label: 'Library', icon: 'library' },
 ];
-const KIDS: Partial<Record<MenuRowId, string[]>> = {
+export const KIDS: Partial<Record<MenuRowId, string[]>> = {
   company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
 };

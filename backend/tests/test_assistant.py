@@ -832,3 +832,177 @@ def test_the_assistant_info_opens_the_same_room_without_reading_the_chat(api):
     off = get(api, "assistant/info", "cara-test")
     assert (off["available"], off["state"], off["room_id"]) == (False, "planned", None)
     assert get(api, "assistant/info", "ben-test")["room_id"] == first["room_id"]  # a room already open stays named
+
+
+def test_a_person_has_more_assistant_threads_beside_main_and_only_they_use_them(api):
+    """Main is the default thread; another one opens beside it, is listed, posted in by `thread`, archived (never Main)
+    and comes back when written in. Each is the person's own, as Main is."""
+    main = room(api, "ana-test")["room_id"]
+    say(api, "Plan the launch", "ana-test")
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")
+    assert (side["assistant"], side["main"], side["title"]) == (True, False, "Hiring")
+    post(api, "assistant/messages", {"text": "Draft the job post", "thread": side["id"]}, token="ana-test")
+    listed = get(api, "assistant/threads", "ana-test")
+    assert [(t["id"], t["main"]) for t in listed["threads"]] == [(side["id"], False), (main, True)]
+    assert listed["next_cursor"] is None
+    page = get(api, "assistant/threads?limit=1", "ana-test")
+    assert [t["id"] for t in page["threads"]] == [side["id"]] and page["next_cursor"]
+    rest = get(api, f"assistant/threads?limit=1&cursor={page['next_cursor']}", "ana-test")
+    assert [t["id"] for t in rest["threads"]] == [main] and rest["next_cursor"] is None
+    shown = room(api, "ana-test")
+    assert shown["room_id"] == main and [m["body"] for m in shown["messages"]] == ["Plan the launch"]
+    there = get(api, f"assistant?thread={side['id']}", "ana-test")
+    assert there["room_id"] == side["id"] and [m["body"] for m in there["messages"]] == ["Draft the job post"]
+    # Ben neither reads it nor writes in it, by any door.
+    assert get(api, "assistant/threads", "ben-test")["threads"] == []
+    get(api, f"assistant?thread={side['id']}", "ben-test", expected=403)
+    post(api, "assistant/messages", {"text": "Injected", "thread": side["id"]}, token="ben-test", expected=403)
+    get(api, f"conversations/{side['id']}/messages", "ben-test", expected=404)
+    # The generic message route keeps the Assistant thread its owner names, and Main when none is named.
+    kept = post(api, "messages", {"to": "assistant", "text": "And the budget", "conversation_id": side["id"]})
+    assert kept["conversation_id"] == side["id"] and kept["refs"]["assistant"] is True
+    assert post(api, "messages", {"to": "assistant", "text": "Back to launch"})["conversation_id"] == main
+    post(
+        api,
+        "messages",
+        {"to": "assistant", "text": "Injected", "conversation_id": side["id"]},
+        token="ben-test",
+        expected=403,
+    )
+
+    def patch(thread, body, expected=200):
+        r = api.patch(f"/api/v2/threads/{thread}", json=body, headers=headers("ana-test"))
+        assert r.status_code == expected, r.text
+        return r.json()
+
+    assert patch(main, {"archived": True}, 409)["error"]["code"] == "main_thread"
+    assert patch(side["id"], {"archived": True})["archived_at"]
+    with api.app.state.store.read() as c:
+        row = H.conversation(c, side["id"])
+        assert row["closed_at"] is None and row["owner_id"] == "human:ana"
+    assert [t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]] == [main]
+    assert [t["id"] for t in get(api, "assistant/threads?archived=1", "ana-test")["threads"]] == [side["id"]]
+    # Archived, it is still hers alone: she reads it, Ben does not, and her next message there brings it back.
+    assert get(api, f"assistant?thread={side['id']}", "ana-test")["room_id"] == side["id"]
+    get(api, f"conversations/{side['id']}/messages", "ben-test", expected=404)
+    post(api, "assistant/messages", {"text": "One more thing", "thread": side["id"]}, token="ana-test")
+    assert get(api, "assistant/threads?archived=1", "ana-test")["threads"] == []
+    assert {t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]} == {main, side["id"]}
+
+
+def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_own_session(api):
+    """A message in a thread beside Main starts a turn as the person, keyed on that thread's own session, and a card the
+    turn proposes lands in that thread."""
+    main = room(api, "ben-test")["room_id"]
+    side = post(api, "assistant/threads", {}, token="ben-test")["id"]
+    r = runner(api)
+    assign(api, r, "assistant")
+    ready(api, r, ["assistant"])
+    post(api, "assistant/messages", {"text": "Plan my week", "thread": side}, token="ben-test")
+    # Opened untitled, it is called by what it was opened with.
+    named = {t["id"]: (t["title"], t["name"]) for t in get(api, "assistant/threads", "ben-test")["threads"]}
+    assert named[side] == ("", "Plan my week")
+    attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    assert get(api, "me", attempt["token"])["actor"] == "human:ben"
+    with api.app.state.store.read() as c:
+        key = c.execute("SELECT computer_session_key FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+    assert key == f"root:{side}:private" and side != main
+    operation = {
+        "summary": "Archive the Ops bot",
+        "method": "POST",
+        "path": "/api/v2/bots/ops/archive",
+        "body": {"expected_revision": 1},
+    }
+    in_main = post(api, "assistant/actions", operation, token="ben-test")
+    card = post(api, "assistant/actions", operation, token=attempt["token"])
+    # The same card pending in Main is not this thread's: the turn's card is a new one, in its own thread.
+    assert card["message_id"] and card["action"]["id"] != in_main["action"]["id"]
+    with api.app.state.store.read() as c:
+        assert H.message(c, card["message_id"])["conversation_id"] == side
+        assert H.message(c, in_main["message_id"])["conversation_id"] == main
+    assert [a["id"] for a in get(api, f"assistant?thread={side}", "ben-test")["pending"]] == [card["action"]["id"]]
+    assert [a["id"] for a in room(api, "ben-test")["pending"]] == [in_main["action"]["id"]]
+
+
+def test_main_is_never_an_archived_thread_and_a_deleted_main_is_opened_again(api):
+    """With Main deleted and the only other thread archived, the next read opens a new Main: an archived thread is never
+    Main, so it stays archived and default sends never land in it."""
+    main = room(api, "ana-test")["room_id"]
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")["id"]
+    assert api.patch(f"/api/v2/threads/{side}", json={"archived": True}, headers=headers()).status_code == 200
+    gone = api.delete(f"/api/v2/threads/{main}", headers=headers())
+    assert gone.status_code == 200, gone.text
+    fresh = room(api, "ana-test")["room_id"]
+    assert fresh not in (main, side)
+    assert [t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]] == [fresh]
+    assert [t["id"] for t in get(api, "assistant/threads?archived=1", "ana-test")["threads"]] == [side]
+    assert say(api, "Back again", "ana-test")["message"]["conversation_id"] == fresh
+
+
+def test_a_send_to_main_hashes_as_it_did_before_threads_so_an_old_receipt_still_matches():
+    from backend import models as M
+
+    before = {"text": "Plan my week", "place": None, "page": None, "from_page": None}
+    assert M.AssistantMessage(text="Plan my week").model_dump() == before
+    assert M.AssistantMessage(text="Plan my week", thread="t1").model_dump() == {**before, "thread": "t1"}
+    upload = M.AssistantUpload(text="Notes").model_dump()
+    assert "thread" not in upload and M.AssistantUpload(text="Notes", thread="t1").model_dump()["thread"] == "t1"
+
+
+def test_main_is_the_first_opened_when_main_and_a_thread_open_in_one_write(api, monkeypatch):
+    """A person's first new thread opens Main in the same write, at the same moment: Main is still the first inserted,
+    however the ids sort."""
+    ids = iter(f"{n:08d}" for n in range(99999999, 0, -1))  # each later id sorts before the one before it
+    monkeypatch.setattr(H, "now", lambda: "2026-12-06T12:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: next(ids))
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")
+    with api.app.state.store.read() as c:
+        first, second = c.execute(
+            "SELECT id, created_at FROM conversations WHERE scope='personal' AND owner_id='human:ana' "
+            "AND room_key='assistant' ORDER BY rowid"
+        ).fetchall()
+    assert first["created_at"] == second["created_at"] and second["id"] == side["id"] < first["id"]
+    assert side["main"] is False and room(api, "ana-test")["room_id"] == first["id"]
+
+
+def test_the_assistant_threads_list_names_untitled_threads_from_one_read_of_their_first_messages(api):
+    from backend import thread_rail, threads
+
+    for text in ("Plan the offsite", "Draft the memo"):
+        made = post(api, "assistant/threads", {}, token="ana-test")["id"]
+        post(api, "assistant/messages", {"text": text, "thread": made}, token="ana-test")
+    seen = []
+    with api.app.state.store.read_transaction() as c:
+        v = threads.viewer(api.app.state.auth, api.app.state.auth.settings.test_identities["ana-test"])
+        c.set_trace_callback(seen.append)
+        try:
+            page = thread_rail.assistant_threads(c, v)
+        finally:
+            c.set_trace_callback(None)
+    assert {t["name"] for t in page["threads"] if not t["main"]} == {"Plan the offsite", "Draft the memo"}
+    assert len([q for q in seen if "MIN(rowid)" in q]) == 1
+    assert not [q for q in seen if "ORDER BY rowid LIMIT 1" in q]
+
+
+def test_with_main_deleted_the_default_room_is_a_new_main_never_an_archived_thread(api):
+    from backend import rooms
+
+    main = room(api, "ana-test")["room_id"]
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")["id"]
+    assert api.patch(f"/api/v2/threads/{side}", json={"archived": True}, headers=headers()).status_code == 200
+    assert api.delete(f"/api/v2/threads/{main}", headers=headers()).status_code == 200
+    with api.app.state.store.transaction() as c:
+        fresh = rooms.personal_room(c, "human:ana")
+        archived = H.conversation(c, side)["archived_at"]
+        now_main = rooms.main_assistant_id(c, "human:ana")
+    assert fresh["id"] not in (main, side) and fresh["id"] == now_main and archived
+
+
+def test_a_made_up_assistant_threads_cursor_is_refused_not_a_crash(api):
+    import base64
+    import json
+
+    for position in (["null", "x"], [1.5, "x"], [True, "x"], [1, 2]):
+        cursor = base64.urlsafe_b64encode(json.dumps(position).encode()).decode().rstrip("=")
+        got = api.get(f"/api/v2/assistant/threads?cursor={cursor}", headers=headers("ana-test"))
+        assert got.status_code == 422, (position, got.status_code)

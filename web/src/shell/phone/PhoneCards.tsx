@@ -11,6 +11,7 @@ import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
+import { setThreadSheet } from '@/tico/threads/state';
 import { TICO_MARK } from '@/shell/layout';
 import './phone.css';
 
@@ -320,7 +321,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             <Tab name="menu" label="Menu" on={card === 'menu'} onClick={() => raise('menu')}>
               {faces.company ?? <Icon name="company" />}
             </Tab>
-            <Tab name="tico" label="Tico" on={card === 'tico'} onClick={typeToTico}>
+            {/* pressed with Tico's card up, the mark brings up the sheet of threads (tico/threads) */}
+            <Tab name="tico" label="Tico" on={card === 'tico'} onClick={card === 'tico' ? () => setThreadSheet(true) : typeToTico}>
               <Dot size={TICO_MARK} />
             </Tab>
             <Tab name="page" label="Page" on={card === 'none'} onClick={tuck}>

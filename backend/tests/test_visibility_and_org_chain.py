@@ -2640,3 +2640,16 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     r_s = api.get("/api/v2/calendar/search", params={"q": "roadmap"}, headers=headers("cr8-turn"))
     assert r_s.status_code == 200, r_s.text
     assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
+
+
+def test_a_pinned_voice_session_outside_an_assistant_room_taints_its_persons_main(api):
+    """rooms.pin_call_lease's person: their Main, never whichever of their Assistant threads a query met first."""
+    with api.app.state.store.transaction() as c:
+        for rid, created in (("a-side", "2026-12-06T10:00:00Z"), ("z-main", "2026-12-01T10:00:00Z")):
+            c.execute(
+                "INSERT INTO conversations(id,kind,subject,participants,created_at,scope,owner_id,room_key,audience) "
+                "VALUES(?,'chat','',?,?,'personal','human:ana','assistant','personal')",
+                (rid, json.dumps(["human:ana", "bot:assistant"]), created),
+            )
+        H.event(c, H.TICO_ACTOR, rooms.CALL_LEASE, "no-such-attempt", {"person": "human:ana"})
+        assert visibility.readable.assistant_root_for_attempt(c, "no-such-attempt") == "z-main"

@@ -15,6 +15,7 @@ import type {
   TagDetail,
 } from '@/api/schema';
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { useFollow, useTaskChanges, type TaskEvent } from '@/live/follow';
 import { refuseCachedRead } from '@/data/query-client';
 import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
@@ -299,6 +300,48 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
       if (e.code === 'filter') ranks = false;
     }
   return operation('GET /api/v2/tasks', { query }, { signal });
+}
+
+/** Whether the server lists a thread's tasks (`thread`): one from before answers 422 `filter`, and is not asked again in
+    this load. */
+/** The tasks one of the person's Assistant threads made (GET /api/v2/tasks?thread=), newest first, done ones too. Main
+    also keeps every task no thread made, so Main's are only those the person asked for. null for a thread that is not
+    theirs (422 `thread`: a saved one since gone). Kept apart from the list root, so another task's change does not read
+    it again: useThreadTasks reads it again for its own. */
+export const threadTasksQuery = (thread: string, me: string | undefined) => {
+  // `thread` joins the generated type with the server's filter (#6121); until this branch is rebased on it, cast
+  const params = { thread, status: 'all', limit: 100, brief: true, sort: 'newest', ...(thread === 'main' && me ? { requester: me } : {}) } as TaskListParams;
+  return queryOptions({
+    queryKey: ['tasks', 'thread', params] as const,
+    queryFn: async ({ signal }): Promise<TaskPage | null> => {
+      try {
+        return await operation('GET /api/v2/tasks', { query: params }, { signal });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 422 && e.code === 'thread') return null;
+        throw e;
+      }
+    },
+  });
+};
+
+/** A change that may move a thread's list: one of its tasks, a task the person asked for (a new one from the thread),
+    or a bulk change. */
+export const movesThread = (batch: readonly TaskEvent[], held: ReadonlySet<string>, me: string): boolean =>
+  batch.some((e) => e.bulk || held.has(e.id ?? e.task_id ?? '') || e.task?.requester_id === me);
+
+/** A thread's tasks (threadTasksQuery), kept current: the person's own tasks followed (`party`), and the list read again
+    only for a change that may move it. `thread` null reads nothing. */
+export function useThreadTasks(thread: string | null, me: string | undefined, enabled = true) {
+  const q = threadTasksQuery(thread ?? 'main', me);
+  const read = useQuery({ ...q, enabled: enabled && !!thread && !!me });
+  const on = enabled && !!thread && !!me;
+  // the feed: every thread's read (the follow outlives a switch of thread)
+  useFollow(on && me ? { party: me } : null, [['tasks', 'thread']]);
+  useTaskChanges(on, (batch) => {
+    const held = new Set((queryClient.getQueryData<TaskPage | null>(q.queryKey)?.tasks ?? []).map((t) => t.id));
+    if (me && movesThread(batch, held, me)) void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true });
+  });
+  return read;
 }
 
 /** Search's task hits (Cmd+K, and the list of a task opened from it, so the task picked is in it): any pipeline's, by

@@ -10,8 +10,9 @@ from . import bot_settings as BS
 
 PERSONAL = "personal"
 SHARED = "shared"
-# The one private room each person has with the Assistant (backend/assistant.py); distinct from the
-# room the person's tasks for the assistant bot land in, so its history is only what they said to it.
+# A person's private rooms with the Assistant (backend/assistant.py): Main (`main_assistant_room`) and any other thread
+# they open beside it; distinct from the room the person's tasks for the assistant bot land in, so their history is
+# only what they said to it.
 ASSISTANT_ROOM = "assistant"
 # The owner's earlier chat with the Strategy Owner (backend/strategy_bot.py), from when the owner had it in place of an
 # Assistant room: one per company, belonging to the owner seat, history now (read-only under "Earlier chats",
@@ -153,6 +154,44 @@ def assistant_root(c, conversation_id):
     if root.get("scope") != PERSONAL or root.get("room_key") != ASSISTANT_ROOM:
         return None
     return None if room.get("closed_at") or root.get("closed_at") else root
+
+
+def main_assistant_room(c, person):
+    """A person's Main Assistant thread: their oldest open, undeleted, unarchived Assistant room, or None. Writes are
+    serialized and `assistant.ensure_room` looks again inside its write, so a person never gets two at once; every later
+    one is a thread they opened beside it. When Main is deleted the next oldest open one is Main; an archived thread never
+    is, and with none left `ensure_room` opens a new Main."""
+    found = main_assistant_id(c, person)
+    return H.conversation(c, found) if found else None
+
+
+def main_assistant_id(c, person):
+    """The id of `main_assistant_room`, or None: read once per person in a snapshot (read_cache; a write reads it again).
+    Ties on created_at (Main and a thread opened in one write) go to the first inserted. The literal scope and open test
+    let the query use one_active_personal_room."""
+
+    def read():
+        row = c.execute(
+            "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? AND closed_at IS NULL "
+            "AND deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at, rowid LIMIT 1",
+            (person, ASSISTANT_ROOM),
+        ).fetchone()
+        return row["id"] if row else None
+
+    return read_cache.value(c, ("assistant_main", person), read, True)
+
+
+def side_assistant_sql(root):
+    """SQL that holds when `root`, an SQL expression naming a root conversation's id, is an Assistant thread other than
+    its owner's Main (`main_assistant_room`): the Assistant's own list shows those, and the Threads lists and search
+    leave them out before they page."""
+    return (
+        f"EXISTS (SELECT 1 FROM conversations sa WHERE sa.id={root} AND sa.scope='personal' "
+        f"AND sa.room_key='{ASSISTANT_ROOM}' AND sa.id IS NOT (SELECT mn.id FROM conversations mn "
+        f"WHERE mn.scope='personal' AND mn.owner_id=sa.owner_id AND mn.room_key='{ASSISTANT_ROOM}' "
+        "AND mn.closed_at IS NULL AND mn.deleted_at IS NULL AND mn.archived_at IS NULL ORDER BY mn.created_at, mn.rowid "
+        "LIMIT 1))"
+    )
 
 
 def signs_in(c, person):
@@ -481,21 +520,29 @@ def personal_room(c, human_actor, bot="assistant", subject="Private control room
     home = bot_home_merge.home_for_chat(c, human_actor, bot)
     if home:
         return H.conversation(c, home)
-    row = c.execute(
-        "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? "
-        "AND closed_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC LIMIT 1",
-        (human_actor, bot),
-    ).fetchone()
-    if row:
-        return H.conversation(c, row["id"])
+    if bot == ASSISTANT_ROOM:
+        main = main_assistant_room(c, human_actor)
+        if main:
+            return main
+    else:
+        row = c.execute(
+            "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? "
+            "AND closed_at IS NULL ORDER BY COALESCE(last_message_at,created_at) DESC LIMIT 1",
+            (human_actor, bot),
+        ).fetchone()
+        if row:
+            return H.conversation(c, row["id"])
 
-    # Adopt an open legacy pair instead of splitting the same person's history.
+    # Adopt an open legacy pair instead of splitting the same person's history: never an archived or deleted one (an
+    # archived Assistant thread is not Main).
     pair = {human_actor, "bot:" + bot}
     for candidate in H.conversations_for(c, human_actor, limit=500):
         if (
             candidate["kind"] == "chat"
             and not candidate.get("task_id")
             and not candidate["closed_at"]
+            and not candidate.get("archived_at")
+            and not candidate.get("deleted_at")
             and set(candidate["participants"]) == pair
         ):
             c.execute(
