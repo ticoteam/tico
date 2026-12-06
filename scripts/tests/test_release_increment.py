@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import pr_checks
+from scripts import release_checks
 from scripts import release_increment as ri
 
 NOW = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
@@ -466,6 +467,12 @@ def test_the_full_matrix_is_the_gate_and_an_incremental_plan_lists_only_its_vms(
         "runner": ri.RUNNER,
     }
     assert full[-1]["name"] == f"python-{ri.FULL_PYTHON_SHARDS}"
+    # Only the native shards (release_checks.NATIVE_SHARDS, which the full gate fills with the native test files) wait
+    # for the release binaries; the rest start their tests at once.
+    assert ri.FULL_NATIVE_SHARDS == release_checks.NATIVE_SHARDS < ri.FULL_PYTHON_SHARDS
+    waiting = [entry["name"] for entry in full if entry["part"] == "python" and "binaries" not in entry]
+    assert waiting == [f"python-{k}" for k in range(1, ri.FULL_NATIVE_SHARDS + 1)]
+    assert all(entry["binaries"] == "no" for entry in full[1 + ri.FULL_NATIVE_SHARDS :])
     plan = plan_of(selected(python=["backend/tests/test_a.py"]), gone=())
     include = ri.matrix_of(json.dumps(plan))["include"]
     assert [entry["name"] for entry in include] == ["python-1"]
@@ -532,7 +539,8 @@ def test_a_large_contracts_lane_splits_into_timed_vms_and_a_small_one_keeps_its_
     tables = {"seconds": {name: 100.0 for name in files}, "slow": set(files)}
     jobs = ri.build_jobs([], files, False, [], False, tables)
     names = [job["name"] for job in jobs]
-    assert names == ["contracts-1", "contracts-2", "contracts-3"]  # 2000 one-worker seconds: three VMs of about 330 s
+    # 2000 one-worker seconds in VMs of WORKERS x (target - setup) = 360 of them: six VMs of about 150 s.
+    assert names == [f"contracts-{k}" for k in range(1, 7)]
     ri.matrix_of(json.dumps({"jobs": jobs}))  # the gate accepts numbered contracts VMs
     assert sorted(sum((job["files"] for job in jobs), [])) == sorted(files)
     assert all(job["part"] == "python" for job in jobs)
@@ -541,7 +549,7 @@ def test_a_large_contracts_lane_splits_into_timed_vms_and_a_small_one_keeps_its_
 
 
 def test_only_the_python_vms_holding_native_test_files_wait_for_the_release_binaries():
-    # ci.yml waits for native-linux on every VM without binaries "no"; as in the full matrix (shards 1-2), only the VMs
+    # ci.yml waits for native-linux on every VM without binaries "no"; as in the full matrix (shards 1-3), only the VMs
     # with a file that runs the runner or relay binaries wait, and those files are packed on their own VMs.
     files = [f"backend/tests/test_p{i}.py" for i in range(6)]
     native = {"runner_support/tests/test_engine.py"}

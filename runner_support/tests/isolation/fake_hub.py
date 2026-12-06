@@ -132,8 +132,10 @@ def main():
     for folder in ("queue", "claimed", "done"):
         (WORK / folder).mkdir(parents=True, exist_ok=True)
     github = http.server.ThreadingHTTPServer(("0.0.0.0", 8766), GitHub)
+    hub = http.server.ThreadingHTTPServer(("0.0.0.0", 8765), Hub)
     threading.Thread(target=github.serve_forever, daemon=True).start()
-    http.server.ThreadingHTTPServer(("0.0.0.0", 8765), Hub).serve_forever()
+    print("fake hub ready", flush=True)
+    hub.serve_forever()
 
 
 main()

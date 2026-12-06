@@ -61,7 +61,7 @@ describe('Search results', () => {
     // a kind with nothing found says so
     fireEvent.click(screen.getByRole('button', { name: 'Files' }));
     expect(screen.queryAllByRole('option')).toEqual([]);
-    expect(screen.getByText(/Nothing for/)).toBeTruthy();
+    expect(await screen.findByText(/Nothing for/)).toBeTruthy();
   });
 
   it('shows Tasks’ bars while its hits are on their way, not "Nothing for", then the first kind that found something', async () => {

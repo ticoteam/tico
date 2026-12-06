@@ -219,7 +219,10 @@ def test_replay_counts_static_jobs_but_not_unrunnable_eval_sources(tmp_path):
 def test_replay_applies_each_stages_time_cap(monkeypatch, tmp_path, event):
     runner = small_replay(tmp_path)
     runner.counts = Counter({"test_fast.py": 1, "test_over_budget.py": 1})
-    runner.timings = {"test_fast.py": 1, "test_over_budget.py": 15}
+    # Past the pull request's budget, inside the queue group's.
+    over = replay.checks.NARROW["pull_request"]["shards"]
+    assert 1 + over <= replay.checks.NARROW["merge_group"]["shards"]
+    runner.timings = {"test_fast.py": 1, "test_over_budget.py": over}
     picked = {
         "python": list(runner.counts),
         "narrow": {
@@ -235,7 +238,7 @@ def test_replay_applies_each_stages_time_cap(monkeypatch, tmp_path, event):
     assert calls == [event, event]
     assert result["python"] == (["test_fast.py"] if event == "pull_request" else list(runner.counts))
     assert result["narrow"]["left_over_budget"] == (["test_over_budget.py"] if event == "pull_request" else [])
-    assert result["narrow"]["selected_seconds"] == (1 if event == "pull_request" else 16)
+    assert result["narrow"]["selected_seconds"] == (1 if event == "pull_request" else 1 + over)
 
 
 @pytest.mark.parametrize("stage", ["pull_request", "merge_group", None])

@@ -71,6 +71,8 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   await page.goto(`${hub.url}/#/task/${draft!.number}`);
   await expect(modal(page, draft!.title)).toBeVisible();
   expect(searchOf(page).task).toBe(String(draft!.number));
+  // the old address was the way here, not home's anchor: it leaves the address (lib/openOver, oldAddress opensTask)
+  await expect(page).toHaveURL(`${hub.url}/?task=${draft!.number}`);
   await page.goto(`${hub.url}/#/decide`);
   await expect(page).toHaveURL(new RegExp('/tasks(/|\\?|$)'));
   // A link from when the app lived at /next drops the prefix and keeps its query.
@@ -776,11 +778,17 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   await expect(forYouTasks(page)).toHaveCount(2);
   await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
   await expect(tico).toBeHidden();
+  // wide: Tasks in Tico's place, Tico's card kept but hidden, the dock's Main marked parked
+  await expect(page.locator('.desk')).toHaveAttribute('data-center', 'wide');
+  await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
+  await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
   await expect.poll(() => at('/api/v2/events').length).toBeGreaterThan(0);
   for (const path of ['/api/v2/threads', '/api/v2/assistant', '/api/v2/assistant/feed']) {
     expect(at(path).map(String), `${path} waits until its view opens`).toEqual([]);
   }
+  // Tico's thread history is its chat's to read: parked, no part of the shell reads it (tico/Chips useAnswering)
+  expect(reads.filter((u) => /^\/api\/v2\/threads\/[^/]+\/timeline$/.test(u.pathname)).map(String), 'no timeline read while Tico is parked').toEqual([]);
 
   const learned = `${hub.url}/learned`;
   await page.goto(learned);

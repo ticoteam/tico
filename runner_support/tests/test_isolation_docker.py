@@ -435,6 +435,12 @@ class Stack:
             "-c",
             "set -e; mkdir -p /srv/git/acme /work/queue /work/claimed /work/done" + origins,
         )
+        # Docker starts the container before Python binds the HTTP sockets.
+        wait_for(
+            lambda: "fake hub ready" in self.must("logs", self.hub).splitlines(),
+            "fake hub and Git HTTP listeners to start",
+            every=0.1,
+        )
 
     def put(self, path, value):
         self.must(
