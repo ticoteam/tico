@@ -53,7 +53,19 @@ const RULES = {
   can_edit_all: true,
   can_edit_admin_rules: true,
   admin_rules: ['topic_fresh', 'org_rule_checks'],
-  rules: { agent_ops_manages_bots: true, support_access: true, topic_fresh: false },
+  rules: {
+    agent_ops_manages_bots: true,
+    support_access: true,
+    topic_fresh: false,
+    delegated_bots_direct: true,
+    members_add_bots_and_keys: true,
+    // Old names and retired keys the server still reads back: never offered as switches.
+    assistant_direct: true,
+    agent_ops_direct: true,
+    members_store_credentials: true,
+    admin_credentials: true,
+    member_tokens: true,
+  },
   member_bot_limit: 25,
 };
 
@@ -220,6 +232,13 @@ describe('PermissionsPage', () => {
     const sw = await screen.findByRole('switch', { name: 'Tico support access' });
     fireEvent.click(sw);
     await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { support_access: false } }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Direct delegated writes' }));
+    await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { delegated_bots_direct: false } }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Members add agents and keys' }));
+    await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { members_add_bots_and_keys: false } }));
+    expect(screen.queryByText('Direct Tico writes')).toBeNull();
+    expect(screen.queryByText('Admins manage credentials')).toBeNull();
+    expect(screen.queryByText('Personal API tokens')).toBeNull();
   });
 
   it('shows pending access requests with accessible actions and filters audit log to permission objects', async () => {

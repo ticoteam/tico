@@ -44,7 +44,6 @@ PERMISSION_RULES = {
 
 # Non-permission operational toggles kept as compatibility shims for their owning surfaces.
 RELOCATED_DEFAULTS = {
-    "bots_go_ahead": True,  # Tasks: an ask with a reversible, internal default goes ahead after `go_ahead_days`
     "health_monitor_reports": True,  # Support outbound: Health Monitor files Tico bug reports without a card
     "bot_reports_direct": True,  # Support outbound: a bot's report to the Tico team goes without a card
     "topic_fresh": False,  # Rules: a direct chat starts fresh when the topic changes
@@ -54,6 +53,12 @@ RELOCATED_DEFAULTS = {
 # Legacy keys consolidated into the 5 canonical permission toggles.
 DELEGATED_DIRECT_LEGACY = ("assistant_direct", "assistant_approvals", "agent_ops_direct", "botops_direct")
 MEMBERS_BOTS_KEYS_LEGACY = ("members_store_credentials",)
+# Every pre-consolidation name a stored record may still hold: read, never written (`save` refuses them).
+LEGACY_ALIASES = (*DELEGATED_DIRECT_LEGACY, *MEMBERS_BOTS_KEYS_LEGACY, "botops_manages_bots")
+
+# Rules removed outright (nothing read them): AccessRules still parses them so an old retry finds its receipt, and
+# `save` refuses them.
+REMOVED_RULES = ("bots_go_ahead", "go_ahead_days")
 
 # Retired restrictive keys: never silently widen a stored False; enforce and surface as `retired_overrides`.
 RETIRED_KEYS = ("admin_credentials", "admin_sql", "member_tokens")
@@ -108,7 +113,6 @@ ENV_DEFAULTS = {"topic_fresh": "TICO_TOPIC_FRESH"}
 
 # Relocated operational numbers (Tasks and Limits), with their default and bounds.
 NUMBERS = {
-    "go_ahead_days": (3, 1, 14),  # Tasks: days an ask with a default waits before the bot goes ahead
     "task_stale_hours": (6, 1, 168),  # Tasks: hours without an update before an open task shows stale
     "report_creates_per_week": (3, 0, 50),  # Limits: reports a manager bot may add each rolling week
     "report_archives_per_week": (3, 0, 50),  # Limits: reports a manager bot may archive/restore each rolling week
@@ -221,32 +225,34 @@ def migrate_stored_dict(stored):
 
 
 def save(c, actor, changes):
-    """Set the rules named in `changes` (canonical, relocated, legacy aliases, or retired overrides/clear_retired);
-    returns all effective rules."""
+    """Set the rules named in `changes` (canonical or relocated names; a retired override is only kept or cleared);
+    returns all effective rules. A legacy alias, or a retired override not already stored, is refused: reads still
+    understand them (`load`, `migrate_stored_dict`), writes never make them."""
     raw = dict(changes or {})
     clear_retired = raw.pop("clear_retired", None) or ()
+    legacy = sorted(k for k in LEGACY_ALIASES if raw.get(k) is not None)
+    if legacy:
+        raise Problem(
+            "validation",
+            "Old rule names: "
+            + ", ".join(legacy)
+            + ". Use delegated_bots_direct, members_add_bots_and_keys or agent_ops_manages_bots",
+            422,
+        )
+    removed = sorted(k for k in REMOVED_RULES if raw.get(k) is not None)
+    if removed:
+        raise Problem("validation", "Removed rules: " + ", ".join(removed), 422)
     before = load(c)
     stored = migrate_stored_dict(_stored(c))
-
-    # Map legacy aliases to canonical permission toggles using strictest AND when multiple are sent together.
-    delegated_sent = [
-        bool(raw[k]) for k in ("delegated_bots_direct", *DELEGATED_DIRECT_LEGACY) if raw.get(k) is not None
-    ]
-    members_sent = [
-        bool(raw[k]) for k in ("members_add_bots_and_keys", *MEMBERS_BOTS_KEYS_LEGACY) if raw.get(k) is not None
-    ]
-    manages_sent = [bool(raw[k]) for k in ("agent_ops_manages_bots", "botops_manages_bots") if raw.get(k) is not None]
-
-    if delegated_sent:
-        stored["delegated_bots_direct"] = all(delegated_sent)
-    if members_sent:
-        stored["members_add_bots_and_keys"] = all(members_sent)
-    if manages_sent:
-        stored["agent_ops_manages_bots"] = all(manages_sent)
+    added = sorted(k for k in RETIRED_KEYS if raw.get(k) is False and stored.get(k) is not False)
+    if added:
+        raise Problem(
+            "validation",
+            "Retired rules: " + ", ".join(added) + ". An override is only kept or cleared, never added",
+            422,
+        )
 
     for name in DEFAULTS:
-        if name in ("delegated_bots_direct", "members_add_bots_and_keys", "agent_ops_manages_bots"):
-            continue
         if raw.get(name) is not None:
             stored[name] = bool(raw[name])
 
@@ -255,13 +261,9 @@ def save(c, actor, changes):
         if value is not None:
             stored[name] = min(high, max(low, int(value)))
 
-    # Retired restrictive keys: False stores/keeps the override; True or clear_retired removes it.
+    # Retired restrictive keys: a stored False stays until True or clear_retired removes it.
     for key in RETIRED_KEYS:
-        if key in clear_retired:
-            stored.pop(key, None)
-        elif raw.get(key) is False:
-            stored[key] = False
-        elif raw.get(key) is True:
+        if key in clear_retired or raw.get(key) is True:
             stored.pop(key, None)
 
     kept = {

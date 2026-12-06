@@ -241,7 +241,7 @@ def test_privacy_filtering_redacts_pools_tasks_routines_and_provider_ids(api, mo
 
     store = api.app.state.store
     # Assistant classifies PATCH /api/v2/limits as a Confirm card (never plain run).
-    assert any(m == "PATCH" and p.fullmatch("/api/v2/limits") for m, p in assistant.CARD)
+    assert assistant.allowed("PATCH", "/api/v2/limits", {"target": "company"}) == "card"
 
     with store.transaction() as c:
         usage_limits.save_pool(c, usage_limits.COMPANY, {"monthly_usd": 1.0}, "human:ana")

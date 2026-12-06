@@ -54,12 +54,9 @@ const ACTIONS: readonly { value: PermissionAction; label: string }[] = [
 const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
   { key: 'agent_ops_manages_bots', label: 'Agent Ops manages agents', detail: 'Allow Agent Ops runs to manage non-built-in agents' },
   { key: 'managers_manage_reports', label: 'Managers manage reports', detail: 'Allow manager agents to update their direct reports' },
-  { key: 'admin_credentials', label: 'Admins manage credentials', detail: 'Allow admins to store and grant company credentials' },
-  { key: 'members_store_credentials', label: 'Members add keys for managed agents', detail: 'Allow members to store credentials for agents they manage' },
-  { key: 'member_tokens', label: 'Personal API tokens', detail: 'Allow members to create personal API tokens' },
+  { key: 'members_add_bots_and_keys', label: 'Members add agents and keys', detail: 'Allow members to add agents and store keys for agents they manage' },
   { key: 'support_access', label: 'Tico support access', detail: 'Allow owners or admins to grant time-limited support sessions' },
-  { key: 'assistant_direct', label: 'Direct Tico writes', detail: 'Allow direct task and message actions without confirmation cards' },
-  { key: 'agent_ops_direct', label: 'Direct Agent Ops changes', detail: 'Allow Agent Ops provider and limit updates without cards' },
+  { key: 'delegated_bots_direct', label: 'Direct delegated writes', detail: 'Allow Tico, Agent Ops and the Tools Owner to make safe changes without confirmation cards' },
   { key: 'org_rule_checks', label: 'Org rule checks', detail: 'Check outputs against company rules' },
   { key: 'topic_fresh', label: 'Fresh topic chats', detail: 'Start direct chats fresh when the topic changes' },
 ];

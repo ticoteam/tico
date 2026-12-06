@@ -458,8 +458,10 @@ def test_only_a_person_as_themselves_decides(api):
     task(api, "Company follow-up")
     run_step(api)
     item = propose(api, scope_task(api, "company"), [consider("Hire a closer")])[0]["id"]
-    policy = route_policy.classify_route("POST", f"/api/v2/improve/items/{item}")
-    assert policy is not None and policy.assistant == "person" and policy.agent_ops == "person_only"
+    path = f"/api/v2/improve/items/{item}"
+    assert route_policy.assistant_verdict("POST", path, {}) == "person"
+    assert route_policy.agent_ops_person_only("POST", path)
+    assert route_policy.support_allowed("full", "POST", path)[0] is False
     assistant = Identity("human:ana", "owner", "ana@acme.example", via="assistant", task_actor="bot:assistant")
     store, auth, docs = api.app.state.store, api.app.state.auth, api.app.state.docs
     sa = api.app.state.improve_services.settings_admin

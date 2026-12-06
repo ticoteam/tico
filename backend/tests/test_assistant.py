@@ -134,12 +134,12 @@ def test_a_side_effect_runs_only_after_the_person_confirms(api):
         "body": {"expected_revision": revision},
     }
     # With the owner's rule off, the bot cannot do it itself, and only proposes.
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     assert (
         post(api, "bots/ops/archive", operation["body"], token=token, expected=403)["error"]["code"]
         == "confirm_required"
     )
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     action = post(api, "assistant/actions", operation, token=token)["action"]
     assert action["status"] == "pending" and action["owner"] == "human:ana"
     post(api, "assistant/actions", {**operation, "path": "/api/v2/me/tokens"}, token=token, expected=422)
@@ -250,7 +250,7 @@ def test_direct_writes_stay_inside_the_team(api):
         theirs = H.task_create(c, "human:ana", "Review the plan", "Please review.", "human:ben")
         anas = H.task_create(c, "human:ben", "Ana's own item", "For Ana to decide.", "human:ana")
         botwork = H.task_create(c, "human:ben", "Plan the launch", "For ops.", "bot:ops")
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     r, attempt = assistant_turn(api, "ben-test")
     token = attempt["token"]
     # With "Assistant acts without asking" off, nothing that spends, messages anyone, or changes a task that is not theirs
@@ -274,7 +274,7 @@ def test_direct_writes_stay_inside_the_team(api):
     post(api, f"tasks/{botwork['id']}/comments", {"text": "Please hurry"}, token=token, expected=403)
     # What is ben's alone still runs: his own tasks.
     post(api, "tasks", {"owner": "human:ben", "title": "Draft my week", "body": "Monday first."}, token=token)
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     # With the rule on, the same messages and tasks run as ben, and each is marked as the assistant's doing.
     post(api, "messages", {"to": "human:cara", "text": "Hello"}, token=token)
     post(api, "messages", {"to": "ops", "text": "Hello"}, token=token)
@@ -312,7 +312,7 @@ def test_the_assistant_creates_a_task_for_another_person_without_a_card(api):
             == "assistant"
         )
     # The owner's "Assistant acts without asking" off puts the card back.
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     refused = post(
         api,
         "tasks",
@@ -321,7 +321,7 @@ def test_the_assistant_creates_a_task_for_another_person_without_a_card(api):
         expected=403,
     )
     assert refused["error"]["code"] == "confirm_required"
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
 
 
 def test_real_assistant_lease_keeps_actual_bot_private_boundaries_and_revocation(api):
@@ -428,11 +428,11 @@ def test_the_assistant_does_the_task_actions_the_person_asked_for_in_their_chat(
     r, attempt = assistant_turn(api, "ben-test", "Mark the plan review done, close the launch and the venue tasks")
     token, said = attempt["token"], turn_message(api, attempt)
     # The run cites the message that started it, so it runs as ben, with no click. With the owner's rule off it is a card.
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     close = {"to": "closed", "version": launch["version"]}
     refused = post(api, f"tasks/{launch['id']}/move", close, token=token, expected=403)
     assert refused["error"]["code"] == "confirm_required"
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     # Citing the message that started this run, it runs as ben, with no click.
     done = asked(
         api,
@@ -523,11 +523,11 @@ def test_the_assistants_tools_cite_the_message_for_it(api):
         ).fetchall()
         assert [tuple(a) for a in said] == [("human:ben", "no")]
     assert "tico_task_answer" in {t["name"] for t in hubtools.listing(kind="assistant")}
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     with pytest.raises(APIError) as refused:
         hubtools.BY_NAME["tico_task_close"]["fn"](turn, {"id": launch["id"], "version": launch["version"]})
     assert refused.value.code == "confirm_required"
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     closed = hubtools.BY_NAME["tico_task_close"]["fn"](
         turn, {"id": launch["id"], "why": "As you asked", "version": launch["version"], "on_behalf_of": "turn"}
     )
@@ -574,7 +574,7 @@ def test_a_cited_message_must_be_the_persons_own_words_in_their_assistant_chat(a
     assert plain.status_code == 403
     # When the owner turns "Assistant acts without asking" off, asking in chat is a card again: a task action, run-now
     # and a message to another person alike.
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": False}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers()).status_code == 200
     assert asked(api, path, body, token, "turn", expected=403)["error"]["code"] == "confirm_required"
     assert (
         asked(api, f"tasks/{mine['id']}/run-now", {}, token, "turn", expected=403)["error"]["code"]
@@ -584,7 +584,7 @@ def test_a_cited_message_must_be_the_persons_own_words_in_their_assistant_chat(a
         asked(api, "messages", {"to": "human:ana", "text": "Hi"}, token, "turn", expected=403)["error"]["code"]
         == "confirm_required"
     )
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     # However long the turn waited in the queue, the message that started it still says what they asked.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE messages SET created_at=? WHERE id=?", (H.shift(H.now(), hours=-2), said))

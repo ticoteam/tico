@@ -701,7 +701,7 @@ def hidden(c, viewer, level="see", kinds=KINDS, auth=None):
         kinds = tuple(k for k in kinds if k == "bot")
         if not kinds:
             return set()
-    if level in ("see", "read") and "bot" not in kinds and not stored_rows(c):
+    if level == "read" and "bot" not in kinds and not stored_rows(c):
         return set()  # nobody narrowed a person or a group: the defaults let everyone see them
     from . import views
 

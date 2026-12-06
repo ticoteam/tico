@@ -311,7 +311,10 @@ def test_personal_token_api_bot_settings_and_archive_use_the_humans_rights(api):
     assert not err and "needs_confirm" not in out
     member = post(api, "me/tokens", {"label": "QA member"}, "cara-test")["token"]
     err, out = call(
-        api, "tico_api", {"method": "PUT", "path": "access/rules", "body": {"member_tokens": False}}, token=member
+        api,
+        "tico_api",
+        {"method": "PUT", "path": "access/rules", "body": {"members_add_bots_and_keys": False}},
+        token=member,
     )
     assert err and out["error"] == "forbidden"
     err, out = call(api, "tico_bot_archive", {"bot": "ops"}, token=token)

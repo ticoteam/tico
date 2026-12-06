@@ -7,7 +7,6 @@ from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
-    AliasChoices,
     ConfigDict,
     Field,
     StrictBool,
@@ -617,9 +616,7 @@ class AccessRules(Contract):
 
     # The 5 canonical company permission toggles.
     delegated_bots_direct: bool | None = None
-    agent_ops_manages_bots: bool | None = Field(
-        default=None, validation_alias=AliasChoices("agent_ops_manages_bots", "botops_manages_bots")
-    )
+    agent_ops_manages_bots: bool | None = None
     managers_manage_reports: bool | None = None
     members_add_bots_and_keys: bool | None = None
     support_access: bool | None = None
@@ -627,10 +624,14 @@ class AccessRules(Contract):
     # Legacy aliases consolidated into `delegated_bots_direct` and `members_add_bots_and_keys`.
     assistant_direct: bool | None = None
     assistant_approvals: bool | None = None
-    agent_ops_direct: bool | None = Field(
-        default=None, validation_alias=AliasChoices("agent_ops_direct", "botops_direct")
-    )
+    agent_ops_direct: bool | None = None
     members_store_credentials: bool | None = None
+    # Names from before the Agent Ops rename, and rules since removed: accepted only so a retry from before the update
+    # matches its receipt (backend/access_routes.py); a fresh write that sets one is refused (team_rules.save).
+    botops_manages_bots: bool | None = None
+    botops_direct: bool | None = None
+    bots_go_ahead: bool | None = None
+    go_ahead_days: Annotated[int, Field(strict=True, ge=1, le=14)] | None = None
 
     # Retired restrictive keys: stored False stays enforced and surfaced in `retired_overrides` until cleared.
     admin_credentials: bool | None = None
@@ -641,10 +642,8 @@ class AccessRules(Contract):
     # Relocated operational shims (Tasks, Rules, Limits, Support outbound).
     health_monitor_reports: bool | None = None
     bot_reports_direct: bool | None = None
-    bots_go_ahead: bool | None = None
     topic_fresh: bool | None = None
     org_rule_checks: bool | None = None
-    go_ahead_days: Annotated[int, Field(strict=True, ge=1, le=14)] | None = None
     task_stale_hours: Annotated[int, Field(strict=True, ge=1, le=168)] | None = None
     report_creates_per_week: Annotated[int, Field(strict=True, ge=0, le=50)] | None = None
     report_archives_per_week: Annotated[int, Field(strict=True, ge=0, le=50)] | None = None

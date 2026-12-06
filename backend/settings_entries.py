@@ -41,17 +41,9 @@ INBOUND, TEXTS, MAIL = (INBOXES + " > Settings > " + s for s in ("Email", "Texts
 
 _RULE_NAMES = {
     "delegated_bots_direct": ("Delegated bots act on safe requests", "confirm", ""),
-    "assistant_direct": ("Assistant acts without asking", "confirm", ""),
-    "assistant_approvals": ("People may let their Assistant decide their approvals", "confirm", ""),
-    "agent_ops_direct": ("Agent Ops changes providers and limits without asking", "confirm", ""),
     "agent_ops_manages_bots": ("Agent Ops manages every bot", "confirm", ""),
     "managers_manage_reports": ("Managers change their reports' model, tasks, name and description", "confirm", ""),
     "members_add_bots_and_keys": ("Members add bots and store vault keys", "confirm", ""),
-    "admin_credentials": ("Admins store credentials", "confirm", ""),
-    "members_store_credentials": ("Members store credentials for their bots", "confirm", ""),
-    "admin_sql": ("Admins see SQL", "confirm", ""),
-    "member_tokens": ("Members make personal tokens", "confirm", ""),
-    "bots_go_ahead": ("Bots decide when nobody replies", "confirm", ""),
     "support_access": ("Owners and admins may let Tico support in", "confirm", ""),
     "health_monitor_reports": ("Health monitor reports", "direct", ""),
     "bot_reports_direct": ("Bots send reports to Tico support without asking", "confirm", ""),
@@ -82,20 +74,6 @@ TEAM_RULES = [
     )
     for key, (name, kind, why) in _RULE_NAMES.items()
 ] + [
-    S(
-        "team.rules.go_ahead_days",
-        "Days a bot waits before it goes ahead",
-        PEOPLE + " > Team rules",
-        "owner",
-        "confirm",
-        "PUT",
-        "access/rules",
-        "go_ahead_days",
-        "int",
-        _card("people"),
-        "access#rules.go_ahead_days",
-        words="wait days go ahead",
-    ),
     S(
         "team.rules.task_stale_hours",
         "Hours before an open task shows stale",
@@ -1186,28 +1164,6 @@ ENTRIES = TEAM_RULES + [
         value="json",
         card=SYSTEM_JOBS,
         words="schedule routine",
-    ),
-    S(
-        "rules.task_rule",
-        "Task rule",
-        RULES,
-        "anyone",
-        "direct",
-        "PUT",
-        "task-rules/{id}",
-        value="json",
-        card=SYSTEM_JOBS,
-    ),
-    S(
-        "rules.task_rule.create",
-        "New task rule",
-        RULES,
-        "anyone",
-        "direct",
-        "POST",
-        "task-rules",
-        value="json",
-        card=SYSTEM_JOBS,
     ),
     S(
         "release.on",

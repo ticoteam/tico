@@ -306,7 +306,7 @@ def test_the_inbox_tools_mark_as_the_person_and_the_switch_holds_back_their_assi
     assert not err and [i["item_version"] for i in shown["items"] if i["item_ref"] == ref] == [item["item_version"]]
     snooze = {"item_ref": ref, "state": "snoozed", "until": at(hours=2), "expected_version": item["item_version"]}
 
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     _, attempt = assistant_turn(api, "ben-test", "Snooze the launch note for two hours.")
     listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
     assert {"tico_inbox_show", "tico_inbox_mark"} <= listed
@@ -314,7 +314,7 @@ def test_the_inbox_tools_mark_as_the_person_and_the_switch_holds_back_their_assi
     assert (err, refused["error"]) == (True, "confirm_required")
     assert ref in refs(api), "nothing was marked"
 
-    put(api, "access/rules", {"assistant_direct": True})
+    put(api, "access/rules", {"delegated_bots_direct": True})
     err, marked = call(api, "tico_inbox_mark", snooze, token=attempt["token"])
     assert not err and (marked["state"], marked["lane"]) == ("snoozed", "tasks"), marked
     assert ref not in refs(api) and ref in refs(api, section="snoozed")

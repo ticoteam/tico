@@ -35,7 +35,7 @@ def test_agent_ops_direct_off_turns_providers_and_raised_limits_into_cards(api, 
     # On (the default) a provider change runs as the owner at once.
     direct = act(api, ana, "PUT", "providers", {"enabled": before["enabled"], "expected_revision": before["revision"]})
     assert direct.status_code == 200 and "needs_confirm" not in direct.json(), direct.text
-    put(api, "access/rules", {"agent_ops_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     now = get(api, "providers")
     card = act(api, ana, "PUT", "providers", {"enabled": ["openai"], "expected_revision": now["revision"]})
     assert card.status_code == 200 and card.json()["needs_confirm"], card.text
@@ -101,7 +101,7 @@ def test_a_secret_in_a_gateway_key_or_slack_tokens_is_refused(api, agent_ops):
 
 def test_a_body_the_route_refuses_gets_no_card_and_its_value_goes_nowhere(api, agent_ops):
     # ProvidersUpdate has no `key`: a direct call is refused, and a card must not keep or echo what was refused.
-    put(api, "access/rules", {"agent_ops_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     before = get(api, "providers")
     ana = turn(api, agent_ops, person="ana-test", text="Turn on OpenAI with my key")
     refused = act(
@@ -175,7 +175,7 @@ def test_agent_ops_direct_off_turns_the_gateway_off_and_automatic_into_cards(api
     with fake_gateway() as fake:
         fake.active(KEY, 0.1)
         save(api, fake)
-        put(api, "access/rules", {"agent_ops_direct": False})
+        put(api, "access/rules", {"delegated_bots_direct": False})
         ana = turn(api, agent_ops, person="ana-test", text="Turn the gateway off")
         off = act(api, ana, "DELETE", "providers/gateway")
         assert off.status_code == 200 and off.json()["needs_confirm"], off.text
@@ -190,7 +190,7 @@ def test_agent_ops_direct_off_turns_the_gateway_off_and_automatic_into_cards(api
         confirm(api, auto.json(), "ana-test")
         assert "key" not in record() and "auto" not in record()
         # On, Agent Ops does it for her at once.
-        put(api, "access/rules", {"agent_ops_direct": True})
+        put(api, "access/rules", {"delegated_bots_direct": True})
         with api.app.state.store.transaction() as c:
             gateway_connection._write(c, {**gateway_connection._row(c), "auto": {"off": True}})
         direct = act(api, ana, "POST", "providers/gateway/automatic", {})
@@ -214,7 +214,7 @@ def test_gateway_address_change_with_saved_key_waits_for_the_owners_tap(api, age
         proposed.active(KEY, 0.2)
         save(api, original)
         original.calls.clear()  # exclude the setup probe; count only calls caused by Agent Ops or the owner's tap
-        put(api, "access/rules", {"agent_ops_direct": False})
+        put(api, "access/rules", {"delegated_bots_direct": False})
         ana = turn(api, agent_ops, person="ana-test", text="Change the Gateway address")
         current = get(api, "providers/gateway")
         request = {"url": proposed.url, "expected_revision": current["revision"], "credentials": "keep"}
@@ -263,7 +263,7 @@ def test_gateway_address_change_with_saved_key_waits_for_the_owners_tap(api, age
         assert proposed.calls == [("/v1/gateway/key", KEY)]
 
         # A saved key makes every address change a card, even when direct provider changes are enabled.
-        put(api, "access/rules", {"agent_ops_direct": True})
+        put(api, "access/rules", {"delegated_bots_direct": True})
         current = get(api, "providers/gateway")
         direct_rule_card = act(
             api,
@@ -282,7 +282,7 @@ def test_gateway_address_change_with_saved_key_waits_for_the_owners_tap(api, age
 
         # A non-owner cannot use the card path even when direct changes are disabled.
         finish(api, agent_ops, ana)
-        put(api, "access/rules", {"agent_ops_direct": False})
+        put(api, "access/rules", {"delegated_bots_direct": False})
         ben = turn(api, agent_ops, person="ben-test", text="Change the Gateway address")
         current = get(api, "providers/gateway")
         refused = act(
@@ -307,7 +307,7 @@ def test_gateway_address_change_with_an_environment_key_is_refused_at_once(api, 
     setup(api, monkeypatch)
     with fake_gateway() as proposed:
         monkeypatch.setenv("TICO_GATEWAY_KEY", KEY)
-        put(api, "access/rules", {"agent_ops_direct": True})
+        put(api, "access/rules", {"delegated_bots_direct": True})
         ana = turn(api, agent_ops, person="ana-test", text="Change the Gateway address")
         current = get(api, "providers/gateway")
         answer = act(
@@ -395,7 +395,7 @@ def test_a_client_that_sends_no_header_gets_the_same_card_or_refusal(api, agent_
     local(api)
     row = jira(api)
     put(api, "usage/limits/ops", {"daily_usd": 10})
-    put(api, "access/rules", {"agent_ops_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     revision = get(api, "providers")["revision"]
     ana = turn(api, agent_ops, person="ana-test", text="Do these for me")
     cards = (

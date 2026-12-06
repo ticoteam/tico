@@ -877,24 +877,3 @@ def meeting_sql(v: Viewer, *, inner: Callable[[str], str] | None = None) -> str:
         f"({base}) AND review_state='live' "
         f"AND id NOT IN (SELECT meeting_id FROM {t('media_control')} WHERE deleted_at IS NOT NULL)"
     )
-
-
-# ----------------------------------------------------------------------------- Unified dispatcher
-def readable_sql(kind: str, c: Any, v: Any, **kwargs: Any) -> str:
-    """Single SQL-first entry point for resource readability (`task`, `thread`, `meeting`, `live_meeting`)."""
-    viewer = viewer_for(c, kwargs.pop("auth", None), v)
-    if kind == "task":
-        if viewer.auth is not None:
-            return str(viewer.auth.task_sql(c, viewer.who, **kwargs))
-        from ..auth import Auth
-
-        return str(Auth.read_policy(c).task_sql(c, viewer.who, **kwargs))
-    if kind == "thread":
-        from .. import threads
-
-        return str(threads.readable_sql(c, threads.Viewer(viewer.auth, viewer.who), **kwargs))
-    if kind == "meeting":
-        return meeting_sql(viewer, inner=kwargs.get("inner"))
-    if kind == "live_meeting":
-        return live_meeting_sql(_q(viewer.actor), table=kwargs.get("table", "m"))
-    raise ValueError(f"Unknown visibility resource kind: {kind!r}")

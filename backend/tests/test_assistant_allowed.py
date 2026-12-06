@@ -35,7 +35,6 @@ SECRET = "phx-synthetic-private-987654"
         ("DELETE", "/api/v2/credentials/c1", None, "run"),
         ("POST", "/api/v2/tasks/t1/unsnooze", {}, "run"),
         ("PATCH", "/api/v2/automations/a1", {"name": "Weekly digest"}, "run"),
-        ("POST", "/api/v2/tasks/t1/asks/r1/ok", {}, "run"),
         ("POST", "/api/v2/support/tickets", {"subject": "Help", "body": "Please"}, "run"),
         ("PUT", "/api/v2/providers", {"enabled": []}, "run"),
         ("PATCH", "/api/v2/messages/m1", {"body": "Tuesday"}, "run"),
@@ -51,7 +50,7 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
-        # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin.
+        # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin, an OK.
         ("POST", "/api/v2/credentials/c1/reveal", {}, "person"),
         ("POST", "/api/v2/website-tools/w1/accounts/a1/code", {}, "person"),
         ("POST", "/api/v2/me/tokens", {"name": "Chat token"}, "person"),
@@ -76,6 +75,7 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/inbound/company-connection", {"code": "x"}, "person"),
         ("PUT", "/api/v2/system/storage", {"bucket": "acme-files"}, "person"),
         ("POST", "/api/v2/bots/ops/app-view", {"on": True}, "person"),
+        ("POST", "/api/v2/tasks/t1/asks/r1/ok", {}, "person"),  # an OK is the person's own click
         ("GET", "/api/v2/tasks", None, "person"),
     ],
 )

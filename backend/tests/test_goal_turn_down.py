@@ -145,7 +145,7 @@ def test_a_kind_that_is_not_a_goal_suggestion_is_refused(api):
 
 def autonomous_actions(api, on):
     """The team's "Assistant acts without asking" setting."""
-    assert api.put("/api/v2/access/rules", json={"assistant_direct": on}, headers=headers()).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": on}, headers=headers()).status_code == 200
 
 
 def test_a_no_is_recorded_when_the_assistant_does_not_act_without_asking(api):

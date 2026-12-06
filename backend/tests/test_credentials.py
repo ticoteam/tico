@@ -172,7 +172,7 @@ def test_a_company_credential_is_never_its_adders_and_a_members_own_ends_when_ro
 
     # The owner turning the rule off ends what is hers too.
     own = member_stores(api, 'cpo', 'SLACK_TOKEN', 'xoxb-member-own-value-123')['id']
-    r = api.put('/api/v2/access/rules', json={'members_store_credentials': False}, headers=headers())
+    r = api.put('/api/v2/access/rules', json={'members_add_bots_and_keys': False}, headers=headers())
     assert r.status_code == 200, r.text
     post(api, f'credentials/{own}/grants', {'subject': 'bot:finance'}, 'cara-test', expected=403)
     rule_off_list = get(api, 'credentials', 'cara-test')['credentials']

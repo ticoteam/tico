@@ -175,7 +175,7 @@ def test_omitting_the_turns_at_once_field_is_refused_and_an_explicit_null_clears
 
 def test_with_assistant_acts_without_asking_off_a_computer_limit_is_a_confirm_card_the_person_taps(api):
     rid = runner(api, label="Test Mac")["runner_id"]
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     r, attempt = assistant_turn(api, "ana-test", "Let Test Mac run 3 turns at once")
     err, card = mcp(
         api,

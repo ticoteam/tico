@@ -6,12 +6,13 @@ still works."""
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from backend import agent_ops_act, team_rules
 from backend import bot_settings as BS
 from backend.slugs import slugify
-from backend.store import H
+from backend.store import H, Problem
 from backend import models as M
 from backend.tests.helpers.api import assign, get, headers, post, put, runner
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401  (the fixture)
@@ -176,12 +177,13 @@ def test_a_rules_change_retried_across_the_update_matches_its_first_request(api)
     from backend.store import digest, encode
 
     key = "rules-retry-1"
-    body = {"agent_ops_direct": False}
+    body = {"agent_ops_manages_bots": False}
     first = api.put("/api/v2/access/rules", json=body, headers=headers("ana-test", key))
     assert first.status_code == 200, first.text
     legacy = {
         {"agent_ops_direct": "botops_direct", "agent_ops_manages_bots": "botops_manages_bots"}.get(k, k): v
         for k, v in M.AccessRules(**body).model_dump().items()
+        if k not in team_rules.OLD_NAMES  # fields kept only to match such retries
     }
     with api.app.state.store.transaction() as c:  # the key as a release before the rename saved it
         c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(legacy)), key))
@@ -316,14 +318,20 @@ def test_one_agent_ops_a_second_from_its_template_is_refused(api):
         assert [r["id"] for r in H.bots(c) if r["slug"].startswith("agent-ops")] == ["botops"]
 
 
-def test_a_confirm_card_saved_with_the_old_rule_names_still_runs(api):
+def test_the_old_rule_names_are_read_but_never_written(api):
     assert agent_ops_act.own_powers({"botops_direct": False})  # always the person's own tap, under either name
-    put(api, "access/rules", {"botops_direct": False, "botops_manages_bots": False})
-    with api.app.state.store.read() as c:
-        rules = team_rules.load(c)
-    assert (rules["agent_ops_direct"], rules["agent_ops_manages_bots"]) == (False, False)
+    refused = api.put("/api/v2/access/rules", json={"botops_direct": False}, headers=headers("ana-test"))
+    assert refused.status_code == 422 and "botops_direct" in refused.json()["error"]["detail"], refused.text
     with api.app.state.store.transaction() as c:
-        assert team_rules.save(c, "human:ana", {"botops_direct": True})["agent_ops_direct"] is True
+        with pytest.raises(Problem):
+            team_rules.save(c, "human:ana", {"botops_direct": True})
+        # A record stored under the old name still reads as it was.
+        c.execute(
+            "INSERT INTO registry_metadata VALUES('rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ('{"botops_direct": false}',),
+        )
+        rules = team_rules.load(c)
+    assert rules["agent_ops_direct"] is False and rules["delegated_bots_direct"] is False
 
 
 def test_a_new_company_gets_agent_ops_under_its_first_id(company):

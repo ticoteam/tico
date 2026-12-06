@@ -8,8 +8,8 @@ read it or post in it, the owner and administrators included. A message goes one
 * that turn acts as the person and never more: `Auth.authenticate` maps its token to the person (`assistant_principal`),
   so every hub tool it calls is checked, and audited "via assistant", exactly as if they had made
   the call. Low-risk writes run directly (`write_allowed`); any other write the turn makes runs as the person when the
-  turn cites the person's own message that started it (`instruction`), except what `NEVER` names; a proposal the turn
-  makes is a pending action, and only the person's own click (`confirm`) runs it, through the same routes with their own
+  turn cites the person's own message that started it (`instruction`), except what `allowed` does not run; a proposal
+  the turn makes is a pending action, and only the person's own click (`confirm`) runs it, through the same routes with their own
   credential. The bot itself can never confirm.
 """
 
@@ -178,9 +178,10 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
 # run cites it itself (`X-Tico-On-Behalf-Of` names another message, or `turn`, the one that started the run). The server
 # checks the message, not the words: the person's own (typed, or sent with their personal token), unedited, in their
 # own open Assistant room, however long its turn waited in the queue.
-# The turn is the person, so their rights stay the ceiling: the route's own checks run as them. Only what `NEVER` names
-# stays a card or the person's own tap. An OK that lets something go (send, spend, publish: backend/task_asks.py) is the
-# person's own click on its preview, never a turn's, a card's or their words to the Assistant (NEVER names its route).
+# The turn is the person, so their rights stay the ceiling: the route's own checks run as them. Only what `allowed` calls
+# a card or person-only (backend/route_policy.py) stays a card or the person's own tap. An OK that lets something go (send,
+# spend, publish: backend/task_asks.py) is the person's own click on its preview, never a turn's, a card's or their words
+# to the Assistant (its route is person-only).
 # When the owner's rule "Assistant acts without asking" is off, all of it is a card again.
 # How recent a spoken call turn must be to lend its words (call_turn); a typed message has no age limit.
 INSTRUCTION_TTL_S = 30 * 60
@@ -220,7 +221,7 @@ def canonical(path):
     is checked as the route it answers, so no gate check is skipped by using the old name. None when the path is not one."""
     from .legacy_spellings import canonical as canonical_of
 
-    p = normalize_path(path)
+    p = route_policy.strict_path(path)
     return (canonical_of(p) or p) if p else None
 
 
@@ -267,17 +268,10 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
 
 
 # Route policies for Assistant turns (run / card / person, secret storage) live in `backend/route_policy.py`.
-PERSON = route_policy.patterns_where(lambda p: p.assistant == "person")
-NEVER = PERSON
-ROLE_FIELDS = route_policy.ROLE_FIELDS
-CARD = route_policy.patterns_where(lambda p: p.assistant == "card")
-STORES_SECRET = [pat for _, pat in route_policy.patterns_where(lambda p: p.stores_secret)]
 RUN, CARD_VERDICT, PERSON_VERDICT = "run", "card", "person"
 PERSON_ONLY_HINT = (
     "Only the person does this, signed in to Tico themselves: tell them where (a secret is never read back)"
 )
-# The team's rules that decide the Assistant itself (backend/team_rules.py): only the owner's own sign-in changes them.
-ASSISTANT_RULES = route_policy.ASSISTANT_RULES
 
 
 # The automation actions that send something outside the company (backend/automation_actions.py): a webhook, a reply
@@ -399,7 +393,7 @@ def _json(body):
 def instructed_route(method, path, body=None):
     """Whether a bulk card may hold this step: a task change, comment, link, or an answer to what a bot asked the person.
     A card is checked against this whatever a turn may do on its own."""
-    path = normalize_path(path)
+    path = route_policy.strict_path(path)
     if not path or path == "/api/v2/tasks/dry-run":
         return False
     if any(m == method and p.fullmatch(path) for m, p in _CARD_OTHER):
@@ -417,7 +411,7 @@ def require_addressed(c, who, path, body):
     steps = body.get("actions") if path == BATCH_PATH and isinstance(body, dict) else [{"path": path}]
     for s in steps or []:
         target = str(s.get("path") or "") if isinstance(s, dict) else ""
-        m = ANSWERING.fullmatch(normalize_path(target) or "")
+        m = ANSWERING.fullmatch(route_policy.strict_path(target) or "")
         if not m:
             continue
         requirement = R.get(c, m.group(2))
@@ -611,33 +605,13 @@ def require_on_task(c, auth, who, path):
     """A task change, comment or link the turn makes must be on a task the person may read: a task they may not read is
     a 404, as the route answers it, and the refusal never says it is there. Being on the task is not a limit: the
     person's own rights are, and the route checks them as the person. The owner's Assistant acts as the owner."""
-    m = re.fullmatch(r"/api/v2/tasks/([^/]+)(?:/(?:comments|links))?", normalize_path(path) or "")
+    m = re.fullmatch(r"/api/v2/tasks/([^/]+)(?:/(?:comments|links))?", route_policy.strict_path(path) or "")
     if not m or who.role == "owner":
         return
     row = H.task(c, m.group(1))
     if not row:
         return  # the route answers for a task that is not there
     auth.task_row(c, who, row)
-
-
-# Proposable Confirm-card routes live in `backend/route_policy.py`.
-_PROPOSABLE = route_policy.patterns_where(lambda p: "assistant" in p.proposable)
-_PROPOSABLE_AGENT_OPS = route_policy.patterns_where(
-    lambda p: "botops" in p.proposable and "assistant" not in p.proposable
-)
-# An inbox is an email address in its path (`inboxes/ana@acme.example`): the one `@` a route may carry.
-_SHAPE = re.compile(r"/api/v2/(?:inboxes/[A-Za-z0-9_.+\-]+@[A-Za-z0-9.\-]+|[A-Za-z0-9_.:+\-/]+)")
-
-
-def normalize_path(path):
-    """The one path a proposal may name, or None: plain route characters only, no `//`, `..`, `%`, `\\`
-    or trailing slash. What is stored and run is exactly this string."""
-    path = str(path or "")
-    if not _SHAPE.fullmatch(path) or "//" in path or ".." in path or "%" in path or "\\" in path or path.endswith("/"):
-        return None
-    if any(seg in ("", ".", "..") for seg in path[len("/api/v2/") :].split("/")):
-        return None  # a `.` segment is collapsed by the HTTP client: what runs must be what was checked
-    return path
 
 
 def catalogue_card(method, path):
@@ -1213,7 +1187,7 @@ def needs_cards(c, actor):
                 paths = [str(s.get("path") or "") for s in json.loads(row["body"] or "{}").get("actions") or ()]
             except (TypeError, ValueError, AttributeError):
                 paths = []
-        linked = [list(m.groups()[:2]) for p in paths if (m := LINKED_ASK.fullmatch(normalize_path(p) or ""))]
+        linked = [list(m.groups()[:2]) for p in paths if (m := LINKED_ASK.fullmatch(route_policy.strict_path(p) or ""))]
         out.append(
             {
                 "id": row["id"],
@@ -1272,7 +1246,11 @@ def batch_steps(body, proposer="assistant"):
     for step in steps:
         if not isinstance(step, dict) or set(step) - {"method", "path", "body"}:
             raise Problem("operation", "Each action is {method, path, body}", 422)
-        method, path, sent = str(step.get("method") or "POST"), normalize_path(step.get("path")), step.get("body") or {}
+        method, path, sent = (
+            str(step.get("method") or "POST"),
+            route_policy.strict_path(step.get("path")),
+            step.get("body") or {},
+        )
         if (
             not isinstance(sent, dict)
             or not instructed_route(method, path, sent)
@@ -1484,7 +1462,7 @@ def create_proposal(
     take members' bots). Either way only the person's own confirm runs it, as them. `shown`: the card's lines, when the
     route that asks says what changes in safer words than the body (a destination by scheme, host and port only).
     `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save."""
-    path = normalize_path(path)
+    path = route_policy.strict_path(path)
     from . import goal_read_back
 
     if not read_back and goal_read_back.SAVE_ROUTE.fullmatch(path or ""):
@@ -2408,9 +2386,9 @@ def propose(request: Request, body: M.AssistantAction, deps: Injected):
             who = replace(found, via="", task_actor="", attempt_id="", runner_id="")
         else:
             who = caller_person
-        if normalize_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
+        if route_policy.strict_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
             raise Problem("forbidden", "Only the owner may confirm a chart-model re-org", 403)
-        if normalize_path(body.path) in (
+        if route_policy.strict_path(body.path) in (
             "/api/v2/chat/" + settings.assistant_bot,
             "/api/v2/chat/" + strategy_bot.SLUG,
         ) or not valid_operation(body.method, body.path, settings):
@@ -2755,7 +2733,7 @@ def _precheck_authority_and_revision(c, auth, settings, who, method, path, body)
             if not isinstance(step, dict):
                 continue
             sm = str(step.get("method") or "POST")
-            sp = normalize_path(step.get("path"))
+            sp = route_policy.strict_path(step.get("path"))
             sb = step.get("body") or {}
             if err := _precheck_single(c, auth, settings, live_who, sm, sp, sb):
                 return err
@@ -3266,7 +3244,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     settled = False
     out = None
     try:
-        path = normalize_path(row["path"])
+        path = route_policy.strict_path(row["path"])
         if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
             raise Problem("operation", "This proposal is not on the list of routes a person confirms", 422)
         api = Internal(request)

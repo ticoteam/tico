@@ -344,7 +344,7 @@ def test_overlapping_writes_are_ordered_and_retries_are_not_resent(api, hq, monk
             read = pool.submit(api.get, PATH, headers=headers()).result(timeout=5)
             assert read.status_code == 200 and read.json()["on"] is False
             # Unrelated writes also keep working while HQ is delayed.
-            rule = pool.submit(api.put, "/api/v2/access/rules", json={"admin_sql": False}, headers=headers()).result(
+            rule = pool.submit(api.put, "/api/v2/access/rules", json={"topic_fresh": True}, headers=headers()).result(
                 timeout=5
             )
             assert rule.status_code == 200, rule.text
