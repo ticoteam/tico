@@ -263,12 +263,13 @@ def chats_with(conn: Any, actor: Any, bot_actor_id: Any):
         )
     ):
         row["participants"] = H._json(row.get("participants"), []) or cast("list[Any]", [])
+        if actor not in row["participants"] or bot_actor_id not in row["participants"]:
+            continue
         # With the Assistant, a person's chat is their Main; its other threads are GET /api/v2/assistant/threads'.
         if row.get("scope") == rooms.PERSONAL and row.get("room_key") == rooms.ASSISTANT_ROOM:
             if row["id"] != rooms.main_assistant_id(conn, row.get("owner_id")):
                 continue
-        if actor in row["participants"] and bot_actor_id in row["participants"]:
-            out.append(row)
+        out.append(row)
     from . import bot_home_merge
 
     home_id = cast(Any, bot_home_merge).home_for_chat(conn, actor, bot_actor_id, create=False)

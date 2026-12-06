@@ -167,12 +167,13 @@ def main_assistant_room(c, person):
 
 def main_assistant_id(c, person):
     """The id of `main_assistant_room`, or None: read once per person in a snapshot (read_cache; a write reads it again).
-    The literal scope and open test let the query use one_active_personal_room."""
+    Ties on created_at (Main and a thread opened in one write) go to the first inserted. The literal scope and open test
+    let the query use one_active_personal_room."""
 
     def read():
         row = c.execute(
             "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? AND closed_at IS NULL "
-            "AND deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at, id LIMIT 1",
+            "AND deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at, rowid LIMIT 1",
             (person, ASSISTANT_ROOM),
         ).fetchone()
         return row["id"] if row else None
@@ -188,7 +189,7 @@ def side_assistant_sql(root):
         f"EXISTS (SELECT 1 FROM conversations sa WHERE sa.id={root} AND sa.scope='personal' "
         f"AND sa.room_key='{ASSISTANT_ROOM}' AND sa.id IS NOT (SELECT mn.id FROM conversations mn "
         f"WHERE mn.scope='personal' AND mn.owner_id=sa.owner_id AND mn.room_key='{ASSISTANT_ROOM}' "
-        "AND mn.closed_at IS NULL AND mn.deleted_at IS NULL AND mn.archived_at IS NULL ORDER BY mn.created_at, mn.id "
+        "AND mn.closed_at IS NULL AND mn.deleted_at IS NULL AND mn.archived_at IS NULL ORDER BY mn.created_at, mn.rowid "
         "LIMIT 1))"
     )
 

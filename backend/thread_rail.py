@@ -172,6 +172,18 @@ def _views(c, v, rows, *, summaries=None):
     dms = T.dm_with(c, v, rows)
     pins = T.pin_rows(c, v.actor, ids)
     calls = T.live_calls(c, ids)
+    from . import rooms
+
+    # The untitled Assistant threads' first messages, which name them (`view`), read together.
+    untitled = [
+        r["id"]
+        for r in rows
+        if r.get("scope") == rooms.PERSONAL
+        and r.get("room_key") == rooms.ASSISTANT_ROOM
+        and not r.get("subject")
+        and not r.get("parent_id")
+    ]
+    firsts = T.first_bodies(c, untitled)
     _prime_names(c, v, rows)
     out = {}
     for r in rows:
@@ -185,6 +197,7 @@ def _views(c, v, rows, *, summaries=None):
             follower=followers.get(r["id"], {}),
             pins=pins,
             calls=calls,
+            firsts=firsts,
         )
         if summary.get("last_message_at"):
             item["last_message_at"] = summary["last_message_at"]

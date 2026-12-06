@@ -1733,7 +1733,7 @@ def turn_room(c, settings, who):
         else None
     )
     root = rooms.assistant_root(c, row["conversation_id"]) if row else None
-    if root and root.get("owner_id") == who.actor:
+    if root and root.get("owner_id") == who.actor and not root.get("deleted_at"):
         return root
     return chat_room(c, settings, who)
 

@@ -282,11 +282,13 @@ def view(
     dm: Any = None,
     pins: Any = None,
     calls: Any = None,
+    firsts: Any = None,
 ):
     """A thread as `principal` reads it. `summary` (subtree_summaries) makes `me.unread` and `me.activity` the whole
     subtree's, as a root row in a list shows them, in place of this thread's own, and adds `new_at`. `dm` is this row's
     entry from `dm_with`, for a list that read them together; `pins` the viewer's pin rows by root (`pin_rows`);
-    `calls` the live calls by thread (`live_calls`), so a list reads them once a page.
+    `calls` the live calls by thread (`live_calls`), so a list reads them once a page; `firsts` the first message bodies
+    of its untitled Assistant threads (`first_bodies`).
     `pinned_for_everyone` and `me.pinned` are the root's: a sub-thread shows its root's pin."""
     T = _T()
     v = T._as_viewer(principal)
@@ -329,11 +331,8 @@ def view(
     out["name"] = T._name(c, v, root, out["title"])
     if out.get("assistant") and not out["main"] and not out["title"] and not row.get("parent_id"):
         # An untitled Assistant thread beside Main reads as what it was opened with, not as the Assistant's name again.
-        first = c.execute(
-            "SELECT body FROM messages WHERE conversation_id=? AND deleted_at IS NULL ORDER BY rowid LIMIT 1",
-            (row["id"],),
-        ).fetchone()
-        out["name"] = (T.sub_thread_title(first[0]) if first else "") or out["name"]
+        first = (firsts if firsts is not None else first_bodies(c, [row["id"]])).get(row["id"])
+        out["name"] = (T.sub_thread_title(first) if first else "") or out["name"]
     if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
     elif v is not None:
@@ -384,6 +383,22 @@ def view(
         # A list's rows are the rail's own, already filtered, so they are not asked again (summary is set).
         if summary is None and root is not None and root.get("task_id") and T.task_hidden(c, v, root["id"]):
             out["task_hidden"] = True
+    return out
+
+
+def first_bodies(c: Any, ids: Any) -> dict[Any, Any]:
+    """{thread id: its first undeleted message's body} for these threads, in one query a chunk."""
+    out: dict[Any, Any] = {}
+    for part in H.chunks(list(dict.fromkeys(ids))):
+        out.update(
+            (r[0], r[1])
+            for r in c.execute(
+                "SELECT conversation_id, body FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages "
+                "WHERE conversation_id IN (%s) AND deleted_at IS NULL GROUP BY conversation_id)"
+                % ",".join("?" * len(part)),
+                part,
+            )
+        )
     return out
 
 

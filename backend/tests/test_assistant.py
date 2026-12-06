@@ -947,3 +947,38 @@ def test_a_send_to_main_hashes_as_it_did_before_threads_so_an_old_receipt_still_
     assert M.AssistantMessage(text="Plan my week", thread="t1").model_dump() == {**before, "thread": "t1"}
     upload = M.AssistantUpload(text="Notes").model_dump()
     assert "thread" not in upload and M.AssistantUpload(text="Notes", thread="t1").model_dump()["thread"] == "t1"
+
+
+def test_main_is_the_first_opened_when_main_and_a_thread_open_in_one_write(api, monkeypatch):
+    """A person's first new thread opens Main in the same write, at the same moment: Main is still the first inserted,
+    however the ids sort."""
+    ids = iter(f"{n:08d}" for n in range(99999999, 0, -1))  # each later id sorts before the one before it
+    monkeypatch.setattr(H, "now", lambda: "2026-12-06T12:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: next(ids))
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")
+    with api.app.state.store.read() as c:
+        first, second = c.execute(
+            "SELECT id, created_at FROM conversations WHERE scope='personal' AND owner_id='human:ana' "
+            "AND room_key='assistant' ORDER BY rowid"
+        ).fetchall()
+    assert first["created_at"] == second["created_at"] and second["id"] == side["id"] < first["id"]
+    assert side["main"] is False and room(api, "ana-test")["room_id"] == first["id"]
+
+
+def test_the_assistant_threads_list_names_untitled_threads_from_one_read_of_their_first_messages(api):
+    from backend import thread_rail, threads
+
+    for text in ("Plan the offsite", "Draft the memo"):
+        made = post(api, "assistant/threads", {}, token="ana-test")["id"]
+        post(api, "assistant/messages", {"text": text, "thread": made}, token="ana-test")
+    seen = []
+    with api.app.state.store.read_transaction() as c:
+        v = threads.viewer(api.app.state.auth, api.app.state.auth.settings.test_identities["ana-test"])
+        c.set_trace_callback(seen.append)
+        try:
+            page = thread_rail.assistant_threads(c, v)
+        finally:
+            c.set_trace_callback(None)
+    assert {t["name"] for t in page["threads"] if not t["main"]} == {"Plan the offsite", "Draft the memo"}
+    assert len([q for q in seen if "MIN(rowid)" in q]) == 1
+    assert not [q for q in seen if "ORDER BY rowid LIMIT 1" in q]
