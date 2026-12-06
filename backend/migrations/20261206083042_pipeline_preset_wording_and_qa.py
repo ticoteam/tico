@@ -16,8 +16,9 @@ matching every text the presets ever shipped with on each database open. They ru
 
 Each pass that changes a pipeline logs Tico's `pipeline.save` of it (`added_stage`, `newer_preset_text`: the pipeline's
 Log names them, backend/task_floor_routes.py) and raises its settings version, except on a preset still at version 1:
-it reads as the preset still, so `_fill` keeps filling its roles. An untouched preset has its roles filled before its
-wording follows, as at a start (a people-only OK `_fill` restores is what lets a purpose follow). A preset retired while
+it reads as the preset still, so `_fill` keeps filling its roles. Roles and people-only OKs are not filled here: every
+start of an earlier release filled them (`_fill`), the next start does again, and a replay reads no later preset. A
+preset retired while
 nobody had changed it (version 1: a company that said it builds no software) is caught up too and stays retired, so the
 next yes brings it back current; one a person changed and then retired is left as it was. Whether the company builds
 software is not asked: its software presets would follow on the next yes anyway.
@@ -759,16 +760,13 @@ def up(conn):
     prior = conn.row_factory
     conn.row_factory = sqlite3.Row
     try:
-        # As each start visited them (pipeline_settings.ensure_presets): QA, the roles nobody set, then the wording.
+        # As each start visited them (pipeline_settings.ensure_presets): QA first, then the wording.
         for key in SHAPES:
             have = _made_from(conn, key)
             if not have:
                 continue
             if key == "engineering":
                 _add_qa(conn, have)
-            row = task_engine.pipeline(conn, have)
-            if key in PS.PRESETS and row and _movable(row) and int(row.get("settings_version") or 1) == 1:
-                PS._fill(conn, key, have)
             follow(conn, key, have)
     finally:
         conn.row_factory = prior

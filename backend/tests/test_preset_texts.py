@@ -471,6 +471,17 @@ def test_the_migration_reads_none_of_the_presets_a_later_release_ships(c, monkey
     )
 
 
+def test_the_migration_tightens_no_sign_off_a_later_preset_makes_people_only(one_review, monkeypatch):
+    """Which OKs are people only is the start's to restore from the presets it ships (`_fill`), never the migration's:
+    a replay reads none of a later release's presets, so its result is the same whatever they say."""
+    c = one_review
+    later = copy.deepcopy(PS.PRESETS["engineering"])
+    _page(later, PS.QA_STAGE)["who_oks"] = "people_only"
+    monkeypatch.setitem(PS.PRESETS, "engineering", later)
+    WORDING.up(c)
+    assert _page(PS.read(c, "engineering"), PS.QA_STAGE)["who_oks"] == "none"
+
+
 def test_run_newest_first_on_a_company_at_the_floor_it_adds_qa(tmp_path):
     """On a company at the compatibility floor, pending files may run in any order: run first, this migration has the
     columns Pipeline Settings reads (`stages.side`, `requirements.person_ids`) made first (CUTOVER_PREREQUISITES)."""

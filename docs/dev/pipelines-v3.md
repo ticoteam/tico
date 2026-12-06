@@ -862,12 +862,14 @@ rewrites wording): a goal, stage purpose, requirement line or check line that st
 with before (its `PRESET_EARLIER`) moves to the text that release shipped; anything else was edited and stays. A
 preset retired while nobody had changed it (a company that said it builds no software) is caught up too and stays
 retired. A purpose follows only where the stage keeps the preset's requirements, each as people only as the
-preset's (a purpose says who signs off), and every stage of the preset is there. The move is logged as Tico's save of the pipeline (the pipeline's Log shows
-it), and raises its settings version unless nobody has changed it yet. **When you change a preset line that companies
-should follow, add a migration of its own whose `PRESET_EARLIER` holds the text it had** and that moves the
-companies still on it, then run `python -m backend.tests.test_preset_texts --write`;
-`backend/tests/test_preset_texts.py` fails until both are done. A migration freezes the texts it compares with and
-writes: it never reads `pipeline_settings.PRESETS`, which later releases change.
+preset's (a purpose says who signs off), and every stage of the preset is there. The move is logged as Tico's save of
+the pipeline (the pipeline's Log shows it), and raises its settings version unless nobody has changed it yet. **When
+you change a preset line that companies should follow, add a migration of its own whose `PRESET_EARLIER` holds the
+text it had** and that moves the companies still on it, then run `python -m backend.tests.test_preset_texts --write`.
+`backend/tests/test_preset_texts.py` checks only that a shipped text no preset has any more is in some migration's
+`PRESET_EARLIER` and that its record of the shipped texts is current; it cannot tell whether a migration moves the
+companies still on the old text. A migration freezes the texts it compares with and writes: it never reads
+`pipeline_settings.PRESETS`, which later releases change.
 
 Product decides, Engineering builds: from Nov 26 a new company that builds software gets the pair (`pipeline_settings.PAIR`),
 in the shape Tico Team has run since Nov 18. Between 0.6 (Nov 14) and then, a new company got Features instead: one

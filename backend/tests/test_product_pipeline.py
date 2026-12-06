@@ -303,11 +303,13 @@ def test_tico_teams_own_product_and_engineering_change_in_nothing_but_qas_unedit
     assert after[0] == before[0]
     qa = next(s for s in after[1]["stages"] if s["id"] == PS.QA_STAGE)
     page = next(r for r in qa["requirements"] if r["kind"] == "page")
-    assert (qa["purpose"], page["settings"]["rubric"]) == (PS.QA_PURPOSE, PS.QA_RUBRIC)
+    shipped = WORDING.TARGETS["engineering"]
+    purpose, rubric = shipped["engineering-qa/purpose"], shipped["engineering-qa/page/rubric"]
+    assert (qa["purpose"], page["settings"]["rubric"]) == (purpose, rubric)
     expected = copy.deepcopy(before[1])
     was = next(s for s in expected["stages"] if s["id"] == PS.QA_STAGE)
-    was["purpose"] = PS.QA_PURPOSE
-    next(r for r in was["requirements"] if r["kind"] == "page")["settings"]["rubric"] = PS.QA_RUBRIC
+    was["purpose"] = purpose
+    next(r for r in was["requirements"] if r["kind"] == "page")["settings"]["rubric"] = rubric
     expected["settings_version"] = 23
     assert after[1] == expected
 

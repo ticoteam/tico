@@ -112,11 +112,14 @@ CUTOVER_PREREQUISITES = {
         "20261118201937_call_follow_ups.sql",
         "20261122133157_outside_intake.sql",
     ),
-    # Pipeline Settings reads and writes `stages.side` and `requirements.person_ids`: on a company at the floor, run
-    # newest first, the columns are made before the presets' wording and QA are caught up.
+    # Pipeline Settings reads and writes `stages.side` and `requirements.person_ids`, and the approvals' documents are
+    # named from the lines they read ("Spec page", "Results page"): on a company at the floor, run newest first, the
+    # columns are made and the documents named before the presets' wording and QA are caught up.
     "20261206083042_pipeline_preset_wording_and_qa": (
         "20261117205926_side_stages.py",
         "20261121064606_requirements_person_ids.sql",
+        "20261117061626_stage_approvals_documents.py",
+        "20261118000630_approval_document_names.py",
     ),
     # Drops old_questions: on a company at the floor, run newest first, no_structured_questions creates it first so it is dropped after.
     "20261206043301_drop_old_questions": ("20261117094959_no_structured_questions.py",),
