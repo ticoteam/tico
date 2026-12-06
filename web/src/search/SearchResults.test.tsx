@@ -60,8 +60,9 @@ describe('Search results', () => {
     expect(within(screen.getByRole('listbox', { name: 'Comments' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['the sentry dsn is set']);
     // a kind with nothing found says so
     fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-    expect(screen.queryAllByRole('option')).toEqual([]);
-    expect(await screen.findByText(/Nothing for/)).toBeTruthy();
+    const files = within(screen.getByRole('listbox', { name: 'Files' }));
+    expect(await files.findByText('Nothing for')).toBeTruthy();
+    expect(files.queryAllByRole('option')).toEqual([]);
   });
 
   it('shows Tasks’ bars while its hits are on their way, not "Nothing for", then the first kind that found something', async () => {
