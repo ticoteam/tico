@@ -255,10 +255,10 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
 
-  it('read a task again when a ❓ on it is put or cleared: who it waits on is in its waits, not the row @live', () => {
+  it('read a task again when an ask on it is put or answered: who it waits on is in its waits, not the row @live', () => {
     const detail = ['tasks', 'detail', 't1'];
     queryClient.setQueryData(detail, task('t1'));
-    FakeEventSource.last.feed(frame(901, 'tasks', { seq: 901, actor: 'bot:qa', at: AT, id: 't1', kind: 'question', kinds: ['question'] }));
+    FakeEventSource.last.feed(frame(901, 'tasks', { seq: 901, actor: 'bot:qa', at: AT, id: 't1', kind: 'ask', kinds: ['ask'] }));
     flushFrame();
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
@@ -292,11 +292,11 @@ describe('tasks', () => {
     }
   });
 
-  it('a ❓ event that carries the task’s row lands the row, and leaves the task owed its read: a closed task reopens fresh @live', () => {
+  it('an ask event that carries the task’s row lands the row, and leaves the task owed its read: a closed task reopens fresh @live', () => {
     const detail = ['tasks', 'detail', 't1'];
     // a task read before and closed since: nothing observes it, so its read waits for the next open
-    queryClient.setQueryData(detail, { ...task('t1'), waits: [{ requirement_id: 'qmark:m1' }] });
-    FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2, title: 'Renamed' }), 'question'));
+    queryClient.setQueryData(detail, { ...task('t1'), waits: [{ requirement_id: 'r1' }] });
+    FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2, title: 'Renamed' }), 'ask'));
     flushFrame();
     expect(queryClient.getQueryData<{ title: string }>(detail)?.title).toBe('Renamed');
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);

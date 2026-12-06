@@ -12,7 +12,7 @@ choosing between two owners.
 Steps:
 1. One sentence, readable on its own: the task, its stage, what is missing and what you need decided.
 2. Write the options you would accept into the message, so they can pick one: "Reassign it, close it, or tell me what to do?"
-3. Ask it on the task: `tico task ask <id> --to <person> "<the question>"`. Their reply wakes you once.
+3. Ask it on the task: `tico task comment <id> "@<person> <the question>"`. Their reply wakes you once.
 4. When the reply comes, make the decision it names, with their reply as the reason.
 
 Checks before you finish:

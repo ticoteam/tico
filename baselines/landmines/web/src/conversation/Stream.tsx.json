@@ -1,5 +1,0 @@
-{
-  "web/src/conversation/Stream.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

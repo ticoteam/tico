@@ -58,12 +58,6 @@ def check_message_refs(refs: Any, *, make_page: Any = False):
         from .store import Problem
 
         raise Problem("forbidden", "Use the task’s Make page control", 403)
-    if refs and "question" in refs:
-        from .store import Problem
-
-        # A ❓ is marked by its route alone (backend/question_marks.py mirrors it): a client's would draw a card whose
-        # answers no check passed (question_marks.clean_choices), sent on the person's word.
-        raise Problem("forbidden", "Ask with tico chat ask: a ❓ is marked by the server alone", 403)
     if refs and any(card in refs or refs.get("card") == card for card in ("key_grant", "access_request")):
         from . import key_grants
         from .store import Problem
@@ -503,12 +497,10 @@ def _write_message(
         cast(Any, threads).record(conn, written, conv)
         return written
     if H.is_human(actor):
-        from . import question_marks
+        from . import person_asks
 
         room = conv or cast("dict[Any, Any]", {})
-        # Their reply clears each ❓ for them in this chat, and resumes each task one of those was on.
-        for cleared_task in question_marks.replied(conn, row, room, row["refs"]):
-            question_marks.after_reply(conn, cleared_task, actor)
+        person_asks.replied(conn, row, room, actor)  # their reply to a question put to them resumes its task
         if room.get("task_id"):
             from . import setup_drafts
 

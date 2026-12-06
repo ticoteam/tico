@@ -94,9 +94,9 @@ describe("Tico's approval card", () => {
   });
 
   it('shows for an OK behind an older ask on the same task', async () => {
-    rows = [{ ...OK, id: 't1:q', ask: { ...OK.ask, requirement_id: 'q', kind: 'question', line: 'Which region?' } }, OK];
+    rows = [{ ...OK, id: 't1:q', ask: { ...OK.ask, requirement_id: 'q', kind: 'page', line: 'Approve the region page?' } }, OK];
     const flow = await flowOf();
-    expect(flow.items.map((i) => i.ask?.kind)).toEqual(['question']);
+    expect(flow.items.map((i) => i.ask?.kind)).toEqual(['page']);
     await show(msg('[Add Builder 3](/tasks/ops/12)'));
     expect((await screen.findByRole('link', { name: /Review and approve/ })).textContent).toContain("Start Builder 3's cloud machine");
   });

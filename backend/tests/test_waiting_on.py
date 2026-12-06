@@ -5,7 +5,7 @@ Synthetic rows only (backend/tests/helpers/engine.py).
 
 import pytest
 
-from backend import question_marks as Q
+from backend import person_asks
 from backend import task_engine as E
 from backend import waiting_on as W
 from backend.tests.helpers import engine as X
@@ -128,17 +128,13 @@ def test_by_hand_room_and_a_named_person_follow_the_task_through_its_stages(c, b
     assert wait.requirement_id == build["requirements"]["Review"][0]
 
 
-def test_a_task_waits_on_the_tasks_it_filed_and_on_a_question_a_bot_asked(c, general):
+def test_a_task_waits_on_the_tasks_it_filed(c, general):
     stages = ({"name": "In development", "owner": "bot:manager", "requirements": [{"kind": "linked_done"}]},)
     X.pipeline(c, "product", "Product", stages)
     parent = X.new_task(c, ANA, "Checkout flow", "product")
     assert _states(c, parent["id"]) == [("bot", "bot:manager")]  # nothing filed yet: the owner's to do
     child = X.new_task(c, ANA, "Build the cart", assignee="bot:builder", parent=parent["id"])
     assert _states(c, parent["id"]) == [("tasks", child["id"])]
-    mark = Q.ask(c, "bot:builder", child["id"], ANA, "Card or invoice?")  # a ❓ on the task's chat
-    waits = W.waiting_on(c, child["id"])
-    assert [(w.state, w.who, w.ask) for w in waits] == [("person", ANA, True)]  # the bot waits for the reply
-    assert waits[0].requirement_id == Q.wait_id(mark) and waits[0].line == "Card or invoice?"
 
 
 def test_an_ended_task_waits_on_nothing_and_an_open_one_never_does(c, build):
@@ -161,14 +157,10 @@ def test_needs_you_lists_what_is_asked_of_a_person_oldest_first_and_leaves_out_s
     )
     set_aside = X.new_task(c, ANA, "Renew the lease", assignee=ANA)
     E.snooze(c, set_aside["id"], ANA)
-    mark = Q.ask(c, "bot:builder", mine["id"], ANA, "Which bank?")  # a ❓ on her own task's chat
+    person_asks.mention(c, "bot:builder", mine["id"], ANA, "Which bank?")  # a question is in her Inbox's Threads
     listed = W.needs(c, ANA)  # her own tasks' work is not listed: only what she is asked
-    assert [(n["kind"], n["task_id"], n["line"]) for n in listed] == [
-        ("ask", bots["id"], "OK the headline"),
-        ("question", mine["id"], "Which bank?"),
-    ]
-    assert [n["requirement_id"] for n in listed] == [asked["requirement_id"], None]
-    assert listed[1]["id"] == Q.wait_id(mark)
+    assert [(n["kind"], n["task_id"], n["line"]) for n in listed] == [("ask", bots["id"], "OK the headline")]
+    assert [n["requirement_id"] for n in listed] == [asked["requirement_id"]]
     assert W.needs(c, "human:nobody") == []
 
 

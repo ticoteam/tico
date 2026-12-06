@@ -24,8 +24,6 @@ export type MenuTalk = 'team' | 'threads';
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
   inbox?: string;
-  /* what waits on you (Needs you, the top of Tasks), shown in the Dot's shape on Tasks */
-  flow?: number;
   /* the next meeting's time, beside Calendar ("2:30 PM") */
   next?: string;
   /* Tico support's replies not read yet, on the "?" */
@@ -336,26 +334,16 @@ export function Menu(p: MenuProps) {
   }
 
   const right = (id: MenuRowId, hasKids: boolean, expanded: boolean) => {
-    const flow =
-      id === 'tasks' && c.flow ? (
-        <span className="nav-flow">
-          <FlowMark />
-          <b>{c.flow}</b>
-        </span>
-      ) : null;
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
     if (id === 'inbox' && c.inbox) return <span className="nav-next">{c.inbox}</span>;
     if (id === 'improve' && c.improve) return <span className="nav-pill">{c.improve}</span>;
     if (hasKids)
       return (
-        <>
-          {flow}
-          <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
-            <Icon name="chevron" />
-          </span>
-        </>
+        <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
+          <Icon name="chevron" />
+        </span>
       );
-    return flow;
+    return null;
   };
 
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)

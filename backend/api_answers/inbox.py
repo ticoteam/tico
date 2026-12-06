@@ -18,7 +18,7 @@ class InboxItem(TypedDict):
     """The item: `ask:<visit>:<requirement>`, `hold:<id>`, a Needs-you id, `thread:<root>` or `mail:<mailbox>:<thread>`"""
     lane: Lane
     kind: str
-    """Tasks: the Needs-you kind (ask, question, task, paused, access, key, key_drop, goal, tico_ok, notice) or hold;
+    """Tasks: the Needs-you kind (ask, task, paused, access, key, key_drop, goal, tico_ok, notice) or hold;
     thread; mail"""
     title: str
     line: str

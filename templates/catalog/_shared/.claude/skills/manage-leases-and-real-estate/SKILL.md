@@ -40,7 +40,7 @@ bill for restoring the space on the way out. After signature, the lease becomes 
 ## First time at a company
 
 Read `knowledge/leases.md`. If it has a "Setup" section, skip this. If not, ask the owner these in one numbered
-message (`tico task ask <task id> --to <owner> "<the questions>" --version N`), save the answers there with the date, and work on
+message (`tico task comment <task id> "@<owner> <the questions>"`), save the answers there with the date, and work on
 the defaults until the answers arrive.
 
 1. What space and addresses does the company have today (leases, subleases, coworking, storage, a 3PL, a registered

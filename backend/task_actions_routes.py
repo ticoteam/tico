@@ -548,7 +548,7 @@ def core(
             # Whether the task is public is the store's to say (its type's default included): it adds the line there.
             public_warning = "" if approved else org_rule_check.warn_line(rule_gate)
         # Server-owned Task Creation Rule (backend/task_creation_rule.py): a bot's task for a person is revalidated
-        # here and refused with 422 ask_refused BEFORE any task, ❓, or hold card is written.
+        # here and refused with 422 ask_refused BEFORE any task or hold card is written.
         asks_person = not routed and person_asks.gated(who, settings.assistant_bot) and H.is_human(owner)
         if asks_person:
             task_creation_rule.enforce(c, who, owner, ingest, routed=routed, assistant_bot=settings.assistant_bot)

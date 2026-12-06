@@ -935,27 +935,27 @@ def _ask_without_task(conn, decision, actor, body, target, conv):
     H.event(conn, H.TICO_ACTOR, ASKED, made["id"], {"rule": decision.rule, "about": about})
 
 
-# Only bots write questions (backend/question_marks.py): a rule's ❓ is the Rules Owner's, or Agent Ops' when it is not
-# here (person_asks.author).
+# Only bots write questions (backend/person_asks.py): a rule's is the Rules Owner's, or Agent Ops' when it is not here
+# (person_asks.author).
 def _rules_asker():
     return f"bot:{H.RULES_OWNER}"
 
 
 def _rule_ask(conn, tid, person, text):
-    """The Rules Owner's ❓ to `person` on the task `tid`: `text`, its first line plain. Raises when no bot can ask or
-    the person may not read the task's chat (a private task is not opened to them for a rule). Returns the ❓'s wait id."""
-    from . import person_asks, question_marks
+    """The Rules Owner's comment to `person` on the task `tid` that @mentions them (person_asks.mention): `text`, its
+    first line plain. Raises when no bot can ask or the person may not read the task (a private task is not opened to
+    them for a rule). Returns the comment's id."""
+    from . import person_asks
 
     asker = person_asks.author(conn, _rules_asker())
     if not asker:
         raise ValueError("no bot to ask")
-    marked = question_marks.ask(conn, asker, str(tid), person, text, checked=False, let_in=False)
-    return question_marks.wait_id(marked)
+    return str(person_asks.mention(conn, asker, str(tid), person, text, let_in=False)["id"])
 
 
 def _ask(conn, decision, row, actor, body, target=None, conv=None):
-    """A ❓ on the message's task (`_rule_ask`), for its requester when that is a person, else the owner bot's
-    operator; while one this rule added still waits, nothing more. With no task, a task for a person
+    """An ask on the message's task (`_rule_ask`), for its requester when that is a person, else the owner bot's
+    operator; while one this rule added still waits on them (person_asks.open_mention), nothing more. With no task, a task for a person
     (`_ask_without_task`). Raises when nobody can be asked or the ask is refused (the person may not read a private
     task), so the message wakes the bot instead of waiting for no one."""
     if not row:
@@ -968,8 +968,9 @@ def _ask(conn, decision, row, actor, body, target=None, conv=None):
             (ASKED, row["id"], decision.rule),
         )
     }
-    waits = H.task_waits(conn, [row["id"]]).get(row["id"]) or []
-    if any(w.requirement_id in asked for w in waits):
+    from . import person_asks
+
+    if any(person_asks.open_mention(conn, str(said)) for said in asked if said):
         return
     who = (row["requester_id"] if H.is_human(row["requester_id"]) else None) or _operator(conn, row["owner_id"])
     if not who:
@@ -1070,7 +1071,7 @@ def _move(conn, tid, params, said):
 
 
 def _ask_person(conn, tid, params, said):
-    """`params.person` is asked `params.line` on the task, a ❓ (`_rule_ask`); `params.choices`, when there are some,
+    """`params.person` is asked `params.line` on the task, an @mention (`_rule_ask`); `params.choices`, when there are some,
     are named in it."""
     person, line = str(params["person"]), str(params.get("line") or said)
     choices = params.get("choices") if isinstance(params.get("choices"), list) else None

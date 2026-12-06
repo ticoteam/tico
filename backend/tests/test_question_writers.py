@@ -1,5 +1,5 @@
-"""Every writer asks a question as a message marked ❓ (backend/question_marks.py): the engine refuses a question ask, a
-bot's OK shows what it approves, and a question still open from before, kept in `old_questions` by
+"""Every writer asks a question in a comment that @mentions the person: the engine refuses a question ask, a bot's OK
+shows what it approves, and a question still open from before, kept in `old_questions` by
 20261117094959_no_structured_questions, is taken back and its bot woken to ask again by the migration that drops that
 table (20261206043301_drop_old_questions), so a file upgraded straight from before keeps none of them unasked.
 Synthetic rows only: the fictional company's people and bots (backend/tests/helpers/engine.py)."""
@@ -9,7 +9,6 @@ import json
 
 import pytest
 
-from backend import question_marks as Q
 from backend import task_engine as E
 from backend import waiting_on as W
 from backend.store import H
@@ -41,7 +40,7 @@ def _seen(c, task_id):
 
 def test_a_question_is_refused_as_an_ask_and_an_ok_is_the_only_kind(c, general):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
-    with pytest.raises(H.Refused, match="tico task ask"):
+    with pytest.raises(H.Refused, match="tico task comment"):
         E.add_requirement(c, task_id, BUILDER, "answer", ANA, "Which tone?", seen_version=_seen(c, task_id))
     with pytest.raises(H.Refused, match="Only an OK"):
         E.add_requirement(c, task_id, ANA, "page", BEN, "Look at this", seen_version=_seen(c, task_id))
@@ -127,7 +126,7 @@ def _notes(c, task_id):
 
 
 def test_dropping_old_questions_takes_each_open_one_back_and_wakes_its_bot_first(c, general):
-    """A file upgraded straight from before ❓ marks runs the migration that kept its open questions and the one that
+    """A file upgraded straight from before questions were comments runs the migration that kept its open questions and the one that
     drops them in one pass, with no start between: the drop takes each one back as a start did."""
     asked = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     open_rid = _old_question(c, asked, choices=["y" * 500] * 20)

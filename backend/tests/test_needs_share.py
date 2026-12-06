@@ -191,8 +191,11 @@ def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch,
     _ask(api, "Renew the domain")
     item = get(api, "needs-you")["items"][0]
     until = H.shift(H.now(), seconds=1)
-    with api.app.state.store.transaction() as c:
-        inbox_marks.snooze(c, api.app.state.auth, ANA, item["id"], until)
+    ref = inbox_marks.ref_of(item["id"])
+    [shown] = [i for i in get(api, "inbox?lane=tasks")["items"] if i["item_ref"] == ref]
+    body = {"item_ref": ref, "state": "snoozed", "until": until, "expected_version": shown["item_version"]}
+    r = api.put("/api/v2/inbox/marks", json=body, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
     assert get(api, "needs-you")["items"] == []
     time_machine.move_to(H.parse_ts(until) + timedelta(seconds=1), tick=False)
     at = needs_share.clock()
@@ -246,13 +249,11 @@ def test_a_connection_that_wrote_builds_its_own(api):
 
 def test_one_build_reads_each_tasks_prs_metadata_and_reviews_together(api, monkeypatch):
     """Done-when 5, on a fixture shaped like production: 132 candidate tasks asking the person's OK on a page, each with
-    a linked GitHub PR Tico has read, and 33 ❓s to her on tasks of their own. Their links, saved metadata, current pages and
-    reviews are read for all of them together: at most six statements in all, none per task (live, 18 Nov: about 400
+    a linked GitHub PR Tico has read. Their links, saved metadata, current pages and reviews are read for all of them together: at most six statements in all, none per task (live, 18 Nov: about 400
     a build), and the list is the one a build reading each task's rows on its own gives."""
     import json
 
     from backend import item_metadata as IM
-    from backend import question_marks as Q
     from backend import read_cache
     from backend import task_pages as P
     from backend import task_requirements as R
@@ -279,10 +280,6 @@ def test_one_build_reads_each_tasks_prs_metadata_and_reviews_together(api, monke
             fid, _ = _page(c, store, f"<h1>QA {k}</h1>")
             row = H.task(c, made["id"])
             _say(c, P.attach(c, made["id"], "QA page", "page:" + fid, "bot:writer", seen_version=row["version"]), "met")
-            if k % 4 == 0:  # a ❓ to her on a task of the writer's own (a task asking her OK takes no ❓ beside it)
-                other = H.task_create(c, "bot:writer", f"Note {k}", "x", "bot:writer", lint=False)
-                said = H.task_comment(c, "bot:writer", other["id"], f"Should note {k} go out on Friday?", wake=False)
-                Q.mark(c, "bot:writer", said["id"], "human:ana")
     one = {IM.OF_TASK_SQL, IM.GET_SQL, P.CURRENT_SQL, R.REVIEWED_SQL, R.NEW_REVIEWED_SQL}
     many = {IM.OF_TASKS_SQL, P.CURRENT_MANY_SQL, R.REVIEWED_MANY_SQL, R.NEW_REVIEWED_MANY_SQL}
     seen: list[str] = []
@@ -291,7 +288,6 @@ def test_one_build_reads_each_tasks_prs_metadata_and_reviews_together(api, monke
         items = V.needs_items(c, api.app.state.auth, ANA)
         c.set_trace_callback(None)
     assert len([i for i in items if i["kind"] == "ask"]) == n, items
-    assert len([i for i in items if i["kind"] == "question"]) == n // 4
     shapes = [_shape(s) for s in seen]
     assert not [s for s in shapes if s in {_shape(q) for q in one}], "a per-task lookup was not read together"
     together = {_shape(q) for q in many}

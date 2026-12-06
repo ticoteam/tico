@@ -276,8 +276,7 @@ def test_the_assistant_and_agent_ops_never_answer_ok_to_an_ok_even_a_plain_one(a
 
 
 def test_a_personal_token_never_gives_an_ok_on_anyones_ask_but_sends_back_and_her_own_click_oks(api):
-    """A plain OK asked of Ana, by a bot and by Ben. Her personal token is refused `ok` at the answer route and in a
-    batch decision, with the same words; its send back goes through; her own signed-in click OKs."""
+    """A plain OK asked of Ana, by a bot and by Ben. Her personal token is refused `ok` at the answer route; its send back goes through; her own signed-in click OKs."""
     as_bot(api)
     ids = api.app.state.auth.settings.test_identities
     ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True)
@@ -292,13 +291,6 @@ def test_a_personal_token_never_gives_an_ok_on_anyones_ask_but_sends_back_and_he
         status, code, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ana-token", {"value": "ok"})
         assert (status, code) == (403, "ok_not_yours"), (rid, status, code)
         assert detail == K.OWN_IN_TICO, detail
-    with api.app.state.store.transaction() as c:
-        from backend import batch
-
-        item = {"key": X.ask_key(c, asks[0]), "title": "OK?"}
-        with pytest.raises(Exception) as refused:
-            batch._apply_decide(c, ids["ana-token"], item, {"decision": "ok"})
-        assert getattr(refused.value, "detail", "") == K.OWN_IN_TICO, refused.value
     with api.app.state.store.read() as c:
         assert not c.execute("SELECT 1 FROM answers WHERE requirement_id IN (?, ?)", tuple(asks)).fetchone()
     status, _, _, _ = call(
@@ -587,44 +579,6 @@ def test_an_owned_oks_preview_on_a_task_others_read_shows_only_to_its_parties(ap
     rid2 = ask(api, "ops-bot-test", tid2)
     assert api.get(f"/api/v2/oks/{rid2}", headers=headers("cara-test")).status_code == 404
     assert api.get(f"/api/v2/oks/{rid2}", headers=headers("ben-test")).status_code == 200
-
-
-# ----------------------------------------------------------------------------- Needs you: a batch never gives a bound OK
-def test_a_needs_you_batch_never_gives_a_bound_ok_but_sends_one_back(api):
-    """Ben walks Needs you through the batch routes. The bound OK is shown preview-only: deciding OK is refused, a
-    send back is kept and applied on commit, and the OK is never given."""
-    bot = as_bot(api)
-    tid = bots_task(api, bot)
-    rid = ask(api, bot, tid)
-    status, code, detail, out = call(api, "POST", "batch", "ben-test", {})
-    assert status == 200, (status, code, detail)
-    batch = out
-    keys = [batch["item"]["key"]] if batch.get("item") else []
-    n = None
-    for i in range(1, batch["total"] + 1):
-        if batch.get("item") and batch["item"]["key"].endswith(":" + rid):
-            n = i
-            break
-        _, _, _, batch = call(api, "POST", f"batch/{out['id']}/next", "ben-test", {})
-        keys.append((batch.get("item") or {}).get("key"))
-    assert n is not None, keys
-    assert batch["item"]["preview_only"]
-    status, _, detail, _ = call(
-        api, "POST", f"batch/{out['id']}/respond", "ben-test", {"kind": "decide", "decision": "ok", "item": n}
-    )
-    assert status in (409, 422) and "preview" in (detail or ""), (status, detail)
-    status, code, detail, _ = call(
-        api,
-        "POST",
-        f"batch/{out['id']}/respond",
-        "ben-test",
-        {"kind": "decide", "decision": "send_back", "text": "Say Thursday.", "item": n},
-    )
-    assert status == 200, (status, code, detail)
-    status, code, detail, done = call(api, "POST", f"batch/{out['id']}/commit", "ben-test", {})
-    assert status == 200 and done["errors"] == [], (status, code, detail, done)
-    assert standing(api, rid) == K.SENT_BACK
-    assert use(api, rid, bot)[0] == 409
 
 
 # ----------------------------------------------------------------------------- review 2: files, revocation, kinds

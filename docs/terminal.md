@@ -24,7 +24,7 @@ was wrong), 2 when the server refused. Writes send an Idempotency-Key, so a retr
 
 **What a token cannot do.** A personal token is you, except that it cannot give an OK on an *OK* requirement (one a
 stage keeps for a person's own word: "An OK is the person's own, in Tico"); give that one in Tico. It can approve or
-send back a page sign-off, answer a bot's ❓ with a reply in its chat, and send back an OK.
+send back a page sign-off, answer a bot's question with a Reply to it, and send back an OK.
 
 ## Read the company
 
@@ -75,7 +75,7 @@ tico inbox show                   # your Inbox: your tasks, threads and mail in 
    tico task send-back <id> -m "Say what negate(-0) returns"
    ```
 
-   An OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question (❓) is answered by a reply in its chat.
+   An OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question is answered by a Reply to its comment (`tico task comment <id> "..." --reply-to <comment id>`).
 
 5. **Wait for the merge.** Product files the work into Engineering; `--tree` follows the tasks a task files. A task
    that reached a stage or went past it meets `--stage`, so this ends once the Engineering task leaves Merge:

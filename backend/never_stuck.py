@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, cast
 from . import (
     batch_work,
     hubdb_core,
-    question_marks,
+    person_asks,
     stage_skips,
     task_depends,
     task_wakes,
@@ -162,10 +162,6 @@ def check(
 
     live = task_wakes.live_bots(conn, at)  # a pass starts no run: read once
     _ready_snoozes(conn, done, failures, unit, None if redo is None else redo.steps)
-    # A ❓ whose person can no longer answer it (a change the roster and readers hooks did not see) goes nowhere.
-    if runs("clear_gone"):
-        with unit("clear_gone"):
-            question_marks.clear_gone(conn)
     from . import dream  # lazy: dream reads the views, which read this module
 
     # A retired auto dream that never ran goes quietly: nobody waits on it, and the pass passes it over (_OPEN).
@@ -228,13 +224,10 @@ def check(
                     done["snoozes_ended"] += 1
                 else:
                     read = read or _read(conn, task_id, seen)  # the one read `_one` and the span check share
-                    flagged = done["flagged"]
                     _one(conn, task_id, at, done, seen, live, read)
                     # A flip no write made (checks finished, out of credit, room). What was read still holds after a
-                    # wake; a ❓ the Quiet floor asked can change who it waits on, so then the task is read again. A
-                    # move synced its own span.
-                    fresh = flagged == done["flagged"]
-                    wanted[task_id] = wait_spans.want_of(conn, task_id, read if fresh else None)
+                    # wake or the Quiet floor's ask; a move synced its own span.
+                    wanted[task_id] = wait_spans.want_of(conn, task_id, read)
             except Exception as error:
                 # SQLite may already have ended the transaction (a full disk, an I/O error): that stops the pass.
                 if failures is None or not conn.in_transaction or storage_error(error):
@@ -377,7 +370,7 @@ class Redo:
         return out
 
 
-_BEFORE_TASKS = {"clear_gone", "close_stale"}
+_BEFORE_TASKS = {"close_stale"}
 
 
 class _Plan:
@@ -953,10 +946,10 @@ _MONITOR_ACTED = "SELECT 1 FROM monitor_checks WHERE target_id=? AND last_acted_
 def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, done: dict[str, int]) -> bool:
     """The floor under every Monitor: a task whose turn is a bot's (its first wait is BOT or PAUSED; never a snoozed
     or blocked one, which the pass does not read), with no activity for QUIET_FLOOR_S and no Monitor action other than
-    leaving it alone in that time, is put to a person who reads it (`waiting_on.person_for`) with one ❓ in their Needs
-    you, at most once a week a task (limits `quiet.flag`). A Monitor's repeated "leave it alone" never hides a task
-    for ever. With nobody who reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold rule 3). A task already
-    asking a person (an open ❓) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`,
+    leaving it alone in that time, is put to a person who reads it (`waiting_on.person_for`) with one @mention of them
+    on its chat (person_asks.mention), at most once a week a task (limits `quiet.flag`). A Monitor's repeated "leave it
+    alone" never hides a task for ever. With nobody who reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold
+    rule 3). A task already asking a person (person_asks.open_on_task) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`,
     Connect GitHub): that person has its row in Needs you already. Returns whether it asked."""
     H = _h()
     if not waits or waits[0].state not in (W.BOT, W.PAUSED) or waits[0].fix:
@@ -970,7 +963,7 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         return False
     if _monitors_ready(conn) and conn.execute(_MONITOR_ACTED, (row["id"], since)).fetchone():
         return False
-    if question_marks.on_task(conn, row["id"]):
+    if person_asks.open_on_task(conn, str(row["id"])):
         return False
     person = W.person_for(conn, row)
     if not person:
@@ -998,15 +991,8 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
     line = QUIET_ASK.format(days=days, stage=row["stage"]["name"], what=what)
     try:
         # Never let a person into a private task here: `person_for` picked one who reads it already.
-        question_marks.ask(
-            conn,
-            author,
-            str(row["id"]),
-            person,
-            f"{line}\n\n{QUIET_WHY}",
-            checked=False,
-            let_in=False,
-            refs={"monitor": "quiet"},
+        person_asks.mention(
+            conn, author, str(row["id"]), person, f"{line}\n\n{QUIET_WHY}", let_in=False, refs={"monitor": "quiet"}
         )
     except H.Refused:
         limits.release_action(conn, key)  # nobody was asked, so the week's flag is not used up
@@ -1110,17 +1096,10 @@ def rules_hold(conn: "sqlite3.Connection") -> list[str]:
                 for who, items in W.needs_by_person(conn).items():
                     for item in items:
                         needs.setdefault(who, {}).setdefault(str(item.get("task_id")), []).append(item)
-            # A ❓ is listed from its mark (backend/question_marks.py), not as one of the task's asks.
-            listed = [item for item in needs.get(person, {}).get(task_id, []) if item["kind"] != "question"]
-            mine = [
-                wait
-                for wait in waits
-                if wait.state == W.PERSON
-                and wait.who == person
-                and not str(wait.requirement_id or "").startswith("qmark:")
-            ]
+            listed = needs.get(person, {}).get(task_id, [])
+            mine = [wait for wait in waits if wait.state == W.PERSON and wait.who == person]
             if snoozes is None:
-                snoozes = W.ask_snoozes(conn)
+                snoozes = W.inbox_snoozes(conn)
             # An ask the person snoozed for themselves is out of their list until its time (backend/inbox_marks.py).
             mine = [wait for wait in mine if not W.snoozed_until(conn, snoozes, person, row, wait)]
             asks = [wait.requirement_id for wait in mine if wait.ask]

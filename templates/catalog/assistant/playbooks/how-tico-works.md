@@ -4,8 +4,8 @@ Read this when a person asks why something is on their queue, or how to make it 
 
 ## What puts an item on Needs you
 - **A task the person owns.** Bots file these when they need real work from them. Most are routine output, not decisions.
-- **A ❓**: a bot's message that needs the person's reply, on a task or in a chat. Their reply in that chat clears it;
-  for them, on their word: `tico task comment <id> "<reply>" --on-behalf-of turn` on its task.
+- **Not on it: a bot's question.** A comment that @mentions the person; it is in their Inbox's Threads until they reply.
+  For them, on their word, Reply to it: `tico task comment <id> "<reply>" --reply-to <its comment id> --on-behalf-of turn`.
 - **An ask**: a bot or a stage asks the person for an OK, on a task. An OK to send, spend or publish waits for the
   person's own tap on its preview.
 - **A paused bot** the person can fix, such as a sign-in to reconnect. One item per cause.

@@ -134,37 +134,15 @@ export function streamLines(t: Pick<TaskData, 'children'>, events: readonly Stre
   return out;
 }
 
-/** An open ask as "Asked again below" compares it: the whole question its message says (its first line and the rest),
-    null while that message is not loaded, and the answers it offers in their order. */
-export interface AskedQuestion {
-  key: string;
-  question: string | null;
-  choices: readonly string[];
-  at?: string | null;
-}
-
-/** The keys of the asks to fold as "Asked again below": of two or more open asks with exactly the same question and the
-    same answers in the same order, all but the newest. One whose message is not loaded is never folded, nor the
-    others with its first line: what loaded cannot show is the same is left open. */
-export function askedAgain(asks: readonly AskedQuestion[]): Set<string> {
-  const same = new Map<string, AskedQuestion[]>();
-  for (const a of asks) {
-    if (a.question === null) continue;
-    const k = JSON.stringify([a.question, a.choices]);
-    same.set(k, [...(same.get(k) ?? []), a]);
+/** The newest loaded comment that asks `me` (`refs.asks`, backend/person_asks.py) and that they have posted nothing
+    after: what a comment of theirs answers, as a Reply to it. */
+export function askingMe(rows: readonly ChatMessage[], me: string | undefined): ChatMessage | undefined {
+  if (!me) return undefined;
+  let asking: ChatMessage | undefined;
+  for (const m of rows) {
+    if (m.deleted || m.hidden) continue;
+    if (m.sender_id === me) asking = undefined;
+    else if (m.refs?.asks === me) asking = m;
   }
-  const out = new Set<string>();
-  for (const group of same.values()) {
-    if (group.length < 2) continue;
-    const newest = group.reduce((n, a) => ((timeOf(a.at) ?? 0) >= (timeOf(n.at) ?? 0) ? a : n));
-    for (const a of group) if (a !== newest) out.add(a.key);
-  }
-  return out;
-}
-
-/** The loaded message that asks the ❓ `qmark:<id>`, by its mirror (refs.question), while it is open. */
-export function askingMessage(rows: readonly ChatMessage[], requirement: string): ChatMessage | undefined {
-  const id = requirement.startsWith('qmark:') ? requirement.slice('qmark:'.length) : null;
-  if (!id) return undefined;
-  return rows.find((m) => !m.deleted && !m.hidden && (m.refs?.question as { id?: string } | undefined)?.id === id);
+  return asking;
 }

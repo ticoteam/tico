@@ -192,11 +192,9 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     expect(card.dataset.target).toBe('approval:/tasks/legal/7/email');
   });
 
-  it('a page its task needs approved is a card in the owner’s thread, the page as a chip, an older ❓ on it or not', async () => {
-    // a ❓ as Needs you lists it, older on the same task: a question row of its own, with no ask
+  it('a page its task needs approved is a card in the owner’s thread, the page as a chip', async () => {
     const page = otherAsk('p1', 'page', null, 'bot:lo', ['page:file-a@2']);
-    const question = { kind: 'question', id: 'p1:q1', task_id: 'p1', line: 'Which week?', since: '2026-11-19T08:00:00Z', task: page.task };
-    needs = [question, page];
+    needs = [page];
     show({ agent: 'bot:lo' });
     const card = await screen.findByRole('link', { name: /Approve/ });
     expect(card.textContent).toContain('Release report');
@@ -278,9 +276,8 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     expect(card.getAttribute('href')).toBe('/tasks/general/40/email');
   });
 
-  it('two email OKs on one case are two cards, each opening its own email, and an older question hides neither', async () => {
-    const question = { ...ask('c2', 'bot:lo', 's1', '2026-11-19T08:00:00Z'), ask: { requirement_id: 'q1', kind: 'question', line: 'Which date?', met: false, asked_by: 'bot:lo', shows: [], may: [] } };
-    needs = [question, ask('c2', 'bot:lo', 's1'), { ...ask('c2', 'bot:lo', 's3', undefined, 'r3'), id: 'c2:r3' }];
+  it('two email OKs on one case are two cards, each opening its own email', async () => {
+    needs = [ask('c2', 'bot:lo', 's1'), { ...ask('c2', 'bot:lo', 's3', undefined, 'r3'), id: 'c2:r3' }];
     show({ agent: 'bot:lo' });
     await waitFor(() => expect(screen.getAllByRole('link', { name: /Approve/ })).toHaveLength(2));
     const hrefs = screen.getAllByRole('link', { name: /Approve/ }).map((a) => a.getAttribute('href'));

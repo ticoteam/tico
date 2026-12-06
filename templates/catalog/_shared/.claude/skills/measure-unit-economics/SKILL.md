@@ -39,7 +39,7 @@ The page ends in a decision: spend more, spend less, hold, fix retention first, 
 
 Read `knowledge/unit-economics.md`. If it holds dated answers, skip this. Otherwise read Growth first
 (`tico growth setup`, `tico growth segment list`, `tico growth source list`, `tico growth settings`) and do not ask what
-it already answers. Ask the rest in one numbered message (`tico task ask <id> --to <owner> "<questions>" --version N`), save each
+it already answers. Ask the rest in one numbered message (`tico task comment <id> "@<owner> <questions>"`), save each
 answer with its date, and run on the defaults until a reply comes.
 
 1. **When is someone a customer, and when have they churned?** Default: a customer from their first successful

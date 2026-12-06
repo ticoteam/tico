@@ -6,9 +6,6 @@ puts the item in the Inbox's main list whatever a rule or a model would hide. No
 items are read from the tasks, the threads and the mail each time.
 
     PUT  /api/v2/inbox/marks          {item_ref, state?, until?, expected_version?, pinned?, read_marks?}
-    POST /api/v2/needs-you/snooze     {id, until}  the ask leaves the caller's list until `until` (at most a year on)
-    POST /api/v2/needs-you/unsnooze   {id}         it is back now
-    GET  /api/v2/needs-you/snoozed                 the caller's snoozed asks, as Needs you lists them, each with its end
 
 Only the person, for themselves, or their own Assistant acting for them (`person`); who made the mark (`by`) comes from
 the signed-in principal alone. The item's lane is the server's (`lane_of`: the item is looked up where it lives, never
@@ -19,20 +16,17 @@ in Gmail, so both refuse it (422). A thread's Mark read is one write: `read_mark
 message the person was shown, with its Done in the same transaction, so a 409 leaves both undone and a reply that came
 after stays unread.
 
-A snooze of one ask in the person's Needs you (#3769: Flow's Snooze on an ask, in place of Skip) is the same row, made
-from the Inbox or from Needs you. The ask (its visit and requirement, `waiting_on.ask_id`) is the item
+A snooze of one ask in the person's Needs you is the same row, made from the Inbox. The ask (its visit and requirement, `waiting_on.ask_id`) is the item
 `ask:<visit>:<requirement>`; it leaves that person's Needs you, its count, Flow and the Tasks badge until the time they
-picked, and comes back then with nothing run (`waiting_on.ask_snoozes` reads only a snooze whose time is to come). It
-also comes back when the ask is asked again or asks something else: the snooze holds at `<asked_at>|<ask_version>`, the
-ask's `since` and its words and each page it shows at the same version, as Flow's opinion names it. A bot's ❓
-(backend/question_marks.py) snoozes the same way, keyed on its mark (`qmark:<mark id>`): a new ❓ is a new mark. An ask
-on a task also ends early once its bot writes on the task's thread after the snooze (`state_at`, backend/waiting_on.py).
+picked, and comes back then with nothing run (`waiting_on.inbox_snoozes` reads only a snooze whose time is to come).
+It also comes back when the ask is asked again or asks something else: the snooze holds at `<asked_at>|<ask_version>`,
+the ask's `since` and its words and each page it shows at the same version (`waiting_on.ask_version`). An ask on a task also ends early once its bot writes on the task's thread after the snooze (`state_at`, backend/waiting_on.py).
 
 A row without a task snoozes the same way, keyed on its Needs-you id (`<kind>:<id>`): an access request, a key card, a
 key proposal, a goal's decision and a Confirm card (TASKLESS). It holds only while the row is the same occurrence
 (`occurrence`: when it was asked, and what it asks), so a request asked again, a goal decision filed again or a new
-card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so Unsnooze brings
-nothing of it back. A pin on the same row stays when the snooze ends.
+card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
+brings nothing of it back. A pin on the same row stays when the snooze ends.
 
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
@@ -73,11 +67,11 @@ NOT_YOURS = "Only a person this ask waits on snoozes it, for themselves"
 # The Needs-you rows without a task a person snoozes for themselves, and every kind they may snooze. A task they must
 # share, a Paused cause and a notice are not snoozed here: each clears only when its cause does.
 TASKLESS = ("access", "key", "key_drop", "goal", "tico_ok")
-SNOOZABLE = ("ask", "question", *TASKLESS)
+SNOOZABLE = ("ask", *TASKLESS)
 
 
-# The kinds of Needs-you id that are an Inbox item's ref as they are (`ref_of`): the rows without a task and a ❓.
-OWN_REFS = (*TASKLESS, "qmark")
+# The kinds of Needs-you id that are an Inbox item's ref as they are (`ref_of`): the rows without a task.
+OWN_REFS = TASKLESS
 ASK_REF = "ask:"  # an ask on a task: `ask:<visit>:<requirement>`
 
 
@@ -150,7 +144,7 @@ def occurrence(item: Item) -> tuple[str, str]:
 
 def held(snoozes: dict[tuple[str, str], tuple[str, str, str]], person: str, item: Item) -> str | None:
     """When `person`'s snooze of this row without a task ends, or None: only while the row is the occurrence they
-    snoozed (`occurrence`). `snoozes` is waiting_on.ask_snoozes's."""
+    snoozed (`occurrence`). `snoozes` is waiting_on.inbox_snoozes's."""
     found = snoozes.get((person, str(item["id"])))
     return found[2] if found and (found[0], found[1]) == occurrence(item) else None
 
@@ -201,14 +195,14 @@ def _task_ask(c: Any, auth: Any, who: Any, ask_id: str) -> Item | None:
 def _ask(c: Any, auth: Any, who: Any, ask_id: str) -> dict[str, Any]:
     """The ask `ask_id` in the caller's Needs you, snoozed or not: refused when it is not an ask that waits on them
     (another person's, one they may not read, one answered or gone). A task's ask is found on its own task
-    (`_task_ask`); a ❓, a row without a task and anything not found there are looked for in the whole list."""
+    (`_task_ask`); a row without a task and anything not found there are looked for in the whole list."""
     found = _task_ask(c, auth, who, ask_id)
     if found is not None:
         return found
     from . import views
 
     for row in _needs(c, auth, who, count_only=True, snoozed="keep"):
-        # a ❓ too (backend/question_marks.py), and a row without a task (TASKLESS); a task's row, each of its waits
+        # a row without a task (TASKLESS); a task's row, each of its waits
         for item in cast(Callable[[Item], list[Item]], views.needs_waits)(row):
             if item["kind"] in SNOOZABLE and str(item["id"]) == ask_id:
                 return item
@@ -219,8 +213,6 @@ def _version(c: Any, item: Item) -> str:
     """What the ask asks as the snooze is made (waiting_on.ask_version): once it asks something else, it is back."""
     from . import task_engine, waiting_on
 
-    if item["kind"] == "question":
-        return ""  # a ❓ asks what its message says: a new one is a new mark, so it is back
     if item["kind"] in TASKLESS:
         return occurrence(item)[1]
     row = cast(Callable[..., Item | None], task_engine.task)(c, item["task_id"])
@@ -229,65 +221,14 @@ def _version(c: Any, item: Item) -> str:
     return waiting_on.ask_version(c, row, wait) if row and wait else ""
 
 
-def snooze(c: Any, auth: Any, who: Any, ask_id: str, until: str) -> dict[str, Any]:
-    """The ask leaves the caller's Needs you until `until`. Snoozing it again moves the end."""
-    me = person(who)
-    item = _ask(c, auth, who, ask_id)
-    taskless = item["kind"] in TASKLESS
-    asked_at = occurrence(item)[0] if taskless else str(item.get("since") or "")
-    mark(c, me, ref_of(ask_id), by_of(who), until, f"{asked_at}|{_version(c, item)}")
-    return {"id": ask_id, "snoozed_until": until}
-
-
-def mark(c: Any, me: str, item_ref: str, by: str, until: str, version: str) -> None:
-    """Snooze `item_ref` for `me` until `until`, held at `version`: a row of their Inbox marks, its pin kept."""
-    now = H.now()
-    c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
-        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,'snoozed',?,?,?,0,?,?,?) ON CONFLICT(person_id, item_ref) "
-        "DO UPDATE SET state='snoozed', until=excluded.until, at_version=excluded.at_version, "
-        "state_at=excluded.state_at, by=excluded.by, updated_at=excluded.updated_at",
-        (me, item_ref, until, version, now, by, now, now),
-    )
-
-
-def unmark(c: Any, me: str, item_ref: str) -> None:
-    """End `me`'s snooze of `item_ref`: a pinned row stays with its pin, any other goes."""
-    c.execute(
-        "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0 AND state='snoozed'", (me, item_ref)
-    )
-    c.execute(
-        "UPDATE inbox_marks SET state=NULL, until=NULL, at_version=NULL, state_at=NULL, updated_at=? "
-        "WHERE person_id=? AND item_ref=? AND state='snoozed'",
-        (H.now(), me, item_ref),
-    )
-
-
-def unsnooze(c: Any, who: Any, ask_id: str) -> dict[str, Any]:
-    """The ask is back in the caller's Needs you now. Only their own snooze is touched; none is no change."""
-    me = person(who)
-    unmark(c, me, ref_of(ask_id))
-    return {"id": ask_id}
-
-
 def next_end(c: Any, who: Any) -> str | None:
     """When the caller's next snoozed ask comes back, or None: the page reads Needs you again then."""
     from . import waiting_on
 
     if not _is_human(getattr(who, "actor", "")):
         return None
-    ends = [end for _asked, _version, end in waiting_on.ask_snoozes(c, str(who.actor)).values()]
+    ends = [end for _asked, _version, end in waiting_on.inbox_snoozes(c, str(who.actor)).values()]
     return min(ends) if ends else None
-
-
-class AskSnooze(Contract):
-    id: str = Field(min_length=3, max_length=200)
-    # An ISO-8601 date-time (or a date: the start of that day in the team's zone), to come, at most a year on.
-    until: str = Field(min_length=10, max_length=40)
-
-
-class AskUnsnooze(Contract):
-    id: str = Field(min_length=3, max_length=200)
 
 
 GONE_DAYS = 30
@@ -313,6 +254,11 @@ def lane_of(c, auth, who, item_ref):
         if not thread_id or not channel_hooks.mail().inbox_mail_owns(c, who, mailbox_id):
             raise Problem("not_found", "No such mail in your Inbox", 404)
         return "mail", None  # its version is Gmail's, read before the write (`put`)
+    if item_ref.startswith(ASK_REF):
+        # A task's ask is found on its own task, not in the whole lane: a mark is made under the write lock.
+        asked = _task_ask(c, auth, who, ask_id_of(item_ref))
+        if asked is not None:
+            return "tasks", inbox.task_version(c, {"_wait": asked})
     found = inbox.task_item(c, auth, who, item_ref)
     if found is None:
         raise Problem("not_found", "No such item in your Inbox", 404)
@@ -415,9 +361,17 @@ def put(c, auth, who, body, mail_version=None):
         found = _ask(c, auth, who, ask_id_of(ref))
         if found["kind"] not in SNOOZABLE:
             raise Problem("snooze", "This item clears only when its cause does", 422)
-        assert until is not None
-        snooze(c, auth, who, ask_id_of(ref), until)
-        row = _write(c, me, ref, by, pinned=body.pinned) if body.pinned is not None else marks(c, me, [ref]).get(ref)
+        asked_at = occurrence(found)[0] if found["kind"] in TASKLESS else str(found.get("since") or "")
+        row = _write(
+            c,
+            me,
+            ref,
+            by,
+            state="snoozed",
+            until=until,
+            version=f"{asked_at}|{_version(c, found)}",
+            pinned=... if body.pinned is None else body.pinned,
+        )
     else:
         state = body.state if setting else (None if body.clear_state else ...)
         row = _write(
@@ -539,73 +493,3 @@ def inbox_mark(request: Request, body: InboxMark, deps: Injected) -> dict[str, A
         return put(c, auth, who, body, mail_version)
 
     return deps.mutate(request, body, run)
-
-
-@router.post(
-    "/api/v2/needs-you/snooze",
-    **api_v2(
-        "Needs you",
-        "snoozeNeedsYouAsk",
-        "Snooze one ask for yourself (`id`: its Needs-you id, `until`: a date-time to come, at most a year on): it leaves your Needs you, its count and Flow until then, or until it is asked again, and stays in everyone else's. The task and its bot are not changed or told. Only a person the ask waits on, or their own Assistant",
-        "AskSnoozed",
-    ),
-)
-def needs_snooze(request: Request, body: AskSnooze, deps: Injected) -> dict[str, Any]:
-    """Snooze one ask for yourself: it leaves your Needs you until `until`, and stays in everyone else's."""
-    auth: Any = deps.auth
-    who = request.state.identity
-    person(who)
-    until = until_of(body.until)  # a bad date is refused before anything is read
-
-    def run(c: Any) -> dict[str, Any]:
-        return snooze(c, auth, who, body.id, until)
-
-    return deps.mutate(request, body, run)
-
-
-@router.post(
-    "/api/v2/needs-you/unsnooze",
-    **api_v2("Needs you", "unsnoozeNeedsYouAsk", "Bring an ask you snoozed (`id`) back into your Needs you now"),
-)
-def needs_unsnooze(request: Request, body: AskUnsnooze, deps: Injected) -> dict[str, Any]:
-    """Bring an ask you snoozed back into your Needs you now."""
-    who = request.state.identity
-    person(who)
-
-    def run(c: Any) -> dict[str, Any]:
-        return unsnooze(c, who, body.id)
-
-    return deps.mutate(request, body, run)
-
-
-@router.get(
-    "/api/v2/needs-you/snoozed",
-    **api_v2(
-        "Needs you",
-        "getNeedsYouSnoozed",
-        "The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`, and `next`, when the first comes back",
-        "NeedsYouSnoozed",
-    ),
-)
-def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
-    """The asks you snoozed for yourself that are still snoozed, as Needs you lists them, each with `snoozed_until`,
-    and when the first one comes back (`next`)."""
-    store: Any = deps.store
-    auth: Any = deps.auth
-    who = request.state.identity
-    me = person(who)
-    with store.read_transaction() as c:
-        # Every row this lists is one of the caller's snoozes still to end (asks, ❓ and rows without a task alike), so
-        # with none stored the answer is empty without building their whole Needs you.
-        if not c.execute(
-            "SELECT 1 FROM inbox_marks WHERE person_id=? AND state='snoozed' AND until > ? LIMIT 1", (me, H.now())
-        ).fetchone():
-            return {"items": [], "count": 0, "next": None}
-        items = _needs(c, auth, who, snoozed="only")
-        # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
-        # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.
-        from . import views
-
-        waits = [w for i in items for w in cast(Callable[[Item], list[Item]], views.needs_waits)(i)]
-        first = earliest(end for w in waits for end in (w.get("snoozed_until"), w.get("expires_at")))
-        return {"items": items, "count": len(items), "next": first}

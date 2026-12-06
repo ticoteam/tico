@@ -12,7 +12,7 @@ import {
   stagePriorityQuery,
   tagsQuery,
   taskHitsQuery,
-  unsnoozeFlowAsk,
+  unsnoozeForYou,
   type TaskListParams,
 } from './queries';
 
@@ -136,12 +136,14 @@ describe('task writes by operation', () => {
   });
 
   it('brings a snoozed ask back and removes a requester, path parts encoded', async () => {
-    await unsnoozeFlowAsk('ask:1');
+    await unsnoozeForYou('v1:r1');
+    await unsnoozeForYou('access:a1');
     await removeRequester('t 1', 'r/1');
-    expect(sent.map(({ key: _key, ...s }) => s)).toEqual([
-      { method: 'POST', url: '/api/v2/needs-you/unsnooze', body: { id: 'ask:1' } },
+    expect(sent.filter((s) => s.method !== 'GET').map(({ key: _key, ...s }) => s)).toEqual([
+      { method: 'PUT', url: '/api/v2/inbox/marks', body: { item_ref: 'ask:v1:r1', clear_state: true } },
+      { method: 'PUT', url: '/api/v2/inbox/marks', body: { item_ref: 'access:a1', clear_state: true } },
       { method: 'POST', url: '/api/v2/tasks/t%201/requesters/r%2F1/delete', body: {} },
     ]);
-    expect(sent.every((s) => !!s.key)).toBe(true);
+    expect(sent.filter((s) => s.method !== 'GET').every((s) => !!s.key)).toBe(true);
   });
 });

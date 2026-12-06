@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import never_stuck as NS
+from backend import person_asks
 from backend import task_engine as E
 from backend import waiting_on as W
 from backend.item_sources import github as F
@@ -85,7 +86,9 @@ def test_nobody_is_woken_or_offered_a_snooze_while_it_waits(c, eng, later):
     assert later(days=5) == {}  # nobody's turn: stays untouched
     for task_id in (first, second):
         assert X.wakes(c, task_id) == []
-        assert not W.needs(c, ANA) or [n["kind"] for n in W.needs(c, ANA)] == ["paused"]  # no Quiet floor ❓ either
+        assert not W.needs(c, ANA) or [n["kind"] for n in W.needs(c, ANA)] == [
+            "paused"
+        ]  # and no Quiet floor ask either
     # A bot's snooze never takes the ask out of the Owner's list.
     E.snooze(c, first, MANAGER, "Waiting on GitHub", seen_version=E.task(c, first)["version"])
     assert sorted(_connect(c)[0]["tasks"]) == sorted([first, second])
@@ -150,5 +153,5 @@ def test_a_task_held_days_on_connect_github_is_not_handed_up_once_github_is_conn
     X.github_installed(c)
     assert later(seconds=10) == {"woken": 1}
     assert later(hours=1) == {}
-    assert [n for n in W.needs(c, ANA) if n["kind"] == "question"] == []
+    assert not person_asks.open_on_task(c, task_id)
     assert X.wakes(c, task_id, MANAGER) == []

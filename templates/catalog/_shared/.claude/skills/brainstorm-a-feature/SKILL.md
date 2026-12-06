@@ -22,7 +22,7 @@ It is fast: one run, not a workshop. Nothing is built from a brainstorm. Its out
 
 ## First time at a company
 
-Read `knowledge/product.md`. If it has an **Ideas** section, skip this part. If not, ask your owner (the person your line in `tico team show` reports up to) these questions in one direct chat message, numbered, each with its default: `tico chat ask --to <person> "<the questions>"`. Do not wait for the reply. Start on the defaults, and save the answers, dated, under **Ideas** in `knowledge/product.md` when they arrive.
+Read `knowledge/product.md`. If it has an **Ideas** section, skip this part. If not, ask your owner (the person your line in `tico team show` reports up to) these questions in one direct chat message, numbered, each with its default: `tico message send <person> "<the questions>"`. Do not wait for the reply. Start on the defaults, and save the answers, dated, under **Ideas** in `knowledge/product.md` when they arrive.
 
 1. **What number should new features move right now?** Default: the KPI of the goal tied to an active bet (`tico goal list --all`); with none, the activation event in `knowledge/area.md`.
 2. **Which customers come first?** Default: the segments the strategy serves now (`tico strategy show --section serve`).
@@ -123,7 +123,7 @@ Recommend one and say why in two sentences. For each candidate, name its **bigge
 4. Carry the recommended candidate forward:
    - If this task is already the feature's Product task, go straight to `decide-what-not-to-build`, then `write-the-spec`. A person approves the Spec; that is their decision point, and you add no earlier one.
    - Otherwise file one task: `tico task create --pipeline product --owner <feature owner> --title "<the problem, in the customer's words>" --message "<frame, evidence with ids, the candidate in one line, its biggest unknown>"`. For a person's request add `--for human:<slug> --from-message <message id>`, so the task is theirs.
-   - If a person asked you for the options, they choose: put one question on the task with your recommendation worded so "yes" accepts it (`tico task ask <id> --to <person> "<question>" --version N`).
+   - If a person asked you for the options, they choose: put one question on the task with your recommendation worded so "yes" accepts it (`tico task comment <id> "@<person> <question>"`).
 
 ## Gates
 

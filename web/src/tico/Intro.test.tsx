@@ -300,7 +300,8 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'library.tools.tsx': ['/library/tools', 'tools'],
   // operational caps, blockers, and safety net are self-explanatory in place
   'limits.tsx': ['/limits', null],
-  'needs-you.tsx': ['/needs-you', 'needs-you'],
+  // Needs you's old address only passes on to the Inbox
+  'needs-you.tsx': ['/needs-you', null],
   'permissions.tsx': ['/permissions', 'permissions'],
   'roadmap.tsx': ['/roadmap', 'roadmap'],
   'rules.tsx': ['/rules', 'rules'],

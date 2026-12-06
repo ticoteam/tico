@@ -1,6 +1,5 @@
-"""A feature that needs a person to act asks them a question (a ❓ on the task's chat), so it is in their Needs you
-(backend/person_asks.py):
-Needs you holds only what is asked of a person, and a plain task handed to them would be in no list they are told of.
+"""A feature that needs a person to act asks them a question (a comment on the task's chat that @mentions them), so it
+is in their Inbox (backend/person_asks.py): a plain task handed to them would be in no list they are told of.
 One test per feature here; the Strategy Owner's asks (test_goal_asks.py, test_strategy.py, test_strategy_bot_acts.py),
 legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
 are in their own.
@@ -32,21 +31,24 @@ def c(company):
 
 
 def asked(c, person, task_id, by="bot:botops"):
-    """The ❓ on `task_id` in `person`'s Needs you, each marked by `by` (a bot, never Tico: only bots write
-    questions) on its own message, whose words, its line and then its why, pass the checks a bot's question passes
+    """The open comments on `task_id` that ask `person` (person_asks.mention), each written by `by` (a bot, never Tico:
+    only bots write questions), whose words, its line and then its why, pass the checks a bot's question passes
     (hubdb_text.plain_ask_refusal)."""
-    found = [n for n in W.needs(c, person) if n["kind"] == "question" and n["task_id"] == task_id]
-    for item in found:
-        author, message_id = c.execute(
-            "SELECT bot_id, message_id FROM question_marks WHERE id=?", (item["mark_id"],)
-        ).fetchone()
-        assert author == by, author
+    rows = c.execute(
+        "SELECT m.id FROM messages m JOIN tasks t ON t.conversation_id = m.conversation_id WHERE t.id=? "
+        "AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? ORDER BY m.rowid",
+        (task_id, PA.ASKS, person),
+    ).fetchall()
+    found = []
+    for (message_id,) in rows:
+        if not PA.open_mention(c, message_id):
+            continue
         message = H.message(c, message_id)
-        assert message["sender_id"] == by
-        line, _, why = message["body"].partition("\n\n")
-        assert line == item["line"]
+        assert message["sender_id"] == by, message["sender_id"]
+        line, _, why = message["body"].removeprefix(f"@{H.actor_id(person)} ").partition("\n\n")
         assert why and not H.plain_ask_refusal(message["body"]), message["body"]
         assert H.task_view(c, task_id, person), "the person reads the task"
+        found.append({"id": message_id, "line": line})
     return found
 
 
@@ -116,21 +118,8 @@ def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_
     assert r.status_code == 200, r.text
     task = r.json()["task"]
     assert task["owner_id"] == "bot:ops"
-    items = get(api, "needs-you", "ben-test")["items"]
-    [item] = [i for i in items if i.get("task_id") == task["id"]]
     with api.app.state.store.read() as c:
-        author = c.execute("SELECT bot_id FROM question_marks WHERE id=?", (item["mark_id"],)).fetchone()[0]
-    assert (item["kind"], item["from_id"], author) == ("question", "bot:ops", "bot:ops")  # the bot that filed it asks
-
-
-def test_a_question_on_the_persons_own_task_ends_when_they_finish_it(c):
-    made = PA.ask(c, H.TICO_ACTOR, ANA, "Check the lease", "x", "Can you check the lease?", "It ends soon.")
-    assert asked(c, ANA, made["id"])
-    from backend import task_engine as E
-
-    X.say_done(c, E.task(c, made["id"]))
-    E.advance(c, made["id"])
-    assert H.task(c, made["id"])["status"] == "done" and not asked(c, ANA, made["id"])
+        assert len(asked(c, "human:ben", task["id"], by="bot:ops")) == 1  # the bot that filed it asks
 
 
 def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_asks(c):
@@ -149,7 +138,6 @@ def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_a
         ).fetchone()[0]
         == 0
     )
-    assert c.execute("SELECT count(*) FROM question_marks WHERE task_id=?", (alone["id"],)).fetchone()[0] == 0
 
 
 def test_a_question_that_would_fail_the_ask_checks_is_asked_in_plain_words(c):

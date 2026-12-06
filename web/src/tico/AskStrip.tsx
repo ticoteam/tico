@@ -25,14 +25,14 @@ import './askStrip.css';
    takes a laser from the message that links it in Tico's chat (else from Tico's Dot); a dot that goes shrinks out.
    The list sorts by who is on each row, waits-on-you first (pick 2): each row starts with that face, an amber ring
    when it waits on the person, a turning green arc while an agent runs on it. An ask's row says what is needed, a
-   followed task's its title; tapping one opens the task, an ask's sheet, the message a question or Confirm card waits
+   followed task's its title; tapping one opens the task, an ask's sheet, the message a Confirm card waits
    at, or the limit that holds an agent. A task's row swipes right to Done and an ask the person may snooze left to
    Tomorrow, for them alone (pick 4). Nothing waiting or followed: no strip. */
 
 export const MAX_DOTS = 8;
 
-/** Pressing an ask's row (here, or its face on Tico's bar): beside its address, if any, a question waiting at a message
-    jumps to that message. */
+/** Pressing an ask's row (here, or its face on Tico's bar): beside its address, if any, a Confirm card waiting at a
+    message jumps to that message. */
 export function openAsk(l: AskLine): void {
   if (l.jump) jumpTo(l.jump.chat, l.jump.message);
 }
@@ -57,11 +57,11 @@ export interface AskLine {
   since: string;
   href: string | null;
   jump?: { chat: string; message: string };
-  /** For you's row it is (none for a ❓, Confirm card or hold with no task): what Tomorrow snoozes. */
+  /** For you's row it is (none for a Confirm card or hold with no task): what Tomorrow snoozes. */
   row?: ForYouRow;
 }
 
-/** For you's rows, then the ❓s, Confirm cards and holds with no task, all in the server's order (`itemIds`). `room` is
+/** For you's rows, then the Confirm cards and holds with no task, all in the server's order (`itemIds`). `room` is
     Tico's own chat: an item waiting there jumps to its message in place, with no address to go to. */
 export function askLines(flow: Flow, room?: string | null): AskLine[] {
   // each item its own line, a task's too: Tomorrow snoozes that item alone
@@ -81,7 +81,7 @@ export function askLines(flow: Flow, room?: string | null): AskLine[] {
       lines.push({ ...base, href: bot ? limitHref(bot, it.notice?.period) : null });
       continue;
     }
-    // a ❓ or a Confirm card waits at its message: in Tico's chat, a jump in place; elsewhere its chat, then the jump
+    // a Confirm card waits at its message: in Tico's chat, a jump in place; elsewhere its chat, then the jump
     const chat = it.conversation_id ?? null;
     const message = it.message_id ?? null;
     const jump = chat && message ? { chat, message } : undefined;

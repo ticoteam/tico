@@ -253,39 +253,26 @@ export interface Send {
   quote?: ReplyQuote | null;
   /** A task's chat: the person's words are a task comment (POST /api/v2/tasks/{task}/comments), which reaches only whom
       it addresses; with `to`, the agent whose session it is written to, which wakes it. A reply goes to its author
-      instead, as a Reply does. Files go as a thread message (a comment, which wakes nobody): with `to` it takes none.
-      With `ask`, it answers that ❓ by name (the Comments box's ↩ chip). */
+      instead, as a Reply does. Files go as a thread message (a comment, which wakes nobody): with `to` it takes none. */
   task?: TaskSend;
   /** The view of the task's thread the chat shows: the pending row goes there. */
   view?: TimelineView | null;
-  /** A ❓ it names (`task.ask`): told as it is sent (`start`), and once it was answered by it (`taken`): not held, not
-      sent again answering nothing. */
-  answering?: AnswerHooks;
   /** A reply to a message of a sub-thread under the chat's thread (an older task's): posted in that thread, by the
       thread route, never as a task comment; its pending row still shows in the chat. */
   under?: string;
 }
 
-export interface AnswerHooks {
-  start: (ask: string) => void;
-  taken: (ask: string) => void;
-}
 
 /** What Retry sends again of a pending row (ChatMessage.resend): its request, less what tells the page about it. Its
     Idempotency-Key is kept by the row's id (`sendKeys`). */
 export interface Resend {
-  request: Omit<Send, 'onMoved' | 'onFailed' | 'answering' | 'retry'>;
-  /** Its ❓ was answered meanwhile: it went on as the request that answers nothing, under `<key>:plain`. */
-  plain?: boolean;
+  request: Omit<Send, 'onMoved' | 'onFailed' | 'retry'>;
 }
 
 /** Where a task's chat sends: the task, and the agent whose session it is (`to`). */
 export interface TaskSend {
   id: string;
   to?: string;
-  /** The ❓ waiting on the person that this comment answers (`qmark:<id>`), as the Comments box's ↩ chip names it: a
-      comment answers only the ❓ it names. Never with `to`. */
-  ask?: string;
 }
 
 type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown };
@@ -301,53 +288,11 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
   ...(toDm && { to_dm: toDm }),
 });
 
-/** The ❓ a comment answered by name was answered already, elsewhere or by an earlier send (409). */
-const answered = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === 'answered';
-
-/** How one send goes, kept across its resends (a dropped connection's replay, Retry): `plain` once its ❓ was found
-    answered, so every later try is the request that answers nothing, under its own key, never the ❓ again. */
-interface Way {
-  plain: boolean;
-  /** Told before the plain request goes, so a Retry of the row sends that one. */
-  wentPlain: () => void;
-}
-
-/**
- * A post that answers the ❓ it names (`task.ask`): the comment route, or the thread route of a reply in a sub-thread
- * (the upload route takes no `ask`: a Reply with files to a ❓'s message answers it there, by its message). That ❓
- * answered meanwhile (elsewhere, while the words were typed), the words go once more answering nothing (`plain`: a
- * Reply on the comment route says `no_answer`, else the server would pin the ❓ from its message again) under
- * `<key>:plain`, which every later try of this send uses. Only an answer the server took and did not hold is `taken`.
- */
-function naming(s: Send, url: `/api/${string}`, body: Record<string, unknown>, plain: Record<string, unknown>, idempotencyKey: string, way: Way): Promise<Sent> {
-  const ask = s.task && !body.to && !s.toDm ? s.task.ask : undefined;
-  if (!ask) return api.post<Sent>(url, body, { idempotencyKey });
-  const asPlain = () => api.post<Sent>(url, plain, { idempotencyKey: `${idempotencyKey}:plain` });
-  if (way.plain) return asPlain();
-  const settled = (r: Sent) => {
-    void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(s.task!.id) }); // the ❓ it named no longer waits
-    return r;
-  };
-  s.answering?.start(ask);
-  return api.post<Sent>(url, { ...body, ask }, { idempotencyKey }).then(
-    (r) => {
-      if (answerOf(r)) s.answering?.taken(ask);
-      return settled(r);
-    },
-    (e: unknown) => {
-      if (!answered(e)) return Promise.reject(e);
-      way.plain = true;
-      way.wentPlain();
-      return asPlain().then(settled);
-    },
-  );
-}
-
 /** The server looked up the DM a `to_dm` message meant, and it was not the same one by the time it wrote (409). */
 const dmChanged = (e: unknown) => e instanceof ApiError && e.code === 'dm_changed';
 export const isDmChanged = dmChanged;
 
-function post(s: Send, idempotencyKey: string, way: Way): Promise<Sent> {
+function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const files = s.files ?? [];
   const opts = { idempotencyKey };
   if (s.variant === 'tico') {
@@ -363,13 +308,12 @@ function post(s: Send, idempotencyKey: string, way: Way): Promise<Sent> {
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
   if (s.task && !s.under && !files.length) {
     const body = { text: s.text, ...(to && { to }), ...reply };
-    return naming(s, `/api/v2/tasks/${enc(s.task.id)}/comments`, body, s.replyTo ? { ...body, no_answer: true } : body, idempotencyKey, way);
+    return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, body, opts);
   }
   const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
   if (!files.length) {
-    // a reply in a sub-thread: the thread route names its ❓ too; without it, a Reply pins only a ❓ still open
     const body = { ...messageBody(s.text, s.from, s.toDm), ...reply };
-    return naming(s, `/api/v2/threads/${where}/messages`, body, body, idempotencyKey, way);
+    return api.post<Sent>(`/api/v2/threads/${where}/messages`, body, opts);
   }
   const f = new FormData();
   f.set('text', s.text);
@@ -417,7 +361,7 @@ async function keepBreak(b: RuleBreak): Promise<void> {
   queryClient.setQueriesData<Timeline>(timelines, (d) =>
     d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
   );
-  // the rule's tally and list on the Rules page, and, for a block, the ❓ it took off Needs you and its task
+  // the rule's tally and list on the Rules page, and, for a block, the ask it took off Needs you and its task
   void queryClient.invalidateQueries({ queryKey: ['rules', 'breaks', b.rule_id] });
   void queryClient.invalidateQueries({ queryKey: ['flow'] });
   if (b.task_id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(b.task_id) });
@@ -548,24 +492,14 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   // Retry sends the row's own request (kept on the row, so it goes when the row does) under its kept key: one that
   // reached the server before its answer was lost is written once, whatever the box aims at by then
   const kept = given.retry ? pendingRow(timelineKey(given.id, given.view), given.retry)?.resend : undefined;
-  const { onMoved, onFailed, answering } = given;
-  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, answering: _a, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given), ...(bare && { files: [] }) });
-  const s: Send = { ...request, onMoved, onFailed, answering, ...(given.retry && { retry: given.retry }) };
+  const { onMoved, onFailed } = given;
+  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given), ...(bare && { files: [] }) });
+  const s: Send = { ...request, onMoved, onFailed, ...(given.retry && { retry: given.retry }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
   const idempotencyKey = sendKeys.get(tmp) ?? newId();
   sendKeys.set(tmp, idempotencyKey);
   const timeline = hashKey(timelineKey(s.id, s.view));
   const epoch = sessionEpoch();
-  const way: Way = {
-    plain: !!kept?.plain,
-    // the row as the timeline holds it and as it is kept unsent: a Retry or a reread finds the plain request either way
-    wentPlain: () => {
-      const plain = (m: ChatMessage) => (m.id === tmp && m.resend ? { ...m, resend: { ...m.resend, plain: true } } : m);
-      queryClient.setQueryData<Timeline>(timelineKey(s.id, s.view), (d) => withRows(d, (rows) => rows.map(plain)));
-      const held = unsent.get(timeline)?.get(tmp);
-      if (held) keepUnsent(timeline, tmp, plain(held));
-    },
-  };
   const row: ChatMessage = {
     id: tmp,
     thread_id: s.under ?? s.id,
@@ -578,7 +512,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       ...(s.files?.length && { attachments: s.files.map((f, i) => ({ id: `${tmp}:${i}`, name: f.name, content_type: f.type })) }),
     },
     pending: 'sending',
-    resend: { request, ...(way.plain && { plain: true }) },
+    resend: { request },
     ...(s.files?.length && { files: s.files }),
     ...(s.replyTo && { in_reply_to: s.replyTo, reply_to: s.quote ?? { id: s.replyTo } }),
   };
@@ -587,7 +521,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     const answer = await write<Sent>({
       key: timelineKey(s.id, s.view),
       optimistic: (d: Timeline | undefined) => withRows(d, (rows) => [...rows.filter((m) => m.id !== tmp), row]),
-      send: (key) => post(s, key, way),
+      send: (key) => post(s, key),
       settle: (d: Timeline | undefined, answer: Sent) => {
         const real = answerOf(answer);
         if (!real) return withRows(d, markRow(tmp, 'held'));
@@ -623,7 +557,6 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     if (sessionEpoch() !== epoch) return null;
     if (!refused) ambiguous.add(tmp);
     else if (!ambiguous.has(tmp)) sendKeys.delete(tmp);
-    // as kept while it went (it may have gone on as the plain request meanwhile)
     keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), pending: 'failed' });
     return null;
   }

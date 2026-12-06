@@ -8,8 +8,7 @@ from clients import s3links
 from clients.cli_spec import NULL, Arg, Command, Group
 
 from clients.commands._registry import tool
-from clients.commands._schemas import CHOICES, CONTEXT, STATUSES, TASK_ID, _key, _s, _target
-from clients.commands._schemas import question_text
+from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
 from clients.commands._shared import ASKED, VERSION, _model_id, _seen
 
 # A task title as every create and file tool asks for it: guidance, not a check (the server requires only a title).
@@ -602,27 +601,22 @@ def _own_ask(api, task_id, requirement=None):
     )
 
 
-# What makes tico_task_ask a stage ask rather than a ❓: any of these.
-# A question is a message marked ❓ (backend/question_marks.py); its options are its suggested answers.
+# A question is not an ask: it is a comment that @mentions the person, as the server says too (task_engine).
 QUESTION_INSTEAD = (
-    'A question is a message: tico task ask <id> --to <person> "<question>" --choice "<answer>", with no --kind or '
-    "--show. Offer up to 3 short answers, your pick first."
+    'A question is a comment: tico task comment <id> "@<person> <question>" reaches them in their Inbox, and their '
+    'reply reaches you. File a sub-task for work that blocks you: tico task file --parent <id> "<title>".'
 )
-_STAGE_ASK = ("kind", "show", "subject", "why")
 
 
 @tool(
     "tico_task_ask",
-    "Ask a person on this task. `to` and `line`: a ❓ on its chat, a card in their Needs you until they answer. `line` is "
-    "one question; `choices` up to 3 short answers they can tap; `context` what they need to decide. A new ❓ replaces "
-    "yours. While it is open you can't mark the task done or close it; `take_back` withdraws it as soon as you no longer "
-    "need the answer. An OK: `kind` ok with `show`. `withdraw` takes an OK back.",
+    "Ask a person on this task for an OK: `kind` ok with `show`, what they approve or send back, or bound to what you "
+    "will do with `subject` and `content`. A question is not an ask: comment on the task and @mention them "
+    "(tico_task_comment). `withdraw` takes an OK back.",
     {
         "id": TASK_ID,
         "to": _s("The person's id"),
-        "line": _s("The question, one line that reads on its own", maxLength=4000),
-        "choices": CHOICES,
-        "context": CONTEXT,
+        "line": _s("What they OK, one line that reads on its own", maxLength=4000),
         "kind": {
             "type": "string",
             "enum": ["ok"],
@@ -640,7 +634,6 @@ _STAGE_ASK = ("kind", "show", "subject", "why")
         ),
         "content": {"description": "With subject: exactly what the OK covers (any JSON)"},
         "withdraw": {"type": "boolean", "description": "Take back your open OK instead"},
-        "take_back": {"type": "boolean", "description": "Take back your open ❓ here instead"},
         "requirement": _s("With withdraw: the OK's requirement id, if several"),
         "why": _s("With withdraw: why"),
         "version": VERSION,
@@ -649,9 +642,6 @@ _STAGE_ASK = ("kind", "show", "subject", "why")
     writes=True,
 )
 def task_ask(api, args):
-    if args.get("take_back"):
-        # Your open ❓ here (backend/question_marks.py take_back): `question` null when none is open, never an OK.
-        return api.call("DELETE", f"tasks/{args['id']}/questions", None, key=_key(args))
     if args.get("withdraw"):
         requirement = _own_ask(api, args["id"], args.get("requirement"))
         path = f"tasks/{args['id']}/asks/{quote(requirement, safe='')}"
@@ -659,16 +649,8 @@ def task_ask(api, args):
     missing = [name for name in ("to", "line") if not args.get(name)]
     if missing:
         raise ValueError(f"An ask names who it is for and the one line they are asked: give {' and '.join(missing)}")
-    if not any(args.get(field) for field in _STAGE_ASK):
-        # A ❓: the message on the task's chat, needing their reply (backend/question_marks.py).
-        question = {"to": args["to"], "text": question_text(args)}
-        if args.get("choices"):
-            question["choices"] = args["choices"]
-        return api.post(f"tasks/{args['id']}/questions", question, key=_key(args))
     if args.get("kind") != "ok" and not args.get("subject"):
         raise ValueError(QUESTION_INSTEAD)
-    if args.get("choices") or args.get("context"):
-        raise ValueError("An OK is approved or sent back: choices and context go with a question, not with --kind ok")
     body = {"to": args["to"], "line": args["line"], "version": _seen(args)}
     if args.get("subject"):
         if "content" not in args:

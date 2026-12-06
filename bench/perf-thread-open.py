@@ -31,7 +31,7 @@ if __name__ == "__main__":
 
 from fastapi.testclient import TestClient
 
-from backend import question_marks, threads
+from backend import person_asks, threads
 from backend.app import create_app
 from backend.store import H, Problem
 from backend.tests.helpers.api import api_settings, headers
@@ -154,11 +154,11 @@ def seed(api):
             with contextlib.suppress(Problem, H.Refused):
                 threads.post(c, "human:ana", None, f"Hi {bot}", start={"dm": ["bot:" + bot], "title": ""})
     _phase("dms")
-    # Open asks on tasks: the open-❓ read the snapshot's run view and every task check share.
+    # Open asks on tasks (comments that @mention a person): the reads the snapshot's run view and every task check share.
     with store.transaction() as c:
         for n in range(ASKS):
             with contextlib.suppress(Problem, H.Refused):
-                question_marks.ask(c, "bot:assistant", tasks[n], rnd.choice(PEOPLE), f"Which one, {n}?", checked=False)
+                person_asks.mention(c, "bot:assistant", tasks[n], rnd.choice(PEOPLE), f"Which one, {n}?")
     _phase("asks")
     with store.transaction() as c:
         [task_thread] = c.execute(
@@ -254,7 +254,7 @@ def main(argv):
                     c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                     counts = {
                         n: c.execute(f"SELECT count(*) FROM {n}").fetchone()[0]
-                        for n in ("conversations", "messages", "tasks", "question_marks", "thread_members", "attempts")
+                        for n in ("conversations", "messages", "tasks", "thread_members", "attempts")
                     }
                 print(counts)
                 with contextlib.closing(api.app.state.store.connect()) as c:

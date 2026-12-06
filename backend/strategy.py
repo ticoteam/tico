@@ -1032,15 +1032,11 @@ def settle_vision(c):
         return
     from . import goal_asks as GA
     from . import goals as G
-    from . import question_marks
 
     for ref, owner, task_id in c.execute("SELECT ref, owner, task_id FROM goal_asks WHERE kind='vision'").fetchall():
         task = H.task(c, task_id)
         if task and task["status"] in GA.LIVE:
-            with question_marks.settled():  # its question is moot now
-                H.attempt(
-                    c, H.task_close, G.AUTO_ACTOR, task["id"], GA._resolved(c, "vision", ref), task.get("version")
-                )
+            H.attempt(c, H.task_close, G.AUTO_ACTOR, task["id"], GA._resolved(c, "vision", ref), task.get("version"))
         c.execute("DELETE FROM goal_asks WHERE kind='vision' AND ref=? AND owner=?", (ref, owner))
 
 
@@ -1049,7 +1045,7 @@ def _words(text):
 
 
 def _owner_wrote(c, task_id, person):
-    """What `person` wrote on the task's chat (their replies to its ❓ included), as one casefolded text."""
+    """What `person` wrote on the task's chat (their replies to its question included), as one casefolded text."""
     said = [m.get("body") for m in H.task_comments(c, task_id) if m.get("sender_id") == person]
     return "\n".join(_words(part) for part in said if part)
 

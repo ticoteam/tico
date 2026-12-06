@@ -1,4 +1,4 @@
-"""The org chart and reach default the reach tests share (test_reach_nearby.py, test_flow_ping.py): cpo reports to
+"""The org chart and reach default the reach tests share (test_reach_nearby.py): cpo reports to
 Ben; product-design, finance and doc-updater around it; ops two levels down. Acme is the fictional company."""
 
 import json

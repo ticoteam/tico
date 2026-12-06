@@ -29,8 +29,8 @@ const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners
   needsRead: { real: false },
   /** Where `/task/<n>` passes on to, as its route does once the task is read: none unless a test names one. */
   hops: {} as Record<string, string>,
-  /** The ❓ questions and asks agents put to Maya that wait (`asks`, from Needs you's items). */
-  asks: [] as { id: string; kind?: 'question' | 'ask'; by: string; pipeline: string | null; href: string | null; task?: string; wait?: string }[],
+  /** The asks agents put to Maya that wait (`asks`, from Needs you's items). */
+  asks: [] as { id: string; kind?: 'ask'; by: string; pipeline: string | null; href: string | null; task?: string; wait?: string }[],
   gate: { screen: null as string | null, setup: false },
   /** Each page's owner, as GET /page-owners answers: none unless a test names one. */
   owners: {} as Record<string, { bot: string | null; own?: boolean }>,
@@ -1059,7 +1059,7 @@ describe('the desktop app', () => {
     expect(t.companies.reportSelf).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshes the Dock badge and the menu’s Needs you count at snooze expiry', async () => {
+  it('refreshes the Dock badge at snooze expiry', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const t = fakeDesktop();
     queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: 60_000 });
@@ -1070,10 +1070,8 @@ describe('the desktop app', () => {
     try {
       show('/');
       await vi.waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(4));
-      expect(document.querySelector('.nav-flow')?.textContent).toBe('4');
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       await vi.waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(5));
-      expect(document.querySelector('.nav-flow')?.textContent).toBe('5');
       expect(read).toHaveBeenCalledWith('/api/v2/needs-you?count=true', expect.anything());
     } finally {
       cleanup();

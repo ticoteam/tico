@@ -577,10 +577,11 @@ def test_the_weekly_cap_refuses_and_asks_the_person_above_the_manager(api, agent
     assert get(api, "bots/junior3")["state"] != "archived"
     finish(api, agent_ops, attempt)
     with api.app.state.store.read() as c:
-        # The lead's own task, with its ❓ to Cara (backend/person_asks.py): in her Needs you.
+        # The lead's own task, with its comment asking Cara (backend/person_asks.py): in her Inbox.
         asks = c.execute(
-            "SELECT t.owner_id, t.requester_id, q.person_id, q.bot_id FROM tasks t JOIN question_marks q "
-            "ON q.task_id=t.id WHERE t.title LIKE 'lead is at its weekly limit%'"
+            "SELECT t.owner_id, t.requester_id, json_extract(m.refs, '$.asks'), m.sender_id FROM tasks t "
+            "JOIN messages m ON m.conversation_id=t.conversation_id AND json_valid(m.refs) "
+            "AND json_extract(m.refs, '$.asks') IS NOT NULL WHERE t.title LIKE 'lead is at its weekly limit%'"
         ).fetchall()
     lead_bot = "bot:" + bot_id(api, "lead")
     # The lead asks, in its own words: only bots write questions.

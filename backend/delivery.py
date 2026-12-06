@@ -324,8 +324,7 @@ def due(conn, at, failures=None):
 
 
 def now(conn, bot, conversation_id):
-    """Start `bot`'s run in this session now, carrying everything deferred for it there, as its deadline would (a
-    person's reply to the bot's ❓, which wakes that bot only). The run's job, or None: a run already queued there
+    """Start `bot`'s run in this session now, carrying everything deferred for it there, as its deadline would. The run's job, or None: a run already queued there
     carries it, or nothing waits."""
     from .harnesses import EXTERNAL_HARNESSES
 

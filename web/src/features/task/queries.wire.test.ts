@@ -4,8 +4,6 @@ import { queryClient } from '@/data';
 import {
   addSubtask,
   answerAsk,
-  answerInChat,
-  answerQuestion,
   archivePage,
   archiveTaskFile,
   askSomeone,
@@ -42,8 +40,7 @@ import {
 
 /* What the typed task calls (operation, src/api/client.ts) put on the wire: the same method, URL, body and
    Idempotency-Key the hand-built `api` calls sent before them, path parts encoded once. A query is now written by
-   URLSearchParams, so `all=1` on a task's files is `all=true` (the server reads both as true). A ❓ answer a company
-   rule holds answers `held` with no comment or message: that is what the contract now declares, and the card shows it. */
+   URLSearchParams, so `all=1` on a task's files is `all=true` (the server reads both as true). */
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -156,31 +153,15 @@ describe('task writes by operation', () => {
   });
 
   it('snoozes an ask for the person, and releases a stopped agent', async () => {
-    answer = (url) => (url.includes('snooze') ? { id: 'v1:r1', snoozed_until: '2026-12-01T09:00:00Z' } : { released: true });
+    answer = (url, method) => (url.includes('/inbox?') ? { items: [{ item_ref: 'ask:v1:r1', item_version: 'iv1' }], next_cursor: null }
+      : url.includes('/inbox/marks') && method === 'PUT' ? { item_ref: 'ask:v1:r1' } : { released: true });
     await snoozeAsk('t1', 'r1', 'v1', '2026-12-01T09:00:00Z');
     await releaseAgent('t1', 'scout bot');
     expect(noKeys()).toEqual([
-      { method: 'POST', url: '/api/v2/needs-you/snooze', body: { id: 'v1:r1', until: '2026-12-01T09:00:00Z' } },
+      { method: 'PUT', url: '/api/v2/inbox/marks', body: { item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-01T09:00:00Z', expected_version: 'iv1' } },
       { method: 'POST', url: '/api/v2/bots/scout%20bot/release', body: {} },
     ]);
     expect(writes().every((s) => !!s.key)).toBe(true);
-  });
-
-  it('answers a ❓ on the task and in a chat; a held answer gives its hold', async () => {
-    answer = () => ({ comment: { id: 'c1' }, comments: [], woke: true });
-    await expect(answerQuestion('t 1', 'qmark:1', 'Friday')).resolves.toBeNull();
-    answer = () => ({ held: { id: 'h1', reason: 'Names a price', state: 'held', can_withdraw: true } });
-    await expect(answerQuestion('t 1', 'qmark:1', 'Friday')).resolves.toEqual({ id: 'h1', reason: 'Names a price' });
-    answer = () => ({ id: 'm1', seq: 1 });
-    await expect(answerInChat('th 1', 'qmark:2', 'Yes')).resolves.toBeNull();
-    answer = () => ({ held: { id: 'h2', reason: 'Too long', state: 'held', can_withdraw: true } });
-    await expect(answerInChat('th 1', 'qmark:2', 'Yes')).resolves.toEqual({ id: 'h2', reason: 'Too long' });
-    expect(noKeys()).toEqual([
-      { method: 'POST', url: '/api/v2/tasks/t%201/comments', body: { text: 'Friday', ask: 'qmark:1' } },
-      { method: 'POST', url: '/api/v2/tasks/t%201/comments', body: { text: 'Friday', ask: 'qmark:1' } },
-      { method: 'POST', url: '/api/v2/threads/th%201/messages', body: { text: 'Yes', ask: 'qmark:2' } },
-      { method: 'POST', url: '/api/v2/threads/th%201/messages', body: { text: 'Yes', ask: 'qmark:2' } },
-    ]);
   });
 
   it('relates, parents, files a subtask, reconciles shots and asks for an OK', async () => {

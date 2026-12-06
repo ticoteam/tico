@@ -117,7 +117,7 @@ the goal needs.
    - **Last round done:** apply "After the last round" above. The review ends there. Report it as
      "<N> rounds, fixed after the last round", not "approved", with the fix or simplification and its proof.
    - **Stuck:** a finding is still disputed after two replies. Put both sides in two or three lines each to the
-     task's owner (`tico task ask <id> --to <owner> "<both sides, your recommendation first>" --version N`) and let
+     task's owner (`tico task comment <id> "@<owner> <both sides, your recommendation first>"`) and let
      them decide.
 
 ## The round 1 brief

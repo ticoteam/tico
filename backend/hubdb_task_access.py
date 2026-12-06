@@ -523,9 +523,6 @@ def set_task_readers(
     for reader in wanted:
         if reader not in before:
             H._task_event(conn, task_id, actor, "reader", None, reader, "")
-    from . import question_marks
-
-    question_marks.clear_gone(conn, task_id)  # a ❓ for someone who can no longer read the task's chat goes nowhere
     return wanted
 
 

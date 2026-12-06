@@ -54,8 +54,8 @@ label `dream`, and its instructions reach the bot through its run (like a routin
 the same checks as any task create; while one is open, starting again returns it (or 409 `busy`, without its
 questions, to someone who may not read the bot). Starting one also records a `dream.start` event on the task; that
 event, not the label, is what makes a task a dream, since anyone can label a task `dream`. It runs as a task turn with the
-bot's own model, and its session resumes after the question. The question is the task's one ❓ (`tico_task_ask`); ask
-ingest never judges it, since the person started the dream to be asked. They answer it on the bot's page, where it shows until answered, or in Needs you; the answer wakes the bot as any answer does. While it works, the bot keeps
+bot's own model, and its session resumes after the question. The question is one comment on the task that @mentions the person; ask
+ingest never judges it, since the person started the dream to be asked. They answer it on the bot's page, where it shows until they reply, or with a Reply on the task; the reply wakes the bot. While it works, the bot keeps
 the task note at one short line on what it is doing now, and the bot's page shows that line and how long the dream has run
 under "Dreaming…". The bot ends with
 one commit of everything it changed, `Dream: ...`, and marks the task done with a short summary. The page then shows that summary, and **Wake up**

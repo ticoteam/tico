@@ -133,13 +133,35 @@ def wake_kind(c: sqlite3.Connection, job_id: str) -> str:
     return f"{kind} {parts[3]}" if kind in ("owner", "manager") and len(parts) > 3 else kind
 
 
+# A comment on task t's chat that asks a person (refs.asks, person_asks.mention), and whether they replied since.
+_ASKING = (
+    "m.conversation_id = t.conversation_id AND m.deleted_at IS NULL AND json_valid(m.refs) "
+    "AND json_extract(m.refs, '$.asks') IS NOT NULL"
+)
+_REPLIED = (
+    "EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id "
+    "AND r.sender_id = json_extract(m.refs, '$.asks') AND r.created_at > m.created_at AND r.deleted_at IS NULL)"
+)
+
+
+def open_asks(c: sqlite3.Connection, person: str) -> list[dict[str, Any]]:
+    """The comments on open tasks that ask `person` and wait for their reply, as their Inbox's Threads lists them."""
+    rows = c.execute(
+        "SELECT m.id, t.id, m.body, m.created_at FROM tasks t JOIN messages m ON "
+        f"{_ASKING} WHERE t.status = 'open' AND json_extract(m.refs, '$.asks') = ? AND NOT {_REPLIED} "
+        "ORDER BY m.created_at, m.id",
+        (person,),
+    ).fetchall()
+    return [{"kind": "question", "id": r[0], "task_id": r[1], "line": r[2], "since": r[3]} for r in rows]
+
+
 def fingerprint(c: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
     """For each task on the engine, what counts as a change (docs/dev/pipelines-v3.md, C4, as R1 settles it): its visit,
     status and owner (a move, a reassign), the answers, added requirements and who each is asked of (a person giving an
-    ask to someone else is a person acting, so a change), filed tasks of its open visit, and a person's reply to a ❓ on
-    it. Not a snooze or its end (setting a task aside earns no runs), and not the task's version (a field edit raises
+    ask to someone else is a person acting, so a change), filed tasks of its open visit, and a person's reply to a comment
+    on it that asks them. Not a snooze or its end (setting a task aside earns no runs), and not the task's version (a field edit raises
     it). Read by the rig itself, not through the engine's own progress mark. The last part says a person is asked now (a
-    ❓ is open on it)."""
+    comment that @mentions them waits for their reply, person_asks.mention)."""
     rows = c.execute(
         "SELECT t.id, v.id, t.status, t.owner_id, "
         "(SELECT COUNT(*) FROM answers a WHERE a.visit_id = v.id), "
@@ -151,8 +173,8 @@ def fingerprint(c: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
         "(SELECT COUNT(*) FROM links l WHERE l.visit_id = v.id), "
         "(SELECT COUNT(*) FROM links l LEFT JOIN tasks k ON k.id = l.to_task_id "
         " WHERE l.visit_id = v.id AND COALESCE(k.status, 'gone') <> 'open'), "
-        "(SELECT COUNT(*) FROM question_marks q WHERE q.task_id = t.id AND q.cleared_message_id IS NOT NULL), "
-        "EXISTS (SELECT 1 FROM question_marks q WHERE q.task_id = t.id AND q.cleared_message_id IS NULL) "
+        f"(SELECT COUNT(*) FROM messages m WHERE {_ASKING} AND {_REPLIED}), "
+        f"EXISTS (SELECT 1 FROM messages m WHERE {_ASKING} AND NOT {_REPLIED}) "
         "FROM tasks t LEFT JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL WHERE t.pipeline_id IS NOT NULL"
     ).fetchall()
     return {str(r[0]): tuple(r[1:]) for r in rows}
@@ -472,9 +494,9 @@ class Sim:
     def counted_run(self, run: Run, row: dict[str, Any] | None) -> None:
         if not row or row["status"] != "open" or not run.task:
             return
-        from backend import question_marks as Q
+        from backend import person_asks
 
-        if self.world.read(lambda c: bool(Q.on_task(c, run.task))):
+        if self.world.read(lambda c: person_asks.open_on_task(c, run.task)):
             return  # a person is asked already
         n = self.unchanged_runs.get(run.task, 0) + 1
         self.unchanged_runs[run.task] = n
@@ -547,10 +569,10 @@ class Sim:
             self.act(bot, "puts it on ice", lambda c: E.snooze(c, task, bot, "Parked until spring", None, seen), task)
             return
         if behaviour == ASK:
-            from backend import question_marks as Q
+            from backend import person_asks
 
             person = rng.choice((ANA, BEN, CARA, REVIEWER))
-            if rng.random() < 0.5:  # an OK shows what it approves; a question is a ❓ message on the task
+            if rng.random() < 0.5:  # an OK shows what it approves; a question is a comment that @mentions them
                 self.act(
                     bot,
                     f"asks {person} for an OK",
@@ -560,11 +582,10 @@ class Sim:
                     task,
                 )
             else:
-                # The bot's reach is not what the rig checks: Tico words the ❓ for it (checked=False).
                 self.act(
                     bot,
-                    f"asks {person} a ❓",
-                    lambda c: Q.ask(c, bot, task, person, "Is this the right plan?", checked=False),
+                    f"asks {person} a question",
+                    lambda c: person_asks.mention(c, bot, task, person, "Is this the right plan?", let_in=True),
                     task,
                 )
             return
@@ -664,7 +685,7 @@ class Sim:
         from backend import waiting_on as W
 
         def read(c: sqlite3.Connection) -> list[dict[str, Any]]:
-            items = W.needs(c, person)
+            items = W.needs(c, person) + open_asks(c, person)
             # A task to share is already in Needs you. Keep one task entry even if there are several ways to act on it.
             listed = {item["task_id"] for item in items if item["kind"] == "task"}
             for task, waits in W.waiting_on_many(c, open_ids(c)).items():
@@ -736,19 +757,17 @@ class Sim:
                 self.act(person, "says done", lambda c: A.answer(c, task, rid, person, "done"), task)
             self.act(person, "moves it on", lambda c: E.move(c, task, E.NEXT, person, None, version), task)
             return
-        if kind == "question":  # a ❓ on the task: their answer to it, from its card, clears it
+        if kind == "question":  # a comment that asks them, in their Inbox's Threads: their reply to it answers it
             choice = rng.choice(("reply", "reply", SILENT))
             self.stats.add(self.stats.people, f"question: {choice}")
             if choice != SILENT:
-                from backend import question_marks as Q
-
-                mark = str(Q.mark_id(item["id"]) or "")
-
-                def reply(c: sqlite3.Connection) -> Any:
-                    with Q.answering(mark):
-                        return _h().task_comment(c, person, task, "Yes, that plan.")
-
-                self.act(person, "replies", reply, task)
+                asked = str(item["id"])
+                self.act(
+                    person,
+                    "replies",
+                    lambda c: _h().task_comment(c, person, task, "Yes, that plan.", in_reply_to=asked),
+                    task,
+                )
             return
         if kind == "ask":
             rid = str(item["requirement_id"])

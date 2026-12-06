@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from backend import question_marks as Q
+from backend import person_asks
 from backend import task_engine as E
 from backend import task_pages as P
 from backend.blobs import Blobs
@@ -74,7 +74,7 @@ def test_a_bots_ok_naming_the_page_a_person_oks_is_refused_while_a_question_is_a
         E.add_requirement(
             c, row["id"], WRITER, "ok", BEN, "Is this spec OK?", shows=[f"page:{fid}@1"], seen_version=_v(c, row)
         )
-    # A ❓ naming the page is allowed (Needs you groups waits on one task): no write-time micro-refusal.
-    asked = Q.ask(c, WRITER, row["id"], BEN, f"Should the importer skip empty rows? https://tico.example/pages/{fid}")
-    assert asked["person_id"] == BEN
-    assert len(Q.on_task(c, row["id"])) == 1
+    # A question naming the page is allowed: a comment that @mentions the person, no write-time micro-refusal.
+    line = f"Should the importer skip empty rows? https://tico.example/pages/{fid}"
+    asked = person_asks.mention(c, WRITER, row["id"], BEN, line, let_in=True)
+    assert person_asks.open_mention(c, asked["id"])

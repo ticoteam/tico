@@ -287,7 +287,6 @@ def test_files_pages_and_reads_are_not_checked():
     assert K.keys_in(json.dumps({"name": "a.txt", "text": "the key " + KEY}).encode(), fields=K.NOTE_FIELDS) == []
     assert K.scope("GET", "/api/v2/tasks/t1") is None
     assert K.scope("POST", "/api/v2/tasks/t1/asks/r1/answer") == "task"
-    assert K.scope("POST", "/api/v2/questions") == "task"
 
 
 def test_a_message_outside_a_task_is_left_to_the_tools_chat_s_own_backstop(api):
@@ -412,7 +411,7 @@ def test_a_bot_s_turn_reply_with_a_key_no_grant_covers_is_stored_as_a_mark(api):
     )
 
 
-# ---- Review on d08fdc0: a streamed file's note, a Needs you batch's answers, and masking that keeps the rest.
+# ---- Review on d08fdc0: a streamed file's note, and masking that keeps the rest.
 
 
 def test_a_file_s_note_sent_as_a_streamed_form_is_refused_and_nothing_is_stored(api):
@@ -443,35 +442,6 @@ def test_a_file_s_note_sent_as_a_streamed_form_is_refused_and_nothing_is_stored(
     assert ok.status_code == 200, ok.text
 
 
-def test_a_needs_you_answer_holding_a_key_is_refused_before_the_batch_keeps_it(api):
-    from backend.tests.helpers import engine as X
-
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Run the ads", "Q4.", "bot:ops", lint=False)
-        H.task_ask(
-            c,
-            "bot:ops",
-            made["id"],
-            "human:ana",
-            "Spend it?",
-            kind="ok",
-            shows=X.shown(c),
-            seen_version=made["version"],
-        )
-    version = _shown(api, made["id"])["version"]
-    bid = post(api, "batch", {})["id"]
-    for said in ({"text": "No, it leaks " + KEY}, {"text": "No", "heard": "no it leaks " + KEY}):
-        _refused(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", **said})
-    done = post(api, f"batch/{bid}/commit", {})
-    assert done["applied"] == [] or all("Sent back" not in line for line in done["applied"])
-    with api.app.state.store.read() as c:
-        assert not c.execute("SELECT 1 FROM batches WHERE responses LIKE ?", ("%" + KEY[4:] + "%",)).fetchone()
-        assert not c.execute("SELECT 1 FROM messages WHERE body LIKE ?", ("%" + KEY[4:] + "%",)).fetchone()
-    assert _shown(api, made["id"])["version"] == version
-    rows = _rows(api, made["id"])
-    assert len(rows) == 2 and all(KEY[4:] not in r["detail"] for r in rows)
-
-
 def test_masking_changes_only_the_key_and_keeps_every_other_character_as_written():
     # Compatibility characters, superscripts, an ellipsis and zero-width joiners around a key stay as they came.
     before, after = "Plan\u2026 x\u00b2 \ufb01le \u2460 caf\u0065\u0301 \u200d", " \u2014 done\u200b \u00bd"
@@ -500,24 +470,3 @@ def test_masking_keeps_korean_written_as_separate_jamo_and_the_punctuation_aroun
     # A key followed straight by a jamo: the jamo stays.
     text, _ = K.masked("use " + KEY + "\u1100\u1161")
     assert text == "use " + K.MARK + "\u1100\u1161"
-
-
-def test_a_needs_you_answer_to_an_item_named_by_number_is_refused_on_that_item_s_task(api):
-    # The refusal and its audit follow item n, not the batch's cursor (QA, E-645).
-    from backend.tests.helpers import engine as X
-
-    with api.app.state.store.transaction() as c:
-        tasks = []
-        for title in ("Run the ads", "Pay the invoice"):
-            t = H.task_create(c, "human:ana", title, "Q4.", "bot:ops", lint=False)
-            H.task_ask(
-                c, "bot:ops", t["id"], "human:ana", title + "?", kind="ok", shows=X.shown(c), seen_version=t["version"]
-            )
-            tasks.append(t)
-    bid = post(api, "batch", {})["id"]
-    post(api, f"batch/{bid}/next", {})
-    post(api, f"batch/{bid}/next", {})  # the cursor is past the end
-    _refused(
-        api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", "text": "leaks " + KEY, "item": 2}
-    )
-    assert [len(_rows(api, t["id"])) for t in tasks] == [0, 1]

@@ -49,12 +49,11 @@ MARK = "[key removed]"
 OUTSIDE = ("slack", "email", "mail")
 METHODS = ("POST", "PATCH", "PUT")
 # Every write under /api/v2/tasks says something on a task, except a file's or a page's own bytes (a file is not task
-# text, spec Scope). Questions and messages carry a ❓'s line and its answer.
+# text, spec Scope).
 # A task made from a message carries its title here (the message's own text is checked by the route,
-# thread_tasks.message_task, which copies it: `refuse_text`). A many-task change (task_bulk_routes), a Needs you batch's
-# answers (batch_routes) and a file's note sent as a streamed form (media.task_attach) are checked by their routes,
+# thread_tasks.message_task, which copies it: `refuse_text`). A many-task change (task_bulk_routes) and a file's note sent as a streamed form (media.task_attach) are checked by their routes,
 # which know the tasks: `refuse_text`.
-TASK_WRITES = re.compile(r"/api/v2/(?:tasks(?:/.*)?|questions(?:/.*)?|uploads/tasks|threads/messages/[^/]+/task)")
+TASK_WRITES = re.compile(r"/api/v2/(?:tasks(?:/.*)?|uploads/tasks|threads/messages/[^/]+/task)")
 # A file's or a page's own bytes are not task text; what the bot says with it (`NOTE_FIELDS`) is.
 NOT_TEXT = re.compile(r"/api/v2/tasks/[^/]+/(?:files|pages)(?:/.*)?")
 NOTE_FIELDS = ("note", "changed", "answered")

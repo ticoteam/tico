@@ -63,7 +63,7 @@ approver. Use it when unsure, then send the same command without it. A kind's fi
 - `tico finance action <action id>` — an action's status: committed, needs_approval, denied or failed.
 - `tico task show <task id>` — the task, its version, what it waits on, its first message and its comments.
 - `tico task comment <task id> "<text>"` — a comment on the record. Notes go here, including the close's variance note.
-- `tico task ask <task id> --to <person> "<question>"` — one question for a person, on the task, marked ❓. Write the options and why it matters into the message in plain words. `--to` is the approver a dry run names, or the person the task names. Their reply wakes you. One open question per task.
+- `tico task comment <task id> "@<person> <question>"` — one question for a person, on the task (in your turn there, your reply @mentions them). Write the options and why it matters into the message in plain words. The person is the approver a dry run names, or the person the task names. Their Reply wakes you. One question per task at a time.
 - `tico task done <task id> -m "<one line>" --version N` — marks the task done with its one line.
 - `tico doc write finance/reports/<YYYY-MM> --title "<title>" --body-file <file>` — the monthly report, in Docs.
 

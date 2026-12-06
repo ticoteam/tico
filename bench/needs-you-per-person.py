@@ -85,7 +85,7 @@ SPEC = (
 def seed_tidy(store, n=1500):
     """`seed(store, n)`, then the hosted company's shape: TIDY_BOTS more bots, TIDY_PAGES tasks with a page attached
     for Ana to OK, and TIDY_QUESTIONS bot ❓ to Ana, on open tasks and in direct chats."""
-    from backend import question_marks as Q
+    from backend import person_asks
     from backend import task_pages as P
     from backend.store import H
     from backend.tests.helpers.page_requirement import _page, _say
@@ -108,13 +108,12 @@ def seed_tidy(store, n=1500):
             r[0] for r in c.execute("SELECT id, owner_id FROM tasks WHERE title LIKE 'Company task %' ORDER BY rowid")
         ]
         owners = dict(c.execute("SELECT id, owner_id FROM tasks WHERE title LIKE 'Company task %'").fetchall())
-        # About half on a task's chat, half in a bot's direct chat with Ana (one open ❓ per bot per chat).
+        # About half on a task's chat (a comment that @mentions Ana), half in a bot's direct chat with her.
         on_tasks = TIDY_QUESTIONS // 2
         for k, task_id in enumerate(tasks[:on_tasks]):
-            said = H.task_comment(c, owners[task_id], task_id, f"Should note {k} go out on Friday?", wake=False)
-            Q.mark(c, owners[task_id], said["id"], ANA)
+            person_asks.mention(c, owners[task_id], task_id, ANA, f"Should note {k} go out on Friday?")
         for k in range(TIDY_QUESTIONS - on_tasks):
-            Q.ask_in_chat(c, f"bot:{TIDY_BOTS[k]}", ANA, f"Which tone should note {k} take?")
+            H.say(c, f"bot:{TIDY_BOTS[k]}", ANA, f"Which tone should note {k} take?")
 
 
 def timed(store, read):

@@ -9,7 +9,6 @@ operation), an edit as `threads_edit`. Every list is paged and byte-capped by th
 """
 
 from . import views
-from . import question_marks
 from . import strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
@@ -19,8 +18,8 @@ from . import task_privacy as privacy
 from . import models as M
 from . import rooms
 from .store import encode
-from . import batch_routes, updates_routes
-from .api_contract import ASK_REFUSED, QUESTION_REFUSED
+from . import live_routes, updates_routes
+from .api_contract import ASK_REFUSED
 from .api_answers.conversations import ChatResult, Message
 import asyncio
 import json
@@ -161,17 +160,6 @@ class ThreadPost(BaseModel):
     attachments: list[M.Attachment] = Field(default_factory=list, max_length=10)
     # Posted to /threads/dm/messages: the poster's DM with exactly this one (the Agent bar's), found or made at write time.
     to_dm: str | None = Field(None, max_length=200)
-    # The person's answer to a bot's ❓ in this chat by name (`qmark:<id>`, its card): sent only while it is open (409
-    # `answered` after), it clears that ❓ alone (question_marks.answer_check).
-    ask: str | None = Field(None, max_length=200)
-
-    def model_dump(self, **kwargs):
-        """As the request's idempotency hash reads it: an unset `ask` left out, so a post retried (or sent from a held
-        outbox) across the upgrade that added it hashes as it did."""
-        out = super().model_dump(**kwargs)
-        if out.get("ask") is None:
-            out.pop("ask", None)
-        return out
 
 
 class MessagePatch(BaseModel):
@@ -1252,7 +1240,7 @@ def patch_thread(request: Request, deps: Injected, thread_id: str, body: ThreadP
     **api_v2(
         "Threads",
         "postThreadMessage",
-        "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. `ask` (`qmark:<id>`) answers a bot's ❓ to the poster by name, only in their 1:1 chat with that bot and the ❓'s own thread (422 elsewhere): sent only while it is open (409 `answered` after), it clears that ❓ alone. A message a company rule holds is not posted, and answers `held`",
+        "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. A message a company rule holds is not posted, and answers `held`",
         {
             "description": "OK",
             "content": {"application/json": {"schema": {"anyOf": [ref("ThreadMessage"), ref("HeldWrite")]}}},
@@ -1279,11 +1267,6 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
         with deps.store.read() as c:
             threads.require(c, threads.viewer(deps.auth, who), target, write=True)
             _no_task_to(c, target, body)
-    if target and body.ask:  # a second tap is refused before the rule check spends any judgment
-        with deps.store.read() as c:
-            # a retry of a sent answer (its key saved) replays that answer: `mutate` answers it from its receipt
-            if not deps.store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
-                question_marks.answer_check(c, who.actor, body.ask, threads.thread_row(c, target) or {"id": target})
     if target:
         rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body)
     else:  # the poster's first message to that agent: the DM is made with it, only if it goes
@@ -1310,7 +1293,6 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
             in_reply_to=replying,
             unmarked=_unmarked(who, body),
             attachments=shared or None,
-            ask=body.ask,
             **({"start": start} if start else {}),
         )
         if "id" not in message:  # held: post wrote nothing and answers with the hold
@@ -1747,19 +1729,10 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 for value in items:
                     if value:
                         auth.task(c, who, value)
-            elif kind == "live":
-                # A committed batch hands each bot its questions and instructions (backend/batch.py).
-                if not isinstance(values, dict) or values.get("kind") != "batch":
-                    raise Problem("reference", "A live reference on a chat message must be a batch", 422)
             elif kind == "voice":
                 # Said aloud in a bot's voice mode: the runner asks for a short spoken answer first.
                 if values is not True:
                     raise Problem("reference", "voice is true or absent", 422)
-            elif kind == "quiet":
-                # A batch's record for a bot (what was decided, nothing to act on) is read in the
-                # room, not run: no job is queued for it.
-                if values is not True or (refs.get("live") or {}).get("kind") != "batch":
-                    raise Problem("reference", "Only a batch record may be quiet", 422)
             elif kind == "automation":
                 # A chat about one automation (Agent Ops edits the one a person has open): the caller must be able to see it.
                 if not may_reference(c, who, values):
@@ -1879,7 +1852,6 @@ class MessageServices:
     create_app passed it."""
 
     chat_place: Callable[..., Any]
-    chat_question_write: Callable[..., Any]
     message_checks: Callable[..., Any]
     message_write: Callable[..., Any]
     named_destination: Callable[..., Any]
@@ -1911,86 +1883,6 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
     rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
 
     return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc))
-
-
-@messages_router.post(
-    "/api/v2/questions",
-    **api_v2(
-        "Conversations",
-        "askInChat",
-        "A bot's ❓ in a direct chat: send `text` to `to` (in `conversation_id`, or the bot's chat with them) and "
-        "mark it as needing their reply, until they reply there. In their direct chat the ❓ waits on a private task "
-        "of the two of them (`task_id`), which the message names. Bots only",
-        responses={"409": QUESTION_REFUSED},
-    ),
-)
-def chat_question(request: Request, deps: Injected, body: M.ChatQuestion):
-    """A bot's ❓ in a direct chat (backend/question_marks.py): its message to `to`, marked as needing their reply,
-    in one step. Checked as any message is, and as a question to a person (the org rules' `kind:ask`). In their direct
-    chat it waits on a private task of the two of them (question_marks.dm_task); nothing is sent for it beyond the
-    message."""
-    s = message_services(request)
-    who = request.state.identity
-    if who.role != "bot":
-        raise Problem("forbidden", "Only a bot marks a message ❓", 403)
-    if plain := H.plain_ask_refusal(body.text):  # in plain code, before the rule check's call
-        deps.mutate(request, body, lambda c: H.refuse(c, who.actor, "lint", plain))
-    sent = M.MessageCreate(
-        to=body.to, text=body.text, conversation_id=body.conversation_id or ask_dm(deps.store, deps.auth, who, body.to)
-    )
-    asking = question_marks.Asking(lambda c, author, recipients: s.rule_message_place(who, sent)(c, author, recipients))
-    # The rules read its suggested answers with its words: a choice is what the person is shown, and sends.
-    judged = sent.model_copy(update={"text": question_marks.with_choices(body.text, body.choices)})
-    rc = s.message_checks(who, judged, retry=s.saved_retry(request, who), place=asking, operation="chat_question")
-    return deps.mutate(request, body, lambda c: s.chat_question_write(c, who, sent, rc, body.choices))
-
-
-def ask_dm(store, auth, who, to):
-    """Where a ❓ that names no chat goes: the person's member-private DM with the bot when they have one (the one
-    their Agent bar and the bot's page open), never an older chat read by its participant list beside it. None
-    otherwise, and the message goes as any other does; nothing is made here."""
-    with store.read() as c:
-        person = auth.target(c, who, to)
-        return threads._open_dm(c, person, [who.actor], legacy=False) if H.is_human(person) else None
-
-
-@messages_router.post(
-    "/api/v2/questions/{mid}/give",
-    **api_v2("Needs you", "giveQuestion", "Give to: an open ❓ is for `to` now. Its person or the bot that marked it"),
-)
-def question_give(request: Request, deps: Injected, mid: str, body: M.QuestionGive):
-    """Give to: an open ❓ is for someone else now. Its person, or the bot that marked it, may move it."""
-    who = request.state.identity
-
-    def write(c):
-        to = deps.auth.target(c, who, body.to)
-        return {
-            "question": question_marks.public(question_marks.give(c, question_marks.mark_id(mid) or mid, to, who.actor))
-        }
-
-    return deps.mutate(request, body, write)
-
-
-@messages_router.delete(
-    "/api/v2/questions/{mid}",
-    **api_v2(
-        "Needs you",
-        "takeBackQuestion",
-        "Take back: the bot that asked withdraws its open ❓. It leaves the person's Needs you; the message stays. "
-        "`question` is null when it was answered or taken back already",
-    ),
-)
-def question_take_back(request: Request, deps: Injected, mid: str):
-    """Take back an open ❓ (question_marks.take_back): only the bot that marked it."""
-    who = request.state.identity
-    if who.role != "bot":
-        raise Problem("forbidden", "Only the bot that asked takes a ❓ back", 403)
-
-    def write(c):
-        taken = question_marks.take_back(c, question_marks.mark_id(mid) or mid, who.actor)
-        return {"question": question_marks.public(taken) if taken else None}
-
-    return deps.mutate(request, Nothing(), write)
 
 
 @messages_router.get("/api/v2/messages/{mid}", **api_v2("Conversations", "getMessage", "One message", Message))
@@ -2092,7 +1984,6 @@ def messages(
     send,
     settings,
     store,
-    task_view,
     visual_view,
 ):
     """The message routes' services and the closures other routes write a message through (returned, and handed to
@@ -2205,34 +2096,10 @@ def messages(
             place=place or rule_message_place(who, body),
         )
 
-    def chat_question_write(c, who, sent, rc, choices=()):
-        """A ❓ in a direct chat, as the route writes it and Send anyway replays it: the message, then its mark, in one
-        transaction. A Block or Escalate rule it breaks refuses it back to the bot, nothing written or held
-        (task_rule_gate.refuse_question); a hold from before still replays here. Who it asks, and where, is checked
-        before the rule check's verdict is applied, so a person who may not be asked there is the error the bot reads."""
-        guarded = routed_message(c, who, sent)
-        guarded.conversation_id = named_destination(c, who, guarded)
-        recipient_gate.require_recipient(c, who, guarded.to, body=guarded, auth=auth)
-        question_marks.clean_choices(c, who.actor, choices)  # refused before anything is written
-        message = message_write(c, who, sent, rc)
-        if not message.get("id"):
-            return message
-        # in the bot's direct chat with them, the ❓ waits on a private task of the two of them that the message names
-        mark, task = question_marks.mark_dm(c, who.actor, message, sent.to, auth=auth, choices=choices)
-        said = {**message, **({"task_id": task["id"]} if task else {}), "question": question_marks.public(mark)}
-        return question_marks.with_warning(said, mark)
-
     @org_rule_check.replayer("message")
     def rule_replay_message(c, bot, hold, replay, prepared, gate=None):
         # `send` checks the destination as the bot and its run (task_privacy.require_destination).
         return message_write(c, bot, M.MessageCreate.model_validate(replay["body"]), org_rule_check.decided(gate))
-
-    @org_rule_check.replayer("chat_question")
-    def rule_replay_chat_question(c, bot, hold, replay, prepared, gate=None):
-        """Send anyway of a held ❓ in a direct chat, from before a ❓ was refused instead (so with no choices): the message
-        and its mark, as the route writes them."""
-        sent = M.MessageCreate.model_validate(replay["body"])
-        return chat_question_write(c, bot, sent, org_rule_check.decided(gate))
 
     def chat_upload_checks(request, who, bot, sent):
         """The checks of a person's chat message with files, outside the write: `message_checks` under its own operation,
@@ -2293,7 +2160,6 @@ def messages(
 
     app.state.thread_api_messages = MessageServices(
         chat_place=chat_place,
-        chat_question_write=chat_question_write,
         message_checks=message_checks,
         message_write=message_write,
         named_destination=named_destination,
@@ -2312,7 +2178,6 @@ def messages(
         rule_message_audience=rule_message_audience,
     )
     api_routing.include(app, updates_routes.router)
-    batch_routes.wire(app, send=send, task_view=task_view)
-    api_routing.include(app, batch_routes.router)  # between the update routes and a conversation's /messages
+    api_routing.include(app, live_routes.router)  # between the update routes and a conversation's /messages
     api_routing.include(app, updates_routes.late_router)
     return chat_upload_checks, chat_upload_write, checked_write, routed_message, say_as_called

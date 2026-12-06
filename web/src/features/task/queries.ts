@@ -1,10 +1,9 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { answered, ApiError, api, operation, toError, type OperationAnswer, type OperationInput } from '@/api/client';
+import { answered, ApiError, api, operation, toError, type OperationInput } from '@/api/client';
 import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { asksGone, keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
+import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
-import { timelineQuery } from '@/conversation';
-import { flowQuery, flowSnoozedAsksQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou } from '@/features/tasks/routing';
+import { flowQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou, snoozeForYou } from '@/features/tasks/routing';
 import type { TaskFileResult, TaskFileView } from '@/api/schema';
 
 /* One open task: its detail (GET /api/v2/tasks/{tid}, kept current by the stream under keys.tasks.detail), the files
@@ -240,20 +239,19 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
   );
 }
 
-/** Snooze one ask for the person alone until `until` (POST /api/v2/needs-you/snooze, backend/inbox_marks.py): it leaves
-    their Needs you and its count at once, and comes back then; the task, its stage and its bot do not change. The ask's
-    id in Needs you is its task's visit and the requirement (waiting_on.ask_id). */
+/** Snooze one ask for the person alone until `until` (their Inbox mark, PUT /api/v2/inbox/marks, backend/inbox_marks.py):
+    it leaves their Needs you and its count at once, and comes back then; the task, its stage and its bot do not change.
+    The ask's id in Needs you is its task's visit and the requirement (waiting_on.ask_id). */
 export async function snoozeAsk(id: string, rid: string, visit: string, until: string): Promise<void> {
   const undo = leaveNeedsYou(id, rid);
   try {
-    await operation('POST /api/v2/needs-you/snooze', { body: { id: `${visit}:${rid}`, until } }, { idempotencyKey: newId() });
+    await snoozeForYou(`${visit}:${rid}`, until);
   } catch (e) {
     undo(); // refused: back as it was, then read again
     settleNeedsYou();
     throw e;
   }
   settleNeedsYou({ task: id, wait: rid });
-  void queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
 }
 
 export const giveTask = (id: string, owner: string, setAnyway?: boolean) =>
@@ -428,53 +426,6 @@ export async function undoAnswer(id: string, answer: string): Promise<TaskResult
 /* What the answer cannot patch in place (a relation named by number, a new subtask, a parent): sent, then the task is
    read again. */
 const reread = (id: string) => queryClient.invalidateQueries({ queryKey: keys.tasks.detail(id) });
-
-/** A person's answer to a ❓ from its card (POST /api/v2/tasks/{tid}/comments with `ask`): their reply on the task's
-    chat to the agent that asked, which wakes it. The server sends it only while that ❓ is open (409 `answered` once
-    it is not: one reply, however many taps), and it clears that ❓ alone. Resolves with the hold (its id and reason)
-    when a company rule held the reply (nothing sent yet), else null. Sent, the ❓ leaves Needs you at once (its row,
-    Dot and count, as an approval's answer does); refused, Needs you is read again. The task is read again either way. */
-export async function answerQuestion(task: string, question: string, text: string): Promise<{ id: string; reason: string } | null> {
-  let r: OperationAnswer<'POST /api/v2/tasks/{tid}/comments'>;
-  try {
-    r = await operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ask: question } }, { idempotencyKey: newId() });
-  } catch (e) {
-    settleNeedsYou();
-    throw e;
-  }
-  void reread(task);
-  // Sent: the comment. Held by a company rule: `held`, the hold, and no comment.
-  if ('comment' in r && r.comment.id) {
-    // the ❓ no longer waits on the task as read now either: what the page does next reads it before the new read lands
-    queryClient.setQueryData<TaskData>(keys.tasks.detail(task), (t) => t && { ...t, waits: t.waits?.filter((w) => w.requirement_id !== question) });
-    leaveNeedsYou(task, question);
-    settleNeedsYou({ task, wait: question });
-    return null;
-  }
-  void queryClient.invalidateQueries({ queryKey: ['flow'] });
-  const held = 'comment' in r ? undefined : r.held;
-  return { id: held?.id ?? '', reason: held?.reason ?? 'Held for review' };
-}
-
-/** The same answer to a ❓ in the person's 1:1 chat with the agent that asked (POST /api/v2/threads/{id}/messages with
-    `ask`): their reply there, sent only while that ❓ is open (409 `answered` after), which clears it alone. Resolves
-    with the hold when a company rule held it, else null; the chat and Needs you are read again, failed or not (a lost
-    reply or a 409 `answered` must not leave the card standing). */
-export async function answerInChat(thread: string, question: string, text: string): Promise<{ id: string; reason: string } | null> {
-  try {
-    const r = await operation('POST /api/v2/threads/{thread_id}/messages', { path: { thread_id: thread }, body: { text, ask: question } }, { idempotencyKey: newId() });
-    // Held by a company rule: no message, its hold.
-    const held = 'held' in r ? r.held : undefined;
-    if (!('id' in r) || !r.id) return { id: held?.id ?? '', reason: held?.reason ?? 'Held for review' };
-    // sent: the Agent bar's line to it goes now, and no read begun before brings it back
-    void queryClient.cancelQueries({ queryKey: flowQuery.queryKey, exact: true });
-    asksGone([question]);
-    return null;
-  } finally {
-    void queryClient.invalidateQueries({ queryKey: timelineQuery(thread).queryKey });
-    void queryClient.invalidateQueries({ queryKey: ['flow'] });
-  }
-}
 
 /** A task as a person names it: its number (412, #412) or its id. */
 const named = (other: string) => refOf(other.trim().replace(/^#/, ''));

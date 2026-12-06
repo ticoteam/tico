@@ -307,8 +307,6 @@ def _move_keyed(c, bot_id):
             f"WHERE a.state IN ({','.join('?' * len(OPEN_ATTEMPTS))})",
             OPEN_ATTEMPTS,
         )
-    if _table(c, "thread_rankings"):
-        c.execute("DELETE FROM thread_rankings WHERE thread_id IN (SELECT rid FROM temp.home_moves)")
 
 
 def _mark_moved(c):

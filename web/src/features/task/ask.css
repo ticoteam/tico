@@ -44,8 +44,6 @@
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}
 .askcard-text{white-space:pre-wrap}
-/* no head line (AskCard headless): what comes first starts the card */
-.askcard.is-headless>:first-child{margin-top:0}
 /* and a held reply says so before its reason, the two apart by a gap */
 .askcard-held{display:flex;flex-wrap:wrap;column-gap:var(--s-2)}
 .askcard-held>:first-child{color:var(--muted)}
@@ -70,12 +68,6 @@
 .hold-edit{color:var(--muted);text-decoration:underline;text-underline-offset:2px}
 .hold-edit:hover{color:var(--ink)}
 
-/* the ❓ pinned over a task chat's message box (TaskPage.tsx Questions): stacked, and scrolled past a few; with the
-   keyboard up the foot may shrink to what the chat has, and the stack gives way first, so the box and every question
-   stay in reach */
-.chat-pins{display:flex;flex:0 1 auto;flex-direction:column;gap:var(--s-2);align-self:stretch;min-height:0;max-height:min(30vh,176px);overflow-y:auto;overscroll-behavior:contain;padding:var(--s-0)}
-.chat-foot:has(>.chat-pins){flex-shrink:1;min-height:0}
-
 /* a phone: the card holds the bottom; the ask, what answering does and the face on one line, buttons half the width each */
 :where(html[data-layout="cards"]){
   .answer.askcard{padding:var(--s-0) 0 0 var(--s-1h)}
@@ -84,17 +76,9 @@
   .askcard-field{margin-right:0}
   .tv-lead .answer.askcard{padding:var(--s-2h) var(--s-3) var(--s-3) var(--s-3h)}
   .tv-waits .answer.askcard{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3h)}
-  /* a pinned ❓ (TaskPage.tsx Questions): a card of its own, not the dock's */
-  .chat-pins>.answer.askcard{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3h)}
   .answer.askcard.is-link{padding:var(--s-2h) var(--s-3)}
   .askcard.is-asked{padding:var(--s-1h) 0 var(--s-1) var(--s-1h)}
 }
-/* a ❓'s reply box, in its row of answers (QuestionCard.tsx) */
-.askcard-reply{flex:1 1 8em;min-width:0;height:32px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font:inherit}
-.askcard .an-row:has(.askcard-reply){flex-wrap:wrap}
-/* a suggested answer (up to 60 characters) wraps inside the card rather than run past its edge in a narrow chat */
-.askcard .an-row .btn.askcard-choice{height:auto;min-height:var(--ctl);max-width:100%;padding-block:var(--s-1);line-height:var(--lh-read);white-space:normal;overflow-wrap:anywhere;text-align:start}
-
 /* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
    whole card: the two icons at its start, Request changes and Approve at its end, on one line */
 .askcard .an-row>.askcard-icon{flex:none}

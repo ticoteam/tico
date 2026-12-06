@@ -10,11 +10,11 @@ import { mayNotify, notify } from '@/desktop/notify';
 import { onPatchReset, onTopic } from './patch';
 
 /* System notifications for what the old app notified (ui/app/needs-you.ts, ui/app/call-ring.ts): a new ask of the
-   person (an OK or a question, never an @: docs/dev/pipelines-v3.md) when they turned notifications on, and a call
+   person (an OK, never an @: docs/dev/pipelines-v3.md) when they turned notifications on, and a call
    ringing them. Only while the page is out of sight, never for the person's own doing, at most one per item. */
 
 /** The Needs-you kinds that ask the person something. */
-const ASKS = new Set<NeedsYouItem['kind']>(['ask', 'question']);
+const ASKS = new Set<NeedsYouItem['kind']>(['ask']);
 /** Item ids remembered per person, shared with the old app's tabs (same key), so a reload or a second tab is quiet. */
 const MEMORY = 200;
 const memoryKey = (who: string) => 'tico.notified.' + who.slice(who.indexOf(':') + 1);

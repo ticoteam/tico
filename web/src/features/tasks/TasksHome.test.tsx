@@ -37,9 +37,16 @@ let needs: unknown[] = [];
 let pipes: unknown[] = PIPELINES;
 // Needs you's views: claimable work (All), the person's snoozed and done tasks, and the asks they snoozed
 const row = (id: string, number: number, title: string) => ({ ...brief(id, number, title, 'eng'), status: 'open', labels: [], turn: null, updated_at: '2026-11-20T09:00:00Z', version: 1 });
-const SNOOZED_ASK = { ...ask(brief('t9', 9, 'Pay the plumber', 'eng')), line: 'Approve the transfer', snoozed_until: '2099-01-01T00:00:00Z' };
+// an ask the person snoozed, as their Inbox's snoozed Tasks list it (GET /api/v2/inbox?section=snoozed)
+const snoozedItem = (needs: string, line: string) => ({
+  item_ref: `ask:${needs}`, lane: 'tasks', kind: 'ask', title: 'Pay the plumber', line, created_at: '2026-11-20T09:00:00Z', item_version: 'iv1',
+  section: 'snoozed', score: 0, pinned: false, needs_id: needs, task_id: 't9', task_number: 9, snoozed_until: '2099-01-01T00:00:00Z',
+});
+const SNOOZED_ASK = snoozedItem('v1:t9', 'Approve the transfer');
 let snoozedAsks: unknown[] = [];
 let posts: { url: string; body: unknown }[] = [];
+// the Inbox marks written (PUT /api/v2/inbox/marks)
+let marks: Record<string, unknown>[] = [];
 // every address read or written, in order
 let reads: string[] = [];
 // how Needs you's own read answers: as it is, never (still on its way), or refused
@@ -78,6 +85,7 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   snoozedAsks = [SNOOZED_ASK];
   posts = [];
+  marks = [];
   reads = [];
   needsRead = 'ok';
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -86,7 +94,11 @@ beforeEach(() => {
     reads.push(u.pathname);
     if (init?.method === 'POST') {
       posts.push({ url: u.pathname, body: JSON.parse(String(init.body)) });
-      if (u.pathname === '/api/v2/needs-you/unsnooze') snoozedAsks = [];
+    }
+    if (init?.method === 'PUT' && u.pathname === '/api/v2/inbox/marks') {
+      const mark = JSON.parse(String(init.body)) as Record<string, unknown>;
+      marks.push(mark);
+      if (mark.clear_state) snoozedAsks = snoozedAsks.filter((it) => (it as { item_ref: string }).item_ref !== mark.item_ref);
     }
     const tasks = (list: unknown[]) => ({ tasks: list, cursor: 'c1', next_after: null });
     if (u.pathname === '/api/v2/needs-you' && q.has('limit') && needsRead !== 'ok') {
@@ -96,8 +108,8 @@ beforeEach(() => {
     const body =
       u.pathname === '/api/v2/needs-you' && q.has('limit')
         ? { actor: ME, items: needs, next: null }
-        : u.pathname === '/api/v2/needs-you/snoozed'
-          ? { items: snoozedAsks }
+        : u.pathname === '/api/v2/inbox' && q.get('section') === 'snoozed'
+          ? { items: snoozedAsks, next_cursor: null }
           : u.pathname === '/api/v2/pipelines'
             ? { pipelines: pipes }
             : u.pathname === '/api/v2/tasks'
@@ -217,7 +229,7 @@ describe('Tasks', () => {
     snoozedAsks = [];
     show('/tasks');
     await waitFor(() => expect(forYou()).toHaveLength(2));
-    await waitFor(() => expect(reads).toContain('/api/v2/needs-you/snoozed'));
+    await waitFor(() => expect(reads).toContain('/api/v2/inbox'));
     expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Engineering', 'Ops']);
     cleanup();
     snoozedAsks = [SNOOZED_ASK];
@@ -227,24 +239,15 @@ describe('Tasks', () => {
     expect((await pills()).some(([name]) => name === 'Done')).toBe(false);
   });
 
-  it("Snoozed gives each snoozed item on one task's row its own Unsnooze, by its own id", async () => {
-    const t = brief('t9', 9, 'Pay the plumber', 'eng');
-    const until = '2099-01-01T00:00:00Z';
-    snoozedAsks = [{
-      ...SNOOZED_ASK,
-      children: [
-        { id: 'v1:t9', kind: 'ask', task_id: 't9', line: 'Approve the transfer', since: '2026-11-20T09:00:00Z', snoozed_until: until },
-        { id: 'qmark:m9', kind: 'question', task_id: 't9', line: 'Which account?', since: '2026-11-21T09:00:00Z', snoozed_until: until, href: '/threads/c9' },
-      ],
-      task: t,
-    }];
+  it('Snoozed gives each snoozed item on one task its own Unsnooze, by its own id', async () => {
+    snoozedAsks = [SNOOZED_ASK, snoozedItem('v1:r2', 'Approve the refund')];
     show('/tasks?pill=snoozed');
-    expect(await screen.findByTitle('Which account?')).toBeTruthy();
+    expect(await screen.findByTitle('Approve the refund')).toBeTruthy();
     expect(screen.getByTitle('Approve the transfer')).toBeTruthy();
     const buttons = screen.getAllByRole('button', { name: 'Unsnooze' });
     expect(buttons).toHaveLength(2);
     fireEvent.click(buttons[1]!);
-    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/unsnooze')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: 'qmark:m9' } }]));
+    await waitFor(() => expect(marks).toEqual([{ item_ref: 'ask:v1:r2', clear_state: true }]));
   });
 
   it('with nothing waiting on you, For you says so and its pill has no count', async () => {
@@ -264,7 +267,8 @@ describe('Tasks', () => {
     expect(screen.queryByRole('region', { name: 'Asks' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
     await waitFor(() => expect(screen.queryByTitle('Approve the transfer')).toBeNull());
-    expect(posts).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: SNOOZED_ASK.id } }]);
+    expect(marks).toEqual([{ item_ref: SNOOZED_ASK.item_ref, clear_state: true }]);
+    expect(posts).toEqual([]);
     expect(await screen.findByText('Nothing snoozed')).toBeTruthy();
     expect((await pills())[1]).toEqual(['Snoozed', '', '/tasks?pill=snoozed']);
   });

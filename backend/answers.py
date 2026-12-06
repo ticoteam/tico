@@ -4,9 +4,8 @@
 The one writer of `answers` rows, apart from the `pushed_past` rows `task_engine.move` writes. The owner says done, a
 person OKs or sends back, an ask is given to someone else, or an answer is taken back. The answer is saved and the task
 moves on in the same step if that was the last thing it waited for. When a send back hands the turn back to a bot, the
-bot is woken once with the person's words. A question to a person is a message marked ❓ (backend/question_marks.py),
-answered by a reply in the chat, never here: a person's answer to a stage's page approval settles that approval alone,
-and a ❓ to them on the same task stays open until it is answered or the task ends.
+bot is woken once with the person's words. A question to a person is a comment that @mentions them, answered by a
+reply in the chat, never here: a person's answer to a stage's page approval settles that approval alone.
 
 Every function takes the caller's open write transaction and never commits. Each returns the task as
 `task_engine.task()` gives it after the write, with `answer_id` where an answers row was written, and refuses through

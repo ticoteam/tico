@@ -17,7 +17,6 @@ import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
 import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
-import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
 import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords } from '@/lib';
 import { answered as answeredNow, answering as answeringNow, onAnswered, onAnswering } from './answered';
@@ -35,10 +34,9 @@ import { useTaskWords } from './routing';
 import { useTabs, type Tab } from './tabs';
 import { TaskStatus } from './StatusLine';
 import { approvalCard, useApprovalCards } from './ThreadCards';
-import { QuestionCard } from './QuestionCard';
 import { PageView, useVersions, VersionBar } from './Versions';
 import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
-import { answersHere, questionsFor, waitsNow } from './waits';
+import { answersHere, waitsNow } from './waits';
 import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
 import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
@@ -66,7 +64,7 @@ export interface TaskPageProps {
 }
 
 /** The address's task, read once and kept current by the stream while it is open. `opens`: the task's page, which
-    reads it afresh as it opens: what changed while it was closed (a ❓ cleared, say) reaches no copy off screen, and a
+    reads it afresh as it opens: what changed while it was closed (an OK given, say) reaches no copy off screen, and a
     later row merged into that copy would make it look fresh. The read that resolved this opening (loadTask's), landed a
     moment ago and started after the page last closed and after any stream event about the task, is that fresh read, so
     a click reads the task once. A read ahead (a hover's) shows at once while the page reads the task again behind it.
@@ -151,14 +149,14 @@ interface TaskConversationProps {
   session?: string;
   /** Over the comments' box. An agent's session has its run there instead, and `decision`. */
   foot?: ReactNode;
-  /** The decision the task waits on and the ❓s for the person: over the box in a session too, so they stay in reach. */
+  /** The decision the task waits on: over the box in a session too, so they stay in reach. */
   decision?: ReactNode;
   canPost?: boolean;
   extra?: ChatMessage[];
   card?: (m: ChatMessage) => ReactNode;
   /** Comments' rows besides its messages (useCommentRows): history lines, what waits on the person, a deep link, and
       whom its box writes to. */
-  rows?: Pick<ConversationProps, 'lines' | 'asks' | 'focus' | 'aim' | 'answering' | 'sendChanges'>;
+  rows?: Pick<ConversationProps, 'lines' | 'asks' | 'focus' | 'aim' | 'sendChanges'>;
 }
 
 /** The task's chat: its comments, each a log entry that reaches only whom it names, with Reply in place on each; or one
@@ -293,9 +291,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
     () =>
       onAnswered((given) => {
         if (!given || !answersHere(t, given.task) || !stillOpen()) return;
-        const waits = waitsNow(client, t.id, me);
-        if (waits === 'ask') return setSeek((n) => n + 1);
-        if (waits) return;
+        if (waitsNow(client, t.id)) return setSeek((n) => n + 1);
         // Needs you, as read when the person answered, has them do more here (paid shots to reconcile, say): it stays
         if (given?.task === t.id && given.more) return;
         if (!openedFromList(router)) return;
@@ -306,7 +302,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
         const state = { [FROM_LIST]: true, ...(list === NEEDS_YOU && { [FROM_NEEDS_YOU]: true }) };
         void navigate({ to: '/task/$task', params: { task: next }, state: state as never });
       }),
-    [t, me, client, close, navigate, list, stillOpen, router],
+    [t, client, close, navigate, list, stillOpen, router],
   );
   /* On a computer, a task opened with nothing named (no tab, ask, file or session) whose page or file waits on the
      person opens that thing in place of Details as it is first read (the read made as it opened, not a copy from
@@ -597,7 +593,6 @@ export function TaskChat({ task }: TaskChatProps) {
   const session = own ? open : undefined;
   const who = session ?? t?.owner_id;
   const owner = useActor(who);
-  const me = useQuery(meQuery).data?.id;
   const [asking, setAsking] = useState(false);
   // What waits on the person sits over the box, on a phone too: Review › for a thing to read, else the decision.
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
@@ -609,7 +604,6 @@ export function TaskChat({ task }: TaskChatProps) {
   const name = owner?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Person');
   const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
-  const asked = questionsFor(t, me);
   return (
     <>
       <header className="side-head">
@@ -653,18 +647,11 @@ export function TaskChat({ task }: TaskChatProps) {
           session={session}
           foot={
             <>
-              {/* a pinned ❓ already says it needs them: the status line would say it again */}
-              {!asked.length && <TaskStatus t={t} />}
+              <TaskStatus t={t} />
               {decision}
-              <Questions t={t} ids={asked} />
             </>
           }
-          decision={
-            <>
-              {decision}
-              <Questions t={t} ids={asked} />
-            </>
-          }
+          decision={decision}
           canPost={!asking}
           extra={approvals}
           card={approvalCard}
@@ -685,8 +672,6 @@ export function TaskChat({ task }: TaskChatProps) {
 function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
   const { drawn, ...comments } = useCommentRows(t, t.conversation_id, onAsking);
   const changes = useAction('task.requestChanges');
-  // an answer the box sends goes on as a card's does (useAnswering): only one the server took and did not hold
-  const answering = { start: (ask: string) => answeringNow(t.id, ask), taken: () => answeredNow() };
   // Request changes' note restored with its draft (no card's send at hand): the request as it was pinned
   const sendChanges = async (c: AimChanges, note: string) => {
     answeringNow(t.id, c.requirement);
@@ -698,7 +683,7 @@ function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: 
     answeredNow();
     return true;
   };
-  const rows = { ...comments, answering, sendChanges };
+  const rows = { ...comments, sendChanges };
   // its asks are rows of a list that draws only what is in view: the page hears each answer, the row there or not
   return (
     <PageAnswers value>
@@ -707,26 +692,3 @@ function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: 
   );
 }
 
-/** Each ❓ on the task waiting on the person, pinned over the message box (an agent's session, or a task filed in its
-    owner's main chat; Comments draws each where it was asked): a Question card (the question, the answers
-    the agent offers, a reply box) and who asked, as their Needs you has it (the agent the server holds for the ❓; a
-    snoozed one's from the snoozed list), else the task's owner. Their reply clears it on the server, whose `question`
-    change reads the task again (live/patch.ts), and the pin goes. Several scroll in a bounded stack, so the message box
-    stays in reach. */
-function Questions({ t, ids }: { t: TaskData; ids: string[] }) {
-  // Needs you, which the chat's approval cards read already (ThreadCards useApprovalCards): one read for both. A ❓ the
-  // person snoozed still waits on the task but leaves that list: only then its own short list is read.
-  const asks = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
-  const snoozed = !!asks && ids.some((id) => !asks.some((a) => a.id === id));
-  const later = useQuery({ ...flowSnoozedAsksQuery, enabled: snoozed }).data?.items;
-  const by = (id: string) => asks?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? t.owner_id;
-  const asked = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id));
-  if (!asked.length) return null;
-  return (
-    <div className="chat-pins">
-      {asked.map((w) => (
-        <QuestionCard key={w.requirement_id} id={w.requirement_id ?? ''} task={t.id} line={w.line} choices={w.choices} who={by(w.requirement_id ?? '')} />
-      ))}
-    </div>
-  );
-}

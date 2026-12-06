@@ -56,7 +56,7 @@ def test_seed(seed: int) -> None:
 
 
 def test_sim_people_can_act_on_asks_and_own_work() -> None:
-    from backend import question_marks
+    from backend import person_asks
 
     with world.World(1) as w:
         rig = SC.Rig(w)
@@ -70,7 +70,7 @@ def test_sim_people_can_act_on_asks_and_own_work() -> None:
         )
         rig.ok(
             world.WRITER,
-            lambda c: question_marks.ask(c, world.WRITER, asked, world.CARA, "Is the plan ready?", checked=False),
+            lambda c: person_asks.mention(c, world.WRITER, asked, world.CARA, "Is the plan ready?", let_in=True),
             "ask Cara a question",
         )
 

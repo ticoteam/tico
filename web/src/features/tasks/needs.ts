@@ -74,12 +74,12 @@ export type ForYouRow =
   | { key: string; id: string; task: FlowItem; entry: FlowEntry; entries: FlowEntry[]; request?: undefined };
 
 /** A row's React key: a request's own, a task's row by its task (`task:<id>`), so answering or snoozing the item that
-    leads it never draws the row anew (an answer typed in its ❓ card stays). Each item keeps its own id for its
+    leads it never draws the row anew (a note typed in its card stays). Each item keeps its own id for its
     actions (`entry.id`). */
 export const rowKeyOf = (row: ForYouRow): string => (row.task ? `task:${row.task.id}` : row.key);
 
 /** A task row read before its entries were kept stands for one item: the one its line names. */
-const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
+const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }) }];
 
 /** Needs you's rows in the server's order (`order`; requests first, then tasks, from a read that has none). */
 const latestOf = (flow: Pick<Flow, 'items' | 'requests' | 'order'>): string[] =>
@@ -106,7 +106,7 @@ export function forYouKeys(flow: ForYouRead): string[] {
   return [...listed, ...latestOf(flow).flatMap((id) => byPlace.get(id) ?? [])];
 }
 
-/** The person may snooze this For you row for themselves (an ask or ❓, or a row the server says may be). A task's
+/** The person may snooze this For you row for themselves (an ask, or a row the server says may be). A task's
     row is snoozed item by item (`entry`: the one its swipe or button is on). */
 export const snoozableRow = (row: ForYouRow): boolean => (row.request ? snoozableOf(row.request) : row.entry.snoozable === true);
 
@@ -217,7 +217,7 @@ export const isNeedsYouRead = (cur: unknown): boolean => {
 };
 
 /** Needs you with `wait` on `task` answered (null: all of it), as a change to each Needs you read (isNeedsYouRead):
-    one answered of several leaves the task's row, showing what still waits on it (the next approval, the next ❓); its
+    one answered of several leaves the task's row, showing what still waits on it (the next approval); its
     last takes the row, its approvals, its Dot (`task_ids`), its place (`order`) and what it waits on. The menu's count
     is then the list's own count, when the list is read (so a count a live read already brought down never falls
     twice), else one less. The one change an answer, a hold decided and a release make, so the row and the Dot go
@@ -235,17 +235,10 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
       const next = approvals?.find((a) => a.id === task);
       const items = f.items.map((w) => {
         if (w.id !== task) return w;
-        const asked = w.questions?.find((q) => q.id === wait);
-        // the row stood for that approval: it shows the next one, else what else waits there
+        // the row stood for that approval: it shows the next one, else what else waits there; the answered item's own
+        // For you row goes with it
         const base = w.ask?.requirement === wait ? (next ?? { ...w, ask: undefined, about: undefined }) : w;
-        // an answered ❓ goes from the row, so its card shows the next one, and its line no longer names the row; the
-        // answered item's own For you row goes with it
-        return {
-          ...base,
-          questions: w.questions?.filter((q) => q.id !== wait),
-          ...(w.entries && { entries: w.entries.filter((e) => e.wait !== wait) }),
-          ...(asked && base.reason === asked.line && { reason: undefined }),
-        };
+        return { ...base, ...(w.entries && { entries: w.entries.filter((e) => e.wait !== wait) }) };
       });
       return { ...f, items, ...(approvals && { approvals }), ...(asks && { asks }), ...(f.waits && { waits: { ...f.waits, [task]: left } }) };
     }

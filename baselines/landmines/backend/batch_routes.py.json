@@ -1,5 +1,0 @@
-{
-  "backend/batch_routes.py": {
-    "no-wide-select-star": 1
-  }
-}

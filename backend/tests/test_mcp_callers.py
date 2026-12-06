@@ -10,8 +10,6 @@ AGENT_OPS_ONLY = {"tico_credential_set", "tico_message_redact", "tico_support_fi
 HUMANS_ONLY = {
     "tico_brief",
     "tico_bot_recent",
-    "tico_needs_you_start",
-    "tico_needs_you_commit",
     "tico_inbox_show",
     "tico_inbox_mark",
     "tico_proposal_decide",
@@ -66,7 +64,7 @@ def test_a_tool_that_is_not_offered_is_refused_when_it_is_called(api, agent_ops)
     token = setup_attempt(api, "ops")[2]["token"]
     err, out = call(api, "tico_api", {"method": "GET", "path": "me"}, token=token)
     assert err and out["error"] == "forbidden" and "not available" in out["detail"]
-    err, out = call(api, "tico_needs_you_start", {}, token=token)
+    err, out = call(api, "tico_inbox_show", {}, token=token)
     assert err and out["error"] == "forbidden"
     err, out = call(api, "tico_bot_update", {"slug": "ops", "status": "paused"}, token="cara-test")
     assert err and out["error"] == "forbidden"

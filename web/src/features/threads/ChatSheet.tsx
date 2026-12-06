@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, visibilityText, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
-import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, ChatApprovals, useApprovalCards } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
 import { useMe, useNameOf, useTitle } from './people';
 import { chatQuery } from './queries';
@@ -41,7 +41,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
     );
   if (!t) return <MessageBones />;
   const name = (actor && nameOf(actor)) || title;
-  // its ❓s are cards only in the viewer's 1:1 chat with an agent
+  // its OKs are cards only in the viewer's 1:1 chat with an agent
   const agent = dmAgentOf(t, me);
   // Under the name, a task's own chat says which task (unless the head already names it by the task); an agent's main
   // chat has no line.
@@ -61,14 +61,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       status={tasksOf && <StatusDots who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}
-      foot={
-        agent && (
-          <>
-            <ChatApprovals agent={agent} chat={chat} canPost={t.me?.can_post !== false} />
-            <ChatQuestions thread={t.id} agent={agent} canPost={t.me?.can_post !== false} />
-          </>
-        )
-      }
+      foot={agent && <ChatApprovals agent={agent} chat={chat} canPost={t.me?.can_post !== false} />}
       canPost={t.me?.can_post !== false}
       readOnly={readOnlyOf(t, name)}
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list

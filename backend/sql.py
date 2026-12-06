@@ -31,7 +31,6 @@ from pydantic import Field
 
 from . import api_routing
 from . import outcome_stats
-from . import question_marks
 from . import run_triggers as RT
 from . import task_privacy as privacy
 from . import teammate_access as TA
@@ -289,13 +288,13 @@ def live_masks(unsettled):
     }
 
 
-# A person's own act on a task, written as the question engine takes a reply from them (question_marks.REPLY_VIA:
-# their own hand, Slack, their personal token, their Assistant on their word): a row of its history, or a message they
+# A person's own act on a task, written in a way that is theirs (`_OWN_VIA`: their own hand, Slack, their personal token,
+# their Assistant on their word): a row of its history, or a message they
 # wrote on the task the server says it names (hubdb.refs_task_id: its refs' task or task_id, a list read as its first
 # string that is not blank), else the task of the message it replies to (the same way, then that one's chat), else its
 # own chat's task. Agent Ops or another agent acting with their rights is not theirs, and Tico's carrier copy of a message
 # is not a second touch.
-_OWN_VIA = "(" + ", ".join(f"'{via or ''}'" for via in question_marks.REPLY_VIA if via is not None) + ")"
+_OWN_VIA = "('', 'slack', 'token', 'assistant')"
 # What Python's str.strip() takes off (hubdb._task_ref): every Unicode space.
 _BLANKS = "char(" + ", ".join(str(n) for n in range(0x3001) if chr(n).isspace()) + ")"
 
@@ -473,8 +472,7 @@ DERIVED = {
     # a revised OK with new notes, are one; an answer taken back is none), and the repeats: a decision on an ask asked
     # of them again after a recorded re-ask (the owner saying done again after a send back, or the task moving, which
     # makes a new visit), written before the decision. Keyed by the requirement, never by later waits: each approver of a page several people approve
-    # decides it once. A new page replacing the one asked about asks again too. A ❓ is a new ask each time, so it is not
-    # in it.
+    # decides it once. A new page replacing the one asked about asks again too.
     "repeat_ask_weekly": (
         ("history_events", "requirements"),
         # Subqueries, not WITH: the inner requirements are read only from this view itself (see ask_answer_weekly).
@@ -491,7 +489,7 @@ DERIVED = {
         "GROUP BY week",
     ),
     # Per week: OKs added to one task and asked of a person that were answered, and the median seconds from the ask, or its newest give to someone before the answer, to its first answer not taken back (each to the millisecond;
-    # the mean of the middle two for an even count). A stage's own OKs and pages, and ❓ questions, are not in it.
+    # the mean of the middle two for an even count). A stage's own OKs and pages are not in it.
     "ask_answer_weekly": (
         ("history_events", "requirements", "visits"),
         # Subqueries, not WITH: the inner requirements and visits are read only from this view itself (connect's

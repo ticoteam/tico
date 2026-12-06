@@ -179,13 +179,7 @@ def status_counts(conn: Any, actor: Any):
         "AND a.answer NOT IN ('give', 'again'))",
         (actor,),
     ).fetchone()[0]
-    # And each open ❓ of the bot's (backend/question_marks.py): on an open task's chat, or in a direct chat.
-    marked = conn.execute(
-        "SELECT COUNT(*) FROM question_marks q LEFT JOIN tasks t ON t.id = q.task_id "
-        "WHERE q.bot_id=? AND q.cleared_at IS NULL AND (q.task_id = '' OR t.status = 'open')",
-        (actor,),
-    ).fetchone()[0]
-    return open_tasks, waits + asks + marked
+    return open_tasks, waits + asks
 
 
 def _recount(conn: Any, actor: Any):

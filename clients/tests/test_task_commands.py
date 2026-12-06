@@ -415,7 +415,7 @@ def test_withdraw_finds_the_one_ask_the_bot_may_take_back_and_names_them_when_th
     }
     api = Recorder(task=one)
     hubtools.task_ask(api, {"id": "T1", "withdraw": True})
-    assert api.writes() == [("DELETE", "tasks/T1/asks/r9", {})]  # an OK only: a ❓ is taken back with --take-back
+    assert api.writes() == [("DELETE", "tasks/T1/asks/r9", {})]  # an OK only
     two = {"id": "T1", "to_leave": [{"requirement_id": r, "may": ["withdraw"]} for r in ("r8", "r9")]}
     with pytest.raises(ValueError, match="--requirement r8, r9"):
         hubtools.task_ask(Recorder(task=two), {"id": "T1", "withdraw": True})
@@ -430,12 +430,12 @@ def test_an_ask_names_who_and_the_line_before_anything_is_sent():
     assert api.calls == []
 
 
-def test_a_question_with_why_is_refused_before_anything_is_sent():
-    """A question is a message marked ❓: its options, pick and why are words in it (backend/question_marks.py)."""
+def test_a_question_is_refused_with_the_comment_that_asks_instead_before_anything_is_sent():
+    """A question is a comment that @mentions the person: `tico task ask` sends only OKs."""
     argv = ["task", "ask", "T1", "Which tone?", "--to", "chris", "--why", "It goes out Friday.", "--version", "3"]
     args = {k: v for k, v in vars(hubcli.parser().parse_args(argv)).items() if k != "fn" and v is not None}
     api = Recorder()
-    with pytest.raises(ValueError, match="A question is a message"):
+    with pytest.raises(ValueError, match="A question is a comment"):
         hubtools.task_ask(api, args)
     assert api.calls == []
 
@@ -574,11 +574,11 @@ def test_needs_you_counts_each_kind_and_lists_the_items_oldest_first():
 
 
 def test_a_kind_matches_a_tasks_row_by_any_wait_on_it_once():
-    """Needs you lists one row per task, its waits in `children`: a ❓ under an OK finds that task's row, once."""
+    """Needs you lists one row per task, its waits in `children`: a pause under an OK finds that task's row, once."""
     row = {
         "kind": "ask",
         "task_id": "T1",
-        "children": [{"kind": "ask", "id": "a1"}, {"kind": "question", "id": "qmark:q1"}],
+        "children": [{"kind": "ask", "id": "a1"}, {"kind": "paused", "id": "p1"}],
     }
 
     class Grouped(Recorder):
@@ -589,7 +589,7 @@ def test_a_kind_matches_a_tasks_row_by_any_wait_on_it_once():
                 else super().get(path, **query)
             )
 
-    assert hubtools.needs_you_show(Grouped(), {"kind": "question"})["items"] == [row]
+    assert hubtools.needs_you_show(Grouped(), {"kind": "paused"})["items"] == [row]
     assert len(hubtools.needs_you_show(Grouped(), {"kind": "ask"})["items"]) == 2
 
 
@@ -727,53 +727,6 @@ def test_the_cli_refuses_a_move_place_it_cannot_read_before_it_sends(place, why)
     with pytest.raises(APIError, match=why):
         task_commands._move(api, fields, to_place=place["to_place"], from_place=place["from_place"])
     assert api.writes() == []
-
-
-def test_a_question_sends_its_choices_and_context_and_take_back_takes_the_open_question_back():
-    """`tico task ask ... --choice --context`: one question, up to 3 answers to tap, and what the person needs to decide;
-    `--take-back` takes the bot's open ❓ back and nothing else (backend/question_marks.py take_back)."""
-    argv = ["task", "ask", "T1", "Ship Friday?", "--to", "chris", "--choice", "Yes", "--choice", "Next week"]
-    args = {k: v for k, v in vars(hubcli.parser().parse_args([*argv, "--context", "QA is done."])).items()}
-    api = Recorder()
-    hubtools.task_ask(api, {k: v for k, v in args.items() if k != "fn" and v is not None})
-    assert api.writes() == [
-        (
-            "POST",
-            "tasks/T1/questions",
-            {"to": "chris", "text": "Ship Friday?\n\nQA is done.", "choices": ["Yes", "Next week"]},
-        )
-    ]
-
-    class Asked(Recorder):
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            self.calls.append((method, path, body))
-            return {"question": {"id": "m1"}}
-
-    args = vars(hubcli.parser().parse_args(["task", "ask", "T1", "--take-back"]))
-    api = Asked(task={"id": "T1", "to_leave": [{"requirement_id": "r9", "may": ["withdraw"]}]})
-    assert hubtools.task_ask(api, {k: v for k, v in args.items() if k != "fn" and v is not None}) == {
-        "question": {"id": "m1"}
-    }
-    assert api.writes() == [("DELETE", "tasks/T1/questions", None)]  # never the OK beside it
-
-
-def test_chat_ask_sends_choices_and_takes_a_question_back_by_its_id():
-    args = vars(hubcli.parser().parse_args(["chat", "ask", "Ship Friday?", "--to", "chris", "--choice", "Yes"]))
-    api = Recorder()
-    hubtools.BY_NAME["tico_chat_ask"]["fn"](api, {k: v for k, v in args.items() if k != "fn" and v is not None})
-    assert api.writes() == [("POST", "questions", {"to": "chris", "text": "Ship Friday?", "choices": ["Yes"]})]
-    args = vars(hubcli.parser().parse_args(["chat", "take-back", "m1"]))
-    api = Recorder()
-    hubtools.BY_NAME["tico_chat_take_back"]["fn"](api, {k: v for k, v in args.items() if k != "fn" and v is not None})
-    assert api.writes() == [("DELETE", "questions/m1", None)]
-
-
-def test_choices_or_context_on_an_ok_are_refused_not_dropped():
-    for extra in ({"choices": ["Yes"]}, {"context": "QA is done."}):
-        api = Recorder()
-        with pytest.raises(ValueError, match="go with a question"):
-            hubtools.task_ask(api, {"id": "T1", "to": "chris", "line": "OK the plan?", "kind": "ok", **extra})
-        assert api.writes() == []
 
 
 def test_approve_sends_a_document_approvals_whole_key_and_its_visit():

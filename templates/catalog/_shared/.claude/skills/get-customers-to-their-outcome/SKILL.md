@@ -41,7 +41,7 @@ The customer can say, in their own words, what they wanted and that they got it.
 
 Read `knowledge/success.md`. If it has a "Setup answers" section, skip this part.
 
-If not, send the owner these questions once, in one numbered message (`tico chat ask --to <owner> "..."`), and start
+If not, send the owner these questions once, in one numbered message (`tico message send <owner> "..."`), and start
 on the defaults at once. Save the answers, dated, under "Setup answers" in `knowledge/success.md`.
 
 1. **What is first value for our customers, and how long should it take?** Default: the first time the customer

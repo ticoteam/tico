@@ -1,14 +1,13 @@
 import { api } from '@/api/client';
 import type { NeedsYou, NeedsYouItem } from '@/api/schema';
-import { queryClient } from './query-client';
 
 /** The most a page holds (backend/views.py NEEDS_PAGE_MAX), and how many pages are read before the rest is left. */
 const PAGE = 200;
 const PAGES = 50;
 
 /** Each wait a Needs-you row stands for: a task's row lists every wait on it in `children` (backend/views_needs.py
-    group_tasks), each without the task, which is the row's; any other row is its one wait. Every id, OK binding and
-    ❓ in them is the server's own, so each wait is answered, snoozed and gone by its own id. */
+    group_tasks), each without the task, which is the row's; any other row is its one wait. Every id and OK binding in
+    them is the server's own, so each wait is answered, snoozed and gone by its own id. */
 export const needsWaits = (it: NeedsYouItem): NeedsYouItem[] =>
   it.children?.length ? it.children.map((w) => (w.task === undefined && it.task !== undefined ? { ...w, task: it.task } : w)) : [it];
 
@@ -52,13 +51,3 @@ export async function needsYouRead(
   return { items, nextWake: wakeAt, version: cursor ? null : version };
 }
 
-/** Needs-you items the person's own write took away (`ids`): a reply sent in a chat. Their asks leave the Agent bar now
-    (Flow's list, under ['flow']), before it is read again; one gone elsewhere goes with the read a `needs` event asks.
-    Only a list holding one is written: any write, the same object too, clears a mark to read it again, and the list
-    (read only on such marks, never for age) would then keep its old rows and snooze timer when next shown. */
-export function asksGone(ids: readonly string[]): void {
-  if (!ids.length) return;
-  const f = queryClient.getQueryData<{ asks?: { id: string }[] }>(['flow']);
-  if (!f?.asks?.some((a) => ids.includes(a.id))) return;
-  queryClient.setQueryData(['flow'], { ...f, asks: f.asks.filter((a) => !ids.includes(a.id)) });
-}

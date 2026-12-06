@@ -341,22 +341,19 @@ def test_needs_you_asks_a_person_and_their_answer_wakes_the_bot(setup, tools):
         {"site": "acme.example", "line": "Please type the code Acme texted you."},
         token=s.ops["token"],
     )
-    rid = asked["requirement_id"]
-    assert rid.startswith("qmark:")  # a ❓ on the bot's message on its task
-    assert task["id"] in {str(i.get("task_id") or i["id"]) for i in get(s.api, "needs-you")["items"]}
+    rid = asked["requirement_id"]  # the bot's comment on its task that @mentions her
     with s.api.app.state.store.read() as c:
-        mark = c.execute(
-            "SELECT q.task_id, q.person_id, m.refs FROM question_marks q JOIN messages m ON m.id=q.message_id "
-            "WHERE q.id=?",
-            (rid.removeprefix("qmark:"),),
+        said = c.execute(
+            "SELECT m.conversation_id, json_extract(m.refs, '$.asks') AS asks, m.refs FROM messages m WHERE m.id=?",
+            (rid,),
         ).fetchone()
-    assert (mark["task_id"], mark["person_id"]) == (task["id"], "human:ana")
-    assert "browser:tool1/acct1" in mark["refs"]  # the message shows the live browser
+    assert (said["conversation_id"], said["asks"]) == (task["conversation_id"], "human:ana")
+    assert "browser:tool1/acct1" in said["refs"]  # the comment shows the live browser
     assert bc.session_view("acct1")["state"] == "needs_you"
     assert tools.logs[-1][:2] == ("bot:ops", "needs_you")
-    reply = post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "ask": rid})["comment"]
+    reply = post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "in_reply_to": rid})["comment"]
     with s.api.app.state.store.read() as c:
-        assert not bc.open_ask(c, requirement_id=rid)  # her answer to it clears the ❓
+        assert not bc.open_ask(c, rid)  # her reply answers it
         reached = c.execute(
             "SELECT 1 FROM messages m WHERE m.id=? AND (m.recipient_id='bot:ops' OR EXISTS (SELECT 1 FROM "
             "message_deliveries d WHERE d.message_id=m.id AND d.recipient='bot:ops'))",
@@ -378,10 +375,8 @@ def test_needs_you_takes_a_named_task_by_its_short_id(setup, tools):
         token=s.ops["token"],
     )
     with s.api.app.state.store.read() as c:
-        row = c.execute(
-            "SELECT task_id FROM question_marks WHERE id=?", (asked["requirement_id"].removeprefix("qmark:"),)
-        ).fetchone()
-    assert row["task_id"] == task["id"]
+        row = c.execute("SELECT conversation_id FROM messages WHERE id=?", (asked["requirement_id"],)).fetchone()
+    assert row["conversation_id"] == task["conversation_id"]
 
 
 def test_the_frame_takes_at_most_one_screenshot_a_second(setup, tools, monkeypatch):
@@ -576,7 +571,7 @@ def test_needs_you_clears_on_done_on_giving_back_and_on_the_bots_next_command(se
 
     rid = ask()["requirement_id"]
     assert state() == "needs_you"
-    post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "ask": rid})  # her answer to it clears the ❓
+    post(s.api, f"tasks/{task['id']}/comments", {"text": "Done", "in_reply_to": rid})  # her reply answers it
     assert state() == "unknown"
     ask()
     assert state() == "needs_you"

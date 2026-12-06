@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import question_marks
+from backend import person_asks
 from backend import totp as T
 from backend import website_tools as W
 from backend.auth import Identity
@@ -669,15 +669,15 @@ def test_one_who_only_manages_a_granted_bot_reaches_the_browser_only_while_an_as
         view()
     assert hidden.value.status == 404
     task = post(api, "tasks", {"owner": "finance", "title": "Pull the statements", "body": "From the bank."})
-    with store.transaction() as c:  # the bot's ❓ showing the browser, as browser_commands' Needs-you ask writes it
-        mark = question_marks.ask(
+    with (
+        store.transaction() as c
+    ):  # the bot's question showing the browser, as browser_commands' Needs-you ask writes it
+        mark = person_asks.mention(
             c,
             finance,
             task["id"],
             "human:cara",
             "Please sign in to the bank for me.",
-            checked=False,
-            let_in=False,
             refs={"shows": [f"browser:{tid}/{aid}"]},
         )
     assert view()["account_id"] == aid
@@ -686,8 +686,8 @@ def test_one_who_only_manages_a_granted_bot_reaches_the_browser_only_while_an_as
     with pytest.raises(Problem):
         with store.read() as c:
             W.picked_account(c, Identity("human:eve", "human"), tid, aid)  # it waits on Cara, not on Eve
-    answer = {"text": "Done.", "ask": question_marks.wait_id(mark)}
-    post(api, f"tasks/{task['id']}/comments", answer, "cara-test")  # her answer to it clears the ❓
+    answer = {"text": "Done.", "in_reply_to": mark["id"]}
+    post(api, f"tasks/{task['id']}/comments", answer, "cara-test")  # her reply answers it
     with pytest.raises(Problem):
         view()
 
@@ -706,17 +706,15 @@ def test_can_open_is_the_browser_routes_rule_for_a_bots_own_account_that_needs_a
     aid = account(api, tid, "cara-test", holder=finance, username="", password="")
     task = post(api, "tasks", {"owner": "finance", "title": "Check the bookings", "body": "On the site."})
     with store.transaction() as c:  # the bot's needs-you ask, as browser_commands' route writes it
-        marked = question_marks.ask(
+        marked = person_asks.mention(
             c,
             finance,
             task["id"],
             "human:cara",
             "Sign in to the site for me.",
-            checked=False,
-            let_in=False,
             refs={"shows": [f"browser:{tid}/{aid}"]},
         )
-        bc.MAILBOX.needs_you(aid, question_marks.wait_id(marked), bc.who_of(c, finance))
+        bc.MAILBOX.needs_you(aid, marked["id"], bc.who_of(c, finance))
     try:
         for token, person in (
             ("cara-test", Identity("human:cara", "human")),

@@ -3,8 +3,8 @@ import { readPref, writePref } from '@/prefs';
 import type { ChatMessage } from './types';
 
 /* Whom a task's Comments box writes to (paradigms v3.2, composer token): a chip in the box, removable with ×. "↩ QA:
-   Which DSN should…" answers that ❓ by name, or replies to a message; "@RO" names someone; "↩ RO: changes to Release
-   report" sends the note of Request changes, from a box of its own. None: a plain comment, which answers no ❓. */
+   Which DSN should…" replies to a message; "@RO" names someone; "↩ RO: changes to Release report" sends the note of
+   Request changes, from a box of its own. None: a plain comment, which reaches nobody. */
 
 /** Request changes on one approval, as it was shown when pressed: its requirement and the version and visit it was
     asked on (the request's `key`), so the note never settles a newer one. `pin` names that version in its draft. */
@@ -23,8 +23,6 @@ export interface Aim {
   words?: string;
   /** An @ token's words, put first in what is sent: whom it names, as `mentions` in backend/threads.py reads them. */
   at?: string;
-  /** The ❓ a send answers by name (`ask`). */
-  ask?: string;
   /** The message a send replies to (`in_reply_to`), quoted in one line on the sent row. */
   replyTo?: ChatMessage;
   /** Request changes' note, sent as that answer from a box of its own, never as a comment. */
@@ -37,13 +35,6 @@ export interface Aim {
 export function aimWords(line: string | null | undefined): string {
   const words = (line ?? '').trim().split(/\s+/).filter(Boolean);
   return words.length > 3 ? `${words.slice(0, 3).join(' ')}…` : words.join(' ');
-}
-
-/** The ❓ a message asks `me` (`refs.question`, backend/question_marks.py), as a wait names it (`qmark:<id>`): a Reply
-    to it answers it by name. Whether it is still open the server says (409 `answered`: the send then answers nothing). */
-export function questionAsk(m: ChatMessage, me: string | undefined): string | undefined {
-  const q = m.refs?.question as { id?: unknown; to?: unknown } | undefined;
-  return me && m.sender_id !== me && typeof q?.id === 'string' && q.id && q.to === me ? `qmark:${q.id}` : undefined;
 }
 
 /** Whom a box writes to, kept with its draft: one the person picked (↩), the default as it stood when they began typing

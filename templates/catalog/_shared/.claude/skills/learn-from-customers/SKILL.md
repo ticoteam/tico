@@ -22,7 +22,7 @@ Great customer research changes a decision, and anyone can check how it got ther
 
 ## First time at a company
 
-Read `knowledge/product.md`. If it has a **Customers** section, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico chat ask --to <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Customers** when they arrive.
+Read `knowledge/product.md`. If it has a **Customers** section, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico message send <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Customers** when they arrive.
 
 1. **Where do customers' words live?** Default: tasks and their requesters, the support mailbox, call transcripts in Meetings, reviews and mentions that Listening collects, and the team's database.
 2. **Who may I contact for research, and how often?** Default: customers who wrote to us or agreed to be contacted; at most one research request per customer in 90 days; never anyone marked do-not-contact, and never an account you name.

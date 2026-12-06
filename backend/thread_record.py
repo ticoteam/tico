@@ -515,13 +515,12 @@ def _named_recipient(c: Any, v: Any, thread: Any, actor: Any, to_actor: Any):
     return target
 
 
-def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None, asker: Any = None) -> None:
+def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None) -> None:
     """A person's post `to` an agent is a request to it: Write on it, as any message to an agent needs
-    (recipients.require_recipient), with the same 403. Solicited ones go: a Reply to that agent's own message (the
-    reply-back), and the answer to its ❓ (`asker`, the card's agent). A DM's own agent, inferred rather than named, is
-    not checked here."""
+    (recipients.require_recipient), with the same 403. A solicited one goes: a Reply to that agent's own message (the
+    reply-back). A DM's own agent, inferred rather than named, is not checked here."""
     T = _T()
-    if v is None or not str(actor).startswith("human:") or not str(target).startswith("bot:") or target == asker:
+    if v is None or not str(actor).startswith("human:") or not str(target).startswith("bot:"):
         return
     if in_reply_to and cast(dict[str, Any], H.message(c, in_reply_to) or {}).get("sender_id") == target:
         return
@@ -762,27 +761,6 @@ def deliver(
         exclude=message["id"],
         people_notified=bool(refs.get("send_people")),
     )
-    if T._cause(author) == "human" and not system:  # pyright: ignore[reportPrivateUsage]
-        # Whatever clears an agent's ❓ reaches it (question_marks.replied), plain comment or not, on a task's thread or
-        # in a shared chat: the same marks the write cleared (by this message), so no asker is left waiting on an
-        # answer it never got.
-        from . import question_marks
-
-        # Each by the message's way, as `plan` builds an addressed bot's entry: a Defer keeps its deadline. An asker the
-        # message already addresses (its primary, a mention, a DM's member) keeps that entry; one only following it (a
-        # live follower under a Defer, a digest) is addressed instead, so its answer is carried, not left to a digest.
-        due = T.plan_defer_for(root, defer_for) if way == "defer" else None
-        mode = "queue" if due == "never" else way or "steer"
-        at = {r["actor"]: i for i, r in enumerate(reached)}
-        for bot in question_marks.cleared_askers(c, message["id"]):
-            if bot == primary or not bot.startswith("bot:"):
-                continue
-            answer = {"actor": bot, "reason": "reply", "mode": mode, "defer_for": due if mode == "defer" else None}
-            if bot not in at:
-                at[bot] = len(reached)
-                reached.append(answer)
-            elif reached[at[bot]]["reason"] in ("follower", "digest"):
-                reached[at[bot]] = answer
     seq = (message.get("seq") or 1) - 1
     out: list[dict[str, Any]] = []
     entry = next((r for r in reached if r["actor"] == primary), None) if primary else None
@@ -1279,7 +1257,7 @@ def carrier_current(c: Any, carrier: Any, bot: Any) -> bool:
 
 def source_readable(c: Any, thread: Any, message: Any, bot: Any) -> bool:
     """Whether `bot` may receive `message` written in `thread`: it is in the thread's audience and reads the message (the
-    check a carrier needs, `_carrier`; question_marks.replied clears only the ❓ of an agent that passes it)."""
+    check a carrier needs, `_carrier`)."""
     T = _T()
     if thread is None or not T.audience_has(c, thread, bot):
         return False

@@ -4,7 +4,7 @@ flight and one seat filled from a template last week."""
 from datetime import timedelta
 
 from backend import hubdb as H
-from backend import lifecycle, question_marks
+from backend import lifecycle, person_asks
 from backend.auth import Identity
 from ..demo_seed import version
 from backend.scheduler import stamp
@@ -127,7 +127,7 @@ def seed(b):
             b.at(days=row["changed"])
             H.task_update(c, RECRUITER, task["id"], note=row["note"], seen_version=version(c, task["id"]))
             if row.get("ask"):
-                question_marks.ask(c, RECRUITER, task["id"], HUMAN, row["ask"], checked=False)
+                person_asks.mention(c, RECRUITER, task["id"], HUMAN, row["ask"], let_in=True)
             if row.get("snooze"):
                 why, days = row["snooze"]
                 until = stamp(b.now + timedelta(days=days))

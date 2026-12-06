@@ -11,10 +11,10 @@ from fastapi.testclient import TestClient
 
 from backend import github as G
 from backend import hubdb as H
-from backend import question_marks
 from backend.app import create_app
 from backend.config import Settings
 from backend.store import encode
+from backend.tests.helpers import engine as X
 from backend.tests.helpers.github import (
     PR,
     _app,
@@ -1761,7 +1761,9 @@ def test_a_burst_wakes_only_a_bot_whose_turn_it_is_and_never_messages_a_person(a
     mine = post(api, 'tasks', {'owner': 'cpo', 'title': 'Repair checks', 'body': 'x', 'links': [PR]})
     asked = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ask first', 'body': 'x', 'links': [PR]})
     with api.app.state.store.transaction() as c:
-        question_marks.ask(c, 'bot:cpo', asked['id'], 'human:ana', 'Which plan?')  # the bot's ❓ waits on Ana
+        version = H.task(c, asked['id'])['version']
+        shows = X.shown(c, bot='cpo')
+        H.task_ask(c, 'bot:cpo', asked['id'], 'human:ana', 'OK the plan?', kind='ok', shows=shows, seen_version=version)
     theirs = post(api, 'tasks', {'owner': 'ana', 'title': 'Read the PR', 'body': 'x', 'links': [PR]})
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")

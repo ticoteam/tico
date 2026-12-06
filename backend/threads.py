@@ -1596,7 +1596,6 @@ from .thread_post import (
     _held_answer as _held_answer,
     _post_making as _post_making,
     post as post,
-    ANSWER_ELSEWHERE as ANSWER_ELSEWHERE,
     _atomic as _atomic,
     _post as _post,
     _task_primary as _task_primary,

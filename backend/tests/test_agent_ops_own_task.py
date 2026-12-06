@@ -6,6 +6,7 @@ from fastapi import Request
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready  # noqa: F401  (fixture)
 from backend.tests.helpers.member_bots import agent_ops, finish  # noqa: F401  (fixture)
 from backend.store import H, Problem
+from backend import person_asks
 from backend import task_relations as TR
 
 
@@ -90,11 +91,10 @@ def test_agent_ops_files_a_subtask_for_a_person_on_its_own_task(api, agent_ops):
     with api.app.state.store.read() as c:
         made = H.task(c, filed.json()["task"]["id"])
         # Agent Ops' own ask: it grants nothing, and it is not recorded as Ana's or Ops' request. A bot's task for a person
-        # stays the bot's, with its question in her Needs you (backend/person_asks.py).
+        # stays the bot's, with its question to her: its comment that @mentions her (backend/person_asks.py).
         assert (made["owner_id"], made["requester_id"]) == ("bot:botops", "bot:botops")
         assert TR.parent_of(c, made["id"]) == task["id"]
-    [item] = [i for i in get(api, "needs-you", "ana-test")["items"] if i.get("task_id") == made["id"]]
-    assert item["kind"] == "question"  # its ❓ to her
+        assert person_asks.open_on_task(c, made["id"])
 
 
 def test_a_subtask_for_a_bot_or_with_no_parent_is_not_agent_ops_own_ask(api, agent_ops):

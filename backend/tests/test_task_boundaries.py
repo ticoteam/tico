@@ -2,7 +2,7 @@
 
 import json
 
-from backend import pipeline_settings
+from backend import person_asks, pipeline_settings
 from backend.store import H, encode
 from backend.task_calls import SYSTEM
 from backend.tests.helpers.tasks_board import api, bot_token, get, headers, post  # noqa: F401
@@ -31,13 +31,10 @@ def test_cross_task_provenance_filters_comments_asks_answers_and_mutation_receip
                 },
             )['id']
         )
-    # The bot's open ❓ on the target is the target's own: whoever reads the target reads it.
-    asked = post(
-        api,
-        f"tasks/{target['id']}/questions",
-        {'to': 'ana', 'text': 'Which packet is final? It decides what ships next.'},
-        token=bot_token(api, 'ops'),
-    )
+    # The bot's question on the target (its comment that @mentions Ana) is the target's own: whoever reads the target
+    # reads it.
+    with api.app.state.store.transaction() as c:
+        asked = person_asks.mention(c, 'bot:ops', target['id'], 'human:ana', 'Which packet is final?')
     with api.app.state.store.transaction() as c:  # each task has its own room, so the cross-room reply is set here
         for mid in derived:
             c.execute('UPDATE messages SET in_reply_to=? WHERE id=?', (first['id'], mid))
@@ -56,11 +53,12 @@ def test_cross_task_provenance_filters_comments_asks_answers_and_mutation_receip
         assert all(mid not in json.dumps(value) for mid in derived)
         assert 'Restricted' not in json.dumps(value)
     shown = get(api, 'tasks/' + target['id'], 'ben-test')['task']
-    assert asked['question']['task_id'] == target['id'] and shown['status'] == 'open'
+    assert shown['status'] == 'open'
     # Task comments are say, ask and answer messages; the notice in the loop is not one of them.
     say_id, notice_id, answer_id = derived
     comment_ids = {m['id'] for m in get(api, 'tasks/' + target['id'] + '/comments')['comments']}
     assert {say_id, answer_id} <= comment_ids and notice_id not in comment_ids
+    assert asked['id'] in {m['id'] for m in get(api, 'tasks/' + target['id'] + '/comments', 'ben-test')['comments']}
     added = post(api, f"tasks/{target['id']}/comments", {'text': 'Ordinary follow-up'}, 'ben-test')
     mid = added['comment']['id']
     responses = [

@@ -19,8 +19,8 @@ before, and starts again from the top when the list moved (`restart`).
   began.
 - Before a page is cut from here, the route checks that the caller may still read every task the held list names
   (backend/views.py `needs_still_readable`, one statement for up to 500 tasks); when one is gone it builds as before,
-  so neither the page nor the whole list's counts show it. What a build decides beyond a task's read (a mention's or
-  ❓'s chat and message, an OK's earlier page, the task a brief's turn names) only a build checks.
+  so neither the page nor the whole list's counts show it. What a build decides beyond a task's read (a mention's
+  chat and message, an OK's earlier page, the task a brief's turn names) only a build checks.
 
 A page cut from here can be up to TTL seconds older than the database. It is the same list the first page came from,
 which is what its cursor asks for; the live `needs` event brings the changes in between, as it does for a held list."""

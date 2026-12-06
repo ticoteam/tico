@@ -169,7 +169,7 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
             [who.actor, *[H.bot_actor(a) for a in authors]],
         )
     }
-    # A bot's task for a person is its own task with its ❓ or OK to them (backend/person_asks.py): it waits on the
+    # A bot's task for a person is its own task with its question or OK to them (backend/person_asks.py): it waits on the
     # reader while that is in their Needs you.
     from . import waiting_on as W
 

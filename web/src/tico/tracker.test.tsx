@@ -53,20 +53,22 @@ beforeEach(() => {
   posts = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const u = new URL(String(url), 'http://x');
-    if (init?.method === 'POST') {
-      const body = JSON.parse(String(init.body ?? '{}')) as { id?: string };
+    if (init?.method === 'POST' || init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body ?? '{}')) as { item_ref?: string; state?: string };
       posts.push({ url: u.pathname, body });
       // a snoozed ask leaves the caller's Needs-you
-      if (u.pathname === '/api/v2/needs-you/snooze') needs = needs.filter((n) => n.id !== body.id);
+      if (u.pathname === '/api/v2/inbox/marks' && body.state === 'snoozed') needs = needs.filter((n) => `ask:${n.id}` !== body.item_ref);
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     if (u.pathname === '/api/v2/needs-you') needsReads++;
     const body =
       u.pathname === '/api/v2/needs-you'
         ? { items: needs, next: null }
-        : u.pathname === '/api/v2/tasks'
-          ? { tasks: u.searchParams.get('status') === 'open' ? TASKS : [], next_after: null }
-          : {};
+        : u.pathname === '/api/v2/inbox'
+          ? { items: needs.map((n) => ({ item_ref: `ask:${n.id}`, item_version: 'iv1' })), next_cursor: null }
+          : u.pathname === '/api/v2/tasks'
+            ? { tasks: u.searchParams.get('status') === 'open' ? TASKS : [], next_after: null }
+            : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
   queryClient.setQueryData(['me'], { id: ANA, email: '', role: 'person', slug: null });
@@ -186,7 +188,7 @@ describe("Tico's tracker swipe", () => {
     expect(onStill.mock.calls).toEqual([[true], [false]]);
   });
 
-  it('left is Tomorrow on an ask the person may snooze, for them alone (Needs-you snooze), never the whole task', async () => {
+  it('left is Tomorrow on an ask the person may snooze, for them alone (an Inbox mark), never the whole task', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
     // a followed task's row waits on no one: no Tomorrow
@@ -195,7 +197,7 @@ describe("Tico's tracker swipe", () => {
     // QA's task waits on Ana: Tomorrow snoozes her ask alone; QA's task is not paused
     const reads = needsReads;
     swipe(rowOf(page, 'Approve release 0?'), -140);
-    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/snooze')).toEqual([{ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r0', until: expect.any(String) } }]));
+    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/inbox/marks')).toEqual([{ url: '/api/v2/inbox/marks', body: { item_ref: 'ask:v1:r0', state: 'snoozed', until: expect.any(String), expected_version: 'iv1' } }]));
     expect(run).not.toHaveBeenCalled();
     // the ask is gone until tomorrow; QA's task she asked for stays followed (a green row, nothing waits on her)
     await waitFor(() => {

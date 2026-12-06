@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from backend import browser_commands as B
-from backend import question_marks
 from backend import website_tools as W
 from backend.auth import Identity
 from backend.store import H, Problem
@@ -724,8 +723,8 @@ def test_needs_you_view_and_input_follow_an_own_computer_session(computers):
     wait = post(s.api, "browser/needs-you", {"site": s.tid, "line": "Please finish sign-in."}, s.turn["token"])[
         "requirement_id"
     ]
-    with s.store.read() as c:  # the bot's ❓ on its task (backend/question_marks.py)
-        person = question_marks.get(c, question_marks.mark_id(wait))["person_id"]
+    with s.store.read() as c:  # the bot's comment on its task that @mentions the person (backend/person_asks.py)
+        person = c.execute("SELECT json_extract(refs, '$.asks') FROM messages WHERE id=?", (wait,)).fetchone()[0]
     token = person.removeprefix("human:") + "-test"
     path = f"website-tools/{s.tid}/accounts/{s.aid}/browser"
     thread, box = person_request(s, path, token, {})

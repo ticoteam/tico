@@ -278,7 +278,6 @@ AUDIENCE = {
         name: PEOPLE
         for name in ("tico_feedback_give", "tico_feedback_remove", "tico_feedback_rule_draft", "tico_feedback_rule")
     },
-    **{f"tico_needs_you_{step}": PEOPLE for step in ("start", "next", "respond", "commit", "abandon")},
     "tico_tool_report": ("agent",),
     "tico_update_create": BOTS,  # only a bot posts an update
     "tico_bot_ready": BOTS,  # an onboarding bot's own "I'm ready" (backend/lifecycle.py)
@@ -516,9 +515,9 @@ ASSISTANT_TOOLS = frozenset(
 )
 
 
-# Tools an Assistant turn may call though they are not listed to it: the Needs you batch walk, which a person's Needs you
-# flow drives, and its own status line. Offered (the gate), never listed.
-ASSISTANT_UNLISTED = frozenset({"tico_needs_you_next", "tico_needs_you_commit", "tico_bot_status_set"})
+# Tools an Assistant turn may call though they are not listed to it: its own status line. Offered (the gate), never
+# listed.
+ASSISTANT_UNLISTED = frozenset({"tico_bot_status_set"})
 
 
 # The developer tool list (backend/mcp.py tool_profile): what a code bot (both Reviewers, the QA, Release and Code

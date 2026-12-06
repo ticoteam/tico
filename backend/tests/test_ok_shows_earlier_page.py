@@ -1,19 +1,14 @@
 """An OK that names nothing to show shows the task's page from an earlier stage (#3784): Product's OK release, which
 follows QA, read as the bare task title on Tico Team (task #72) and Tico's opinion said "Ask shows no release content".
-The page goes only to a reader who may open it (files.readable_page_refs), the opinion is read from it only when every
-reader of the ask may read it, and a new version of it is a new ask for the opinion. Synthetic rows only."""
+The page goes only to a reader who may open it (files.readable_page_refs), and a new version of it is a new ask for a
+person's snooze of it. Synthetic rows only."""
 
 import json
-import threading
 
-import pytest
-
-from backend import flow_opinions as F
 from backend import pipeline_settings as PS
 from backend import task_calls as TC
 from backend import task_engine as E
 from backend import task_requirements as R
-from backend import updates
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post, unrelated_task_managers
@@ -21,9 +16,7 @@ from backend.tests.helpers.page_requirement import _page
 from backend.tests.helpers.product_engineering_presets import _answers, _team, features
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"  # owner, bot administrator, everyone else
-GOOD = {"pick": "approve", "line": "Approve. QA shows the cart kept after a restart.", "note": "", "score": 60}
 QA_TEXT = "<h1>QA</h1><p>The cart is kept after the tab closes: before and after shots.</p>"
-STARTED: list[threading.Thread] = []
 
 
 def _stages(person):
@@ -167,69 +160,6 @@ def test_a_bots_ask_and_a_page_ok_never_borrow_an_earlier_page(api):
         assert TC.earlier_page(c, task_id, row["visit"]["id"], named) is None
 
 
-# ---- Tico's opinion ------------------------------------------------------------------------------------------------
-@pytest.fixture(autouse=True)
-def threads(monkeypatch):
-    """Each opinion is worked out on its own thread, as in production: a commit hook runs inside the write it follows."""
-    STARTED.clear()
-
-    def spawn(work):
-        STARTED.append(threading.Thread(target=work))
-        STARTED[-1].start()
-
-    monkeypatch.setattr(F, "spawn", spawn)
-
-
-class Model:
-    def __init__(self):
-        self.prompts: list[str] = []
-        self.model = "acme-opinion-model"
-
-    def __call__(self, system, user):
-        self.prompts.append(user)
-        return GOOD
-
-
-def _opinion(api, item_id):
-    post(api, "flow/opinions", {"items": [item_id]}, token="ben-test")
-    for thread in STARTED:
-        thread.join(10)
-    return post(api, "flow/opinions", {"items": [item_id]}, token="ben-test")["opinions"][0]
-
-
-def test_the_opinion_reads_the_page_the_person_is_shown_and_a_new_version_is_a_new_ask(api, monkeypatch):
-    writer = Model()
-    monkeypatch.setattr(updates, "writer_for", lambda *a, **k: writer)
-    task_id, fid = _released(api)
-    item = _ask(api, task_id)["id"]
-    assert _opinion(api, item)["state"] == "ready"
-    assert len(writer.prompts) == 1
-    assert "The cart is kept after the tab closes" in writer.prompts[0]
-    assert "from an earlier stage, QA" in writer.prompts[0]
-    assert _opinion(api, item)["state"] == "ready" and len(writer.prompts) == 1, "held while the page is the same"
-    store = api.app.state.store
-    with store.transaction() as c:  # the task goes back to QA, gets a new QA page, and comes back
-        row = E.task(c, task_id)
-        E.move(c, task_id, "rel-qa", ANA, "One more check")
-        _, version = _page(c, store, "<h1>QA</h1><p>Second pass: the cart is kept for 30 days.</p>", fid=fid)
-        _attach(c, task_id, fid, version)
-        E.move(c, task_id, row["stage_id"], ANA, "QA is done again")
-    item = _ask(api, task_id)["id"]
-    assert _ask(api, task_id)["ask"]["earlier"]["version"] == 2
-    assert _opinion(api, item)["state"] == "ready"
-    assert len(writer.prompts) == 2 and "Second pass" in writer.prompts[-1]
-
-
-def test_a_page_with_its_own_audience_stays_out_of_the_shared_opinion(api, monkeypatch):
-    writer = Model()
-    monkeypatch.setattr(updates, "writer_for", lambda *a, **k: writer)
-    task_id, _ = _released(api, people=["ana", "ben"])
-    found = _ask(api, task_id)
-    assert found["ask"]["earlier"]["stage"] == "QA", "Ben may open it, so his screen shows it"
-    assert _opinion(api, found["id"])["state"] == "ready"
-    assert "The cart is kept" not in writer.prompts[0] and "earlier stage" not in writer.prompts[0]
-
-
 # ---- Features (the default Product pipeline from 0.6 to Nov 26) ----------------------------------------------------------------------------------
 def test_product_ok_release_approves_the_release_report_and_names_no_page(company):
     """A stage's requirement cannot name a page (`shows` is not one of its fields: pipeline_settings.REQUIREMENT_FIELDS).
@@ -252,14 +182,17 @@ def _listed(api):
 
 
 def test_a_new_version_of_the_earlier_page_ends_a_snooze_of_the_ok(api):
-    """The page the OK shows from an earlier stage is part of what it asks (flow_opinions.ask_refs): a person's snooze
+    """The page the OK shows from an earlier stage is part of what it asks (waiting_on.ask_version): a person's snooze
     of it (backend/inbox_marks.py) holds only while that page is the version they snoozed."""
     from datetime import datetime, timedelta, timezone
 
     task_id, fid = _released(api)
     item = _ask(api, task_id)["id"]
     until = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-    post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
+    inbox = get(api, "inbox?lane=tasks", token="ben-test")["items"]
+    mine = next(i for i in inbox if i["item_ref"] == "ask:" + item)
+    body = {"item_ref": mine["item_ref"], "state": "snoozed", "until": until, "expected_version": mine["item_version"]}
+    assert api.put("/api/v2/inbox/marks", json=body, headers=headers("ben-test")).status_code == 200
     assert item not in _listed(api)
     with api.app.state.store.transaction() as c:
         _, v2 = _page(c, api.app.state.store, "<p>QA, again: the cart is kept after a restart too.</p>", fid=fid)

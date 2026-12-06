@@ -1,6 +1,6 @@
 """What the hot writes keep out of the single writer. Every write in the server queues behind the one SQLite write lock
 (store.transaction, BEGIN IMMEDIATE), so a whole-list read under it stalls every other writer for as long as it runs:
-a batch commit's next line-up, a snooze's whole Needs you, a funded claim's allocations, an unchanged Brex page and a
+a snooze's whole Needs you, a funded claim's allocations, an unchanged Brex page and a
 statement file's parse and match each read in a snapshot before or after the write, never inside it.
 
 Each guard watches the real write lock (a wrapped store.transaction that knows, per thread, whether it is held, and a
@@ -17,17 +17,17 @@ from typing import Any
 
 import pytest
 
-from backend import batch as B
-from backend import views
+from backend import inbox_marks, views
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import brex_sync
 from backend.modules.finance.finance import statement_upload as SU
 from backend.modules.finance.finance.store import ledger as SL
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, headers, post
+from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.finance_brex import CASH, FakeBrex, brex_pass, card_txn, cash_txn, connect_brex
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, budget, finance_template, store
+from backend.tests.helpers.inbox_snooze import version_of
 from backend.tests.helpers.statement_scope import measuring, recorder
 
 __all__ = ["books", "finance_template", "store"]  # pytest fixtures
@@ -103,41 +103,6 @@ def spy(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, writer: Writer) 
     return calls
 
 
-def _bot_asks_ana(api: Any, title: str) -> None:
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", title, "Q4.", "bot:finance", lint=False)
-        H.task_ask(
-            c,
-            "bot:finance",
-            made["id"],
-            "human:ana",
-            "Spend $1,200?",
-            kind="ok",
-            shows=X.shown(c),
-            seen_version=made["version"],
-        )
-
-
-def test_a_batch_commit_reads_its_next_lineup_outside_the_write_lock(api, monkeypatch):
-    for n in range(4):
-        _bot_asks_ana(api, f"Run the spring ads {n}")
-    bid = post(api, "batch", {})["id"]
-    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "ok", "text": ""})
-    writer = Writer(api.app.state.store, monkeypatch)
-    candidates = spy(monkeypatch, B, "candidates", writer)
-    lineup = spy(monkeypatch, B, "lineup", writer)
-    with writer.measured():
-        done = post(api, f"batch/{bid}/commit", {}, key="commit-guard")
-    assert done["committed"] and writer.transactions >= 1
-    assert candidates and lineup, "the commit answers with its next line-up"
-    assert not any(candidates) and not any(lineup), (
-        "Write-lock discipline: POST /api/v2/batch/{id}/commit read batch.candidates or batch.lineup (all of Needs "
-        "you) inside store.transaction(). Read the next line-up in a snapshot after the durable write commits "
-        "(store.read_transaction() after deps.mutate), never inside the write: "
-        f"candidates held={candidates}, lineup held={lineup}"
-    )
-
-
 ANA, BEN = "human:ana", "human:ben"
 
 
@@ -154,17 +119,20 @@ def test_snoozing_one_ask_works_out_its_own_task_not_the_whole_needs_you_under_t
     item = _ask_ben(api, "Write the launch note")
     for n in range(3):  # other asks waiting on Ben, which a snooze of one need not work out
         _ask_ben(api, f"Plan the offsite {n}")
+    ref = inbox_marks.ref_of(item)
+    seen = version_of(api, ref, "ben-test")
     writer = Writer(api.app.state.store, monkeypatch)
     whole = spy(monkeypatch, views, "needs_shown", writer)
     until = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    body = {"item_ref": ref, "state": "snoozed", "until": until, "expected_version": seen}
     with writer.measured():
-        done = post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
-    assert done == {"id": item, "snoozed_until": until} and writer.transactions == 1
+        done = put(api, "inbox/marks", body, token="ben-test")
+    assert done["state"] == "snoozed" and writer.transactions == 1
     assert not any(whole), (
-        "Write-lock discipline: POST /api/v2/needs-you/snooze of one task ask built the whole Needs you "
+        "Write-lock discipline: PUT /api/v2/inbox/marks of one task ask built the whole Needs you "
         "(views.needs_shown) inside store.transaction(). Find the ask on its own task (inbox_marks._task_ask: "
-        "waiting_on.needs with `among` its one task); the whole list is only the fallback for a question or a "
-        f"row without a task. Calls under the lock: {whole}"
+        "waiting_on.needs with `among` its one task); the whole list is only the fallback for a row without a "
+        f"task. Calls under the lock: {whole}"
     )
     assert item not in [i["id"] for i in get(api, "needs-you", token="ben-test")["items"]]
 

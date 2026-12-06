@@ -2166,11 +2166,10 @@ def test_thread_post_attaches_files_already_in_tico(monkeypatch):
     [
         (["--reply-to", "m7"], {"in_reply_to": "m7"}),
         (["--to", "ops"], {"to": "ops"}),
-        (["--ask", "qmark:q1"], {"ask": "qmark:q1"}),
     ],
 )
-def test_task_comment_sends_a_reply_a_session_message_or_an_answer_in_one_comment(monkeypatch, flags, sent):
-    """`tico task comment --reply-to`, `--to` and `--ask` send `in_reply_to`, `to` and `ask` in the one comment write
+def test_task_comment_sends_a_reply_or_a_session_message_in_one_comment(monkeypatch, flags, sent):
+    """`tico task comment --reply-to` and `--to` send `in_reply_to` and `to` in the one comment write
     (POST /api/v2/tasks/{id}/comments), as the API and MCP take them: nothing else is posted."""
     from clients import remotecli
 

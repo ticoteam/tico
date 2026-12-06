@@ -392,7 +392,6 @@ KEEP = frozenset(
         "attempt_inputs",
         "attempt_notes",  # which notes lists a run was offered and what its prompt did with them
         "backup_verified_blobs",
-        "batches",
         "blob_locations",
         "blob_media",
         "blobs",
@@ -633,8 +632,6 @@ KEEP = frozenset(
         # kept with their tasks and messages.
         "monitor_checks",
         "monitor_pending",
-        # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
-        "ask_opinions",
         # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
         "inbox_marks",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
@@ -686,8 +683,6 @@ KEEP = frozenset(
         "message_mentions",
         "message_reactions",
         "message_revisions",
-        # A ❓ on a bot's chat message (backend/question_marks.py): kept with its message.
-        "question_marks",
         "sequences",
         # A task made from a setup draft and whether its person said Send (backend/setup_drafts.py).
         "setup_drafts",
@@ -964,7 +959,6 @@ def prune(c, days, keep_automations=False):
             "message_mentions",
             "message_reactions",
             "message_revisions",
-            "question_marks",
         ):
             if table in present:
                 delete(table, "message_id NOT IN (SELECT id FROM messages)")

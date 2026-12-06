@@ -561,10 +561,10 @@ def may_view(
 
 
 def _asked(conn: Any, person: str, tool_id: str, account_id: str) -> bool:
-    """An open "needs you" ask for this account's browser waits on `person` (backend/browser_commands.py open_ask)."""
+    """An open "needs you" ask for this account's browser waits on `person` (backend/browser_commands.py asks_person)."""
     module = _browser()
-    found = getattr(module, "open_ask", None) if module is not None else None
-    return bool(found and found(conn, f"browser:{tool_id}/{account_id}", person=person))
+    found = getattr(module, "asks_person", None) if module is not None else None
+    return bool(found and found(conn, f"browser:{tool_id}/{account_id}", person))
 
 
 _spent: dict[str, deque[float]] = {}

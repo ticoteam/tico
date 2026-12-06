@@ -23,7 +23,7 @@ Every spec follows the eight page rules in `.claude/skills/build-the-page/SKILL.
 
 ## First time at a company
 
-Read `knowledge/product.md` and, where the repository has it, `knowledge/spec-format.md`. If the **Specs** section exists, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico chat ask --to <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Specs** when they arrive.
+Read `knowledge/product.md` and, where the repository has it, `knowledge/spec-format.md`. If the **Specs** section exists, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico message send <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Specs** when they arrive.
 
 1. **Who OKs specs, and how do they read them?** Default: any person on the team, on a phone, in about a minute. So the line under the title says what they OK.
 2. **Does every spec need a section beyond the template's?** Default: no. Anything you name is saved in `knowledge/spec-format.md` and added to every spec as its own section.
@@ -64,7 +64,7 @@ Where a pile is empty, write `missing: <what>, <how to get it>` and carry that l
 
 Write the whole spec before asking anyone anything. Where you had to choose, write the choice as an **Assumed:** bullet under Scope, with why in the same line. The OK on the spec confirms every assumption the page shows, so a labelled assumption is a question answered without a meeting.
 
-Ask before publishing only when the answer changes what is built and falls under what the owner wants asked (question 5 above). Then ask once, on the task: numbered, each with your recommended answer worded so "yes" accepts it (`tico task ask <id> --to <person> "<questions>" --version N`). An open question holds the task until it is answered, so ask only these. Everything else goes in **Open questions** with who owes the answer and by when.
+Ask before publishing only when the answer changes what is built and falls under what the owner wants asked (question 5 above). Then ask once, on the task: numbered, each with your recommended answer worded so "yes" accepts it (`tico task comment <id> "@<person> <questions>"`). An open question holds the task until it is answered, so ask only these. Everything else goes in **Open questions** with who owes the answer and by when.
 
 ### 4. Walk the use cases
 

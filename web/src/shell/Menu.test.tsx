@@ -28,7 +28,6 @@ const PROPS: MenuProps = {
   company: { mark: 'F', name: 'Fernhill' },
   me: mate('me', 'Maya', 'person'),
   org: ORG,
-  counts: { flow: 8 },
 };
 // the pick's menu: this company, and you (Sign out stands for your rows)
 const PICK: Partial<MenuProps> = {
@@ -61,13 +60,11 @@ describe('Menu', () => {
     expect(within(nav).getByRole('link', { name: 'Engineering Manager' })).toBeTruthy();
   });
 
-  it('counts what waits on you on Tasks, where Needs you is on top: no Needs you row of its own', async () => {
+  it('has no Needs you row of its own: what waits on you is the Inbox', async () => {
     const nav = await show({ pipelines: [{ id: 'eng', name: 'Engineering', to: '/tasks/eng' }] });
     expect(within(nav).queryByRole('link', { name: /^Needs you/ })).toBeNull();
     const tasks = within(nav).getByRole('link', { name: /^Tasks/ });
     expect(tasks.getAttribute('href')).toBe('/tasks');
-    // the count beside the pipelines' chevron
-    expect(tasks.querySelector('.nav-flow')?.textContent).toBe('8');
     expect(tasks.querySelector('.nav-chev')).toBeTruthy();
     const rows = [...nav.querySelectorAll('.nav-items > .nav-item .nav-label')].map((x) => x.textContent);
     expect(rows).toEqual(['Inbox', 'Tasks', 'Alignment', 'Improve', 'Permissions', 'Limits', 'Rules', 'Calendar', 'Company', 'Library']);

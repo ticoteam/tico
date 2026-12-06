@@ -45,7 +45,6 @@ DELETE /api/v2/pins/{pid}
 DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}
 DELETE /api/v2/providers/gateway
 DELETE /api/v2/push/subscriptions
-DELETE /api/v2/questions/{mid}
 DELETE /api/v2/reach/lines/{line_id}
 DELETE /api/v2/skills/devices/{device_id}
 DELETE /api/v2/skills/installs/{iid}
@@ -57,7 +56,6 @@ DELETE /api/v2/tasks/{tid}/asks/{requirement_id}
 DELETE /api/v2/tasks/{tid}/links/{lid}/sync
 DELETE /api/v2/tasks/{tid}/links/{link_id}
 DELETE /api/v2/tasks/{tid}/matter/dates/{date_id}
-DELETE /api/v2/tasks/{tid}/questions
 DELETE /api/v2/threads/{thread_id}
 DELETE /api/v2/threads/{thread_id}/follow
 DELETE /api/v2/threads/{thread_id}/members/{actor:path}
@@ -159,11 +157,6 @@ POST /api/v2/automations/{aid}/delete
 POST /api/v2/automations/{aid}/held
 POST /api/v2/automations/{aid}/run
 POST /api/v2/automations/{aid}/versions/{n}/restore
-POST /api/v2/batch
-POST /api/v2/batch/{bid}/abandon
-POST /api/v2/batch/{bid}/commit
-POST /api/v2/batch/{bid}/next
-POST /api/v2/batch/{bid}/respond
 POST /api/v2/bots
 POST /api/v2/bots/register
 POST /api/v2/bots/{bot}/access
@@ -330,8 +323,6 @@ POST /api/v2/finance/connections
 POST /api/v2/finance/statements/preview
 POST /api/v2/finance/turn-off/acknowledge
 POST /api/v2/finance/turn-off/freeze-cards
-POST /api/v2/flow/opinions
-POST /api/v2/flow/ping
 POST /api/v2/gateway/data/{service}
 POST /api/v2/gateway/digest
 POST /api/v2/gateway/fetch
@@ -512,8 +503,6 @@ POST /api/v2/model-subscriptions/{sid}/usage-refresh
 POST /api/v2/modules/{module_id}
 POST /api/v2/monitors/{on}
 POST /api/v2/monitors/{on}/preview
-POST /api/v2/needs-you/snooze
-POST /api/v2/needs-you/unsnooze
 POST /api/v2/notes
 POST /api/v2/notes/{nid}/cancel
 POST /api/v2/oauth/register
@@ -560,8 +549,6 @@ POST /api/v2/proposals/{pid}/note
 POST /api/v2/providers/gateway/automatic
 POST /api/v2/providers/gateway/check
 POST /api/v2/push/subscriptions
-POST /api/v2/questions
-POST /api/v2/questions/{mid}/give
 POST /api/v2/reach/lines
 POST /api/v2/reach/lines/{line_id}
 POST /api/v2/release/now
@@ -724,7 +711,6 @@ POST /api/v2/tasks/{tid}/owner
 POST /api/v2/tasks/{tid}/pages
 POST /api/v2/tasks/{tid}/parent
 POST /api/v2/tasks/{tid}/publication-preview
-POST /api/v2/tasks/{tid}/questions
 POST /api/v2/tasks/{tid}/queue
 POST /api/v2/tasks/{tid}/readers
 POST /api/v2/tasks/{tid}/relations

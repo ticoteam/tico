@@ -170,7 +170,7 @@ function MoveAnyway({ held, onClose }: { held: Held; onClose: () => void }) {
 
 /* ---------------------------------------------------------------- For you and Snoozed */
 
-/** For you's left: snooze this row until tomorrow, for the person alone (an ask or ❓, or a row the server says may be
+/** For you's left: snooze this row until tomorrow, for the person alone (an ask, or a row the server says may be
     snoozed). None for a row that may not be. Its run answers true once saved (Tico's tracker drops the row then). */
 export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
   const id = row.request ? row.request.id : row.entry.id;

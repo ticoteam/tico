@@ -319,13 +319,13 @@ export function startDream(slug: string) {
   });
 }
 
-/** The answers, as one reply on the dream's task to its ❓ (`ask`): it clears that question and wakes the agent, which
-    dreams on. */
-export function answerDream(slug: string, task: string, text: string, ask?: string) {
+/** The answers, as one reply on the dream's task to its question (`reply_to`, the comment that @mentions the person):
+    it wakes the agent, which dreams on. */
+export function answerDream(slug: string, task: string, text: string, replyTo?: string) {
   return write({
     key: dreamQuery(slug).queryKey,
     optimistic: (cur: Dream | null | undefined) => (cur ? { ...cur, state: 'dreaming', questions: null } : cur),
-    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ...(ask && { ask }) } }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ...(replyTo && { in_reply_to: replyTo }) } }, { idempotencyKey }),
   });
 }
 
