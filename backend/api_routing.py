@@ -6,7 +6,10 @@
 - answers its handler's dicts and lists as orjson (backend/fast_json.py), while `route.endpoint` stays the handler;
 - adds display names to a stable v2 JSON answer (names.display_names) and renames `attempt_id` to `run_id`
   (names.run_names);
-- shares one person's identical reads (backend/shared_reads.py) and compresses the answer (backend/json_response.py).
+- shares one person's identical reads (backend/shared_reads.py) and compresses the answer (backend/json_response.py);
+- carries what the request guard (backend/request_guard.py) reads of it, declared on its handler with `guarded`: a
+  route open without sign-in, and a body larger than the 2 MB every other write may send. The guard runs before
+  routing and finds the route by its path and method; none of it reaches the v2 document.
 
 It holds no app and no store: each request reads them from `request.app` and `request.app.state.store`, so two apps
 built in one process (tests build many) never answer from each other's database. `create_app` sets it as the app's
@@ -23,7 +26,8 @@ Not backend/routing.py: that module decides which person takes routed work.
 
 import inspect
 from collections.abc import Callable
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.datastructures import DefaultPlaceholder
@@ -49,6 +53,67 @@ _OPTIONS = frozenset(
 )
 
 
+# What a route's handler says to the request guard, set by `guarded` and read by TicoRoute.
+_GUARD = "__tico_guard__"
+
+Handler = TypeVar("Handler", bound=Callable[..., Any])
+
+
+@dataclass(frozen=True)
+class BodyLimit:
+    """The most a write to the route may send, in bytes, over the guard's 2 MB.
+
+    size: the bytes, or (request, settings) -> bytes for a limit that depends on the request or the server.
+    roles: when given, only callers with one of these roles (`Identity.role`) get it; anyone else keeps 2 MB.
+    streamed: (request) -> True when the body goes to the route unread, each piece counted against the limit as the
+        route reads it (a file streamed to disk), rather than read whole by the guard first."""
+
+    size: int | Callable[[Request, Any], int]
+    roles: tuple[str, ...] = ()
+    streamed: Callable[[Request], bool] | None = None
+
+
+# A person's upload from the web app (a message's or a task's files and pictures, a meeting or customers' import), sent
+# as base64 in JSON. Anyone else (a bot, a runner) keeps 2 MB.
+PERSON_UPLOAD = BodyLimit(20_000_000, roles=("human", "owner"))
+# A document or Market import, which a bot may send for a person too.
+IMPORT = BodyLimit(20_000_000, roles=("human", "owner", "bot"))
+
+
+# public_auth: "all" answers before every check of the guard (no sign-in, no write checks, the route's own headers):
+# the route checks its own credential, or has nothing to protect. "sign_in" skips only the sign-in: the write checks
+# (origin, size) and the guard's response headers stand.
+PublicAuth = Literal["all", "sign_in"]
+
+
+@dataclass(frozen=True)
+class Guard:
+    public_auth: PublicAuth | None = None
+    body_limit: BodyLimit | None = None
+
+
+def guarded(
+    *, public_auth: PublicAuth | None = None, body_limit: BodyLimit | None = None
+) -> Callable[[Handler], Handler]:
+    """Declare on a route's handler what the request guard does differently for it; put it under the route decorator:
+
+        @router.post("/api/v2/team/icon")
+        @api_routing.guarded(body_limit=api_routing.BodyLimit(1024 * 1024))
+        def set_icon(...): ...
+
+    It holds for every route the handler is declared on, at that route's own path and methods."""
+    if public_auth not in (None, "all", "sign_in"):
+        raise ValueError(f"public_auth is 'all' or 'sign_in', not {public_auth!r}")
+    if public_auth is None and body_limit is None:
+        raise ValueError("guarded() declares a public_auth or a body_limit")
+
+    def mark(handler: Handler) -> Handler:
+        setattr(handler, _GUARD, Guard(public_auth, body_limit))
+        return handler
+
+    return mark
+
+
 class TicoRoute(APIRoute):
     def __init__(self, path: str, endpoint: Callable[..., Any], **options: Any) -> None:
         # FastAPI calls the handler it was given; the JSON it answers is encoded by orjson (backend/fast_json.py).
@@ -61,6 +126,8 @@ class TicoRoute(APIRoute):
             path, fast_json.answering_json(endpoint, options.get("status_code")) if plain else endpoint, **options
         )
         self.endpoint = endpoint
+        # Read from the handler, so `include` carries it onto the app's own route with the handler.
+        self.guard: Guard | None = getattr(endpoint, _GUARD, None)
 
     def get_route_handler(self) -> Callable[[Request], Any]:
         handler = super().get_route_handler()

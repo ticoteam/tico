@@ -210,7 +210,7 @@ def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
         media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if rest not in sandbox_files(root):
             return file_reply(request, path, media_type, IMMUTABLE if hashed else None)
-        # Sent past the app's own middleware headers (backend/app.py request_guard), so it sets its own.
+        # Sent past the app's own middleware headers (backend/request_guard.py), so it sets its own.
         reply = file_reply(request, path, media_type, IMMUTABLE if hashed else "no-cache")
         reply.headers["X-Content-Type-Options"] = "nosniff"
         reply.headers["Referrer-Policy"] = "no-referrer"

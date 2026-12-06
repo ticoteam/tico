@@ -3,7 +3,8 @@
 Verifies:
 1. `route_inventory.txt` lists exactly the mutating `/api/v2/` routes on `app.routes`: a new route fails until it is
    added (after deciding its surfaces in `route_policy`), and a deleted route fails until it is removed.
-2. No catch-all wildcard in `ROUTE_POLICIES`; unknown leaves fail closed on Agent Ops and Tico Support (app).
+2. No catch-all wildcard in `ROUTE_POLICIES`, and no entry for a route the app does not have; unknown leaves fail
+   closed on Agent Ops and Tico Support (app).
 3. Zero drift across `agent_ops_act`, `assistant`, `settings_catalog` / `settings_entries`, `tools_delegation`, and
    `support_access`.
 4. Dynamic route body refiners behave consistently across all surfaces, and the routes promoted from the old
@@ -11,6 +12,8 @@ Verifies:
 """
 
 import re
+import re._constants as sre_constants
+import re._parser as sre_parser
 from pathlib import Path
 
 from fastapi.routing import APIRoute
@@ -63,6 +66,59 @@ def test_no_catchall_or_suffix_wildcards_in_route_policy():
         assert entry.pattern not in forbidden, f"Catch-all pattern forbidden: {entry}"
         assert ".*" not in entry.pattern, f"Suffix/embedded `.*` wildcard forbidden in ROUTE_POLICIES: {entry}"
         assert not entry.pattern.endswith("(?:/.*)?"), f"Suffix wildcard forbidden: {entry}"
+
+
+def _spellings(items) -> list[str]:
+    """Every path a policy pattern's alternatives spell (Python's own parse of it), with `x` for a free segment: one
+    path per branch and per optional part present or absent."""
+    c = sre_constants
+    out = [""]
+    for op, av in items:
+        if op is c.LITERAL:
+            options = [chr(av)]
+        elif op in (c.NOT_LITERAL, c.ANY):
+            options = ["x"]
+        elif op is c.IN:
+            first = av[0]
+            options = ["x" if first[0] is c.NEGATE else chr(first[1][0] if first[0] is c.RANGE else first[1])]
+        elif op is c.BRANCH:
+            options = [spelled for branch in av[1] for spelled in _spellings(branch)]
+        elif op is c.SUBPATTERN:
+            options = _spellings(av[-1])
+        elif op in (c.MAX_REPEAT, c.MIN_REPEAT):
+            low, _, item = av
+            options = ([""] if low == 0 else []) + [spelled * max(low, 1) for spelled in _spellings(item)]
+        else:
+            raise AssertionError(f"no spelling for {op} in a route policy pattern")
+        out = [head + tail for head in out for tail in options]
+    return out
+
+
+# Paths a policy names that are not routes: a Confirm card of several writes is proposed and never called
+# (assistant.BATCH_PATH).
+NOT_ROUTES = {"assistant/batch"}
+
+
+def test_every_route_policy_names_a_live_route(api):
+    """Zero drift the other way: each branch of each ROUTE_POLICIES entry reaches a route the app has, with its method,
+    so an entry outlives no route it was written for (`POST /updates/{id}/reply` did)."""
+    live = [
+        (method, _template_regex(route.path))
+        for route in api.app.routes
+        if isinstance(route, APIRoute) and route.path.startswith(route_policy.API)
+        for method in route.methods or ()
+    ]
+    dead = [
+        f"{entry.method or 'any method'} {spelled}"
+        for entry in route_policy.ROUTE_POLICIES
+        if entry.pattern not in NOT_ROUTES
+        for spelled in _spellings(sre_parser.parse(entry.pattern))
+        if not any(
+            (entry.method is None or entry.method == method) and template.fullmatch(route_policy.API + spelled)
+            for method, template in live
+        )
+    ]
+    assert not dead, "ROUTE_POLICIES entries no route answers:\n" + "\n".join(dead)
 
 
 def test_unknown_leaves_and_methods_fail_closed():

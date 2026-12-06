@@ -2301,6 +2301,7 @@ def make_page_status(request: Request, tid: str, deps: Injected):
 # Files and pictures in a person's own Assistant chat (the Ask panel, the Assistant page), stored on the message like
 # any bot chat's, in their room's conversation.
 @router.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def assistant_upload(request: Request, deps: Injected):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)

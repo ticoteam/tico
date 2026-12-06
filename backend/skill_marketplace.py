@@ -272,6 +272,7 @@ def skills_plugin_zip(request: Request, deps: Injected, name: str, sha: str):
 
 
 @router.get(HELPER_PATH)
+@api_routing.guarded(public_auth="all")
 def skills_helper(deps: Injected):
     """Source available and holds no secret: the first thing a person's computer downloads, before any token."""
     settings = deps.settings

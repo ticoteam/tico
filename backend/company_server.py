@@ -4,7 +4,7 @@ An owner or admin, signed in directly (the same rule as Inbox's company link, ba
 pastes a one-time server code from the portal. Preview asks HQ which company the code is for and spends nothing.
 Connect makes a one-time proof, keeps only its digest here for PENDING_S, and sends the proof to HQ with this server's
 public address, install id (backend/census.py) and version. HQ fetches `GET <public address>/api/v2/company-connection/
-proof`, the one route here with no sign-in (backend/app.py `request_guard`), which answers the digest only while a
+proof`, the one route here with no sign-in (backend/request_guard.py), which answers the digest only while a
 connect is pending. On a match HQ answers with the company and a server key (`tsk_...`). A server with no https public
 address (the local install, `http://127.0.0.1:8765`) sends `public_url: null`: HQ skips the proof, links it on the code
 alone and shows it as a local server, with no address.
@@ -555,6 +555,7 @@ router = api_routing.router()
 
 
 @router.get(PROOF_PATH)
+@api_routing.guarded(public_auth="all")
 async def company_connection_proof():
     """HQ's check that it is talking to the server at this address. No sign-in: it answers only a digest, and only
     while a connect is pending."""

@@ -559,7 +559,7 @@ def setup_code(request):
 
 def exempt(request):
     """The only requests that pass the sign-in guard without a session: the setup script, and the key upload and its
-    keep check when they carry a setup code. Exact method and path, nothing broader (backend/app.py)."""
+    keep check when they carry a setup code. Exact method and path, nothing broader (backend/request_guard.py)."""
     path, method = request.url.path, request.method
     if path == SETUP_PATH:
         return method == "GET"

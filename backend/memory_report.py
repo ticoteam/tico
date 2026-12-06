@@ -18,6 +18,7 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/bots/{bot}/memory/report")
+@api_routing.guarded(body_limit=api_routing.BodyLimit(MAX_REPORT_BYTES, roles=("runner",)))
 def report(request: Request, bot: str):
     """Accept and drop a runner's memory report."""
     if request.state.identity.role != "runner":

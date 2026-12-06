@@ -2509,6 +2509,7 @@ def insight_apply(request: Request, deps: Injected, insight_id: str, body: M.Mar
 
 
 @router.post("/api/v2/market/import")
+@api_routing.guarded(body_limit=api_routing.IMPORT)
 def market_import(request: Request, deps: Injected, body: M.MarketImport):
     mutate = deps.mutate
     who = request.state.identity

@@ -196,6 +196,7 @@ router = api_routing.router()
 
 
 @router.post(PATH)
+@api_routing.guarded(public_auth="all")
 def setup_handoff(request: Request, response: Response, body: M.SetupHandoff, deps: Injected) -> dict[str, Any]:
     """Trade the one-time setup secret for the owner's personal token. No sign-in: the secret is the credential."""
     store: Any = deps.store

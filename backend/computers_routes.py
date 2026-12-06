@@ -39,6 +39,7 @@ def issue_enrollment(request: Request, deps: Injected, body: M.EnrollmentRequest
 
 
 @router.post("/api/v2/runners/enroll")
+@api_routing.guarded(public_auth="sign_in")
 def enroll(request: Request, body: M.Enrollment):
     execution: Execution = request.app.state.execution
     return execution.enroll(body)

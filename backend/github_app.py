@@ -316,7 +316,7 @@ def account_word(row):
 INSTALL_PATH = "/api/v2/github/app/install"
 # GitHub's redirect after the owner clicks Create on the App's manifest page. The browser of that redirect may hold no
 # owner session (the agent holds the API token), so the route is reachable without one: it parks the code and the owner's
-# agent finishes the setup (`finish`). The middleware lets it through without a session (backend/app.py request_guard).
+# agent finishes the setup (`finish`). The middleware lets it through without a session (backend/request_guard.py).
 CALLBACK_PATH = "/api/v2/github/app/callback"
 FINISH_PATH = "/api/v2/github/app/finish"
 # The v2 refusal of every connect route but GitHub's own returns: only the Owner connects GitHub (`owner`).

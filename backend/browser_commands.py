@@ -1254,6 +1254,8 @@ router = api_routing.router()
 
 # ------------------------------------------------------------------------------------------------ a bot's verbs
 @router.post("/api/v2/browser/commands")
+# A website tool's upload, 10 MB in base64.
+@api_routing.guarded(body_limit=api_routing.BodyLimit(14_200_000))
 async def browser_command(request: Request, body: BrowserCommand, deps: Injected) -> Any:
     """One verb on a website tool's browser for the bot in this turn (integrations/website.md)."""
     store = deps.store
@@ -1572,6 +1574,8 @@ async def runner_browser_report(request: Request, cid: str, body: BrowserReport,
 
 
 @router.post("/api/v2/runner-browser-commands/{cid}/file")
+# A website tool's download, from the computer.
+@api_routing.guarded(body_limit=api_routing.BodyLimit(20_100_000))
 async def runner_browser_file(request: Request, cid: str, deps: Injected, name: str = "download") -> Any:
     """A download's bytes, sent before its report (at most MAX_FILE bytes)."""
     cmd = _delivered(request, cid)

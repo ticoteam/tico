@@ -66,6 +66,7 @@ router = api_routing.router()
 
 
 @router.get("/api/v2/team/icon")
+@api_routing.guarded(public_auth="all")
 def get_icon(request: Request, deps: Injected):
     store: Any = deps.store
     storage = request.app.state.blobs
@@ -83,6 +84,7 @@ def get_icon(request: Request, deps: Injected):
 
 
 @router.post("/api/v2/team/icon")
+@api_routing.guarded(body_limit=api_routing.BodyLimit(1024 * 1024))
 async def set_icon(request: Request, deps: Injected):
     store: Any = deps.store
     storage = request.app.state.blobs
