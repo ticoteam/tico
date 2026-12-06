@@ -272,7 +272,7 @@ jobs:
         # handed to the Release Owner, who fixes it at its cause the same day or deletes it. Python legs check remaining
         # failures on the base after the retry.
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" "$RUNNER_TEMP/venv/bin/python" scripts/pr_checks.py run --retry "$SUITE"
-      - if: always() && (startsWith(matrix.suite, 'python-') || startsWith(matrix.suite, 'browser-') || matrix.suite == 'contracts' || matrix.suite == 'conformance')
+      - if: always() && (startsWith(matrix.suite, 'python-') || startsWith(matrix.suite, 'browser-') || startsWith(matrix.suite, 'contracts') || startsWith(matrix.suite, 'conformance'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-${{ matrix.suite }}

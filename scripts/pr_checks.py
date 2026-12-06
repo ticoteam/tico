@@ -1771,12 +1771,14 @@ def queue_jobs(changed):
 # The web app's jobs (pr-checks.yml web-build, web-lint and web-tests) start a VM only when a change can break them.
 # web-build (its types, with the routes and API types it generates, its build and bundle budget) and web-lint (eslint
 # reads the generated types) run for a change under web/, for one to what makes the v2 API document its types come
-# from (WEB_API_INPUTS, shapes_the_api, or a backend module that declares a model: API_SHAPES), and for a change to the
-# checks themselves. web-tests (vitest) runs for a change under web/ only: the tests import no generated file at run time
+# from (WEB_API_INPUTS, shapes_the_api, or a backend module that declares a model on either side of the change:
+# API_SHAPES), and for a change to the checks themselves. web-tests (vitest) runs for a change under web/ and for a
+# file outside it that a web test reads by path (web_test_reads): the tests import no generated file at run time
 # (schema.d.ts is types; routeTree.gen.ts is generated in the job). A pull request runs the tests related to the files it
-# changed (`vitest related`) when each is a source file under web/src/ outside its test setup; anything else (a config,
-# a package, the setup, a gone file) and every queue group run the whole suite. Either way across WEB_TEST_SHARDS VMs.
-# A diff that could not be read runs everything.
+# changed (`vitest related`, which follows imports only) when each is a script under web/src/ outside its test setup,
+# plus the tests that read a changed outside file; anything else (a stylesheet or other file a test reads by path, a
+# config, a package, the setup, a gone file) and every queue group run the whole suite. Either way across
+# WEB_TEST_SHARDS VMs. A diff that could not be read runs everything.
 WEB_API_INPUTS = (
     "backend/api_contract.py",
     "backend/api_routing.py",
@@ -1793,10 +1795,45 @@ API_SHAPES = re.compile(r"\*\*api_v2\(|\bBaseModel\b|\bpydantic\b|\bresponse_mod
 CHECKS_THEMSELVES = (PR_WORKFLOW, "scripts/pr_checks.py")
 WEB_TEST_SHARDS = 6
 WEB_SETUP = "web/src/test/"  # vitest's setupFiles: every test runs it
+WEB_SCRIPTS = (".ts", ".tsx", ".js", ".jsx")  # what `vitest related` follows; a file a test reads by path is not
+# A relative path literal in a web test: every test that reads a file resolves one against its own module
+# (`new URL('../../../backend/events.py', here)`); a template literal with a placeholder is not a path.
+WEB_RELATIVE = re.compile(r"""['"`](\.\.?/[^'"`\s$]*)['"`]""")
 
 
-def builds_the_web(name, root=ROOT):
-    """True for a file the web app's types, lint or build read: under web/, or one the API document is made from."""
+def web_test_reads(root=ROOT):
+    """{path outside web/ that a web test reads, ending in / for a folder it lists: the tests that read it}."""
+    reads = defaultdict(set)
+    for test in sorted((root / "web/src").rglob("*.test.*")):
+        name = test.relative_to(root).as_posix()
+        for literal in WEB_RELATIVE.findall(test.read_text(errors="replace")):
+            path = os.path.normpath(os.path.join(os.path.dirname(name), literal.split("?")[0])).replace(os.sep, "/")
+            if not path.startswith(("web/", "../")) and path not in (".", "web"):
+                reads[path + "/" if literal.endswith("/") else path].add(name)
+    return reads
+
+
+def text_at(rev, name, root=ROOT):
+    """`name`'s text at `rev`: "" when rev has no such file, None when git cannot read it. On a blob-less clone git
+    fetches the one blob."""
+    try:
+        listed = subprocess.run(
+            ["git", "ls-tree", "--name-only", rev, "--", name], cwd=root, capture_output=True, check=False
+        )
+        if listed.returncode:
+            return None
+        if not listed.stdout.strip():
+            return ""
+        shown = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=root, capture_output=True, check=False)
+    except OSError:
+        return None
+    return None if shown.returncode else shown.stdout.decode(errors="replace")
+
+
+def builds_the_web(name, root=ROOT, before=None):
+    """True for a file the web app's types, lint or build read: under web/, or one the API document is made from.
+    `before`: the revision the change starts from, so a change that removes a file's last declaration counts; "" when
+    git could not name it, None when there is no base (the file as it is now decides)."""
     if name.startswith("web/") or name in WEB_API_INPUTS or name in CHECKS_THEMSELVES:
         return True
     if name.startswith(("backend/api_answers/", "backend/api_schemas/")) or shapes_the_api(name, root):
@@ -1804,32 +1841,61 @@ def builds_the_web(name, root=ROOT):
     if not (name.startswith("backend/") and name.endswith(".py")) or "/tests/" in name:
         return False
     try:
-        return bool(API_SHAPES.search((root / name).read_text(errors="replace")))
+        if API_SHAPES.search((root / name).read_text(errors="replace")):
+            return True
     except OSError:
         return True  # gone: what declared a route or model may have gone with it
+    if before is None:
+        return False
+    old = text_at(before, name, root) if before else None
+    return old is None or bool(API_SHAPES.search(old))
 
 
-def web_plan(changed, event, root=ROOT):
+def web_plan(changed, event, base=None, head="HEAD", root=ROOT):
     """{build: run web-build and web-lint, tests: "none" | "related" | "full", related: the files under web/ a related
-    run starts from, shards: web-tests' matrix}."""
+    run starts from, shards: web-tests' matrix}. `base` and `head` bound the change, as for changed_files."""
     shards = [f"{k}/{WEB_TEST_SHARDS}" for k in range(1, WEB_TEST_SHARDS + 1)]
     if not changed:
         return {"build": True, "tests": "full", "related": [], "shards": shards}
+    before = None
+    if base:
+        found = subprocess.run(["git", "merge-base", base, head], cwd=root, capture_output=True, text=True, check=False)
+        before = found.stdout.strip() if found.returncode == 0 else ""
+
+    def build():
+        return any(builds_the_web(name, root, before) for name in changed)
+
     web = [name for name in changed if name.startswith("web/")]
     themselves = bool(set(CHECKS_THEMSELVES) & set(changed))
-    if not web and not themselves:
-        build = any(builds_the_web(name, root) for name in changed)
-        return {"build": build, "tests": "none", "related": [], "shards": shards}
-    sources = [n for n in web if n.startswith("web/src/") and not n.startswith(WEB_SETUP) and (root / n).is_file()]
-    if event != "pull_request" or themselves or len(sources) != len(web):
-        return {"build": True, "tests": "full", "related": [], "shards": shards}
-    return {"build": True, "tests": "related", "related": [n.removeprefix("web/") for n in web], "shards": shards}
+    reads = web_test_reads(root)
+    readers = sorted(
+        {
+            test
+            for name in changed
+            if not name.startswith("web/")
+            for path, tests in reads.items()
+            if name == path or (path.endswith("/") and name.startswith(path))
+            for test in tests
+        }
+    )
+    if not web and not themselves and not readers:
+        return {"build": build(), "tests": "none", "related": [], "shards": shards}
+    scripts = [
+        n
+        for n in web
+        if n.startswith("web/src/") and n.endswith(WEB_SCRIPTS) and not n.startswith(WEB_SETUP) and (root / n).is_file()
+    ]
+    if event != "pull_request" or themselves or len(scripts) != len(web):
+        return {"build": build(), "tests": "full", "related": [], "shards": shards}
+    related = [n.removeprefix("web/") for n in sorted({*web, *readers})]
+    return {"build": build(), "tests": "related", "related": related, "shards": shards}
 
 
 # The formal gate (pr-checks.yml formal, scripts/check_formal.py) runs for what the local gate runs it for
 # (scripts/check.sh formal_inputs, kept equal to FORMAL_INPUTS by a test), and wider, since it is the only place the
-# models run: the folders the traced web modules import from, the runner's source, a selection that reaches a traced
-# backend harness (FORMAL_TRACE) through any chain, and the checks themselves. A diff that could not be read runs it.
+# models run: the folders the traced web modules import from, the runner's source, pytest.ini (check_formal.py's pytest
+# runs inherit its options, so it can deselect a trace test), a selection that reaches a traced backend harness
+# (FORMAL_TRACE) through any chain, and the checks themselves. A diff that could not be read runs it.
 FORMAL_INPUTS = (
     r"^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|"
     r"^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|"
@@ -1838,7 +1904,7 @@ FORMAL_INPUTS = (
 )
 FORMAL_WIDER = re.compile(
     r"^web/src/(api|conversation|data|desktop|lib|live|features/calls)/|^web/package(-lock)?\.json$|"
-    r"^runner-rs/(src/|Cargo\.(toml|lock)$)"
+    r"^runner-rs/(src/|Cargo\.(toml|lock)$)|^pytest\.ini$"
 )
 FORMAL_TRACE = re.compile(r"^backend/tests/test_formal_[a-z_]+_trace\.py$")
 
@@ -2288,7 +2354,7 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         "changed": changed,
         "coverage": coverage,
         "queue_jobs": queue_jobs(changed),
-        "web": web_plan(changed, event),
+        "web": web_plan(changed, event, base=base, head=head),
         "formal": formal,
         "matrix": {"include": jobs},
         "estimated_seconds": loads,

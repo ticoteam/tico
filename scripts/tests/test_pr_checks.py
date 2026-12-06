@@ -1909,6 +1909,21 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
     source(tmp_path, "web/src/kit/Button.test.tsx", "test('b', () => {});\n")
     source(tmp_path, "web/src/test/setup.ts", "\n")
     source(tmp_path, "web/vite.config.ts", "\n")
+    source(tmp_path, "web/src/styles/parts.css", ".a {}\n")
+    source(tmp_path, "web/src/kit/sizes.json", "{}\n")
+    # Tests that read files by path, as the web app's do: a file outside web/, a folder they list, a stylesheet.
+    source(tmp_path, "backend/events.py", "TOPICS = ()\n")
+    source(tmp_path, "templates/catalog/ana/card.yaml", "name: Ana\n")
+    here = "const here = import.meta.url;\n"
+    source(
+        tmp_path,
+        "web/src/live/topics.test.ts",
+        here + "fs.readFileSync(new URL('../../../backend/events.py', here));\n",
+    )
+    source(
+        tmp_path, "web/src/team/Chat.test.tsx", here + "const catalog = new URL('../../../templates/catalog/', here);\n"
+    )
+    source(tmp_path, "web/src/motion/flight.test.ts", here + "fs.readFileSync(new URL('../styles/parts.css', here));\n")
 
     def web(changed, event="pull_request"):
         plan = checks.web_plan(changed, event, root=tmp_path)
@@ -1930,13 +1945,29 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
         "backend/gone_routes_module.py",
     ):
         assert web([name]) == (True, "none", []), name
+    # A file outside web/ that a test reads by path runs that test on a pull request (vitest related runs a test file
+    # it is given) and the whole suite in a queue group.
+    assert checks.web_test_reads(tmp_path) == {
+        "backend/events.py": {"web/src/live/topics.test.ts"},
+        "templates/catalog/": {"web/src/team/Chat.test.tsx"},
+    }
+    assert web(["backend/events.py"]) == (False, "related", ["src/live/topics.test.ts"])
+    assert web(["templates/catalog/ana/card.yaml", "web/src/kit/Button.tsx"]) == (
+        True,
+        "related",
+        ["src/kit/Button.tsx", "src/team/Chat.test.tsx"],
+    )
+    assert web(["backend/events.py"], "merge_group") == (False, "full", [])
     assert web(["web/src/kit/Button.tsx", "web/src/kit/Button.test.tsx"]) == (
         True,
         "related",
-        ["src/kit/Button.tsx", "src/kit/Button.test.tsx"],
+        ["src/kit/Button.test.tsx", "src/kit/Button.tsx"],
     )
     for changed in (
         ["web/src/kit/Button.tsx", "web/vite.config.ts"],
+        # vitest related follows imports, and tests read stylesheets and data by path: it would select none of them.
+        ["web/src/styles/parts.css"],
+        ["web/src/kit/Button.tsx", "web/src/kit/sizes.json"],
         ["web/src/test/setup.ts"],
         ["web/package-lock.json"],
         ["web/src/kit/Gone.tsx"],
@@ -1947,6 +1978,78 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
     ):
         assert web(changed) == (True, "full", []), changed
     assert web(["web/src/kit/Button.tsx"], "merge_group") == (True, "full", [])
+
+
+def test_a_change_that_removes_a_files_last_api_declaration_still_builds_the_web(tmp_path):
+    """The web app still calls the operation a removed declaration made, so the side the change starts from counts too;
+    a base git cannot read builds it."""
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    source(tmp_path, "backend/why_here.py", "@app.get('/x', **api_v2('x', 'x', 'x', 'x'))\ndef x(): pass\n")
+    source(tmp_path, "backend/engine.py", "def run(): pass\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    source(tmp_path, "backend/why_here.py", "def x(): pass\n")
+    source(tmp_path, "backend/engine.py", "def run(): return 1\n")
+    source(tmp_path, "backend/new_plain.py", "VALUE = 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "head")
+
+    def build(changed, base=base):
+        return checks.web_plan(changed, "pull_request", base=base, head="HEAD", root=tmp_path)["build"]
+
+    assert build(["backend/why_here.py"])
+    assert not build(["backend/engine.py"]) and not build(["backend/new_plain.py"])  # new: no side declares
+    assert checks.text_at(base, "backend/new_plain.py", tmp_path) == ""
+    assert build(["backend/engine.py"], base="no-such-revision")
+
+
+def test_every_file_a_web_test_reads_by_path_outside_web_starts_the_tests_that_read_it():
+    """web_test_reads finds a read by its relative literal. Each web test's fs call takes a form it sees: a literal or a
+    literal list resolved against the test's module, or a URL built on a folder literal."""
+    reads = checks.web_test_reads()
+    for path, test in (
+        ("backend/events.py", "web/src/live/topics.contract.test.ts"),
+        ("backend/page-kit/1.js", "web/src/conversation/pageKit.test.ts"),
+        ("templates/catalog/", "web/src/features/team/TeammateChat.test.tsx"),
+        ("backend/tests/fixtures/mention_ranking.json", "web/src/conversation/mentions.test.ts"),
+        ("backend/health.py", "web/src/features/settings/fixes.contract.test.ts"),
+        ("backend/company_billing.py", "web/src/features/settings/fixes.contract.test.ts"),
+    ):
+        assert test in reads[path], path
+    assert all((ROOT / path).exists() for path in reads), "a web test reads a path that is gone"
+    base = r"(?:here|import\.meta\.url)"
+    for test in sorted((ROOT / "web/src").rglob("*.test.*")):
+        text = test.read_text()
+        name = test.relative_to(ROOT).as_posix()
+        assert not re.search(r"path\.(join|resolve)|process\.cwd\(|__dirname|fileURLToPath", text), name
+        assert not re.search(r"(?<!fs\.)\b(readFileSync|readdirSync|existsSync|statSync)\((?!\w+: )", text), name
+        for line in (line for line in text.splitlines() if re.search(r"\bfs\.\w+\(", line)):
+            arg = re.search(r"\bfs\.\w+\((.*)", line).group(1)
+            folders = re.findall(rf"const (\w+) = new URL\('[^']+/', {base}\)", text)
+            item = re.search(r"\[\s*'[^']+'(?:,\s*'[^']+')*\s*\]\.map\(\((\w+)\) =>", line)
+            assert (
+                re.match(rf"new URL\('[^']+', {base}\)", arg)
+                or (item and arg.startswith(f"new URL({item.group(1)}, "))
+                or any(re.match(rf"(new URL\(`[^`]*`, )?{folder}\b", arg) for folder in folders)
+            ), f"{name}: {line.strip()}"
+
+
+def test_every_suite_with_results_uploads_them_split_contracts_lanes_included():
+    """diff_coverage.py and the timings read results-<suite>: a contracts lane split at the target is contracts-1, -2."""
+    steps = workflow_jobs()["jobs"]["tests"]["steps"]
+    upload = next(step for step in steps if (step.get("with") or {}).get("name") == "results-${{ matrix.suite }}")
+    prefixes = re.findall(r"startsWith\(matrix\.suite, '([^']+)'\)", upload["if"])
+    assert "==" not in upload["if"] and upload["if"].startswith("always() && (")
+    for suite in ("python-1", "browser-1", "contracts", "contracts-1", "contracts-2", "conformance"):
+        assert any(suite.startswith(prefix) for prefix in prefixes), suite
+    assert not any("selection".startswith(prefix) for prefix in prefixes)
 
 
 def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_the_whole_suite(tmp_path):
@@ -1983,6 +2086,7 @@ def test_the_formal_gate_runs_for_its_inputs_a_selection_reaching_a_traced_harne
         "runner-rs/src/keeper.rs",
         "runner-rs/src/updater.rs",
         "runner-rs/Cargo.lock",
+        "pytest.ini",  # check_formal.py's pytest runs inherit its options
         checks.PR_WORKFLOW,
         "scripts/pr_checks.py",
     ):

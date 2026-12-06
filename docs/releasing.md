@@ -481,8 +481,10 @@ checks on that merge commit, and moves main only when they pass.
   job a queue group runs under the same conditions (the Caddy image, Rust lint, and the desktop app
   when the change reaches them), on each push, so a failure shows before the change is enqueued.
   The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
-  lint and tests run for a change under `web/` or to what the API types come from, the vitest tests related to the
-  changed web files (`vitest related`) across six VMs, and the formal gate for a change it reads
+  lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
+  for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
+  changed scripts and those readers (`vitest related`) across six VMs, or the whole suite when a stylesheet, data file
+  or config changed, since vitest follows imports only; and the formal gate for a change it reads
   (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection is the **test collection** job,
   beside the tests. The timing receipt, flake artifact and merge commit checks are queue-only. Every leg finishes, so
   one run reports every failure. A fork's pull request runs none of them.
@@ -491,7 +493,7 @@ checks on that merge commit, and moves main only when they pass.
   not reach starts no VM. The group's base is the head of the group ahead of it, so it selects from its own pull
   request's change. Its tests pack toward 38 test VMs at most (`NARROW`, and `CEILING` in
   `scripts/pr_checks.py`), each planned at the 150-second job target including setup; the organisation allows 500 concurrent hosted jobs, so a larger selection takes more VMs, up to `TICO_CI_MAX_JOBS`.
-  It runs the whole vitest suite when a web file changed. A failed leg cancels the group's run, so `checks` fails within
+  It runs the whole vitest suite when a web file, or a file a web test reads, changed. A failed leg cancels the group's run, so `checks` fails within
   minutes.
 - **Flaky tests**. PR checks and queue groups retry up to five failed tests per Python leg once
   (`scripts/pr_checks.py run --retry`). When all pass on retry, the leg passes and logs each flake. A Python leg also
