@@ -60,6 +60,8 @@ CUTOVER_PREREQUISITES = {
     "20261124054917_question_marks_cleared_message": ("20261117033356_question_marks.sql",),
     # Needs you's indexes, one on question_marks: the same.
     "20261201155248_needs_you_perf_indexes": ("20261117033356_question_marks.sql",),
+    # Remove the retired order table even when migrations are replayed newest first.
+    "20261206030240_drop_needs_you_orders": ("20261123211250_create_needs_you_orders.sql",),
     # `bot_file_versions` columns in one order whichever runs first: preview_html_blob_ids adds its column before this.
     "20261125055503_page_kit": ("20261124213459_preview_html_blob_ids.sql",),
     # The same for page_apps' `app` column: after page_kit's (which brings preview_html_blob_ids' before its own).
@@ -112,6 +114,10 @@ CUTOVER_PREREQUISITES = {
     ),
     # Drops old_questions: on a company at the floor, run newest first, no_structured_questions creates it first so it is dropped after.
     "20261206043301_drop_old_questions": ("20261117094959_no_structured_questions.py",),
+    # Keep the docs columns in the same order when the Starred flag runs first.
+    "20261205071537_docs_starred": ("20261120012852_docs_search_parse.sql",),
+    # The Starred tag seed uses the kind column added by risks_and_matters.
+    "20261205181910_starred_tag": ("20261119025516_risks_and_matters.py",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

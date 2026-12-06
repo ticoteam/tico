@@ -176,15 +176,19 @@ def test_task_caps_a_cap_set_a_bots_own_ask_and_a_removal_answer_their_declared_
 
 
 def test_the_labels_list_and_the_changelog_answer_their_declared_shape(api, call):
-    api.post("/api/v2/tags", json={"key": "launch", "label": "Launch"}, headers=headers())
+    created = api.post("/api/v2/tags", json={"key": "launch", "label": "Launch"}, headers=headers())
+    assert created.status_code == 200, created.text
     tags = call(
         "listTags",
         "get",
         "/api/v2/tags",
         params={"is_template": "false"},
-        reads=[f"$.tags[].{k}" for k in ("id", "key", "label", "is_template")],
+        reads=[f"$.tags[].{k}" for k in ("id", "key", "label", "is_template", "kind")],
     )
-    assert [t["key"] for t in tags["tags"]] == ["launch"]
+    assert [(t["key"], t["label"], t["is_template"], t["kind"]) for t in tags["tags"]] == [
+        ("launch", "Launch", False, ""),
+        ("starred", "Starred", False, "builtin"),
+    ]
     added = api.post("/api/changelog", json={"title": "Usage filters", "bullets": ["By model."]}, headers=headers())
     assert added.status_code == 200, added.text
     entry_reads = [f"$.entries[].{k}" for k in ("id", "title", "bullets", "shipped_at", "unread", "kind")]
