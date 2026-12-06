@@ -35,6 +35,7 @@ from email.parser import BytesParser
 from typing import TYPE_CHECKING, Any, cast
 
 from . import secret_drop
+from .secret_drop import wordlike
 
 if TYPE_CHECKING:
     import sqlite3
@@ -78,52 +79,6 @@ PIECES = re.compile(r"[-_./:@+,]+")
 # A word (letters, see `wordlike`), a number, a word with a short number (OAuth2, v2, build2026), or 3 characters.
 # Short hex is a piece of a name (sha1-30c1714c9), never the whole value: `token=a1b2c3d4` is a key.
 PLAIN = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|.{1,3}")
-HUMPS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
-# The 300 letter pairs English words use most (from a public word list). A run of letters is a word when at least
-# 80% of its pairs are among them: random letters (a letters-only key) seldom are. Measured: about 97% of random
-# 12-letter values and 94% of 8-letter ones fail it, against about 1% of dictionary words and no everyday ones.
-PAIRS = frozenset(
-    (
-        "ab ac ad ae af ag ah ai ak al am an ap ar as at au av aw ay az ba bb be bi bl bo br bs bu ca cc ce ch ci ck "
-        "cl co cr cs ct cu cy da dd de dg di dl do dr ds du dy ea eb ec ed ee ef eg eh ei el em en eo ep eq er es et "
-        "eu ev ew ex ey fa fe ff fi fl fo fr ft fu ga ge gg gh gi gl gn go gr gs gu gy ha he hi ho hr hs ht hu hy ia "
-        "ib ic id ie if ig ik il im in io ip ir is it iu iv iz ja je jo ju ka ke ki kl kn ks la ld le li lk ll lm lo "
-        "ls lt lu lv ly ma mb me mi mm mo mp ms mu na nc nd ne nf ng ni nk nl nn no ns nt nu nv ny oa ob oc od oe of "
-        "og oi ok ol om on oo op or os ot ou ov ow ox oy pa pe ph pi pl po pp pr ps pt pu qu ra rb rc rd re rf rg ri "
-        "rk rl rm rn ro rp rr rs rt ru rv ry sa sc se sh si sk sl sm sn so sp sq ss st su sw sy ta tc te th ti tl to "
-        "tr ts tt tu tw ty ua ub uc ud ue uf ug ui ul um un up ur us ut va ve vi vo wa we wh wi wn wo wr ws xe xi xp "
-        "xt ya ye yi yl ym yn yp ys za ze zi "
-    ).split()
-)
-
-
-def wordlike(letters: str) -> bool:
-    """Whether a run of letters reads as words: each camelCase hump of 6+ letters, and the humps together, mostly use
-    common letter pairs. Short all-caps humps (XML, ID) are acronyms and left out of the pairs; changing case
-    (qZqZqZ, kQwerTyuIopz) does not make a key read as a word.
-
-    This is a likelihood, not a proof: no test of letters alone tells every random value from a word. The bar was
-    decided on the task at QA (2026-11-18): keep everyday notes, and refuse about 94% of random 12-letter mixed-case
-    values and over 99% at 16 letters; a value with a digit or symbol never reaches here. The test pins those rates."""
-    humps = HUMPS.findall(letters)
-    # Words in camelCase have long humps (GitHub, McDonald, XMLHttpRequest); random mixed case breaks into many tiny
-    # ones (q, Zq, kQ) and runs of capitals. Two tiny mixed humps, or a third run of capitals, is not a word: measured,
-    # about 94% of random 12-letter mixed-case values fail here or below, and no product name tried did.
-    tiny = sum(1 for h in humps if len(h) <= 2 and not h.isupper())
-    if tiny + max(0, sum(1 for h in humps if h.isupper()) - 2) >= 2:
-        return False
-    good = total = 0
-    for hump in humps:
-        low = hump.lower()
-        if hump.isupper() and len(hump) < 6:
-            continue
-        hits = sum(low[i : i + 2] in PAIRS for i in range(len(low) - 1))
-        if len(low) >= 6 and hits < 0.8 * (len(low) - 1):
-            return False
-        good += hits
-        total += len(low) - 1
-    return total < 5 or good >= 0.8 * total
-
 
 SHORT_HEX = re.compile(r"[0-9a-fA-F]{1,12}")
 # More digits than a date, a version or a count holds (`max_tokens: 4096`, `key: 20261118`, `sha1-30c1714c9`): a long
