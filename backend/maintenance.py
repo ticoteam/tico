@@ -419,18 +419,22 @@ def _claimed_in(store, run_id):
     if fence is not None:
         with _OWNERS_LOCK:
             _CLAIMS.setdefault(store, {})[run_id] = fence
+        # Checked under the claim's write lock, after it is noted: a claim whose run of the store closed while it was
+        # in flight (its connection checked out before the close) is rolled back, and one that passes is in the notes
+        # before the next start reads them, so that start's write (which waits for this commit) ends it.
+        if fence != store.fence():
+            raise StoreClosed("this claim's run of the store has closed")
 
 
 def _end_unlaunched(store, epoch):
-    """At a start, before it serves: ends each unfinished run an earlier start in this process claimed under its fence
-    (`_claimed_in`). Its launch may never have happened (the way out had begun, or the store closed between the claim and
-    the launch), and its worker, if it had one, can no longer write. Left alone, it would look live until heartbeat
-    recovery ended it (ABANDONED_MINUTES), holding back the schedule and joining a new Run now meanwhile."""
+    """At a start, before it serves: ends each unfinished run with no step in progress that an earlier start in this
+    process claimed under its fence (`_claimed_in`). Its launch may never have happened (the way out had begun, or the
+    store closed between the claim and the launch), and its worker, if it had one, can no longer write. Left alone, it
+    would look live until heartbeat recovery ended it (ABANDONED_MINUTES), holding back the schedule and joining a new
+    Run now meanwhile. A note is dropped only once the write that ends its run has committed."""
     with _OWNERS_LOCK:
         claims = _CLAIMS.get(store) or {}
         ended = [run_id for run_id, fence in claims.items() if fence < epoch]
-        for run_id in ended:
-            del claims[run_id]
     if not ended:
         return
     now = H.now()
@@ -438,12 +442,21 @@ def _end_unlaunched(store, epoch):
         with store.transaction() as c:
             marks = ",".join("?" * len(ended))
             for (run_id,) in c.execute(
-                f"SELECT id FROM maintenance_runs WHERE finished_at IS NULL AND id IN ({marks})", ended
+                # A run with a step in progress is left to that step's queue (Update's drains on) and to recovery:
+                # its call may still be out past the way out's deadline, and its slot stays held meanwhile.
+                f"SELECT id FROM maintenance_runs r WHERE finished_at IS NULL AND id IN ({marks}) AND NOT EXISTS "
+                "(SELECT 1 FROM maintenance_run_steps s WHERE s.maintenance_run_id=r.id AND s.status='pending')",
+                ended,
             ).fetchall():
                 LOG.warning("maintenance run %s was left unfinished by an earlier start; ending it", run_id)
                 _abandon(c, run_id, now)
     except Exception:
-        LOG.exception("could not end the Maintenance runs an earlier start left; recovery will end them")
+        # Kept in the notes: the next start tries again, and recovery ends them meanwhile.
+        LOG.exception("could not end the Maintenance runs an earlier start left; the next start tries again")
+        return
+    with _OWNERS_LOCK:
+        for run_id in ended:
+            claims.pop(run_id, None)
 
 
 def release(store, runs):

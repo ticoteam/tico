@@ -5,6 +5,7 @@ stopped starts no further step and is finished "Stopped". Both entry points, the
 Synthetic fixtures only: a fresh database per test, and the api fixture's people (backend/tests/helpers/api_app.py)."""
 
 import dataclasses
+import sqlite3
 import threading
 from contextlib import contextmanager
 
@@ -510,10 +511,11 @@ def test_a_scheduled_run_claimed_but_never_launched_before_a_restart_is_ended_at
     first = M.own(store)
     second = None
     try:
+        at = M.datetime.now(M.timezone.utc)  # both passes in the same bucket
         with monkeypatch.context() as patched:
             patched.setattr(M, "_start", lambda *args, **kwargs: None)  # the launch the way out took from it
             with store.fenced(first.epoch):  # a scheduler pass (backend/app.py fences each one)
-                claimed = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+                claimed = M.tick(store, auth, at)
         assert claimed is not None, "the pass claimed a run"
         second = _restart(store, first)
         run = M.get_run(store, claimed)
@@ -523,7 +525,7 @@ def test_a_scheduled_run_claimed_but_never_launched_before_a_restart_is_ended_at
         with monkeypatch.context() as patched:
             patched.setattr(M, "_start", lambda *args, **kwargs: None)
             with store.fenced(second.epoch):
-                again = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+                again = M.tick(store, auth, at)
         assert again is not None and again != claimed, "the schedule runs again in the same bucket"
     finally:
         if second is not None:
@@ -575,6 +577,132 @@ def test_a_run_now_claimed_but_never_launched_before_a_restart_does_not_hold_the
             again, repeated = M.run_now(store, auth, "human:ana", key="before", runs=second)
         assert started and fresh["id"] != held["id"], "a new Run now starts its own run"
         assert (again["id"], repeated) == (held["id"], False), "the first key's receipt names the run it claimed"
+    finally:
+        if second is not None:
+            M.release(store, second)
+        store.close()
+
+
+def test_a_claim_admitted_to_the_write_gate_before_a_restart_does_not_commit_after_it(tmp_path, monkeypatch):
+    """A scheduler pass admitted to the store's write gate with its connection checked out, but not yet at BEGIN, when
+    the way out closes the store (the fence is checked at checkout only). Held there while the next start reopens the
+    store and owns its runs, finding nothing to end: when it resumes, its claim is refused before it commits, so no run
+    is left that looks live, and a fresh Run now starts its own."""
+    from backend import flight
+
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    checked_out, release, done = threading.Event(), threading.Event(), threading.Event()
+    outcome, caller = {}, {}
+    real_begin = flight.begin
+
+    def begin(conn, recorder=None, *, gate=None, checkout=None):
+        if threading.current_thread() is not caller.get("thread") or checked_out.is_set() or checkout is None:
+            return real_begin(conn, recorder, gate=gate, checkout=checkout)
+        borrowed = []
+
+        def held_checkout():
+            borrowed.append(checkout())
+            checked_out.set()  # the gate admitted it and its connection is out; BEGIN IMMEDIATE has not run
+            assert release.wait(20), "released"
+            return borrowed[0]
+
+        return real_begin(conn, recorder, gate=gate, checkout=held_checkout)
+
+    def scheduler_pass():
+        try:
+            failures = []
+            with store.fenced(first.epoch):
+                outcome["claimed"] = M.tick(store, auth, M.datetime.now(M.timezone.utc), failures)
+            outcome["failures"] = failures
+        finally:
+            done.set()
+
+    second = None
+    with monkeypatch.context() as patched:
+        patched.setattr(flight, "begin", begin)
+        patched.setattr(M, "_complete_updates", lambda store: None)  # the pass's first write is its claim
+        patched.setattr(M, "_start", lambda *args, **kwargs: None)
+        caller["thread"] = threading.Thread(target=scheduler_pass, daemon=True)
+        caller["thread"].start()
+        try:
+            assert checked_out.wait(20), "the pass holds the write gate and a connection"
+            first.stop()
+            M.release(store, first)
+            store.close()
+            store.initialize()
+            second = M.own(store)  # the next start: nothing to end yet
+            release.set()
+            assert done.wait(20)
+            assert outcome == {"claimed": None, "failures": [{"maintenance": "StoreClosed"}]}
+            with store.read() as c:
+                assert M.live_run(c, M.H.now()) is None, "the late claim committed"
+            fresh, started = M.run_now(store, auth, "human:ana", key="fresh", runs=second)
+            assert started, "a fresh Run now joined the late claim"
+        finally:
+            release.set()
+            if second is not None:
+                M.release(store, second)
+            store.close()
+
+
+def test_a_claim_the_next_start_could_not_end_is_ended_by_the_start_after(tmp_path, monkeypatch):
+    """The next start's write that ends an earlier start's claims fails (the database is busy): it keeps them, and the
+    start after ends them, well within the heartbeat window."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    second = third = None
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)
+            with store.fenced(first.epoch):
+                claimed = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+        assert claimed is not None
+        with monkeypatch.context() as patched:
+
+            def busy(*args, **kwargs):
+                raise sqlite3.OperationalError("database is locked")
+
+            patched.setattr(store, "transaction", busy)
+            second = _restart(store, first)
+        assert M.get_run(store, claimed)["finished_at"] is None, "the failed write ended it"
+        third = _restart(store, second)
+        assert M.get_run(store, claimed)["result"] == "abandoned", "the start after ended it"
+    finally:
+        for runs in (second, third):
+            if runs is not None:
+                M.release(store, runs)
+        store.close()
+
+
+def test_a_run_with_a_step_in_progress_is_left_to_its_queue_and_recovery_at_the_next_start(tmp_path, monkeypatch):
+    """A claim whose worker had started a step (a pending row: an Update whose queue goes on draining, or a call still
+    out past the way out's deadline) is not ended at the next start: the step's queue can still complete its row, and
+    the slot stays held until heartbeat recovery, as before."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    second = None
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)
+            with store.fenced(first.epoch):
+                claimed = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+        assert claimed is not None
+        with store.transaction() as c:
+            c.execute(
+                "INSERT INTO maintenance_run_steps(id,maintenance_run_id,step,status,reason,started_at,details) "
+                "VALUES(?,?,'update','pending','',?,'{}')",
+                (M.H.new_id(), claimed, M.H.now()),
+            )
+        second = _restart(store, first)
+        run = M.get_run(store, claimed)
+        assert run["finished_at"] is None and [s["status"] for s in run["steps"]] == ["pending"]
     finally:
         if second is not None:
             M.release(store, second)
