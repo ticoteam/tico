@@ -566,6 +566,43 @@ def archived(c, v, *, cursor=None, limit=None):
     }
 
 
+def assistant_threads(c, v, *, archived=False, cursor=None, limit=None):
+    """The reader's own Assistant threads (rooms.ASSISTANT_ROOM), open or `archived`, newest activity first, in pages:
+    each row the thread view as a list shows it. A deleted or closed one is not listed. Main (rooms.main_assistant_room)
+    is never archived."""
+    from . import rooms
+
+    v = _viewer(v)
+    limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
+    after = _decode(cursor, 2)
+    cond, at = "", {}
+    if after:
+        cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
+        at = {"at_seq": int(after[0]), "at_id": str(after[1])}
+    found = [
+        T.thread_row(c, dict(r))
+        for r in c.execute(
+            f"SELECT * FROM (SELECT r.*, {ACTIVITY} AS activity FROM conversations r WHERE r.scope='personal' "
+            "AND r.owner_id=:me AND r.room_key=:key AND r.closed_at IS NULL AND r.deleted_at IS NULL "
+            f"AND r.parent_id IS NULL AND r.archived_at IS {'NOT ' if archived else ''}NULL)"
+            f"{cond} ORDER BY activity DESC, id DESC LIMIT :fetch",
+            {"me": v.actor, "key": rooms.ASSISTANT_ROOM, **at, "fetch": limit + 1},
+        )
+    ]
+    rows = found[:limit]
+    v._members = {}
+    try:
+        shown = _views(c, v, rows)
+    finally:
+        v._members = None
+    items, cut = _fits([shown[r["id"]] for r in rows], T.MAX_PAGE_BYTES // 2)
+    last = rows[len(items) - 1] if items else None
+    return {
+        "threads": items,
+        "next_cursor": _encode([last["activity"], last["id"]]) if (len(found) > limit or cut) and last else None,
+    }
+
+
 def _member_counts(c, ids):
     """{root id: how many teammates are in it}: its members and its followers, each once."""
     out = {}

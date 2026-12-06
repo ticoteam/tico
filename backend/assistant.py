@@ -1,7 +1,8 @@
 """The Assistant: every person's own private chat with the company's assistant bot (docs/assistant.md).
 
-One room per person (`rooms.ASSISTANT_ROOM`, scope personal, owner_actor the person): only they
-read it or post in it, the owner and administrators included. A message goes one of two ways:
+Each person's rooms with it (`rooms.ASSISTANT_ROOM`, scope personal, owner_actor the person): Main, and any other
+thread they open beside it (`assistant_threads`, `assistant_thread_new`). Only they read them or post in them, the owner
+and administrators included. A message goes one of two ways:
 
 * every message is a turn of the assistant bot on the company's runner, which reads the question and
   answers it from Tico's own data (no canned answers, no keyword routing);
@@ -1661,16 +1662,12 @@ def room_bot(settings, room):
 
 
 def find_room(c, actor):
-    row = c.execute(
-        "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? "
-        "AND closed_at IS NULL ORDER BY created_at LIMIT 1",
-        (actor, rooms.ASSISTANT_ROOM),
-    ).fetchone()
-    return H.conversation(c, row["id"]) if row else None
+    """The person's Main Assistant thread, or None (rooms.main_assistant_room)."""
+    return rooms.main_assistant_room(c, actor)
 
 
 def own_room(c, who, conversation_id):
-    """Whether this conversation is the caller's own Assistant room (and the caller is a person)."""
+    """Whether this conversation is one of the caller's own Assistant threads (and the caller is a person)."""
     if not conversation_id or who.role not in ("owner", "human") or who.via:
         return False
     room = H.conversation(c, conversation_id)
@@ -1680,26 +1677,58 @@ def own_room(c, who, conversation_id):
         and room.get("owner_id") == who.actor
         and room.get("room_key") == rooms.ASSISTANT_ROOM
         and not room.get("closed_at")
+        and not room.get("deleted_at")
     )
 
 
-def ensure_room(c, actor, bot, allow_held=False):
-    """The person's Assistant room, opened if missing. `allow_held`: open it for a paused Assistant too (a system line
-    that must land, backend/task_effects.py report back)."""
-    room = find_room(c, actor)
-    if room:
-        return room
+def open_room(c, actor, bot, subject="Assistant", allow_held=False):
+    """A new Assistant room for the person: Main when they have none, else a thread beside it."""
     return H.open_conversation(
         c,
         actor,
         [actor, "bot:" + bot],
         kind="chat",
-        subject="Assistant",
+        subject=subject,
         scope=rooms.PERSONAL,
         owner_actor=actor,
         room_key=rooms.ASSISTANT_ROOM,
         allow_held=allow_held,
     )
+
+
+def ensure_room(c, actor, bot, allow_held=False):
+    """The person's Main Assistant thread, opened if missing. Looked for again inside the caller's write, which is the
+    only writer, so two are never opened at once. `allow_held`: open it for a paused Assistant too (a system line that
+    must land, backend/task_effects.py report back)."""
+    return find_room(c, actor) or open_room(c, actor, bot, allow_held=allow_held)
+
+
+def thread_room(c, settings, who, thread=None, create=True):
+    """The Assistant thread a person's request names: `thread`, which must be one of their own open ones (403
+    otherwise), or Main (`chat_room`)."""
+    if not thread:
+        return chat_room(c, settings, who, create=create)
+    if not own_room(c, who, thread):
+        raise Problem("forbidden", "Use one of your own Assistant threads", 403)
+    return H.conversation(c, thread)
+
+
+def turn_room(c, settings, who):
+    """Where a person's Assistant turn puts what it makes for them (a Confirm card): the Assistant thread the turn runs
+    in, or Main for anything else (a background run, a call)."""
+    row = (
+        c.execute(
+            "SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (who.attempt_id,),
+        ).fetchone()
+        if who.attempt_id
+        else None
+    )
+    root = rooms.assistant_root(c, row["conversation_id"]) if row else None
+    if root and root.get("owner_id") == who.actor:
+        return root
+    return chat_room(c, settings, who)
 
 
 # ------------------------------------------------------------------ one Assistant for everyone (docs/assistant.md)
@@ -2046,21 +2075,21 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         "Assistant",
     ),
 )
-def assistant(request: Request, deps: Injected):
-    """The caller's own chat: their Assistant room, the owner's included."""
+def assistant(request: Request, deps: Injected, thread: str | None = None):
+    """The caller's own chat: their Assistant's Main thread, the owner's included, or `thread`, another of their own."""
     store, settings = deps.store, _settings(request)
     who = _own(request, settings)
     # Every chat load: read first, and take the write lock only when a confirm is overdue or the room needs
     # opening.
     with store.read() as c:
         create = availability(c, settings, who)["available"]
-        room = find_room(c, who.actor)
+        room = thread_room(c, settings, who, thread, create=False)
         ready = bool(room) or not create
         if ready and not _expiring(c):
             return _view(request.app, settings, c, who, room)
     with store.transaction() as c:
         _expire(c)
-        room = chat_room(c, settings, who, create=availability(c, settings, who)["available"])
+        room = thread_room(c, settings, who, thread, create=availability(c, settings, who)["available"])
     with store.read() as c:
         return _view(request.app, settings, c, who, room)
 
@@ -2094,6 +2123,51 @@ def assistant_info(request: Request, deps: Injected):
         "personal_tainted": bool(room.get("personal_tainted")) if room else False,
         "visibility_label": visibility.thread_visibility_label(room) if room else None,
     }
+
+
+@router.get(
+    "/api/v2/assistant/threads",
+    **api_v2(
+        "Assistant",
+        "listAssistantThreads",
+        "The caller's own Assistant threads, open or `archived`, newest activity first, in pages: each a thread view, `main` true on Main (the default thread, which is never archived). Open, rename and archive one with the Threads routes; post in one with `thread` on POST /api/v2/assistant/messages",
+        "AssistantThreads",
+    ),
+)
+def assistant_threads(
+    request: Request, deps: Injected, archived: bool = False, cursor: str | None = None, limit: int | None = None
+):
+    from . import thread_rail, threads
+
+    who = _own(request, _settings(request))
+    with deps.store.read_transaction() as c:
+        return thread_rail.assistant_threads(
+            c, threads.viewer(deps.auth, who), archived=archived, cursor=cursor, limit=limit
+        )
+
+
+@router.post(
+    "/api/v2/assistant/threads",
+    **api_v2(
+        "Assistant",
+        "createAssistantThread",
+        "Open a new Assistant thread beside Main, private to the caller as Main is; Main is opened first when they have none",
+        "ThreadView",
+    ),
+)
+def assistant_thread_new(request: Request, body: M.AssistantThreadNew, deps: Injected):
+    from . import threads
+
+    settings = _settings(request)
+    who = _own(request, settings)
+
+    def work(c):
+        bot = _chat_bot_for(deps.auth, settings, c, who)
+        chat_room(c, settings, who)  # Main stays the oldest: a new thread never takes its place
+        room = open_room(c, who.actor, bot, subject=body.title.strip())
+        return threads.get(c, threads.viewer(deps.auth, who), room["id"])
+
+    return deps.mutate(request, body, work)
 
 
 def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):
@@ -2139,7 +2213,10 @@ def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, 
 
     titles = list(titles or [])
     gate = org_rule_check.apply(
-        c, rc, text, {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles}
+        c,
+        rc,
+        text,
+        {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles, "thread": room["id"]},
     )
     if gate and gate.get("held"):
         return org_rule_check.held_answer(c, who, gate, auth=auth)
@@ -2170,7 +2247,7 @@ def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc
 
     def work(c):
         bot = _chat_bot_for(deps.auth, settings, c, who)
-        room = chat_room(c, settings, who)
+        room = thread_room(c, settings, who, getattr(body, "thread", None))
         refs = {"assistant": True}
         if getattr(body, "place", None) == "updates":
             refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
@@ -2411,7 +2488,7 @@ def propose(request: Request, body: M.AssistantAction, deps: Injected):
                     "The " + settings.assistant_name + " has put enough cards in this person's chat today",
                     429,
                 )
-        room = chat_room(c, settings, who)
+        room = turn_room(c, settings, who)
         return create_proposal(
             c,
             settings,
@@ -3393,7 +3470,7 @@ def wire(app: "FastAPI", onboarding: "Onboarding") -> None:
             c,
             who,
             bot,
-            chat_room(c, settings, who),
+            thread_room(c, settings, who, replay.get("thread")),
             replay["text"],
             replay.get("refs") or {},
             org_rule_check.decided(gate),
@@ -3408,7 +3485,7 @@ def wire(app: "FastAPI", onboarding: "Onboarding") -> None:
             c,
             settings,
             who,
-            chat_room(c, settings, who),
+            turn_room(c, settings, who),
             "assistant",
             summary[:300],
             method,

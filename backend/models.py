@@ -1699,6 +1699,13 @@ class AssistantMessage(Contract):
     page: AssistantPage | None = None
     # The page it was written on, {page, label[, item]} (backend/page_owners.py check_from), handed to the turn.
     from_page: dict[str, Any] | None = None
+    thread: ID | None = None  # one of the caller's own Assistant threads (GET /api/v2/assistant/threads); none is Main
+
+
+class AssistantThreadNew(Contract):
+    """A new Assistant thread beside Main (POST /api/v2/assistant/threads)."""
+
+    title: Annotated[str, Field(max_length=200)] = ""
 
 
 class MakePage(Contract):
@@ -1713,6 +1720,7 @@ class AssistantUpload(Contract):
     titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
     page: AssistantPage | None = None  # as AssistantMessage's, sent as JSON
     from_page: dict[str, Any] | None = None  # as AssistantMessage's, sent as JSON
+    thread: ID | None = None  # as AssistantMessage's
 
 
 class LibrarianResearch(Contract):

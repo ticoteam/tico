@@ -461,3 +461,39 @@ def test_a_log_without_its_index_is_read_from_an_owner_only_copy_beside_the_data
         assert len(staged) == 1 and staged[0].is_dir()
         assert staged[0].stat().st_mode & 0o777 == 0o700
     assert {p.name: p.read_bytes() for p in data.iterdir()} == before
+
+
+def test_a_person_has_many_open_assistant_rooms_and_one_of_every_other_personal_room(tmp_path):
+    """20261206082536_assistant_threads: Assistant rooms ('assistant') are many per person; every other personal room
+    key (the Librarian's, a bot's) stays one open per person, on a new file and after the file runs again."""
+    path = fresh(tmp_path)
+    migration = next(m for m in migrations.files() if m.version == "20261206082536_assistant_threads")
+
+    def room(c, rid, key, closed=None):
+        c.execute(
+            "INSERT INTO conversations(id,kind,subject,participants,created_at,scope,owner_id,room_key,audience,closed_at) "
+            "VALUES(?,'chat','','[]','2026-12-06',?,'human:ana',?,'personal',?)",
+            (rid, "personal", key, closed),
+        )
+
+    for replay in (False, True):
+        with sqlite3.connect(path, isolation_level=None) as c:
+            if replay:
+                for statement in migrations.statements(migration.path.read_text(encoding="utf-8")):
+                    c.execute(statement)
+            c.execute("DELETE FROM conversations")
+            room(c, "main", "assistant")
+            room(c, "second", "assistant")  # a thread beside Main
+            room(c, "docs", "docs")
+            room(c, "old-docs", "docs", closed="2026-12-05")  # a closed one never counts
+            with pytest.raises(sqlite3.IntegrityError):
+                room(c, "docs-2", "docs")
+            plan = " ".join(
+                str(r[-1])
+                for r in c.execute(
+                    "EXPLAIN QUERY PLAN SELECT id FROM conversations WHERE scope='personal' AND owner_id=? "
+                    "AND room_key=? AND closed_at IS NULL",
+                    ("human:ana", "docs"),
+                )
+            )
+            assert "one_active_personal_room" in plan, plan

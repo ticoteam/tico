@@ -140,6 +140,7 @@ POST /api/v2/assistant/actions/{aid}/withdraw
 POST /api/v2/assistant/learned
 POST /api/v2/assistant/messages
 POST /api/v2/assistant/morning
+POST /api/v2/assistant/threads
 POST /api/v2/assistant/turn-on
 POST /api/v2/attempts/{aid}/background-done
 POST /api/v2/attempts/{aid}/capture

@@ -171,17 +171,21 @@ export function readOnlyOf(t: Thread | undefined, agent?: string): string | null
   return 'Read only';
 }
 
-/** What the Team tab holds, not Threads: your DM with one teammate, and an agent's own Home (its room is the agent's,
-    as your DM is). */
-export const isOneToOne = (t: Thread, me: string | undefined) =>
-  (t.audience === 'personal' && (Number(t.dm_with_count) || othersOf(t, me).length) <= 1) ||
-  ((t.audience === 'home' || t.audience === 'shared') && !teamOf(t));
+/** One of your Assistant threads other than Main: only the Assistant's own list shows it, never the menu's tabs. */
+export const isSideAssistant = (t: Pick<Thread, 'assistant' | 'main'>) => !!t.assistant && !t.main;
 
-/** The menu's Threads list: every conversation but your 1:1 DMs (those are in Team), newest first. A task's thread
-    belongs to its task, unless it holds an open @ of you: Needs you lists no @, so it shows here. Nothing shows in both
-    tabs. */
+/** What the Team tab holds, not Threads: your DM with one teammate (your Assistant's Main, not its other threads), and
+    an agent's own Home (its room is the agent's, as your DM is). */
+export const isOneToOne = (t: Thread, me: string | undefined) =>
+  !isSideAssistant(t) &&
+  ((t.audience === 'personal' && (Number(t.dm_with_count) || othersOf(t, me).length) <= 1) ||
+    ((t.audience === 'home' || t.audience === 'shared') && !teamOf(t)));
+
+/** The menu's Threads list: every conversation but your 1:1 DMs (those are in Team) and your Assistant's threads,
+    newest first. A task's thread belongs to its task, unless it holds an open @ of you: Needs you lists no @, so it
+    shows here. Nothing shows in both tabs. */
 export const conversationsOf = (rows: readonly Thread[], me: string | undefined) =>
-  rows.filter((t) => (!isTaskThread(t) || t.mentioned) && !isOneToOne(t, me));
+  rows.filter((t) => (!isTaskThread(t) || t.mentioned) && !t.assistant && !isOneToOne(t, me));
 
 /** A thread from outside (a Slack channel or DM not linked to a team): one of its members is a `slack:` destination.
     Its box talks only to the agent that handles it: the one agent in it. */

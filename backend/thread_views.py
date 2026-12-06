@@ -317,6 +317,12 @@ def view(
         "personal_tainted": bool(root.get("personal_tainted")),
         "visibility_label": visibility.thread_visibility_label(root),
     }
+    from . import rooms
+
+    if root.get("scope") == rooms.PERSONAL and root.get("room_key") == rooms.ASSISTANT_ROOM:
+        # One of a person's Assistant threads, and whether it is their Main (rooms.main_assistant_room).
+        out["assistant"] = True
+        out["main"] = rooms.main_assistant_id(c, root.get("owner_id")) == root["id"]
     # The thread's live call, for its row's mark; the row is only built for a reader of the thread.
     out["live_call"] = (calls if calls is not None else T.live_calls(c, [out["id"]])).get(out["id"])
     # What the thread is called: its title, or the name its people give it (`_name`). Never stored.

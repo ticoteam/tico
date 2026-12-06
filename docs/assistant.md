@@ -11,6 +11,13 @@ the rail: you ask the Assistant, and it hands its helpers what needs them (below
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
 
+That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
+`GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
+turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
+Main is never archived, and writing in an archived one brings it back. `thread` on `GET /api/v2/assistant` and
+`POST /api/v2/assistant/messages` names one; without it they use Main. Only Main shows in the menu; the others are the
+Assistant's own.
+
 In the thread the Assistant's turns are plain text; yours are dark bubbles on the right. The live dot stays in the
 header: opening flies it up from the row (or tab) to its place beside the name, quickly, closing flies it back down; while the
 panel is open a close mark holds the dot's place. The thread holds only your conversation and the Confirm previews of

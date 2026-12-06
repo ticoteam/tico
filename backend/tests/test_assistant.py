@@ -832,3 +832,84 @@ def test_the_assistant_info_opens_the_same_room_without_reading_the_chat(api):
     off = get(api, "assistant/info", "cara-test")
     assert (off["available"], off["state"], off["room_id"]) == (False, "planned", None)
     assert get(api, "assistant/info", "ben-test")["room_id"] == first["room_id"]  # a room already open stays named
+
+
+def test_a_person_has_more_assistant_threads_beside_main_and_only_they_use_them(api):
+    """Main is the default thread; another one opens beside it, is listed, posted in by `thread`, archived (never Main)
+    and comes back when written in. Each is the person's own, as Main is."""
+    main = room(api, "ana-test")["room_id"]
+    say(api, "Plan the launch", "ana-test")
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")
+    assert (side["assistant"], side["main"], side["title"]) == (True, False, "Hiring")
+    post(api, "assistant/messages", {"text": "Draft the job post", "thread": side["id"]}, token="ana-test")
+    listed = get(api, "assistant/threads", "ana-test")
+    assert [(t["id"], t["main"]) for t in listed["threads"]] == [(side["id"], False), (main, True)]
+    assert listed["next_cursor"] is None
+    page = get(api, "assistant/threads?limit=1", "ana-test")
+    assert [t["id"] for t in page["threads"]] == [side["id"]] and page["next_cursor"]
+    rest = get(api, f"assistant/threads?limit=1&cursor={page['next_cursor']}", "ana-test")
+    assert [t["id"] for t in rest["threads"]] == [main] and rest["next_cursor"] is None
+    shown = room(api, "ana-test")
+    assert shown["room_id"] == main and [m["body"] for m in shown["messages"]] == ["Plan the launch"]
+    there = get(api, f"assistant?thread={side['id']}", "ana-test")
+    assert there["room_id"] == side["id"] and [m["body"] for m in there["messages"]] == ["Draft the job post"]
+    # Ben neither reads it nor writes in it, by any door.
+    assert get(api, "assistant/threads", "ben-test")["threads"] == []
+    get(api, f"assistant?thread={side['id']}", "ben-test", expected=403)
+    post(api, "assistant/messages", {"text": "Injected", "thread": side["id"]}, token="ben-test", expected=403)
+    get(api, f"conversations/{side['id']}/messages", "ben-test", expected=404)
+    # The generic message route keeps the Assistant thread its owner names, and Main when none is named.
+    kept = post(api, "messages", {"to": "assistant", "text": "And the budget", "conversation_id": side["id"]})
+    assert kept["conversation_id"] == side["id"] and kept["refs"]["assistant"] is True
+    assert post(api, "messages", {"to": "assistant", "text": "Back to launch"})["conversation_id"] == main
+    post(
+        api,
+        "messages",
+        {"to": "assistant", "text": "Injected", "conversation_id": side["id"]},
+        token="ben-test",
+        expected=403,
+    )
+
+    def patch(thread, body, expected=200):
+        r = api.patch(f"/api/v2/threads/{thread}", json=body, headers=headers("ana-test"))
+        assert r.status_code == expected, r.text
+        return r.json()
+
+    assert patch(main, {"archived": True}, 409)["error"]["code"] == "main_thread"
+    assert patch(side["id"], {"archived": True})["archived_at"]
+    with api.app.state.store.read() as c:
+        row = H.conversation(c, side["id"])
+        assert row["closed_at"] is None and row["owner_id"] == "human:ana"
+    assert [t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]] == [main]
+    assert [t["id"] for t in get(api, "assistant/threads?archived=1", "ana-test")["threads"]] == [side["id"]]
+    # Archived, it is still hers alone: she reads it, Ben does not, and her next message there brings it back.
+    assert get(api, f"assistant?thread={side['id']}", "ana-test")["room_id"] == side["id"]
+    get(api, f"conversations/{side['id']}/messages", "ben-test", expected=404)
+    post(api, "assistant/messages", {"text": "One more thing", "thread": side["id"]}, token="ana-test")
+    assert get(api, "assistant/threads?archived=1", "ana-test")["threads"] == []
+    assert {t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]} == {main, side["id"]}
+
+
+def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_own_session(api):
+    """A message in a thread beside Main starts a turn as the person, keyed on that thread's own session, and a card the
+    turn proposes lands in that thread."""
+    main = room(api, "ben-test")["room_id"]
+    side = post(api, "assistant/threads", {}, token="ben-test")["id"]
+    r = runner(api)
+    assign(api, r, "assistant")
+    ready(api, r, ["assistant"])
+    post(api, "assistant/messages", {"text": "Plan my week", "thread": side}, token="ben-test")
+    attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    assert get(api, "me", attempt["token"])["actor"] == "human:ben"
+    with api.app.state.store.read() as c:
+        key = c.execute("SELECT computer_session_key FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+    assert key == f"root:{side}:private" and side != main
+    operation = {
+        "summary": "Archive the Ops bot",
+        "method": "POST",
+        "path": "/api/v2/bots/ops/archive",
+        "body": {"expected_revision": 1},
+    }
+    card = post(api, "assistant/actions", operation, token=attempt["token"])
+    with api.app.state.store.read() as c:
+        assert H.message(c, card["message_id"])["conversation_id"] == side

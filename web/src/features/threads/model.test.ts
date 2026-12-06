@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksOf, conversationsOf, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
+import { asksOf, conversationsOf, isOneToOne, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
 
 const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
 const row = (id: string, min: number, extra: Partial<Thread> = {}): Thread => ({
@@ -94,6 +94,15 @@ describe('Team and Threads', () => {
     const team = row('h2', 4, { audience: 'home', home: { actor: 'group:g1' } });
     const task = row('k1', 5, { task_id: 'k1' });
     expect(conversationsOf([one, group, agent, team, task, row('t1', 6)], 'human:me').map((t) => t.id)).toEqual(['d2', 'h2', 't1']);
+  });
+
+  it('your Assistant\'s Main stays a 1:1 DM; its other threads are in neither tab', () => {
+    const tico = { audience: 'personal' as const, dm_with: [{ actor: 'bot:assistant' }], assistant: true };
+    const main = row('a1', 1, { ...tico, main: true });
+    const side = row('a2', 2, { ...tico, main: false });
+    expect(isOneToOne(main, 'human:me')).toBe(true);
+    expect(isOneToOne(side, 'human:me')).toBe(false);
+    expect(conversationsOf([main, side, row('t1', 3)], 'human:me').map((t) => t.id)).toEqual(['t1']);
   });
 
   it('a thread with a Slack destination and not a team\'s is from outside; its one agent handles it', () => {
