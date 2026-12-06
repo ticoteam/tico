@@ -445,7 +445,14 @@ def tools_ready(document: Row, runtime: str, harness: str) -> bool:
 
 
 def move(c: Connection, entry: Row, generation: int) -> bool:
+    from . import inbox_isolation, views
+
+    isolation: Any = inbox_isolation
+    people: Any = views
     bot, runner, base = entry["bot"], entry["runner_id"], entry["base_runner"]
+    # An install that never stored its inbox-only computers seeds them from who sits where: stored before the move, so
+    # Base left holding only inbox bots is not taken for an inbox-only computer its guest may not come back to.
+    isolation.inbox_only(c, people.roster(c), save=True)
     if not c.execute(
         "UPDATE assignments SET runner_id=?,generation=?,updated_at=?,updated_by=? "
         "WHERE bot=? AND runner_id=? AND generation=?",
@@ -793,7 +800,8 @@ def return_guests(c: Connection, runner: str) -> bool:
             # here, taking no turn (sent home), and its computer is kept (`burst_work`) until a person changes it.
             continue
         if pending in ("revoke", "expired", "drain"):
-            lost = c.execute(
+            # Every lane's turn that lapsed out there, not only the first: each may have changed the checkout.
+            for lost in c.execute(
                 "SELECT a.id,a.job_id,json_extract(a.result,'$.source_continuation') IS NOT NULL "
                 "OR json_extract(a.result,'$.source_pending')=1 AS saved "
                 "FROM attempts a JOIN jobs j ON j.attempt_id=a.id AND j.id=a.job_id "
@@ -802,10 +810,10 @@ def return_guests(c: Connection, runner: str) -> bool:
                 "(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='tool')) "
                 "AND j.state IN ('queued','uncertain')",
                 (bot, runner, generation),
-            ).fetchone()
-            if lost and not recovery_hold(c, lost["id"]):
-                hold_for_recovery(c, lost, checkout="lost", session=bool(lost["saved"]))
-                c.execute("UPDATE jobs SET state='uncertain' WHERE id=?", (lost["job_id"],))
+            ).fetchall():
+                if not recovery_hold(c, lost["id"]):
+                    hold_for_recovery(c, lost, checkout="lost", session=bool(lost["saved"]))
+                    c.execute("UPDATE jobs SET state='uncertain' WHERE id=?", (lost["job_id"],))
         updated = c.execute(
             "UPDATE assignments SET runner_id=?,generation=generation+1,updated_at=?,updated_by=? "
             "WHERE bot=? AND runner_id=? RETURNING generation",

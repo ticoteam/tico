@@ -312,10 +312,11 @@ class Manager:
                 "SELECT runner_id,min(return_pending IN ('',?)) FROM burst_guests GROUP BY runner_id",
                 (CM.compute_pool.STICKY,),
             ).fetchall():
+                # A recall marks every guest still there, whatever another guest on the same computer awaits.
+                if CM.burst_managed(c, runner_id) and (frozen or self.burst_unhealthy(c, runner_id, at)):
+                    CM.compute_pool.recall(c, runner_id)
                 if not pending:
                     CM.compute_pool.return_guests(c, runner_id)
-                elif CM.burst_managed(c, runner_id) and (frozen or self.burst_unhealthy(c, runner_id, at)):
-                    CM.compute_pool.recall(c, runner_id)
 
     @staticmethod
     def burst_unhealthy(c: Any, runner_id: Any, at: Any):
@@ -926,9 +927,13 @@ class Manager:
                     # would expire in 14 days or resume on an old release. One drained sooner (turned off, out of
                     # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
                     # for the next bot it takes.
+                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds.
                     ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
                     action = (
-                        "delete" if not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at else "stop"
+                        "delete"
+                        if not CM.burst_work(c, live["runner_id"], include_settled=True)
+                        and (not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at)
+                        else "stop"
                     )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)
                     if action == "delete":
@@ -1157,6 +1162,12 @@ class Manager:
                 machine = hq.stop(current["machine_id"])
             elif action == "delete":
                 self.synced = None
+                with self.store.read() as c:
+                    intent = c.execute(
+                        "SELECT reason FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
+                    ).fetchone()
+                # A pool computer deleted after its cooldown, enrolled or not: its row waits for HQ's confirmation.
+                cooldown = managed and (current["runner_id"] or (intent and intent["reason"] == "burst_cooldown"))
                 try:
                     answer = hq.delete(current["machine_id"])
                 except CM.Refused as refused:
@@ -1184,7 +1195,7 @@ class Manager:
                             )
                         else:
                             CM.deletion_retry(c, current["machine_id"])
-                if managed and current["runner_id"]:
+                if cooldown:
                     if not settled:
                         # HQ took the request but still has the machine: the intent's sweep asks again until HQ
                         # confirms (`deletion_done`), and only then is the row deleted and its computer revoked. A

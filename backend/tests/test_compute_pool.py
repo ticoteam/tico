@@ -591,6 +591,115 @@ def test_a_pool_computer_short_of_disk_or_credit_takes_no_bot(api, fleet, monkey
     assert placement(store)[0] == burst["runner_id"]
 
 
+def test_an_unhealthy_pool_computer_recalls_every_guest_while_another_waits_to_go(api, fleet):
+    store, base, burst = fleet
+    entry, attempt = make_sticky(api, store, burst)
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, base, "cpo")
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='acme/cpo' WHERE bot='cpo'")
+    report = heartbeat(api, base)["readiness"]["bots"]["ops"]
+    heartbeat(api, base, bots={"ops": report, "cpo": report})
+    post(api, "chat/cpo", {"text": "Take the next turn"})
+    (second,) = get(api, PREP, token=burst["token"])
+    heartbeat(api, burst, bots={"ops": report, "cpo": {**report, "burst_preparation": second["burst_preparation"]}})
+    assert claim(api, burst, "cpo")
+    with store.transaction() as c:
+        # cpo is due back but its turn is still out there; ops lives there.
+        c.execute("UPDATE burst_guests SET return_pending='ineligible' WHERE bot='cpo'")
+        cloud_machines.save(c, "_burst:1", burst_managed=1, ttl_s=3600, heartbeat_at=cloud_machines.now())
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    api.app.state.cloud_machines.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_a_drained_pool_computer_holding_a_settled_guest_is_stopped_not_deleted(api, fleet, scaler):
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+            ("ops", burst["runner_id"], 1, base["runner_id"], "settled"),
+        )
+        cloud_machines.save(c, "_burst:1", drain_started_at=clock[0], active_at=clock[0] - 2 * 3600)
+    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
+
+
+def test_an_unenrolled_pool_computer_is_deleted_only_once_hq_confirms(api, fleet, scaler):
+    store, _, _ = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    worker = hq.create("_burst:2", "large", "synthetic", "https://acme.example")["id"]
+    hq._machine(worker, state="running")
+    with store.transaction() as c:
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES('_burst:2','large')")
+        cloud_machines._save_burst_launch(c, "_burst:2", managed=1)
+        cloud_machines.save(
+            c, "_burst:2", machine_id=worker, state="running", machine_size="large", drain_started_at=clock[0]
+        )
+    assert manager.step(hq, "_burst:2", clock[0]) == "delete"
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:2")["state"] == "running"  # HQ has not confirmed it
+    confirm_deletes(manager, hq, clock)
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:2")["state"] == "deleted"
+
+
+def test_spilling_off_an_unseeded_base_keeps_it_open_to_its_guest(api, fleet, monkeypatch):
+    store, base, burst = fleet
+    from backend import inbox_isolation, people, views
+
+    monkeypatch.setattr(people, "inbox_person", lambda slug, _roster: {"id": "riley"} if slug == "cpo" else None)
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, base, "cpo")
+    with store.transaction() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,))
+    _, attempt = make_sticky(api, store, burst)  # Base is left holding only the inbox bot
+    with store.transaction() as c:
+        assert base["runner_id"] not in inbox_isolation.inbox_only(c, views.roster(c), save=True)
+        compute_pool.send_home(c, burst["runner_id"], "ops", "idle")
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_a_sticky_guest_is_placed_until_its_own_machine_is_chosen(api, fleet):
+    store, _, burst = fleet
+    make_sticky(api, store, burst)
+    own = runner(api, label="Own machine")
+    with store.transaction() as c:
+        assert not cloud_machines.unplaced(c, "ops")  # still shared: no write, no bind on every look
+        c.execute("UPDATE cloud_machines SET placement='own',runner_id=? WHERE bot='ops'", (own["runner_id"],))
+        assert cloud_machines.unplaced(c, "ops")
+
+
+def test_a_recalled_guest_holds_every_lapsed_turn_of_its_generation_for_recovery(api, fleet):
+    store, _, burst = fleet
+    make_sticky(api, store, burst)
+    queue(api, "One more")
+    turn = claim(api, burst, "ops")
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "one"}, burst["token"])
+    queue(api, "And another")
+
+    def clone(c, table, row_id, **changes):
+        row = dict(c.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone())
+        row.update(changes)
+        c.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+
+    with store.transaction() as c:
+        # A second lane's turn on the same generation, out at the same time.
+        job, aid = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0], H.new_id()
+        clone(c, "attempts", turn["id"], id=aid, job_id=job, lane="second-lane", token_hash=aid)
+        c.execute("UPDATE jobs SET attempt_id=? WHERE id=?", (aid, job))
+        c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id IN (?,?)", (H.now(), turn["id"], aid))
+        c.execute("UPDATE jobs SET state='queued' WHERE id IN (?,?)", (turn["job_id"], job))
+        compute_pool.recall(c, burst["runner_id"])
+        states = [row[0] for row in c.execute("SELECT state FROM jobs WHERE id IN (?,?)", (turn["job_id"], job))]
+    assert states == ["uncertain", "uncertain"]
+
+
 def test_an_offline_pool_computer_sends_its_sticky_guests_home(api, fleet):
     store, base, burst = fleet
     entry, attempt = make_sticky(api, store, burst)

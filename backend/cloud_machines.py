@@ -1354,6 +1354,10 @@ def unplaced(c, bot):
     ):
         return True
     placed_on = c.execute(PLACED_ON, (bot,)).fetchone()
+    if placed_on and placed_on["return_pending"] == compute_pool.STICKY:
+        # A guest living on a pool computer is placed while its placement stays shared; choosing its own machine
+        # sends it home (`bind`).
+        return machine.get("bot") == bot
     if placed_on and placed_on["return_pending"]:
         return machine["state"] not in DEAD and bool(
             c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (target,)).fetchone()
