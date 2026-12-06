@@ -374,10 +374,10 @@ def test_the_upgrade_gives_each_stage_a_bot_works_its_own_stuck_check_and_retire
 
     migration.up(c)
     build, qa, sign_off = (eng["stages"][n] for n in ("Build", "QA", "Sign off"))
-    looked = (SR.get(c, f"sr_stuck_{s}") for s in (build, qa, sign_off, gone["stages"]["Spec"]))
+    looked = (SR.get(c, f"sr_stall_{s}") for s in (build, qa, sign_off, gone["stages"]["Spec"]))
     made = {r["id"]: r for r in looked if r}
-    assert set(made) == {f"sr_stuck_{build}", f"sr_stuck_{qa}"}
-    for stage, rule in ((build, made[f"sr_stuck_{build}"]), (qa, made[f"sr_stuck_{qa}"])):
+    assert set(made) == {f"sr_stall_{build}", f"sr_stall_{qa}"}
+    for stage, rule in ((build, made[f"sr_stall_{build}"]), (qa, made[f"sr_stall_{qa}"])):
         assert (rule["pipeline_id"], rule["stages"], rule["scope"]) == ("eng", [stage], "stage")
         assert rule["retired_at"] is None and rule["status"] == "active"
         assert (rule["timer"], rule["cond"], rule["ask"], rule["do"]) == (
@@ -389,8 +389,8 @@ def test_the_upgrade_gives_each_stage_a_bot_works_its_own_stuck_check_and_retire
     assert SR.get(c, SR.STUCK_CHECK)["retired_at"]
     # Again, nothing changes; and a stage's copy is its own to edit or remove.
     migration.up(c)
-    assert SR.get(c, f"sr_stuck_{build}")["revision"] == 1
-    assert SR.retire(c, ANA, f"sr_stuck_{qa}")["retired_at"]
+    assert SR.get(c, f"sr_stall_{build}")["revision"] == 1
+    assert SR.retire(c, ANA, f"sr_stall_{qa}")["retired_at"]
 
 
 def test_the_upgrade_makes_no_stuck_check_where_the_company_had_retired_its_own(c):
@@ -399,4 +399,4 @@ def test_the_upgrade_makes_no_stuck_check_where_the_company_had_retired_its_own(
     stuck_check(c)
     SR.retire(c, ANA, SR.STUCK_CHECK)
     migration.up(c)
-    assert SR.get(c, f"sr_stuck_{eng['stages']['Build']}") is None
+    assert SR.get(c, f"sr_stall_{eng['stages']['Build']}") is None

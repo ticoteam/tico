@@ -81,7 +81,7 @@ OWNER_ON_TEAM = "sr_owner_on_team"
 URGENT_SUPPORT = "sr_urgent_support"
 SUPPORT_WAITS = "sr_support_waits"
 # The company-wide Stuck check retired into a rule on each stage a bot works (the migration
-# 20261206070529_stuck_check_per_stage, `sr_stuck_<stage id>`); a new company or pipeline has none.
+# 20261206070529_stuck_check_per_stage, `sr_stall_<stage id>`); a new company or pipeline has none.
 STUCK_CHECK = "sr_stuck_check"
 # A rule that asks the decision model never acts: a write is never held on a model call, and timers read tables only.
 NO_MODEL = "A stage rule no longer asks the decision model: remove its question and use fixed conditions"

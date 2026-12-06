@@ -65,6 +65,13 @@ const withTag = (cond: Record<string, unknown>, label: string): Record<string, u
   return next;
 };
 
+/** A rule's tag filter and question, for the line of one with no edit view here (read-only, or set elsewhere). */
+const ruleHint = (rule: WatchDraft): string | undefined => {
+  const tag = tagOf(rule.cond);
+  const parts = [tag && `Tag ${tag}`, rule.ask.trim() && `Only if: ${rule.ask.trim()}`].filter(Boolean);
+  return parts.length ? parts.join('. ') : undefined;
+};
+
 export function watchDraftFromRule(r: MonitorRule): WatchDraft {
   const timer = r.timer ?? { kind: 'quiet', hours: 2 };
   const cond = r.cond && typeof r.cond === 'object' ? { ...r.cond } : {};
@@ -306,7 +313,7 @@ export function MonitorList({
         )}
         {!loading && !hasAny && <p className="sf-none">None</p>}
         {inherited.map(({ rule, source, onJump }) => (
-          <div key={`inh:${rule.k}`} className="sp-mc">
+          <div key={`inh:${rule.k}`} className="sp-mc" title={ruleHint(rule)}>
             <div className="sp-mc-main">
               <div className="sp-mc-top">
                 <span>{whenLabel(rule)}</span>
@@ -440,7 +447,7 @@ export function MonitorList({
               </div>
             </div>
           ) : (
-            <div key={rule.k} className="sp-mc" data-target={`rule:${rule.k}`}>
+            <div key={rule.k} className="sp-mc" data-target={`rule:${rule.k}`} title={rowEditable ? undefined : ruleHint(rule)}>
               <div className="sp-mc-main">
                 <div className="sp-mc-top">
                   <span>{whenLabel(rule)}</span>

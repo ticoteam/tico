@@ -722,6 +722,8 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).getByText('After 24 h in stage')).toBeTruthy();
     expect(within(panel).queryByText('Still stuck?')).toBeNull();
     expect(within(panel).queryByText('#urgent')).toBeNull();
+    // m_ro has no edit view here: its question is on its line's title instead
+    expect(within(panel).getByText('After 24 h in stage').closest('.sp-mc')?.getAttribute('title')).toBe('Only if: Check SLA');
     expect(within(panel).getAllByRole('button', { name: 'Edit rule' })).toHaveLength(1);
     expect(within(panel).getAllByRole('button', { name: 'Remove rule' })).toHaveLength(1);
 

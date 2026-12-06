@@ -350,7 +350,7 @@ def test_an_owner_that_keeps_stopping_goes_to_the_manager_who_can_settle_it(co):
     # No company has a Stuck check by default: Build has its own, as the upgrade gave every stage a bot works.
     with co.api.app.state.store.transaction() as c:
         row = c.execute("SELECT pipeline_id, stage_id FROM tasks WHERE id=?", (task,)).fetchone()
-        stuck_check(c, row["pipeline_id"], [row["stage_id"]], rule_id=f"sr_stuck_{row['stage_id']}")
+        stuck_check(c, row["pipeline_id"], [row["stage_id"]], rule_id=f"sr_stall_{row['stage_id']}")
     co.handoff(task, "Build", co.owner).end("I could not do it.")
     decide = Stalled()
 

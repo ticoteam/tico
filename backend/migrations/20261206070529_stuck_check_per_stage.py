@@ -2,11 +2,14 @@
 
 Stall detection lives on the stage: when the company's Stuck check is in force, each live work stage in its scope
 whose owner is not a person (a bot, the task's assignee, one of several bots, or nobody set yet) gets its own copy,
-`sr_stuck_<stage id>`: the same timer, condition (`turn: bot`, so it still fires only on a bot's turn), question and
+`sr_stall_<stage id>`: the same timer, condition (`turn: bot`, so it still fires only on a bot's turn), question and
 action, editable and removable there like any stage rule. The company rule is then retired, and stage_rules.DEFAULTS no
 longer lists it, so nothing seeds it again and a new company or pipeline has none. A Stuck check the company had
 retired or edited into a suggestion stays as it is, and no stage gets a copy. Support's reply-time rules and the 72 h
 Quiet floor (backend/never_stuck.py) are left alone.
+
+A copy starts its own checks: a task the company rule had already woken its owner about is judged again from the
+first step, so its owner may be woken once more before the manager is told.
 
 Running it again changes nothing: the company rule is retired after the first run.
 """
@@ -61,7 +64,8 @@ def up(conn):
             continue
         copy = dict(rule)
         copy.update(
-            id=f"sr_stuck_{stage_id}",
+            # not `sr_stuck_…`: a stage whose id is "check" would take the company rule's own id
+            id=f"sr_stall_{stage_id}",
             pipeline_id=pipeline_id,
             stages=json.dumps([stage_id]),
             builtin="",

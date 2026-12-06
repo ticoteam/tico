@@ -1218,9 +1218,10 @@ def pipeline_note_add(api, args):
     "tico_pipeline_note_propose",
     "Propose a line for a pipeline's or a stage's Goal, when the team keeps repeating a mistake there: the note, why "
     "and the evidence (a task, a pull request or a run), all required. It reaches no turn until the pipeline's manager "
-    "or a person accepts it, which appends it to the Goal; you receive their reason. To change a line already in the "
-    'Goal, propose its new wording and say which it replaces in why. Example: tico pipeline note propose engineering '
-    '--note "Big test runs go to RunsOn" --why "A local run took the shared machine offline" --evidence "#4232"',
+    "or a person accepts it, which appends it to the Goal; you receive their reason. Accepting only appends: to change "
+    "or remove a line already in the Goal, ask a person who may change the pipeline to edit the Goal. "
+    'Example: tico pipeline note propose engineering --note "Big test runs go to RunsOn" --why "A local run took the '
+    'shared machine offline" --evidence "#4232"',
     {
         "pipeline": PIPELINE,
         "stage": NOTE_STAGE,
