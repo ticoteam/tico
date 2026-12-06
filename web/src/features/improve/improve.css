@@ -7,7 +7,7 @@
 .imp .imp-node:hover{background:var(--hover)}
 .imp .imp-node:focus-visible{outline:var(--focus-ring)}
 .imp .imp-row.is-open>.imp-node{background:var(--selected)}
-.imp .imp-kind{flex:none;width:64px;font-size:var(--t-xs);color:var(--muted);text-transform:capitalize}
+.imp .imp-kind{flex:none;width:64px;font-size:var(--t-xs);color:var(--muted)}
 .imp .imp-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .imp .imp-row.is-quiet .imp-name{color:var(--muted)}
 .imp .imp-row.is-pending>.imp-node .imp-name{color:var(--ink);font-weight:var(--w-strong)}
@@ -23,7 +23,7 @@
 .imp-item header{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2)}
 .imp-item .imp-what{font-size:var(--t-xs);color:var(--muted)}
 .imp-item .imp-title{flex:1;min-width:0;font-weight:var(--w-strong)}
-.imp-item .imp-status{font-size:var(--t-xs);color:var(--muted);text-transform:capitalize}
+.imp-item .imp-status{font-size:var(--t-xs);color:var(--muted)}
 .imp-item .imp-why{margin:0;font-size:var(--t-sm)}
 .imp-item .imp-sources{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3);margin:0;padding:0;list-style:none;font-size:var(--t-sm);color:var(--ink-2)}
 .imp-item .imp-hidden{color:var(--muted);font-style:italic}
