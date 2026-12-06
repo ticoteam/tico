@@ -56,6 +56,11 @@ ORDINARY = [
     "api key: GitHub, XMLHttpRequest, JavaScript and McDonald",
     "auth: iPhone via PostgreSQL and SharePoint",
     "token: getHTTPSUrlForAWSKeyID",
+    # A file name, then a note in brackets with `pass` or `pw` after a space: an English word and its punctuation, not a
+    # password (QA on task 6573: `(pass four).` was refused as a key).
+    "Mockup: tico-chat-first-t1.html (pass four).",
+    "Mockup: tico-chat-first-t2.html (pass five).",
+    "Mockup: tico-board-v3.png (pw reset).",
 ]
 LETTERS_12 = "qzhvkrtw" + "mxbn"  # 12 synthetic random letters (Review 1 on 8968b9f)
 ALTERNATING = "qZ" * 6  # alternating case splits into tiny camelCase humps (Review 1 on 38262e8)
@@ -521,3 +526,18 @@ def test_a_needs_you_answer_to_an_item_named_by_number_is_refused_on_that_item_s
         api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", "text": "leaks " + KEY, "item": 2}
     )
     assert [len(_rows(api, t["id"])) for t in tasks] == [0, 1]
+
+
+def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refused():
+    # Only a word and its sentence punctuation is prose after a spaced `pass`. A key with digits or symbols still refuses,
+    # one that ends in a file extension included (no escape hatch), and after the password word itself the value is
+    # a password whatever its shape.
+    key = "9fK2xQ7mP4vL8nR3tW6y"
+    for line in (
+        "(pass " + key + ").",
+        "pass " + key + ".html",
+        "Mockup: tico-chat-first-t1.html (pass " + key + ")",
+        "api_key: " + "sk-" + "live-" + key,
+        "(password four).",
+    ):
+        assert K.found(line), line

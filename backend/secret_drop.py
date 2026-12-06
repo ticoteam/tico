@@ -156,8 +156,12 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         if check == "secretish" and not secretish(value, shapes):
             continue
         prose = rule.get("prose") and _re(str(rule["prose"])).fullmatch(value)
-        if prose and (_word(named) or {}).get("type") != "password":
-            continue  # a plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password
+        named_word = _word(named) or {}
+        # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. `pass` and
+        # `pw` after a space are English (`spaced` false, as in _shapes), so `(pass four).` is prose too.
+        plain_pass = bool(rule.get("spaced")) and named_word.get("spaced") is False
+        if prose and (named_word.get("type") != "password" or plain_pass):
+            continue
         if check in ("env", "context"):
             word = _word(named)
             if shapes != "negative" and (_placeholder(value) or _negative_full(value, shapes)):
