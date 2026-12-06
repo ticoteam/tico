@@ -30,10 +30,12 @@ const githubRow = (tone: 'ok' | 'wait' | 'idle') => ({
   needs_you: false,
   href: '',
 });
-function serve(rows: unknown[], authorized = false) {
+/** The tool index answers `first`, and `later` from its second read on. */
+function serve(first: unknown[], authorized = false, later = first) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     reads.push(String(url));
+    const rows = reads.filter((u) => u.includes('/tool-index')).length > 1 ? later : first;
     const github = (rows as { kind?: string; status?: { tone?: string } }[]).find((r) => r.kind === 'github');
     const body = String(url).includes('/tool-index')
       ? { rows }
@@ -82,11 +84,12 @@ describe("GitHub's return", () => {
   });
 
   it('says installed only when the tool index read again says GitHub is on, then cleans the address', async () => {
-    const reads = serve([githubRow('ok')]);
+    // the page's first read still says waiting: only the read after the return says on
+    const reads = serve([githubRow('wait')], false, [githubRow('ok')]);
     const router = await show('/library/tools?tool=github&github=installed');
     expect(await toastOf('Installed: GitHub')).toBeTruthy();
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
-    expect(reads.filter((u) => u.includes('/tool-index')).length).toBeGreaterThan(0);
+    expect(reads.filter((u) => u.includes('/tool-index'))).toHaveLength(2);
   });
 
   it('does not take "connected" from the address: an App still waiting says to install it', async () => {

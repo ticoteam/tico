@@ -274,6 +274,16 @@ describe('editing a doc', () => {
     expect(docRows(loaded).map((d) => d.title)).toEqual([saved.title]);
   });
 
+  it('archives a doc: off the list at once, and sent with its version @s791', async () => {
+    const sent = serve();
+    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Live doc')]));
+    at('/library/d1');
+    const done = run('docs.archive', { doc: 'd1', version: 3, archived: true }, { via: 'click' });
+    await waitFor(() => expect(docRows(queryClient.getQueryData(docsListQuery.queryKey))).toEqual([]));
+    expect((await done).ok).toBe(true);
+    expect(writes(sent)).toEqual([{ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, archived: true } }]);
+  });
+
   it('keeps what the person typed when the save is refused, and sends the version they started from again @s815', async () => {
     const notes = full({ title: 'Notes', path: 'company/notes.md', body: 'Old text' });
     const patches: unknown[] = [];
