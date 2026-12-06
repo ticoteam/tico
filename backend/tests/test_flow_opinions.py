@@ -379,6 +379,6 @@ def test_a_persons_snooze_holds_the_opinions_fingerprint_of_the_ask(api, monkeyp
     before = rows(api)[0]["ask_version"]
     post(api, "needs-you/snooze", {"id": item, "until": H.shift(H.now(), days=1)}, token="ben-test")
     with api.app.state.store.read() as c:
-        snoozed = c.execute("SELECT ask_version FROM ask_snoozes").fetchone()[0]
+        snoozed = c.execute("SELECT at_version FROM inbox_marks").fetchone()[0].partition("|")[2]
     assert snoozed == before
     assert item not in {i["id"] for i in get(api, "needs-you", token="ben-test")["items"]}

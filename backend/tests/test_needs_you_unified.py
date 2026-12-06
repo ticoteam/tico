@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import api_tools
+from backend import ask_snoozes
 from backend import assistant
 from backend.store import H
 from backend.tests.helpers import credentials as creds
@@ -162,8 +163,8 @@ def test_snoozing_a_goal_decision_or_a_card_is_one_persons_and_a_new_occurrence_
     snoozed = get(api, "needs-you/snoozed", "ben-test")
     assert {i["id"] for i in snoozed["items"]} == {goal_id, ok_id}
     with api.app.state.store.read() as c:
-        rows = c.execute("SELECT task_id, visit_id, requirement_id FROM ask_snoozes ORDER BY visit_id").fetchall()
-        assert [tuple(r) for r in rows] == [("", "goal", f"proposal:{proposal['id']}"), ("", "tico_ok", aid)]
+        rows = c.execute("SELECT item_ref FROM inbox_marks WHERE state='snoozed' ORDER BY item_ref").fetchall()
+        assert [r[0] for r in rows] == [f"goal:proposal:{proposal['id']}", f"tico_ok:{aid}"]
         # The Strategy Owner's task is not snoozed: a whole-task snooze is another thing, and nobody else's.
         assert c.execute("SELECT COUNT(*) FROM snoozes WHERE task_id=?", (task["id"],)).fetchone()[0] == 0
     # A teammate's card is not Ben's to snooze.
@@ -257,11 +258,7 @@ def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
         i["requirement_id"] for i in listed(api, "cara-test", "ask") if i["task_id"] == task["id"]
     )
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO ask_snoozes(person_id, visit_id, requirement_id, task_id, asked_at, ask_version, "
-            "snoozed_until, created_at, updated_at) VALUES(?, 'another-visit', ?, '', '', '', ?, ?, ?)",
-            (BEN, rid, at(hours=5), H.now(), H.now()),
-        )
+        ask_snoozes.mark(c, BEN, f"ask:another-visit:{rid}", BEN, at(hours=5), "|")
     aid = card(api, BEN, path=f"/api/v2/tasks/{task['id']}/asks/{rid}/answer")
     assert f"tico_ok:{aid}" in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
     # Ben's own ask, snoozed by him: the card that answers it is that ask, and stays out.

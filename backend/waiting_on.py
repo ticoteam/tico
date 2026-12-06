@@ -1529,15 +1529,20 @@ class _Everyone:
         return True
 
 
-# An ask a person snoozed for themselves (backend/ask_snoozes.py), while its time is to come: who, the ask's visit and
-# requirement, when it was asked as the snooze saw it, and until when. It ends early once the bot that asked writes on
-# the task's thread after it: Flow snoozes a bot's question when the person replies in the chat, and the bot's answer
-# brings it back.
+# An ask a person snoozed for themselves (backend/ask_snoozes.py: a snoozed row of their Inbox marks, `inbox_marks`),
+# while its time is to come: who, the item (`ask:<visit>:<requirement>` for an ask on a task, the Needs-you id for any
+# other row), the version the snooze saw (`<asked_at>|<ask_version>`), and until when. An ask on a task ends early once
+# the bot that asked writes on the task's thread after it: Flow snoozes a bot's question when the person replies in the
+# chat, and the bot's answer brings it back. A thread's or a mail's mark is the Inbox's own, never an ask.
+_ASK_VISIT = "substr(s.item_ref, 5, instr(substr(s.item_ref, 5), ':') - 1)"
+_ASK_REQUIREMENT = "substr(s.item_ref, 5 + instr(substr(s.item_ref, 5), ':'))"
 _ASK_SNOOZES = (
-    "SELECT person_id, visit_id, requirement_id, asked_at, ask_version, snoozed_until FROM ask_snoozes s "
-    "WHERE snoozed_until > ? AND NOT EXISTS (SELECT 1 FROM requirements r JOIN tasks t ON t.id = s.task_id "
+    "SELECT person_id, item_ref, at_version, until FROM inbox_marks s "
+    "WHERE state = 'snoozed' AND until > ? AND item_ref NOT LIKE 'thread:%' AND item_ref NOT LIKE 'mail:%' "
+    "AND NOT (item_ref LIKE 'ask:%' AND EXISTS (SELECT 1 FROM requirements r "
+    f"JOIN visits v ON v.id = {_ASK_VISIT} JOIN tasks t ON t.id = v.task_id "
     "JOIN messages m ON m.conversation_id = t.conversation_id AND m.sender_id = r.added_by_id "
-    "WHERE r.id = s.requirement_id AND r.added_by_id LIKE 'bot:%' AND m.created_at > s.updated_at)"
+    f"WHERE r.id = {_ASK_REQUIREMENT} AND r.added_by_id LIKE 'bot:%' AND m.created_at > s.updated_at))"
 )
 
 
@@ -1554,8 +1559,13 @@ def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str
         if people:
             sql += " AND person_id IN (%s)" % ",".join("?" * len(people))
             args += list(people)
-        rows = conn.execute(sql, args).fetchall()
-        return {(str(r[0]), f"{r[1]}:{r[2]}"): (str(r[3]), str(r[4]), str(r[5])) for r in rows}
+        from . import ask_snoozes as snoozes_
+
+        out: dict[tuple[str, str], tuple[str, str, str]] = {}
+        for r in conn.execute(sql, args).fetchall():
+            asked_at, _, version = str(r[2]).partition("|")
+            out[(str(r[0]), snoozes_.ask_id_of(str(r[1])))] = (asked_at, version, str(r[3]))
+        return out
 
     kept = read_cache.value(conn, ("ask_snoozes", tuple(sorted(set(people)))), build, shared=True)
     now = hubdb.now()

@@ -10,7 +10,6 @@ from dataclasses import replace
 import pytest
 
 from backend import events as E
-from backend import needs_order as N
 from backend import stage_order as S
 from backend import teammate_access, updates, waiting_on
 from backend.store import H, Problem
@@ -37,7 +36,7 @@ class Model:
 def started(monkeypatch):
     """The sorts handed to a thread, run by the test when it says."""
     found = []
-    monkeypatch.setattr(N, "spawn", found.append)
+    monkeypatch.setattr(S, "spawn", found.append)  # the machinery (and its thread) lives in stage_order
     return found
 
 

@@ -2347,6 +2347,15 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
     *_domain_routes(
         'caller',
         'direct',
+        'Inbox marks and rules',
+        (
+            ('PUT', r"inbox/marks"),
+            ('PUT', r"inbox/rules"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
         'Notes',
         (('POST', r"notes/[^/]+/cancel"),),
     ),

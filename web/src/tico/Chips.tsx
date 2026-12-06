@@ -3,7 +3,7 @@ import { useLocation, useRouterState } from '@tanstack/react-router';
 import { useState, useSyncExternalStore } from 'react';
 import { run } from '@/actions';
 import { liveQuery, timelineQuery } from '@/conversation';
-import { catchUpQuery } from '@/features/threads/routing';
+import { inboxCountQuery } from '@/features/inbox/routing';
 import { Icon, type IconName } from '@/kit/Icon';
 import { askReplay, hereKey, nowShown, subscribe } from './intros';
 
@@ -51,9 +51,10 @@ export function useAnswering(room: string | null | undefined): boolean {
 
 export function TicoChips({ room }: { room: string }) {
   const path = useLocation({ select: (l) => l.pathname });
-  // Catch up reads a whole feed: it waits for the first page to open, as the menu's counts do.
+  // What is new is the Inbox's main list (GET /api/v2/inbox/count): it waits for the first page to open, as the
+  // menu's counts do.
   const opened = useRouterState({ select: (s) => s.resolvedLocation !== undefined });
-  const { data: news = 0 } = useQuery({ ...catchUpQuery, enabled: opened, select: (d) => d.count });
+  const { data: news = 0 } = useQuery({ ...inboxCountQuery, enabled: opened, select: (d) => d.main });
   const answering = useAnswering(room);
   // Catch up remembers what it caught up on; the page's own asks are remembered for that page only.
   const [caught, setCaught] = useState(0);

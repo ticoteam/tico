@@ -39,7 +39,7 @@ const decode = (s: string) => {
 
 /* the fixed pages under a section; anything else there is one thing by its id (a doc, a thread) */
 const LIBRARY = new Set(['docs', 'files', 'tools', 'skills', 'contacts', 'pages']);
-const THREADS = new Set(['mail', 'messaging', 'catch-up']);
+const THREADS = new Set(['mail', 'messaging']);
 
 export function trailOf(path: string, n: TrailNames): TrailPart[] {
   const [top, a, b] = path
@@ -71,6 +71,9 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       // Needs you is the top of Tasks; its views (All, Snoozed, Done) are under it, by their own name
       add('Tasks', '/tasks');
       add('Needs you', '/tasks');
+      break;
+    case 'inbox':
+      add('Inbox', '/inbox');
       break;
     case 'roadmap':
       add('Tasks', '/tasks');

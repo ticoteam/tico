@@ -118,6 +118,14 @@ def test_payloads_stay_under_their_budgets(api):
         mended["positions"]
     ) == [item_id]
 
+    # The Inbox (backend/inbox.py): the same 500 asks arrive as one page of at most 30 items under 64 KB, the count 99+.
+    inbox_page = api.get("/api/v2/inbox", headers=headers())
+    shown = inbox_page.json()
+    assert len(shown["items"]) == 30 and shown["next_cursor"] and len(inbox_page.content) <= 72 * KB
+    assert (shown["counts"]["main"], shown["counts"]["capped"]) == (99, True)
+    counted = api.get("/api/v2/inbox/count", headers=headers())
+    assert counted.json()["capped"] is True and len(counted.content) <= 1 * KB
+
     # Opening a chat as the web app does: 50 messages at most, under 160 KB of them, the run's output capped.
     opened = api.get(f"/api/v2/conversations/{cid}/snapshot?limit=50&max_bytes=163840", headers=headers())
     snap = opened.json()
@@ -144,7 +152,7 @@ def test_payloads_stay_under_their_budgets(api):
     assert len(status.json()["bots"]) == 60 and len(status.content) <= 40 * KB
 
     # Tool output is in no list (the whole Needs-you list above included).
-    lists = [opened, board, status, api.get("/api/v2/conversations", headers=headers())]
+    lists = [opened, board, status, inbox_page, api.get("/api/v2/conversations", headers=headers())]
     assert not [r.request.url for r in lists if MARKER in r.text] and MARKER not in encode([whole, changes])
 
 

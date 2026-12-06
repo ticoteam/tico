@@ -41,6 +41,8 @@ TAGS = {
     "Updates": "The updates bots post on their own cadence: static Alignment snapshots.",
     "Changelog": "Product announcements and the signed-in person's read state (docs/updates.md).",
     "Needs you": "What is waiting on the signed-in person: questions, tasks, approvals.",
+    "Inbox": "Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with "
+    "something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules.",
     "Meetings": "Recorded meetings.",
     "Calls": "Calls in a thread (docs/meet.md): a Google Meet, or a Tico Meet call with audio and screen share, a live "
     "transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for "

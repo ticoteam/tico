@@ -618,16 +618,17 @@ TRIGGERS: list[Trigger] = [
         _ANY_COLUMN,
         _row("tasks", "snooze", "NEW.task_id") + _needs("task", *_task_parties("NEW.task_id")),
     ),
-    # A person's snooze of one ask (backend/ask_snoozes.py) moves their own Needs you, and nobody else's.
-    ("changes_ask_snoozes_insert", "INSERT", "ask_snoozes", None, _needs("snooze", "NEW.person_id")),
+    # A person's mark on their own Inbox item (backend/inbox_marks.py: a snooze of an ask, backend/ask_snoozes.py, a pin
+    # or a Done) moves their own Needs you and Inbox, and nobody else's.
+    ("changes_inbox_marks_insert", "INSERT", "inbox_marks", None, _needs("snooze", "NEW.person_id")),
     (
-        "changes_ask_snoozes_update",
+        "changes_inbox_marks_update",
         "UPDATE",
-        "ask_snoozes",
+        "inbox_marks",
         _ANY_COLUMN,
         _needs("snooze", "OLD.person_id", "NEW.person_id"),
     ),
-    ("changes_ask_snoozes_delete", "DELETE", "ask_snoozes", None, _needs("snooze", "OLD.person_id")),
+    ("changes_inbox_marks_delete", "DELETE", "inbox_marks", None, _needs("snooze", "OLD.person_id")),
     # A bot's ❓ (backend/question_marks.py) moves the Needs you of the person it is for, and of whoever it was given
     # from, and the task whose chat it is on. Its glyph moves with the message's refs (changes_messages_update).
     (

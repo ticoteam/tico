@@ -146,9 +146,10 @@ def test_snoozing_a_task_ask_works_out_its_own_task_not_the_whole_list(api, monk
     assert worked == [[task["id"]]]
     with api.app.state.store.read() as c:
         stored = c.execute(
-            "SELECT task_id, asked_at, requirement_id FROM ask_snoozes WHERE person_id=?", (BEN,)
+            "SELECT item_ref, at_version, state, by FROM inbox_marks WHERE person_id=?", (BEN,)
         ).fetchone()
-    assert tuple(stored) == (whole["task_id"], whole["since"], whole["requirement_id"])
+    assert stored["item_ref"] == "ask:" + item and (stored["state"], stored["by"]) == ("snoozed", BEN)
+    assert stored["at_version"].partition("|")[0] == whole["since"]
     monkeypatch.setattr(S, "_needs", built)
     assert item not in ids(api, "ben-test")
     post(api, "needs-you/snooze", {"id": item, "until": until}, token="cara-test", expected=404)
@@ -204,7 +205,7 @@ def test_it_comes_back_at_its_time_with_nothing_run(api):
     post(api, "needs-you/snooze", {"id": item, "until": at(minutes=5)}, token="ben-test")
     assert item not in ids(api, "ben-test")
     with api.app.state.store.transaction() as c:  # five minutes on
-        c.execute("UPDATE ask_snoozes SET snoozed_until=?", (at(seconds=-1),))
+        c.execute("UPDATE inbox_marks SET until=?", (at(seconds=-1),))
     assert item in ids(api, "ben-test")
     assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
 
@@ -244,7 +245,7 @@ def test_only_a_person_the_ask_waits_on_snoozes_it_for_themselves(api):
     post(api, "needs-you/unsnooze", {"id": item}, token="cara-test")  # touches only her own snoozes: none
     assert item not in ids(api, "ben-test"), "nobody changes another person's snooze"
     with api.app.state.store.read() as c:
-        assert [r[0] for r in c.execute("SELECT person_id FROM ask_snoozes")] == [BEN]
+        assert [r[0] for r in c.execute("SELECT person_id FROM inbox_marks")] == [BEN]
 
 
 def test_until_is_to_come_and_at_most_a_year_on(api):
@@ -312,17 +313,11 @@ def test_a_new_version_of_the_page_is_not_hidden(store):
 
 def snooze_row(c, person, item, until):
     """`person`'s snooze of a waiting_on.needs ask, as the snooze route stores it."""
-    visit_id, requirement_id = W.ask_id(item).split(":")
-    now = H.now()
-    c.execute(
-        "INSERT INTO ask_snoozes (person_id, visit_id, requirement_id, task_id, asked_at, ask_version, snoozed_until, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        (person, visit_id, requirement_id, item["task_id"], item["since"], S._version(c, item), until, now, now),
-    )
+    S.mark(c, person, S.ref_of(W.ask_id(item)), person, until, f"{item['since']}|{S._version(c, item)}")
 
 
 def at_of(c):
-    return c.execute("SELECT snoozed_until FROM ask_snoozes").fetchone()[0]
+    return c.execute("SELECT until FROM inbox_marks").fetchone()[0]
 
 
 def test_never_stuck_counts_a_snoozed_ask_as_listed(store):
@@ -352,7 +347,7 @@ def test_never_stuck_counts_a_snoozed_ask_as_listed(store):
         # rule breaks, so nothing is retried, woken or held over it.
         assert [(w.state, w.who) for w in W.of(c, E.task(c, task["id"])) if w.ask] == [(W.PERSON, BEN)]
         assert [b for b in never_stuck.rules_hold(c) if task["id"] in b] == []
-        c.execute("DELETE FROM ask_snoozes")
+        c.execute("DELETE FROM inbox_marks")
         assert [b for b in never_stuck.rules_hold(c) if task["id"] in b] == [], "the same with the snooze gone"
 
 
@@ -363,7 +358,7 @@ def test_deleting_the_task_deletes_its_snoozes(api):
     post(api, "needs-you/snooze", {"id": item, "until": at(days=1)}, token="ben-test")
     with api.app.state.store.transaction() as c:
         task_delete.delete_tasks(c, [task["id"]], apply=True, actor=ANA)
-        assert c.execute("SELECT count(*) FROM ask_snoozes WHERE task_id=?", (task["id"],)).fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM inbox_marks WHERE item_ref=?", ("ask:" + item,)).fetchone()[0] == 0
     assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
 
 

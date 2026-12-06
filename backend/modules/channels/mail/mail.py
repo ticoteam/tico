@@ -24,7 +24,7 @@ from pydantic import Field
 from backend import gmail_live, google_tokens, google_workspace, routines
 from backend import api_routing
 from backend.deps import Injected
-from . import mail_compose, mailbox_access
+from . import inbox_mail, mail_compose, mailbox_access
 from backend.models import Contract
 from backend.store import H, Problem
 from backend.views import human_only, roster
@@ -183,6 +183,12 @@ def _taint_if_personal(store, who, addr, *, personal=None):
             if not _is_personal_read(c, who, addr):
                 return
     visibility.taint_assistant_turn(store, who, source="personal_mail")
+
+
+def taint_if_personal(store, who, addr):
+    """Guard S1 for a read outside these routes (the Inbox's Mail lane): taints an Assistant turn that read a personal
+    mailbox's words, as the routes here do."""
+    _taint_if_personal(store, who, addr, personal=None)
 
 
 def epoch_bound(value, name):
@@ -896,6 +902,7 @@ def organize(request: Request, body: dict, deps: Injected):
             gmail_live.spam(c, addr, ids, restore=action == "not_spam")
         else:
             gmail_live.organize(c, addr, ids, add=add, remove=remove)
+    inbox_mail.invalidate(addr)  # the Inbox's Mail lane reads this mailbox again
     detail = {"mailbox": addr, "action": action, "label": label, "count": len(ids), "ids": ids}
     label_fields = {"label": label} if label is not None else {}
     result = {

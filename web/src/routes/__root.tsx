@@ -38,6 +38,7 @@ import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCoun
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MenuThreads, MessagePick } from '@/features/threads/exports';
 import { asksOf, catchUpQuery, type Asks } from '@/features/threads/routing';
+import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
@@ -577,6 +578,8 @@ function AppMenu({ note }: { note: ReactNode }) {
   // one per item, as For you draws them (its pill counts the same rows)
   const flow = useForYouCount();
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
+  // the Inbox's main list, as its page counts it ("99+" past the cap): a count alone, no sender or subject
+  const { data: inbox } = useQuery({ ...inboxCountQuery, enabled: badgesEnabled, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) });
   const companies = useCompanies();
   const [calling, setCalling] = useState(false);
   const [messaging, setMessaging] = useState(false);
@@ -596,7 +599,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // the Features pipeline read as horizons: only a company that has one gets the line
             ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
           ]}
-          counts={{ flow: some(flow), support: some(support) }}
+          counts={{ inbox, flow: some(flow), support: some(support) }}
           // a module the company runs off has no page in the menu (Company › Finance)
           can={pageShown(modulesOff(config))}
           threads={

@@ -2643,6 +2643,12 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
         f"WHERE left_at IS NULL AND task_id IN ({marks}) AND {acted}",
         (ts, str(by), *ids),
     )
+    # each person's snooze or pin of an ask on its visits (backend/ask_snoozes.py: `ask:<visit>:<requirement>`)
+    conn.execute(
+        "DELETE FROM inbox_marks WHERE item_ref LIKE 'ask:%' AND "
+        f"substr(item_ref, 5, instr(substr(item_ref, 5), ':') - 1) IN ({every})",
+        ids,
+    )
     conn.execute(f"DELETE FROM answers WHERE visit_id IN ({every})", ids)
     conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({every})", ids)
     conn.execute(f"DELETE FROM snoozes WHERE task_id IN ({marks})", ids)
@@ -2652,7 +2658,6 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     conn.execute(f"DELETE FROM task_verdict_wakes WHERE task_id IN ({marks})", ids)
     conn.execute(f"DELETE FROM stage_skips WHERE task_id IN ({marks})", ids)  # and its skips: a restore starts clean
     conn.execute(f"DELETE FROM ask_opinions WHERE task_id IN ({marks})", ids)  # and Flow's opinion on each ask
-    conn.execute(f"DELETE FROM ask_snoozes WHERE task_id IN ({marks})", ids)  # and each person's snooze of an ask
     from . import question_marks
 
     question_marks.end_tasks(conn, ids, "deleted", by)  # and each ❓ on its chat

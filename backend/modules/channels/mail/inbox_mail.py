@@ -1,0 +1,156 @@
+"""The Inbox's Mail lane (backend/inbox.py, through channel_hooks.mail()): a person's own mailbox's unread INBOX mail.
+
+Only the person's own personal mailbox, active and watched by the server (backend/gmail_watch.py `watched`): a shared
+mailbox's mail stays in Mail and in its Push rules. The newest LIMIT unread messages are read live from Gmail as
+metadata alone (gmail_live.inbox_unread: sender, subject, date, list, labels; never a snippet or any of the body),
+grouped by Gmail thread, and kept in this process's memory for TTL seconds. Nothing of a message is written to the
+database. A mailbox's entry goes at once when Tico organizes it (mail.organize), when the watcher hears new mail in it
+(gmail_watch.check) and when the person asks for a refresh.
+
+The lane never holds up the Inbox: a mailbox Gmail refuses, or that does not answer, is a `status` beside the other
+lanes (`ok`, `unconfigured`, `refused`, `unavailable`), with no items. A demo has no Gmail: its mail is the demo's own
+rows (DEMO_PREF, backend/modules/demo/demo_sections/inbox.py), shaped as Gmail's are.
+"""
+
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+
+from backend import gmail_live, gmail_watch
+from backend.channel_hooks import NEEDS_OWNER_LABEL
+from backend.store import H, Problem
+
+LOG = logging.getLogger("tico.inbox_mail")
+TTL = 30 * 60  # seconds a mailbox's read is kept
+LIMIT = 50  # unread messages read per mailbox
+DEMO_PREF = "inbox.demo_mail"  # a demo person's mail rows (preferences), in gmail_live.inbox_unread's shape
+DEMO_MAILBOX = "demo"
+
+_LOCK = threading.Lock()
+_CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at, monotonic; its threads)
+
+
+def invalidate(address):
+    """Drop the kept read of this mailbox: the next Inbox reads Gmail again."""
+    with _LOCK:
+        _CACHE.pop(str(address or "").strip().lower(), None)
+
+
+def clear():
+    """Drop every kept read (tests)."""
+    with _LOCK:
+        _CACHE.clear()
+
+
+def own_mailbox(c, who):
+    """The person's own personal mailbox, active, or None."""
+    if who.role not in ("owner", "human"):
+        return None
+    row = c.execute(
+        "SELECT id, address FROM mailboxes WHERE kind='personal' AND person_id=? AND status='active' "
+        "ORDER BY address LIMIT 1",
+        (H.actor_id(who.actor),),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _iso(internal_date):
+    """Gmail's internalDate (ms since the epoch) as the server writes times; '' when it is not one."""
+    text = str(internal_date or "")
+    if not text.isdigit():
+        return ""
+    moment = datetime.fromtimestamp(int(text) / 1000, tz=timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def group(mailbox_id, address, messages, owner_label=""):
+    """The messages (newest first) as one item per Gmail thread, newest thread first: its newest message's sender (`sender`),
+    subject and time, every unread message id in it (`msg_ids`, what Mark read and Archive change) and its version (the
+    newest message's id: a new message is a new version)."""
+    threads: dict[str, dict] = {}
+    for m in messages:
+        tid = str(m.get("thread_id") or "")
+        if not tid or not m.get("id"):
+            continue
+        found = threads.get(tid)
+        if found is None:
+            threads[tid] = {
+                "item_ref": f"mail:{mailbox_id}:{tid}",
+                "mailbox": address,
+                "mailbox_id": mailbox_id,
+                "thread_id": tid,
+                "msg_ids": [str(m["id"])],
+                "sender": str(m.get("from") or "")[:200],
+                "subject": str(m.get("subject") or "")[:200],
+                "list_id": str(m.get("list_id") or "")[:200],
+                "created_at": _iso(m.get("internal_date")),
+                "item_version": str(m["id"]),
+                "needs_owner": bool(owner_label) and owner_label in (m.get("label_ids") or []),
+            }
+        else:
+            found["msg_ids"].append(str(m["id"]))
+            if owner_label and owner_label in (m.get("label_ids") or []):
+                found["needs_owner"] = True
+    return list(threads.values())
+
+
+def _owner_label(c, address):
+    """The id of the mailbox's NEEDS_OWNER_LABEL, or '' (none, or Gmail did not list its labels)."""
+    try:
+        rows = gmail_live.labels(c, address)
+    except Problem:
+        return ""
+    return next((str(r["id"]) for r in rows if r.get("name") == NEEDS_OWNER_LABEL), "")
+
+
+def _demo(c, who):
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (who.actor, DEMO_PREF)).fetchone()
+    try:
+        found = json.loads(row[0]) if row else []
+    except ValueError:
+        found = []
+    if not found:
+        return {"status": "unconfigured", "mailbox": None, "threads": []}
+    messages = sorted(found, key=lambda m: int(str(m.get("internal_date") or "0") or 0), reverse=True)
+    address = str(found[0].get("mailbox") or "")
+    return {"status": "ok", "mailbox": address, "threads": group(DEMO_MAILBOX, address, messages, "needs-owner")}
+
+
+def lane(c, who, *, demo=False, refresh=False):
+    """{status, mailbox, threads}: the person's own mailbox's unread INBOX threads, from the kept read when it is under
+    TTL old. `refresh` reads Gmail again."""
+    if demo:
+        return _demo(c, who)
+    box = own_mailbox(c, who)
+    if box is None or not gmail_watch.watched(c, box["address"]):
+        return {"status": "unconfigured", "mailbox": None, "threads": []}
+    address = box["address"]
+    if refresh:
+        invalidate(address)
+    with _LOCK:
+        kept = _CACHE.get(address)
+    if kept is not None and time.monotonic() - kept[0] < TTL:
+        return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in kept[1]]}
+    try:
+        messages = gmail_live.inbox_unread(c, address, LIMIT)
+    except Problem as failed:
+        LOG.info("Inbox mail read failed for a mailbox: %s", failed.code)
+        refused = failed.code in gmail_watch.REFUSED or failed.status in (401, 403)
+        return {"status": "refused" if refused else "unavailable", "mailbox": address, "threads": []}
+    except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
+        LOG.warning("Inbox mail read failed: %s", type(exc).__name__)
+        return {"status": "unavailable", "mailbox": address, "threads": []}
+    threads = group(box["id"], address, messages, _owner_label(c, address) if messages else "")
+    with _LOCK:
+        _CACHE[address] = (time.monotonic(), threads)
+    return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in threads]}
+
+
+def owns(c, who, mailbox_id):
+    """Whether `mailbox_id` is the person's own active personal mailbox (a demo's own mail counts in a demo)."""
+    if mailbox_id == DEMO_MAILBOX:
+        return bool(c.execute("SELECT 1 FROM preferences WHERE actor=? AND key=?", (who.actor, DEMO_PREF)).fetchone())
+    box = own_mailbox(c, who)
+    return box is not None and box["id"] == mailbox_id

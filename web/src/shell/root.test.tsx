@@ -223,6 +223,10 @@ vi.mock('@/features/threads/routing', async () => ({
   catchUpQuery: { ...q('catch-up', { count: 0, ids: [], mentions: [] }), queryFn: catchUpRead },
   threadListQuery: { queryKey: ['threads-list'], queryFn: async () => ({ rows: [], next: null }), initialPageParam: null, getNextPageParam: () => undefined, staleTime: Infinity },
 }));
+vi.mock('@/features/inbox/routing', () => ({
+  inboxCountQuery: q('inbox-count', { main: 0, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 }, mail_status: 'unconfigured' }),
+  countText: (n: number) => String(n),
+}));
 vi.mock('@/features/support/exports', () => ({ SupportChat: () => <p>support chat</p> }));
 vi.mock('@/features/support/routing', () => ({ SUPPORT_CHAT: 'support', supportUnreadQuery: q('support-unread', 2), reportError: vi.fn() }));
 vi.mock('@/pagekinds', async (orig) => ({

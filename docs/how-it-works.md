@@ -607,6 +607,12 @@ or two plain sentences what it needs and what happens after, with no ids, file p
 it otherwise. The task stays in its stage until you answer ([Asks and OKs](tasks.md#asks-and-oks)).
 **Needs you** at the top of **Tasks** lists every ask with your name and every task that is your turn, across
 all pipelines ([Needs you](tasks.md#needs-you)). The tab and Tasks badges share one count and hide at zero.
+The **Inbox** (`/inbox`, `GET /api/v2/inbox`) reads the same asks as its Tasks lane, beside the threads with an open @
+of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail as headers and never stored), as a deck
+of cards or a list. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
+version you saw, so a new message or a new ask brings the item back; a snooze there is the Needs-you snooze. Your Inbox
+Rules (your own words, kept with the text they replaced) are saved for the scoring that moves items into Hidden, which
+is not on yet; hiding never silences a push.
 There is no priority; anyone may push a task past its stage or move it back
 ([Pipelines and stages](tasks.md#pipelines-and-stages)).
 

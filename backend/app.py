@@ -2535,6 +2535,10 @@ def _install_features(
     from . import ask_snoozes, needs_order, stage_order
 
     api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
+    from . import inbox, inbox_marks
+
+    api_routing.include(app, inbox.router)  # the derived Inbox: Tasks, Threads and the person's own Mail, one list
+    api_routing.include(app, inbox_marks.router)  # a person's snoozes, Done and pins on their own Inbox items
     from . import wake_retry
 
     api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying

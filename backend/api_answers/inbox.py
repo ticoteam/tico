@@ -1,0 +1,117 @@
+# pyright: strict
+"""The answers of the Inbox routes (backend/inbox.py, backend/inbox_marks.py)."""
+
+from __future__ import annotations
+
+from typing import Literal, NotRequired, TypedDict
+
+from ._base import answer
+
+Lane = Literal["tasks", "threads", "mail"]
+Section = Literal["main", "hidden", "snoozed"]
+MailStatus = Literal["ok", "unconfigured", "refused", "unavailable"]
+
+
+@answer
+class InboxItem(TypedDict):
+    item_ref: str
+    """The item: `ask:<visit>:<requirement>`, `hold:<id>`, a Needs-you id, `thread:<root>` or `mail:<mailbox>:<thread>`"""
+    lane: Lane
+    kind: str
+    """Tasks: the Needs-you kind (ask, question, task, paused, access, key, key_drop, goal, tico_ok, notice) or hold;
+    thread; mail"""
+    title: str
+    line: str
+    created_at: str
+    item_version: str
+    """What a snooze or Done holds: PUT /api/v2/inbox/marks takes it as `expected_version`"""
+    section: Section
+    score: float
+    pinned: bool
+    needs_id: NotRequired[str]
+    """Tasks: the Needs-you id (GET /api/v2/needs-you?ids=)"""
+    task_id: NotRequired[str]
+    requirement_id: NotRequired[str]
+    task_number: NotRequired[int]
+    pipeline_id: NotRequired[str]
+    due_at: NotRequired[str]
+    snoozable: NotRequired[bool]
+    snoozed_until: NotRequired[str]
+    hold_id: NotRequired[str]
+    href: NotRequired[str]
+    thread_id: NotRequired[str]
+    """Threads: the root; mail: Gmail's thread"""
+    audience: NotRequired[str]
+    mention: NotRequired[bool]
+    """Threads: an open @ of the person, which only Done or a reply clears"""
+    new_count: NotRequired[int]
+    direct: NotRequired[bool]
+    mailbox: NotRequired[str]
+    mailbox_id: NotRequired[str]
+    mail_thread_id: NotRequired[str]
+    msg_ids: NotRequired[list[str]]
+    """Mail: the thread's unread messages, what Mark read and Archive change"""
+    subject: NotRequired[str]
+    list_id: NotRequired[str]
+    needs_owner: NotRequired[bool]
+    sender: NotRequired[str]
+    """Tasks: who asked (an actor id); mail: the From header"""
+
+
+@answer
+class InboxLaneCounts(TypedDict):
+    tasks: int
+    threads: int
+    mail: int
+
+
+@answer
+class InboxCount(TypedDict):
+    main: int
+    hidden: int
+    snoozed: int
+    capped: bool
+    """More than 99 in the main list, or a lane read only in part: show 99+"""
+    lanes: InboxLaneCounts
+    mail_status: MailStatus
+
+
+@answer
+class InboxCounts(TypedDict):
+    main: int
+    hidden: int
+    snoozed: int
+    capped: bool
+    lanes: InboxLaneCounts
+
+
+@answer
+class Inbox(TypedDict):
+    items: list[InboxItem]
+    next_cursor: str | None
+    section: Section
+    lane: Literal["all", "tasks", "threads", "mail"]
+    counts: InboxCounts
+    mail_status: MailStatus
+    partial_coverage: bool
+    """A lane stopped at a read cap and may hold more than it lists"""
+    rules: str
+    previous_rules: str | None
+    can_revert: bool
+
+
+@answer
+class InboxMarkResult(TypedDict):
+    item_ref: str
+    lane: Lane
+    state: Literal["snoozed", "done"] | None
+    until: str | None
+    pinned: bool
+    item_version: str | None
+
+
+@answer
+class InboxRules(TypedDict):
+    rules: str
+    previous_rules: str | None
+    can_revert: bool

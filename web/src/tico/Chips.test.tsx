@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { liveQuery, timelineQuery } from '@/conversation';
-import { catchUpQuery } from '@/features/threads/routing';
+import { inboxCountQuery } from '@/features/inbox/routing';
 import { chipsFor, TicoChips } from './Chips';
 import { replayCount, setHere } from './intros';
 
@@ -21,7 +21,7 @@ const ROOM = 'room-1';
 
 async function mount(path: string, news = 0) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(catchUpQuery.queryKey, { count: news } as never);
+  client.setQueryData(inboxCountQuery.queryKey, { main: news } as never);
   client.setQueryData(timelineQuery(ROOM).queryKey, { pages: [{ messages: [], next_cursor: null }], pageParams: [null] } as never);
   const root = createRootRoute({ component: () => <TicoChips room={ROOM} /> });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [path] }) });

@@ -39,8 +39,9 @@ PAGES = {
     "meetings": page("meetings", "meetings"),
     "meetings-live": page("live-meetings", "meetings"),
     "threads": page("threads", "threads"),
-    # The sidebar's Inbox header opens the Threads page on its Inbox view: the same threads.
-    "inbox": page("threads", "threads"),
+    # The Inbox (web/src/routes/inbox.tsx): Ana's asks, threads and her own mail (demo_sections/inbox.py).
+    "inbox": page("inbox", "items"),
+    "inbox-mail": page("inbox", "items", lane="mail"),
     "strategy": page("strategy", "bets"),
     # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
