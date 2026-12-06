@@ -16,6 +16,7 @@ import re._constants as sre_constants
 import re._parser as sre_parser
 from pathlib import Path
 
+import pytest
 from fastapi.routing import APIRoute
 
 from backend import agent_ops_act, assistant, route_policy, settings_catalog, tools_delegation
@@ -68,6 +69,25 @@ def test_no_catchall_or_suffix_wildcards_in_route_policy():
         assert not entry.pattern.endswith("(?:/.*)?"), f"Suffix wildcard forbidden: {entry}"
 
 
+def _set_spellings(members) -> list[str]:
+    """A character set's spellings: `x` for a negated set (`[^/]`), else each of its letters (Python's parser folds
+    `(?:s|z)` into the set `[sz]`, so each letter is a branch), and a range by its first letter."""
+    c = sre_constants
+    if members and members[0][0] is c.NEGATE:
+        if any(op is not c.LITERAL for op, _ in members[1:]):
+            raise AssertionError(f"no spelling for the negated set {members} in a route policy pattern")
+        return ["x"]
+    out = []
+    for op, av in members:
+        if op is c.LITERAL:
+            out.append(chr(av))
+        elif op is c.RANGE:
+            out.append(chr(av[0]))
+        else:
+            raise AssertionError(f"no spelling for {op} in a route policy pattern's set")
+    return out
+
+
 def _spellings(items) -> list[str]:
     """Every path a policy pattern's alternatives spell (Python's own parse of it), with `x` for a free segment: one
     path per branch and per optional part present or absent."""
@@ -79,8 +99,7 @@ def _spellings(items) -> list[str]:
         elif op in (c.NOT_LITERAL, c.ANY):
             options = ["x"]
         elif op is c.IN:
-            first = av[0]
-            options = ["x" if first[0] is c.NEGATE else chr(first[1][0] if first[0] is c.RANGE else first[1])]
+            options = _set_spellings(av)
         elif op is c.BRANCH:
             options = [spelled for branch in av[1] for spelled in _spellings(branch)]
         elif op is c.SUBPATTERN:
@@ -92,6 +111,14 @@ def _spellings(items) -> list[str]:
             raise AssertionError(f"no spelling for {op} in a route policy pattern")
         out = [head + tail for head in out for tail in options]
     return out
+
+
+def test_each_branch_of_a_policy_pattern_is_spelled():
+    """A one-letter alternation is a character set to Python's parser: each letter is still its own branch."""
+    assert _spellings(sre_parser.parse("me/token(?:s|z)")) == ["me/tokens", "me/tokenz"]
+    assert _spellings(sre_parser.parse("a[^/]+(?:/b)?")) == ["ax", "ax/b"]
+    with pytest.raises(AssertionError):
+        _spellings(sre_parser.parse(r"a\d"))  # no spelling guessed for a class it does not know
 
 
 # Paths a policy names that are not routes: a Confirm card of several writes is proposed and never called

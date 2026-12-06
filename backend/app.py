@@ -985,7 +985,6 @@ def _register_environment(app, settings, store):
             c.execute("SELECT 1 FROM schema_migrations").fetchone()
 
     @app.get("/healthz", **api_v2("Health", "getLiveness", "Is the server up (no sign-in)", security=[]))
-    @api_routing.guarded(public_auth="all")
     async def health(request: Request):
         await anyio.to_thread.run_sync(health_check, limiter=health_threads)
         answer = {

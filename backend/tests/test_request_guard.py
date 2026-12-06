@@ -150,7 +150,6 @@ def test_the_apps_open_routes_pass_without_sign_in_and_nothing_next_to_them_does
         assert answer.status_code != 401, (method, path, answer.text)
     for method, path in (
         ("HEAD", "/api/v2/team/icon"),
-        ("POST", "/healthz"),
         ("GET", "/api/v2/setup/handoff"),
         ("POST", "/api/v2/agents/pairings/approve"),
         ("GET", "/api/v2/agents/pairings/p1/more"),
@@ -161,6 +160,34 @@ def test_the_apps_open_routes_pass_without_sign_in_and_nothing_next_to_them_does
         ("POST", "/api/v2/tasks/t1/nonexistent-action"),
     ):
         assert api.request(method, path, json={}).status_code == 401, (method, path)
+
+
+def test_health_passes_every_method_without_sign_in_on_both_addresses(api):
+    """/healthz passes the guard by its path, whatever the method: the router answers, never a 401."""
+    app_host = {"GET": 200, "HEAD": 404, "POST": 405, "OPTIONS": 405}
+    for method, status in app_host.items():
+        assert api.request(method, "/healthz").status_code == status, method
+    api.app.state.auth.settings.visual_origin = "https://visual.acme.example"
+    visual = {"Host": "visual.acme.example"}
+    # The visual address answers its health on a read alone (refuse_unsafe).
+    for method, status in {"GET": 200, "HEAD": 404, "POST": 404, "OPTIONS": 404}.items():
+        assert api.request(method, "/healthz", headers=visual).status_code == status, method
+
+
+def test_a_route_the_router_reaches_first_decides_not_a_later_declared_one(api):
+    """A declared route's exemption holds only when the router would answer with it: an earlier route that matches the
+    same path (here a parameter before the open literal) signs in."""
+    made = api_routing.router()
+
+    @made.get("/api/v2/team/{part}")
+    def team_part(part: str):
+        return {"part": part}
+
+    api_routing.include(api.app, made)
+    routes = api.app.router.routes
+    routes.insert(0, routes.pop())
+    assert api.get("/api/v2/team/icon").status_code == 401
+    assert api.get("/api/v2/team/icon", headers=headers()).json() == {"part": "icon"}
 
 
 def test_an_open_route_answers_with_its_own_headers_and_a_sign_in_skip_gets_the_guards(api):
@@ -227,7 +254,6 @@ def test_an_invalid_content_length_is_refused(api):
 # Every route open without sign-in. A new one is a decision about who may call it with no identity: add it here only
 # when its handler checks its own credential or there is nothing to protect.
 OPEN_ROUTES = {
-    ("GET", "/healthz", "all"),
     ("GET", "/api/v2/local-signin", "all"),
     ("GET", "/api/v2/logout", "all"),
     ("GET", "/auth/login", "all"),

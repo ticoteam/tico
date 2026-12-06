@@ -79,10 +79,21 @@ def _guarded_routes(app):
 
 
 def matched_route(app, request):
-    """The guarded route that answers this request's path and method (its path and one of its methods, as the router
-    matches them), or None: an unguarded route, a route with another method, or no route at all."""
+    """The guarded route the router answers this request with (the first route matching its path and one of its
+    methods), or None: an unguarded route, a route with another method, or no route at all. A guarded route that
+    matches decides only when no route before it in the app matches too: the router takes the first."""
     for route in _guarded_routes(app):
         if route.matches(request.scope)[0] is Match.FULL:
+            first = _first_full_match(app.router.routes, route, request.scope)
+            return first if getattr(first, "guard", None) is not None else None
+    return None
+
+
+def _first_full_match(routes, candidate, scope):
+    """The route the router reaches first for `scope`, given that `candidate` matches it: `candidate` itself, or an
+    earlier route that matches as well; None when `candidate` is no longer one of the app's routes."""
+    for route in routes:
+        if route is candidate or route.matches(scope)[0] is Match.FULL:
             return route
     return None
 
@@ -109,7 +120,7 @@ def refuse_unsafe(request, settings):
 
 def is_public_or_self_authed(request, settings, route):
     """Whether the request passes with no sign-in and none of the checks after it, to a route that checks its own
-    credential or has nothing to protect: one declared `guarded(public_auth="all")` (health, sign-in pages, the team
+    credential or has nothing to protect: one declared `guarded(public_auth="all")` (sign-in pages, the team
     icon, the repository webhook, ...), or an address matched here by its prefix, its exact list or the request."""
     if _declared(route).public_auth == "all":
         return True
@@ -171,6 +182,9 @@ async def public_answer(request, call_next, settings, route):
     """The route's own answer, for a request that passes with no sign-in and no other check of the guard; None for
     every other request."""
     path, method = request.url.path, request.method
+    # Health passes by its path, whatever the method: the router answers it (405 for a write), never a sign-in.
+    if path == "/healthz":
+        return await call_next(request)
     if path == RELAY_AUTHORIZE_PATH:
         from .screen_relay import private_request
 
