@@ -644,7 +644,7 @@ describe("An agent's rules @s616", () => {
     const router = show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     const section = await screen.findByRole('region', { name: /Rules/ });
     fireEvent.click(within(section).getByRole('button', { name: 'New rule' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/company/rules'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules'));
     expect(router.state.location.search).toEqual({ who: 'bot:0190-ana', panel: 'org:new' });
   });
 
@@ -658,7 +658,7 @@ describe("An agent's rules @s616", () => {
     expect(within(setting).queryByRole('button', { name: 'More' })).toBeNull();
     fireEvent.click(within(outside).getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/company/rules'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules'));
     expect(router.state.location.search).toEqual({ scope: 'external', panel: 'org:r2' });
   });
 

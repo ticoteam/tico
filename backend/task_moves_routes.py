@@ -627,7 +627,7 @@ def _many(m: _Moves, c: Any, who: Any, body: Any, batch: str, one: Callable[[str
         "Move many tasks: ids, or from {pipeline, stage} for every open task there; to_pipeline and to (its first "
         "stage when left out), or to alone (next, done, closed, reopen or a stage, each in its own pipeline); why (a "
         "bot's is required). Each moves as one move does; one that cannot is skipped with its code "
-        "(task_turn_running, task_stage_full, task_not_met, not_found, ...) and the rest still move. At most 500 tasks",
+        "(task_turn_running, task_not_met, not_found, ...) and the rest still move. At most 500 tasks",
         TaskMoveResult,
     ),
 )

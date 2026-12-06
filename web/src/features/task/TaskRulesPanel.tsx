@@ -57,12 +57,12 @@ function editHref(m: PlaceMonitor, t: TaskData): string | null {
   }
   if (m.on_kind === 'company') {
     if (m.id.startsWith('org:')) {
-      return `/company/rules?panel=${encodeURIComponent(m.id)}`;
+      return `/rules?panel=${encodeURIComponent(m.id)}`;
     }
-    return '/company/rules?scope=pipelines';
+    return '/rules?scope=pipelines';
   }
   if (m.on_kind === 'task') {
-    return `/company/rules?panel=${encodeURIComponent(`stage:${m.id}`)}`;
+    return `/rules?panel=${encodeURIComponent(`stage:${m.id}`)}`;
   }
   return null;
 }

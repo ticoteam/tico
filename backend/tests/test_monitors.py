@@ -1048,9 +1048,9 @@ def test_bot_wake_rule_crud_resolves_renamed_slug_and_stores_bot_id(api):
 
         raw_row = c.execute("SELECT scope_id FROM rules WHERE id=?", (created["id"],)).fetchone()
         adopted = [r for r in RM.wake_rows(c) if r.get("id") == created["id"]]
-        assert (raw_row is not None and raw_row[0] == "bot-uuid-42") or (
-            len(adopted) == 1 and adopted[0]["scope_id"] == "bot-uuid-42"
-        )
+        assert raw_row is None
+        assert len(adopted) == 1 and adopted[0]["scope_id"] == "bot-uuid-42"
+        assert any(r.get("id") == created["id"] for r in RM.every_wake_rule(c))
 
     r_list = api.get("/api/v2/monitors?on=bot:billing-helper", headers=headers("ana-test"))
     assert r_list.status_code == 200, r_list.text
@@ -1227,3 +1227,77 @@ def test_task_monitors_lists_stage_checks_participant_org_rules_and_floor(api):
     assert any(m["id"] == "floor:quiet-72h" for m in groups.get("floor", []))
     assert any(m["id"].startswith("org:") for m in groups.get("company", []))
     assert any(m["id"] == "req:req_chk_1" for m in groups.get("stage", []))
+
+
+def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit(store):
+    """20261206041000 migrates post-#6062 bot rules into auto_wakes_*, preserves tico-notice-* rows, drops
+    ask_ingest tables, and clears stages.task_limit."""
+    import importlib
+
+    from backend import redesign_migration as RM
+
+    mig = importlib.import_module("backend.migrations.20261206041000_rules_cleanup_and_wake_sync")
+    with store.transaction() as c:
+        X.bot(c, "bot-mig-1")
+        now = H.now()
+        c.execute(
+            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
+            "position, note, created_by, created_at, updated_at, revision, ask) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "wr_legacy_1",
+                "bot",
+                "bot-mig-1",
+                "comment",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                100,
+                "Legacy bot rule",
+                ANA,
+                now,
+                now,
+                1,
+                "Is this urgent?",
+            ),
+        )
+        c.execute(
+            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
+            "position, note, created_by, created_at, updated_at, revision, ask) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "tico-notice-keep",
+                "bot",
+                "bot-mig-1",
+                "comment",
+                "{}",
+                "note",
+                "{}",
+                1,
+                10,
+                "Keep notice",
+                ANA,
+                now,
+                now,
+                1,
+                "",
+            ),
+        )
+        c.execute("CREATE TABLE IF NOT EXISTS ask_ingest_items (id TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS ask_ingest_settings (person TEXT)")
+        c.execute("UPDATE stages SET task_limit = 5 WHERE id = (SELECT id FROM stages LIMIT 1)")
+        mig.up(c)
+
+        assert c.execute("SELECT 1 FROM rules WHERE id='wr_legacy_1'").fetchone() is None
+        assert c.execute("SELECT 1 FROM rules WHERE id='tico-notice-keep'").fetchone() is not None
+        moved = [r for r in RM.wake_rows(c) if r.get("id") == "wr_legacy_1"]
+        assert len(moved) == 1 and moved[0]["ask"] == "Is this urgent?"
+        assert (
+            c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ask_ingest_items'").fetchone() is None
+        )
+        assert (
+            c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ask_ingest_settings'").fetchone()
+            is None
+        )
+        assert c.execute("SELECT count(*) FROM stages WHERE task_limit IS NOT NULL").fetchone()[0] == 0

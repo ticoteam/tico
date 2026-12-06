@@ -61,7 +61,6 @@ STAGE_FIELDS = (
     "side",
     "by_hand",
     "requests_move_on",
-    "task_limit",
     "on_enter",
     "pick",
 )
@@ -105,7 +104,6 @@ PRESETS: dict[str, Row] = {
                 "owner": ASSIGNEE,
                 "by_hand": False,
                 "requests_move_on": False,
-                "task_limit": None,
                 "on_enter": {},
                 "requirements": [{"kind": "owner_done"}],
             }
@@ -125,7 +123,6 @@ def _stage(sid: str, name: str, purpose: str, requirements: list[Row], **more: A
         "owner": None,  # the stage's role (ROLES), filled by preset()
         "by_hand": False,
         "requests_move_on": False,
-        "task_limit": None,
         "on_enter": {},
         "requirements": requirements,
         **more,
@@ -373,7 +370,6 @@ PRESETS["engineering"] = {
             "Build",
             "Build it in its own thread, open a PR and link it, and get the checks green.",
             [github("pr_open"), github("checks_pass")],
-            task_limit=3,
         ),
         _review("engineering-review-1"),
         _stage(
@@ -431,7 +427,6 @@ PRESETS["product"] = {
             "Spec",
             "A spec a builder can build from.",
             [{**_approval("Spec", SPEC_RUBRIC), "who_oks": "none"}],  # the decision model's; Approval is the person's
-            task_limit=20,  # room for every owner
         ),
         _stage(
             SPEC_OK_STAGE,
@@ -799,7 +794,6 @@ def _stage_out(conn: "sqlite3.Connection", row: Row) -> Row:
         "side": bool(row.get("side")),
         "by_hand": bool(row.get("by_hand")),
         "requests_move_on": bool(row.get("requests_move_on")),
-        "task_limit": row.get("task_limit"),
         "on_enter": _loads(row.get("on_enter")) or {},
         "requirements": [_requirement_out(r) for r in R.on_stage(conn, row["id"])],
         **_pick_out(conn, row),
@@ -869,16 +863,6 @@ def _flag(value: object, what: str, problems: list[str], default: bool = False) 
         return bool(value)
     problems.append(f"{what} is on or off.")
     return default
-
-
-def _count(value: object, sentence: str, problems: list[str], most: int | None = None) -> int | None:
-    """A whole number above zero (and at most `most`, when given), or None for nothing."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= (most or value):
-        return value
-    problems.append(sentence)
-    return None
 
 
 def _dict(value: object, sentence: str, problems: list[str]) -> Row:
@@ -982,9 +966,6 @@ def _stage_in(raw: object, position: int, problems: list[str]) -> Row:
         "by_hand": side or _flag(item.get("by_hand"), f"Tasks leave by hand on {label}", problems),
         "requests_move_on": not side
         and _flag(item.get("requests_move_on"), f"A person's request moves on, on {label}", problems),
-        "task_limit": None
-        if side
-        else _count(item.get("task_limit"), f"The limit on {label} is a whole number above zero.", problems),
         "on_enter": _dict(
             item.get("on_enter"),
             f"On enter on {label} is nothing, file a linked task into a pipeline, or queue the PRs to merge.",
@@ -1322,8 +1303,6 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
             if stage["requirements"]:
                 problems.append(f"A side stage cannot have requirements ({label}).")
             continue
-        if position == 0 and stage["task_limit"]:
-            problems.append(f"The first stage of a pipeline has no limit ({label}).")
         if stage["requests_move_on"] and not stage["by_hand"]:
             problems.append(f"A person's request moves on by itself only from a stage tasks leave by hand ({label}).")
         _check_on_enter(conn, record, stage, label, problems)
@@ -1645,7 +1624,6 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
             int(bool(stage.get("side"))),
             1 if stage["by_hand"] else 0,
             1 if stage["requests_move_on"] else 0,
-            stage["task_limit"],
             H._dump(stage["on_enter"]),
             json.dumps(stage["pick"], sort_keys=True) if stage.get("pick") else None,
         )
@@ -1654,19 +1632,18 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
         if old:
             conn.execute(
                 "UPDATE stages SET position=?, name=?, purpose=?, owner=?, side=?, by_hand=?, requests_move_on=?, "
-                "task_limit=?, on_enter=?, pick=?, updated_at=?, "
+                "task_limit=NULL, on_enter=?, pick=?, updated_at=?, "
                 "retired_at=NULL WHERE id=?",
                 (*values, ts, sid),
             )
-            limit, was = stage["task_limit"], old.get("task_limit")
-            if (was and (not limit or limit > was)) or (old.get("by_hand") and not stage["by_hand"]):
+            if old.get("by_hand") and not stage["by_hand"]:
                 loosened = True
         else:
             sid = sid or _free_stage_id(conn, f"{pid}-{slugify(stage['name'], fallback='stage')}", taken)
             conn.execute(
                 "INSERT INTO stages (position, name, purpose, owner, side, by_hand, requests_move_on, task_limit, "
                 "on_enter, pick, id, pipeline_id, kind, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'work',?,?)",
+                "VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,'work',?,?)",
                 (*values, sid, pid, ts, ts),
             )
         loosened = _write_requirements(conn, by, sid, stage["requirements"], ts) or loosened

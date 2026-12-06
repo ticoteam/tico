@@ -169,7 +169,7 @@ describe('a held message on its review task', () => {
     expect(text.querySelector('mark')?.textContent).toBe('Fernhill signed last week');
     expect(within(box).getByText('Never name a customer to another customer')).toBeTruthy();
     expect(within(box).getByText('Customers trust us with their names')).toBeTruthy();
-    expect(within(box).getByRole('link', { name: 'Edit rule' }).getAttribute('href')).toBe('/company/rules?panel=org%3Ao1');
+    expect(within(box).getByRole('link', { name: 'Edit rule' }).getAttribute('href')).toBe('/rules?panel=org%3Ao1');
     const buttons = within(box).getAllByRole('button').map((b) => b.textContent);
     expect(buttons).toEqual(['Keep blocked', 'Send anyway']);
     expect(within(box).getByRole('button', { name: 'Send anyway' }).className).toContain('btn-fill');

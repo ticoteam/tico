@@ -44,6 +44,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'needs-you.tsx': ['/needs-you', 'needs-you', 'tico'],
   'permissions.tsx': ['/permissions', 'settings', 'page'],
   'roadmap.tsx': ['/roadmap', 'roadmap', 'page'],
+  'rules.tsx': ['/rules', 'rules', 'page'],
+  'rules_.links.tsx': ['/rules/links', 'rules', 'page'],
   'settings.$section.tsx': ['/settings/agents', 'settings', 'page'],
   'settings.index.tsx': ['/settings', 'settings', 'page'],
   'settings.style-guide.tsx': ['/settings/style-guide', 'style-guide', null],

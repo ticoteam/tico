@@ -1,9 +1,8 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { RuleLinks } from '@/features/company/exports';
-import { loadRuleLinks } from '@/features/company/routing';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 
-/* Rules › Links: each way an agent's writes leave the company, Enforced, Informed only or Not covered. */
+/** Legacy `/company/rules/links` redirect → top-level `/rules/links`. */
 export const Route = createFileRoute('/company/rules_/links')({
-  loader: ({ context: { queryClient } }) => loadRuleLinks(queryClient),
-  component: RuleLinks,
+  beforeLoad: () => {
+    throw redirect({ to: '/rules/links', replace: true });
+  },
 });

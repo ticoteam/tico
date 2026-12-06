@@ -484,7 +484,7 @@ def test_a_restored_task_goes_back_only_where_its_pipeline_lets_it_in_now(c):
     X.bot(c, "editor")
     stages = (
         {"name": "Draft", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
-        {"name": "Review", "owner": "bot:reviewer", "task_limit": 1, "requirements": [{"kind": "owner_done"}]},
+        {"name": "Review", "owner": "bot:reviewer", "requirements": [{"kind": "owner_done"}]},
     )
     X.pipeline(c, "notes", "Notes", stages, manager=MANAGER)
 
@@ -508,12 +508,7 @@ def test_a_restored_task_goes_back_only_where_its_pipeline_lets_it_in_now(c):
     kept = in_review()
     trash(kept)
     assert task_delete.restore_tasks(c, [kept], ANA)["restored"] == [kept]
-    assert placed(kept) == ("Review", "bot:reviewer")  # its stage, with room: as it stood
-    trash(kept)
-    holder = in_review()  # Review is full now
-    assert task_delete.restore_tasks(c, [kept], ANA)["restored"] == [kept]
-    assert placed(kept) == ("Draft", BUILDER)
-    H.task_close(c, ANA, holder, "Not now.")
+    assert placed(kept) == ("Review", "bot:reviewer")  # its stage: as it stood
     secret = in_review(private=True, title="Salary numbers")
     trash(secret)
     # Review's new owner is a person who cannot read it (a bot the pipeline names would read it while it holds the

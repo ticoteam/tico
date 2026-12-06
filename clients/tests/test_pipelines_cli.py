@@ -40,7 +40,6 @@ PIPELINES = {
                     "name": "Spec",
                     "owner": PRODUCT_OWNER,
                     "owner_name": "Product Owner",
-                    "task_limit": 2,
                     "requirements": [
                         {
                             "id": "r1",
@@ -197,8 +196,8 @@ LINES = [
         {"pipeline": "product", "name": "Review", "after": "product-ideas", "holder": "reviewer", "by_hand": True},
     ),
     (
-        ["stage", "update", "product-spec", "--no-limit", "--no-by-hand"],
-        {"stage": "product-spec", "no_limit": True, "by_hand": False},
+        ["stage", "update", "product-spec", "--purpose", "Write it", "--no-by-hand"],
+        {"stage": "product-spec", "purpose": "Write it", "by_hand": False},
     ),
     (["stage", "move", "product-spec", "--first"], {"stage": "product-spec", "first": True}),
     (["stage", "remove", "product-ideas", "--confirm", "Ideas"], {"stage": "product-ideas", "confirm": "Ideas"}),
@@ -528,18 +527,20 @@ def stage(body, sid):
 
 def test_a_change_saves_the_whole_record_at_the_version_it_read_and_never_sends_what_the_server_adds():
     api = Api()
-    P.stage_update(api, {"stage": "product-spec", "no_limit": True, "holder": "me", "purpose": "Write it"})
+    P.stage_update(api, {"stage": "product-spec", "holder": "me", "purpose": "Write it"})
     path, body = saved(api)
     assert path == "pipelines/product" and body["settings_version"] == 2
     assert "may_change" not in body and "retired_at" not in body
     spec = stage(body, "product-spec")
-    assert spec["task_limit"] is None and spec["owner"] == "human:ana" and spec["purpose"] == "Write it"
+    assert "task_limit" not in spec and spec["owner"] == "human:ana" and spec["purpose"] == "Write it"
     assert stage(body, "product-ideas") == PIPELINES["pipelines"][1]["stages"][0]  # the rest goes back as read
     api = Api()
-    P.stage_update(api, {"stage": "product-spec", "limit": 3, "version": 9, "by_hand": True})
+    P.stage_update(api, {"stage": "product-spec", "version": 9, "by_hand": True})
     _, body = saved(api)
-    assert body["settings_version"] == 9 and stage(body, "product-spec")["task_limit"] == 3
-    assert stage(body, "product-spec")["by_hand"] is True
+    assert body["settings_version"] == 9 and stage(body, "product-spec")["by_hand"] is True
+    for bad in ({"stage": "product-spec", "limit": 3}, {"stage": "product-spec", "no_limit": True}):
+        with pytest.raises(APIError, match="no task limit"):
+            P.stage_update(Api(), bad)
 
 
 def test_stages_go_last_first_or_after_one_and_move_in_their_pipeline():

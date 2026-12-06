@@ -1490,8 +1490,8 @@ describe('A board owner on the board (board settings, part 2)', () => {
     done: null,
     closed: null,
     stages: [
-      { id: 's1', name: 'Inbox', side: false, purpose: 'New work', owner: null, task_limit: null, requirements: [] },
-      { id: 's2', name: 'Doing', side: false, purpose: '', owner: null, task_limit: 5, requirements: [] },
+      { id: 's1', name: 'Inbox', side: false, purpose: 'New work', owner: null, requirements: [] },
+      { id: 's2', name: 'Doing', side: false, purpose: '', owner: null, requirements: [] },
     ],
   };
   const named = () => queryClient.setQueryData(['directory'], { actors: PEOPLE, byId: Object.fromEntries(PEOPLE.map((a) => [a.id, a])) });

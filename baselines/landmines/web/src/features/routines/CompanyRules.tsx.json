@@ -1,5 +1,0 @@
-{
-  "web/src/features/routines/CompanyRules.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

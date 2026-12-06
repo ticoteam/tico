@@ -80,7 +80,6 @@ def _stage(sid: str, name: str, purpose: str, requirements: list[Row], **more: A
         "owner": None,  # the stage's role (ROLES), filled by pipeline_settings.preset
         "by_hand": False,
         "requests_move_on": False,  # a by-hand stage here holds every task until someone moves it
-        "task_limit": None,
         "on_enter": {},
         "requirements": requirements,
         **more,
@@ -173,7 +172,6 @@ def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> R
                     }
                 )
             ],
-            task_limit=6,
         ),
         _stage(
             f"{pid}-running",

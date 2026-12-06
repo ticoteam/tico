@@ -1,7 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { useActor } from '@/data';
+import { useActor, useDirectory, type Directory } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { DatePick } from '@/kit/DatePick';
@@ -11,11 +13,13 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
+import { Select } from '@/kit/Select';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { ReadFault, type FailedRead } from '@/pagekinds';
+import { teamsQuery } from './queries';
 import { endAfter, lastDay } from './words';
 
 /* The pieces Routines, Rules and Listening share, ported from pages/3-company/rules.js: a word, a quiet verb, the rule
@@ -300,4 +304,48 @@ export const RemoveItem = ({ onSelect, disabled }: { onSelect: () => void; disab
     go to the address a beat after typing stops. */
 export function Find({ label, value, onFind }: { label: string; value: string | undefined; onFind: (q: string | undefined) => void }) {
   return <SettledSearch label={label} value={value ?? ''} onSettle={(q) => onFind(q || undefined)} placeholder="Search" />;
+}
+
+/** Every name the directory answers to, by any id form: it changes on a rename, not on an agent's status line. */
+const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, a.name]));
+
+/** A party's name: Everyone, a team, or whoever the directory knows by that id or slug. */
+export function useNamer() {
+  const names = useDirectory(namesOf);
+  const teams = useQuery(teamsQuery).data ?? [];
+  return (party: string): string => {
+    if (party === '*') return 'Everyone';
+    if (party.startsWith('group:')) return teams.find((g) => g.id === party.slice(6))?.name ?? 'A team';
+    return names?.[actorKey(party) ?? party] ?? (party.startsWith('bot:') ? 'An agent' : 'A person');
+  };
+}
+
+/** Several parties picked: each a chip with its ×, then a picker for one more. Everyone stands alone: picking it
+    clears the rest, picking anyone else clears it. */
+export function PartyPick({ label, value, onChange, disabled }: { label: string; value: readonly string[]; onChange: (next: string[]) => void; disabled?: boolean }) {
+  const name = useNamer();
+  const teams = useQuery(teamsQuery).data ?? [];
+  const actors = useIdentities()?.actors ?? [];
+  const all = [{ value: '*', label: 'Everyone' }, ...teams.map((g) => ({ value: `group:${g.id}`, label: g.name })), ...actors.map((a) => ({ value: a.id, label: a.name }))];
+  const add = (p: string) => onChange(p === '*' ? ['*'] : [...value.filter((x) => x !== '*' && x !== p), p]);
+  return (
+    <div className="f" role="group" aria-label={label}>
+      <span className="f-label">{label}</span>
+      {value.length > 0 && (
+        <div className="rr-chips">
+          {value.map((p) => (
+            <span key={p} className="scope">
+              {name(p)}
+              {!disabled && (
+                <button type="button" aria-label={`Remove ${name(p)}`} onClick={() => onChange(value.filter((x) => x !== p))}>
+                  <Icon name="close" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+      {!disabled && <Select label={label} labelHidden options={all.filter((o) => !value.includes(o.value))} value={null} onValueChange={add} placeholder={value.length ? 'Add' : 'Pick'} />}
+    </div>
+  );
 }

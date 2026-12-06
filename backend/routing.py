@@ -351,7 +351,6 @@ SUPPORT_RECORD: Row = {
             "owner": "assignee",
             "by_hand": False,
             "requests_move_on": False,
-            "task_limit": None,
             "on_enter": {},
             "requirements": [{"kind": "owner_done"}],
         }

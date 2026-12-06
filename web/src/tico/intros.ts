@@ -101,6 +101,8 @@ export function introKey(path: string): string | null {
     case 'alignment':
     case 'permissions':
       return a ? null : top;
+    case 'rules':
+      return !a || a === 'links' ? 'rules' : null;
     case 'tags':
       return top;
     case 'updates':

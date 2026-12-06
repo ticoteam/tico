@@ -81,7 +81,7 @@ const ASK: InboxItem = {
   sender: 'human:ana',
   snoozable: true,
 };
-const HOLD: InboxItem = { ...base, item_ref: 'hold:w1', lane: 'tasks', kind: 'hold', title: 'A held write', href: '/company/rules' };
+const HOLD: InboxItem = { ...base, item_ref: 'hold:w1', lane: 'tasks', kind: 'hold', title: 'A held write', href: '/rules' };
 
 /** The thread's chat as the card drew it: messages up to `seq` in the root conversation. */
 function shown(root: string, seqs: number[]) {

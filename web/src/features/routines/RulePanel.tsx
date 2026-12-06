@@ -22,9 +22,8 @@ import { Select } from '@/kit/Select';
 import { fmtDate } from '@/lib';
 import { SidePanel } from '@/pagekinds';
 import { ROUTINES, type RuleScope } from './actions';
-import { PartyPick, useNamer } from './CompanyRules';
 import { DuePanel } from './DuePanel';
-import { Face, press, RemoveItem, useConfirmRemove, useName, Verb, Word } from './parts';
+import { Face, PartyPick, press, RemoveItem, useConfirmRemove, useName, useNamer, Verb, Word } from './parts';
 import {
   orgRuleQuery,
   orgRulesQuery,
@@ -603,23 +602,13 @@ export type StageEvent = (typeof STAGE_EVENTS)[number]['value'];
 type TimerKind = (typeof STAGE_TIMERS)[number]['value'];
 type Then = (typeof STAGE_THENS)[number]['value'];
 
-/** Where a new rule goes when its place is already known (a stage in the pipeline editor): no Pipeline or Stage to pick. */
-export interface StagePreset {
-  pipeline: string;
-  stage: string;
-  event: StageEvent;
-}
-
-/**
- * The one stage rule editor: its fields, and Add rule (or Save) and Cancel. The Rules page draws it in a panel; the
- * pipeline editor draws it under a stage, with the pipeline and stage preset, and stays where it is when it saves.
- */
-export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: StageRule; preset?: StagePreset; onSaved?: () => void; onCancel: () => void }) {
+/** The stage rule editor: its fields, and Add rule (or Save) and Cancel. */
+export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule; onSaved?: () => void; onCancel: () => void }) {
   const pipelines = useQuery(pipelinesQuery).data ?? [];
   const [name, setName] = useState(rule?.name ?? '');
-  const [pipeline, setPipeline] = useState(rule ? (rule.scope !== 'company' ? rule.pipeline_id : '') : (preset?.pipeline ?? ''));
-  const [stage, setStage] = useState(rule ? (rule.stages[0] ?? '') : (preset?.stage ?? ''));
-  const firstEvent = (rule?.event.split(',')[0] ?? preset?.event ?? 'enters') as StageEvent;
+  const [pipeline, setPipeline] = useState(rule ? (rule.scope !== 'company' ? rule.pipeline_id : '') : '');
+  const [stage, setStage] = useState(rule ? (rule.stages[0] ?? '') : '');
+  const firstEvent = (rule?.event.split(',')[0] ?? 'enters') as StageEvent;
   const [event, setEvent] = useState<StageEvent>(STAGE_EVENTS.some((e) => e.value === firstEvent) ? firstEvent : 'enters');
   const [timerKind, setTimerKind] = useState<TimerKind>((rule?.timer?.kind as TimerKind | undefined) ?? 'in_stage');
   const [hours, setHours] = useState(String(rule?.timer?.hours ?? 24));
@@ -641,7 +630,6 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   const h = Number(hours);
   const hoursValid = !timer || (Number.isFinite(h) && h >= 0.25);
   const ready = hoursValid && !legacy;
-  const stay = preset ? { stay: true } : {};
 
   const save = async () => {
     if (!ready) return;
@@ -656,7 +644,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       ...(reason.trim() ? { reason: reason.trim() } : {}),
     };
     setBusy(true);
-    const ok = await press(rule ? 'rules.update' : 'rules.add', rule ? { rule: rule.id, kind: 'stage', stage: fields } : { kind: 'stage', stage: fields, ...stay });
+    const ok = await press(rule ? 'rules.update' : 'rules.add', rule ? { rule: rule.id, kind: 'stage', stage: fields } : { kind: 'stage', stage: fields });
     setBusy(false);
     if (ok) onSaved?.();
   };
@@ -675,18 +663,16 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   const fields = (
     <>
       <Field label="Name" value={name} onValueChange={setName} autoFocus={!rule} />
-      {!preset && (
-        <Select
-          label="Pipeline"
-          options={[{ value: '', label: 'Every pipeline' }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
-          value={pipeline}
-          onValueChange={(v) => {
-            setPipeline(v);
-            setStage('');
-          }}
-        />
-      )}
-      {!preset && pipe && (
+      <Select
+        label="Pipeline"
+        options={[{ value: '', label: 'Every pipeline' }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+        value={pipeline}
+        onValueChange={(v) => {
+          setPipeline(v);
+          setStage('');
+        }}
+      />
+      {pipe && (
         <Select
           label="Stage"
           options={[{ value: '', label: 'Every stage' }, ...pipe.stages.filter((st) => !st.side).map((st) => ({ value: st.id, label: st.name }))]}

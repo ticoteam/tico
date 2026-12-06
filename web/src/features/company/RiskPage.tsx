@@ -852,7 +852,7 @@ function RiskSections({ d, open }: { d: RiskDetail; open?: string }) {
           {rules.length > 0 && (
             <Section name="Rules" count={rules.length}>
               {rules.map((r) => (
-                <Go key={r.link_id} to="/company/rules" search={{ panel: `org:${r.id}` }} className="row rk-l">
+                <Go key={r.link_id} to="/rules" search={{ panel: `org:${r.id}` }} className="row rk-l">
                   <span className="row-mark" />
                   <span className="row-title">
                     <Icon name="rules" />
@@ -1061,7 +1061,7 @@ function DatePanel({ risk, d }: { risk: string; d: RiskDate }) {
         {fact('Basis', BASIS[d.basis])}
         {fact(
           'Rule',
-          <Go to="/company/rules" search={{ panel: `org:${d.rule.id}` }} className="fld-link">
+          <Go to="/rules" search={{ panel: `org:${d.rule.id}` }} className="fld-link">
             {d.rule.text}
           </Go>,
         )}

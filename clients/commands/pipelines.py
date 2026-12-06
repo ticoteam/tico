@@ -106,7 +106,6 @@ def _stage(stage, actors):
         **_pick_shown(stage, actors),
         "side": bool(stage.get("side")),
         "by_hand": bool(stage.get("by_hand")),
-        "task_limit": stage.get("task_limit"),
         "to_leave": [
             {
                 "requirement_id": r.get("id"),
@@ -483,6 +482,7 @@ def _confirmed(args, name):
 EXPECTED_MOVED = (
     "A stage has no expected time any more: a bot's snooze is bounded by `task.snooze` in backend/limits.py"
 )
+LIMIT_MOVED = "A stage has no task limit any more: pacing lives in Limits (/limits)"
 
 
 def _stage_fields(api, args, stage):
@@ -495,10 +495,8 @@ def _stage_fields(api, args, stage):
         stage["side"] = bool(args["side"])
     if args.get("by_hand") is not None:
         stage["by_hand"] = bool(args["by_hand"])
-    if args.get("no_limit"):
-        stage["task_limit"] = None
-    elif args.get("limit") is not None:
-        stage["task_limit"] = args["limit"]
+    if args.get("no_limit") or args.get("limit") is not None:
+        raise APIError("usage", LIMIT_MOVED)
     if args.get("expected_minutes") is not None:
         raise APIError("usage", EXPECTED_MOVED)
     return stage

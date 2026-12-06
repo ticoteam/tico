@@ -86,7 +86,7 @@ def test_legal_and_finance_wait_for_their_owner_bots(company):
             assert record["factory_id"] == "corporate"
             assert [s["name"] for s in record["stages"]] == stages
             for stage in record["stages"]:
-                assert stage["owner"] == owner and stage["task_limit"] is None
+                assert stage["owner"] == owner and "task_limit" not in stage
                 assert all(r["kind"] == "owner_done" and not r["person_id"] for r in stage["requirements"])
         assert PS.read(c, "legal")["goal"] == (
             "Contracts and compliance questions answered before they hold up the business"

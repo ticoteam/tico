@@ -23,10 +23,9 @@ import {
   type StageRules,
 } from './queries';
 import { RulesPage } from './RulesPage';
-import { StageRules as StageRulesList } from './StageRules';
-import type { OrgRule, StageRule } from './types';
+import type { OrgRule } from './types';
 
-/* Zero-tab flat Company › Rules page, legacy ?tab= normalization, unified + Add rule panel, and StageRules. */
+/* Zero-tab flat Rules page, legacy ?tab= normalization, and unified + Add rule panel. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -111,7 +110,7 @@ function show(at: string, node?: ReactNode) {
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({
     getParentRoute: () => root,
-    path: node ? (at.split('?')[0] ?? '/') : '/company/rules',
+    path: node ? (at.split('?')[0] ?? '/') : '/rules',
     validateSearch: validateRulesSearch,
     component: () => (
       <>
@@ -141,24 +140,6 @@ const org = (over: Partial<OrgRule> = {}): OrgRule => ({
   ...over,
 });
 
-const stage = {
-  id: 'sr1',
-  name: '',
-  pipeline_id: 'p1',
-  pipeline_name: 'Engineering',
-  stages: ['s2'],
-  stage_names: ['Review'],
-  scope: 'stage',
-  event: 'enters',
-  timer: null,
-  cond: {},
-  jev: 'Is it ready?',
-  then: 'block',
-  status: 'active',
-  revision: 1,
-  can_edit: true,
-} as StageRule;
-
 const seedFlat = (items: MonitorInventoryRow[], rules: OrgRule[] = [], over: Partial<MonitorInventory> = {}) => {
   queryClient.setQueryData(monitorsInventoryInfiniteQuery({ scope: 'all', action: '', q: '', who: '' }).queryKey, {
     pages: [inv(items, over)],
@@ -178,7 +159,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     ];
     record(nothing, inv(items));
     seedFlat(items);
-    show('/company/rules');
+    show('/rules');
 
     const table = await screen.findByRole('table', { name: 'Rules' });
     // Zero tabs: no tablist on RulesPage
@@ -204,7 +185,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
   it('filters by scope pill, action dropdown, and search query in the URL', async () => {
     record();
     seedFlat([row()]);
-    const router = show('/company/rules');
+    const router = show('/rules');
     const pills = await screen.findByRole('group', { name: 'Scope' });
     fireEvent.click(within(pills).getByRole('button', { name: /External/ }));
     await waitFor(() => expect((router.state.location.search as { scope?: string }).scope).toBe('external'));
@@ -221,7 +202,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     ];
     record(nothing, inv(items));
     seedFlat(items);
-    const router = show('/company/rules');
+    const router = show('/rules');
 
     fireEvent.click(await screen.findByText('Review watch'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
@@ -232,7 +213,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     const sent = record((url, method) => (method === 'POST' && url.endsWith('/api/v2/rules') ? ok(org({ id: 'o5', text: 'Ask before a refund', if_broken: 'escalate', where: ['kind:ask'] })) : nothing()));
     seedFlat([]);
     queryClient.setQueryData(ruleSourcesQuery.queryKey, [{ id: 's1', name: 'Stripe', kind: 'vendor' }] as never);
-    const router = show('/company/rules');
+    const router = show('/rules');
 
     fireEvent.click((await screen.findAllByRole('button', { name: 'Add rule' }))[0]!);
     const panel = await screen.findByRole('complementary', { name: 'New rule' });
@@ -266,7 +247,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     });
     seedFlat(page1, [], { total: 2, has_more: true });
     queryClient.setQueryData(orgRulesQuery('suggested').queryKey, [org({ id: 'os1', status: 'suggested', text: 'Pending suggestion' })]);
-    show('/company/rules?panel=org:o999');
+    show('/rules?panel=org:o999');
 
     // OrgView fetches /api/v2/rules/o999 when not in the first 100 cached rules
     expect(await screen.findByText('Fetched by id rule')).toBeTruthy();
@@ -305,7 +286,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     seedFlat([]);
     queryClient.setQueryData(constitutionQuery.queryKey, { id: 'doc1', title: 'Company Constitution' } as never);
     queryClient.setQueryData(pageOwnersQuery.queryKey, { pages: { rules: { bot: 'bot:rel', name: 'Rules' } }, canChange: true });
-    const router = show('/company/rules');
+    const router = show('/rules');
 
     expect(href(await screen.findByTitle('Company Constitution'))).toBe('/library/doc1');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
@@ -318,68 +299,18 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Links' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/company/rules/links'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules/links'));
   });
 
   it('shows Suggested banner when suggested=true and lets you accept or set aside suggestions', async () => {
     const sent = record((url, method) => (method === 'POST' && url.includes('/accept') ? ok({}) : nothing()));
     seedFlat([]);
     queryClient.setQueryData(orgRulesQuery('suggested').queryKey, [org({ id: 'os1', status: 'suggested', text: 'Log all refunds' })]);
-    show('/company/rules?tab=suggested');
+    show('/rules?tab=suggested');
     const sec = await screen.findByRole('region', { name: /Suggested/ });
     expect(within(sec).getByText('Log all refunds')).toBeTruthy();
     fireEvent.click(within(sec).getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(sent[0]?.url).toContain('/api/v2/rules/os1/accept'));
-  });
-});
-
-describe('A stage’s rules', () => {
-  const base = { name: '', pipeline_id: 'p1', pipeline_name: 'Engineering', stage_names: ['Review'], timer: null, cond: {}, then: 'block', status: 'active', revision: 1, can_edit: true };
-  const wide = { ...base, id: 'sr2', stages: [], stage_names: [], scope: 'pipeline', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, jev: '', then: 'monitor' } as StageRule;
-  const elsewhere = { ...base, id: 'sr3', pipeline_id: 'p2', stages: ['s9'], scope: 'stage', event: 'enters', jev: '' } as StageRule;
-  const rules: StageRules = { items: [stage, wide, elsewhere], built_in: [], may_add: true };
-  const leave = { requirements: [{ kind: 'page', settings: { document: 'Spec' } }, { kind: 'pr_merged' }], by_hand: true };
-
-  it('lists the rules that act as a task enters under Skip this stage when, and the hard gates; no While here', async () => {
-    record();
-    queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
-    show('/tasks', <StageRulesList pipeline="p1" stage="s2" stageName="Review" leave={leave} onEdit={() => {}} />);
-    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
-    expect(within(enter).getByTitle('Enters Review, the decision model decides, Block')).toBeTruthy();
-    expect(within(enter).getAllByRole('button', { name: 'More' })).toHaveLength(1);
-    expect(screen.queryByRole('region', { name: 'While here' })).toBeNull();
-    const out = screen.getByRole('region', { name: 'Hard gates' });
-    expect(within(out).getByTitle('Approve Spec')).toBeTruthy();
-    expect(within(out).getByTitle('PR merged: nobody moves a task past it')).toBeTruthy();
-    expect(within(out).getByTitle('OK from anyone')).toBeTruthy();
-    expect(within(out).queryByRole('button', { name: 'Add rule' })).toBeNull();
-  });
-
-  it('adds a rule with its pipeline and stage preset, and stays on the page', async () => {
-    const sent = record((url, method) => (method === 'POST' && url.includes('/api/v2/stage-rules') ? ok({ ...stage, id: 'sr9' }) : url.includes('/stage-rules') ? ok(rules) : nothing()));
-    queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
-    show('/tasks', <StageRulesList pipeline="p1" stage="s2" onEdit={() => {}} />);
-    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
-    fireEvent.click(within(enter).getByRole('button', { name: 'Add rule' }));
-    expect(within(enter).queryByRole('combobox', { name: 'Pipeline' })).toBeNull();
-    expect(within(enter).getByRole('textbox', { name: 'Why' })).toBeTruthy();
-    expect(within(enter).queryByRole('textbox', { name: 'Decision model' })).toBeNull();
-    const [, save] = within(enter).getAllByRole('button', { name: 'Add rule' });
-    fireEvent.click(save!);
-    await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'enters', jev: '', then: 'block' });
-    await waitFor(() => expect(within(enter).queryByRole('textbox', { name: 'Why' })).toBeNull());
-    expect(screen.getByRole('region', { name: 'Skip this stage when…' })).toBeTruthy();
-  });
-
-  it('a stage that reads only offers no Add rule, Edit or Remove', async () => {
-    record();
-    queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
-    show('/tasks', <StageRulesList pipeline="p1" stage="s2" leave={leave} />);
-    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
-    expect(within(enter).getByTitle('Enters Review, the decision model decides, Block')).toBeTruthy();
-    expect(within(enter).queryByRole('button', { name: 'Add rule' })).toBeNull();
-    expect(within(enter).queryByRole('button', { name: 'More' })).toBeNull();
   });
 });
 
@@ -423,7 +354,7 @@ describe('Rules: RulePanel breaks and history', () => {
         brk({ id: 'b1', answer: 'block', answered_by: 'human:ann', answered_by_name: 'Ann Lee', answered_at: '2026-11-25T11:00:00Z', note: 'No Markdown', may_answer: false }),
       ],
     });
-    show('/company/rules?panel=org:o5');
+    show('/rules?panel=org:o5');
     const breaks = await screen.findByRole('region', { name: 'Breaks' });
     expect(within(breaks).getByText("Last 30 days: 3 breaks \u00b7 1 Yes, block \u00b7 1 Don't block \u00b7 1 not answered")).toBeTruthy();
     expect(href(within(breaks).getByRole('link', { name: 'Should QA retest the fix?' }))).toBe('/task/t7');

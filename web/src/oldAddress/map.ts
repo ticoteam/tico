@@ -248,8 +248,8 @@ export const ROWS: readonly Row[] = [
     to: ([tab]) => {
       const t = dec(tab);
       if (t === 'due' || t === 'automations') return '/company/routines';
-      if (t === 'suggested') return at('/company/rules', { suggested: 1 });
-      return at('/company/rules', { scope: RULES_SCOPE[t] || null });
+      if (t === 'suggested') return at('/rules', { suggested: 1 });
+      return at('/rules', { scope: RULES_SCOPE[t] || null });
     },
   },
   { page: 'Products', path: /^#\/products(?:\/(.+))?$/, to: ([key]) => at('/company/products', { panel: key ? dec(key) : null }) },

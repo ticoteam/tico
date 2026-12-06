@@ -303,6 +303,8 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'needs-you.tsx': ['/needs-you', 'needs-you'],
   'permissions.tsx': ['/permissions', 'permissions'],
   'roadmap.tsx': ['/roadmap', 'roadmap'],
+  'rules.tsx': ['/rules', 'rules'],
+  'rules_.links.tsx': ['/rules/links', 'rules'],
   'settings.$section.tsx': ['/settings/agents', 'settings'],
   'settings.index.tsx': ['/settings', 'settings'],
   // the design system's reference, not a product page

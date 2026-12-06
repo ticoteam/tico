@@ -17,7 +17,7 @@ export function RuleLinks() {
   return (
     <List
       title="Links"
-      path="/company/rules/links"
+      path="/rules/links"
       className="co"
       sections={
         // On a phone the counts scroll sideways inside the table; the page itself never does.
@@ -75,5 +75,5 @@ export function LinksEntry() {
   const you = useQuery(accessQuery).data?.you;
   const navigate = useNavigate();
   if (you !== 'owner' && you !== 'admin') return null;
-  return <MenuItem label="Links" icon="link" onSelect={() => void navigate({ to: '/company/rules/links' })} />;
+  return <MenuItem label="Links" icon="link" onSelect={() => void navigate({ to: '/rules/links' })} />;
 }

@@ -55,7 +55,7 @@ const textOf = (h: Hold): string => (ASKS.has(h.operation) ? (h.text ?? '').repl
 const partOf = (h: Hold, text: string): string => h.rules.map((r) => r.part ?? '').find((p) => !!p && text.includes(p)) ?? '';
 
 /** The rule's own page: an outside rule under its tab. */
-const ruleAddress = (r: HoldRule) => ({ to: '/company/rules', search: { ...(r.kind === 'external' && { tab: 'outside' }), panel: `org:${r.id}` } });
+const ruleAddress = (r: HoldRule) => ({ to: '/rules', search: { ...(r.kind === 'external' && { tab: 'outside' }), panel: `org:${r.id}` } });
 
 /** The review's holds that still wait, oldest first: the first is decided now. Nothing while none waits on this task. */
 export function HeldDecision({ t, dock = false }: { t: TaskData; dock?: boolean }) {

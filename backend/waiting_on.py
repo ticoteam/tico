@@ -674,22 +674,17 @@ def of(
     # A task blocked by one it depends on waits on that alone (below): no room in the next stage is read for it.
     blockers = task_depends.blockers(conn, str(row["id"]))
     if by_hand and not unmet and not blockers and E.not_held_by_hand(conn, row):
-        # A person's request is not held by hand: it waits for room in the next stage (never_stuck._requests). No task
-        # filed it, so it rides with no filer: the stage's room is the same for every such request (one read a stage).
         ahead = E.next_stage(conn, row)
         name = ahead["name"] if ahead else "the next stage"
-        full = bool(ahead) and not E.has_room(conn, ahead)
-        line = f"No room in {name}" if full else f"Moving to {name}"
-        out.append(Wait(ROOM, ahead["id"] if ahead else None, line, None, entered))
+        out.append(Wait(ROOM, ahead["id"] if ahead else None, f"Moving to {name}", None, entered))
     elif by_hand:
         out.append(Wait(BY_HAND, stage["id"], f"Leaves {stage['name']} by hand", None, entered))
     elif not unmet and not blockers:
-        # Everything is met. It waits for a slot in the next stage; with room, the engine takes it on its next pass.
+        # Everything is met; the engine moves it forward on its next pass.
         ahead = E.next_stage(conn, row)
-        full = bool(ahead) and not E.has_room(conn, ahead, task_row=row)
         name = ahead["name"] if ahead else "the next stage"
-        line = f"No room in {name}" if full else f"Moving to {name}"
-        held = E.shut_out(conn, row, ahead) if ahead and not full else None
+        line = f"Moving to {name}"
+        held = E.shut_out(conn, row, ahead) if ahead else None
         share = None
         if held:
             # The next stage's owner, or someone it asks, cannot read this private task: it waits until someone who
@@ -827,52 +822,6 @@ def on_person_many(conn: "sqlite3.Connection", waits: Mapping[str, Sequence[Wait
         if on_person(conn, row, waits[str(task_id)], seen):
             out.add(str(task_id))
     return out
-
-
-@dataclass(frozen=True)
-class Slots:
-    """A limited stage's tasks as its limit counts them: `held`, the open tasks that are not snoozed or blocked
-    (task_depends) and hold a slot,
-    and `on_person`, (task id, since) for each that waits only on a person's OK or answer (`on_person`), `since` being
-    when the newest of its asks began."""
-
-    held: int
-    on_person: tuple[tuple[str, str], ...]
-
-
-_IN_STAGE = (
-    "SELECT t.id FROM tasks t WHERE t.pipeline_id IS NOT NULL AND t.stage_id=? AND t.status='open' "
-    "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id AND s.ended_at IS NULL) "
-    f"AND NOT {task_depends.BLOCKED % 't'}"
-)
-
-
-def slots(conn: "sqlite3.Connection", stage_id: str) -> Slots:
-    """How a stage's open, unsnoozed tasks stand against its limit (`Slots`). One read of the tasks, then each one's
-    requirements; a task with nothing missing holds its slot without reading its waits (it waits for room ahead, which
-    would ask the next stage the same). Kept for the snapshot: a write discards it."""
-
-    def build() -> Slots:
-        ids = [str(found[0]) for found in conn.execute(_IN_STAGE, (stage_id,)).fetchall()]
-        read = prime(conn, ids)
-        seen = _seen(conn)
-        held, person = 0, list[tuple[str, str]]()
-        for task_id in ids:
-            row = read[task_id] if task_id in read else E.task(conn, task_id)
-            if not row:
-                continue
-            standings = R.standings(conn, row)
-            waits = of(conn, row, seen, standings) if any(not s.met for s in standings) else []
-            if waits and on_person(conn, row, waits, seen):
-                # When its turn became a person's: the newest ask, else the visit's start.
-                visit: dict[str, Any] = row.get("visit") or {}
-                since = max(str(wait.since or "") for wait in waits) or str(visit.get("entered_at") or "")
-                person.append((task_id, since))
-            else:
-                held += 1
-        return Slots(held, tuple(person))
-
-    return read_cache.value(conn, ("stage_slots", stage_id), build, shared=True)
 
 
 def waiting_on(conn: "sqlite3.Connection", task_id: str) -> list[Wait]:

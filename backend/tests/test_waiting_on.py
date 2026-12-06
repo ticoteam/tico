@@ -14,7 +14,7 @@ ANA = X.ANA
 BUILD = (
     {"name": "Ideas", "by_hand": True, "requests_move_on": True},
     {"name": "On deck"},
-    {"name": "Build", "owner": "bot:builder", "task_limit": 1, "requirements": [{"kind": "owner_done"}]},
+    {"name": "Build", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
     {
         "name": "Review",
         "owner": "bot:reviewer",
@@ -119,9 +119,8 @@ def test_by_hand_room_and_a_named_person_follow_the_task_through_its_stages(c, b
     assert W.all_met(W.waiting_on(c, first["id"]))  # On deck needs nothing: it waits only for a slot
     assert W.headline(c, first["id"]).line == "Moving to Build"
     E.fill_open_slots(c)
-    wait = W.headline(c, second["id"])
-    assert (wait.state, wait.who, wait.line) == ("room", "eng-build", "No room in Build")
     assert _states(c, first["id"]) == [("bot", "bot:builder")]
+    assert _states(c, second["id"]) == [("bot", "bot:builder")]
     X.say_done(c, E.task(c, first["id"]))
     E.advance(c, first["id"])
     wait = W.headline(c, first["id"])

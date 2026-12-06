@@ -1067,10 +1067,6 @@ def rules_hold(conn: "sqlite3.Connection") -> list[str]:
         waits = W.of(conn, row, seen)
         if not waits:
             broken.append(Break(f"1: task {task_id} waits on nothing", [task_id]))
-        for wait in waits:
-            if wait.state == W.TASKS and wait.who and _waits_for_its_room(conn, row, str(wait.who), seen):
-                said = f"1: task {task_id} waits on {wait.who}, which waits for room in the stage {task_id} holds"
-                broken.append(Break(said, [task_id, wait.who]))
         if row.get("snooze"):
             # Set aside: nobody's turn is chased. A bot's snooze still hides no ask from the person it names (rule 3).
             waits = W.listed(waits, row)
@@ -1136,22 +1132,8 @@ def rules_hold(conn: "sqlite3.Connection") -> list[str]:
                 broken.append(Break(said, [task_id]))
     broken += _rule_4(conn)
     broken += _rule_5(conn)
-    broken += _rule_6(conn)
     broken += _rule_7(conn)
     return broken
-
-
-def _waits_for_its_room(conn: "sqlite3.Connection", row: Row, filed: str, seen: dict[str, str | None]) -> bool:
-    """The task waits on a task it filed, and that one waits for room in the limited stage the task is in: neither can
-    move until something else leaves. The engine lets a sub-task in on its filer's slot (`task_engine.rides_with_filer`),
-    so this is a safety net."""
-    child = E.task(conn, filed)
-    if not child or child["status"] != "open" or child.get("snooze") or not child.get("stage"):
-        return False
-    ahead = E.next_stage(conn, child)
-    if not ahead or ahead["id"] != row["stage_id"] or E.has_room(conn, ahead, task_row=child):
-        return False
-    return any(wait.state == W.ROOM for wait in W.of(conn, child, seen))
 
 
 def _told(told: str | None) -> bool:
@@ -1218,54 +1200,6 @@ def _rule_5(conn: "sqlite3.Connection") -> list[str]:
         (1,),
     )
     return out
-
-
-def _rule_6(conn: "sqlite3.Connection") -> list[str]:
-    """A move held to room never overfills a stage. Counted: the open tasks that came into a limited stage by a forward
-    move, side move or refile since the stage's settings last changed, were never snoozed there and hold a slot now
-    (`waiting_on.slots`: a task
-    waiting only on a person's OK or answer holds none). A task that came back, was reopened or had a snooze end may sit
-    one over. So may a sub-task filed by a task while it was in the stage: it comes in on its filer's slot
-    (task_engine.rides_with_filer). So may one a person answered on this visit (an OK, an answer, or a reply to a ❓),
-    or whose ask was withdrawn: its turn
-    went back to a bot after it gave up its slot, and it keeps its place, as after Back. So may one whose every wait is a
-    person's OK or answer, though its bot is Paused (`_persons_turn`)."""
-    found = conn.execute(
-        "SELECT s.id, s.task_limit, t.id FROM stages s JOIN tasks t ON t.stage_id = s.id AND t.status='open' "
-        "AND t.pipeline_id IS NOT NULL JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
-        "WHERE s.kind='work' AND s.side=0 AND s.task_limit > 0 AND v.entered_how IN ('met', 'pushed_past', 'moved', 'side') "
-        "AND v.entered_at >= s.updated_at "
-        "AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.visit_id = v.id) "
-        "AND NOT EXISTS (SELECT 1 FROM links l JOIN visits f ON f.id = l.visit_id "
-        "WHERE l.to_task_id = t.id AND f.stage_id = s.id) "
-        "AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.visit_id = v.id AND a.by_id LIKE 'human:%') "
-        "AND NOT EXISTS (SELECT 1 FROM question_marks q WHERE q.task_id = t.id AND q.cleared_reason = 'replied' "
-        "AND q.cleared_at >= v.entered_at) "
-        "AND NOT EXISTS (SELECT 1 FROM requirements r WHERE r.visit_id = v.id AND r.withdrawn_at IS NOT NULL) "
-        "ORDER BY s.id"
-    ).fetchall()
-    stages: dict[str, tuple[int, list[str]]] = {}
-    for stage_id, limit, task_id in found:
-        stages.setdefault(str(stage_id), (int(limit), []))[1].append(str(task_id))
-    out: list[str] = []
-    for stage_id, (limit, came) in stages.items():
-        if len(came) <= limit:
-            continue
-        count = len([task_id for task_id in came if not _persons_turn(conn, task_id)])
-        if count > limit:
-            out.append(
-                Break(
-                    f"6: stage {stage_id} holds {count} tasks that moved forward into it, over its limit of {limit}", []
-                )
-            )
-    return out
-
-
-def _persons_turn(conn: "sqlite3.Connection", task_id: str) -> bool:
-    """Every wait on the task is a person's OK or answer. Its slot went back when its turn became a person's; a Paused
-    bot makes it hold one again without moving, so it may sit over the limit."""
-    waits = W.waiting_on(conn, task_id)
-    return bool(waits) and all(wait.state == W.PERSON and wait.ask for wait in waits)
 
 
 def _rule_7(conn: "sqlite3.Connection") -> list[str]:

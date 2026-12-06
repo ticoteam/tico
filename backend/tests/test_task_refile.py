@@ -22,7 +22,7 @@ DEV = (
 )
 BACKLOG = (
     {"name": "On ice", "by_hand": True},
-    {"name": "Next up", "owner": "bot:builder", "task_limit": 1, "requirements": [{"kind": "owner_done"}]},
+    {"name": "Next up", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
 )
 
 
@@ -91,15 +91,14 @@ def test_a_moved_task_keeps_its_number_label_and_history_and_enters_the_new_stag
     assert X.guard_closed(c)
 
 
-def test_a_bot_owned_work_stage_wakes_its_bot_once_and_a_full_one_refuses(c, boards):
+def test_a_bot_owned_work_stage_wakes_its_bot_once_on_refile(c, boards):
     first = X.new_task(c, ANA, "Fix the export", "dev", assignee=ANA)
     second = X.new_task(c, ANA, "Fix the import", "dev", assignee=ANA)
     moved = E.refile(c, first["id"], "backlog", "Next up", ANA)
     assert moved["owner_id"] == "bot:builder", "the new stage's owner rule sets the owner"
     assert [who for _, who in X.wakes(c, first["id"])] == ["bot:builder"]
-    with pytest.raises(H.Refused, match="task_stage_full"):
-        E.refile(c, second["id"], "backlog", "Next up", ANA)
-    assert E.task(c, second["id"])["pipeline_id"] == "dev"
+    moved_second = E.refile(c, second["id"], "backlog", "Next up", ANA)
+    assert moved_second["pipeline_id"] == "backlog" and moved_second["stage_id"] == "backlog-next-up"
 
 
 def test_a_bot_says_why_and_never_lands_a_task_past_a_persons_ok(c, boards):
