@@ -1,14 +1,16 @@
 # pyright: strict
 """The company's overflow computers: ordinary Large cloud machines (`_burst:<n>`) that take bots off a busy Base.
 
-A bot moves only when Base has been unable to take its queued turn for BURST_WAIT seconds (`base_busy`). Its first
-turn there is borrowed (`wake.burst`): the computer prepares and publishes its checkout. Once that turn settles
-cleanly the bot stays (`STICKY`) and runs ordinary assigned turns on that computer, task worktrees included, until it
-has been idle BURST_BOT_IDLE_S with its checkout published (`return_idle`), a turn it cannot run there comes up
-(`send_home`), or its computer drains or turns unhealthy (`recall`). Several bots share one computer up to its own
-turn, live, memory, CPU and build limits (`slot_admission`)."""
+A bot moves only when Base has been unable to take its queued turn for BURST_WAIT seconds in a row (`base_busy`). Its
+first turn there is borrowed (`wake.burst`): the computer prepares and publishes its checkout. Once that turn settles
+cleanly the bot stays (`STICKY`) and runs ordinary assigned turns on that computer until it has been idle
+BURST_BOT_IDLE_S with its checkout published (`return_idle`), a turn only Base can run comes up (`base_only`, then
+`send_home`), or its computer drains or turns unhealthy (`recall`). A task's turn is one Base runs: its worktree stays
+on Base. Several bots share one computer up to its own turn, live, memory, CPU, build and disk limits
+(`slot_admission`)."""
 
 import hashlib
+import threading
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from sqlite3 import Connection
@@ -69,6 +71,12 @@ MISMATCH = "burst-mismatch:"
 CALL_REFS = ("live_meeting", "call_prep", "voice_call", "voice_reply")  # a call's turns run on Base only
 STICKY = "sticky"  # a guest whose borrowed turn settled cleanly: it now lives on the pool computer
 BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout published, goes back to Base
+# Since when Base has been unable to take each queued job, by job id: (first seen busy, last looked). A look that finds
+# Base able to take it forgets it, so the wait is Base's busy time, never the job's age. In memory: a restart only
+# makes a move wait BURST_WAIT longer.
+_BASE_WAITS: dict[str, tuple[float, float]] = {}
+_BASE_WAITS_LOCK = threading.Lock()
+BASE_WAIT_FORGET = 5 * 60  # longer than a pool computer's claim poll, so its looks add up to one wait
 
 
 def enabled(c: Connection) -> bool:
@@ -132,14 +140,20 @@ def slot_admission(c: Connection, executor: "Execution", runner: Any, *, burst: 
     ):
         return None
     people_only, refused = claim.held_starts(c, rid)
+    disk: Row = readiness_document(runner["readiness"]).get("disk") or {}
+    free = disk.get("free_bytes")
     if (
         refused
         or (burst and people_only)
         or sum(places.held(c, rid).values()) >= places.turn_limit(runner)
         or sum(places.live(c, rid).values()) >= places.live_limit(runner)
-        # A moved bot may build: a pool computer short of disk for one more takes no new bot.
+        # A moved bot clones its checkout and may build: a pool computer short of disk for one more takes no new bot.
         or burst
-        and places.builds_held(c, rid) >= places.build_limit(runner)
+        and (
+            places.builds_held(c, rid) >= places.build_limit(runner)
+            or isinstance(free, int)
+            and free < places.BUILD_DISK_BYTES
+        )
     ):
         return None
     return bool(people_only)
@@ -151,6 +165,8 @@ def preparation_slot(
     from . import cloud_machines
 
     machines: Any = cloud_machines
+    if machines.cloud_access.frozen(c):
+        return None, None
     for runner in open_slots(c, executor, owner):
         slot = runner["id"]
         if entry := candidate(
@@ -170,12 +186,14 @@ def offer(
     prepare: bool = False,
 ) -> Row | None:
     """A Base bot's turn for pool computer `runner` to take, or with `prepare` the checkout it should prepare. A
-    computer already running other bots' turns takes more while its own limits leave room (`slot_admission`)."""
+    computer already running other bots' turns takes more while its own limits leave room (`slot_admission`). Out of
+    credit, no bot moves: the turns already out there settle, and its guests go back (`Manager.burst_guests`)."""
     from . import cloud_machines
 
     machines: Any = cloud_machines
     if (
-        (prepare and not target(c, runner))
+        machines.cloud_access.frozen(c)
+        or (prepare and not target(c, runner))
         or PREPARATION not in _H._json(runner["capabilities"], [])  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - capabilities can already be decoded
         or not runner_online.is_online(runner["last_seen_at"])
         or slot_admission(c, executor, runner, burst=True) is None
@@ -192,19 +210,26 @@ def offer(
 
 
 def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool:
-    """Whether Base has been unable to take queued `job` for BURST_WAIT seconds: only then does a pool computer take
-    its bot. A free Base is never drained."""
+    """Whether Base has been unable to take queued `job` for the last BURST_WAIT seconds, every look in between
+    finding it so: only then does a pool computer take its bot. A free Base is never drained. The claim that moves the
+    bot asks again under its write lock (`offer` from `Execution.claim`)."""
     from . import cloud_machines
     from .cloud_machines_manager import Manager
 
     machines: Any = cloud_machines
     at: float = machines.now()
-    queued = c.execute("SELECT created_at,hold_until FROM jobs WHERE id=?", (job["id"],)).fetchone()
-    if not queued:
-        return False
-    # Waiting since it was queued, or since a hold on it ended.
-    since = max(machines.epoch(queued["created_at"]) or 0, machines.epoch(queued["hold_until"]) or 0)
-    return at >= since + machines.BURST_WAIT and not Manager.base_slot(c, executor, base, job, at)
+    key = str(job["id"])
+    free = Manager.base_slot(c, executor, base, job, at)
+    with _BASE_WAITS_LOCK:
+        # A job no look has asked about for BASE_WAIT_FORGET left the queue or Base took it: its wait is forgotten.
+        for stale in [k for k, (_, seen) in _BASE_WAITS.items() if seen < at - BASE_WAIT_FORGET]:
+            del _BASE_WAITS[stale]
+        if free:
+            _BASE_WAITS.pop(key, None)
+            return False
+        since = _BASE_WAITS.get(key, (at, at))[0]
+        _BASE_WAITS[key] = (since, at)
+    return at >= since + machines.BURST_WAIT
 
 
 def candidate(
@@ -222,7 +247,7 @@ def candidate(
 ) -> Row | None:
     from . import cloud_machines, relationship_runs
     from .models import Claim
-    from .worktrees import PUBLISHED_WORKTREE, WORKTREE_OWNER
+    from .worktrees import WORKTREE_OWNER
 
     base = c.execute(
         "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
@@ -252,7 +277,7 @@ def candidate(
           AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
                           JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
                           WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
-                          AND {WORKTREE_OWNER}='bot:'||a.bot AND NOT ({PUBLISHED_WORKTREE}))""",
+                          AND {WORKTREE_OWNER}='bot:'||a.bot)""",
             (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
         )
     }
@@ -345,8 +370,8 @@ def _offer(
     room = H.conversation(c, message["conversation_id"]) if message else None
     if not room or not work.job_message_readable(c, bot, message):
         return None
-    if set(CALL_REFS) & message["refs"].keys():
-        return None  # A call's turn needs Base's voice capability and its meeting session.
+    if work.work_task_id(message, room) or set(CALL_REFS) & message["refs"].keys():
+        return None  # Task lanes can create a local worktree; a call needs Base's voice capability and meeting.
     followed = shares.follow(c, bot, work.assignment_name(declared, bot, job["slug"]))
     record = _provider_settings.load(c, settings)
     checkout = _provider_settings.fill(record, followed)
@@ -431,11 +456,6 @@ def move(c: Connection, entry: Row, generation: int) -> bool:
         "INSERT INTO burst_guests(bot,runner_id,generation,base_runner) VALUES(?,?,?,?)",
         (bot, runner, generation, base),
     )
-    from . import worktrees
-
-    trees: Any = worktrees
-    # Its published task checkouts on Base (`candidate` takes no bot with any other) are rebuilt here.
-    trees.follow_return(c, bot, base, runner)
     changed(c, bot, runner, generation)
     return True
 
@@ -561,11 +581,20 @@ def settle(c: Connection, attempt: Any, *, stay: bool = False) -> None:
     (sent home, recalled) goes once this was its last turn out there."""
     key = (attempt["bot_id"], attempt["runner_id"], attempt["generation"])
     if borrowed(attempt):
-        c.execute(
-            "UPDATE burst_guests SET return_pending=? WHERE bot=? AND runner_id=? AND generation=? "
-            "AND return_pending=''",
-            (STICKY if stay else "settled", *key),
-        )
+        if (
+            c.execute(
+                "UPDATE burst_guests SET return_pending=? WHERE bot=? AND runner_id=? AND generation=? "
+                "AND return_pending=''",
+                (STICKY if stay else "settled", *key),
+            ).rowcount
+            and stay
+        ):
+            from . import events
+
+            # Its runner publishes the bot's checkout in the background again, as for any bot it hosts.
+            events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
+                c, "assignments", "SELECT ? AS rid", (attempt["runner_id"],)
+            )
         # Its runner reported the borrowed turn's end: a return already due needs no restore window for it.
         c.execute(
             "UPDATE burst_guests SET return_pending='settled' WHERE bot=? AND runner_id=? AND generation=? "
@@ -600,6 +629,82 @@ def placement_allowed(c: Connection, base: str, runner_id: str) -> bool:
     )
 
 
+def base_only(c: Connection, settings: "Settings", runner: Any, job: Any) -> bool:
+    """Whether queued `job` of a guest on pool computer `runner` is a turn only Base runs: a task's (its worktree stays
+    on Base), a call's (Base's voice capability and meeting session), one on a personal plan routed through its exit
+    computer, or any turn once either computer is the browser host or kept for inbox bots. Asked before the pool
+    computer's own payer and readiness checks, which would otherwise pass it over there for good."""
+    from . import execution, shared_bots
+
+    work: Any = execution
+    shares: Any = shared_bots
+    bot = job["bot_id"]
+    base = guest_base(c, runner["id"], bot)
+    if base is None:
+        return False
+    if not placement_allowed(c, base, runner["id"]):
+        return True
+    message: Row | None = H.message(c, job["message_id"])
+    room: Row | None = H.conversation(c, message["conversation_id"]) if message else None
+    if not message or not room:
+        return False
+    refs: Row = message.get("refs") or {}
+    if work.work_task_id(message, room) or set(CALL_REFS) & refs.keys() or work.turn_meeting(message, bot):
+        return True
+    found = BS.one(c, bot)
+    declared: Row = (_H._json(found[0], {}) or {}) if found else {}  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same stored JSON decoder as Base
+    followed = shares.follow(c, bot, declared)
+    _, payment = work.queued_payer(c, settings, runner, job, followed, message, room, None, None)
+    return not allowed_payment(c, payment)
+
+
+def send_home_base_only(c: Connection, settings: "Settings") -> None:
+    """Each look: a sticky guest with a queued turn only Base runs (`base_only`) goes home for it, with nothing
+    canceled. The pool computer's claims would pass that turn over for its payer or readiness and never reach it."""
+    rows = c.execute(
+        "SELECT g.bot,g.runner_id FROM burst_guests g WHERE g.return_pending=? "
+        "AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=g.bot AND j.state='queued' AND j.held=0)",
+        (STICKY,),
+    ).fetchall()
+    for bot, runner_id in rows:
+        runner = c.execute(
+            "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
+        ).fetchone()
+        jobs = c.execute(
+            "SELECT * FROM jobs WHERE bot_id=? AND state='queued' AND held=0 ORDER BY created_at,id LIMIT 5", (bot,)
+        ).fetchall()
+        if runner and any(base_only(c, settings, runner, dict(job)) for job in jobs):
+            send_home(c, runner_id, bot, "ineligible")
+
+
+def may_host(c: Connection, bot: str, runner_id: str) -> bool:
+    """Whether `bot` may be assigned to `runner_id` under the browser-host and inbox-only rules, as a person's move is
+    checked (`Execution.assign`)."""
+    from . import browser_commands, inbox_isolation, views
+
+    isolation: Any = inbox_isolation
+    people: Any = views
+    try:
+        isolation.check(c, bot, runner_id, people.roster(c))
+        browser_commands.check_placement(c, bot, runner_id)
+    except Problem:
+        return False
+    return True
+
+
+def homed_on(c: Connection, runner_id: str) -> list[str]:
+    """The guests on pool computers whose way back leads to `runner_id`: the computer they left, or the shared
+    machine's (`return_guests`). A rule about which bots a computer may host counts them as its own."""
+    return [
+        str(row[0])
+        for row in c.execute(
+            "SELECT g.bot FROM burst_guests g WHERE g.base_runner=? OR EXISTS "
+            "(SELECT 1 FROM cloud_machines m WHERE m.bot='_shared' AND m.runner_id=?) ORDER BY g.bot",
+            (runner_id, runner_id),
+        )
+    ]
+
+
 def send_home(c: Connection, runner_id: str, bot: str, reason: str) -> None:
     """A guest's next turn cannot run on its pool computer (a call, a routed personal plan, a placement rule), or it
     has been idle long enough: the bot goes back to Base, now or once its turns out there end, and its queued work is
@@ -625,8 +730,6 @@ def return_idle(c: Connection) -> None:
     """Sticky guests idle BURST_BOT_IDLE_S (no turn out, none queued, none finished there since) whose pool computer
     reports their checkout published go back to Base. One with commits only that computer has stays until they are
     published, so moving never strands them."""
-    from .worktrees import PUBLISHED_WORKTREE, WORKTREE_OWNER
-
     cutoff = H.shift(H.now(), seconds=-BURST_BOT_IDLE_S)
     rows = c.execute(
         "SELECT g.bot,g.runner_id,r.readiness FROM burst_guests g JOIN runners_with_state r ON r.id=g.runner_id "
@@ -635,10 +738,7 @@ def return_idle(c: Connection) -> None:
         "AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=g.bot AND x.state IN ('leased','running')) "
         "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=g.bot AND j.state='queued' AND j.held=0) "
         "AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=g.bot AND x.runner_id=g.runner_id "
-        "AND x.finished_at>?) "
-        "AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE l.kind='worktree' "
-        f"AND l.computer_id=g.runner_id AND coalesce(l.state,'unknown')<>'removed' AND {WORKTREE_OWNER}='bot:'||g.bot "
-        f"AND NOT ({PUBLISHED_WORKTREE}))",
+        "AND x.finished_at>?)",
         (STICKY, cutoff, cutoff),
     ).fetchall()
     for row in rows:
@@ -687,11 +787,10 @@ def return_guests(c: Connection, runner: str) -> bool:
                   AND j.state IN ('queued','uncertain')))""",
         (runner, STICKY, H.shift(H.now(), seconds=-_stall_max())),
     ).fetchall()
-    from . import worktrees
-
-    trees: Any = worktrees
     for bot, home, pending, generation in guests:
-        if not home:
+        if not home or not may_host(c, bot, home):
+            # Nowhere to go, or Base became the browser host or an inbox-only computer meanwhile: the guest waits
+            # here, taking no turn (sent home), and its computer is kept (`burst_work`) until a person changes it.
             continue
         if pending in ("revoke", "expired", "drain"):
             lost = c.execute(
@@ -714,8 +813,6 @@ def return_guests(c: Connection, runner: str) -> bool:
         ).fetchone()
         if updated:
             changed(c, bot, home, updated[0])
-            # Its task checkouts there move with it, rebuilt on Base from the task branch or their wip/ copy.
-            trees.follow_return(c, bot, runner, home)
         c.execute("DELETE FROM burst_guests WHERE bot=?", (bot,))
     return not c.execute("SELECT 1 FROM burst_guests WHERE runner_id=?", (runner,)).fetchone()
 

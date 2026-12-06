@@ -1387,15 +1387,10 @@ class Execution:
         live_ref = turn_meeting(msg, row["bot_id"])
         if burst and live_ref:
             return {"attempt": None, "burst_wait": True}
-        # A guest living on a pool computer: a turn it cannot run there (a call needs Base's voice capability and its
-        # meeting session; the browser host and inbox-only computers take no guests) sends the bot back to Base,
-        # where the same job is claimed. It is never canceled for where the bot happens to be.
-        guest = None if burst else compute_pool.guest_base(c, who.runner_id, row["bot_id"])
-        if guest and (
-            live_ref
-            or set(compute_pool.CALL_REFS) & (msg.get("refs") or {}).keys()
-            or not compute_pool.placement_allowed(c, guest, who.runner_id)
-        ):
+        # A guest living on a pool computer: a turn only Base runs (a task's, a call's, a routed personal plan's, or
+        # any once a placement rule forbids it there) sends the bot back to Base, where the same job is claimed. It is
+        # never canceled for where the bot happens to be.
+        if not burst and compute_pool.base_only(c, self.store.settings, runner, row):
             compute_pool.send_home(c, who.runner_id, row["bot_id"], "ineligible")
             return {"attempt": None, "dropped": True}
         voice_call = live_ref.get("voice_call") if live_ref else None
@@ -1450,10 +1445,6 @@ class Execution:
         )
         if burst and not compute_pool.allowed_payment(c, payment):
             return {"attempt": None, "burst_wait": True}
-        if guest and not compute_pool.allowed_payment(c, payment):
-            # A personal plan routed through its exit computer is bypassed on a pool computer.
-            compute_pool.send_home(c, who.runner_id, row["bot_id"], "ineligible")
-            return {"attempt": None, "dropped": True}
         subscribed = []
         if payment is not None:
             if not payment.subscription:

@@ -420,18 +420,22 @@ A company owner or admin turns overflow on with `tico settings burst-rehome on` 
 (both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
 company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
-- **When a bot moves.** Only when Base has been unable to take its queued turn for 15 seconds (it is busy at its turn,
-  live, memory or CPU limits). A free Base is never drained. Pinned bots, call and voice turns, bots with a live or
-  unresolved turn, a routed personal plan, a task checkout Base has not reported published, or a checkout GitHub lacks
-  stay on Base.
-- **Packing.** One overflow computer takes several bots, up to its own turn, live, memory, CPU and build limits. The
-  busiest computer with room is filled first, so the last ones empty out.
+- **When a bot moves.** Only when Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
+  its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,
+  bots with a live or unresolved turn or any task worktree, a routed personal plan, or a checkout GitHub lacks stay on
+  Base.
+- **Packing.** One overflow computer takes several bots, up to its own turn, live, memory, CPU and build limits and
+  while it reports at least 15 GB of free disk. The busiest computer with room is filled first, so the last ones empty
+  out.
 - **Staying.** The bot's first turn there prepares and publishes its checkout. Once it settles cleanly the bot stays
-  and runs ordinary turns there, task worktrees included, until it has been idle 20 minutes with its checkout and
-  worktrees published. It then returns to Base, and its worktrees are rebuilt there from the task branch.
-- **Going home early.** A turn it cannot run there (a call, a routed personal plan, the browser host) sends the bot back
-  to Base, where that same turn runs; nothing is canceled. A computer that drains, goes offline, runs short of a
-  confirmed HQ lease or is out of credit sends all its bots back once their turns end, before it is stopped or deleted.
+  and runs its ordinary turns there until it has been idle 20 minutes with its checkout published, then returns to
+  Base.
+- **Going home early.** A turn only Base runs (a task's, a call's, a routed personal plan's, or any once either computer
+  is the browser host or kept for inbox bots) sends the bot back to Base, where that same turn runs; nothing is
+  canceled. Choosing the bot's own machine sends it back too, and then on to that machine. A computer that drains, goes
+  offline, runs short of a confirmed HQ lease or is out of credit sends all its bots back once their turns end, before
+  it is stopped or deleted. Out of credit, no bot moves and no computer is launched. A computer cannot be made the
+  browser host or kept for inbox bots while bots it would not take are out on overflow and due back to it.
   Turns that may have changed a lost computer's checkout are held for recovery on Base: review the stopped run, recover
   any changes, and run `tico run restart JOB --acknowledge-uncertain-effects` (`POST /api/v2/jobs/{jid}/retry` with
   `"acknowledge_uncertain_effects": true`, and `"fresh_session": true` when the saved session is gone).
@@ -441,9 +445,11 @@ company like Base. A bot's cloud placement still names the shared machine; only 
   computer. A launch that fails to enroll or confirm a lease backs off 15 minutes, then tries again on its own; after
   three in a row the company owner is told once. No daily budget is needed (HQ may still refuse with `429
   daily_budget`). A dead key is made again rather than a new one.
-- **Cooldown.** A computer with no bots and no turns for 60 minutes is deleted, never parked, so no stopped disk waits
-  to expire or resume on an old release.
+- **Cooldown.** A computer with no bots and no turns for 60 minutes is deleted, once HQ confirms the deletion, so no
+  stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
+  unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
+  the turn, so its disk is kept and it is started again for the next bot that needs room.
 
-`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are deleted.
+`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped.
 `tico settings burst-rehome off` also sends every bot home once its turns end. To pin a bot, include `"pinned": true` when setting its assignment through
 `POST /api/v2/bots/{bot}/assignment`. Send `"pinned": false` to clear the pin.

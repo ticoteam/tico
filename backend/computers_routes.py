@@ -256,16 +256,14 @@ def inbox_only(request: Request, deps: Injected, rid: str, body: M.InboxOnly):
         ):
             raise Problem("forbidden", "You cannot change this computer", 403)
         people = views.roster(c)
+        # A guest on a pool computer that comes back here counts as this computer's (compute_pool.homed_on).
+        hosted = [b[0] for b in c.execute("SELECT bot FROM assignments WHERE runner_id=?", (rid,)).fetchall()]
         if body.enabled and (
-            others := [
-                b
-                for b in c.execute("SELECT bot FROM assignments WHERE runner_id=?", (rid,)).fetchall()
-                if not P.inbox_person(b[0], people)
-            ]
+            others := sorted({b for b in [*hosted, *compute_pool.homed_on(c, rid)] if not P.inbox_person(b, people)})
         ):
             raise Problem(
                 "inbox_isolation",
-                "Move these bots to another computer first: " + ", ".join(b[0] for b in others),
+                "Move these bots to another computer first: " + ", ".join(others),
                 409,
             )
         inbox_isolation.set_inbox_only(c, rid, body.enabled, people)

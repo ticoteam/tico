@@ -158,6 +158,7 @@ class Manager:
 
         if (
             CM.cloud_access.locked(c)
+            or CM.cloud_access.frozen(c)
             or not c.execute("SELECT 1 FROM jobs WHERE state='queued' AND held=0 LIMIT 1").fetchone()
             or cast(Any, org_turns).admission(c)["at_stop"]
         ):
@@ -264,6 +265,7 @@ class Manager:
             if (
                 not CM.compute_pool.autoscale(c)
                 or CM.cloud_access.locked(c)
+                or CM.cloud_access.frozen(c)
                 or cast(Any, org_turns).admission(c)["at_stop"]
             ):
                 return
@@ -304,6 +306,7 @@ class Manager:
                 return
         with self.store.transaction(notify=True) as c:
             CM.compute_pool.return_idle(c)
+            CM.compute_pool.send_home_base_only(c, self.settings)
             frozen = CM.cloud_access.frozen(c)
             for runner_id, pending in c.execute(
                 "SELECT runner_id,min(return_pending IN ('',?)) FROM burst_guests GROUP BY runner_id",
@@ -396,7 +399,13 @@ class Manager:
                     if w["burst_managed"]
                     and not w["deleting"]
                     and (not w["machine_id"] or w["state"] in CM.DEAD)
-                    and w["bot"] not in inventory
+                    # HQ may still list a key's own dead machine for a while: that one, settled, frees the key too.
+                    and (
+                        (listed := inventory.get(w["bot"])) is None
+                        or listed["id"] == w["machine_id"]
+                        and listed["state"] in CM.DEAD
+                        and not listed.get("pending")
+                    )
                     and (w["next_try_at"] or 0) <= at
                 ),
                 None,
@@ -912,11 +921,20 @@ class Manager:
                         or CM.burst_work(c, live["runner_id"])
                     ):
                         return None
-                    # Deleted, never parked: a stopped disk would expire in 14 days or resume on an old release.
+                    # Its runner commits and pushes a finished turn's checkout after reporting it complete, so only a
+                    # computer empty for the whole cooldown, or one that never ran a turn, is deleted: a stopped disk
+                    # would expire in 14 days or resume on an old release. One drained sooner (turned off, out of
+                    # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
+                    # for the next bot it takes.
+                    ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
+                    action = (
+                        "delete" if not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at else "stop"
+                    )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)
-                    CM.intend_delete(c, live, "burst_cooldown")
-                self.act(hq, live, "delete", {}, at, reserved=True)
-                return "delete"
+                    if action == "delete":
+                        CM.intend_delete(c, live, "burst_cooldown")
+                self.act(hq, live, action, {}, at, reserved=True)
+                return action
             if (
                 current["state"] == "running"
                 and (not managed or current["drain_started_at"] is None)
@@ -1156,15 +1174,22 @@ class Manager:
                         return
                     with self.store.transaction() as c:
                         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
+                    settled = True
                 else:
+                    settled = CM.deletion_settled(answer, current["machine_id"])
                     with self.store.transaction() as c:
-                        if CM.deletion_settled(answer, current["machine_id"]):
+                        if settled:
                             c.execute(
                                 "DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
                             )
                         else:
                             CM.deletion_retry(c, current["machine_id"])
                 if managed and current["runner_id"]:
+                    if not settled:
+                        # HQ took the request but still has the machine: the intent's sweep asks again until HQ
+                        # confirms (`deletion_done`), and only then is the row deleted and its computer revoked. A
+                        # list that shows it running with no delete pending gives the row back for the next look.
+                        return
                     # A pool computer empty past its cooldown: deleted for good, its computer revoked.
                     with self.store.transaction() as c:
                         live = CM.row(c, key)

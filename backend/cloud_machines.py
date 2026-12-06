@@ -1009,11 +1009,6 @@ def listed_caps(c):
     return caps if isinstance(caps, dict) else {}
 
 
-def burst_budget(c):
-    budget = listed_caps(c).get("daily_budget_usd")
-    return isinstance(budget, (int, float)) and not isinstance(budget, bool) and 0 <= budget <= 100_000
-
-
 def resizing(current):
     """Whether machine row `current` is on at one size with another chosen (a person's, or `grow_plan`'s): its runner
     takes no new turn (`held`) and, once no turn is out, it stops and starts again at the chosen size (`decide`)."""
@@ -1402,9 +1397,13 @@ def bind(c, execution, bot, lasting=False):
         target = None
     placed_on = c.execute(PLACED_ON, (bot,)).fetchone()
     if placed_on and placed_on["return_pending"] is not None:
-        from .compute_pool import resume_return
+        from .compute_pool import STICKY, resume_return, send_home
 
-        if target:
+        if placed_on["return_pending"] == STICKY and machine.get("bot") == bot:
+            # Its own machine was chosen while it lived on a pool computer: it goes back once its turns there end,
+            # and a later look moves it on to that machine once its computer is there.
+            send_home(c, placed_on["runner_id"], bot, "placement")
+        elif target:
             resume_return(c, execution, placed_on["runner_id"], placed_on["return_pending"])
         return False
     if not target:

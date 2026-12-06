@@ -55,11 +55,6 @@ RETIRED = 'Left on a retired computer'
 WORKTREE_OWNER = (
     "coalesce(json_extract(l.detail,'$.owner'),CASE WHEN l.added_by LIKE 'bot:%' THEN l.added_by ELSE t.owner_id END)"
 )
-# A checkout link (`l`) whose computer last reported nothing GitHub lacks: no commits ahead, no changed files. Only such
-# a checkout moves with its bot between Base and a pool computer (compute_pool): it is rebuilt from the task branch.
-PUBLISHED_WORKTREE = (
-    "coalesce(json_extract(l.detail,'$.ahead')=0 AND json_extract(l.detail,'$.dirty_files')=0,0)"  # unreported: no
-)
 
 
 def retired(c, computer):
@@ -1206,20 +1201,7 @@ def follow_replacement(c, gone, computer, bots):
     instead, its last report kept as history. Other computers
     (a bot's own, re-registered by a person) never come here. Returns (moved, closed)."""
     gone = [g for g in gone if g and g != computer and retired(c, g)]
-    return _follow(c, gone, computer, {'bot:' + b for b in bots})
-
-
-def follow_return(c, bot, left, computer):
-    """Bot `bot` moved between Base and a pool computer (compute_pool): each open checkout it had on `left` moves to
-    `computer` as a queued recovery, as for a replaced machine: rebuilt from the task branch or the newer wip/ copy.
-    An idle bot moves only with its checkouts published (PUBLISHED_WORKTREE); one recalled from a lost or draining
-    pool computer gets what its branch and wip/ copy hold. Returns (moved, closed)."""
-    if not left or left == computer:
-        return 0, 0
-    return _follow(c, [left], computer, {'bot:' + bot})
-
-
-def _follow(c, gone, computer, owners):
+    owners = {'bot:' + b for b in bots}
     if not gone or not owners:
         return 0, 0
     moved = closed = 0

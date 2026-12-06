@@ -893,12 +893,17 @@ def check_placement(c: sqlite3.Connection, bot: str, runner_id: str) -> None:
 def set_host(c: sqlite3.Connection, actor: str, runner_id: str, on: bool) -> dict[str, Any]:
     before = host_id(c)
     if on:
+        from .compute_pool import homed_on
+
+        # A guest on a pool computer that comes back here counts as this computer's.
+        guests = homed_on(c, runner_id)
         others = [
             str(r[0])
             for r in c.execute(
-                "SELECT b.slug FROM assignments a JOIN bots b ON b.id=a.bot WHERE a.runner_id=? AND b.state<>'archived' "
+                "SELECT b.slug FROM bots b WHERE b.state<>'archived' AND (b.id IN "
+                f"(SELECT bot FROM assignments WHERE runner_id=?) OR b.id IN ({','.join('?' * len(guests))})) "
                 "ORDER BY b.slug",
-                (runner_id,),
+                (runner_id, *guests),
             )
             if r[0] != TOOLS_MANAGER
         ]
