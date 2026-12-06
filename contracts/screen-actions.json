@@ -11830,26 +11830,6 @@
       }
     },
     {
-      "id": "threads.summarize",
-      "title": "Summarize what is new in a thread",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "thread": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200,
-            "description": "a thread id"
-          }
-        },
-        "required": [
-          "thread"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "threads.unarchive",
       "title": "Move an archived thread back",
       "kind": "change",

@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { queryClient } from '@/data';
+import { queryClient, threadLost } from '@/data';
 import { letterQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
@@ -11,7 +11,7 @@ import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
-import { countText, inboxQuery, refreshInbox, type InboxItem, type Section } from './queries';
+import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Section } from './queries';
 import { RulesSheet } from './RulesSheet';
 import { leftCount, markRead, pendingKey, snooze, snoozeTimes, visible, type Pending, type Triage } from './triage';
 import './inbox.css';
@@ -41,20 +41,45 @@ export function InboxPage() {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const client = useQueryClient();
   const read = useInfiniteQuery(inboxQuery('all', section));
-  const first = read.data?.pages[0];
+  const pages = read.data?.pages;
+  const first = pages?.[0];
+  // A page read after Decide's answers moved the order is the list's first page again (`reset`): the pages before it
+  // leave, and the list goes on from it.
+  const again = pages ? pages.findIndex((p, n) => n > 0 && p.reset) : -1;
+  useEffect(() => {
+    const restart = pages?.[again];
+    if (again > 0 && restart) client.setQueryData(inboxKeys.list('all', section), { pages: [restart], pageParams: [null] });
+  }, [again, pages, client, section]);
   // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
   const [at, setAt] = useState<string | null>(null);
   const [last, setLast] = useState(0);
-  const loaded = useMemo(() => read.data?.pages.flatMap((p) => p.items) ?? [], [read.data]);
-  const items = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
+  const [held, setHeld] = useState<InboxItem | null>(null);
+  // Each item once: pages read across a move of the order may both hold it.
+  const loaded = useMemo(() => {
+    const seen = new Set<string>();
+    return (pages ?? []).flatMap((p) => p.items).filter((i) => !seen.has(i.item_ref) && !!seen.add(i.item_ref));
+  }, [pages]);
+  const listed = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
   // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
-  // `at` names it from its first draw; when it leaves the list, the card that took its place shows.
+  // `at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may still
+  // hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card that
+  // took its place shows.
+  const keep =
+    !!held &&
+    held.item_ref === at &&
+    !listed.some((i) => i.item_ref === at) &&
+    read.hasNextPage &&
+    visible([held], pending, section).length > 0 &&
+    !(held.lane === 'threads' && held.thread_id && threadLost(held.thread_id));
+  const items = keep && held ? [...listed.slice(0, last), held, ...listed.slice(last)] : listed;
   const found = items.findIndex((i) => i.item_ref === at);
   const index = found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
   if (current && current.item_ref !== at) setAt(current.item_ref);
+  if (current && current !== held) setHeld(current);
   if (index !== last) setLast(index);
   const show = (s: Extract<Section, 'main' | 'snoozed'>) => {
     setSection(s);

@@ -145,9 +145,10 @@ ENTRY_TYPES = (str, dict, list)
 class JudgeError(Exception):
     """The call could not be made or did not come back in the shape promised."""
 
-    def __init__(self, code, detail, status=0, retryable=False):
+    def __init__(self, code, detail, status=0, retryable=False, sent=None):
         super().__init__(detail)
         self.code, self.detail, self.status, self.retryable = code, detail, status, retryable
+        self.sent = sent  # False: refused before any provider was reached, so a caller's reservation is given back
 
 
 # The codes a JudgeError carries. An audit row, a log line or an answer to anyone but the caller keeps only these,
@@ -370,7 +371,7 @@ def time_left(timeout):
         return timeout
     left = deadline - clock()
     if left < MIN_ATTEMPT:
-        raise JudgeError("unavailable", "no time was left to ask this provider", retryable=True)
+        raise JudgeError("unavailable", "no time was left to ask this provider", retryable=True, sent=False)
     return min(timeout, left)
 
 

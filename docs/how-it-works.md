@@ -612,10 +612,11 @@ of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail 
 of cards or a list. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
 version you saw, so a new message or a new ask brings the item back; a snooze there is the Needs-you snooze. Your Inbox
 Rules (your own words, kept with the text they replaced) are read by Decide against each of the first 150 items of the
-main list when you open the Inbox: how much it matters, whether it needs you, and whether your rules hide it (a pin
-keeps it in the main list). The answers are kept in the server's memory only, until the item or your rules change, so
-an Inbox you do not open costs nothing; the read never waits on Decide for more than a moment and the list reorders
-when the answers land. With no rules nothing is asked; with Decide off or at its monthly cap nothing is hidden. Hiding
+whole main list, whichever lane you look at, when you open the Inbox: how much it matters, whether it needs you, and
+whether your rules hide it (a pin keeps it in the main list). The answers are kept in the server's memory only, until
+the item or your rules change, so an Inbox you do not open costs nothing; an ask still waiting to be sent is dropped
+when you change or clear your rules or can no longer read its item. The read never waits on Decide for more than a
+moment and the list reorders when the answers land (a page asked for after that starts the list again, `reset`). With no rules nothing is asked; with Decide off or at its monthly cap nothing is hidden. Hiding
 never silences a push.
 There is no priority; anyone may push a task past its stage or move it back
 ([Pipelines and stages](tasks.md#pipelines-and-stages)).

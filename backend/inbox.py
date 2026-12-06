@@ -175,8 +175,12 @@ class Built:
         self.mail_status = "unconfigured"
         self.mailbox: str | None = None
         self.partial = False
+        self.pins: dict[str, bool] = {}  # each item's pin, from the marks its section was found with
         self.ranked_by = "default"
         self.scoring = False
+        self.order = (
+            ""  # which of Decide's answers the order holds (`apply`): a cursor made before others landed is old
+        )
 
 
 def _now() -> datetime:
@@ -270,6 +274,7 @@ def build(
         )
         pairs.append((item, mark))
     out.pairs, out.by_ref = pairs, by_ref
+    out.pins = {item.item_ref: bool(mark and mark.pinned) for item, mark in pairs}
     out.ranked = [(by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, now)]
     return out
 
@@ -279,6 +284,8 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
     built.ranked_by, built.scoring = ranking.ranked_by, ranking.scoring
     if not ranking.verdicts:
         return
+    held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
+    built.order = inbox_cache.digest(held)[:ORDER_CHARS]
     pairs = []
     for item, mark in built.pairs:
         found = ranking.verdicts.get(item.item_ref)
@@ -289,6 +296,7 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
 
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS
+ORDER_CHARS = 12
 
 
 def _teammates(c: Any) -> set[str]:
@@ -319,11 +327,45 @@ def score_input(cd: dict[str, Any], teammates: set[str]) -> dict[str, Any]:
         labels += [str(cd.get("audience") or "")] + [k for k in ("mention", "direct") if cd.get(k)]
     return {
         "lane": lane,
-        "from": str(cd.get("sender") or ""),
+        "from": str(cd.get("_from") or cd.get("sender") or ""),
         "title": _clip(cd.get("title"), 200),
         "labels": [x for x in labels if x],
         "text": _clip(cd.get("line"), TEXT_CHARS),
     }
+
+
+def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
+    """Which of `refs` the person may still read now: a thread root they may read, their own mailbox's mail, a Tasks
+    item still in their Tasks lane."""
+    from . import channel_hooks, inbox_threads
+
+    out: set[str] = set()
+    tasks = {ref for ref in refs if not ref.startswith(("thread:", "mail:"))}
+    if tasks:
+        out |= tasks & {it["item_ref"] for it in tasks_lane(c, auth, who, count_only=True)}
+    for ref in refs - tasks:
+        kind, _, rest = ref.partition(":")
+        if kind == "thread" and inbox_threads.readable_version(c, auth, who, rest) is not None:
+            out.add(ref)
+        elif kind == "mail" and channel_hooks.mail().inbox_mail_owns(c, who, rest.partition(":")[0]):
+            out.add(ref)
+    return out
+
+
+def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Check:
+    """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules are still the person's
+    (cleared or changed rules ask nothing more), and the person may still read its item."""
+
+    def check(keys: list[inbox_cache.Key]) -> set[inbox_cache.Key]:
+        with store.read() as c:
+            rules = rules_of(c, person)["rules"]
+            if not rules.strip():
+                return set()
+            current = [k for k in keys if k[1] == inbox_cache.digest(rules)]
+            found = readable(c, auth, who, {k[3] for k in current}) if current else set()
+        return {k for k in current if k[3] in found}
+
+    return check
 
 
 def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
@@ -333,29 +375,40 @@ def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
     return [inbox_cache.Wanted(cd["item_ref"], cd["lane"] == "mail", score_input(cd, teammates)) for cd in top]
 
 
-def counts(built: Built) -> dict[str, Any]:
+def _in(cd: dict[str, Any], lane: str) -> bool:
+    return lane == "all" or cd["lane"] == lane
+
+
+def counts(built: Built, lane: str = "all") -> dict[str, Any]:
+    """Each section's count, of `lane` alone when one is asked for."""
     found = {s: 0 for s in SECTIONS}
-    for _cd, r in built.ranked:
-        if r.section in found:
+    for cd, r in built.ranked:
+        if r.section in found and _in(cd, lane):
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
         "capped": found["main"] > COUNT_SHOWN or built.partial,
         "lanes": {
-            lane: min(sum(1 for cd, r in built.ranked if r.section == "main" and cd["lane"] == lane), COUNT_SHOWN)
-            for lane in ("tasks", "threads", "mail")
+            one: min(
+                sum(1 for cd, r in built.ranked if r.section == "main" and cd["lane"] == one and _in(cd, lane)),
+                COUNT_SHOWN,
+            )
+            for one in ("tasks", "threads", "mail")
         },
     }
 
 
-CURSOR_VERSION = "v1"
+CURSOR_VERSION = "v2"
+CURSOR_OLD = "v1"  # a cursor from before `order`: read as one made with no answers of Decide's
 CURSOR_MAX = 1024
 
 
-def _cursor(r: rank_.Ranked) -> str:
+def _cursor(r: rank_.Ranked, order: str) -> str:
     """The cursor after `r`: its place in the order (rank_.order_key), so a page goes on after the last item shown
-    whatever came or went before it since."""
-    found = [CURSOR_VERSION, r.score, r.item.created_at, r.item.item_ref]
+    whatever came or went before it since; and `order`, which answers of Decide's that order held. Answers that land
+    between two pages move items across the cursor (one shown again, one never), so a cursor whose `order` is no longer
+    the Inbox's starts the list again (`reset`)."""
+    found = [CURSOR_VERSION, order, r.score, r.item.created_at, r.item.item_ref]
     return base64.urlsafe_b64encode(json.dumps(found).encode()).decode().rstrip("=")
 
 
@@ -363,8 +416,9 @@ def _refuse_constant(name: str) -> Any:
     raise ValueError(name)  # NaN and Infinity are no score
 
 
-def _after(cursor: str | None) -> tuple[float, datetime, str] | None:
-    """The order key a cursor goes on after, or None for the first page; 400 for anything that is not one of ours."""
+def _after(cursor: str | None) -> tuple[tuple[float, datetime, str], str] | None:
+    """(the order key a cursor goes on after, the `order` it was made with), or None for the first page; 400 for
+    anything that is not one of ours."""
     if not cursor:
         return None
     bad = Problem("cursor", "Unknown cursor", 400)
@@ -374,9 +428,11 @@ def _after(cursor: str | None) -> tuple[float, datetime, str] | None:
         found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)), parse_constant=_refuse_constant)
     except (ValueError, TypeError, RecursionError):
         raise bad from None
-    if not isinstance(found, list) or len(found) != 4 or found[0] != CURSOR_VERSION:
+    if isinstance(found, list) and len(found) == 4 and found[0] == CURSOR_OLD:
+        found = [CURSOR_VERSION, "", *found[1:]]
+    if not isinstance(found, list) or len(found) != 5 or found[0] != CURSOR_VERSION or not isinstance(found[1], str):
         raise bad
-    _version, score, created_at, item_ref = found
+    _version, order, score, created_at, item_ref = found
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         raise bad
     try:
@@ -385,7 +441,7 @@ def _after(cursor: str | None) -> tuple[float, datetime, str] | None:
         raise bad from None
     if not math.isfinite(score) or not isinstance(created_at, str) or not isinstance(item_ref, str):
         raise bad
-    return rank_.order_key(score, created_at, item_ref)
+    return rank_.order_key(score, created_at, item_ref), order
 
 
 def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
@@ -396,29 +452,32 @@ def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[s
     return out
 
 
-def page(c: Any, built: Built, person: str, section: str, cursor: str | None, limit: int) -> dict[str, Any]:
-    """One page of `section`, at most `limit` items and PAGE_BYTES, and the cursor on."""
-    from . import inbox_marks
-
-    after = _after(cursor)
+def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lane: str = "all") -> dict[str, Any]:
+    """One page of `section` (of `lane` alone when one is asked for), at most `limit` items and PAGE_BYTES, and the
+    cursor on. A cursor made before Decide's answers moved the order starts the list again, saying `reset`. Each
+    item's pin is the one its section was found with (Built.pins), never a later read."""
+    found = _after(cursor)
+    reset = found is not None and found[1] != built.order
+    after = None if found is None or reset else found[0]
     rows = [
         (cd, r)
         for cd, r in built.ranked
         if r.section == section
+        and _in(cd, lane)
         and (after is None or rank_.order_key(r.score, r.item.created_at, r.item.item_ref) > after)
     ]
     shown = rows[:limit]
-    pins = inbox_marks.marks(c, person, [cd["item_ref"] for cd, _r in shown])
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
     for cd, r in shown:
-        item = _public(c, cd, r, bool((pins.get(cd["item_ref"]) or {}).get("pinned")))
+        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False))
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
         items.append(item)
     last = shown[len(items) - 1][1] if items else None
-    return {"items": items, "next_cursor": _cursor(last) if last is not None and len(items) < len(rows) else None}
+    more = last is not None and len(items) < len(rows)
+    return {"items": items, "next_cursor": _cursor(last, built.order) if more else None, "reset": reset}
 
 
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
@@ -477,17 +536,20 @@ def get_inbox(
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     with store.read_transaction() as c:
         rules = rules_of(c, me)
-        built = build(c, auth, who, store, lane=lane, refresh=refresh)
         engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
+        # Inbox's, whatever lane this page shows (the count's too).
+        built = build(c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh)
         asked = wanted(c, built) if engine is not None else []
         if not asked:
             apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
-            shown = page(c, built, me, section, cursor, size)
+            shown = page(c, built, section, cursor, size, lane)
     if asked:
         # Outside the read: the wait for Decide's answers holds no connection.
-        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine))
+        check = still_asked(store, auth, who, me)
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check))
         with store.read_transaction() as c:
-            shown = page(c, built, me, section, cursor, size)
+            shown = page(c, built, section, cursor, size, lane)
     # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
     # by now.
     mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
@@ -497,7 +559,7 @@ def get_inbox(
         **shown,
         "section": section,
         "lane": lane,
-        "counts": counts(built),
+        "counts": counts(built, lane),
         "mail_status": built.mail_status,
         "partial_coverage": built.partial,
         "ranked_by": built.ranked_by,

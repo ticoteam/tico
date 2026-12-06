@@ -104,37 +104,49 @@ class Cache:
         while len(table) > size:
             table.popitem(last=False)
 
+    def _answer(self, key: Key) -> Verdict | None:
+        found = self._found.get(key)
+        if found is None:
+            return None
+        if found[0] <= self.clock():
+            del self._found[key]
+            return None
+        self._found.move_to_end(key)
+        return found[1]
+
+    def _refused(self, key: Key) -> bool:
+        until = self._failed.get(key)
+        if until is None:
+            return False
+        if until <= self.clock():
+            del self._failed[key]
+            return False
+        return True
+
     def get(self, key: Key) -> Verdict | None:
         with self._lock:
-            found = self._found.get(key)
-            if found is None:
-                return None
-            if found[0] <= self.clock():
-                del self._found[key]
-                return None
-            self._found.move_to_end(key)
-            return found[1]
+            return self._answer(key)
 
     def failed(self, key: Key) -> bool:
         with self._lock:
-            until = self._failed.get(key)
-            if until is None:
-                return False
-            if until <= self.clock():
-                del self._failed[key]
-                return False
-            return True
+            return self._refused(key)
 
-    def want(self, key: Key) -> tuple[threading.Event, bool]:
-        """The key's flight, and whether this caller started it (and so must ask): one ask per key at a time. Marks the
-        key as the newest its item wants."""
+    def lookup(self, key: Key, ask: bool = True) -> tuple[Verdict | None, threading.Event | None, bool]:
+        """(the kept answer, the key's flight, whether this caller started it and so must ask), all under one hold of
+        the lock, so a key is asked once at a time and never again after its answer landed. `ask` also marks the key as
+        the newest its item wants, a kept one too: an answer still out for a key the item moved off is then dropped. A
+        failed key, or one looked up without `ask`, has no flight."""
         with self._lock:
-            self._keep(self._wanted, (key[0], key[3]), key, self.size)
+            if ask:
+                self._keep(self._wanted, (key[0], key[3]), key, self.size)
+            found = self._answer(key)
+            if found is not None or not ask or self._refused(key):
+                return found, None, False
             flight = self._flights.get(key)
             if flight is not None:
-                return flight, False
+                return None, flight, False
             flight = self._flights[key] = threading.Event()
-            return flight, True
+            return None, flight, True
 
     def land(self, key: Key, verdict: Verdict | None) -> bool:
         """Keep the key's answer, or its failure, and end its flight. Returns whether an answer was kept: one for a key
@@ -177,13 +189,16 @@ def _reserving(store: Any, person: str, step: Any) -> Callable[..., Any]:
     when the attempt never reached the provider."""
 
     def attempt(state: Any, questions: Any, label: Any = None) -> Any:
+        # Too little of the chain's time left to ask: refused here, before anything is reserved.
+        J.time_left(judge.JEV_TIMEOUT)
         taken = judge.reserve_call(store, scope_of(person), judge.DECIDE_RANK)
         if isinstance(taken, limits.Limited):
             raise J.JudgeError("budget", "This Inbox's Decide calls for the hour are used up", 429)
         try:
             return step(state, questions, label)
         except J.JudgeError as exc:
-            if not getattr(exc, "paid", None) and exc.code in DG.UNSENT_CODES:
+            unsent = exc.code in DG.UNSENT_CODES or exc.sent is False
+            if unsent and not getattr(exc, "paid", None):
                 judge.release_call(store, taken)
             raise
 
@@ -265,9 +280,20 @@ def _tell(store: Any, person: str) -> None:
         events.inbox_ranked(c, person)
 
 
+Check = Callable[[list[Key]], set[Key]]
+
+
 def _job(
-    store: Any, engine: Any, person: str, entries: list[tuple[Key, dict[str, Any]]], size: int
+    store: Any,
+    engine: Any,
+    person: str,
+    entries: list[tuple[Key, dict[str, Any]]],
+    size: int,
+    check: Check | None = None,
 ) -> Callable[[], None]:
+    """One queued ask. Right before each call, `check` says which of its keys may still be asked (the person's rules
+    are still these, and they may still read the item): the others are never sent, and nothing is reserved for them."""
+
     def run() -> None:
         done: set[int] = set()
         try:
@@ -275,6 +301,14 @@ def _job(
             questions, label = qset["questions"], qset["label"]
             pairs = [(state, questions) for _key, state in entries]
             for places in DG.packs(pairs, size):
+                allowed = check([entries[n][0] for n in places]) if check else {entries[n][0] for n in places}
+                for n in places:
+                    if entries[n][0] not in allowed:
+                        done.add(n)
+                        CACHE.land(entries[n][0], None)
+                places = [n for n in places if entries[n][0] in allowed]
+                if not places:
+                    continue
                 calls: list[DG.Call] = []
                 replies = DG.ask_run(engine, [pairs[n] for n in places], label, calls, places)
                 with store.transaction() as c:
@@ -287,9 +321,10 @@ def _job(
             for n, (key, _state) in enumerate(entries):
                 if n not in done:
                     CACHE.land(key, None)
-        # Answered or failed, the person's open Inbox reads again: a read that answered while these were asked said
-        # `scoring`, and only a new read says it is over.
-        _tell(store, person)
+            # Answered or failed, the person's open Inbox reads again: a read that answered while these were asked
+            # said `scoring`, and only a new read says it is over. A failed key stays failed for NEGATIVE_SECONDS, so
+            # that read asks nothing again.
+            _tell(store, person)
 
     return run
 
@@ -303,9 +338,11 @@ def rank(
     *,
     wait: float | None = None,
     ask: bool = True,
+    check: Check | None = None,
 ) -> Ranking:
     """The kept answers for `wanted` (at most TOP of them), asking about the rest when `ask` (a read of the Inbox; a
-    count only looks) and waiting at most `wait` seconds (WAIT_SECONDS) for them."""
+    count only looks) and waiting at most `wait` seconds (WAIT_SECONDS) for them. `check` is each queued ask's last
+    look before it is sent (_job)."""
     if not rules.strip():
         return Ranking({}, "default", False)
     if engine is None:
@@ -317,20 +354,18 @@ def rank(
     internal: list[tuple[Key, dict[str, Any]]] = []
     for w in wanted[:TOP]:
         key = keys[w.item_ref]
-        verdict = CACHE.get(key)
+        verdict, flight, mine = CACHE.lookup(key, ask)
         if verdict is not None:
             found[w.item_ref] = verdict
+        if flight is None:
             continue
-        if not ask or CACHE.failed(key):
-            continue
-        flight, mine = CACHE.want(key)
         flights[w.item_ref] = flight
         if mine:
             (mail if w.mail else internal).append((key, {"rules": rules, "item": w.state}))
     for entry in mail:
-        _submit(_job(store, engine, person, [entry], 1))
+        _submit(_job(store, engine, person, [entry], 1, check))
     for start in range(0, len(internal), DG.MOST):
-        _submit(_job(store, engine, person, internal[start : start + DG.MOST], DG.MOST))
+        _submit(_job(store, engine, person, internal[start : start + DG.MOST], DG.MOST, check))
     deadline = time.monotonic() + max(0.0, WAIT_SECONDS if wait is None else wait)
     for flight in flights.values():
         if not flight.wait(max(0.0, deadline - time.monotonic())):

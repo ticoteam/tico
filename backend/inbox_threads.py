@@ -10,14 +10,16 @@ the next message. The walk goes on past the roots the person marked Done or snoo
 until CATCH_UP_SHOWN others are found, so a hundred Done threads never hide the next one that needs them. `partial`
 says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN mentions, the CATCH_UP_SHOWN items a count shows,
 or TASK_MENTIONS on task threads) and the lane may hold more. Each item's `line` is the newest message of its root the
-person may read, its first line clipped, or "".
+person may read, its first line clipped, or "", and its `sender` who wrote that message, when the person may be told.
 """
 
 import json
 
 from . import open_mentions
+from . import teammate_access
 from . import thread_rail as R
 from . import threads as T
+from .store import H
 
 TASK_MENTIONS = 200  # open mentions on task threads read for one Inbox
 LINE_MAX = 240
@@ -40,13 +42,13 @@ def versions(c, roots):
 
 
 def _lines(c, v, roots):
-    """{root id: the first line of its newest message the reader may read, clipped}."""
+    """{root id: (the first line of its newest message the reader may read, clipped; who wrote it)}."""
     rows = []
     for rid in roots:
         rows += [
             dict(r)
             for r in c.execute(
-                f"SELECT m.id, m.conversation_id, m.body, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
+                f"SELECT m.id, m.conversation_id, m.sender_id, m.body, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
                 "AND m.deleted_at IS NULL AND m.superseded_at IS NULL ORDER BY m.seq DESC LIMIT ?",
                 (rid, LINE_TRIES),
             )
@@ -56,12 +58,21 @@ def _lines(c, v, roots):
         if m["conversation_id"] in out:
             continue
         first = next((part.strip() for part in str(m["body"] or "").splitlines() if part.strip()), "")
-        out[m["conversation_id"]] = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
+        line = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
+        out[m["conversation_id"]] = (line, str(m.get("sender_id") or ""))
     return out
 
 
-def _card(c, v, row, activity, mention, new_count, line=""):
+def _from(c, known, root, wrote):
+    """The card's sender (an actor id) and the name Decide reads for it (inbox.score_input), or neither when the reader
+    may not be told who wrote it (teammate_access.Known)."""
+    actor = known.name(wrote, root) if wrote else ""
+    return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
+
+
+def _card(c, v, row, activity, mention, new_count, line="", sender=None):
     return {
+        **(sender or {}),
         "item_ref": "thread:" + row["id"],
         "lane": "threads",
         "kind": "thread",
@@ -120,12 +131,15 @@ def items(c, auth, who, marked=None):
     roots = {it["row"]["id"] for it in walked}
     extra = {rid: row for rid, row in task_mentions.items() if rid not in roots and row}
     lines = _lines(c, v, [*roots, *extra])
-    out = [
-        _card(c, v, it["row"], it["activity"], it["mention"], it["new_count"], lines.get(it["row"]["id"], ""))
-        for it in walked
-    ]
+    known = teammate_access.Known(c, who, auth)
+
+    def card(row, activity, mention, new_count):
+        line, wrote = lines.get(row["id"], ("", ""))
+        return _card(c, v, row, activity, mention, new_count, line, _from(c, known, row["id"], wrote))
+
+    out = [card(it["row"], it["activity"], it["mention"], it["new_count"]) for it in walked]
     activity = versions(c, list(extra))
-    out += [_card(c, v, row, activity.get(rid, "0"), True, 1, lines.get(rid, "")) for rid, row in extra.items()]
+    out += [card(row, activity.get(rid, "0"), True, 1) for rid, row in extra.items()]
     return out, partial or capped
 
 

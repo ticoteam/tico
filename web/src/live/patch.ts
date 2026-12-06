@@ -4,6 +4,7 @@ import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { invalidateOnScreen, tabHidden, takeOwed, under } from '@/data/onScreen';
 import { faultHides } from '@/data/readFault';
+import { forgetLostThreads, loseThread } from '@/data/lostThreads';
 import { taskMoved } from '@/data/taskReads';
 import { withStatuses, type Directory, type StatusLine } from '@/data/directory';
 import type { Topic, LiveEvent } from './stream';
@@ -177,6 +178,7 @@ export function resetPatchState(): void {
   awaiting.clear();
   trailingAfterRead.clear();
   refetchedAt.clear();
+  forgetLostThreads();
   takeOwed();
   epoch++;
   pendingRefetch = new WeakSet();
@@ -634,11 +636,16 @@ const CATCH_UP_KINDS = new Set(['activity', 'read', 'archived', 'attention']);
     call (its own keys, in installPatchers). */
 const listQuiet = (kind = '') => kind === 'bot_status' || kind === 'reactions' || kind === 'routed' || kind.startsWith('call.');
 
-/** A thread the reader can no longer read (`gone`): its view, its row and its place in Catch up leave the cache at once,
-    before the list and the count are read again for what moved with it. A read that was refused is never written: only
-    a read restores access. */
+/** A thread the reader can no longer read (`gone`): its view, its row, its place in Catch up and its Inbox card leave
+    the cache at once, before the lists and the counts are read again for what moved with it. A read that was refused is
+    never written: only a read restores access. */
 function threadGone(id: string): void {
+  loseThread(id);
   queryClient.removeQueries({ queryKey: keys.threads.view(id) });
+  const ref = 'thread:' + id;
+  for (const [key, inbox] of queryClient.getQueriesData<{ pages: { items: { item_ref: string }[] }[] }>({ queryKey: ['inbox', 'list'] }))
+    if (inbox?.pages.some((p) => p.items.some((i) => i.item_ref === ref)))
+      queryClient.setQueryData(key, { ...inbox, pages: inbox.pages.map((p) => ({ ...p, items: p.items.filter((i) => i.item_ref !== ref) })) });
   const held = <T>(key: QueryKey) => (queryClient.getQueryState(key)?.status === 'success' ? queryClient.getQueryData<T>(key) : undefined);
   const list = held<{ pages: { rows: { id: string }[] }[] }>(keys.threads.list());
   if (list?.pages.some((p) => p.rows.some((t) => t.id === id)))
@@ -662,6 +669,7 @@ function threadReads(e: ThreadEvent): QueryKey[] {
   const out: QueryKey[] = [];
   if (!listQuiet(e.kind)) out.push(keys.threads.list());
   if (e.gone || CATCH_UP_KINDS.has(e.kind ?? '')) out.push(keys.threads.catchUp());
+  if (e.gone) out.push(['inbox']);
   if (e.thread_id && !e.gone && VIEW_KINDS.has(e.kind ?? '')) out.push(keys.threads.view(e.thread_id));
   return out;
 }
