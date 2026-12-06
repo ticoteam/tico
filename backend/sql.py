@@ -75,8 +75,9 @@ HIDDEN = {
     "service_jobs": {"token_hash"},
     # The file a file was made from shows only to who may read it (file_details.parent_of), never as a bare id.
     "bot_files": {"parent_id"},
-    # Stamped delegation provenance holds private source message/card/attempt ids: internal audit only.
-    "tasks": {"delegation_origin"},
+    # Stamped delegation provenance holds private source message/card/attempt ids: internal audit only. The Assistant
+    # thread a task came from names a person's own chat: the task list's `thread` filter reads it, for them alone.
+    "tasks": {"delegation_origin", "origin_thread_id"},
 }
 # Columns read as an expression over the caller's own views: a column naming a task the caller may not read gives
 # its id to nobody. A bot's claim limit (bot_control.claim_task) on such a task reads '': a limit is on, as
