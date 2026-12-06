@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
    listed. */
 
 const pkg = import.meta.glob<{ sideEffects: string[] }>('/package.json', { eager: true, import: 'default' })['/package.json']!;
-const sources = import.meta.glob<string>(['/src/**/*.{ts,tsx}', '!/src/**/*.test.{ts,tsx}'], {
+// a declaration file runs nothing, and the generated API types alone are over half a megabyte to read
+const sources = import.meta.glob<string>(['/src/**/*.{ts,tsx}', '!/src/**/*.test.{ts,tsx}', '!/src/**/*.d.ts'], {
   eager: true,
   query: '?raw',
   import: 'default',

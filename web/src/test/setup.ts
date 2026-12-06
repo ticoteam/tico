@@ -7,6 +7,10 @@ import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 // won the race and a real bug read as a flaky "Test timed out in 5000ms" (root.test.tsx's failed read by priority, #5170).
 configure({ asyncUtilTimeout: 4000 });
 
+/* jsdom has no scrolling: the router's scroll restoration calls window.scrollTo on each navigation, and jsdom's
+   "Not implemented" line for each call filled the test output. */
+window.scrollTo = () => {};
+
 // A laptop's window. At jsdom's own 1024 sheets tuck to their edges (shell/layout.ts, Layers), out of reach of a test
 // that reads them; a test that wants another width resizes.
 beforeEach(() => {

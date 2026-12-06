@@ -7,7 +7,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
-import { agentsQuery, groupsQuery, type AgentRow, type Group, type SidebarWidget } from './queries';
+import { agentsQuery, groupsQuery, openTasksQuery, type AgentRow, type Group, type SidebarWidget } from './queries';
 import { TeamWho } from './TeamWho';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -84,7 +84,7 @@ let reads: string[] = [];
 
 /** Ana's page: her sidebar as `widgets` (none: the server's answer without them), an update, a file and the pins.
     `reply` answers a read first when it knows it (`undefined`: the usual answer). */
-function open(widgets?: SidebarWidget[], reply: (url: string) => Reply | undefined = () => undefined) {
+async function open(widgets?: SidebarWidget[], reply: (url: string) => Reply | undefined = () => undefined) {
   reads = [];
   vi.stubGlobal('fetch', async (url: string) => {
     const u = String(url);
@@ -112,6 +112,9 @@ function open(widgets?: SidebarWidget[], reply: (url: string) => Reply | undefin
                       : {};
     return new Response(JSON.stringify(body), { status: own?.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
+  // Her open tasks, read before the page draws: the page waits on them, and React holds back what shows once a wait
+  // ends for 300ms after its fallback.
+  await queryClient.prefetchQuery(openTasksQuery(ana.id));
   const root = createRootRoute({ component: () => <TeamWho who="ana" /> });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/team/ana'] }) });
   render(
@@ -152,13 +155,13 @@ describe("An agent's own sidebar", () => {
     ['leaves its widgets out', undefined],
     ['answers its default', [w('updates'), w('tasks'), w('files')]],
   ])('draws an agent that arranged nothing as the page always has, when the server %s', async (_, widgets) => {
-    open(widgets);
+    await open(widgets);
     await screen.findByRole('region', { name: 'Made recently' });
     expect(order()).toEqual(['Latest update', 'Tasks', 'Made recently']);
   });
 
   it('draws its widgets in its stored order, leaving out the hidden ones, a set height its most', async () => {
-    open([w('page:f1'), w('files', { height: 120 }), w('card:c1'), w('tasks'), w('updates', { hidden: true })]);
+    await open([w('page:f1'), w('files', { height: 120 }), w('card:c1'), w('tasks'), w('updates', { hidden: true })]);
     await screen.findByRole('region', { name: 'Waiting on Pat' });
     expect(order()).toEqual(['Videos by stage', 'Made recently', 'Waiting on Pat', 'Tasks']);
     expect((screen.getByRole('region', { name: 'Made recently' }).parentElement as HTMLElement).style.maxHeight).toBe('120px');
@@ -166,7 +169,7 @@ describe("An agent's own sidebar", () => {
   });
 
   it('draws a card from what it shows this reader, and nothing for one that shows them nothing', async () => {
-    open([w('card:c1'), w('card:c2'), w('tasks'), w('updates'), w('files')]);
+    await open([w('card:c1'), w('card:c2'), w('tasks'), w('updates'), w('files')]);
     const card = await screen.findByRole('region', { name: 'Waiting on Pat' });
     expect(within(card).getByText('Approve the storyboard').closest('a')?.getAttribute('href')).toBe('/task/t9');
     await waitFor(() => expect(order()).toEqual(['Waiting on Pat', 'Tasks', 'Latest update', 'Made recently']));
@@ -175,7 +178,7 @@ describe("An agent's own sidebar", () => {
 
   it('draws none of its pins once a read of them is refused, not the last ones it was shown', async () => {
     let refused = false;
-    open([w('page:f1'), w('card:c1'), w('tasks'), w('updates')], (u) => (refused && u.includes('/api/v2/places/') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : undefined));
+    await open([w('page:f1'), w('card:c1'), w('tasks'), w('updates')], (u) => (refused && u.includes('/api/v2/places/') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : undefined));
     await screen.findByRole('region', { name: 'Waiting on Pat' });
     refused = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['team', 'pins'] }));
@@ -185,20 +188,20 @@ describe("An agent's own sidebar", () => {
   it('keeps its dream with its latest update: hidden with it, and in its height', async () => {
     const dream = { dream: { auto: false, closed_at: null, doing: null, questions: null, reason: null, started_at: '2026-11-20T10:00:00Z', state: 'done', status: 'done', summary: 'Tidied its notes', task: '' } };
     const withDream = (u: string) => (u.includes('/bots/ana/dream') ? { body: dream } : undefined);
-    open([w('updates', { height: 200 }), w('tasks'), w('files')], withDream);
+    await open([w('updates', { height: 200 }), w('tasks'), w('files')], withDream);
     const box = (await screen.findByRole('region', { name: 'Dream' })).closest('.side-sized');
     expect(box).not.toBeNull();
     expect(within(box as HTMLElement).getByRole('region', { name: 'Latest update' })).toBeTruthy();
     cleanup();
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
-    open([w('updates', { hidden: true }), w('tasks'), w('files')], withDream);
+    await open([w('updates', { hidden: true }), w('tasks'), w('files')], withDream);
     await screen.findByRole('region', { name: 'Made recently' });
     await settled(['team', 'dream', 'ana']);
     expect(order()).toEqual(['Tasks', 'Made recently']);
   });
 
   it('reads a pinned page by an address that changes with each version', async () => {
-    open([w('page:f1'), w('tasks')]);
+    await open([w('page:f1'), w('tasks')]);
     await screen.findByRole('region', { name: 'Videos by stage' });
     await waitFor(() => expect(reads).toContain('/api/v2/files/f1?v=2'));
     expect(reads).not.toContain('/api/v2/files/f1');
@@ -206,7 +209,7 @@ describe("An agent's own sidebar", () => {
 
   it('draws its first three pinned pages live and any after them as their rows', async () => {
     const page = (n: number) => ({ id: `p${n}`, item: `page:f${n}`, position: n, size: 'medium', page: { file_id: `f${n}`, title: `Page ${n}`, bot: '0190-ana', updated_at: '2026-11-20T10:00:00Z', archived: false } });
-    open([1, 2, 3, 4].map((n) => w(`page:f${n}`)), pinsReply({ ...pins, pins: [1, 2, 3, 4].map(page) }));
+    await open([1, 2, 3, 4].map((n) => w(`page:f${n}`)), pinsReply({ ...pins, pins: [1, 2, 3, 4].map(page) }));
     const fourth = await screen.findByRole('region', { name: 'Page 4' });
     expect(within(fourth).getByRole('link').getAttribute('href')).toBe('/library/files?file=f4');
     await waitFor(() => expect(reads.filter((u) => u.startsWith('/api/v2/files/')).map((u) => u.split('?')[0])).toEqual(['/api/v2/files/f1', '/api/v2/files/f2', '/api/v2/files/f3']));
@@ -215,7 +218,7 @@ describe("An agent's own sidebar", () => {
   it('runs a pinned page as a widget: its small card view, live from the signed address its pin carries', async () => {
     queryClient.setQueryData(['config'], { visual_origin: 'https://visuals.acme.example' });
     const live = (v: number) => ({ ...pins, pins: [{ ...pins.pins[0], page: { ...pins.pins[0]?.page, version: v, src: `https://visuals.acme.example/visuals/tok${v}` } }] });
-    open([w('page:f1'), w('tasks')], pinsReply(live(2)));
+    await open([w('page:f1'), w('tasks')], pinsReply(live(2)));
     const card = await screen.findByRole('region', { name: 'Videos by stage' });
     const frame = await waitFor(() => within(card).getByTitle('Videos by stage') as HTMLIFrameElement);
     expect(frame.getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok2#tico-view=card&tico-size=small');
@@ -227,14 +230,14 @@ describe("An agent's own sidebar", () => {
 
   it('reads the automation runs card over its last 24 hours, with which runs failed', async () => {
     const runs = { total: 4, failed: 1, running: 0, runs: [{ id: 'r1', automation_id: 'a1', name: 'Nightly sync', status: 'failed', started_at: '2026-11-20T10:00:00Z', finished_at: '2026-11-20T10:01:00Z' }] };
-    open([w('card:c9'), w('tasks')], pinsReply(cardPins('automation_runs', runs)));
+    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('automation_runs', runs)));
     const card = await screen.findByRole('region', { name: 'Card' });
     expect(within(card).getByText('Last 24 hours')).toBeTruthy();
     expect(within(card).getByText('Nightly sync')).toBeTruthy();
   });
 
   it('opens a latest page from its row in Files in a new tab, never its download', async () => {
-    open([w('card:c9'), w('tasks')], pinsReply(cardPins('latest_pages', { pages: [{ file_id: 'f7', title: 'Q3 plan', updated_at: '2026-11-20T10:00:00Z' }] })));
+    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('latest_pages', { pages: [{ file_id: 'f7', title: 'Q3 plan', updated_at: '2026-11-20T10:00:00Z' }] })));
     const link = (await screen.findByText('Q3 plan')).closest('a') as HTMLAnchorElement;
     expect([link.getAttribute('href'), link.target, link.rel]).toEqual(['/library/files?file=f7', '_blank', 'noreferrer']);
     expect(fireEvent.click(link)).toBe(true); // a plain click is the browser's: the new tab, not a preview over the page
@@ -242,7 +245,7 @@ describe("An agent's own sidebar", () => {
   });
 
   it('opens a pinned page full screen at the version it shows', async () => {
-    open([w('page:f1'), w('tasks')]);
+    await open([w('page:f1'), w('tasks')]);
     const card = await screen.findByRole('region', { name: 'Videos by stage' });
     fireEvent.click(await within(card).findByRole('button', { name: 'Videos by stage' }));
     expect(previews()).toEqual([{ file: 'f1', version: 2 }]);
@@ -251,7 +254,7 @@ describe("An agent's own sidebar", () => {
   it('draws the default sidebar and none of its pins once a read of its layout is refused', async () => {
     let refused = false;
     const layout = { bot: '0190-ana', tabs: [], widgets: [w('page:f1'), w('tasks'), w('updates')], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
-    open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? (refused ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { body: layout }) : undefined));
+    await open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? (refused ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { body: layout }) : undefined));
     await screen.findByRole('region', { name: 'Videos by stage' });
     refused = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['team', 'tabs'] }));
@@ -260,14 +263,14 @@ describe("An agent's own sidebar", () => {
   });
 
   it('leaves the age of a row without a time empty', async () => {
-    open([w('card:c9'), w('tasks')], pinsReply(cardPins('unread_threads', { count: 1, threads: [{ id: 'th1', title: 'Launch notes', updated_at: null }] })));
+    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('unread_threads', { count: 1, threads: [{ id: 'th1', title: 'Launch notes', updated_at: null }] })));
     const row = (await screen.findByText('Launch notes')).closest('a') as HTMLElement;
     expect(row.querySelector('.row-age')).toBeNull();
   });
 
   it('says Nothing yet only once its pins have come, and counts only what it shows', async () => {
     const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined);
-    open([w('page:f1')], (u) => (u.includes('/api/v2/places/') ? new Promise<never>(() => {}) : empty(u)));
+    await open([w('page:f1')], (u) => (u.includes('/api/v2/places/') ? new Promise<never>(() => {}) : empty(u)));
     await settled(['team', 'tabs', 'ana']);
     await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/places/'))).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
@@ -276,13 +279,13 @@ describe("An agent's own sidebar", () => {
     queryClient.clear();
     seed();
     // an update and a file, both hidden, and no pins it may see: nothing to show
-    open([w('updates', { hidden: true }), w('tasks', { hidden: true }), w('files', { hidden: true })]);
+    await open([w('updates', { hidden: true }), w('tasks', { hidden: true }), w('files', { hidden: true })]);
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
   it('never says Nothing yet while its layout is still coming', async () => {
     const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined);
-    open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? new Promise<never>(() => {}) : empty(u)));
+    await open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? new Promise<never>(() => {}) : empty(u)));
     await settled(['team', 'files', 'ana']);
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText('Nothing yet')).toBeNull();
@@ -291,7 +294,7 @@ describe("An agent's own sidebar", () => {
   it('says its page did not load, with Try again, when its pins could not be read and it has nothing else', async () => {
     const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined);
     let down = true;
-    open([w('page:f1')], (u) => (u.includes('/api/v2/places/') && down ? { status: 409, body: { error: { code: 'refused', detail: 'refused' } } } : empty(u)));
+    await open([w('page:f1')], (u) => (u.includes('/api/v2/places/') && down ? { status: 409, body: { error: { code: 'refused', detail: 'refused' } } } : empty(u)));
     const retry = await screen.findByRole('button', { name: 'Try again' });
     expect(screen.queryByText('Nothing yet')).toBeNull();
     down = false;
@@ -301,14 +304,14 @@ describe("An agent's own sidebar", () => {
 
   it('draws no empty box for a sized widget with nothing in it', async () => {
     // an update, so the page has something to show; no files
-    open([w('files', { height: 120 }), w('tasks'), w('updates')], (u) => (u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined));
+    await open([w('files', { height: 120 }), w('tasks'), w('updates')], (u) => (u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined));
     await screen.findByRole('region', { name: 'Latest update' });
     await settled(['team', 'files', 'ana']);
     expect(document.querySelector('.side-sized')).toBeNull();
   });
 
   it('draws tasks by stage: each stage and its count, then its tasks, each opening its task', async () => {
-    open([w('card:c3'), w('tasks'), w('updates'), w('files')]);
+    await open([w('card:c3'), w('tasks'), w('updates'), w('files')]);
     const card = await screen.findByRole('region', { name: 'Video stages' });
     expect([...card.querySelectorAll('.stage-fold')].map((s) => s.textContent)).toEqual(['Concept2', 'Draft1']);
     const href = (title: string) => within(card).getByText(title).closest('a')?.getAttribute('href');
@@ -338,7 +341,7 @@ describe("An agent's Tools", () => {
   ];
 
   it('lists what it uses each tool for, how a run gets it and its uses, marks what it built, and adds and removes', async () => {
-    open([w('updates'), w('tasks'), w('files'), w('tools')], (u) =>
+    await open([w('updates'), w('tasks'), w('files'), w('tools')], (u) =>
       u.endsWith('/bots/ana/tool-guides')
         ? { body: { bot: '0190-ana', tool_guides: rows, next: null } }
         : u.includes('/api/v2/tool-guides?')
@@ -367,7 +370,7 @@ describe("An agent's Tools", () => {
   });
 
   it('Add tool: more tools that fail to load and may pass keep the ones found and More to press again, beside why', async () => {
-    open([w('tools')], (u) =>
+    await open([w('tools')], (u) =>
       u.endsWith('/bots/ana/tool-guides')
         ? { body: { bot: '0190-ana', tool_guides: rows, next: null } }
         : u.includes('/api/v2/tool-guides?') && u.includes('cursor=c2')

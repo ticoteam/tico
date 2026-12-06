@@ -5,8 +5,9 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: '.',
   testMatch: ['journeys.ts', 'ui-health.ts'],
-  // one server and one browser at a time: light on the machine, and nothing shared between journeys
-  workers: 1,
+  // Nothing is shared between journeys: each starts its own seeded.py, on a port of its own over a world of its own. CI's
+  // four cores run two at once; a computer here runs one, light on the machine.
+  workers: process.env.CI ? 2 : 1,
   fullyParallel: false,
   // a flaky journey is a broken journey: Playwright's default of no retries stands
   timeout: 120_000,

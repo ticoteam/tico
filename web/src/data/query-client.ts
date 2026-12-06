@@ -55,10 +55,18 @@ class ReadQueryClient extends QueryClient {
 // are not tried again here: the client already sent them again for a minute (api/client.ts).
 // Offline, writes pause (networkMode 'online') and resume on reconnect. Reads try once anyway ('offlineFirst'): a page
 // whose loader waits on its read then shows its fault with Try again, not loading bars until the network returns.
+// Under vitest the retry comes at once: the same retries, without the library's second between them in every test.
 export const queryClient = new ReadQueryClient({
   queryCache,
   defaultOptions: {
-    queries: { staleTime: Infinity, gcTime: 60 * 60_000, refetchOnWindowFocus: false, retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 0)), networkMode: 'offlineFirst' },
+    queries: {
+      staleTime: Infinity,
+      gcTime: 60 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 0)),
+      ...(import.meta.env.MODE === 'test' && { retryDelay: 0 }),
+      networkMode: 'offlineFirst',
+    },
     mutations: { networkMode: 'online' },
   },
 });

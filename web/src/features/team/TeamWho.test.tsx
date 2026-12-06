@@ -19,10 +19,13 @@ import {
   changeAgent,
   computersQuery,
   groupsQuery,
+  instructionsQuery,
   modelsQuery,
   moveAgent,
   moveToTeam,
+  openTasksQuery,
   peopleQuery,
+  slackQuery,
   type AgentRow,
   type Computer,
   type Group,
@@ -69,6 +72,8 @@ const posted = (part: string) => sent.find((s) => s.url.includes(part));
 const tasksOf = (status: string, tasks: unknown[]) => (url: string, method: string) =>
   method === 'GET' && url.includes('/api/v2/tasks') && url.includes(`status=${status}`) ? ok({ tasks }) : undefined;
 
+// A test whose page waits on a read (useSuspenseQuery) reads it first, through its own fetch: once a wait ends React
+// holds back what it shows until 300ms after its fallback, which the test would otherwise sit through.
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({ component: () => node });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
@@ -277,6 +282,7 @@ describe('Team pages', () => {
       proposals: [],
       unaligned: {},
     } as unknown as GoalTree);
+    await queryClient.prefetchQuery(openTasksQuery(pat.id));
     show(<TeamWho who="p1" />, '/team/p1');
     await waitFor(() => expect(link('Grow signups')?.getAttribute('href')).toBe('/alignment?goal=g1'));
     expect(link('Ship kits')).toBeUndefined();
@@ -374,6 +380,7 @@ describe("An agent's column", () => {
   it('shows what it is working on, then its other open tasks, each opening the task @s6 @s606 @s608', async () => {
     queryClient.setQueryData(directoryQuery.queryKey, directory([{ ...ana, working: true }, pat, kim]));
     serve((url, method) => (url.endsWith('/api/v2/bots/ana') ? ok({ status: { task_id: 't1' } }) : tasksOf('open', [task('t1', 'Write the brief'), task('t2', 'Pick a font')])(url, method)));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const working = await screen.findByRole('region', { name: /Working/ });
     expect((await within(working).findByText('Write the brief')).closest('a')?.getAttribute('href')).toBe('/task/t1');
@@ -384,6 +391,7 @@ describe("An agent's column", () => {
 
   it('opens All tasks filtered to it, on the pipeline Tasks opens @s608', async () => {
     serve((url, method) => (url.includes('/api/v2/pipelines') ? ok({ pipelines: [{ id: 'eng', name: 'Engineering', stages: [], revision: 1 }] }) : tasksOf('open', [task('t1', 'Pick a font')])(url, method)));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const tasks = await screen.findByRole('region', { name: /Tasks/ });
     await waitFor(() => expect(within(tasks).getByRole('link', { name: /All tasks/ }).getAttribute('href')).toBe('/tasks/eng?owner=bot%3A0190-ana'));
@@ -391,6 +399,7 @@ describe("An agent's column", () => {
 
   it('shows its figures, and More pauses it against its revision @s600', async () => {
     serve(tasksOf('open', [task('t2', 'Pick a font')]));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByText('Pick a font')).toBeTruthy();
     const figures = screen.getByRole('group', { name: 'Ana at a glance' });
@@ -403,6 +412,7 @@ describe("An agent's column", () => {
   it('puts what waits on me first, under Waits on you: what Needs you names, not a turn that is only mine @s607', async () => {
     serve(tasksOf('open', [task('t3', 'Approve the logo'), task('t5', 'Pick a font', { turn: { state: 'person', who: pat.id } })]));
     queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['t3'] });
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const waits = await screen.findByRole('region', { name: /Waits on you/ });
     expect(within(waits).getByText('Approve the logo')).toBeTruthy();
@@ -427,6 +437,7 @@ describe("An agent's column", () => {
         { id: 't12', number: 12, title: "legal@acme.example's inbox", ask: { kind: 'ok', by: ana.id, shows: [], line: 'Approve vendor addendum' }, pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T11:00:00Z' },
       ],
     });
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const waits = await screen.findByRole('region', { name: /Waits on you/ });
     expect(within(waits).getByText('Email to Dana Price')).toBeTruthy();
@@ -440,6 +451,7 @@ describe("An agent's column", () => {
 
   it('lists what it waits on from someone else, naming who @s609', async () => {
     serve(tasksOf('open', [task('t1', 'Approve the banner', { turn: { state: 'person', who: kim.id } })]));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByRole('heading', { name: /Waiting/ })).toBeTruthy();
     expect(screen.getByText('Approve the banner')).toBeTruthy();
@@ -448,6 +460,7 @@ describe("An agent's column", () => {
 
   it('opens what it finished this week from the Done fold @s610', async () => {
     serve(tasksOf('done', [task('t4', 'Sent the recap', { status: 'done' })]));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const fold = await screen.findByRole('button', { name: '1 this week' });
     expect(screen.queryByText('Sent the recap')).toBeNull();
@@ -457,6 +470,7 @@ describe("An agent's column", () => {
 
   it('shows its latest update as lines @s613 @s1048', async () => {
     serve((url) => (url.includes('/api/v2/updates') ? ok({ updates: [{ id: 'u1', body: '- Shipped the banner\n- Next: the footer', created_at: '2026-11-18T10:00:00Z' }] }) : undefined));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     const update = await screen.findByRole('region', { name: /Latest update/ });
     expect(within(update).getByText('Shipped the banner')).toBeTruthy();
@@ -465,6 +479,7 @@ describe("An agent's column", () => {
 
   it('turns to Settings from the gear @s619', async () => {
     serve();
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     const router = show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ tab: 'settings' }));
@@ -472,6 +487,7 @@ describe("An agent's column", () => {
 
   it('opens Add teammate over any page, onto the team given', async () => {
     serve(tasksOf('open', [task('t1', 'Pick a font')]));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     const router = show(<TeamWho who="ana" />, '/team/ana');
     await screen.findByRole('region', { name: /Tasks/ });
     expect(await run('team.addTeammate', { team: 'g1' }, { via: 'click' })).toMatchObject({ ok: true });
@@ -768,6 +784,7 @@ describe("An agent's instructions @s617", () => {
 
   it('reads the whole instructions, with a way back to Settings', async () => {
     serve((url) => (url.endsWith('/bots/ana/instructions') ? ok({ content: '# Voice\n\nWrite short.\n\n- One idea a line\n- No jargon' }) : undefined));
+    await queryClient.prefetchQuery(instructionsQuery('ana'));
     show(<TeamWho who="ana" tab="instructions" />, '/team/ana?tab=instructions');
     expect(await screen.findByRole('heading', { name: 'Voice' })).toBeTruthy();
     expect(screen.getByText('Write short.')).toBeTruthy();
@@ -777,6 +794,7 @@ describe("An agent's instructions @s617", () => {
 
   it('lets whoever manages it edit the whole text, and sends only the change to Tico', async () => {
     serve(instructions);
+    await queryClient.prefetchQuery(instructionsQuery('ana'));
     show(<TeamWho who="ana" tab="instructions" />, '/team/ana?tab=instructions');
     expect(await screen.findByText('You write the weekly note.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -812,6 +830,7 @@ describe("A person's page", () => {
 
   it('opens what they finished this month from the Done fold, and keeps Settings on a phone @s601', async () => {
     serve(tasksOf('done', [task('t5', 'Signed the lease', { status: 'done', owner_id: kim.id })]));
+    await queryClient.prefetchQuery(openTasksQuery(kim.id));
     show(<TeamWho who="p2" />, '/team/p2');
     fireEvent.click(await screen.findByRole('button', { name: '1 this month' }));
     expect(screen.getByText('Signed the lease')).toBeTruthy();
@@ -820,6 +839,7 @@ describe("A person's page", () => {
 
   it('gives them a task: shown at once, sent with them as owner @s654', async () => {
     serve();
+    await queryClient.prefetchQuery(openTasksQuery(kim.id));
     show(<TeamWho who="p2" />, '/team/p2');
     fireEvent.click(await screen.findByRole('button', { name: 'Give Kim Roe a task' }));
     fireEvent.change(await screen.findByLabelText('Title'), { target: { value: 'Draft the brief' } });
@@ -882,6 +902,7 @@ describe("A person's Slack @s626", () => {
 
   it('shows their newest Slack threads in the column, each opening its thread, and All threads opens the rest', async () => {
     serve(slackOf([thread(4, 'Can the price hold?'), thread(3, 'Who gets which offer'), thread(2, 'Three subject lines'), thread(1, 'Kits for Canada')]));
+    await queryClient.prefetchQuery(openTasksQuery(pat.id));
     show(<TeamWho who="p1" />, '/team/p1');
     const slack = await screen.findByRole('region', { name: /Slack/ });
     expect(within(slack).getByText('Can the price hold?').closest('a')?.getAttribute('href')).toBe('/threads/c4');
@@ -893,6 +914,7 @@ describe("A person's Slack @s626", () => {
 
   it('lists every thread one step in', async () => {
     serve(slackOf([thread(4, 'Can the price hold?'), thread(1, 'Kits for Canada')]));
+    await queryClient.prefetchQuery(slackQuery('p1'));
     show(<TeamWho who="p1" tab="slack" />, '/team/p1?tab=slack');
     const all = await screen.findByRole('region', { name: /Threads/ });
     expect(within(all).getByText('Kits for Canada').closest('a')?.getAttribute('href')).toBe('/threads/c1');
@@ -900,6 +922,7 @@ describe("A person's Slack @s626", () => {
 
   it('leaves the section out for someone who may not read it', async () => {
     serve(slackOf(null, 403));
+    await queryClient.prefetchQuery(openTasksQuery(pat.id));
     show(<TeamWho who="p1" />, '/team/p1');
     expect(await screen.findByRole('region', { name: /Tasks/ })).toBeTruthy();
     await waitFor(() => expect(queryClient.getQueryState(['team', 'slack', 'p1'])?.status).toBe('error'));
@@ -914,6 +937,7 @@ describe("A person's Slack @s626", () => {
 
   it('says not connected when they have no Slack and no threads', async () => {
     serve((url) => (url.includes('/humans/p2/slack') ? ok({ person: 'p2', threads: [] }) : undefined));
+    await queryClient.prefetchQuery(openTasksQuery(kim.id));
     show(<TeamWho who="p2" />, '/team/p2');
     const slack = await screen.findByRole('region', { name: /Slack/ });
     expect(within(slack).getByText('Not connected')).toBeTruthy();
@@ -1198,6 +1222,7 @@ describe('Copies of an agent', () => {
       if (method === 'POST' && url.includes('/bots/ana/copies')) return { status: 201, body: mine({ name: 'custom', label: 'Custom' }) };
       return undefined;
     });
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     // with no copy yet, Make my copy is in ⋯ (the pick beside the name comes with the first copy)
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
@@ -1214,6 +1239,7 @@ describe('Copies of an agent', () => {
       if (method === 'POST' && url.includes('/bots/ana/copies')) return { status: 201, body: { ...mine({ name: 'doer', label: 'Doer' }), status: 'planned' } };
       return undefined;
     });
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     const router = show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Make my copy' }));
@@ -1328,6 +1354,7 @@ describe('Archive agent @s716', () => {
 
   it('asks first, hands its open tasks to the agent picked in "Hand its work to", archives it against its revision and leaves its page', async () => {
     serve((url, method) => (method === 'POST' && url.includes('/archive') ? ok({}) : undefined));
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     const router = show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive Ana' }));
@@ -1347,6 +1374,7 @@ describe('Archive agent @s716', () => {
       setWho = set;
       return <TeamWho who={who} />;
     }
+    await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<Switchable />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive Ana' }));

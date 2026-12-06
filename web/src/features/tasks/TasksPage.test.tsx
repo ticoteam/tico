@@ -639,6 +639,9 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     try {
       serve(() => ({ status: 200, body: { tasks: [], cursor: null } }));
       seed([]);
+      // the shelves, read before the page draws: it waits on them, and React holds back what shows once a wait ends
+      // for 300ms after its fallback
+      await Promise.all((['snoozed', 'done', 'closed'] as const).map((shelf) => queryClient.prefetchQuery(shelfQuery('eng', shelf, {}))));
       const router = show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
       const filter = await screen.findByRole('button', { name: 'Filter' });
       expect(filter.hasAttribute('data-phone')).toBe(true);
@@ -894,6 +897,9 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     });
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
     queryClient.setQueryData(['flow'], { count: 0, items: [] });
+    // the list, read before the page draws: it waits on it, and React holds back what shows once a wait ends for 300ms
+    // after its fallback
+    await queryClient.prefetchQuery(pipelineTasksQuery('eng', {}));
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
     const inbox = await screen.findByRole('region', { name: 'Inbox' });
     await waitFor(() => expect(within(inbox).getByText('40')).toBeTruthy());

@@ -6,7 +6,7 @@ import { ActionsRoot } from '@/actions';
 import { directoryQuery, meQuery, queryClient } from '@/data';
 import { Route as EditRoute } from '@/routes/tasks.$pipeline.edit';
 import './actions';
-import { pipelinesQuery, pipelineSettingsQuery, type Pipeline, type PipelineSettingsRecord } from './queries';
+import { pipelinesQuery, pipelineSettingsQuery, pipelineTasksQuery, type Pipeline, type PipelineSettingsRecord } from './queries';
 import { TasksPage } from './TasksPage';
 import { validateTasksSearch } from './search';
 
@@ -186,7 +186,10 @@ function serve(handler: (url: string, method: string, body: unknown) => { status
   });
 }
 
-function showAt(initial: string) {
+async function showAt(initial: string) {
+  // The board's tasks, read before the page draws: the page waits on them, and React holds back what shows once a
+  // wait ends for 300ms after its fallback.
+  await queryClient.prefetchQuery(pipelineTasksQuery('eng', {}));
   const root = createRootRoute({
     component: () => (
       <>
@@ -311,7 +314,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
 
     // The stage's purpose is its Goal; notes are lines of it now, with no section of their own
@@ -377,7 +380,7 @@ describe('Inline Edit stage SidePanel', () => {
       stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { act: 'github.queue' } } : s)),
     };
     serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: queued } } : undefined));
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByText('Review queues PRs to merge when a task enters it: a skip would leave that undone.');
     expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
@@ -413,13 +416,13 @@ describe('Inline Edit stage SidePanel', () => {
       }
       return undefined;
     });
-    showAt('/tasks/eng?panel=stage:triage');
+    await showAt('/tasks/eng?panel=stage:triage');
     const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
     await within(firstPanel).findByRole('textbox', { name: 'Goal' });
     expect(within(firstPanel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
 
     cleanup();
-    showAt('/tasks/eng?panel=stage:release');
+    await showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
     const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Hotfix already rolled out');
@@ -461,7 +464,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -486,7 +489,7 @@ describe('Inline Edit stage SidePanel', () => {
     // Verify Load theirs discards local draft and reloads server values
     postCount = 0;
     cleanup();
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel2 = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const instr2 = (await within(panel2).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
     fireEvent.change(instr2, { target: { value: 'Will be discarded' } });
@@ -530,7 +533,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Old question');
@@ -567,7 +570,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -606,7 +609,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByText('After 4 h quiet');
 
@@ -708,7 +711,7 @@ describe('Inline Edit stage SidePanel', () => {
       return Response.json({});
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const instr = await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -771,7 +774,7 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
       return undefined;
     });
 
-    const router = showAt('/tasks/eng?panel=pipeline');
+    const router = await showAt('/tasks/eng?panel=pipeline');
     const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
 
     // The pipeline's Goal is a multi-line box; its notes are lines of it, with no Notes section

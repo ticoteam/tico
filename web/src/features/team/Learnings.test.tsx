@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import { dreamCards, dreamReply } from './model';
-import { agentsQuery, groupsQuery, peopleQuery, type AgentRow, type Dream } from './queries';
+import { agentsQuery, groupsQuery, openTasksQuery, peopleQuery, type AgentRow, type Dream } from './queries';
 import { TeamWho } from './TeamWho';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -37,7 +37,10 @@ const fallback = (url: string): Reply => {
   return { status: 200, body: {} };
 };
 
-function show(node: ReactNode, at: string) {
+async function show(node: ReactNode, at: string) {
+  // Her open tasks, read before the page draws: the page waits on them, and React holds back what shows once a wait
+  // ends for 300ms after its fallback.
+  await queryClient.prefetchQuery(openTasksQuery(ana.id));
   const root = createRootRoute({ component: () => node });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
   render(
@@ -90,7 +93,7 @@ describe('Dream @s623', () => {
       if (method === 'POST') started = true;
       return { status: 200, body: { dream: started ? dreaming({ state: 'starting', task: 't5' }) : null } };
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Dream' }));
     const section = await screen.findByRole('region', { name: 'Dream' });
@@ -100,7 +103,7 @@ describe('Dream @s623', () => {
 
   it('asks one question with one answer box', async () => {
     serve((url) => (url.includes('/bots/ana/dream') ? { status: 200, body: { dream: dreaming({ state: 'asking', questions: { mine: true, message_id: 'm1', task_id: 't9', text: '1. Keep the old notes?' } }) } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Dream' });
     expect(await within(section).findByText('A few questions')).toBeTruthy();
     expect(within(section).getByLabelText('Your answer')).toBeTruthy();
@@ -116,7 +119,7 @@ describe('Dream @s623', () => {
       }
       return undefined;
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.change(await screen.findByLabelText('Answer 1'), { target: { value: 'Yes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/tasks/t9/comments'))?.body).toEqual({ text: '1. Yes\n2. No answer', in_reply_to: 'm1' }));
@@ -133,7 +136,7 @@ describe('Dream @s623', () => {
       }
       return undefined;
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Dream' });
     expect(within(section).getByText(/Merging notes/)).toBeTruthy();
     fireEvent.click(within(section).getByRole('button', { name: 'Stop' }));
@@ -148,7 +151,7 @@ describe('Dream @s623', () => {
       if (method === 'POST' && url.includes('/tasks/t7/move')) return { status: 403, body: { error: { code: 'forbidden', detail: 'Not yours' } } };
       return undefined;
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Dream' });
     fireEvent.click(within(section).getByRole('button', { name: 'Stop' }));
     await waitFor(() => expect(sent.some((s) => s.url.endsWith('/tasks/t7/move'))).toBe(true));
