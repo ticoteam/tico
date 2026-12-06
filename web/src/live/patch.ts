@@ -268,7 +268,7 @@ function placeIn(key: QueryKey, data: unknown, next: unknown): void {
 }
 
 /** The task reads whose rows, order or count only the server answers (its filters, ranks, pages, claimability). */
-const LISTS = new Set(['list', 'flow', 'shelf-count']);
+const LISTS = new Set(['list', 'shelf-count']);
 /** Whether a change may move a read scoped to `pipeline` (its key's own; none: every pipeline's). A task on another
     pipeline that was not on this one (`was.pipeline`; no `was`: it did not leave one) moves nothing of it. One gone, or
     sent with no row, may have been on any; so may one whose `was` does not say its pipeline (an older server). */
@@ -294,7 +294,7 @@ function readListsAgain(batch: readonly TaskEvent[]): void {
   }
 }
 
-/** One frame of the `tasks` topic, in place: status lines and gone rows on every held list and Flow page (placeRows),
+/** One frame of the `tasks` topic, in place: status lines and gone rows on every held list (placeRows),
     the row on its open task. The open task, and the task above a sub-task, read again on any other change: its
     relations, waits, dates and children are not in the row. Lists and shelves read again through `taskReads`. */
 function patchTasks(batch: TaskEvent[]): void {
@@ -305,14 +305,6 @@ function patchTasks(batch: TaskEvent[]): void {
     for (const [key, data] of queryClient.getQueriesData<TaskList>({ queryKey: ['tasks', 'list'] }))
       if (Array.isArray(data?.tasks)) placeIn(key, data, placeRows(data, edits));
       else firstRead(key);
-    for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
-      if (!Array.isArray(data?.pages)) {
-        firstRead(key);
-        continue;
-      }
-      const pages = data.pages.map((p) => placeRows(p, edits));
-      placeIn(key, data, pages.some((p, i) => p !== data.pages[i]) ? { ...data, pages } : data);
-    }
   }
   readListsAgain(batch);
   // Per task, its last event, and whether any event of the frame said more than its status line (a later update of the
@@ -691,8 +683,6 @@ export function installPatchers(): void {
   // Tico saved a new order of a stage for this person (backend/stage_order.py): their lists of it by priority read again.
   onRefetch<{ area?: string; stage?: string }>('setup', (e) =>
     e.area === 'stage_order' && e.stage ? [keys.tasks.list({ stage: e.stage, sort: 'priority' })] : [], true);
-  onRefetch<{ area?: string }>('setup', (e) =>
-    e.area === 'availability' ? [keys.tasks.flow({ claimable: true })] : [], true);
   // A letter out changed: Tools' mailing address reads its list again.
   onRefetch('letters', () => [['letters']]);
   // What waits on the person changed: Flow's list and the start page's read again. A company rule's hold decided (its

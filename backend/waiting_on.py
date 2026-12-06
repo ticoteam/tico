@@ -1529,7 +1529,7 @@ class _Everyone:
         return True
 
 
-# An ask a person snoozed for themselves (backend/ask_snoozes.py: a snoozed row of their Inbox marks, `inbox_marks`),
+# An ask a person snoozed for themselves (backend/inbox_marks.py: a snoozed row of their Inbox marks, `inbox_marks`),
 # while its time is to come: who, the item (`ask:<visit>:<requirement>` for an ask on a task, the Needs-you id for any
 # other row), the version the snooze saw (`<asked_at>|<ask_version>`), and until when. An ask on a task ends early once
 # the bot that asked writes on the task's thread after it: Flow snoozes a bot's question when the person replies in the
@@ -1560,12 +1560,12 @@ def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str
         if people:
             sql += " AND person_id IN (%s)" % ",".join("?" * len(people))
             args += list(people)
-        from . import ask_snoozes as snoozes_
+        from . import inbox_marks
 
         out: dict[tuple[str, str], tuple[str, str, str]] = {}
         for r in conn.execute(sql, args).fetchall():
             asked_at, _, version = str(r[2]).partition("|")
-            out[(str(r[0]), snoozes_.ask_id_of(str(r[1])))] = (asked_at, version, str(r[3]))
+            out[(str(r[0]), inbox_marks.ask_id_of(str(r[1])))] = (asked_at, version, str(r[3]))
         return out
 
     kept = read_cache.value(conn, ("ask_snoozes", tuple(sorted(set(people)))), build, shared=True)

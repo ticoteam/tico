@@ -8,14 +8,14 @@ import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
 import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
-import { follow, resetFollows } from '@/live/follow';
+import { resetFollows } from '@/live/follow';
 import { forgetPlaces, hearListClicks, openTasksOver } from '@/lib';
 import { writePref } from '@/prefs';
 import { dragTo } from '@/test/drag';
 import type * as VirtualListModule from '@/kit/VirtualList';
 import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
 import { ForYouList, SnoozedAsks } from './ForYou';
-import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
+import { flowCountQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
 import { NEW_TITLE } from './search';
 
@@ -1105,21 +1105,6 @@ describe('Needs you @s5 @s112', () => {
     expect(keys).toHaveLength(120);
     expect(new Set(keys).size).toBe(120);
     expect(keys.slice(0, 2)).toEqual(['task:t0', 'task:t1']);
-  });
-
-  it('marks cached Needs you pages stale when the all-task subscription ends', async () => {
-    vi.useFakeTimers();
-    try {
-      const queryKey = flowListQuery(flowListParams(undefined, 'open')).queryKey;
-      queryClient.setQueryData(queryKey, { pages: [{ tasks: [], cursor: '1.read' }], pageParams: [null] });
-      const stop = follow({ allTasks: true });
-      stop();
-      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('brings back an ask from Snoozed even when someone else owns the task', async () => {

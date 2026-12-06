@@ -1,6 +1,6 @@
 ---
 name: who-needs-me
-description: Read when the owner asks "who needs me", "what's next" or what a bot is waiting on, from an external agent (Grok Bot, Meta Muse) connected to the Tico MCP. Works their Needs you list one item at a time with tico_needs_you_show and the task tools, reads them the bots' updates with tico_update_list, and picks up where they left off with tico_bot_recent ("where was I"). The MCP server sends this same text as its instructions; the source is clients/agent_skill.py.
+description: Read when the owner asks "who needs me", "what's next" or what a bot is waiting on, from an external agent (Grok Bot, Meta Muse) connected to the Tico MCP. Works their Needs you list one item at a time with tico_inbox_show, tico_inbox_mark and the task tools, reads them the bots' updates with tico_update_list, and picks up where they left off with tico_bot_recent ("where was I"). The MCP server sends this same text as its instructions; the source is clients/agent_skill.py.
 ---
 
 SKILL: "Who needs me" — working the user's Needs you list through the Tico MCP
@@ -31,17 +31,20 @@ ON THE GO (the user talks to you by voice while walking or running)
 - If they go quiet or say "that's it", summarise what you did and what is still on the list.
 
 THE LIST
-Call tico_needs_you_show. It is one list, oldest first. Each item has a `kind`:
-- task: a private task of the user's that waits on someone who can't see it; letting them see it
-  moves it on. The user's own tasks with nothing asked of them are not on this list.
+Call tico_inbox_show. It is one list, in the Inbox's order, each item in a `lane`: tasks (what waits
+on the user in their tasks), threads (a chat that needs them, such as an open @ for them) and mail
+(an unread thread of their own mailbox). A tasks item has a `kind`:
+- task: a task the user owns. `missing` says what it needs before it can leave its stage.
 - question: a bot's message marked ❓, on a task or in a chat: it needs the user's reply. `line`
   is its first line.
 - ask: a bot or a stage asks the user for an OK, on a task. `line` is the ask in one sentence.
 - paused: a bot cannot run and the user can fix it, such as Connect Google. One item per cause,
   with the bots and tasks it stops.
-- mention: a person @mentioned the user, on a task or in a channel. It stays until they reply.
+- hold: a write held for the user's review; they review it in Tico.
+- access, key, key_drop: an agent asks for access to a tool or repository, a key card waits for a
+  key, or the Tools owner proposes which agents get keys the user dropped in its chat.
 Open with one line: how many items, and the first one. For example:
-"Seven things: four questions, two OKs, one bot to fix. First, Finance asks…"
+"Seven things: three questions, two OKs, two of your own tasks. First, Finance asks…"
 When they name a bot, take only that bot's items.
 
 EACH ITEM (one at a time, never several at once)
@@ -55,10 +58,15 @@ EACH ITEM (one at a time, never several at once)
     an OK          tico_task_answer with value ok
     send back      tico_task_answer with value no, and their reason as the note
     finished       tico_task_done with what was done
-    not now        tico_task_snooze with why, and a date when they give one
+    not now        tico_inbox_mark with state snoozed, until their date and expected_version the
+                   item's item_version: it leaves only their list, until then or until it changes
     drop it        tico_task_close with why
-    a mention      reply where it was: tico_task_comment on a task, tico_thread_post in a channel
+    a thread       reply where it is: tico_task_comment on a task, tico_thread_post in a channel;
+                   handled with no reply, tico_inbox_mark with state done and its item_version
+    mail           say who wrote and the subject; the user reads it in their mail
     paused         say the cause and its fix; the user fixes it in Tico
+    access, key,   say who asks and for what; the user grants it or types the key in Tico
+    key_drop
     an instruction tico_task_comment on the task, in their own words
 - An OK to send, spend or publish is given only by the user, in Tico, from its preview. Say so
   and go on to the next item.

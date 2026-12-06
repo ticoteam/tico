@@ -1872,7 +1872,7 @@ async def needs(
 
 
 def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
-    from . import ask_snoozes, visibility
+    from . import inbox_marks, visibility
 
     held = needs_cache.of(app)
     viewer = needs_cache.viewer(who)
@@ -1899,7 +1899,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
             # Both reads treat a snooze (or a Confirm card, or a notice) as active only until its deadline. Sample
             # before either read so a deadline reached during the count still leaves time to refresh it.
             at = H.now()
-            snooze_end = ask_snoozes.next_end(c, who)
+            snooze_end = inbox_marks.next_end(c, who)
             items = needs_items(c, auth, who, count_only=True)
             return {
                 "actor": who.actor,
@@ -1909,10 +1909,10 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                 "snooze_refresh_in_ms": _refresh_in(needs_wake(snooze_end, items), at),
             }
         at = H.now()  # sampled before the list, as for the count
-        snooze_end = ask_snoozes.next_end(c, who)  # before the list: a snooze that ends while it is built still wakes
+        snooze_end = inbox_marks.next_end(c, who)  # before the list: a snooze that ends while it is built still wakes
         items = needs_shown(c, auth, who)
         current = needs_marks(items)[1]
-        # When an ask this person snoozed comes back (backend/ask_snoozes.py), a Confirm card of theirs expires or a
+        # When an ask this person snoozed comes back (backend/inbox_marks.py), a Confirm card of theirs expires or a
         # notice clears: the page reads the list again then.
         until = needs_wake(snooze_end, items)
         woken: dict[str, Any] = {

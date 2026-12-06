@@ -618,8 +618,8 @@ TRIGGERS: list[Trigger] = [
         _ANY_COLUMN,
         _row("tasks", "snooze", "NEW.task_id") + _needs("task", *_task_parties("NEW.task_id")),
     ),
-    # A person's mark on their own Inbox item (backend/inbox_marks.py: a snooze of an ask, backend/ask_snoozes.py, a pin
-    # or a Done) moves their own Needs you and Inbox, and nobody else's.
+    # A person's mark on their own Inbox item (backend/inbox_marks.py: a snooze of an ask, a pin or a
+    # Done) moves their own Needs you and Inbox, and nobody else's.
     ("changes_inbox_marks_insert", "INSERT", "inbox_marks", None, _needs("snooze", "NEW.person_id")),
     (
         "changes_inbox_marks_update",

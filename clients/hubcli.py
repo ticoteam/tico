@@ -1033,6 +1033,7 @@ def parser(off=frozenset()):
     s.add_argument("ref", help="a task id (or its first 8 characters), a message id or an approval id")
     s.set_defaults(fn="origin show")
     cli_spec.add(sub, assistant_commands.NEEDS_YOU)  # tico needs-you: clients/commands/assistant.py
+    cli_spec.add(sub, assistant_commands.INBOX)  # tico inbox show|mark: clients/commands/assistant.py
 
     runs = sub.add_parser("run", help="a bot's runs").add_subparsers(dest="sub")
     s = runs.add_parser("list", help="a bot's recent runs")
@@ -1559,6 +1560,7 @@ REMOVED = [
 ]
 REMOVED.sort(key=lambda rule: -len(rule[0]))
 NOTICE_COMMANDS = ("list",)  # the subcommands `tico notice` has now
+INBOX_COMMANDS = ("show", "mark")  # the subcommands `tico inbox` has now
 
 
 def parse(p, argv):
@@ -1593,6 +1595,8 @@ def rename_argv(argv):
         return ["note", "create"] + argv[1:], '"tico note <bot> <text>" is now "tico note create <bot> <text>"'
     if argv[:1] == ["notice"] and len(argv) > 1 and (argv[1] in NOTICE_COMMANDS or argv[1].startswith("-")):
         return argv, None  # `tico notice list` is new; only `tico notice <text>` is the old send
+    if argv[:1] == ["inbox"] and len(argv) > 1 and argv[1] in INBOX_COMMANDS:
+        return argv, None  # `tico inbox show|mark` are the person's Inbox; `tico inbox` alone is the old message list
     if argv[:2] == ["human", "remove"] and "--preview" in argv:
         # `tico human remove <person> --preview` is the read `tico human leaving <person>`: it removes no one, even
         # with --confirm beside it.

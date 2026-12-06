@@ -1125,7 +1125,7 @@ def rules_hold(conn: "sqlite3.Connection") -> list[str]:
             ]
             if snoozes is None:
                 snoozes = W.ask_snoozes(conn)
-            # An ask the person snoozed for themselves is out of their list until its time (backend/ask_snoozes.py).
+            # An ask the person snoozed for themselves is out of their list until its time (backend/inbox_marks.py).
             mine = [wait for wait in mine if not W.snoozed_until(conn, snoozes, person, row, wait)]
             asks = [wait.requirement_id for wait in mine if wait.ask]
             # Each ask, and one entry for a task they must let someone see; the task's own work is not listed.

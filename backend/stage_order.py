@@ -33,7 +33,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
-from . import ask_snoozes as ask_snoozes_
+from . import inbox_marks as inbox_marks_
 from . import events as events_
 from . import judge as judge_
 from . import names as names_
@@ -50,7 +50,7 @@ Row = dict[str, Any]
 Writer = Callable[[str, str], Any]
 # Untyped helpers, as Any so this strict module checks its own code (as backend/flow_opinions.py does).
 H: Any = H_
-ask_snoozes: Any = ask_snoozes_
+inbox_marks: Any = inbox_marks_
 events: Any = events_
 judge: Any = judge_
 names: Any = names_
@@ -232,7 +232,7 @@ def person_of(who: Any) -> str | None:
     acting for them (`via`, `task_actor`) carries their actor but is not them. A saved order, its sort and its events
     are the person's own."""
     try:
-        person = str(ask_snoozes.person(who))
+        person = str(inbox_marks.person(who))
     except Problem:
         return None
     return None if getattr(who, "via", "") or getattr(who, "task_actor", "") else person

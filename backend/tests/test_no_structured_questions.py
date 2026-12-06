@@ -1,6 +1,6 @@
 """The migration that ends structured questions (backend/migrations/20261117094959_no_structured_questions.py): on a
-file migrated to just before it, each question still open is kept in `old_questions` for the next start to take back
-(backend/old_questions.py, tested in backend/tests/test_question_writers.py), every `answer` requirement goes with the
+file migrated to just before it, each question still open is kept in `old_questions` (which a later migration,
+20261206043301_drop_old_questions, drops once starts had taken them back), every `answer` requirement goes with the
 rows that hang off it, an OK and a ❓'s snooze stay, `requirements` loses `choices` and the `answer` kind,
 `strategy_merges` goes, and running it again changes nothing."""
 

@@ -1,7 +1,7 @@
 """One For you feed (GET /api/v2/needs-you): a Goals decision filed for the person (`goal`) stands in place of the ask
 on its Strategy Owner task, a Confirm card of theirs (`tico_ok`) is listed only within its 24 hours and never beside
 the asks it settles, a row that waits on a teammate is theirs alone, and every row says whether it is `snoozable`.
-A row without a task is snoozed for one person in the same `ask_snoozes` table (backend/ask_snoozes.py, TASKLESS), and
+A row without a task is snoozed for one person in the same Inbox marks (`inbox_marks`, backend/inbox_marks.py, TASKLESS), and
 comes back when it is asked again."""
 
 import json
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import api_tools
-from backend import ask_snoozes
+from backend import inbox_marks
 from backend import assistant
 from backend.store import H
 from backend.tests.helpers import credentials as creds
@@ -258,7 +258,7 @@ def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
         i["requirement_id"] for i in listed(api, "cara-test", "ask") if i["task_id"] == task["id"]
     )
     with api.app.state.store.transaction() as c:
-        ask_snoozes.mark(c, BEN, f"ask:another-visit:{rid}", BEN, at(hours=5), "|")
+        inbox_marks.mark(c, BEN, f"ask:another-visit:{rid}", BEN, at(hours=5), "|")
     aid = card(api, BEN, path=f"/api/v2/tasks/{task['id']}/asks/{rid}/answer")
     assert f"tico_ok:{aid}" in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
     # Ben's own ask, snoozed by him: the card that answers it is that ask, and stays out.

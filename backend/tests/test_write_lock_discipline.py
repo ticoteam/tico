@@ -162,7 +162,7 @@ def test_snoozing_one_ask_works_out_its_own_task_not_the_whole_needs_you_under_t
     assert done == {"id": item, "snoozed_until": until} and writer.transactions == 1
     assert not any(whole), (
         "Write-lock discipline: POST /api/v2/needs-you/snooze of one task ask built the whole Needs you "
-        "(views.needs_shown) inside store.transaction(). Find the ask on its own task (ask_snoozes._task_ask: "
+        "(views.needs_shown) inside store.transaction(). Find the ask on its own task (inbox_marks._task_ask: "
         "waiting_on.needs with `among` its one task); the whole list is only the fallback for a question or a "
         f"row without a task. Calls under the lock: {whole}"
     )

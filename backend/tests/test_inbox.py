@@ -13,7 +13,10 @@ from backend import hubdb as H
 from backend import inbox as I
 from backend import threads
 from backend.tests.helpers.api import get, post, put
+from backend.tests.helpers.assistant import assistant_turn
+from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_seed import members_thread
+from clients import hubtools
 
 ANA, BEN = "human:ana", "human:ben"
 
@@ -291,3 +294,33 @@ def test_mark_read_reads_to_what_was_shown_and_is_one_write_with_its_done(api):
     other = members_thread(api, members=(ANA, BEN), title="Elsewhere")
     stray = {**body, "expected_version": None, "state": None, "read_marks": [{"thread_id": other, "seq": 1}]}
     assert put(api, "inbox/marks", stray, token="ben-test", expected=422)["error"]["code"] == "read_marks"
+
+
+def test_the_inbox_tools_mark_as_the_person_and_the_switch_holds_back_their_assistants_mark(api):
+    """tico_inbox_show and tico_inbox_mark are the Inbox's own routes: Ben reads and marks Ben's own items; Ben's
+    Assistant is listed both, and its mark is a write the switch "Assistant acts without asking" holds back; a bot is
+    never offered them."""
+    item = ask_ben(api)
+    ref = item["item_ref"]
+    err, shown = call(api, "tico_inbox_show", {"lane": "tasks"}, token="ben-test")
+    assert not err and [i["item_version"] for i in shown["items"] if i["item_ref"] == ref] == [item["item_version"]]
+    snooze = {"item_ref": ref, "state": "snoozed", "until": at(hours=2), "expected_version": item["item_version"]}
+
+    put(api, "access/rules", {"assistant_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Snooze the launch note for two hours.")
+    listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
+    assert {"tico_inbox_show", "tico_inbox_mark"} <= listed
+    err, refused = call(api, "tico_inbox_mark", snooze, token=attempt["token"])
+    assert (err, refused["error"]) == (True, "confirm_required")
+    assert ref in refs(api), "nothing was marked"
+
+    put(api, "access/rules", {"assistant_direct": True})
+    err, marked = call(api, "tico_inbox_mark", snooze, token=attempt["token"])
+    assert not err and (marked["state"], marked["lane"]) == ("snoozed", "tasks"), marked
+    assert ref not in refs(api) and ref in refs(api, section="snoozed")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT by FROM inbox_marks WHERE item_ref=?", (ref,)).fetchone()[0] == "assistant:" + BEN
+    err, back = call(api, "tico_inbox_mark", {"item_ref": ref, "clear_state": True}, token="ben-test")
+    assert not err and back["state"] is None and ref in refs(api)
+    for name in ("tico_inbox_show", "tico_inbox_mark"):
+        assert "bot" not in hubtools.offered_to(hubtools.BY_NAME[name]), name
