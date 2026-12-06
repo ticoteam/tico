@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { deskSlot, flatOrg, lightsOf, pingsOf } from './model';
+import { deskSlot, flatOrg, isInbox, lightsOf, pingsOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -16,6 +16,11 @@ describe('the desk', () => {
     expect(deskSlot('/next')).toBe('none');
     for (const p of ['/tasks', '/tasks/launch/3', '/needs-you', '/inbox', '/call/r1', '/settings/account', '/next/roadmap']) expect(deskSlot(p)).toBe('wide');
     for (const p of ['/company', '/company/strategy', '/library/files', '/alignment', '/calendar', '/threads', '/team/ana', '/rules']) expect(deskSlot(p)).toBe('panel');
+  });
+
+  it('turns the chat column into the Inbox at /inbox alone', () => {
+    for (const p of ['/inbox', '/next/inbox']) expect(isInbox(p)).toBe(true);
+    for (const p of ['/', '/tasks', '/inboxes', '/settings/inbox']) expect(isInbox(p)).toBe(false);
   });
 });
 

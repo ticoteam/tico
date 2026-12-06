@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { useInboxAsker } from './asker';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
 
@@ -10,7 +11,19 @@ import type { Inbox, InboxItem } from './queries';
    screen stays the one the person was reading, past the pages loaded too; a page read after the order moved starts
    the list again (`reset`) with no card twice; the page says when it is still sorting by their rules, and when their
    rules are paused. The card itself is its own tests' (InboxCard.test.tsx). Fictional people only. */
-vi.mock('./InboxCard', () => ({ InboxCard: ({ item }: { item: InboxItem }) => <div data-testid="card">{item.title}</div> }));
+const chose = vi.hoisted(() => vi.fn());
+vi.mock('./InboxCard', () => ({
+  InboxCard: ({ item }: { item: InboxItem }) => (
+    <article className="ibx-card">
+      <div data-testid="card">{item.title}</div>
+      {['Tuesday', 'Thursday'].map((c) => (
+        <button key={c} type="button" className="askcard-choice" onClick={() => chose(item.title, c)}>
+          {c}
+        </button>
+      ))}
+    </article>
+  ),
+}));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 vi.mock('./RulesSheet', () => ({ RulesSheet: () => null }));
 
@@ -110,5 +123,23 @@ describe('the Inbox page', () => {
     draw();
     expect(await screen.findByText(/Your Rules are paused/)).toBeTruthy();
     expect(screen.queryByText('Sorting by your rules')).toBeNull();
+  });
+
+  it('reads a lane from its pill, answers the card on screen with 1 and 2, and names its asker for the Team column', async () => {
+    answer = page([{ ...item(1, 0.5), sender: 'bot:builder' }, item(2, 0.4)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    expect(renderHook(() => useInboxAsker()).result.current).toBe('bot:builder');
+    fireEvent.keyDown(window, { key: '2' });
+    expect(chose).toHaveBeenCalledWith('Thread 1', 'Thursday');
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    const threads = screen.getByRole('button', { name: /^Threads/ });
+    expect(threads.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(threads);
+    expect(threads.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u instanceof Request ? u.url : u).includes('lane=threads'))).toBe(true));
+    cleanup();
+    expect(renderHook(() => useInboxAsker()).result.current).toBeNull();
   });
 });

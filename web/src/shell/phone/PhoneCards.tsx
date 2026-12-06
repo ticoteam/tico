@@ -1,8 +1,15 @@
-/* The phone: the page, three cards that can stand over it (Tico, the menu, an open chat) and one bar of five icons at
-   the bottom, always in this order: Search · Menu · Tico · Page · Agent. Menu, Tico and Agent each bring their own card
-   up; Page puts any card down. Agent is always there so nothing shifts: on a page with no owner's chat it is dimmed
-   and does nothing (aria-disabled). A task opens over all of it (the task modal). Which card is up is device state: a
-   tap on the bar changes it and adds nothing to the history, so Back is navigation only. */
+/* The phone (tico-chat-first-t1.html, pass four): the page, three cards that can stand over it (Tico, the menu, an open
+   chat) and one bar at the bottom: Tico's mark (what waits in the Inbox on it), the message box, ≡.
+   - The mark brings Tico's card up with the sheet of its threads (tico/threads), where Inbox, Main and search are.
+     With the Inbox open (`inbox`) it is the Inbox's tray, amber.
+   - The box is the box of what is up: Tico's own (its card reaches down into the bar), an open chat's, the Inbox's
+     reply (`.bar-box` on the page); over any other page it stands for Tico's, and a tap brings Tico up typing.
+   - ≡ brings the menu up as a sheet over what is up (Search, every page, Team, Threads, Help, the company and you),
+     with the page owner's chat at its top while the page has one; a tap outside puts it away.
+   - A chat that opens over Tico's card (a face under its title) lies over it as a sheet, 45% high; a tap outside or
+     its × closes it (`onCloseChat`).
+   A task opens over all of it (the task modal). Which card is up is device state: a tap on the bar changes it and adds
+   nothing to the history, so Back is navigation only. */
 import { useRouter } from '@tanstack/react-router';
 import { createContext, use, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
@@ -11,7 +18,7 @@ import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
-import { setThreadSheet } from '@/tico/threads/state';
+import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
 import { TICO_MARK } from '@/shell/layout';
 import './phone.css';
 
@@ -33,8 +40,8 @@ export interface PhoneCardsProps {
   menu: ReactNode;
   /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
-  /** What the Menu and Agent icons show: the company's mark (with what waits on you), the chat's face. */
-  faces?: { company?: ReactNode; chat?: ReactNode };
+  /** What the bar shows: on Tico's mark, what waits in the Inbox (a count); the page owner's face, at the top of ≡. */
+  faces?: { count?: ReactNode; chat?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
   /** The chat belongs to the page (an agent's own, the page owner's): it waits behind its icon unless the address names
@@ -45,8 +52,12 @@ export interface PhoneCardsProps {
       page's own chat (its owner's, an agent's own page), so it is also what turns the Agent icon on: a chat opened on
       its own (support, a DM by `chat=`) comes up as its card but leaves Agent dimmed, reached again by its own control. */
   chatKey?: string;
-  /** Search, from the bar. */
+  /** Search, from the top of ≡. */
   onSearch?: () => void;
+  /** The Inbox is the page: the mark is its tray, and its reply box is the bar's box. */
+  inbox?: boolean;
+  /** Close the chat the address names (`?chat=`): the × or a tap outside a chat lying over Tico's card. */
+  onCloseChat?: () => void;
   onCardChange?: (card: PhoneCard) => void;
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
@@ -91,25 +102,16 @@ function toLatest(scrollers: HTMLElement[], frames = 12): void {
   if (moved && frames > 1) requestAnimationFrame(() => toLatest(scrollers, frames - 1));
 }
 
-/** One icon on the bar: no words, its name read by screen readers; the one for what is on screen is marked current.
-    An off one keeps its place and its focus stop, marked aria-disabled, and does nothing. */
-function Tab({ name, label, on = false, off = false, onClick, children }: { name: string; label: string; on?: boolean; off?: boolean; onClick?: () => void; children: ReactNode }) {
+/** One icon on the bar: no words, its name read by screen readers; the one for what is on screen is marked current. */
+function Tab({ name, label, on = false, onClick, children }: { name: string; label: string; on?: boolean; onClick?: () => void; children: ReactNode }) {
   return (
-    <button
-      className={`tab tab-${name}`}
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-current={on || undefined}
-      aria-disabled={off || undefined}
-      onClick={off ? undefined : onClick}
-    >
+    <button className={`tab tab-${name}`} type="button" aria-label={label} title={label} aria-current={on || undefined} onClick={onClick}>
       {children}
     </button>
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, onCardChange, front }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -117,6 +119,9 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const named = () => /[?&]chat=/.test(router ? router.state.location.searchStr : window.location.search);
   const comesUp = () => second && (!tucked || named());
   const [card, setCard] = useState<PhoneCard>(() => (comesUp() ? 'chat' : 'none'));
+  // the card left in view under a sheet: Tico's (or a chat's) under the menu, Tico's under a chat opened over it
+  const [under, setUnder] = useState<Slot | null>(null);
+  const threadsUp = useThreadSheet();
   const root = useRef<HTMLDivElement>(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
   // the app's one offline bar stands right above the bar of icons unless a box is being typed in
@@ -133,19 +138,30 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [wasFront, setWasFront] = useState(front);
   if (seen !== second) {
     setSeen(second);
-    if (comesUp()) setCard('chat');
-    else if (card === 'chat') setCard('none');
+    if (comesUp()) {
+      // a chat opened from Tico's card (a face under its title) lies over it
+      setUnder(card === 'tico' ? 'tico' : null);
+      setCard('chat');
+    } else if (card === 'chat') {
+      setCard(under ?? 'none');
+      setUnder(null);
+    }
   } else if ((wasTucked !== tucked || wasKey !== chatKey) && second) {
     // a page's own chat follows its page both ways: one that stops waiting behind its icon comes up (its fold is open,
     // an ask opened it on a narrow computer, the address names it), and one that waits again goes down
-    if (comesUp()) setCard('chat');
-    else if (card === 'chat') setCard('none');
+    if (comesUp()) {
+      setCard('chat');
+      setUnder(null);
+    } else if (card === 'chat') setCard('none');
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
   if (wasFront !== front) {
     setWasFront(front);
-    if (front && card !== 'none') setCard('none');
+    if (front && card !== 'none') {
+      setCard('none');
+      setUnder(null);
+    }
   }
 
   // ---------- focus and the callback: everything that follows a change of card ----------
@@ -166,7 +182,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     // a card that came up with the cursor already in it (Tico's box, from the bar) keeps it there
     if (up && !up.contains(document.activeElement)) up.focus({ preventScroll: true });
     else if (!up && prev !== 'none' && (back || el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))) {
-      const tab = el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]');
+      // the tab of what is in view now, else the mark
+      const tab = el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]') ?? el.querySelector<HTMLElement>(':scope > .tabbar > .tab-tico');
       if (!tab) return;
       // a box typed in kept the bar hidden (data-typing): it is shown first, or the focus does not take. The focusin
       // that follows sets the typing state again from the tab, a field no more.
@@ -175,14 +192,27 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     }
   }, [card, onCardChange]);
 
-  const raise = (next: Slot) => setCard(next);
+  const raise = (next: Slot) => {
+    setUnder(next === 'menu' && (card === 'tico' || card === 'chat') ? card : null);
+    setCard(next);
+  };
   const tuck = () => {
     giveBack.current = !!root.current?.querySelector(':scope > .ly.is-up')?.contains(document.activeElement);
     setCard('none');
+    setUnder(null);
+  };
+  // a sheet over a card: the menu goes back to what was under it; a chat over Tico's card closes (it is the address's)
+  const sheet = card === 'menu' || (card === 'chat' && under === 'tico');
+  const putAway = () => {
+    if (card === 'chat' && under === 'tico' && onCloseChat) return onCloseChat();
+    if (!sheet) return tuck();
+    setCard(under ?? 'none');
+    setUnder(null);
   };
   useEffect(() => {
     foldHand = (sheet, folded) => {
       if (sheet !== 'tico') return;
+      setUnder(null);
       setCard((now) => {
         const up = folded === undefined ? now !== 'tico' : !folded;
         return up ? 'tico' : now === 'tico' ? 'none' : now;
@@ -206,6 +236,14 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     toLatest([...(ly?.querySelectorAll<HTMLElement>('[data-scroll], .chat-body') ?? [])]);
     raise('tico');
   };
+  /* The mark: Tico's card with the sheet of its threads (Inbox, Main, search); again, the sheet goes. */
+  const toThreads = () => {
+    if (card === 'tico' && threadsUp) return setThreadSheet(false);
+    setThreadSheet(true);
+    raise('tico');
+  };
+  // the Inbox is the mode while its page shows: the mark is its tray
+  const tray = inbox && card === 'none';
 
   // ---------- the keyboard: the card being typed in rides it and keeps its last line in view ----------
   useEffect(() => {
@@ -262,7 +300,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape' && !e.defaultPrevented && card !== 'none') {
       e.preventDefault();
-      tuck();
+      putAway();
     }
   };
 
@@ -278,9 +316,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
 
   const cardOf = (s: Slot, content: ReactNode, label: string) => {
     const up = card === s;
+    // the card under a sheet stays in view, out of reach
+    const seenUnder = under === s;
     return (
       <section
-        className={`ly ly-${s}${up ? ' is-up' : ''}`}
+        className={`ly ly-${s}${up || seenUnder ? ' is-up' : ''}${up && sheet ? ' is-sheet' : ''}`}
         data-slot={s}
         role={up ? 'dialog' : undefined}
         aria-label={label}
@@ -293,51 +333,83 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     );
   };
 
+  const ownChat = !!chat && chatKey !== undefined;
   return (
     <Ctx value={{ card, raise, tuck }}>
       <DockSlot value={dock}>
-        <div ref={root} className="phone" data-card={card} onKeyDown={onKeyDown}>
+        <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} onKeyDown={onKeyDown}>
           <div className="pg" inert={card !== 'none'}>
             {page}
           </div>
-          {chat ? cardOf('chat', chat, labels.chat ?? 'Agent') : null}
-          {cardOf('menu', menu, 'Menu')}
+          {chat
+            ? cardOf(
+                'chat',
+                <>
+                  {chat}
+                  {card === 'chat' && under === 'tico' && (
+                    <button type="button" className="ib ph-x" aria-label="Close" title="Close" onClick={putAway}>
+                      <Icon name="close" />
+                    </button>
+                  )}
+                </>,
+                labels.chat ?? 'Agent',
+              )
+            : null}
           {cardOf('tico', tico, 'Tico')}
+          {sheet && <div className="ph-scrim" aria-hidden="true" onClick={putAway} />}
+          {cardOf(
+            'menu',
+            <>
+              <span className="ph-grab" aria-hidden="true" />
+              <div className="ph-menu-top">
+                {onSearch && (
+                  <button
+                    type="button"
+                    className="nav-item"
+                    onClick={() => {
+                      tuck();
+                      onSearch();
+                    }}
+                  >
+                    <Icon name="search" />
+                    <span className="nav-label">Search</span>
+                  </button>
+                )}
+                {/* the page owner's chat (the Agent bar's): its face and name */}
+                {ownChat && (
+                  <button type="button" className="nav-item ph-owner" onClick={() => raise('chat')}>
+                    <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
+                    <span className="nav-label">{labels.chat ?? 'Agent'}</span>
+                  </button>
+                )}
+              </div>
+              {menu}
+            </>,
+            'Menu',
+          )}
           {/* what holds the bottom (a task's decision, kit Dock): above the bar, outside the page and the cards, so it is
               in reach with the chat up */}
           <div className="ph-dock" data-slot="dock" ref={setDock} />
           <div className="ph-offline offbar-slot" ref={setOffSlot} />
           <nav className="tabbar" aria-label="Bar">
-            <Tab
-              name="search"
-              label="Search"
-              onClick={() => {
-                if (card !== 'none') tuck();
-                onSearch?.();
-              }}
-            >
-              <Icon name="search" />
-            </Tab>
-            <Tab name="menu" label="Menu" on={card === 'menu'} onClick={() => raise('menu')}>
-              {faces.company ?? <Icon name="company" />}
-            </Tab>
-            {/* pressed with Tico's card up, the mark brings up the sheet of threads (tico/threads) */}
-            <Tab name="tico" label="Tico" on={card === 'tico'} onClick={card === 'tico' ? () => setThreadSheet(true) : typeToTico}>
-              <Dot size={TICO_MARK} />
-            </Tab>
-            <Tab name="page" label="Page" on={card === 'none'} onClick={tuck}>
-              <Icon name="file" />
-            </Tab>
-            {chat && chatKey !== undefined ? (
-              <Tab name="agent" label={labels.chat ?? 'Agent'} on={card === 'chat'} onClick={() => raise('chat')}>
-                {/* the face comes out as Tico hands work on (phone.css) */}
-                <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
+            {tray ? (
+              <Tab name="tico" label="Inbox" on onClick={toThreads}>
+                <Icon name="inbox" />
+                {faces.count ? <span className="tab-n">{faces.count}</span> : null}
               </Tab>
             ) : (
-              <Tab name="agent" label="Agent" off>
-                <Icon name="message" />
+              <Tab name="tico" label="Tico" on={card === 'tico' && threadsUp} onClick={toThreads}>
+                <Dot size={TICO_MARK} />
+                {faces.count ? <span className="tab-n">{faces.count}</span> : null}
               </Tab>
             )}
+            {/* Tico's box while what is up has none of its own: a tap brings Tico up, typing */}
+            <button type="button" className="tab-box" aria-label="Message Tico" onClick={typeToTico}>
+              Message Tico
+            </button>
+            <Tab name="menu" label="Menu" on={card === 'menu'} onClick={card === 'menu' ? putAway : () => raise('menu')}>
+              <Icon name="list" />
+            </Tab>
           </nav>
         </div>
       </DockSlot>

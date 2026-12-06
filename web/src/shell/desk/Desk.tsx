@@ -9,7 +9,7 @@ import { OpenSheetsContext, SheetContext, useSheet, type SheetControls } from '@
 import { IconButton } from '@/kit/IconButton';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, useDesk, type DeskControls } from './context';
-import { deskSlot } from './model';
+import { deskSlot, isInbox } from './model';
 import './desk.css';
 
 /* The chat-first desktop (tico-chat-first-t1.html, pass four; memory: chat-first layout, Dec 5). Four columns on the
@@ -17,7 +17,8 @@ import './desk.css';
    1. the dock of Tico's threads (Tico's own part, tico/threads);
    2. Tico's chat: the largest column and the one raised card. A wide page (Tasks, a call, Settings), a teammate's chat
       (`?chat=`) or a teammate's own page (`/team/<who>`) takes its place; Tico is parked then, its tile in the dock
-      ringed grey, and the thread's tile, × or the dock's Main bring it back;
+      ringed grey, and the thread's tile, × or the dock's Main bring it back. The Inbox (`/inbox`) is a mode: its deck
+      takes the place, the dock's Inbox lit, and Main or a thread leaves it;
    3. the Team column, the org chart the open thread lights (Team.tsx). With a teammate's chat in Tico's place it moves
       left of it, next to the dock;
    4. a strip of the company's pages. Each opens as a 400px panel left of the strip (Tasks wide, in Tico's place), and
@@ -58,7 +59,7 @@ export interface DeskProps {
   holdFold: (fn: ((id: string, folded?: boolean) => void) | null) => void;
 }
 
-type Center = 'tico' | 'chat' | 'agent' | 'wide';
+type Center = 'tico' | 'chat' | 'agent' | 'wide' | 'inbox';
 
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
@@ -68,8 +69,9 @@ export function Desk(p: DeskProps) {
   const navigate = useNavigate();
   const path = useLocation({ select: (l) => at(l.pathname) });
   const slot = deskSlot(path);
-  // a wide page wins over a chat the address keeps (`/tasks/eng?chat=…`, opened from it): closing the page shows it again
-  const center: Center = p.arr === 'agent' ? 'agent' : p.arr === 'call' || slot === 'wide' ? 'wide' : p.chat ? 'chat' : 'tico';
+  // a wide page wins over a chat the address keeps (`/tasks/eng?chat=…`, opened from it): closing the page shows it again.
+  // The Inbox is a mode: its deck stands in Tico's place, the dock's Inbox lit (not Tico's thread parked)
+  const center: Center = p.arr === 'agent' ? 'agent' : p.arr === 'call' ? 'wide' : isInbox(path) ? 'inbox' : slot === 'wide' ? 'wide' : p.chat ? 'chat' : 'tico';
   const parked = center !== 'tico';
   // a teammate's chat or page in Tico's place: the Team column moves beside the dock
   const teamFirst = center === 'chat' || center === 'agent';
@@ -80,12 +82,12 @@ export function Desk(p: DeskProps) {
 
   const home = () => {
     if (!parked) return;
-    if (center === 'agent' || center === 'wide') void navigate({ to: '/' });
+    if (center === 'agent' || center === 'wide' || center === 'inbox') void navigate({ to: '/' });
     else p.onCloseChat?.();
   };
   // a panel's ×: the chat beside it stays
   const closePanel = () => void navigate({ to: '/', search: (prev: Record<string, unknown>) => (typeof prev.chat === 'string' ? { chat: prev.chat } : {}) } as never);
-  const desk: DeskControls = { parked, home, closePage: closePanel, chat: p.chatKey, onPage: center === 'agent', wide: center === 'wide' };
+  const desk: DeskControls = { parked, inbox: center === 'inbox', home, closePage: closePanel, chat: p.chatKey, onPage: center === 'agent', wide: center === 'wide' };
 
   // Cmd/Ctrl+J: to Tico's box, bringing Tico back first, with no motion (a key done many times a day snaps): the Team
   // column does not slide, and the card arriving finishes at once
@@ -145,7 +147,7 @@ export function Desk(p: DeskProps) {
     close,
     tucked: [],
   });
-  const centerNode = center === 'chat' ? p.chat : center === 'agent' || center === 'wide' ? p.page : null;
+  const centerNode = center === 'chat' ? p.chat : center === 'agent' || center === 'wide' || center === 'inbox' ? p.page : null;
   const section = top === 'company' || top === 'library' ? top : null;
 
   return (
@@ -172,7 +174,7 @@ export function Desk(p: DeskProps) {
                 ) : null}
               </div>
               {p.arr === 'call' && p.side ? <div className="desk-side">{p.side}</div> : null}
-              {center === 'wide' && p.panel ? (
+              {(center === 'wide' || center === 'inbox') && p.panel ? (
                 <div className="desk-record">
                   <SheetContext value={sheet('panel', p.onClosePanel)}>{p.panel}</SheetContext>
                 </div>

@@ -120,6 +120,8 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'company', label: 'Company', icon: 'company' },
   { id: 'library', label: 'Library', icon: 'library' },
 ];
+/* ≡'s order on a phone: what Tico hands work to first, then the company's pages (the Inbox is the mark's) */
+const PHONE_ROWS: MenuRowId[] = ['tasks', 'calendar', 'company', 'library', 'alignment', 'improve', 'rules', 'permissions', 'limits'];
 export const KIDS: Partial<Record<MenuRowId, string[]>> = {
   company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
@@ -359,8 +361,7 @@ export function Menu(p: MenuProps) {
   };
 
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)
-  const pick = dropIf(
-    pickRows,
+  const pickButton = (
     <button
       className="co-pick"
       type="button"
@@ -377,14 +378,13 @@ export function Menu(p: MenuProps) {
       </span>
       {p.company.needs ? <FlowMark /> : null}
       <Icon name="chevdown" />
-    </button>,
-    'bottom',
-    'start',
+    </button>
   );
+  const pick = dropIf(pickRows, pickButton, 'bottom', 'start');
   const help = <Help n={c.support} onClick={p.onHelp} />;
-  const items = (
+  const itemsOf = (list: typeof rows, after?: Partial<Record<MenuRowId, ReactNode>>) => (
     <div className="nav-items">
-      {rows.map(r => {
+      {list.map(r => {
         const kids = kidsOf(r.id);
         const hasKids = kids.length > 0;
         const canToggle = hasKids && top === r.id && !!KIDS[r.id];
@@ -435,10 +435,12 @@ export function Menu(p: MenuProps) {
               ))}
             </div>
           ) : null,
+          after?.[r.id] ?? null,
         ];
       })}
     </div>
   );
+  const items = itemsOf(rows);
   const tabs = (
     <div className="cat">
       <Tabs.List className="cat-tabs" aria-label="Conversations" activateOnFocus>
@@ -554,23 +556,66 @@ export function Menu(p: MenuProps) {
       </Tabs.Panel>
     </Tabs.Root>
   );
-  // on the phone the menu is a card (B/phone/phone.js menuFull): its head tucks it away, the list scrolls between
-  if (phone)
+  /* On the phone the menu is ≡'s sheet (tico-chat-first-t1.html, pass four): every page (Tasks, Calendar, Company,
+     Library, Alignment, Improve, Rules, Automations, Permissions, Limits; the Inbox is the mark's), then Team and
+     Threads, each opening in place as Company does (Team with Message and Call), then Help, and at the foot the pick:
+     the companies, this one's settings, you. Search and the page owner's chat sit over it (PhoneCards). */
+  if (phone) {
+    const talkOpen = (id: MenuTalk) => shownSections[`talk:${id}`] === true;
+    const talk = (id: MenuTalk, label: string, icon: IconName, body: ReactNode) => {
+      const open = talkOpen(id);
+      return (
+        <>
+          <button type="button" className="nav-item" aria-expanded={open} onClick={() => setSections({ ...shownSections, [`talk:${id}`]: !open })}>
+            <Icon name={icon} />
+            <span className="nav-label">{label}</span>
+            <span className={`nav-chev${open ? ' is-open' : ''}`}>
+              <Icon name="chevron" />
+            </span>
+          </button>
+          {open ? <div className="nav-kids m-talk">{body}</div> : null}
+        </>
+      );
+    };
+    const auto = can('company/routines') ? (
+      <Link key="automations" className="nav-item" to={to('/company/routines')} activeProps={ACTIVE}>
+        <Icon name="refresh" />
+        <span className="nav-label">Automations</span>
+      </Link>
+    ) : null;
+    const order = PHONE_ROWS.map(id => rows.find(r => r.id === id)).filter(r => !!r);
+    const foot = dropIf(pickRows, pickButton, 'top', 'start');
     return (
       <>
-        <header className="m-head">
-          {pick}
-          <span className="grow" />
-          {help}
-          <IconButton icon="chevdown" label="Tuck the menu away" quiet onClick={phone.tuck} />
-        </header>
         <nav className="m-scroll" aria-label="Main">
-          {items}
-          {tree}
+          {itemsOf(order, { rules: auto })}
+          <div className="nav-items">
+            {talk(
+              'team',
+              'Team',
+              'people',
+              <>
+                <div className="m-acts">
+                  <IconButton icon="message" label="Message" size="sm" quiet onClick={p.onMessage} />
+                  <IconButton icon="call" label="Call" size="sm" quiet onClick={p.onCall} />
+                </div>
+                <div className="tree-org">{p.org.map(row)}</div>
+              </>,
+            )}
+            {talk('threads', 'Threads', 'threads', p.threads)}
+            <hr className="m-rule" />
+            <button type="button" className="nav-item" onClick={p.onHelp}>
+              <Icon name="help" />
+              <span className="nav-label">Help</span>
+              {c.support ? <span className="nav-pill">{c.support}</span> : null}
+            </button>
+          </div>
         </nav>
+        <footer className="m-foot">{foot}</footer>
         {p.note}
       </>
     );
+  }
 
   return (
     <nav className="pane nav" aria-label="Main">

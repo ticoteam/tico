@@ -14,3 +14,4 @@ export { RequestCard, requestFrom, requestTitle } from './Requests';
 export { QuestionCard } from './QuestionCard';
 export { questionLine } from './waits';
 export { CardFix, lineFor, StatusLine } from './StatusLine';
+export { answerQuestion } from './queries';
