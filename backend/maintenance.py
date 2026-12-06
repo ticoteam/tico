@@ -427,7 +427,7 @@ def _claimed_in(store, run_id):
 
 
 def _end_unlaunched(store, epoch):
-    """At a start, before it serves: ends each unfinished run with no step in progress that an earlier start in this
+    """At a start, before it serves: ends each unfinished run that never admitted a step, which an earlier start in this
     process claimed under its fence (`_claimed_in`). Its launch may never have happened (the way out had begun, or the
     store closed between the claim and the launch), and its worker, if it had one, can no longer write. Left alone, it
     would look live until heartbeat recovery ended it (ABANDONED_MINUTES), holding back the schedule and joining a new
@@ -442,10 +442,11 @@ def _end_unlaunched(store, epoch):
         with store.transaction() as c:
             marks = ",".join("?" * len(ended))
             for (run_id,) in c.execute(
-                # A run with a step in progress is left to that step's queue (Update's drains on) and to recovery:
-                # its call may still be out past the way out's deadline, and its slot stays held meanwhile.
+                # Only a run that never admitted a step. One that did is left to recovery, its slot held meanwhile: a
+                # pending step's queue still completes it (Update), and a step that ran may have sent work out (Suggest)
+                # that a replacement in the same bucket would send again.
                 f"SELECT id FROM maintenance_runs r WHERE finished_at IS NULL AND id IN ({marks}) AND NOT EXISTS "
-                "(SELECT 1 FROM maintenance_run_steps s WHERE s.maintenance_run_id=r.id AND s.status='pending')",
+                "(SELECT 1 FROM maintenance_run_steps s WHERE s.maintenance_run_id=r.id)",
                 ended,
             ).fetchall():
                 LOG.warning("maintenance run %s was left unfinished by an earlier start; ending it", run_id)

@@ -679,10 +679,11 @@ def test_a_claim_the_next_start_could_not_end_is_ended_by_the_start_after(tmp_pa
         store.close()
 
 
-def test_a_run_with_a_step_in_progress_is_left_to_its_queue_and_recovery_at_the_next_start(tmp_path, monkeypatch):
-    """A claim whose worker had started a step (a pending row: an Update whose queue goes on draining, or a call still
-    out past the way out's deadline) is not ended at the next start: the step's queue can still complete its row, and
-    the slot stays held until heartbeat recovery, as before."""
+@pytest.mark.parametrize("step, status", [("update", "pending"), ("suggest", "failed")])
+def test_a_run_that_admitted_a_step_is_left_to_recovery_at_the_next_start(tmp_path, monkeypatch, step, status):
+    """A claim whose worker had admitted a step is not ended at the next start. A pending Update's queue can still
+    complete its row; a Suggest that sent its request and recorded a failure must not be sent again by a replacement in
+    the same bucket. The slot stays held until heartbeat recovery, as before."""
     app = create_app(api_settings(tmp_path))
     store, auth = app.state.store, app.state.auth
     store.initialize()
@@ -697,12 +698,12 @@ def test_a_run_with_a_step_in_progress_is_left_to_its_queue_and_recovery_at_the_
         with store.transaction() as c:
             c.execute(
                 "INSERT INTO maintenance_run_steps(id,maintenance_run_id,step,status,reason,started_at,details) "
-                "VALUES(?,?,'update','pending','',?,'{}')",
-                (M.H.new_id(), claimed, M.H.now()),
+                "VALUES(?,?,?,?,'',?,'{}')",
+                (M.H.new_id(), claimed, step, status, M.H.now()),
             )
         second = _restart(store, first)
         run = M.get_run(store, claimed)
-        assert run["finished_at"] is None and [s["status"] for s in run["steps"]] == ["pending"]
+        assert run["finished_at"] is None and [s["status"] for s in run["steps"]] == [status]
     finally:
         if second is not None:
             M.release(store, second)
