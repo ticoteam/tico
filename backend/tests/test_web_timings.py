@@ -24,13 +24,12 @@ PEOPLE = {
 }
 
 
-@pytest.fixture
-def hub(tmp_path):
-    registry = tmp_path / "registry"
+def started(directory):
+    registry = directory / "registry"
     registry.mkdir()
     (registry / "hub-access.yaml").write_text(yaml.safe_dump({"owner": "ana@acme.example"}))
     app = create_app(
-        Settings(db_path=tmp_path / "hub.db", registry_dir=registry, flight_recorder=True, test_identities=PEOPLE)
+        Settings(db_path=directory / "hub.db", registry_dir=registry, flight_recorder=True, test_identities=PEOPLE)
     )
     with TestClient(app) as client:
         with app.state.store.transaction() as c:
@@ -44,6 +43,17 @@ def hub(tmp_path):
                 (H.now(),),
             )
         yield app, client
+
+
+@pytest.fixture
+def hub(tmp_path):
+    yield from started(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def refusing_hub(tmp_path_factory):
+    """One hub for the refusals: each keeps nothing, so the next starts from the same empty recorder."""
+    yield from started(tmp_path_factory.mktemp("refusing"))
 
 
 def post(client, token, timings):
@@ -97,8 +107,8 @@ def test_a_persons_reading_is_kept_as_its_bucket_only_and_reads_back_under_web(h
         ("ben-test", [{"metric": "lcp", "route": "/tasks", "ms": 10}] * (flight.WEB_BATCH + 1), 422),
     ],
 )
-def test_a_bot_runner_or_bad_reading_is_refused_and_kept_nowhere(hub, token, timings, status):
-    app, client = hub
+def test_a_bot_runner_or_bad_reading_is_refused_and_kept_nowhere(refusing_hub, token, timings, status):
+    app, client = refusing_hub
     assert post(client, token, timings).status_code == status
     assert stored(app) == []
 
