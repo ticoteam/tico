@@ -214,6 +214,7 @@ def _active(auth):
 
 
 @router.get(LINK_PATH)
+@api_routing.guarded(public_auth="all")
 def owner_link_page(request: Request, deps: Injected, signed_out: str = "", next: str = ""):
     from . import oidc
 
@@ -254,12 +255,14 @@ def owner_link_page(request: Request, deps: Injected, signed_out: str = "", next
 
 
 @router.get(SCRIPT_PATH)
+@api_routing.guarded(public_auth="all")
 def owner_link_script(deps: Injected):
     _active(deps.auth)
     return Response(SCRIPT, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @router.post(LINK_PATH)
+@api_routing.guarded(public_auth="all")
 def owner_link_sign_in(
     request: Request, deps: Injected, token: str = Form("", max_length=128), next: str = Form("", max_length=2048)
 ):

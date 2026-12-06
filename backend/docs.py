@@ -1451,6 +1451,7 @@ _UPLOAD_DOC = {
         openapi_extra=_UPLOAD_DOC,
     ),
 )
+@api_routing.guarded(body_limit=api_routing.IMPORT)
 async def import_doc(request: Request, deps: Injected):
     """A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) becomes an internal doc."""
     mutate = deps.mutate

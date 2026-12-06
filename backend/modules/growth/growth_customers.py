@@ -461,6 +461,8 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/growth/customers")
+# Customer facts as CSV: 100,000 customers is about 7 MB.
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 def growth_customers_load(request: Request, body: M.GrowthCustomersLoad, deps: Injected) -> Any:
     """Owner or admin: load customer facts, as CSV text (`csv`) or rows (`rows`). The load replaces every customer
     this source gave before; nothing is loaded when any rule refuses it, and the refusal names the rule and the

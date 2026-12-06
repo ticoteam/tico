@@ -735,6 +735,7 @@ def agent_heartbeat(request: Request, body: M.AgentHeartbeat, deps: Injected):
 
 
 @after_go_live_router.get("/api/v2/agents/setup-script", response_class=PlainTextResponse)
+@api_routing.guarded(public_auth="sign_in")
 def agent_setup_script(request: Request):
     """The one-file connector the agent's box downloads (clients/hermes_agent.py). Source available, holds no
     secret, and needs no sign-in: a profile with no credential yet fetches it to pair."""
@@ -742,6 +743,7 @@ def agent_setup_script(request: Request):
 
 
 @after_go_live_router.get("/api/v2/agents/sync-skill", response_class=PlainTextResponse)
+@api_routing.guarded(public_auth="sign_in")
 def agent_sync_skill():
     """The "Tico sync" skill (skills/tico-sync/SKILL.md) the connector installs next to the agent and refreshes on
     `update`. Source available, no secret, no sign-in: the same door as the connector."""
@@ -757,6 +759,7 @@ def client_address(request, settings):
 # Pairing (docs/hermes-agents.md): the first two calls need no sign-in; approving and declining are a person's,
 # or Agent Ops's as the person who asked it.
 @after_go_live_router.post("/api/v2/agents/pairings", status_code=201)
+@api_routing.guarded(public_auth="sign_in")
 def agent_pairing_create(request: Request, body: M.AgentPairingCreate, deps: Injected):
     request.app.state.execution.refuse_in_rehearsal("Agent pairings")
     with deps.store.transaction() as c:
@@ -764,6 +767,7 @@ def agent_pairing_create(request: Request, body: M.AgentPairingCreate, deps: Inj
 
 
 @after_go_live_router.get("/api/v2/agents/pairings/{pairing_id}")
+@api_routing.guarded(public_auth="sign_in")
 def agent_pairing_poll(request: Request, pairing_id: str, deps: Injected):
     with deps.store.transaction() as c:
         result = agents.poll_pairing(c, pairing_id, request.headers.get("x-pairing-secret", ""))
@@ -1254,6 +1258,8 @@ def events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
 
 
 @runner_router.post("/api/v2/attempts/{aid}/capture")
+# Up to 5 MB of a run's raw provider frames, escaped once more as a JSON string.
+@api_routing.guarded(body_limit=api_routing.BodyLimit(12_000_000, roles=("runner",)))
 def keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Injected):
     from . import stream_capture
 

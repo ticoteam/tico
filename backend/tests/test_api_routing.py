@@ -652,3 +652,60 @@ def test_injected_deps_resolve_without_a_worker_thread(monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/v2/probe").json() == {"same": True}
     assert dispatched == []
+
+
+def _things(declare):
+    """An app with two stable routes, their handlers declaring for the request guard only when `declare`."""
+    made = api_routing.router()
+    limit = api_routing.guarded(body_limit=api_routing.BodyLimit(5_000_000, roles=("bot",)))
+    door = api_routing.guarded(public_auth="sign_in")
+
+    def same(handler):
+        return handler  # the undeclared twin of each decorator
+
+    @made.post("/api/v2/things", **api_v2("Health", "makeThing", "Make a thing"))
+    @(limit if declare else same)
+    def make():
+        return {}
+
+    @made.get("/api/v2/things/open", **api_v2("Health", "openThing", "An open thing", security=[]))
+    @(door if declare else same)
+    def opened():
+        return {}
+
+    @made.get("/api/v2/things/plain")
+    def plain():
+        return {}
+
+    app = FastAPI()
+    api_routing.include(app, made)
+    return app
+
+
+def test_what_a_handler_declares_for_the_guard_rides_include_and_stays_out_of_the_document():
+    app = _things(declare=True)
+    routes = {route.path: route for route in app.routes if isinstance(route, api_routing.TicoRoute)}
+    assert routes["/api/v2/things"].guard == api_routing.Guard(
+        body_limit=api_routing.BodyLimit(5_000_000, roles=("bot",))
+    )
+    assert routes["/api/v2/things/open"].guard == api_routing.Guard(public_auth="sign_in")
+    assert routes["/api/v2/things/plain"].guard is None
+    assert openapi_v2.spec(app) == openapi_v2.spec(_things(declare=False))
+    with pytest.raises(ValueError):
+        api_routing.guarded(public_auth="everyone")  # type: ignore[arg-type]  # a value the type refuses, at run time too
+    with pytest.raises(ValueError):
+        api_routing.guarded()
+    limit = api_routing.BodyLimit(1024)
+    with pytest.raises(ValueError):
+        api_routing.guarded(public_auth="all", body_limit=limit)  # answered before the limit is read
+    made = api_routing.router()
+
+    @made.post("/api/v2/doors")
+    @api_routing.guarded(public_auth="sign_in", body_limit=limit)  # no sign-in, the write checks still read
+    def door():
+        return {}
+
+    app = FastAPI()
+    api_routing.include(app, made)
+    (route,) = [r for r in app.routes if isinstance(r, api_routing.TicoRoute)]
+    assert route.guard == api_routing.Guard(public_auth="sign_in", body_limit=limit)

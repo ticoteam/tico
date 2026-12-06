@@ -91,6 +91,19 @@ def raw_media(request, imported=False):
     return BF.is_media(raw_name(dict(request.query_params), imported))
 
 
+def _published(imported):
+    """What a bot's computer may send it (backend/request_guard.py): a file up to 25 MB as raw bytes, or a video or audio
+    file streamed to disk up to the server's upload limit."""
+    return api_routing.BodyLimit(
+        lambda request, settings: settings.upload_max_bytes if raw_media(request, imported) else 27_000_000,
+        roles=("bot", "runner"),
+        streamed=lambda request: raw_media(request, imported),
+    )
+
+
+PUBLISHED, IMPORTED = _published(False), _published(True)
+
+
 # pinned / unpinned: a page put on or taken off an agent's sidebar (backend/cards.py), with the place in its detail.
 # reviewed: a verdict on one version from an answer to a review question (backend/file_reviews.py), in its detail.
 ACTIONS = (
@@ -3433,6 +3446,7 @@ upload_doc = {
         openapi_extra=upload_doc,
     ),
 )
+@api_routing.guarded(body_limit=PUBLISHED)
 async def upload(request: Request):
     """A bot (or the computer running its turn) publishes a file. Raw bytes with the fields in
     the query, or JSON with text or content_base64. Up to 25 MB raw, 2 MB as JSON. Video and audio
@@ -3455,6 +3469,7 @@ async def upload(request: Request):
         openapi_extra=upload_doc,
     ),
 )
+@api_routing.guarded(body_limit=IMPORTED)
 async def imported(request: Request):
     """Bytes the bot's computer copied from an S3 object (`tico file import`), with its `source`
     (s3://bucket/key) and `etag`. A changed etag is a new version. Video and audio stream, as uploads do."""

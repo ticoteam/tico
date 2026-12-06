@@ -96,6 +96,7 @@ def onboarding_complete(request: Request, body: M.SetupComplete, deps: Injected)
 
 
 @router.get(LOCAL_SIGNIN_PATH)
+@api_routing.guarded(public_auth="all")
 def local_signin(deps: Injected, token: str = "", next: str = "/"):
     """Turn the local owner secret into a browser session. Loopback deployments only."""
     store = deps.store
@@ -150,6 +151,7 @@ session_router = api_routing.router()
         },
     ),
 )
+@api_routing.guarded(public_auth="all")
 def logout(request: Request, deps: Injected):
     """End the browser session at whichever identity proxy fronts this server."""
     auth = deps.auth

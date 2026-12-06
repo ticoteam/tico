@@ -1653,6 +1653,7 @@ def open_earlier(request: Request, deps: Injected, thread_id: str):
         openapi_extra=upload_contract(ThreadUpload),
     ),
 )
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def thread_upload(request: Request, deps: Injected, thread_id: str):
     """A person's or a bot's message with files in a thread, stored as a chat's files are: each one linked to the
     message, under the same upload limit. Who may post is checked and the rule check runs before any byte is stored."""
