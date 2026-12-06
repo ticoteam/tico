@@ -487,3 +487,95 @@ def test_a_step_admitted_just_before_the_way_out_runs_and_the_drain_waits_for_it
     done = M.get_run(store, run["id"])
     assert len(invoked) == 1 and [(s["step"], s["status"]) for s in done["steps"]] == [(key, "ran")]
     assert (done["ok"], done["result"]) == (0, "Stopped: ServerStopping")
+
+
+def _restart(store, first):
+    """The way out of the lifespan that owns `first`, then the next start in the same process: it reopens the store and
+    owns its runs (backend/app.py `_lifespan`)."""
+    first.stop()
+    M.release(store, first)
+    store.close()
+    store.initialize()
+    return M.own(store)
+
+
+def test_a_scheduled_run_claimed_but_never_launched_before_a_restart_is_ended_at_the_next_start(tmp_path, monkeypatch):
+    """A scheduler pass that committed its claim and lost its launch to the way out (its owner was stopping, or the
+    store closed) leaves a run no worker will ever finish. Its pass was fenced to the run of the store it claimed in, so
+    nothing can write to it now: the next start ends it then, rather than after the 30-minute heartbeat recovery, and
+    the schedule runs again in the same bucket."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    second = None
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)  # the launch the way out took from it
+            with store.fenced(first.epoch):  # a scheduler pass (backend/app.py fences each one)
+                claimed = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+        assert claimed is not None, "the pass claimed a run"
+        second = _restart(store, first)
+        run = M.get_run(store, claimed)
+        assert run["finished_at"] is not None and run["result"] == "abandoned", "the next start ended the claim"
+        with store.read() as c:
+            assert M.live_run(c, M.H.now()) is None
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)
+            with store.fenced(second.epoch):
+                again = M.tick(store, auth, M.datetime.now(M.timezone.utc))
+        assert again is not None and again != claimed, "the schedule runs again in the same bucket"
+    finally:
+        if second is not None:
+            M.release(store, second)
+        store.close()
+
+
+def test_a_run_now_claimed_on_an_unfenced_thread_is_left_to_its_worker_at_the_next_start(tmp_path, monkeypatch):
+    """Only a claim made under a lifespan's fence is known dead after a restart. A run claimed outside any (a script, a
+    test) runs on a thread of its own that the restart does not stop, so the next start leaves it to that worker."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    second = None
+    try:
+        M.release(store, first)  # outside any lifespan: its run would have a thread of its own
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)  # that thread is still at work
+            run, started = M.run_now(store, auth, "user:test", key="unfenced")
+        assert started
+        second = _restart(store, first)
+        assert M.get_run(store, run["id"])["finished_at"] is None, "the next start ended a run another worker holds"
+    finally:
+        if second is not None:
+            M.release(store, second)
+        store.close()
+
+
+def test_a_run_now_claimed_but_never_launched_before_a_restart_does_not_hold_the_next_run_now(tmp_path, monkeypatch):
+    """Run now claims under its lifespan's fence (#6574). One whose claim committed but whose launch never happened (it
+    answered 503 once the store closed) is ended at the next start: a Run now there with a new Idempotency-Key starts
+    a run of its own instead of joining the dead one, and the first key's receipt still names the run it claimed."""
+    app = create_app(api_settings(tmp_path))
+    store, auth = app.state.store, app.state.auth
+    store.initialize()
+    first = M.own(store)
+    second = None
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)  # the launch it lost
+            held, started = M.run_now(store, auth, "human:ana", key="before", runs=first)
+        assert started
+        second = _restart(store, first)
+        assert M.get_run(store, held["id"])["result"] == "abandoned", "the next start ended the claim"
+        with monkeypatch.context() as patched:
+            patched.setattr(M, "_start", lambda *args, **kwargs: None)
+            fresh, started = M.run_now(store, auth, "human:ana", key="after", runs=second)
+            again, repeated = M.run_now(store, auth, "human:ana", key="before", runs=second)
+        assert started and fresh["id"] != held["id"], "a new Run now starts its own run"
+        assert (again["id"], repeated) == (held["id"], False), "the first key's receipt names the run it claimed"
+    finally:
+        if second is not None:
+            M.release(store, second)
+        store.close()

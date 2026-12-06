@@ -168,16 +168,22 @@ def recover(c, now):
     for (run_id,) in c.execute(
         "SELECT id FROM maintenance_runs WHERE finished_at IS NULL AND heartbeat_at<?", (cutoff,)
     ).fetchall():
-        c.execute(
-            "UPDATE maintenance_run_steps SET status='failed', reason='abandoned', finished_at=? "
-            "WHERE maintenance_run_id=? AND status='pending'",
-            (now, run_id),
-        )
-        c.execute(
-            "UPDATE maintenance_runs SET finished_at=?, ok=0, result='abandoned', "
-            "occurrence_key=occurrence_key||':abandoned:'||id WHERE id=?",
-            (now, run_id),
-        )
+        _abandon(c, run_id, now)
+
+
+def _abandon(c, run_id, now):
+    """Ends an unfinished run no worker will finish, with its pending steps, and renames its key so the occurrence it
+    claimed can run again."""
+    c.execute(
+        "UPDATE maintenance_run_steps SET status='failed', reason='abandoned', finished_at=? "
+        "WHERE maintenance_run_id=? AND status='pending'",
+        (now, run_id),
+    )
+    c.execute(
+        "UPDATE maintenance_runs SET finished_at=?, ok=0, result='abandoned', "
+        "occurrence_key=occurrence_key||':abandoned:'||id WHERE id=?",
+        (now, run_id),
+    )
 
 
 def _insert(c, key, trigger, step, now):
@@ -248,6 +254,7 @@ def tick(store, auth, at, failures=None):
             if cfg["paused"] or _held(c, now, start):
                 return None
             run_id = _insert(c, "schedule:" + start, "schedule", None, now)
+            _claimed_in(store, run_id)
     except Exception as exc:
         LOG.exception("maintenance tick failed")
         if failures is not None:
@@ -310,6 +317,7 @@ def _run_now(store, auth, actor, step, wait, key, runs):
             else:
                 run_id = _insert(c, "run_now:" + H.new_id(), "run_now", step, now)
                 H.event(c, actor, "maintenance.run_now", run_id, {"step": step})
+                _claimed_in(store, run_id)
                 started = True
             if key:
                 c.execute(
@@ -392,9 +400,50 @@ def own(store):
     """A run of the lifespan takes ownership of the store's Maintenance runs until `release`, from the run of the store
     open now (call it after the start's store.initialize)."""
     runs = Runs(store.fence())
+    _end_unlaunched(store, runs.epoch)
     with _OWNERS_LOCK:
         _OWNERS.setdefault(store, []).append(runs)
     return runs
+
+
+# The runs claimed in this process under a lifespan's fence, per store: run id -> the run of the store it was claimed in.
+_CLAIMS = weakref.WeakKeyDictionary()
+
+
+def _claimed_in(store, run_id):
+    """Notes a claim, in its transaction, made on a thread fenced to a run of the store (a scheduler pass,
+    backend/app.py). Every worker such a claim can have is fenced to that run too (Runs.launch, `_owner`), so once a
+    later start has reopened the store, nothing can finish it. A claim made unfenced (a script, a test) may have a live
+    thread of its own: it is not noted, and only heartbeat recovery ends it. `_finish` forgets a run it ended."""
+    fence = store.thread_fence() if hasattr(store, "thread_fence") else None
+    if fence is not None:
+        with _OWNERS_LOCK:
+            _CLAIMS.setdefault(store, {})[run_id] = fence
+
+
+def _end_unlaunched(store, epoch):
+    """At a start, before it serves: ends each unfinished run an earlier start in this process claimed under its fence
+    (`_claimed_in`). Its launch may never have happened (the way out had begun, or the store closed between the claim and
+    the launch), and its worker, if it had one, can no longer write. Left alone, it would look live until heartbeat
+    recovery ended it (ABANDONED_MINUTES), holding back the schedule and joining a new Run now meanwhile."""
+    with _OWNERS_LOCK:
+        claims = _CLAIMS.get(store) or {}
+        ended = [run_id for run_id, fence in claims.items() if fence < epoch]
+        for run_id in ended:
+            del claims[run_id]
+    if not ended:
+        return
+    now = H.now()
+    try:
+        with store.transaction() as c:
+            marks = ",".join("?" * len(ended))
+            for (run_id,) in c.execute(
+                f"SELECT id FROM maintenance_runs WHERE finished_at IS NULL AND id IN ({marks})", ended
+            ).fetchall():
+                LOG.warning("maintenance run %s was left unfinished by an earlier start; ending it", run_id)
+                _abandon(c, run_id, now)
+    except Exception:
+        LOG.exception("could not end the Maintenance runs an earlier start left; recovery will end them")
 
 
 def release(store, runs):
@@ -749,6 +798,9 @@ def _finish(store, run_id, tally, error):
             )
     except Exception:
         LOG.exception("could not finish maintenance run %s; recovery will end it", run_id)
+        return
+    with _OWNERS_LOCK:
+        (_CLAIMS.get(store) or {}).pop(run_id, None)
 
 
 def save_settings(c, actor, schedule=None, paused=None, monthly_cap_usd=None):
