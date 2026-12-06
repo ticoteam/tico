@@ -17,7 +17,7 @@ from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.credentials import setup as setup_vault
 from backend.tests.helpers.finance_fixtures import account
-from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.openapi_v2 import conforms, served
 
 
 def test_served_to_the_signed_in_only_and_limited_to_the_stable_resources(api):
@@ -376,7 +376,7 @@ def test_a_schema_requires_only_what_it_declares():
 
 
 def test_the_declared_answers_match_the_live_ones(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, response):
@@ -652,7 +652,7 @@ def test_a_screen_answers_its_declared_shape_and_opens_only_for_its_operator_or_
     from backend.tests.helpers.screen import offer
 
     as_member(api, "ben@acme.example")  # a member who is not the computer's operator
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     r = runner(api, operator="cara")
     rid = r["runner_id"]
     offer(api, r)
@@ -696,7 +696,7 @@ def test_a_screen_answers_its_declared_shape_and_opens_only_for_its_operator_or_
 
 
 def test_sign_out_is_declared_as_the_redirect_it_is_and_needs_no_session(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     op = document["paths"]["/api/v2/logout"]["get"]
     assert (op["operationId"], op["security"], list(op["responses"])) == ("signOut", [], ["302"])
     out = api.get("/api/v2/logout", follow_redirects=False)
@@ -704,7 +704,7 @@ def test_sign_out_is_declared_as_the_redirect_it_is_and_needs_no_session(api):
 
 
 def test_the_finance_record_answers_match_the_live_ones(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def call(operation, path, params=None):
@@ -749,7 +749,7 @@ def test_the_finance_record_answers_match_the_live_ones(api):
 def test_the_thread_answers_match_the_live_ones(api):
     """The thread routes' declared answers, checked against what they return (the sidebar, a thread, its timeline,
     a message, search and the read mark)."""
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def call(operation, method, path, who="ana-test", expected=200, **kw):
@@ -849,7 +849,7 @@ def test_the_file_mentions_answer_matches_its_contract(api):
     from backend.tests.helpers.api import get
     from backend.tests.helpers.files import publish, turn
 
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     op = document["paths"]["/api/v2/bots/{bot}/files/mentions"]["get"]
     assert op["operationId"] == "resolveBotFileMentions" and op["tags"] == ["Files"]
     m = next(p for p in op["parameters"] if p["name"] == "m")
@@ -908,7 +908,7 @@ def test_the_file_mentions_answer_matches_its_contract(api):
 def test_a_sends_warnings_are_declared_as_both_shapes_it_has(api):
     """A send's `warnings` may hold plain words beside the post's objects (an @mention that reached nobody, the
     unsolicited cap): the message and the thread message both declare both."""
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     warnings = [
         "Say what you need in the first line.",
         {"rule": "mention_no_write", "actor": "bot:finance", "detail": "You can see finance but not send it requests."},

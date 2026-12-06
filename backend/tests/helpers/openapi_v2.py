@@ -1,6 +1,27 @@
 """Helpers that other tests share, moved out of test_openapi_v2.py so they import no test file."""
 
+import copy
+
+from fastapi.routing import APIRoute
+
 from backend.tests.helpers.api import headers
+
+_SERVED = {}
+
+
+def served(client, signed):
+    """GET /api/v2/openapi.json, signed in with the headers `signed`. Building the document takes about a second on each
+    new app and follows from its routes alone, so an app with the same routes as one read before gets that answer."""
+    key = frozenset(
+        (r.path, frozenset(r.methods), r.endpoint.__module__, r.endpoint.__qualname__)
+        for r in client.app.routes
+        if isinstance(r, APIRoute)
+    )
+    if key not in _SERVED:
+        response = client.get("/api/v2/openapi.json", headers=signed)
+        assert response.status_code == 200, response.text
+        _SERVED[key] = response.json()
+    return copy.deepcopy(_SERVED[key])
 
 
 def conforms(value, schema, root, where="$"):

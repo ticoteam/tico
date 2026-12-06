@@ -8,7 +8,7 @@ from backend import bot_settings as BS
 from backend.store import H
 from backend.tests.helpers.agent_ops_parity import bot_id
 from backend.tests.helpers.api import headers
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 from backend.tests.helpers.skill_usage import use
 from backend.tests.helpers.skills import NEWER, bundle, proposal, publish, screen
 
@@ -17,7 +17,7 @@ SHIPPED = "answer-a-customer"  # templates/catalog/_shared/.claude/skills: a ski
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who="ben-test", status=200, **kw):

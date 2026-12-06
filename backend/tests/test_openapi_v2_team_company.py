@@ -7,13 +7,13 @@ import pytest
 from backend import goals, strategy
 from backend.api_schemas.strategy import SECTION_KEYS
 from backend.tests.helpers.api import headers, post
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 from backend.tests.helpers.org_rules import org, rule
 
 
 @pytest.fixture
 def document(api):
-    return api.get("/api/v2/openapi.json", headers=headers()).json()
+    return served(api, headers())
 
 
 def declares(schema, path, document):

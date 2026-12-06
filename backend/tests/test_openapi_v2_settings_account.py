@@ -16,12 +16,12 @@ from backend import directory_sources, screening, sleep_idle
 from backend.store import H, encode
 from backend.tests.helpers.api import headers, post, runner
 from backend.tests.helpers.onboarding import OWNER_EMAIL, environment, signed_in  # noqa: F401 - fixture
-from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, refused, served, undeclared
 from backend.tests.helpers.people_access import call as people_call
 
 
 def checker(api, signed=headers):
-    document = api.get("/api/v2/openapi.json", headers=signed()).json()
+    document = served(api, signed())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, sent=None, reads=(), **kw):
@@ -112,7 +112,7 @@ def test_a_person_edit_answers_the_whole_profile(api, call):
         reads=["$.notify_browser", "$.email_digest"],
     )
     assert shown["notify_browser"] is True and shown["email_digest"] is False and shown["bot"] is None
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     assert sorted(document["components"]["schemas"]["PersonProfile"]["required"]) == sorted(shown)
 
 
@@ -135,7 +135,7 @@ def test_screening_answers_each_door_and_the_recent_holds(api, call):
 
 def test_screening_read_and_saved_by_a_teammate_who_is_not_an_admin_is_a_refusal_the_contract_publishes(api):
     """Screening is for an owner or an admin: anyone else gets 403 on both the read and the save, as declared."""
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     seen = api.get("/api/v2/screening", headers=headers("cara-test"))
     refused(document, "getScreening", seen, 403, "forbidden")
     saved = api.put(
@@ -280,7 +280,7 @@ def test_removing_a_person_not_marked_left_is_a_refusal_the_contract_publishes(e
     """Someone still active cannot be removed: 409 not_removable, declared beside has_history."""
     api = environment()
     pid = people_call(api, "POST", "/humans", {"name": "E2E Tester", "email": "e2e-tester@acme.example"})["person"]
-    document = api.get("/api/v2/openapi.json", headers=signed_in()).json()
+    document = served(api, signed_in())
     kept = api.delete(f"/api/v2/humans/{pid}", headers=signed_in())
     error = refused(document, "removePerson", kept, 409, "not_removable")
     assert error["detail"] == "Mark them as left first"
