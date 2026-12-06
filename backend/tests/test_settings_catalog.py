@@ -80,8 +80,9 @@ def test_find_lists_members_add_bots_and_keys_with_its_place_and_class(api):
     assert rule["class"] == "confirm" and rule["where"].startswith("Settings >")
     assert rule["card"].endswith(ENTRY("team.rules.members_add_bots_and_keys").card)
     # Retired rules and old names are not settings to find or set any more (cleared in Settings, not set).
-    keys = {s["key"] for s in get(api, "settings/catalog?q=sql")["settings"]}
-    assert "team.rules.members_add_bots_and_keys" not in keys and "team.rules.assistant_direct" not in keys
+    sql_keys = {s["key"] for s in get(api, "settings/catalog?q=sql")["settings"]}
+    asst_keys = {s["key"] for s in get(api, "settings/catalog?q=assistant")["settings"]}
+    assert "team.rules.admin_sql" not in sql_keys and "team.rules.assistant_direct" not in asst_keys
 
 
 def ENTRY(key):  # noqa: N802

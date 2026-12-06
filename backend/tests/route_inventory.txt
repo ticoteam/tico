@@ -193,7 +193,6 @@ POST /api/v2/bots/{bot}/mail-check
 POST /api/v2/bots/{bot}/mail-settings
 POST /api/v2/bots/{bot}/manages-reports
 POST /api/v2/bots/{bot}/memory/report
-POST /api/v2/bots/{bot}/memory/seen
 POST /api/v2/bots/{bot}/model
 POST /api/v2/bots/{bot}/onboarded
 POST /api/v2/bots/{bot}/output-style
@@ -312,7 +311,6 @@ POST /api/v2/entities/types/{type_key}/attributes
 POST /api/v2/entities/unlink
 POST /api/v2/entities/unmerge
 POST /api/v2/external/sync
-POST /api/v2/factories
 POST /api/v2/feedback
 POST /api/v2/feedback/{feedback_id}/rule
 POST /api/v2/feedback/{feedback_id}/rule-draft
@@ -400,6 +398,8 @@ POST /api/v2/humans/{pid}/access
 POST /api/v2/imports/sources/close/status
 POST /api/v2/imports/sources/{source}/status
 POST /api/v2/imports/transcripts
+POST /api/v2/improve
+POST /api/v2/improve/items/{item_id}
 POST /api/v2/inbound/company-connection
 POST /api/v2/inbound/inboxes
 POST /api/v2/inbound/inboxes/{ident}/release
@@ -419,7 +419,6 @@ POST /api/v2/kpis/{kid}
 POST /api/v2/kpis/{kid}/archive
 POST /api/v2/kpis/{kid}/readings
 POST /api/v2/kpis/{kid}/restore
-POST /api/v2/learnings/run
 POST /api/v2/letters/quotes
 POST /api/v2/letters/{letter_id}/cancel
 POST /api/v2/letters/{letter_id}/send
@@ -646,9 +645,6 @@ POST /api/v2/skills/proposals/{pid}/approve
 POST /api/v2/skills/proposals/{pid}/decline
 POST /api/v2/skills/proposals/{pid}/rescreen
 POST /api/v2/skills/proposals/{pid}/withdraw
-POST /api/v2/skills/suggestions/{sid}/asked
-POST /api/v2/skills/suggestions/{sid}/dismiss
-POST /api/v2/skills/suggestions/{sid}/remove
 POST /api/v2/skills/usage
 POST /api/v2/skills/{name}/installs
 POST /api/v2/skills/{name}/installs/bulk
@@ -759,8 +755,6 @@ POST /api/v2/tool-proxy/{tool_id}/{path:path}
 POST /api/v2/tool-templates/classify
 POST /api/v2/tools-chat/proposals
 POST /api/v2/tools-chat/proposals/{message_id}/grant
-POST /api/v2/tools/{service}/learnings
-POST /api/v2/tools/{service}/learnings/{lid}/delete
 POST /api/v2/triggers
 POST /api/v2/triggers/{trigger_id}
 POST /api/v2/triggers/{trigger_id}/delete

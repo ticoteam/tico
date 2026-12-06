@@ -129,13 +129,17 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     else:
         gate, what = owner_only, "changes the team's rules"
     gate(who, what)
-    # Pre-Wave-3b retries hashed AccessRules without the newly added None fields (Should-fix 7) and pre-rename
-    # retries hashed the old rule names (team_rules.OLD_NAMES).
+    # A retry matches its receipt as the release that saved it hashed the body. Since the rename an old name
+    # (team_rules.OLD_NAMES) was read as the new one, so it hashes under the new name; pre-rename retries hashed the
+    # old names, and pre-Wave-3b retries hashed AccessRules without the newly added None fields (Should-fix 7).
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
     new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
-    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
-    # Rules since dropped from AccessRules (dead, no reader): every receipt hashed them as None, so new ones still do.
-    fingerprint.update(dict.fromkeys(("bots_go_ahead", "go_ahead_days")))
+    fingerprint = {k: v for k, v in dumped.items() if k not in team_rules.OLD_NAMES}
+    for old, new in team_rules.OLD_NAMES.items():
+        if fingerprint[new] is None:
+            fingerprint[new] = dumped[old]
+    wave3b = dict(fingerprint)
+    fingerprint = {k: v for k, v in fingerprint.items() if k not in new_fields or v is not None}
 
     class _RulesReceipt:
         def model_dump(self):
@@ -154,7 +158,7 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
 
         candidates = (
             {legacy.get(k, k): v for k, v in fingerprint.items()},
-            {legacy.get(k, k): v for k, v in dumped.items()},
+            {legacy.get(k, k): v for k, v in wave3b.items()},
         )
         key = request.headers.get("idempotency-key") or ""
         if key:

@@ -56,6 +56,10 @@ MEMBERS_BOTS_KEYS_LEGACY = ("members_store_credentials",)
 # Every pre-consolidation name a stored record may still hold: read, never written (`save` refuses them).
 LEGACY_ALIASES = (*DELEGATED_DIRECT_LEGACY, *MEMBERS_BOTS_KEYS_LEGACY, "botops_manages_bots")
 
+# Rules removed outright (nothing read them): AccessRules still parses them so an old retry finds its receipt, and
+# `save` refuses them.
+REMOVED_RULES = ("bots_go_ahead", "go_ahead_days")
+
 # Retired restrictive keys: never silently widen a stored False; enforce and surface as `retired_overrides`.
 RETIRED_KEYS = ("admin_credentials", "admin_sql", "member_tokens")
 RETIRED_META = {
@@ -235,6 +239,9 @@ def save(c, actor, changes):
             + ". Use delegated_bots_direct, members_add_bots_and_keys or agent_ops_manages_bots",
             422,
         )
+    removed = sorted(k for k in REMOVED_RULES if raw.get(k) is not None)
+    if removed:
+        raise Problem("validation", "Removed rules: " + ", ".join(removed), 422)
     before = load(c)
     stored = migrate_stored_dict(_stored(c))
     added = sorted(k for k in RETIRED_KEYS if raw.get(k) is False and stored.get(k) is not False)

@@ -183,6 +183,7 @@ def test_a_rules_change_retried_across_the_update_matches_its_first_request(api)
     legacy = {
         {"agent_ops_direct": "botops_direct", "agent_ops_manages_bots": "botops_manages_bots"}.get(k, k): v
         for k, v in M.AccessRules(**body).model_dump().items()
+        if k not in team_rules.OLD_NAMES  # fields kept only to match such retries
     }
     with api.app.state.store.transaction() as c:  # the key as a release before the rename saved it
         c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(legacy)), key))
@@ -320,7 +321,7 @@ def test_one_agent_ops_a_second_from_its_template_is_refused(api):
 def test_the_old_rule_names_are_read_but_never_written(api):
     assert agent_ops_act.own_powers({"botops_direct": False})  # always the person's own tap, under either name
     refused = api.put("/api/v2/access/rules", json={"botops_direct": False}, headers=headers("ana-test"))
-    assert refused.status_code == 422 and "agent_ops_direct" in refused.json()["error"]["detail"], refused.text
+    assert refused.status_code == 422 and "botops_direct" in refused.json()["error"]["detail"], refused.text
     with api.app.state.store.transaction() as c:
         with pytest.raises(Problem):
             team_rules.save(c, "human:ana", {"botops_direct": True})

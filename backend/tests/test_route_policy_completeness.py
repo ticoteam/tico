@@ -206,23 +206,22 @@ def test_dynamic_route_body_refiners_are_consistent():
 
 def test_promoted_routes_keep_their_assistant_verdicts():
     """Routes the old per-domain labels called confirm or human-only, which the Assistant ran on a turn's own say-so:
-    a send, a spend, a stop or a wider audience is a card; the person's own OKs, the Vision and support access are
-    person-only. Agent Ops still does not delegate any of them, and Tico Support (app) still does not write them."""
+    a send, a spend, a stop or a wider audience, the person's own OKs, the Vision and support access are person-only.
+    Agent Ops still does not delegate any of them, and Tico Support (app) still does not write them."""
     for method, path, verdict in (
-        ("POST", "/api/v2/cloud-agents/codex/add", "card"),
-        ("POST", "/api/v2/company/pause", "card"),
-        ("POST", "/api/v2/company/resume", "card"),
-        ("POST", "/api/v2/finance/actions", "card"),
-        ("PUT", "/api/v2/finance/bills-address", "card"),
-        ("POST", "/api/v2/finance/books/c1/disconnect", "card"),
-        ("POST", "/api/v2/finance/turn-off/acknowledge", "card"),
-        ("POST", "/api/v2/finance/turn-off/freeze-cards", "card"),
-        ("POST", "/api/v2/hosted-servers/s1/start", "card"),
-        ("POST", "/api/v2/letters/l1/send", "card"),
-        ("POST", "/api/v2/pages/f1/convert", "card"),
-        ("POST", "/api/v2/pages/f1/share", "card"),
-        ("POST", "/api/v2/postal/items/i1/retry", "card"),
-        ("POST", "/api/v2/service-keys/k1/revoke", "card"),
+        ("POST", "/api/v2/cloud-agents/codex/add", "person"),
+        ("POST", "/api/v2/company/pause", "person"),
+        ("POST", "/api/v2/company/resume", "person"),
+        ("PUT", "/api/v2/finance/bills-address", "person"),
+        ("POST", "/api/v2/finance/books/c1/disconnect", "person"),
+        ("POST", "/api/v2/finance/turn-off/acknowledge", "person"),
+        ("POST", "/api/v2/finance/turn-off/freeze-cards", "person"),
+        ("POST", "/api/v2/hosted-servers/s1/start", "person"),
+        ("POST", "/api/v2/letters/l1/send", "person"),
+        ("POST", "/api/v2/pages/f1/convert", "person"),
+        ("POST", "/api/v2/pages/f1/share", "person"),
+        ("POST", "/api/v2/postal/items/i1/retry", "person"),
+        ("POST", "/api/v2/service-keys/k1/revoke", "person"),
         ("POST", "/api/v2/company", "person"),
         ("POST", "/api/v2/support/access", "person"),
         ("PUT", "/api/v2/outbound-actions/policy", "person"),
@@ -230,8 +229,9 @@ def test_promoted_routes_keep_their_assistant_verdicts():
         ("POST", "/api/v2/outbound-actions/o1/confirm-sent", "person"),
         ("POST", "/api/v2/outbound-actions/o1/superseded", "person"),
         ("POST", "/api/v2/tasks/t1/asks/r1/ok", "person"),
-        # Left as they were: harmless, access-reducing, or a bot's own route the Assistant never reaches.
+        # Left as they were: harmless, access-reducing, own approval engine (`finance/actions`), or bot-only.
         ("POST", "/api/v2/cloud-agents/codex/request", "run"),
+        ("POST", "/api/v2/finance/actions", "run"),
         ("POST", "/api/v2/letters/quotes", "run"),
         ("POST", "/api/v2/letters/l1/cancel", "run"),
         ("POST", "/api/v2/outbound-actions/o1/cancel", "run"),
@@ -240,5 +240,8 @@ def test_promoted_routes_keep_their_assistant_verdicts():
         assert route_policy.assistant_verdict(method, path, {}) == verdict, (method, path)
         assert route_policy.agent_ops_classify(method, path) is None, (method, path)
         assert route_policy.support_allowed("app", method, path)[0] is False, (method, path)
-    # A card here is not something the Assistant may put on its own card (none of these is on its proposable list).
-    assert not route_policy.is_assistant_direct_proposable("POST", "/api/v2/company/pause")
+        # A "person" verdict must not also be Assistant-proposable; a "card" verdict needs a card path.
+        if verdict == "person":
+            assert not assistant.valid_operation(method, path), (method, path)
+        elif verdict == "card":
+            assert route_policy.is_assistant_direct_proposable(method, path) or settings_catalog.routed(method, path)

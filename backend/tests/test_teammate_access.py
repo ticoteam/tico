@@ -7,7 +7,7 @@ every place that shows people the same question.
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import teammate_access as TA
-from backend.store import H
+from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (fixture)
 from backend.tests.helpers.bot_access import bot
 from backend import bot_settings as BS
@@ -290,12 +290,46 @@ def test_hiding_reaches_task_columns_events_the_stream_and_bot_rows(acme):
     assert row.get("owner_id") == "cara"
 
 
+def test_old_team_page_audiences_move_into_their_groups_read(acme):
+    api, tokens = acme
+    store = api.app.state.store
+    # An install from before: a narrowed page audience moves into its group's Read once, never widening it.
+    set_access(api, "groups/legal", see=EVERYONE, read={"people": ["cara"]}, write={"teams": ["legal"]})
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO pin_places(place, audience, saved_at, saved_by) VALUES "
+            "('team:sales', ?, ?, 'human:ana')",
+            (encode({"everyone": False, "people": ["eve"]}), H.now()),
+        )
+        c.execute("DELETE FROM teammate_accesses WHERE target_type='group' AND target_id='sales'")
+        TA.migrate_team_pages(c)
+        sales = TA.document(c, "group:sales")
+    assert sales["see"]["everyone"] and sales["read"]["people"] == ["eve"]  # on the chart as before; page narrowed
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO pin_places(place, audience, saved_at, saved_by) VALUES "
+            "('team:legal', ?, ?, 'human:ana'), ('team:contracts', ?, ?, 'human:ana')",
+            (encode({"everyone": False, "people": ["fay"]}), H.now(), encode({"everyone": True}), H.now()),
+        )
+        TA.migrate_team_pages(c)
+        TA.migrate_team_pages(c)  # once: the page audience is cleared
+        legal, contracts = TA.document(c, "group:legal"), TA.document(c, "group:contracts")
+        audits = c.execute(
+            "SELECT count(*) FROM audit_log WHERE object='group:legal:access' AND actor='system'"
+        ).fetchone()[0]
+        left = c.execute("SELECT count(*) FROM pin_places WHERE audience IS NOT NULL").fetchone()[0]
+    assert legal["see"]["everyone"]  # See is left as it was
+    assert legal["read"] == {"everyone": False, "people": [], "teams": [], "bots": []}  # {Cara} and {Fay}: nobody
+    assert contracts == TA.default_document("group", "contracts")
+    assert audits == 1 and left == 0
+
+
 def hide(api, path, *names):
     audience = {"people": list(names)}
     set_access(api, path, see=audience, read=audience, write=audience)
 
 
-def test_narrowest_keeps_whoever_both_boundaries_let_in(acme):
+def test_migration_keeps_whoever_both_boundaries_let_in(acme):
     api, tokens = acme
     store = api.app.state.store
     with store.transaction() as c:
