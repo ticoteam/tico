@@ -40,9 +40,10 @@ const plainWords = ({ tab: _, ...rest }: TaskWords): Record<string, unknown> => 
 type Navigate = AnyRouter['navigate'];
 type Opts = Parameters<Navigate>[0] & { search?: unknown; href?: string; replace?: boolean };
 
-/** `r.navigate`, opening a task's address over the page it is on. */
+/** `r.navigate`, opening a task's address over the page it is on. `oldTask` says a hash is an old app address naming a
+    task (`#/task/12`, oldAddress/map's opensTask): the way here, not the page's anchor, so it is not kept. */
 const opening = new WeakSet<AnyRouter>();
-export function openTasksOver(r: AnyRouter): void {
+export function openTasksOver(r: AnyRouter, oldTask: (hash: string) => boolean = () => false): void {
   if (opening.has(r)) return;
   opening.add(r);
   const go: Navigate = r.navigate;
@@ -108,8 +109,9 @@ export function openTasksOver(r: AnyRouter): void {
       to: here.pathname,
       search: withOpen(here.search as Record<string, unknown>, { task: cold.task, list, words: cold.words }),
       // the page's hash stays, unless the link names one of the task's messages (`#msg-<id>`), which its Comments open
-      // on; one an earlier task's link left goes, and so does an old app address (`#/task/12`) that brought it here
-      hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) || here.hash.startsWith('/') ? undefined : here.hash || undefined,
+      // on; one an earlier task's link left goes, and so does an old app address naming a task (`#/task/12`) that
+      // brought it here
+      hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) || oldTask(`#${here.hash}`) ? undefined : here.hash || undefined,
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
       // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it. The

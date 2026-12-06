@@ -2,7 +2,7 @@ import { createRouter } from '@tanstack/react-router';
 import { queryClient } from '@/data/query-client';
 import { takeHelperCode } from '@/features/library/routing';
 import { validateListeningSearch } from '@/features/routines/routing';
-import { newAddressFor } from '@/oldAddress/map';
+import { newAddressFor, opensTask } from '@/oldAddress/map';
 import { hearListClicks, openTasksOver } from '@/lib';
 import { PagePending } from '@/pagekinds';
 import { routeTree } from '@/routeTree.gen';
@@ -66,7 +66,7 @@ export const router = createRouter({
 });
 
 /* A task opens over the page you are on (lib/openOver). */
-openTasksOver(router);
+openTasksOver(router, opensTask);
 if (typeof document !== 'undefined') hearListClicks();
 
 declare module '@tanstack/react-router' {

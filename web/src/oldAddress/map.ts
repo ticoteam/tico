@@ -439,3 +439,7 @@ export function newAddressFor(oldHash: string): string | null {
   const hit = rowFor(oldHash);
   return hit ? hit.row.to(hit.m, hit.q) : null;
 }
+
+/** Whether an old address opens a task (`#/task/12`, `#/tasks/12`, `#/decide?task=12`): one followed on a page opens
+    the task over it, and is not kept as the page's anchor (lib/openOver). */
+export const opensTask = (oldHash: string): boolean => /^\/task\//.test(newAddressFor(oldHash) ?? '');

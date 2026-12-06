@@ -5,14 +5,14 @@ import { closeTask, FROM_LIST, FROM_NEEDS_YOU, openedFromList, openedFromNeedsYo
 import { changeWords, withOpen } from './taskAddress';
 
 /** A router with a page, a board and a task's old addresses, opening tasks over the page as the app's does. */
-async function at(href: string) {
+async function at(href: string, oldTask?: (hash: string) => boolean) {
   const root = createRootRoute();
   const page = (path: string) => createRoute({ getParentRoute: () => root, path });
   const router = createRouter({
     routeTree: root.addChildren([page('/team/$who'), page('/tasks/$pipeline'), page('/task/$task'), page('/tasks/$pipeline/$task'), page('/tasks/$pipeline/$task/$tab')]),
     history: createMemoryHistory({ initialEntries: [href] }),
   });
-  openTasksOver(router);
+  openTasksOver(router, oldTask);
   await router.load();
   return router;
 }
@@ -71,12 +71,17 @@ describe('a task opened from a page', () => {
     expect(p.state.location.hash).toBe('notes');
   });
 
-  it('drops the old app address (`#/task/12`) that opened a task over the page', async () => {
-    const r = await at('/team/qa#/task/7');
+  it('drops an old app address naming a task (`#/task/7`) that opened it over the page; a `#/notes` anchor stays', async () => {
+    const oldTask = (hash: string) => /^#\/task\//.test(hash);
+    const r = await at('/team/qa#/task/7', oldTask);
     await r.navigate({ href: '/task/7' });
     expect(r.state.location.pathname).toBe('/team/qa');
     expect(r.state.location.search).toMatchObject({ task: 7 });
     expect(r.state.location.hash).toBe('');
+    const p = await at('/team/qa#/notes', oldTask);
+    await p.navigate({ href: '/task/7' });
+    expect(p.state.location.search).toMatchObject({ task: 7 });
+    expect(p.state.location.hash).toBe('/notes');
   });
 
   it('drops an open task’s message link when the next task opens by its words on the page', async () => {

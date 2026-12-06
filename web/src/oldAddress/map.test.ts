@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newAddressFor, ROWS, rowFor } from './map';
+import { newAddressFor, opensTask, ROWS, rowFor } from './map';
 
 /* At least one case per row of the table (the last test checks that), with made-up ids. */
 const CASES: [old: string, now: string | null][] = [
@@ -244,5 +244,12 @@ describe('newAddressFor', () => {
     expect(newAddressFor('#/taskboard')).toBeNull();
     expect(newAddressFor('#/settings/Bad_Tab')).toBeNull();
     expect(newAddressFor('#/thread')).toBeNull();
+  });
+});
+
+describe('opensTask', () => {
+  it('is true for the old addresses that open a task, and false for any other hash', () => {
+    for (const h of ['#/task/12', '/#/task/12', '#/tasks/12', '#/decide?task=12']) expect(opensTask(h), h).toBe(true);
+    for (const h of ['#/notes', '#/decide', '#/settings', '#notes', '']) expect(opensTask(h), h).toBe(false);
   });
 });

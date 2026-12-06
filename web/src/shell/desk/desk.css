@@ -30,6 +30,8 @@
 .desk-mate:is([data-light="lit"],.is-hl,.is-open,:focus-visible){color:var(--ink)}
 .desk-mate[data-light="boss"]{color:var(--ink-2)}
 .desk-mate:is([data-light="lit"],[data-light="boss"],.is-hl,.is-open,:focus-visible)>.desk-face{filter:none}
+/* a lit face is ringed, so lit still shows when names are hidden (under 1280) and faces are grey or alike */
+.desk-mate[data-light="lit"]>.desk-face>.av{box-shadow:0 0 0 2px var(--ground),0 0 0 3.5px var(--ink)}
 .desk-mate.is-team{cursor:default}
 button.desk-mate.is-team{cursor:pointer}
 /* the team an old link names (`?team=`) */
