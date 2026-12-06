@@ -13,7 +13,7 @@ import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { countText, inboxQuery, refreshInbox, type InboxItem, type Section } from './queries';
 import { RulesSheet } from './RulesSheet';
-import { markRead, snooze, snoozeTimes, type Triage } from './triage';
+import { leftCount, markRead, pendingKey, snooze, snoozeTimes, visible, type Pending, type Triage } from './triage';
 import './inbox.css';
 
 type Mode = 'deck' | 'list';
@@ -43,26 +43,28 @@ export function InboxPage() {
   const [refreshing, setRefreshing] = useState(false);
   const read = useInfiniteQuery(inboxQuery('all', section));
   const first = read.data?.pages[0];
-  // Triaged here and not yet gone from the server's list: out of view until Undo puts one back.
-  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
+  const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
   const [at, setAt] = useState<string | null>(null);
-  const items = useMemo(() => (read.data?.pages.flatMap((p) => p.items) ?? []).filter((i) => !gone.has(i.item_ref)), [read.data, gone]);
+  const loaded = useMemo(() => read.data?.pages.flatMap((p) => p.items) ?? [], [read.data]);
+  const items = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
   const current = items.find((i) => i.item_ref === at) ?? items[0];
   const commits = useCommits();
   const triage: Triage = {
     commits,
-    leave: (item) => {
+    hold: (item, kind) => {
       const next = items[items.indexOf(item) + 1];
-      setGone((g) => new Set(g).add(item.item_ref));
-      setAt(next?.item_ref ?? null);
+      setPending((m) => new Map(m).set(pendingKey(item), kind));
+      if (!(section === 'snoozed' && kind === 'snooze')) setAt(next?.item_ref ?? null);
     },
-    back: (item) => {
-      setGone((g) => {
-        const n = new Set(g);
-        n.delete(item.item_ref);
+    release: (item, focus = false) => {
+      setPending((m) => {
+        if (!m.has(pendingKey(item))) return m;
+        const n = new Map(m);
+        n.delete(pendingKey(item));
         return n;
       });
-      setAt(item.item_ref);
+      if (focus) setAt(item.item_ref);
     },
   };
   const step = (by: 1 | -1) => {
@@ -104,7 +106,7 @@ export function InboxPage() {
   }, []);
 
   const counts = first?.counts;
-  const left = Math.max(0, (counts?.main ?? 0) - (section === 'main' ? gone.size : 0));
+  const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   return (
     <main className="pane page ibx" aria-labelledby="ibx-h">

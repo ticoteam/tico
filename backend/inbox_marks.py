@@ -5,7 +5,7 @@ the item is the version they were made on (`at_version`): a new message, a new a
 puts the item in the Inbox's main list whatever a rule or a model would hide. Nothing else of an item is kept: the
 items are read from the tasks, the threads and the mail each time.
 
-    PUT /api/v2/inbox/marks  {item_ref, state?, until?, expected_version?, pinned?}
+    PUT /api/v2/inbox/marks  {item_ref, state?, until?, expected_version?, pinned?, read_marks?}
 
 Only the person, for themselves, or their own Assistant acting for them (ask_snoozes.person); who made the mark (`by`)
 comes from the signed-in principal alone. The item's lane is the server's (`resolve`: the item is looked up where it
@@ -13,6 +13,8 @@ lives, never read off its ref), and it must be one the person may read now, chec
 only on the version the caller saw (`expected_version`, 409 when it moved). Done is for a thread alone (an open @ there
 stays open until the person replies, so Done is how it leaves); a task's ask is answered, never Done, and mail is read
 or archived in Gmail, so both refuse it (422). A Needs-you ask's snooze is backend/ask_snoozes.py's, the same row.
+A thread's Mark read is one write: `read_marks` reads each of its threads up to the message the person was shown, with
+its Done in the same transaction, so a 409 leaves both undone and a reply that came after stays unread.
 
 `collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended, whose version moved on, or
 whose thread closed over GONE_DAYS ago. A current Done on a thread that still mentions the person always stays.
@@ -75,12 +77,14 @@ def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinn
     """Set the row's state (`state` given: None clears it) and pin (`pinned` given); a row left holding nothing goes."""
     now = H.now()
     row = c.execute("SELECT * FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref)).fetchone()
-    current = dict(row) if row else {"state": None, "until": None, "at_version": None, "pinned": 0}
+    current = dict(row) if row else {"state": None, "until": None, "at_version": None, "state_at": None, "pinned": 0}
     if state is not ...:
-        current["state"], current["until"], current["at_version"] = (
-            state,
-            until if state == "snoozed" else None,
-            (version if state else None),
+        # When the state was set; a pin alone keeps it (Needs you's early wake reads it, backend/waiting_on.py).
+        current.update(
+            state=state,
+            until=until if state == "snoozed" else None,
+            at_version=version if state else None,
+            state_at=now if state else None,
         )
     if pinned is not ...:
         current["pinned"] = 1 if pinned else 0
@@ -88,13 +92,28 @@ def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinn
         c.execute("DELETE FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref))
         return None
     c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, pinned, by, created_at, updated_at) "
-        "VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE SET "
-        "state=excluded.state, until=excluded.until, at_version=excluded.at_version, pinned=excluded.pinned, "
-        "by=excluded.by, updated_at=excluded.updated_at",
-        (person, item_ref, current["state"], current["until"], current["at_version"], current["pinned"], by, now, now),
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
+        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE "
+        "SET state=excluded.state, until=excluded.until, at_version=excluded.at_version, state_at=excluded.state_at, "
+        "pinned=excluded.pinned, by=excluded.by, updated_at=excluded.updated_at",
+        (
+            person,
+            item_ref,
+            *(current[k] for k in ("state", "until", "at_version", "state_at", "pinned")),
+            by,
+            now,
+            now,
+        ),
     )
     return current
+
+
+class ReadTo(Contract):
+    thread_id: str = Field(min_length=1, max_length=200)
+    seq: int = Field(ge=0)
+
+
+READ_MARKS_MAX = 20
 
 
 class InboxMark(Contract):
@@ -105,6 +124,9 @@ class InboxMark(Contract):
     until: str | None = Field(default=None, max_length=40)
     expected_version: str | None = Field(default=None, max_length=300)
     pinned: bool | None = None
+    # A thread's Mark read: each of its threads read up to the message shown (never to now: a reply that came after the
+    # person looked stays unread), in the same write as its Done.
+    read_marks: list[ReadTo] | None = Field(default=None, max_length=READ_MARKS_MAX)
 
 
 def put(c, auth, who, body, mail_version=None):
@@ -113,11 +135,14 @@ def put(c, auth, who, body, mail_version=None):
     me = ask_snoozes.person(who)
     ref = body.item_ref.strip()
     lane, version = lane_of(c, auth, who, ref)
-    if lane == "mail":
-        version = mail_version
     setting = body.state is not None
     if setting and body.state == "done" and lane != "threads":
         raise Problem("done", NO_DONE, 422)
+    if lane == "mail":
+        # Any mark on mail, a pin or a clear too, is on a thread still unread in the person's inbox, read live (`inbox_mark`).
+        if mail_version is None:
+            raise Problem("not_found", "No such mail in your Inbox: it was read or archived", 404)
+        version = mail_version
     if setting:
         if version is None:
             raise Problem("not_found", "No such item in your Inbox", 404)
@@ -125,6 +150,8 @@ def put(c, auth, who, body, mail_version=None):
             raise Problem("version", "This item changed since you saw it; look again", 409, extra={"version": version})
     until = ask_snoozes.until_of(body.until) if body.state == "snoozed" else None
     by = ask_snoozes.by_of(who)
+    if body.read_marks:
+        _read_to(c, auth, who, lane, ref, body.read_marks)
     if lane == "tasks" and body.state == "snoozed":
         # A Needs-you ask's snooze, with Needs you's own checks (only an ask that waits on them, the kinds they snooze).
         found = ask_snoozes._ask(c, auth, who, ask_snoozes.ask_id_of(ref))
@@ -153,6 +180,22 @@ def put(c, auth, who, body, mail_version=None):
         "pinned": bool((row or {}).get("pinned")),
         "item_version": version,
     }
+
+
+def _read_to(c, auth, who, lane, ref, read_marks):
+    """Read each of a thread item's threads up to the seq the person was shown: only its root and the threads under it,
+    each one they may read (threads.mark_read: 404 otherwise, and the mark never moves back)."""
+    from . import threads
+
+    if lane != "threads":
+        raise Problem("read_marks", "read_marks are for a thread's own messages", 422)
+    root = ref.partition(":")[2]
+    v = threads.viewer(auth, who)
+    for mark in read_marks:
+        row = threads.thread_row(c, mark.thread_id)
+        if row is None or (row["id"] != root and row.get("root_id") != root):
+            raise Problem("read_marks", "A read mark names a thread outside this item", 422)
+        threads.mark_read(c, v, mark.thread_id, mark.seq)
 
 
 def collect(c, person=None):
@@ -186,6 +229,25 @@ def collect(c, person=None):
     return gone
 
 
+def _live_mail_version(store, who, ref, *, fresh):
+    """A mail thread's version (its newest unread message id) as Gmail has it now, or None when it is no longer unread in
+    the person's inbox. Gmail is read before the write, never inside it: from the kept read when the thread is in it and
+    `fresh` is not asked (a snooze, whose version check catches a change), else live (a pin or a clear holds no version,
+    so only a live read proves the thread is still there)."""
+    from . import channel_hooks
+
+    demo = bool(store.settings.demo)
+    for refresh in (True,) if fresh else (False, True):
+        with store.read() as c:
+            found = channel_hooks.mail().inbox_mail(c, who, demo=demo, refresh=refresh)
+        if found.get("status") not in ("ok", "unconfigured"):
+            raise Problem("mail_unavailable", "Gmail did not answer: try again", 503, retryable=True)
+        version = next((t["item_version"] for t in found.get("threads", []) if t["item_ref"] == ref), None)
+        if version is not None:
+            return version
+    return None
+
+
 router = api_routing.router()
 
 
@@ -201,8 +263,6 @@ router = api_routing.router()
     ),
 )
 def inbox_mark(request: Request, body: InboxMark, deps: Injected) -> dict[str, Any]:
-    from . import channel_hooks
-
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
@@ -211,11 +271,8 @@ def inbox_mark(request: Request, body: InboxMark, deps: Injected) -> dict[str, A
         ask_snoozes.until_of(body.until)  # a bad date is refused before anything is read
     mail_version = None
     ref = body.item_ref.strip()
-    if ref.startswith("mail:") and body.state is not None:
-        # Gmail is read before the write, never inside it: the mail's version as it is now.
-        with store.read() as c:
-            found = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo))
-        mail_version = next((t["item_version"] for t in found.get("threads", []) if t["item_ref"] == ref), None)
+    if ref.startswith("mail:"):
+        mail_version = _live_mail_version(store, who, ref, fresh=body.state is None)
 
     def run(c: Any) -> dict[str, Any]:
         return put(c, auth, who, body, mail_version)

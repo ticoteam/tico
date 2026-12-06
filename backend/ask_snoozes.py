@@ -227,11 +227,11 @@ def mark(c: Any, me: str, item_ref: str, by: str, until: str, version: str) -> N
     """Snooze `item_ref` for `me` until `until`, held at `version`: a row of their Inbox marks, its pin kept."""
     now = H.now()
     c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, pinned, by, created_at, updated_at) "
-        "VALUES (lower(hex(randomblob(16))),?,?,'snoozed',?,?,0,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE "
-        "SET state='snoozed', until=excluded.until, at_version=excluded.at_version, by=excluded.by, "
-        "updated_at=excluded.updated_at",
-        (me, item_ref, until, version, by, now, now),
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
+        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,'snoozed',?,?,?,0,?,?,?) ON CONFLICT(person_id, item_ref) "
+        "DO UPDATE SET state='snoozed', until=excluded.until, at_version=excluded.at_version, "
+        "state_at=excluded.state_at, by=excluded.by, updated_at=excluded.updated_at",
+        (me, item_ref, until, version, now, by, now, now),
     )
 
 
@@ -241,7 +241,7 @@ def unmark(c: Any, me: str, item_ref: str) -> None:
         "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0 AND state='snoozed'", (me, item_ref)
     )
     c.execute(
-        "UPDATE inbox_marks SET state=NULL, until=NULL, at_version=NULL, updated_at=? "
+        "UPDATE inbox_marks SET state=NULL, until=NULL, at_version=NULL, state_at=NULL, updated_at=? "
         "WHERE person_id=? AND item_ref=? AND state='snoozed'",
         (H.now(), me, item_ref),
     )

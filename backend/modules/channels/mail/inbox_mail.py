@@ -30,18 +30,28 @@ DEMO_MAILBOX = "demo"
 
 _LOCK = threading.Lock()
 _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at, monotonic; its threads)
+# Mailbox address -> how many times its kept read was dropped. A read of Gmail keeps its answer only when no drop came
+# while it was out: Gmail is read outside the lock, and an organize that lands meanwhile must not be undone by it.
+_GEN: dict[str, int] = {}
+
+
+def _key(address):
+    return str(address or "").strip().lower()
 
 
 def invalidate(address):
-    """Drop the kept read of this mailbox: the next Inbox reads Gmail again."""
+    """Drop the kept read of this mailbox, and any read of Gmail still out: the next Inbox reads Gmail again."""
+    key = _key(address)
     with _LOCK:
-        _CACHE.pop(str(address or "").strip().lower(), None)
+        _CACHE.pop(key, None)
+        _GEN[key] = _GEN.get(key, 0) + 1
 
 
 def clear():
     """Drop every kept read (tests)."""
     with _LOCK:
         _CACHE.clear()
+        _GEN.clear()
 
 
 def own_mailbox(c, who):
@@ -126,11 +136,12 @@ def lane(c, who, *, demo=False, refresh=False):
     box = own_mailbox(c, who)
     if box is None or not gmail_watch.watched(c, box["address"]):
         return {"status": "unconfigured", "mailbox": None, "threads": []}
-    address = box["address"]
+    address = _key(box["address"])
     if refresh:
         invalidate(address)
     with _LOCK:
         kept = _CACHE.get(address)
+        gen = _GEN.get(address, 0)
     if kept is not None and time.monotonic() - kept[0] < TTL:
         return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in kept[1]]}
     try:
@@ -144,7 +155,8 @@ def lane(c, who, *, demo=False, refresh=False):
         return {"status": "unavailable", "mailbox": address, "threads": []}
     threads = group(box["id"], address, messages, _owner_label(c, address) if messages else "")
     with _LOCK:
-        _CACHE[address] = (time.monotonic(), threads)
+        if _GEN.get(address, 0) == gen:
+            _CACHE[address] = (time.monotonic(), threads)
     return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in threads]}
 
 

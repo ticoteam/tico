@@ -226,7 +226,8 @@ class Mail(Protocol):
         ...
 
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
-        """Personal mail's words reached `who`: an Assistant turn is tainted as a personal mailbox read taints it."""
+        """Personal mail's words reached `who` (`mailbox` was personal when read): an Assistant turn is tainted, without
+        reading the mailbox's kind again."""
         ...
 
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:

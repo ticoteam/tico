@@ -21,6 +21,7 @@ own Assistant: personal mail's senders and subjects taint an Assistant turn that
 
 import base64
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -31,7 +32,7 @@ from . import api_routing
 from . import ask_snoozes
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .deps import Injected
 from .models import Contract
 from .store import H, Problem
@@ -69,10 +70,19 @@ def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]
 
 
 def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
+    """The writes held for the person, each with where it is reviewed (`href`): the thread it would land in when they
+    read it, else its task, else the company's rules, where holds are listed."""
     from . import thread_attention, threads
 
     v = threads.viewer(auth, who)
-    return [dict(h) for h in thread_attention._holds(c, v, HOLDS_SHOWN)]
+    out = []
+    for h in thread_attention._holds(c, v, HOLDS_SHOWN):
+        row = c.execute("SELECT task_id FROM org_rule_holds WHERE id=?", (h["id"],)).fetchone()
+        place = thread_attention._held_thread(c, v, h["id"])
+        task = row["task_id"] if row else None
+        href = f"/threads/{place}" if place else f"/task/{task}" if task else "/company/rules"
+        out.append({**dict(h), "href": href})
+    return out
 
 
 HOLD_LINES = {
@@ -124,6 +134,7 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "due_at": "",
                 "snoozable": False,
                 "snoozed_until": None,
+                "href": h["href"],
                 "_tasks": [],
             }
         )
@@ -174,11 +185,23 @@ def build(
 
     me = str(who.actor)
     out = Built()
+    held = inbox_marks.marks(c, me)
+    now = _now()
+
+    def marked(root: str, version: str, mention: bool) -> str | None:
+        """The section the person's mark puts a thread root in now, when it takes it out of the main list."""
+        mark = _mark(held.get("thread:" + root))
+        if mark is None:
+            return None
+        item = rank_.Item("thread:" + root, "threads", "", version, open_mention=mention)
+        found = rank_.section(item, mark, now)
+        return found if found in ("done", "snoozed") else None
+
     cards: list[dict[str, Any]] = []
     if lane in ("all", "tasks"):
         cards += tasks_lane(c, auth, who, count_only=count_only)
     if lane in ("all", "threads"):
-        found, out.partial = inbox_threads.items(c, auth, who)
+        found, out.partial = inbox_threads.items(c, auth, who, marked)
         cards += found
     if lane in ("all", "mail"):
         mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=refresh)
@@ -197,13 +220,11 @@ def build(
                     "direct": False,
                 }
             )
-    held = inbox_marks.marks(c, me)
     holding = (
         {}
         if count_only
         else stage_order.blocking(c, auth, who, {cd["item_ref"]: cd["_tasks"] for cd in cards if cd.get("_tasks")})
     )
-    now = _now()
     pairs: list[tuple[rank_.Item, rank_.Mark | None]] = []
     by_ref: dict[str, dict[str, Any]] = {}
     for cd in cards:
@@ -252,21 +273,44 @@ def counts(built: Built) -> dict[str, Any]:
     }
 
 
-def _cursor(offset: int) -> str:
-    return base64.urlsafe_b64encode(json.dumps([offset]).encode()).decode().rstrip("=")
+CURSOR_VERSION = "v1"
+CURSOR_MAX = 1024
 
 
-def _offset(cursor: str | None) -> int:
+def _cursor(r: rank_.Ranked) -> str:
+    """The cursor after `r`: its place in the order (rank_.order_key), so a page goes on after the last item shown
+    whatever came or went before it since."""
+    found = [CURSOR_VERSION, r.score, r.item.created_at, r.item.item_ref]
+    return base64.urlsafe_b64encode(json.dumps(found).encode()).decode().rstrip("=")
+
+
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN and Infinity are no score
+
+
+def _after(cursor: str | None) -> tuple[float, datetime, str] | None:
+    """The order key a cursor goes on after, or None for the first page; 400 for anything that is not one of ours."""
     if not cursor:
-        return 0
+        return None
+    bad = Problem("cursor", "Unknown cursor", 400)
+    if len(cursor) > CURSOR_MAX:
+        raise bad
     try:
-        found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        offset = int(found[0])
-    except (ValueError, TypeError, IndexError, KeyError):
-        raise Problem("cursor", "Unknown cursor", 422) from None
-    if offset < 0:
-        raise Problem("cursor", "Unknown cursor", 422)
-    return offset
+        found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)), parse_constant=_refuse_constant)
+    except (ValueError, TypeError, RecursionError):
+        raise bad from None
+    if not isinstance(found, list) or len(found) != 4 or found[0] != CURSOR_VERSION:
+        raise bad
+    _version, score, created_at, item_ref = found
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise bad
+    try:
+        score = float(score)
+    except OverflowError:
+        raise bad from None
+    if not math.isfinite(score) or not isinstance(created_at, str) or not isinstance(item_ref, str):
+        raise bad
+    return rank_.order_key(score, created_at, item_ref)
 
 
 def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
@@ -281,9 +325,14 @@ def page(c: Any, built: Built, person: str, section: str, cursor: str | None, li
     """One page of `section`, at most `limit` items and PAGE_BYTES, and the cursor on."""
     from . import inbox_marks
 
-    rows = [(cd, r) for cd, r in built.ranked if r.section == section]
-    start = _offset(cursor)
-    shown = rows[start : start + limit]
+    after = _after(cursor)
+    rows = [
+        (cd, r)
+        for cd, r in built.ranked
+        if r.section == section
+        and (after is None or rank_.order_key(r.score, r.item.created_at, r.item.item_ref) > after)
+    ]
+    shown = rows[:limit]
     pins = inbox_marks.marks(c, person, [cd["item_ref"] for cd, _r in shown])
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
@@ -293,8 +342,8 @@ def page(c: Any, built: Built, person: str, section: str, cursor: str | None, li
         if budget < 0 and items:
             break
         items.append(item)
-    end = start + len(items)
-    return {"items": items, "next_cursor": _cursor(end) if end < len(rows) else None}
+    last = shown[len(items) - 1][1] if items else None
+    return {"items": items, "next_cursor": _cursor(last) if last is not None and len(items) < len(rows) else None}
 
 
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
@@ -327,6 +376,7 @@ router = api_routing.router()
         "its lane, section, score and version, in the Inbox's order, paged by `cursor`, with every section's count, your Inbox "
         "Rules and `mail_status`. `refresh` reads your mail from Gmail again. Only you, or your own Assistant",
         answers.Inbox,
+        responses={"400": error("cursor: not a cursor this list gave")},
     ),
 )
 def get_inbox(
@@ -352,6 +402,8 @@ def get_inbox(
         built = build(c, auth, who, store, lane=lane, refresh=refresh)
         shown = page(c, built, me, section, cursor, size)
         rules = rules_of(c, me)
+    # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
+    # by now.
     mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
     if mail_shown and built.mailbox and not store.settings.demo:
         channel_hooks.mail().taint_personal_read(store, who, built.mailbox)
@@ -416,7 +468,9 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
             (me, RULES_PREF, value, H.now()),
         )
-        H.event(c, ask_snoozes.by_of(who), "inbox.rules", me, {"rules": text, "previous_rules": before})
+        # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
+        # changed, never what they say.
+        H.event(c, ask_snoozes.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
         return {"rules": text, "previous_rules": before, "can_revert": True}
 
     return deps.mutate(request, body, run)

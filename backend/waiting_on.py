@@ -1533,7 +1533,8 @@ class _Everyone:
 # while its time is to come: who, the item (`ask:<visit>:<requirement>` for an ask on a task, the Needs-you id for any
 # other row), the version the snooze saw (`<asked_at>|<ask_version>`), and until when. An ask on a task ends early once
 # the bot that asked writes on the task's thread after it: Flow snoozes a bot's question when the person replies in the
-# chat, and the bot's answer brings it back. A thread's or a mail's mark is the Inbox's own, never an ask.
+# chat, and the bot's answer brings it back: the bot's message is read against when the snooze was set (`state_at`),
+# which a pin alone never moves. A thread's or a mail's mark is the Inbox's own, never an ask.
 _ASK_VISIT = "substr(s.item_ref, 5, instr(substr(s.item_ref, 5), ':') - 1)"
 _ASK_REQUIREMENT = "substr(s.item_ref, 5 + instr(substr(s.item_ref, 5), ':'))"
 _ASK_SNOOZES = (
@@ -1542,7 +1543,7 @@ _ASK_SNOOZES = (
     "AND NOT (item_ref LIKE 'ask:%' AND EXISTS (SELECT 1 FROM requirements r "
     f"JOIN visits v ON v.id = {_ASK_VISIT} JOIN tasks t ON t.id = v.task_id "
     "JOIN messages m ON m.conversation_id = t.conversation_id AND m.sender_id = r.added_by_id "
-    f"WHERE r.id = {_ASK_REQUIREMENT} AND r.added_by_id LIKE 'bot:%' AND m.created_at > s.updated_at))"
+    f"WHERE r.id = {_ASK_REQUIREMENT} AND r.added_by_id LIKE 'bot:%' AND m.created_at > s.state_at))"
 )
 
 

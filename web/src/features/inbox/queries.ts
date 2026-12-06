@@ -50,33 +50,33 @@ export async function refreshInbox(lane: Lane, section: Section) {
   await queryClient.invalidateQueries({ queryKey: inboxKeys.root });
 }
 
-/** Mark one of the person's own items: snooze, Done (a thread), clear, pin. */
-export async function markItem(body: InboxMark) {
-  try {
-    return await operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId() });
-  } finally {
-    void queryClient.invalidateQueries({ queryKey: inboxKeys.root });
-  }
+/** How a triage write goes: `keepalive` lets it outlive the page (sent as the tab hides or closes). */
+export interface SendOptions {
+  keepalive?: boolean;
+}
+
+/** Read the Inbox again; resolves once the fresh read is in, so a card held out of view is let go only then. */
+export const rereadInbox = () => queryClient.invalidateQueries({ queryKey: inboxKeys.root });
+
+/** Mark one of the person's own items: snooze, Done (a thread, with its read marks in the same write), clear, pin. */
+export function markItem(body: InboxMark, opts: SendOptions = {}) {
+  return operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId(), ...opts });
 }
 
 export async function saveRules(rules: string): Promise<InboxRules> {
   try {
     return await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
   } finally {
-    void queryClient.invalidateQueries({ queryKey: inboxKeys.root });
+    void rereadInbox();
   }
 }
 
-/** The mail lane's Gmail actions, on the thread's unread letters (POST /api/v2/mail/messages/organize). */
-export function organizeMail(item: InboxItem, action: 'mark_read' | 'archive' | 'mark_unread') {
+/** The mail lane's Gmail change, on the thread's unread letters shown (POST /api/v2/mail/messages/organize): one call,
+    so read and archived never land one without the other. */
+export function organizeMail(item: InboxItem, action: 'mark_read' | 'read_and_archive', opts: SendOptions = {}) {
   const ids = item.msg_ids ?? [];
   if (!item.mailbox || !ids.length) return Promise.resolve(null);
-  return operation('POST /api/v2/mail/messages/organize', { body: { mailbox: item.mailbox, action, ids } }, { idempotencyKey: newId() });
-}
-
-/** Read every message of a thread (POST /api/v2/threads/{id}/read-all). */
-export function readThread(id: string) {
-  return operation('POST /api/v2/threads/{thread_id}/read-all', { path: { thread_id: id }, body: {} }, { idempotencyKey: newId() });
+  return operation('POST /api/v2/mail/messages/organize', { body: { mailbox: item.mailbox, action, ids } }, { idempotencyKey: newId(), ...opts });
 }
 
 /** The item changed since the person saw it (409 `version`): the Inbox is read again, and nothing was marked. */

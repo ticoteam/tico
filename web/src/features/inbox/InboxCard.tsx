@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Conversation, MessageBones } from '@/conversation';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data/directory';
 import { QuestionCard } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
 import { letterQuery, replyMail, senderName } from '@/features/threads/routing';
@@ -20,7 +20,7 @@ const LANE: Record<InboxItem['lane'], string> = { tasks: 'Tasks', threads: 'Thre
 
 /** Who it is from: a teammate by their directory name, a mail sender by their From line. */
 function From({ item }: { item: InboxItem }) {
-  const actor = useActor(item.lane === 'mail' ? null : item.sender);
+  const actor = useActorIdentity(item.lane === 'mail' ? null : item.sender);
   const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : actor?.name ?? item.sender ?? '';
   if (!name) return null;
   return (

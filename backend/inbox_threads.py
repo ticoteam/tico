@@ -6,8 +6,11 @@ on a task's own thread (open_mentions.ON_TASK_THREADS), which the walk does not 
 way it came in. Every message passes the thread and per-message check before its root is listed.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
-the next message. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN mentions, the
-CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS on task threads) and the lane may hold more.
+the next message. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`)
+until CATCH_UP_SHOWN others are found, so a hundred Done threads never hide the next one that needs them. `partial`
+says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN mentions, the CATCH_UP_SHOWN items a count shows,
+or TASK_MENTIONS on task threads) and the lane may hold more. Each item's `line` is the newest message of its root the
+person may read, its first line clipped, or "".
 """
 
 import json
@@ -17,6 +20,8 @@ from . import thread_rail as R
 from . import threads as T
 
 TASK_MENTIONS = 200  # open mentions on task threads read for one Inbox
+LINE_MAX = 240
+LINE_TRIES = 3  # newest messages of a root read for its line: the first the person may read is it
 
 
 def viewer(auth, who):
@@ -34,13 +39,35 @@ def versions(c, roots):
     return {str(r[0]): str(int(r[1] or 0)) for r in rows}
 
 
-def _card(c, v, row, activity, mention, new_count):
+def _lines(c, v, roots):
+    """{root id: the first line of its newest message the reader may read, clipped}."""
+    rows = []
+    for rid in roots:
+        rows += [
+            dict(r)
+            for r in c.execute(
+                f"SELECT m.id, m.conversation_id, m.body, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
+                "AND m.deleted_at IS NULL AND m.superseded_at IS NULL ORDER BY m.seq DESC LIMIT ?",
+                (rid, LINE_TRIES),
+            )
+        ]
+    out = {}
+    for m in R._readable_rows(c, v, rows, {}):
+        if m["conversation_id"] in out:
+            continue
+        first = next((part.strip() for part in str(m["body"] or "").splitlines() if part.strip()), "")
+        out[m["conversation_id"]] = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
+    return out
+
+
+def _card(c, v, row, activity, mention, new_count, line=""):
     return {
         "item_ref": "thread:" + row["id"],
         "lane": "threads",
         "kind": "thread",
         "thread_id": row["id"],
         "title": str(T.shown_name(c, v, row) or "")[:200],
+        "line": line,
         "audience": T.audience_of(row),
         "task_id": row.get("task_id"),
         "created_at": row.get("last_message_at") or row.get("updated_at") or row.get("created_at") or "",
@@ -67,22 +94,38 @@ def _task_mentions(c, v, me, roots):
     return found, capped, {str(r["root"]) for r in readable}
 
 
-def items(c, auth, who):
-    """(the lane's items, newest activity first as the walk orders them; whether it is partial)."""
+def items(c, auth, who, marked=None):
+    """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root, version,
+    mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a snoozed one
+    listed for the Snoozed section; neither counts toward the CATCH_UP_SHOWN the walk stops at."""
     v = R._viewer(viewer(auth, who))
     stats = {}
     flags = R._flags(c, v, include_held=False, stats=stats)
-    found = R._first(R._walk(c, v, flags, include_held=False), R.CATCH_UP_SHOWN)
-    partial = bool(stats.get("capped")) or len(found) >= R.CATCH_UP_SHOWN
-    partial = partial or bool(found and int(found[-1]["scanned"]) >= R.CATCH_UP_SCAN)
-    roots = {it["row"]["id"]: it for it in found}
-    extra, capped, mentioned = _task_mentions(c, v, str(who.actor), roots)
+    task_mentions, capped, mentioned = _task_mentions(c, v, str(who.actor), set())
+    found, snoozed, scanned = [], [], 0
+    for it in R._walk(c, v, flags, include_held=False):
+        scanned = int(it["scanned"])
+        rid = it["row"]["id"]
+        it["mention"] = bool(it["mention"]) or rid in mentioned
+        section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
+        if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
+            snoozed.append(it)
+        if section:
+            continue
+        found.append(it)
+        if len(found) >= R.CATCH_UP_SHOWN:
+            break
+    partial = bool(stats.get("capped")) or len(found) >= R.CATCH_UP_SHOWN or scanned >= R.CATCH_UP_SCAN
+    walked = found + snoozed
+    roots = {it["row"]["id"] for it in walked}
+    extra = {rid: row for rid, row in task_mentions.items() if rid not in roots and row}
+    lines = _lines(c, v, [*roots, *extra])
     out = [
-        _card(c, v, it["row"], it["activity"], it["mention"] or it["row"]["id"] in mentioned, it["new_count"])
-        for it in found
+        _card(c, v, it["row"], it["activity"], it["mention"], it["new_count"], lines.get(it["row"]["id"], ""))
+        for it in walked
     ]
     activity = versions(c, list(extra))
-    out += [_card(c, v, row, activity.get(rid, "0"), True, 1) for rid, row in extra.items() if row]
+    out += [_card(c, v, row, activity.get(rid, "0"), True, 1, lines.get(rid, "")) for rid, row in extra.items()]
     return out, partial or capped
 
 

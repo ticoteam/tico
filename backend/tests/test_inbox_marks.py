@@ -43,13 +43,14 @@ def test_the_migration_moves_every_snooze_under_the_inboxs_ref_and_drops_the_old
     )
     MIGRATION.up(conn)
     moved = conn.execute(
-        "SELECT person_id, item_ref, state, until, at_version, pinned, by FROM inbox_marks ORDER BY item_ref"
+        "SELECT person_id, item_ref, state, until, at_version, state_at, pinned, by FROM inbox_marks ORDER BY item_ref"
     ).fetchall()
+    # state_at is when it was snoozed (the old row's updated_at): Needs you's early wake reads it
     assert moved == [
-        ("human:ben", "ask:v1:r1", "snoozed", LATER, f"{NOW}|hash-1", 0, "human:ben"),
-        ("human:ana", "goal:proposal:p1", "snoozed", LATER, f"{NOW}|{NOW}", 0, "human:ana"),
-        ("human:ben", "qmark:mark-1", "snoozed", LATER, f"{NOW}|", 0, "human:ben"),
-        ("human:ana", "tico_ok:card-1", "snoozed", LATER, f"{NOW}|card-1", 0, "human:ana"),
+        ("human:ben", "ask:v1:r1", "snoozed", LATER, f"{NOW}|hash-1", NOW, 0, "human:ben"),
+        ("human:ana", "goal:proposal:p1", "snoozed", LATER, f"{NOW}|{NOW}", NOW, 0, "human:ana"),
+        ("human:ben", "qmark:mark-1", "snoozed", LATER, f"{NOW}|", NOW, 0, "human:ben"),
+        ("human:ana", "tico_ok:card-1", "snoozed", LATER, f"{NOW}|card-1", NOW, 0, "human:ana"),
     ]
     assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='ask_snoozes'").fetchone() is None
     MIGRATION.up(conn)
@@ -60,26 +61,30 @@ def test_the_table_refuses_a_state_without_its_fields():
     conn = sqlite3.connect(":memory:")
     MIGRATION.up(conn)
     insert = (
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, pinned, by, created_at, "
-        "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
+        "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
     )
     for bad in (
-        ("snoozed", None, "v"),
-        ("done", LATER, "v"),
-        ("done", None, None),
-        (None, None, "v"),
-        ("x", None, "v"),
+        ("snoozed", None, "v", NOW),
+        ("done", LATER, "v", NOW),
+        ("done", None, None, NOW),
+        (None, None, "v", None),
+        ("x", None, "v", NOW),
+        ("done", None, "v", None),  # a state with no time it was set
+        (None, None, None, NOW),
     ):
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(insert, ("id-" + str(bad), "human:ben", "thread:t", *bad, 0, "human:ben", NOW, NOW))
-    conn.execute(insert, ("ok", "human:ben", "thread:t", None, None, None, 1, "human:ben", NOW, NOW))  # a pin alone
+    conn.execute(
+        insert, ("ok", "human:ben", "thread:t", None, None, None, None, 1, "human:ben", NOW, NOW)
+    )  # a pin alone
 
 
 def _mark(c, ref, state=None, until=None, version=None, pinned=0, person="human:ben"):
     c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, pinned, by, created_at, "
-        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?)",
-        (person, ref, state, until, version, pinned, person, H.now(), H.now()),
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
+        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?)",
+        (person, ref, state, until, version, H.now() if state else None, pinned, person, H.now(), H.now()),
     )
 
 

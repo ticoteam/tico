@@ -4,24 +4,26 @@ import { closeToast, toast } from '@/kit/Toast';
 /** How long a triage stays undoable before it is sent. */
 export const UNDO_MS = 5000;
 
+/** How a waiting write is sent: `keepalive` when the page is going (fetch's keepalive outlives it). */
+export type Send = (opts: { keepalive: boolean }) => Promise<unknown>;
+
 interface Waiting {
   timer: ReturnType<typeof setTimeout>;
-  run: () => Promise<unknown>;
+  run: Send;
   toastId: string;
 }
 
 /**
  * Triage the Inbox sends late: the card leaves at once, and the write (read, archive, Done) goes only after UNDO_MS,
- * so Undo needs no server undo; it cancels a write that was never sent. Leaving the page, or the tab, sends what is
- * waiting at once (`flush`): a triage the person saw happen is never lost.
+ * so Undo needs no server undo; it cancels a write that was never sent. Each write is one request, so a page that goes
+ * mid-way never leaves half of it. Leaving the page sends what is waiting at once (`flush`); the tab hiding or closing
+ * sends it with keepalive, so the browser finishes it after the page is gone.
  */
 export class Commits {
   private waiting = new Map<string, Waiting>();
 
-  constructor(private readonly failed: (text: string) => void = (text) => void toast({ text, kind: 'failed' })) {}
-
   /** Wait to send `run` for the item `key`; Undo cancels it and calls `undo` (the card comes back). */
-  schedule(key: string, text: string, run: () => Promise<unknown>, undo: () => void, ms = UNDO_MS) {
+  schedule(key: string, text: string, run: Send, undo: () => void, ms = UNDO_MS) {
     this.send(key);
     const toastId = toast({
       text,
@@ -47,18 +49,18 @@ export class Commits {
     return true;
   }
 
-  /** Send what waits for `key` now. */
-  send(key: string) {
+  /** Send what waits for `key` now. Its own `run` says what went wrong: nothing is thrown here. */
+  send(key: string, keepalive = false) {
     const w = this.waiting.get(key);
     if (!w) return;
     clearTimeout(w.timer);
     this.waiting.delete(key);
-    w.run().catch(() => this.failed("Couldn't save that triage"));
+    void w.run({ keepalive }).catch(() => undefined);
   }
 
-  /** Send everything that waits, now. */
-  flush() {
-    for (const key of [...this.waiting.keys()]) this.send(key);
+  /** Send everything that waits, now (`keepalive` as the page goes). */
+  flush(keepalive = false) {
+    for (const key of [...this.waiting.keys()]) this.send(key, keepalive);
   }
 
   get size() {
@@ -66,16 +68,16 @@ export class Commits {
   }
 }
 
-/** One page's waiting triage, sent when the page unmounts, the tab hides for good or the window closes. */
+/** One page's waiting triage, sent when the page unmounts, and with keepalive when the tab hides for good or closes. */
 export function useCommits(): Commits {
   const [commits] = useState(() => new Commits());
   useEffect(() => {
-    const flush = () => commits.flush();
-    window.addEventListener('pagehide', flush);
-    window.addEventListener('beforeunload', flush);
+    const going = () => commits.flush(true);
+    window.addEventListener('pagehide', going);
+    window.addEventListener('beforeunload', going);
     return () => {
-      window.removeEventListener('pagehide', flush);
-      window.removeEventListener('beforeunload', flush);
+      window.removeEventListener('pagehide', going);
+      window.removeEventListener('beforeunload', going);
       commits.flush();
     };
   }, [commits]);

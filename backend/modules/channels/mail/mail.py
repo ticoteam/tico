@@ -44,6 +44,9 @@ ORGANIZE_ACTIONS = {
     "unarchive": (("INBOX",), (), "archive"),
     "mark_read": ((), ("UNREAD",), "mark_unread"),
     "mark_unread": (("UNREAD",), (), "mark_read"),
+    # Read and archived in one Gmail change (the Inbox's Mark read & archive): never one without the other.
+    "read_and_archive": ((), ("UNREAD", "INBOX"), "unread_and_unarchive"),
+    "unread_and_unarchive": (("INBOX", "UNREAD"), (), "read_and_archive"),
     "star": (("STARRED",), (), "unstar"),
     "unstar": ((), ("STARRED",), "star"),
     "important": (("IMPORTANT",), (), "not_important"),
@@ -185,10 +188,11 @@ def _taint_if_personal(store, who, addr, *, personal=None):
     visibility.taint_assistant_turn(store, who, source="personal_mail")
 
 
-def taint_if_personal(store, who, addr):
-    """Guard S1 for a read outside these routes (the Inbox's Mail lane): taints an Assistant turn that read a personal
-    mailbox's words, as the routes here do."""
-    _taint_if_personal(store, who, addr, personal=None)
+def taint_personal(store, who, addr):
+    """Guard S1 for a read outside these routes (the Inbox's Mail lane, which reads only a personal mailbox): taints an
+    Assistant turn that read its words. The mailbox was personal when it was read, so its kind is not read again: a
+    switch to shared since then must not skip the taint."""
+    _taint_if_personal(store, who, addr, personal=True)
 
 
 def epoch_bound(value, name):

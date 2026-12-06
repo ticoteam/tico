@@ -5,6 +5,7 @@ thread is in Threads; a snooze made in the Inbox is the Needs-you snooze (one st
 set only on the version the person saw; Done is refused off Threads; a pin outlives the snooze; counts stop at 99+; the
 Inbox Rules keep the text they replaced. Fictional people only: ana, ben, cara."""
 
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -76,6 +77,8 @@ def test_a_held_write_is_one_item_in_tasks_and_a_task_threads_mention_is_in_thre
     listed = inbox(api, "ana-test")["items"]
     found = [i["item_ref"] for i in listed]
     assert found.count("hold:" + hid) == 1
+    [hold] = [i for i in listed if i["item_ref"] == "hold:" + hid]
+    assert hold["href"] == "/threads/" + held_in, "Review opens the thread the write would land in"
     assert "thread:" + held_in not in found, "the held write is listed once, in Tasks"
     [mention] = [i for i in listed if i["item_ref"] == "thread:" + task["conversation_id"]]
     assert mention["lane"] == "threads" and mention["mention"] is True
@@ -177,10 +180,114 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
     reverted = put(api, "inbox/rules", {"rules": shown["previous_rules"]}, token="ben-test")
     assert reverted["rules"] == "Hide newsletters."
     assert inbox(api, "ana-test")["rules"] == "", "each person's own"
+    # The company's audit says the rules changed, never what they say (an owner reads events whole).
     with api.app.state.store.read() as c:
-        logged = c.execute("SELECT detail FROM events WHERE action='inbox.rules' ORDER BY created_at").fetchall()
-    assert [json.loads(r[0])["previous_rules"] for r in logged] == [
-        "",
-        "Hide newsletters.",
-        "Hide newsletters and receipts.",
+        logged = [r[0] for r in c.execute("SELECT detail FROM events WHERE action='inbox.rules' ORDER BY created_at")]
+    assert [json.loads(d) for d in logged] == [
+        {"changed": True, "length": len("Hide newsletters.")},
+        {"changed": True, "length": len("Hide newsletters and receipts.")},
+        {"changed": True, "length": len("Hide newsletters.")},
     ]
+    assert not [d for d in logged if "newsletters" in d]
+
+
+def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):
+    """The walk stops at the CATCH_UP_SHOWN roots that still need the person, never at the ones they marked Done: here
+    the cap is two, both Done, and the third thread is still listed. Each thread item has its newest message's line."""
+    from backend import thread_rail
+
+    monkeypatch.setattr(thread_rail, "CATCH_UP_SHOWN", 2)
+    made = [members_thread(api, members=(ANA, BEN), title=f"Lease {n}") for n in range(3)]
+    for n, tid in enumerate(made):
+        with api.app.state.store.transaction() as c:
+            threads.post(c, "human:cara", tid, f"@ben the lease, part {n}?\nDetails below.")
+    first = [i for i in inbox(api)["items"] if i["lane"] == "threads"]
+    assert len(first) == 2
+    assert {i["line"] for i in first} <= {f"@ben the lease, part {n}?" for n in range(3)}, (
+        "the newest message's first line"
+    )
+    for item in first:
+        done = {"item_ref": item["item_ref"], "state": "done", "expected_version": item["item_version"]}
+        put(api, "inbox/marks", done, token="ben-test")
+    [left] = set(made) - {i["thread_id"] for i in first}
+    shown = [i for i in inbox(api)["items"] if i["lane"] == "threads"]
+    assert [i["thread_id"] for i in shown] == [left]
+    assert shown[0]["line"].startswith("@ben the lease")
+
+
+def test_a_page_goes_on_after_its_last_item_whatever_left_before_it(api):
+    """The cursor is the last item's place in the order, not a count: an item that leaves page one (snoozed here)
+    neither skips nor repeats one on page two. A cursor that is not one of ours, a score past a float included, is 400."""
+    first, second = ask_ben(api), ask_ben(api, "OK the price?", "Price the launch")
+    page = inbox(api, limit=1)
+    assert [i["item_ref"] for i in page["items"]] == [first["item_ref"]]
+    snooze = {"item_ref": first["item_ref"], "state": "snoozed", "until": at(hours=1)}
+    put(api, "inbox/marks", {**snooze, "expected_version": first["item_version"]}, token="ben-test")
+    rest = inbox(api, limit=1, cursor=page["next_cursor"])
+    assert [i["item_ref"] for i in rest["items"]] == [second["item_ref"]] and rest["next_cursor"] is None
+
+    def cursor(text):
+        return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+    for bad in (
+        '["v1", 1e999, "", ""]',
+        '["v1", 1' + "0" * 400 + ', "", ""]',
+        '["v1", NaN, "", ""]',
+        "[0]",
+        "{",
+        '["v2", 1, "", ""]',
+    ):
+        got = api.get(f"/api/v2/inbox?cursor={cursor(bad)}", headers={"Authorization": "Bearer ben-test"})
+        assert got.status_code == 400 and got.json()["error"]["code"] == "cursor", bad
+
+
+def _last_seq(api, tid):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT last_seq FROM conversations WHERE id=?", (tid,)).fetchone()[0]
+
+
+def _read_seq(api, tid, actor=BEN):
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (tid, actor)
+        ).fetchone()
+    return row[0] if row else 0
+
+
+def test_mark_read_reads_to_what_was_shown_and_is_one_write_with_its_done(api):
+    """Mark read sends the seq the person was shown: a reply that came during the Undo window stays unread. With an open
+    @ it is one write with the Done: when the thread moved on, the Done is refused (409) and nothing is read either."""
+    plain = members_thread(api, members=(ANA, BEN), title="Plain")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, plain, "The lease is signed.")
+    [item] = [i for i in inbox(api)["items"] if i["item_ref"] == "thread:" + plain]
+    shown = _last_seq(api, plain)
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, plain, "One more thing about the deposit.")  # lands in the Undo window
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": item["item_ref"], "read_marks": [{"thread_id": plain, "seq": shown}]},
+        token="ben-test",
+    )
+    assert _read_seq(api, plain) == shown < _last_seq(api, plain)
+    assert item["item_ref"] in refs(api), "the reply is still new"
+
+    asked = members_thread(api, members=(ANA, BEN), title="Asked")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", asked, "@ben can you check the lease?")
+    [item] = [i for i in inbox(api)["items"] if i["item_ref"] == "thread:" + asked]
+    shown, before = _last_seq(api, asked), _read_seq(api, asked)
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", asked, "And the deposit?")
+    body = {
+        "item_ref": item["item_ref"],
+        "state": "done",
+        "expected_version": item["item_version"],
+        "read_marks": [{"thread_id": asked, "seq": shown}],
+    }
+    assert put(api, "inbox/marks", body, token="ben-test", expected=409)["error"]["code"] == "version"
+    assert _read_seq(api, asked) == before, "refused whole: nothing read"
+    other = members_thread(api, members=(ANA, BEN), title="Elsewhere")
+    stray = {**body, "expected_version": None, "state": None, "read_marks": [{"thread_id": other, "seq": 1}]}
+    assert put(api, "inbox/marks", stray, token="ben-test", expected=422)["error"]["code"] == "read_marks"

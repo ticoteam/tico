@@ -233,7 +233,7 @@ class Mail:
         _inbox_mail.invalidate(mailbox)
 
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
-        _mail.taint_if_personal(store, who, mailbox)
+        _mail.taint_personal(store, who, mailbox)
 
     def sent_to(self, c: Any, mailbox: str, address: str) -> bool:
         return bool(_mail_facts.sent_to(c, mailbox, address))

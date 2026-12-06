@@ -10,6 +10,8 @@ MAIL_ORGANIZE_ACTION = {
         "unarchive",
         "mark_read",
         "mark_unread",
+        "read_and_archive",
+        "unread_and_unarchive",
         "star",
         "unstar",
         "important",

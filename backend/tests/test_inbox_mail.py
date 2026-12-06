@@ -14,7 +14,7 @@ import pytest
 from backend import channel_hooks, gmail_live, gmail_watch
 from backend.modules.channels.mail import inbox_mail as M
 from backend.store import H, Problem
-from backend.tests.helpers.api import get
+from backend.tests.helpers.api import get, put
 
 BEN = "human:ben"
 
@@ -134,9 +134,13 @@ def test_organizing_hearing_new_mail_and_refresh_each_read_gmail_again(api, gmai
         assert len(gmail.urls) > asked
 
 
-def test_organize_drops_the_kept_read(api, gmail, monkeypatch):
+def test_organize_drops_the_kept_read_and_read_and_archive_is_one_gmail_change(api, gmail, monkeypatch):
+    """Mark read & archive is one Gmail change, never read without archived (or the reverse) when one of two fails."""
     mail_items(api)
-    monkeypatch.setattr(gmail_live, "organize", lambda *a, **k: None)
+    changes = []
+    monkeypatch.setattr(
+        gmail_live, "organize", lambda c, box, ids, add=(), remove=(): changes.append((ids, add, remove))
+    )
     monkeypatch.setattr(api.app.state.store.settings, "rehearsal", False, raising=False)
     from backend.modules.channels.mail import mail as mail_module
 
@@ -144,13 +148,53 @@ def test_organize_drops_the_kept_read(api, gmail, monkeypatch):
     monkeypatch.setattr(mail_module.google_tokens, "covered", lambda *a: True)
     r = api.post(
         "/api/v2/mail/messages/organize",
-        json={"mailbox": "ben@acme.example", "action": "mark_read", "ids": ["m1"]},
+        json={"mailbox": "ben@acme.example", "action": "read_and_archive", "ids": ["m1", "m2"]},
         headers={"Authorization": "Bearer ben-test", "Idempotency-Key": "k-1"},
     )
     assert r.status_code == 200, r.text
+    assert changes == [(["m1", "m2"], (), ("UNREAD", "INBOX"))]
+    assert r.json()["undo"]["action"] == "unread_and_unarchive"
     asked = len(gmail.urls)
     mail_items(api)
     assert len(gmail.urls) > asked
+
+
+def test_a_read_out_while_the_mailbox_changed_is_not_kept(api, gmail, monkeypatch):
+    """Gmail is read outside the lock: an organize (or new mail heard) that lands while the read is out drops it, so the
+    read from before the change is never kept for half an hour."""
+    real = gmail_live.inbox_unread
+    reads = []
+
+    def read_while_organized(c, address, limit):
+        found = real(c, address, limit)
+        reads.append(address)
+        if len(reads) == 1:
+            M.invalidate("ben@acme.example")  # mail.organize lands while this read is out
+        return found
+
+    monkeypatch.setattr(gmail_live, "inbox_unread", read_while_organized)
+    mail_items(api)
+    mail_items(api)
+    assert len(reads) == 2, "the read from before the organize was not kept"
+    mail_items(api)
+    assert len(reads) == 2, "a read with no change while it was out is kept"
+
+
+def test_a_mark_on_mail_is_on_a_thread_still_unread_in_the_inbox_read_live(api, gmail):
+    """A pin or a clear holds no version, so Gmail is read live to prove the thread is still unread in the inbox; read or
+    archived since, the mark is refused (404) and nothing is stored."""
+    [lease, _weekly] = mail_items(api)["items"]
+    asked = len(gmail.urls)
+    put(api, "inbox/marks", {"item_ref": lease["item_ref"], "pinned": True}, token="ben-test")
+    assert len(gmail.urls) > asked, "a pin reads Gmail live, not the kept read"
+    gmail.messages = [m for m in MESSAGES if m["thread"] != "t1"]  # read or archived in Gmail since
+    for body in ({"pinned": False}, {"clear_state": True}):
+        put(api, "inbox/marks", {"item_ref": lease["item_ref"], **body}, token="ben-test", expected=404)
+    snooze = {"item_ref": lease["item_ref"], "state": "snoozed", "until": H.shift(H.now(), days=1)}
+    put(api, "inbox/marks", {**snooze, "expected_version": "m2"}, token="ben-test", expected=404)
+    with api.app.state.store.read() as c:
+        kept = c.execute("SELECT pinned FROM inbox_marks WHERE item_ref=?", (lease["item_ref"],)).fetchall()
+    assert [tuple(r) for r in kept] == [(1,)], "only the pin made while it was there"
 
 
 @pytest.mark.parametrize(
@@ -178,6 +222,20 @@ def test_only_the_persons_own_personal_mailbox_is_read(api, monkeypatch):
     assert mail_items(api)["mail_status"] == "unconfigured"
     mailbox(api, "ana@acme.example", person="ana", mid="box-ana")
     assert mail_items(api)["mail_status"] == "unconfigured", "Ana's mailbox is not Ben's"
+
+
+def test_the_taint_never_reads_the_mailbox_kind_again(api, monkeypatch):
+    """The lane read the mailbox as personal: a switch to shared between that read and the taint must not skip it."""
+    from types import SimpleNamespace
+
+    from backend import visibility
+
+    mailbox(api, kind="shared", mid="box-now-shared")  # what the mailbox is by the time the taint is written
+    taints = []
+    monkeypatch.setattr(visibility, "taint_assistant_turn", lambda store, who, source: taints.append(source))
+    turn = SimpleNamespace(attempt_id="attempt-1", actor=BEN, via="assistant", role="human")
+    channel_hooks.mail().taint_personal_read(api.app.state.store, turn, "ben@acme.example")
+    assert taints == ["personal_mail"]
 
 
 def test_personal_mail_shown_taints_the_reader_turn(api, gmail, monkeypatch):

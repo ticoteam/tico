@@ -17,7 +17,7 @@ from backend.auth import Identity
 from backend.blobs import Blobs
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, post
+from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task
 
@@ -434,3 +434,27 @@ def test_a_snooze_ends_when_the_bot_that_asked_writes_on_the_task(api):
     with api.app.state.store.transaction() as c:
         H.task_comment(c, "bot:writer", task["id"], "Thanks. Is Friday the 14th or the 21st?")
     assert item in ids(api, "ben-test"), "the bot wrote back: the ask is in the person's Flow again"
+
+
+def test_pinning_an_ask_whose_snooze_ended_early_keeps_it_awake(api):
+    """The early end reads when the snooze was set, never when the row last changed: a pin made after the bot wrote back
+    leaves the ask in Needs you, where a pin that moved the snooze's time would hide it again."""
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "writer")
+        task = H.task_create(c, "bot:writer", "Draft the launch note", "Due Friday.", "bot:writer", lint=False)
+        asked = X.ok_ask(c, task["id"], "bot:writer", BEN, "OK Friday as the launch date?")
+    item = next(
+        i["id"]
+        for i in get(api, "needs-you", token="ben-test")["items"]
+        if i.get("requirement_id") == asked["requirement_id"]
+    )
+    post(api, "needs-you/snooze", {"id": item, "until": at(days=7)}, token="ben-test")
+    assert item not in ids(api, "ben-test")
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "bot:writer", task["id"], "Is Friday the 14th or the 21st?")
+    assert item in ids(api, "ben-test"), "the bot wrote back: awake"
+    put(api, "inbox/marks", {"item_ref": S.ref_of(item), "pinned": True}, token="ben-test")
+    assert item in ids(api, "ben-test"), "the pin leaves the snooze ended"
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT pinned, state FROM inbox_marks WHERE item_ref=?", (S.ref_of(item),)).fetchone()
+    assert tuple(row) == (1, "snoozed")

@@ -121,10 +121,14 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
     return "main"
 
 
+def order_key(score_: float, created_at: str, item_ref: str) -> tuple[float, datetime, str]:
+    """An item's place in the order: score high to low, then oldest first (no time: last), then by ref. A page's
+    cursor is this key of its last item (backend/inbox.py)."""
+    return (-score_, _moment(created_at) or datetime.max.replace(tzinfo=timezone.utc), item_ref)
+
+
 def rank(items: list[tuple[Item, Mark | None]], now: datetime) -> list[Ranked]:
     """Every item with its section and score, each section in its order (sections interleave: filter by `section`)."""
     out = [Ranked(item, section(item, mark, now), score(item, now)) for item, mark in items]
-    out.sort(key=lambda r: (r.item.item_ref,))
-    out.sort(key=lambda r: _moment(r.item.created_at) or datetime.max.replace(tzinfo=timezone.utc))
-    out.sort(key=lambda r: -r.score)
+    out.sort(key=lambda r: order_key(r.score, r.item.created_at, r.item.item_ref))
     return out
