@@ -368,20 +368,28 @@ def apply_approved(c, actor_, rid, change):
     apply(c, actor_, sender, receiver, change.per_day, via=f"approval:{rid}")
 
 
-def prune_stale(c, sender):
-    """Drop caps and task blocks whose receiver is no longer a manager above `sender` (e.g. after reparenting)."""
-    if not sender:
-        return
-    managers = set(above(c, sender))
-    for row in c.execute("SELECT receiver FROM task_caps WHERE sender=?", (sender,)).fetchall():
-        if row["receiver"] not in managers:
-            apply(c, H.TICO_ACTOR, sender, row["receiver"], None, via="reparent")
-    for row in c.execute(
-        "SELECT receiver_id FROM reach_lines WHERE sender_id=? AND task_blocked=1", (sender,)
-    ).fetchall():
-        receiver = row["receiver_id"]
-        if receiver.startswith(("bot:", "human:")) and receiver not in managers:
-            apply(c, H.TICO_ACTOR, sender, receiver, None, via="reparent")
+def prune_stale(c):
+    """Drop caps, task blocks, and pending cap proposals whose receiver is no longer a manager above the sender."""
+    from . import proposals, task_asks
+
+    above_cache = {}
+
+    def _managers(sender):
+        if sender not in above_cache:
+            above_cache[sender] = set(above(c, sender))
+        return above_cache[sender]
+
+    for row in c.execute("SELECT sender, receiver FROM task_caps").fetchall():
+        if row["receiver"] not in _managers(row["sender"]):
+            apply(c, H.TICO_ACTOR, row["sender"], row["receiver"], None, via="reparent")
+    for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1").fetchall():
+        snd, rcv = row["sender_id"], row["receiver_id"]
+        if snd.startswith(("bot:", "human:")) and rcv.startswith(("bot:", "human:")) and rcv not in _managers(snd):
+            apply(c, H.TICO_ACTOR, snd, rcv, None, via="reparent")
+    for found, change in proposals.waiting(c, "task_cap"):
+        snd, rcv = actor(change.get("sender")), actor(change.get("receiver"))
+        if snd and rcv and rcv not in _managers(snd):
+            task_asks.withdraw(c, found["requirement_id"], "A teammate in it moved in the org chart.")
 
 
 def forget(c, teammate):
