@@ -360,6 +360,8 @@ def check(store: Any, box: Json, budget: Left | None = None) -> int:
         if box["check_error"] or not box["checked_at"]:
             # It works again, or works for the first time.
             cast("Callable[..., Any]", reconnects.google_good)(c, "mail", [address])
+    if messages:
+        channel_hooks.mail().inbox_mail_heard(address)  # the Inbox's Mail lane reads it again
     return len(messages)
 
 

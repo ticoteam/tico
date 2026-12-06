@@ -51,7 +51,7 @@ Row = dict[str, Any]
 DETAIL_MAX = 2000  # the most of a ❓'s lines after its first a list carries (detail_of), in characters
 
 PREFIX = "qmark:"  # a ❓'s wait and Needs-you item id: "qmark:<mark id>"
-SNOOZE_VISIT = "qmark"  # ask_snoozes.visit_id of a snoozed ❓; its requirement_id is the mark's id
+SNOOZE_VISIT = "qmark"  # a snoozed ❓ is the Inbox item `qmark:<mark id>` (backend/ask_snoozes.py)
 LINE_MAX = 160
 # Who may clear a ❓ by writing in a person's name: their own hand (Slack included, refs.via "slack"), their personal
 # token, and their Assistant on their word. Agent Ops and an automation writing as them do not answer for them.
@@ -1169,8 +1169,11 @@ def end_tasks(conn: sqlite3.Connection, task_ids: Iterable[str], reason: str, by
 
 def snoozes(conn: sqlite3.Connection, *people: str) -> dict[tuple[str, str], str]:
     """{(person, mark id): snoozed until} of the ❓ people snoozed for themselves, while the time is to come."""
-    sql = "SELECT person_id, requirement_id, snoozed_until FROM ask_snoozes WHERE visit_id=? AND snoozed_until > ?"
-    args: list[Any] = [SNOOZE_VISIT, H.now()]
+    sql = (
+        "SELECT person_id, substr(item_ref, ?), until FROM inbox_marks "
+        "WHERE item_ref LIKE ? AND state='snoozed' AND until > ?"
+    )
+    args: list[Any] = [len(SNOOZE_VISIT) + 2, SNOOZE_VISIT + ":%", H.now()]
     if people:
         sql += " AND person_id IN (%s)" % ",".join("?" * len(people))
         args += list(people)

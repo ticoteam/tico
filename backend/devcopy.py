@@ -649,8 +649,8 @@ KEEP = frozenset(
         "monitor_pending",
         # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
         "ask_opinions",
-        # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.
-        "ask_snoozes",
+        # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
+        "inbox_marks",
         # Tico's order of each person's Needs you (backend/needs_order.py): kept with its tasks.
         "needs_you_orders",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.

@@ -216,6 +216,61 @@ def metadata(c, mailbox, ids):
     return _bounded(_metadata(mailbox, _token(c, mailbox), builtins.list(ids)), PAGE_MAX_BYTES)
 
 
+# The Inbox's Mail lane: a message's sender, subject, date, list, labels and thread, never its snippet or any of its
+# body (format=metadata with only these headers, and a field mask that names nothing else).
+INBOX_HEADERS = ("From", "Subject", "Date", "List-Id")
+INBOX_FIELDS = "id,threadId,labelIds,internalDate,payload/headers"
+INBOX_QUERY = "in:inbox is:unread"
+
+
+def _header_map(raw):
+    payload = raw.get("payload") if isinstance(raw, dict) else None
+    headers = payload.get("headers") if isinstance(payload, dict) else None
+    wanted: dict[str, str] = {name.lower(): name for name in INBOX_HEADERS}
+    out = {}
+    for h in headers if isinstance(headers, builtins.list) else []:
+        name = str(h.get("name") or "").lower() if isinstance(h, dict) else ""
+        key = wanted.get(name)
+        if key is not None and key not in out:
+            out[key] = str(h.get("value") or "")[:300]
+    return out
+
+
+def inbox_unread(c, mailbox, limit=50):
+    """The newest `limit` unread messages in the mailbox's INBOX, newest first, each {id, thread_id, from, subject, date,
+    list_id, label_ids, internal_date}: headers and labels only, no snippet and no body (INBOX_FIELDS)."""
+    token = _token(c, mailbox)
+    ids = message_ids(c, mailbox, INBOX_QUERY, min(LIMIT_MAX, max(1, limit)))
+
+    def one(mid):
+        raw = _get(
+            mailbox,
+            "messages/" + urllib.parse.quote(mid, safe=""),
+            token,
+            format="metadata",
+            metadataHeaders=builtins.list(INBOX_HEADERS),
+            fields=INBOX_FIELDS,
+        )
+        if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
+            raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
+        headers = _header_map(raw)
+        labels_found = raw.get("labelIds")
+        return {
+            "id": str(raw["id"]),
+            "thread_id": str(raw["threadId"]),
+            "from": headers.get("From", ""),
+            "subject": headers.get("Subject", ""),
+            "date": headers.get("Date", ""),
+            "list_id": headers.get("List-Id", ""),
+            "label_ids": [str(x) for x in labels_found] if isinstance(labels_found, builtins.list) else [],
+            "internal_date": str(raw.get("internalDate") or ""),
+        }
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        found = builtins.list(pool.map(one, ids))
+    return sorted(found, key=lambda m: int(m["internal_date"]) if m["internal_date"].isdigit() else 0, reverse=True)
+
+
 def first(c, mailbox, q):
     """The newest message the query finds, as {id, threadId}, or None: one list call, no message read."""
     page = _get(

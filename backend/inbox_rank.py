@@ -1,0 +1,134 @@
+# pyright: strict
+"""The Inbox's order: which section each item is in and its place there, from the item and the person's mark alone.
+
+A pure function of its inputs (no database, no clock but `now`), so one read of the items gives one order, and the
+same items give the same order on every page.
+
+The score is `base + boost`. `base` is 0.50 for an item no model has scored; a scored one (`p_needs_me`, `priority`
+0 to 3) is `0.50 * p_needs_me + 0.50 * priority / 3`. The boost adds 0.30 for an overdue item or 0.15 for one due
+within DUE_SOON_HOURS, 0.10 for each open task it holds up (at most 0.20), 0.10 for a DM, a mention or a reply to the
+person, and 0.10 for mail an automation left for its owner (NEEDS_OWNER_LABEL); it takes off 0.05 * log2(1 + age in
+days), at most 0.20, so an old item sinks but never below a new one by more than that.
+
+Sections, first match wins:
+- `snoozed`: the person snoozed it, its time is to come and it is still the version they snoozed;
+- `done`: they marked a thread with an open mention Done, and it is still that version (left out of every list);
+- `main`: they pinned it;
+- `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
+- `main`: anything else.
+Within a section: score, highest first, then oldest first, then by `item_ref`.
+"""
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+DUE_SOON_HOURS = 48
+HIDE_AT = 0.70
+UNSCORED = 0.50
+SECTIONS = ("main", "hidden", "snoozed")  # the lists the Inbox shows; `done` is never listed
+
+
+@dataclass(frozen=True)
+class Item:
+    """What the order reads of one Inbox item."""
+
+    item_ref: str
+    lane: str  # tasks | threads | mail
+    created_at: str
+    item_version: str
+    due_at: str = ""
+    blocking: int = 0  # open tasks the person may read that it holds up
+    direct: bool = False  # a DM, a mention or a reply to the person
+    needs_owner: bool = False  # mail an automation left for its owner
+    open_mention: bool = False  # a thread with an open @ of the person: only such a thread can be Done
+    p_needs_me: float | None = None
+    priority: int | None = None
+    p_hide: float | None = None
+
+
+@dataclass(frozen=True)
+class Mark:
+    """The person's mark on the item (a row of `inbox_marks`), or the snooze Needs you already found."""
+
+    state: str | None = None  # snoozed | done
+    until: str | None = None
+    at_version: str | None = None
+    pinned: bool = False
+
+
+@dataclass(frozen=True)
+class Ranked:
+    item: Item
+    section: str
+    score: float
+
+
+def _moment(value: str) -> datetime | None:
+    """A stored time as an aware datetime, or None when it does not read as one."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        found = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def scored(item: Item) -> bool:
+    return item.p_needs_me is not None and item.priority is not None
+
+
+def score(item: Item, now: datetime) -> float:
+    """`base + boost` (see the module's docstring), rounded to four places so equal scores compare equal."""
+    if scored(item):
+        base = 0.50 * float(item.p_needs_me or 0.0) + 0.50 * (max(0, min(3, int(item.priority or 0))) / 3.0)
+    else:
+        base = UNSCORED
+    boost = 0.0
+    due = _moment(item.due_at)
+    if due is not None:
+        if due < now:
+            boost += 0.30
+        elif due <= now + timedelta(hours=DUE_SOON_HOURS):
+            boost += 0.15
+    boost += min(0.20, 0.10 * max(0, item.blocking))
+    if item.direct:
+        boost += 0.10
+    if item.needs_owner:
+        boost += 0.10
+    created = _moment(item.created_at)
+    if created is not None and created < now:
+        age_days = (now - created).total_seconds() / 86400.0
+        boost -= min(0.20, 0.05 * math.log2(1.0 + age_days))
+    return round(base + boost, 4)
+
+
+def section(item: Item, mark: Mark | None, now: datetime) -> str:
+    """The item's section, by the precedence in the module's docstring."""
+    if mark is not None:
+        current = mark.at_version == item.item_version
+        until = _moment(mark.until or "")
+        if mark.state == "snoozed" and current and until is not None and until > now:
+            return "snoozed"
+        if mark.state == "done" and current and item.lane == "threads" and item.open_mention:
+            return "done"
+        if mark.pinned:
+            return "main"
+    if item.p_hide is not None and item.p_hide >= HIDE_AT:
+        return "hidden"
+    return "main"
+
+
+def order_key(score_: float, created_at: str, item_ref: str) -> tuple[float, datetime, str]:
+    """An item's place in the order: score high to low, then oldest first (no time: last), then by ref. A page's
+    cursor is this key of its last item (backend/inbox.py)."""
+    return (-score_, _moment(created_at) or datetime.max.replace(tzinfo=timezone.utc), item_ref)
+
+
+def rank(items: list[tuple[Item, Mark | None]], now: datetime) -> list[Ranked]:
+    """Every item with its section and score, each section in its order (sections interleave: filter by `section`)."""
+    out = [Ranked(item, section(item, mark, now), score(item, now)) for item, mark in items]
+    out.sort(key=lambda r: order_key(r.score, r.item.created_at, r.item.item_ref))
+    return out

@@ -14,6 +14,10 @@ decision and a Confirm card (TASKLESS). It holds only while the row is the same 
 asked, and what it asks), so a request asked again, a goal decision filed again or a new card is never hidden; one
 settled, expired or now someone else's is not listed, snoozed or not, so Unsnooze brings nothing of it back.
 
+The snoozes are rows of the person's Inbox marks (`inbox_marks`, backend/inbox_marks.py), one store for both: an ask
+on a task is the Inbox item `ask:<visit>:<requirement>`, any other row its Needs-you id (`item_ref`), held at the
+version `<asked_at>|<ask_version>` (`at_version`). A pin on the same row stays when the snooze ends.
+
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. Only a person the ask waits on snoozes it, for themselves
 (or their own Assistant, with their rights); no one reads or changes another person's snoozes, and a bot never does.
@@ -54,6 +58,27 @@ NOT_YOURS = "Only a person this ask waits on snoozes it, for themselves"
 # share, a Paused cause and a notice are not snoozed here: each clears only when its cause does.
 TASKLESS = ("access", "key", "key_drop", "goal", "tico_ok")
 SNOOZABLE = ("ask", "question", *TASKLESS)
+
+
+# The kinds of Needs-you id that are an Inbox item's ref as they are (`ref_of`): the rows without a task and a ❓.
+OWN_REFS = (*TASKLESS, "qmark")
+ASK_REF = "ask:"  # an ask on a task: `ask:<visit>:<requirement>`
+
+
+def ref_of(ask_id: str) -> str:
+    """The Inbox item a Needs-you id names (`item_ref`): an ask on a task under ASK_REF, any other row as it is."""
+    return ask_id if ask_id.partition(":")[0] in OWN_REFS else ASK_REF + ask_id
+
+
+def ask_id_of(item_ref: str) -> str:
+    """The Needs-you id of an Inbox item (`ref_of` undone)."""
+    return item_ref[len(ASK_REF) :] if item_ref.startswith(ASK_REF) else item_ref
+
+
+def by_of(who: Any) -> str:
+    """Who made a mark, from the signed-in principal alone: the person (`human:<id>`), or their own Assistant acting for
+    them (`assistant:<person id>`)."""
+    return f"assistant:{who.actor}" if getattr(who, "via", "") == "assistant" else str(who.actor)
 
 
 def person(who: Any) -> str:
@@ -192,35 +217,40 @@ def snooze(c: Any, auth: Any, who: Any, ask_id: str, until: str) -> dict[str, An
     """The ask leaves the caller's Needs you until `until`. Snoozing it again moves the end."""
     me = person(who)
     item = _ask(c, auth, who, ask_id)
-    visit_id, _, requirement_id = ask_id.partition(":")
     taskless = item["kind"] in TASKLESS
+    asked_at = occurrence(item)[0] if taskless else str(item.get("since") or "")
+    mark(c, me, ref_of(ask_id), by_of(who), until, f"{asked_at}|{_version(c, item)}")
+    return {"id": ask_id, "snoozed_until": until}
+
+
+def mark(c: Any, me: str, item_ref: str, by: str, until: str, version: str) -> None:
+    """Snooze `item_ref` for `me` until `until`, held at `version`: a row of their Inbox marks, its pin kept."""
     now = H.now()
     c.execute(
-        "INSERT INTO ask_snoozes (person_id, visit_id, requirement_id, task_id, asked_at, ask_version, snoozed_until, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, visit_id, requirement_id) DO UPDATE "
-        "SET task_id=excluded.task_id, asked_at=excluded.asked_at, ask_version=excluded.ask_version, "
-        "snoozed_until=excluded.snoozed_until, updated_at=excluded.updated_at",
-        (
-            me,
-            visit_id,
-            requirement_id,
-            "" if taskless else str(item["task_id"] or ""),
-            occurrence(item)[0] if taskless else str(item.get("since") or ""),
-            _version(c, item),
-            until,
-        )
-        + (now, now),
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
+        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,'snoozed',?,?,?,0,?,?,?) ON CONFLICT(person_id, item_ref) "
+        "DO UPDATE SET state='snoozed', until=excluded.until, at_version=excluded.at_version, "
+        "state_at=excluded.state_at, by=excluded.by, updated_at=excluded.updated_at",
+        (me, item_ref, until, version, now, by, now, now),
     )
-    return {"id": ask_id, "snoozed_until": until}
+
+
+def unmark(c: Any, me: str, item_ref: str) -> None:
+    """End `me`'s snooze of `item_ref`: a pinned row stays with its pin, any other goes."""
+    c.execute(
+        "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0 AND state='snoozed'", (me, item_ref)
+    )
+    c.execute(
+        "UPDATE inbox_marks SET state=NULL, until=NULL, at_version=NULL, state_at=NULL, updated_at=? "
+        "WHERE person_id=? AND item_ref=? AND state='snoozed'",
+        (H.now(), me, item_ref),
+    )
 
 
 def unsnooze(c: Any, who: Any, ask_id: str) -> dict[str, Any]:
     """The ask is back in the caller's Needs you now. Only their own snooze is touched; none is no change."""
     me = person(who)
-    visit_id, _, requirement_id = ask_id.partition(":")
-    c.execute(
-        "DELETE FROM ask_snoozes WHERE person_id=? AND visit_id=? AND requirement_id=?", (me, visit_id, requirement_id)
-    )
+    unmark(c, me, ref_of(ask_id))
     return {"id": ask_id}
 
 
@@ -304,7 +334,7 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
         # Every row this lists is one of the caller's snoozes still to end (asks, ❓ and rows without a task alike), so
         # with none stored the answer is empty without building their whole Needs you.
         if not c.execute(
-            "SELECT 1 FROM ask_snoozes WHERE person_id=? AND snoozed_until > ? LIMIT 1", (me, H.now())
+            "SELECT 1 FROM inbox_marks WHERE person_id=? AND state='snoozed' AND until > ? LIMIT 1", (me, H.now())
         ).fetchone():
             return {"items": [], "count": 0, "next": None}
         items = _needs(c, auth, who, snoozed="only")

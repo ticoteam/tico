@@ -212,6 +212,24 @@ class Mail(Protocol):
         """A message read live from Gmail, as the messaging pages show it."""
         ...
 
+    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
+        """The Inbox's Mail lane: {status, mailbox, threads}, the person's own mailbox's unread INBOX threads as
+        metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
+        ...
+
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
+        """Whether a Mail lane item's mailbox is the person's own (inbox_mail.owns)."""
+        ...
+
+    def inbox_mail_heard(self, mailbox: str) -> None:
+        """The mailbox changed (new mail heard, or Tico organized it): the next Inbox reads it again."""
+        ...
+
+    def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
+        """Personal mail's words reached `who` (`mailbox` was personal when read): an Assistant turn is tainted, without
+        reading the mailbox's kind again."""
+        ...
+
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
         """Settings' mailbox page for `who`: {admin, mine, shared, mailboxes}."""
         ...

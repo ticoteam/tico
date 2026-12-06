@@ -1,0 +1,150 @@
+import { timelineKey, type ChatMessage } from '@/conversation';
+import { queryClient } from '@/data';
+import { toast } from '@/kit/Toast';
+import type { Commits, Send } from './commits';
+import { isMoved, markItem, organizeMail, rereadInbox, type InboxItem } from './queries';
+
+/** At most this many threads of one item are read by a Mark read (the server's READ_MARKS_MAX). */
+const READ_MARKS_MAX = 20;
+
+/** When a snooze ends: a few hours, tomorrow morning, next Monday morning (the person's own clock). */
+export function snoozeTimes(now = new Date()): { label: string; until: string }[] {
+  const morning = (days: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(9, 0, 0, 0);
+    return d;
+  };
+  const monday = (8 - now.getDay()) % 7 || 7;
+  return [
+    { label: 'In 3 hours', until: new Date(now.getTime() + 3 * 3600_000).toISOString() },
+    { label: 'Tomorrow morning', until: morning(1).toISOString() },
+    { label: 'Next week', until: morning(monday).toISOString() },
+  ];
+}
+
+/** What the primary button of a Tasks item says: it is answered, approved or reviewed where it waits, never Done. */
+export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : item.kind === 'approval' || item.kind === 'ok' ? 'Approve' : 'Answer');
+
+/** What a pending triage does to its card: a read leaves every view; a snooze leaves all but Snoozed. */
+export type Pending = 'read' | 'snooze';
+
+/** One version of one item: a new message is a new version, which a triage of the old one never hides. */
+export const pendingKey = (item: Pick<InboxItem, 'item_ref' | 'item_version'>) => `${item.item_ref}\u0000${item.item_version}`;
+
+/** The cards to show: one whose triage is pending is out of view, but a snoozed one stays in the Snoozed view. */
+export function visible(items: readonly InboxItem[], pending: ReadonlyMap<string, Pending>, section: string): InboxItem[] {
+  return items.filter((i) => {
+    const kind = pending.get(pendingKey(i));
+    return !kind || (section === 'snoozed' && kind === 'snooze');
+  });
+}
+
+/** N Left: the server's main count less the loaded main cards still waiting on a write. Once the server's read no
+    longer lists one, its count already leaves it out, so it is never taken off twice. */
+export function leftCount(main: number, items: readonly InboxItem[], pending: ReadonlyMap<string, Pending>, section: string): number {
+  if (section !== 'main') return main;
+  return Math.max(0, main - items.filter((i) => pending.has(pendingKey(i))).length);
+}
+
+export interface Triage {
+  /** Take the card out of view while its write is pending (the next one shows). */
+  hold: (item: InboxItem, kind: Pending) => void;
+  /** Its write settled, failed or was undone: the card is shown as the server has it (`focus`: and opened again). */
+  release: (item: InboxItem, focus?: boolean) => void;
+  commits: Commits;
+}
+
+/** The newest message of each thread the card showed, by its seq: what Mark read reads up to, never further, so a
+    reply that comes while the Undo waits stays unread. */
+export function shownReads(root: string): { thread_id: string; seq: number }[] {
+  const top = new Map<string, number>();
+  for (const [, data] of queryClient.getQueriesData<{ pages?: { messages?: ChatMessage[] }[] }>({ queryKey: timelineKey(root) }))
+    for (const page of data?.pages ?? [])
+      for (const m of page.messages ?? []) {
+        if (typeof m.seq !== 'number' || m.pending) continue;
+        const id = m.conversation_id ?? root;
+        top.set(id, Math.max(top.get(id) ?? 0, m.seq));
+      }
+  return [...top].slice(0, READ_MARKS_MAX).map(([thread_id, seq]) => ({ thread_id, seq }));
+}
+
+const failed = (e: unknown, what: string) =>
+  void toast({ text: isMoved(e) ? 'It changed since you saw it: it is back in your Inbox' : `Couldn't ${what}`, kind: 'failed' });
+
+/** Mark Read: the card leaves at once; after the Undo window one write goes. A thread is read up to what the card showed,
+    with an open @ marked Done in the same write at the version the person saw (409 when it moved on: nothing is read,
+    and the card is back). Mail is read, or read and archived, in one Gmail change. */
+export function markRead(t: Triage, item: InboxItem, archive = false) {
+  const reads = item.lane === 'threads' && item.thread_id ? shownReads(item.thread_id) : [];
+  const done = item.lane === 'threads' && !!item.mention;
+  t.hold(item, 'read');
+  const run: Send = async ({ keepalive }) => {
+    try {
+      if (item.lane === 'mail') await organizeMail(item, archive ? 'read_and_archive' : 'mark_read', { keepalive });
+      else if (reads.length || done)
+        await markItem(
+          {
+            item_ref: item.item_ref,
+            ...(reads.length && { read_marks: reads }),
+            ...(done && { state: 'done' as const, expected_version: item.item_version }),
+          },
+          { keepalive },
+        );
+      await rereadInbox();
+    } catch (e) {
+      failed(e, 'save that triage');
+      void rereadInbox();
+    } finally {
+      t.release(item);
+    }
+  };
+  t.commits.schedule(pendingKey(item), archive ? 'Read and archived' : 'Marked read', run, () => t.release(item, true));
+}
+
+/** Snooze until `until`: written at once at the version the person saw; Undo brings it back. */
+export async function snooze(t: Triage, item: InboxItem, until: string) {
+  t.hold(item, 'snooze');
+  try {
+    await markItem({ item_ref: item.item_ref, state: 'snoozed', until, expected_version: item.item_version });
+    toast({
+      text: 'Snoozed',
+      action: {
+        label: 'Undo',
+        run: () => {
+          void markItem({ item_ref: item.item_ref, clear_state: true })
+            .catch((e: unknown) => failed(e, 'bring it back'))
+            .finally(() => void rereadInbox());
+        },
+      },
+    });
+    await rereadInbox();
+  } catch (e) {
+    failed(e, 'snooze it');
+    void rereadInbox();
+  } finally {
+    t.release(item);
+  }
+}
+
+/** Keep it in the person's main list whatever a rule hides (the Hidden drawer's Pin). */
+export async function pin(item: InboxItem, pinned = true) {
+  try {
+    await markItem({ item_ref: item.item_ref, pinned });
+    toast({ text: pinned ? 'Pinned to your Inbox' : 'Unpinned' });
+  } catch {
+    toast({ text: "Couldn't pin it", kind: 'failed' });
+  } finally {
+    void rereadInbox();
+  }
+}
+
+/** Where the item lives in the app (Review on a held write, the Hidden drawer's Open). */
+export function nativeHref(item: InboxItem): string | undefined {
+  if (item.lane === 'threads' && item.thread_id) return `/threads/${encodeURIComponent(item.thread_id)}`;
+  if (item.lane === 'mail' && item.mailbox && item.mail_thread_id)
+    return `/threads/mail?box=${encodeURIComponent(item.mailbox)}&open=${encodeURIComponent(item.mail_thread_id)}`;
+  if (item.task_number != null) return `/task/${item.task_number}`;
+  if (item.task_id) return `/task/${encodeURIComponent(item.task_id)}`;
+  return item.href || undefined;
+}

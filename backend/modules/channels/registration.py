@@ -40,7 +40,8 @@ from .calls import (
     meeting_task_links,
     meetings,
 )
-from .mail import email_sending, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access, mailboxes
+from .mail import email_sending, inbox_mail, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access
+from .mail import mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
@@ -53,6 +54,7 @@ _gcal_watch: Any = gcal_watch
 _compose: Any = compose
 _email_sending: Any = email_sending
 _gmail: Any = gmail
+_inbox_mail: Any = inbox_mail
 _labels: Any = labels
 _letters: Any = letters
 _mail: Any = mail
@@ -220,6 +222,18 @@ class Mail:
 
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
         return _mailboxes.listing(c, who)
+
+    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
+        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh))
+
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
+        return bool(_inbox_mail.owns(c, who, mailbox_id))
+
+    def inbox_mail_heard(self, mailbox: str) -> None:
+        _inbox_mail.invalidate(mailbox)
+
+    def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
+        _mail.taint_personal(store, who, mailbox)
 
     def sent_to(self, c: Any, mailbox: str, address: str) -> bool:
         return bool(_mail_facts.sent_to(c, mailbox, address))

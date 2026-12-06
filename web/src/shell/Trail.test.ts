@@ -21,7 +21,7 @@ describe('the trail over every page', () => {
     ['/needs-you', 'Snoozed', ['TIDY → /', 'Tasks → /tasks', 'Needs you → /tasks', 'Snoozed']],
     ['/roadmap', 'Roadmap', ['TIDY → /', 'Tasks → /tasks', 'Roadmap']],
     ['/threads/mail', 'Mail', ['TIDY → /', 'Threads → /threads', 'Mail']],
-    ['/threads/catch-up', '', ['TIDY → /', 'Threads → /threads', 'Catch up']],
+    ['/inbox', 'Inbox', ['TIDY → /', 'Inbox']],
     ['/threads/th_9', 'Launch plan', ['TIDY → /', 'Threads → /threads', 'Launch plan']],
     ['/library/doc_1', 'Returns and refunds', ['TIDY → /', 'Library → /library', 'Docs → /library/docs', 'Returns and refunds']],
     ['/library/files', 'report.pdf', ['TIDY → /', 'Library → /library', 'Files → /library/files', 'report.pdf']],

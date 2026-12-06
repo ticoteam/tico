@@ -1,0 +1,208 @@
+.ibx {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.ibx-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.ibx-top h1 {
+  margin: 0;
+  font-size: var(--t-title);
+}
+.ibx-left {
+  color: var(--muted);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+  margin-right: auto;
+}
+.ibx-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+/* the deck: the open card over the edges of the next ones */
+.ibx-deck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  max-width: 760px;
+  width: 100%;
+}
+.ibx-stack {
+  position: relative;
+  padding-bottom: calc(var(--s-1) * 2);
+}
+.ibx-edge {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  transform: translateY(calc(var(--i) * var(--s-1))) scale(calc(1 - var(--i) * 0.02));
+  transform-origin: bottom center;
+}
+.ibx-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-height: 320px;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+.ibx-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1h);
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.ibx-head time {
+  margin-left: auto;
+}
+.ibx-from {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--ink);
+}
+.ibx-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-height: 0;
+}
+.ibx-title {
+  margin: 0;
+  font-size: var(--t-md);
+  font-weight: var(--w-strong);
+}
+.ibx-ask {
+  margin: 0;
+  color: var(--ink-2);
+}
+.ibx-context {
+  font-size: var(--t-sm);
+}
+.ibx-chat {
+  height: min(60vh, 560px);
+}
+.ibx-letter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--line);
+}
+.ibx-letter-from {
+  font-weight: var(--w-strong);
+  font-size: var(--t-sm);
+}
+.ibx-letter-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ibx-unreachable {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--muted);
+}
+.ibx-reply {
+  display: flex;
+  gap: var(--s-2);
+  align-items: flex-end;
+}
+.ibx-reply textarea,
+.ibx-rules {
+  flex: 1;
+  width: 100%;
+  font: inherit;
+  padding: var(--s-1h);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--well);
+  color: var(--ink);
+  resize: vertical;
+}
+.ibx-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+.ibx-note {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+/* the list, and the Hidden drawer's rows */
+.ibx-list,
+.ibx-hidden {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ibx-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  min-height: var(--row);
+  padding: 0 var(--s-2);
+  border: 0;
+  border-radius: var(--r-row);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.ibx-row:hover,
+.ibx-row.is-current {
+  background: var(--hover);
+}
+.ibx-row-title {
+  font-weight: var(--w-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ibx-row-line {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ibx-row time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.ibx-hidden-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1h) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+@media (max-width: 640px) {
+  .ibx-bar {
+    justify-content: stretch;
+  }
+  .ibx-bar > * {
+    flex: 1;
+  }
+  .ibx-row-line {
+    display: none;
+  }
+}

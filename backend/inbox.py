@@ -1,0 +1,476 @@
+"""The Inbox: everything waiting on a person in one list, read from where it lives each time (nothing of it is stored).
+
+Three lanes:
+- Tasks: their Needs you (views.needs_shown: every ask, ❓, task to share, Paused cause, request, goal decision,
+  Confirm card and notice, each wait its own item) and the writes held for their review (`org_rule_holds`, listed here
+  alone). An ask is `ask:<visit>:<requirement>`, a hold `hold:<id>`, any other row its Needs-you id.
+- Threads: Catch up's roots, less held writes, and the open @mentions on task threads (backend/inbox_threads.py).
+- Mail: the unread INBOX threads of their own mailbox, read live as metadata and kept in memory for half an hour
+  (channel_hooks.mail().inbox_mail). A Gmail that is not set up, refuses or is down is `mail_status`, never a failure.
+
+Each item gets a section and a score (backend/inbox_rank.py) from the item and the person's mark on it
+(backend/inbox_marks.py): `main`, `hidden` (a rule or a model hid it; none until a model scores items) or `snoozed`.
+
+    GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
+    GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
+    PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
+
+Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
+own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
+"""
+
+import base64
+import json
+import math
+from datetime import datetime, timezone
+from typing import Any, cast
+
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
+from . import ask_snoozes
+from . import inbox_rank as rank_
+from .api_answers import inbox as answers
+from .api_contract import api_v2, error
+from .deps import Injected
+from .models import Contract
+from .store import H, Problem
+
+PAGE = 30
+PAGE_MAX = 50
+PAGE_BYTES = 64 * 1024
+COUNT_SHOWN = 99  # thread_rail.CATCH_UP_SHOWN: the badge says 99+ past it
+HOLDS_SHOWN = 500  # thread_rail.ATTENTION_SCAN: held writes read for one Inbox
+RULES_PREF = "inbox.rules"
+RULES_MAX = 4000
+LINE_MAX = 240
+SECTIONS = ("main", "hidden", "snoozed")
+LANE_FILTERS = ("all", "tasks", "threads", "mail")
+MAIL_STATUSES = ("ok", "unconfigured", "refused", "unavailable")
+
+
+def _clip(text: object, n: int = LINE_MAX) -> str:
+    out = " ".join(str(text or "").split())
+    return out if len(out) <= n else out[: n - 1].rstrip() + "…"
+
+
+def _ref(it: dict[str, Any]) -> str:
+    """A Needs-you wait's Inbox ref: an ask under `ask:`, a task to share `task:<id>`, any other its own id."""
+    if it["kind"] == "task":
+        return "task:" + str(it["task_id"])
+    return ask_snoozes.ref_of(str(it["id"]))
+
+
+def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]]:
+    from . import views
+
+    rows = cast(list[dict[str, Any]], views.needs_shown(c, auth, who, count_only=count_only, snoozed="keep"))
+    return [w for row in rows for w in views.needs_waits(row)]
+
+
+def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
+    """The writes held for the person, each with where it is reviewed (`href`): the thread it would land in when they
+    read it, else its task, else the company's rules, where holds are listed."""
+    from . import thread_attention, threads
+
+    v = threads.viewer(auth, who)
+    out = []
+    for h in thread_attention._holds(c, v, HOLDS_SHOWN):
+        row = c.execute("SELECT task_id FROM org_rule_holds WHERE id=?", (h["id"],)).fetchone()
+        place = thread_attention._held_thread(c, v, h["id"])
+        task = row["task_id"] if row else None
+        href = f"/threads/{place}" if place else f"/task/{task}" if task else "/company/rules"
+        out.append({**dict(h), "href": href})
+    return out
+
+
+HOLD_LINES = {
+    "reviewer": "A write is held for your review",
+    "author": "Your write is held for review",
+    "represented": "A write by your bot is held for review",
+}
+
+
+def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[dict[str, Any]]:
+    """The Tasks lane's items, oldest first (each with its Needs-you `snoozed_until` when snoozed)."""
+    out: list[dict[str, Any]] = []
+    for it in _waits(c, auth, who, count_only):
+        task: dict[str, Any] = it.get("task") or {}
+        ask: dict[str, Any] = it.get("ask") or {}
+        out.append(
+            {
+                "item_ref": _ref(it),
+                "lane": "tasks",
+                "kind": it["kind"],
+                "needs_id": str(it["id"]),
+                "task_id": it.get("task_id") or ((it.get("task_ids") or [None])[0]),
+                "requirement_id": it.get("requirement_id"),
+                "title": _clip(task.get("title") or it.get("about") or it.get("line"), 200),
+                "line": _clip(it.get("line")),
+                "sender": ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0],
+                "created_at": str(it.get("since") or ""),
+                "due_at": str(task.get("due_at") or ""),
+                "task_number": task.get("number"),
+                "pipeline_id": task.get("pipeline_id"),
+                "snoozable": bool(it.get("snoozable")),
+                "snoozed_until": it.get("snoozed_until"),
+                "href": it.get("href"),
+                "_tasks": [str(t) for t in (it.get("task_ids") or [it.get("task_id")]) if t],
+                "_wait": it,
+            }
+        )
+    for h in _holds(c, auth, who):
+        out.append(
+            {
+                "item_ref": "hold:" + str(h["id"]),
+                "lane": "tasks",
+                "kind": "hold",
+                "hold_id": str(h["id"]),
+                "title": HOLD_LINES.get(str(h.get("role")), "A write is held for review"),
+                "line": "",
+                "sender": h.get("author"),
+                "created_at": str(h.get("created_at") or ""),
+                "due_at": "",
+                "snoozable": False,
+                "snoozed_until": None,
+                "href": h["href"],
+                "_tasks": [],
+            }
+        )
+    return out
+
+
+def task_item(c: Any, auth: Any, who: Any, item_ref: str) -> dict[str, Any] | None:
+    """The person's Tasks-lane item `item_ref`, as they may read it now, or None."""
+    return next((it for it in tasks_lane(c, auth, who, count_only=True) if it["item_ref"] == item_ref), None)
+
+
+def task_version(c: Any, item: dict[str, Any]) -> str:
+    """A Tasks-lane item's version, as its snooze holds it (backend/ask_snoozes.py): `<asked_at>|<what it asks>`."""
+    wait: dict[str, Any] | None = item.get("_wait")
+    if wait is None or wait["kind"] not in ask_snoozes.SNOOZABLE:
+        return f"{item['created_at']}|"
+    if wait["kind"] in ask_snoozes.TASKLESS:
+        asked, version = ask_snoozes.occurrence(wait)
+        return f"{asked}|{version}"
+    return f"{wait.get('since') or ''}|{ask_snoozes._version(c, wait)}"
+
+
+class Built:
+    """One read of the person's Inbox: every item in its order, with its section, and the lanes' states."""
+
+    def __init__(self) -> None:
+        self.ranked: list[tuple[dict[str, Any], rank_.Ranked]] = []
+        self.mail_status = "unconfigured"
+        self.mailbox: str | None = None
+        self.partial = False
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _mark(row: dict[str, Any] | None) -> rank_.Mark | None:
+    if not row:
+        return None
+    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")))
+
+
+def build(
+    c: Any, auth: Any, who: Any, store: Any, *, lane: str = "all", refresh: bool = False, count_only: bool = False
+) -> Built:
+    """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need."""
+    from . import channel_hooks, inbox_marks, inbox_threads, stage_order
+
+    me = str(who.actor)
+    out = Built()
+    held = inbox_marks.marks(c, me)
+    now = _now()
+
+    def marked(root: str, version: str, mention: bool) -> str | None:
+        """The section the person's mark puts a thread root in now, when it takes it out of the main list."""
+        mark = _mark(held.get("thread:" + root))
+        if mark is None:
+            return None
+        item = rank_.Item("thread:" + root, "threads", "", version, open_mention=mention)
+        found = rank_.section(item, mark, now)
+        return found if found in ("done", "snoozed") else None
+
+    cards: list[dict[str, Any]] = []
+    if lane in ("all", "tasks"):
+        cards += tasks_lane(c, auth, who, count_only=count_only)
+    if lane in ("all", "threads"):
+        found, out.partial = inbox_threads.items(c, auth, who, marked)
+        cards += found
+    if lane in ("all", "mail"):
+        mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=refresh)
+        out.mail_status = str(mail.get("status") or "unavailable")
+        out.mailbox = mail.get("mailbox")
+        for t in mail.get("threads") or []:
+            cards.append(
+                {
+                    **t,
+                    "lane": "mail",
+                    "kind": "mail",
+                    "mail_thread_id": t["thread_id"],
+                    "title": _clip(t.get("subject") or "(no subject)", 200),
+                    "line": "",
+                    "sender": _clip(t.get("sender"), 200),
+                    "direct": False,
+                }
+            )
+    holding = (
+        {}
+        if count_only
+        else stage_order.blocking(c, auth, who, {cd["item_ref"]: cd["_tasks"] for cd in cards if cd.get("_tasks")})
+    )
+    pairs: list[tuple[rank_.Item, rank_.Mark | None]] = []
+    by_ref: dict[str, dict[str, Any]] = {}
+    for cd in cards:
+        ref = cd["item_ref"]
+        if ref in by_ref:
+            continue
+        by_ref[ref] = cd
+        mark = _mark(held.get(ref))
+        version = str(cd.get("item_version") or "")
+        if cd["lane"] == "tasks":
+            # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.ask_snoozes), so its
+            # `snoozed_until` is the snooze; the pin is the Inbox's own.
+            version = "needs"
+            until = cd.get("snoozed_until")
+            mark = rank_.Mark(
+                "snoozed" if until else None, until, "needs" if until else None, bool(mark and mark.pinned)
+            )
+        item = rank_.Item(
+            item_ref=ref,
+            lane=cd["lane"],
+            created_at=str(cd.get("created_at") or ""),
+            item_version=version,
+            due_at=str(cd.get("due_at") or ""),
+            blocking=holding.get(ref, 0),
+            direct=bool(cd.get("direct")),
+            needs_owner=bool(cd.get("needs_owner")),
+            open_mention=bool(cd.get("mention")),
+        )
+        pairs.append((item, mark))
+    out.ranked = [(by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, now)]
+    return out
+
+
+def counts(built: Built) -> dict[str, Any]:
+    found = {s: 0 for s in SECTIONS}
+    for _cd, r in built.ranked:
+        if r.section in found:
+            found[r.section] += 1
+    return {
+        **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
+        "capped": found["main"] > COUNT_SHOWN or built.partial,
+        "lanes": {
+            lane: min(sum(1 for cd, r in built.ranked if r.section == "main" and cd["lane"] == lane), COUNT_SHOWN)
+            for lane in ("tasks", "threads", "mail")
+        },
+    }
+
+
+CURSOR_VERSION = "v1"
+CURSOR_MAX = 1024
+
+
+def _cursor(r: rank_.Ranked) -> str:
+    """The cursor after `r`: its place in the order (rank_.order_key), so a page goes on after the last item shown
+    whatever came or went before it since."""
+    found = [CURSOR_VERSION, r.score, r.item.created_at, r.item.item_ref]
+    return base64.urlsafe_b64encode(json.dumps(found).encode()).decode().rstrip("=")
+
+
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN and Infinity are no score
+
+
+def _after(cursor: str | None) -> tuple[float, datetime, str] | None:
+    """The order key a cursor goes on after, or None for the first page; 400 for anything that is not one of ours."""
+    if not cursor:
+        return None
+    bad = Problem("cursor", "Unknown cursor", 400)
+    if len(cursor) > CURSOR_MAX:
+        raise bad
+    try:
+        found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)), parse_constant=_refuse_constant)
+    except (ValueError, TypeError, RecursionError):
+        raise bad from None
+    if not isinstance(found, list) or len(found) != 4 or found[0] != CURSOR_VERSION:
+        raise bad
+    _version, score, created_at, item_ref = found
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise bad
+    try:
+        score = float(score)
+    except OverflowError:
+        raise bad from None
+    if not math.isfinite(score) or not isinstance(created_at, str) or not isinstance(item_ref, str):
+        raise bad
+    return rank_.order_key(score, created_at, item_ref)
+
+
+def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
+    out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
+    out.update(section=r.section, score=r.score, pinned=pinned)
+    if cd["lane"] == "tasks":
+        out["item_version"] = task_version(c, cd)
+    return out
+
+
+def page(c: Any, built: Built, person: str, section: str, cursor: str | None, limit: int) -> dict[str, Any]:
+    """One page of `section`, at most `limit` items and PAGE_BYTES, and the cursor on."""
+    from . import inbox_marks
+
+    after = _after(cursor)
+    rows = [
+        (cd, r)
+        for cd, r in built.ranked
+        if r.section == section
+        and (after is None or rank_.order_key(r.score, r.item.created_at, r.item.item_ref) > after)
+    ]
+    shown = rows[:limit]
+    pins = inbox_marks.marks(c, person, [cd["item_ref"] for cd, _r in shown])
+    items: list[dict[str, Any]] = []
+    budget = PAGE_BYTES
+    for cd, r in shown:
+        item = _public(c, cd, r, bool((pins.get(cd["item_ref"]) or {}).get("pinned")))
+        budget -= len(json.dumps(item, default=str))
+        if budget < 0 and items:
+            break
+        items.append(item)
+    last = shown[len(items) - 1][1] if items else None
+    return {"items": items, "next_cursor": _cursor(last) if last is not None and len(items) < len(rows) else None}
+
+
+def rules_of(c: Any, actor: str) -> dict[str, Any]:
+    """{rules, previous_rules}: the person's Inbox Rules and the text they replaced (what Revert puts back)."""
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, RULES_PREF)).fetchone()
+    try:
+        found = json.loads(row[0]) if row else {}
+    except ValueError:
+        found = {}
+    found = found if isinstance(found, dict) else {}
+    previous = found.get("previous")
+    return {"rules": str(found.get("text") or ""), "previous_rules": previous if isinstance(previous, str) else None}
+
+
+def _lane(value: str) -> str:
+    if value not in LANE_FILTERS:
+        raise Problem("lane", "lane is all, tasks, threads or mail", 422)
+    return value
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/inbox",
+    **api_v2(
+        "Inbox",
+        "getInbox",
+        "One page of your Inbox (`section` main, hidden or snoozed; `lane` all, tasks, threads or mail): each item with "
+        "its lane, section, score and version, in the Inbox's order, paged by `cursor`, with every section's count, your Inbox "
+        "Rules and `mail_status`. `refresh` reads your mail from Gmail again. Only you, or your own Assistant",
+        answers.Inbox,
+        responses={"400": error("cursor: not a cursor this list gave")},
+    ),
+)
+def get_inbox(
+    request: Request,
+    deps: Injected,
+    lane: str = "all",
+    section: str = "main",
+    cursor: str | None = None,
+    refresh: bool = False,
+    limit: int = PAGE,
+) -> dict[str, Any]:
+    from . import channel_hooks
+
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = ask_snoozes.person(who)
+    if section not in SECTIONS:
+        raise Problem("section", "section is main, hidden or snoozed", 422)
+    lane = _lane(lane)
+    size = max(1, min(int(limit or PAGE), PAGE_MAX))
+    with store.read_transaction() as c:
+        built = build(c, auth, who, store, lane=lane, refresh=refresh)
+        shown = page(c, built, me, section, cursor, size)
+        rules = rules_of(c, me)
+    # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
+    # by now.
+    mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
+    if mail_shown and built.mailbox and not store.settings.demo:
+        channel_hooks.mail().taint_personal_read(store, who, built.mailbox)
+    return {
+        **shown,
+        "section": section,
+        "lane": lane,
+        "counts": counts(built),
+        "mail_status": built.mail_status,
+        "partial_coverage": built.partial,
+        **rules,
+        "can_revert": rules["previous_rules"] is not None,
+    }
+
+
+@router.get(
+    "/api/v2/inbox/count",
+    **api_v2(
+        "Inbox",
+        "getInboxCount",
+        "How many items each section of your Inbox holds, at most 99 each (`capped`: more, or a lane read only in part)",
+        answers.InboxCount,
+    ),
+)
+def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    ask_snoozes.person(who)
+    with store.read_transaction() as c:
+        built = build(c, auth, who, store, count_only=True)
+    return {**counts(built), "mail_status": built.mail_status}
+
+
+class InboxRulesBody(Contract):
+    rules: str = Field(max_length=RULES_MAX)
+
+
+@router.put(
+    "/api/v2/inbox/rules",
+    **api_v2(
+        "Inbox",
+        "setInboxRules",
+        "Save your Inbox Rules, in plain words: what to keep out of your main list. The text they replace is kept "
+        "(`previous_rules`), so Revert is saving it again. Rules hide from your Inbox only; they never silence a push",
+        answers.InboxRules,
+    ),
+)
+def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> dict[str, Any]:
+    who = request.state.identity
+    me = ask_snoozes.person(who)
+    text = body.rules.strip()
+
+    def run(c: Any) -> dict[str, Any]:
+        before = rules_of(c, me)["rules"]
+        if before == text:
+            found = rules_of(c, me)
+            return {**found, "can_revert": found["previous_rules"] is not None}
+        value = json.dumps({"text": text, "previous": before})
+        c.execute(
+            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (me, RULES_PREF, value, H.now()),
+        )
+        # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
+        # changed, never what they say.
+        H.event(c, ask_snoozes.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
+        return {"rules": text, "previous_rules": before, "can_revert": True}
+
+    return deps.mutate(request, body, run)

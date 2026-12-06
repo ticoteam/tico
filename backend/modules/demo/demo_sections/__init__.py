@@ -14,6 +14,7 @@ from . import (
     finance,
     floor,
     growth,
+    inbox,
     meeting_links,
     pages,
     products,
@@ -52,6 +53,7 @@ SECTIONS = (
     risk,
     software,
     floor,
+    inbox,
 )
 
 

@@ -13,9 +13,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend import ask_snoozes
 from backend import auth as auth_module
 from backend import events as E
 from backend import needs_order as N
+from backend import stage_order as S
 from backend import updates
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -42,7 +44,7 @@ class Model:
 def started(monkeypatch):
     """The sorts handed to a thread, run by the test when it says."""
     found = []
-    monkeypatch.setattr(N, "spawn", found.append)
+    monkeypatch.setattr(S, "spawn", found.append)  # the machinery (and its thread) lives in stage_order
     return found
 
 
@@ -290,11 +292,7 @@ def test_a_snoozed_id_keeps_its_place_and_one_gone_for_good_is_dropped(api):
             (BEN, json.dumps(["v:snoozed", "v:a", "v:b", "v:done", "v:later", "v:c"]), now, now, now),
         )
         for requirement in ("snoozed", "later"):
-            c.execute(
-                "INSERT INTO ask_snoozes (person_id, visit_id, requirement_id, task_id, asked_at, ask_version, "
-                "snoozed_until, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (BEN, "v", requirement, "", now, "", H.shift(now, days=1), now, now),
-            )
+            ask_snoozes.mark(c, BEN, f"ask:v:{requirement}", BEN, H.shift(now, days=1), f"{now}|")
     shown = ["v:c", "v:b", "v:a", "v:snoozed"]  # snoozed while the model ordered it: its saved place still wins
     N._save(store, BEN, shown, now, True)
     assert json.loads(row(api)["item_ids"]) == ["v:snoozed", "v:c", "v:b", "v:a", "v:later"]

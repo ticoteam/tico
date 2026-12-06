@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRouteWithContext, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRouteWithContext, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -58,6 +58,8 @@ function show(at: string) {
     tasksRoute.update({ getParentRoute: () => root, id: '/tasks/', path: '/tasks/' } as never),
     needsRoute.update({ getParentRoute: () => root, id: '/needs-you', path: '/needs-you' } as never),
     flowRoute.update({ getParentRoute: () => root, id: '/flow/', path: '/flow/' } as never),
+    // where an old plain Needs you address lands: the Inbox's own page is its tests'
+    createRoute({ getParentRoute: () => root, path: '/inbox', component: () => <h1>Inbox</h1> }),
   ]);
   const router = createRouter({ routeTree, context: { queryClient }, history: createMemoryHistory({ initialEntries: [at] }) });
   render(
@@ -280,13 +282,17 @@ describe('Tasks', () => {
     }
   });
 
-  it('a plain old Needs you or Flow address opens Tasks; one that names a view opens that view', async () => {
-    for (const at of ['/needs-you', '/flow', '/needs-you?view=mine']) {
+  it('a plain old Needs you address opens the Inbox and Flow opens Tasks; one that names a view opens that view', async () => {
+    for (const at of ['/needs-you', '/needs-you?view=mine']) {
       const router = show(at);
-      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
-      expect(await screen.findByRole('navigation', { name: 'Tasks pages' })).toBeTruthy();
+      await waitFor(() => expect(router.state.location.pathname).toBe('/inbox'));
+      expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeTruthy();
       cleanup();
     }
+    const router = show('/flow');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
+    expect(await screen.findByRole('navigation', { name: 'Tasks pages' })).toBeTruthy();
+    cleanup();
     for (const at of ['/needs-you?view=all', '/flow?view=all']) {
       const router = show(at);
       await waitFor(() => expect(router.state.location.pathname).toBe('/needs-you'));
@@ -296,7 +302,7 @@ describe('Tasks', () => {
     }
     // an open chat in the old address stays open
     for (const [at, to, search] of [
-      ['/needs-you?chat=agent%3Alo', '/tasks', { chat: 'agent:lo' }],
+      ['/needs-you?chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
       ['/flow?chat=agent%3Alo', '/tasks', { chat: 'agent:lo' }],
       ['/flow?view=all&chat=agent%3Alo', '/needs-you', { view: 'all', chat: 'agent:lo' }],
     ] as const) {

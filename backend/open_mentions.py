@@ -53,9 +53,11 @@ REPLIED_TO_RECIPIENT = (
 # Columns: the delivery's message, its conversation's root (the row a rail or a list stands for), the sender, the body,
 # the conversation's subject, and the task the message is on (its conversation, or a task named in its refs). Both
 # readers run this one statement.
-SQL = (
+_SELECT = (
     "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root_id, m.sender_id, m.body, m.created_at, "
     "cv.subject, coalesce(cv.task_id, json_extract(CASE WHEN json_valid(m.refs) THEN m.refs END, '$.task')) AS task_id "
+)
+_FROM_WHERE = (
     # Pin the partial index: the general recipient index would expand this to all of the person's deliveries. CROSS JOIN
     # keeps deliveries first whatever sqlite_stat1 says, then each message and conversation by key.
     "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
@@ -68,7 +70,16 @@ SQL = (
     "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
     "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
     "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
-    "ORDER BY m.created_at, m.id"
+)
+SQL = _SELECT + _FROM_WHERE + "ORDER BY m.created_at, m.id"
+# The open mentions on a task's own thread, newest first, at most `?`: the Inbox's Threads lane lists these beside Catch
+# up's walk, which reads only the threads that are not a task's. Also `restricted` and `legacy_audience`, which the
+# per-message check reads (thread_rail._readable_rows).
+ON_TASK_THREADS = (
+    _SELECT
+    + ", (m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
+    + _FROM_WHERE
+    + "AND cv.task_id IS NOT NULL ORDER BY m.created_at DESC, m.id DESC LIMIT ?"
 )
 
 

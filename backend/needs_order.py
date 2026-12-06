@@ -3,8 +3,8 @@
 
 The list shows at once in the person's last saved order (`arrange`). An item the saved order does not hold yet goes in
 by a quick rule: due soon first, then one that holds up another open task the person may read, both above the saved
-items; any other new item goes below them, oldest first. A stage's list by priority (backend/stage_order.py) is sorted
-with the same machinery, from its own table (`Orders`).
+items; any other new item goes below them, oldest first. A stage's list by priority is sorted with the same machinery,
+which lives in backend/stage_order.py (`Orders`, the due rules, the claim, the one call and the save).
 
 The Needs you page asks for a sort (`POST /api/v2/needs-you/sort` with the ids it shows, `start`): the person
 themselves, never a view, support or an agent. It is due when the list has two items or more and the last sort (or
@@ -25,47 +25,54 @@ order is saved and nothing is called."""
 
 import json
 import logging
-import threading
-from dataclasses import dataclass
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
-from . import ask_snoozes as ask_snoozes_
 from . import events as events_
-from . import judge as judge_
-from . import task_depends
-from . import updates as updates_
+from . import stage_order
 from . import waiting_on as waiting_on_
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract
+from .stage_order import (  # the sort machinery, shared with a stage's order; kept importable from here
+    CLAIM_SECONDS as CLAIM_SECONDS,
+    DEADLINE as DEADLINE,
+    DUE_SOON_HOURS as DUE_SOON_HOURS,
+    FRESH_HOURS as FRESH_HOURS,
+    GATEWAY_MODEL as GATEWAY_MODEL,
+    NEW_MINUTES as NEW_MINUTES,
+    TEXT_MAX as TEXT_MAX,
+    Orders as Orders,
+    begin as begin,
+    claim as claim,
+    due as due,
+    finish as finish,
+    holds as holds,
+    ids_of as ids_of,
+    load as load,
+    person_of as person_of,
+    ranked as ranked,
+    read as read,
+    sorter as sorter,
+    state as state,
+    writer as writer,
+)
 from .store import H as H_
 from .store import Problem
 
 Row = dict[str, Any]
-Writer = Callable[[str, str], Any]
 # Untyped helpers, as Any so this strict module checks its own code (as backend/flow_opinions.py does).
 H: Any = H_
-ask_snoozes: Any = ask_snoozes_
 events: Any = events_
-judge: Any = judge_
-updates: Any = updates_
 waiting_on: Any = waiting_on_
 
 LOG = logging.getLogger("tico.needs_order")
-FRESH_HOURS = 6
-NEW_MINUTES = 15  # no sort within this long of the last write to the row; the quick rule places new items meanwhile
-CLAIM_SECONDS = 120  # a claim older than this was lost with its process
-DEADLINE = 90  # seconds for the one call's attempt (its connection is shut then), inside the claim
-DUE_SOON_HOURS = 48
-RANK_MAX = 200  # items the model orders, from the top of the list: their numbers fit its answer with room to spare
+RANK_MAX = stage_order.RANK_MAX  # items the model orders, from the top of the list
 MAX_IDS = 10_000  # the most ids the page sends: all it reads of the list (web/src/data/needs.ts, 50 pages of 200)
-GATEWAY_MODEL = "tico-low-1.0"  # Claude Haiku 5.5 (backend/gateway_catalog.json), pinned as recruiting's rewrite is
 LABEL = "needs-you-order"  # the spend row's label (`judge.spend`)
-TEXT_MAX = 160  # characters of a title or an ask in the prompt
 
 SYSTEM = (
     "You order the items waiting on one person in a work app where agents and people work tasks. Put first what most "
@@ -74,30 +81,7 @@ SYSTEM = (
 )
 
 
-@dataclass(frozen=True)
-class Orders:
-    """Where one kind of list keeps each person's saved order, and so its sorts: `table`, one row per `keys` (the
-    person's id first, then the list's own, as a stage's), the ids as JSON in `ids`.
-    Needs you's is NEEDS; a stage's is backend/stage_order.py's. The claim, the due rules, the one call and the save
-    are the same for each (`load`, `claim`, `ranked`, `finish`, `begin`)."""
-
-    table: str
-    keys: tuple[str, ...]
-    ids: str
-
-    def where(self) -> str:
-        return " AND ".join(f"{k}=?" for k in self.keys)
-
-
 NEEDS = Orders("needs_you_orders", ("person_id",), "item_ids")
-
-
-def load(c: Any, orders: Orders, key: tuple[str, ...]) -> Any:
-    """The saved row of `key` (its ids as `item_ids`), or None."""
-    return c.execute(
-        f"SELECT {orders.ids} AS item_ids, sorted_at, started_at, updated_at FROM {orders.table} WHERE {orders.where()}",
-        key,
-    ).fetchone()
 
 
 def _saved(c: Any, person: str) -> Any:
@@ -107,11 +91,6 @@ def _saved(c: Any, person: str) -> Any:
 def saved(c: Any, who: Any) -> Any:
     """The person's saved row, or None: read once per list (`arrange` and `start` take it)."""
     return _saved(c, str(who.actor))
-
-
-def ids_of(row: Any) -> list[str]:
-    held: list[Any] = json.loads(row["item_ids"]) if row else []
-    return [str(i) for i in held]
 
 
 def _due_at(item: Row) -> str:
@@ -146,21 +125,9 @@ def _tasks_of(item: Row) -> list[str]:
 
 
 def blocking(c: Any, auth: Any, who: Any, items: list[Row]) -> dict[str, int]:
-    """{item id: how many open tasks the person may read it holds up}, for items that hold any up. A task they may not
-    read never counts (as task_reads._dependencies leaves it out), so its state moves nothing they see."""
-    from .views import _readable_task_ids  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]
-
-    found = task_depends.blocking(c, {t for x in items for t in _tasks_of(x)})
-    dependents = {d for held in found.values() for d, _n, _s in held}
-    if not dependents:
-        return {}
-    readable = _readable_task_ids(c, auth.task_sql(c, who), dependents)
-    out: dict[str, int] = {}
-    for x in items:
-        held = {d for t in _tasks_of(x) for d, _n, _s in found.get(t, []) if d in readable}
-        if held:
-            out[row_key(x)] = len(held)
-    return out
+    """{item's row (`row_key`): how many open tasks the person may read it holds up}, for items that hold any up
+    (stage_order.blocking over each item's tasks)."""
+    return stage_order.blocking(c, auth, who, {row_key(x): _tasks_of(x) for x in items})
 
 
 def arrange(c: Any, auth: Any, who: Any, items: list[Row], row: Any = ...) -> list[Row]:
@@ -182,45 +149,6 @@ def arrange(c: Any, auth: Any, who: Any, items: list[Row], row: Any = ...) -> li
     first |= {id(x) for x in held}
     older = sorted((x for x in new if id(x) not in first), key=lambda x: str(x.get("since") or ""))
     return due + held + placed + older
-
-
-def _last(row: Any) -> str:
-    """When the person's list was last sorted or a sort of it began."""
-    return max(str(row["sorted_at"] or ""), str(row["started_at"] or "")) if row is not None else ""
-
-
-def due(row: Any, ids: list[str], now: str) -> bool:
-    """Whether the list wants a new sort (see the module's docstring). Never within NEW_MINUTES of the row's last
-    write (`updated_at`: a sort saved, tried or skipped, or a claim), so no answer, however it went, is asked again on
-    every open."""
-    if len(ids) < 2:
-        return False
-    if row is None:
-        return True
-    if str(row["updated_at"] or "") > H.shift(now, minutes=-NEW_MINUTES):
-        return False
-    last = _last(row)
-    return not last or last < H.shift(now, hours=-FRESH_HOURS) or bool(set(ids) - set(ids_of(row)))
-
-
-def _running(row: Any, now: str) -> bool:
-    return bool(row is not None and row["started_at"] and row["started_at"] > H.shift(now, seconds=-CLAIM_SECONDS))
-
-
-def state(row: Any, now: str | None = None) -> Row:
-    """{sorting, sorting_until}: whether a sort runs, and when its claim runs out (the page stops showing it then and
-    reads the list again)."""
-    now = now or str(H.now())
-    if not _running(row, now):
-        return {"sorting": False, "sorting_until": None}
-    return {"sorting": True, "sorting_until": H.shift(row["started_at"], seconds=CLAIM_SECONDS)}
-
-
-def writer(c: Any, store: Any) -> Writer | None:
-    """The model a sort is written with, or None: the drafts' writer on the Gateway's Low tier, under Decide's cap."""
-    if store.settings.demo or judge.over_spend_cap(c, store.settings) is not None:
-        return None
-    return updates.writer_for(c, store.settings, store, gateway_model=GATEWAY_MODEL)
 
 
 def _waiting(c: Any, item: Row) -> str:
@@ -254,26 +182,6 @@ def prompt(c: Any, items: list[Row], holds: dict[str, int], now: str) -> str:
             + (f" | holds up {held} other task{'s' if held > 1 else ''}" if held else "")
         )
     return "\n".join(lines)
-
-
-def read(answer: Any, ids: list[str]) -> list[str] | None:
-    """The ids in the model's order; any it left out follow in `ids`' order. None when it gave no order."""
-    # A model's answer: any of its values may be anything.
-    found: Any = cast(Row, answer).get("order") if isinstance(answer, dict) else None
-    if not isinstance(found, list):
-        return None
-    order: list[str] = []
-    seen: set[str] = set()
-    for n in cast(list[Any], found):
-        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(ids) and ids[n - 1] not in seen:
-            seen.add(ids[n - 1])
-            order.append(ids[n - 1])
-    return order + [i for i in ids if i not in seen] if order else None
-
-
-# Test seam: how the background work is started.
-def spawn(work: Callable[[], None]) -> None:
-    threading.Thread(target=work, name="needs-you-order", daemon=True).start()
 
 
 def _ask(
@@ -316,66 +224,6 @@ def _ask(
         return None, ids, True
     order, stamp = ranked(store, write, SYSTEM, user, LABEL, top)
     return (order + ids[len(top) :] if order else None), ids, stamp
-
-
-def holds(row: Any, claimed: str, now: str) -> bool:
-    """Whether the claim made at `claimed` is still the row's and young enough to hold a call to its DEADLINE: a worker
-    that waited past it (on the lane, say) while another took the list asks no model, one paid call per claim."""
-    return (
-        row is not None and row["started_at"] == claimed and claimed >= H.shift(now, seconds=DEADLINE - CLAIM_SECONDS)
-    )
-
-
-def ranked(
-    store: Any, write: Writer, system: str, user: str, label: str, top: list[str]
-) -> tuple[list[str] | None, bool]:
-    """(the model's order of `top`, whether to stamp `sorted_at`): one attempt (`J.one_try`), whose connection is shut
-    at DEADLINE, metered under `label` at the provider's reported usage. On any failure no order, and an answer cut short
-    (not JSON) leaves the order unstamped, to be tried again NEW_MINUTES on (`due`)."""
-    from clients import judge as J_
-
-    J: Any = J_
-    model = str(getattr(write, "model", "") or "")
-
-    def call() -> Row:
-        answer = write(system, user)
-        return {"answers": True, "model": model, "answer": answer, "usage": getattr(answer, "usage", None) or {}}
-
-    try:
-        with J.one_try(DEADLINE):
-            return read(judge.metered(store, [model], user, system, label, call)["answer"], top), True
-    except Exception as exc:  # noqa: BLE001 - a model failure, the cap or the deadline: the shown order stands
-        LOG.warning("%s sort failed: %s", label, type(exc).__name__)
-        return None, getattr(exc, "code", "") != "shape"
-
-
-def claim(store: Any, orders: Orders, key: tuple[str, ...], ids: list[str], now: str) -> tuple[Any, bool]:
-    """(the saved row as it was, whether this call claimed a sort): claimed (`started_at`) when none runs and the list
-    of `ids` is due, in one write transaction, so one sort per list runs at a time."""
-    with store.transaction() as c:
-        row = load(c, orders, key)
-        if _running(row, now) or not due(row, ids, now):
-            return row, False
-        columns = ", ".join(orders.keys)
-        c.execute(
-            f"INSERT INTO {orders.table} ({columns}, started_at, created_at, updated_at) "
-            f"VALUES ({', '.join('?' * len(orders.keys))},?,?,?) "
-            f"ON CONFLICT ({columns}) DO UPDATE SET started_at=excluded.started_at, updated_at=excluded.updated_at",
-            (*key, now, now, now),
-        )
-    return row, True
-
-
-def finish(c: Any, orders: Orders, key: tuple[str, ...], ids: list[str], claimed: str, sorted_: bool) -> bool:
-    """Save `ids` as the order of `key`, stamp `sorted_at` when a sort was made or tried (`sorted_`) and clear the claim,
-    when the claim is still the one made at `claimed`; whether it was."""
-    now = H.now()
-    found = c.execute(
-        f"UPDATE {orders.table} SET {orders.ids}=?, sorted_at=COALESCE(?, sorted_at), started_at=NULL, updated_at=? "
-        f"WHERE {orders.where()} AND started_at IS ?",
-        (json.dumps(ids), now if sorted_ else None, now, *key, claimed),
-    )
-    return bool(found.rowcount)
 
 
 def _claim(store: Any, person: str, ids: list[str], now: str) -> tuple[Any, bool]:
@@ -446,44 +294,6 @@ def start(store: Any, auth: Any, who: Any, ids: list[str], lane: Any = None) -> 
         lambda now, row: work(store, auth, person, now, row, lane),
         lambda now: _save(store, person, None, now, False),
     )
-
-
-def sorter(store: Any, who: Any) -> str | None:
-    """The person whose own list `who` may sort, or None: the person themselves, never a view, support, an agent or
-    their Assistant (a sort is paid for, and only their own page asks), and none in a demo or a copy, which asks no
-    model and keeps nothing."""
-    if store.settings.demo or store.settings.rehearsal:
-        return None
-    return person_of(who)
-
-
-def person_of(who: Any) -> str | None:
-    """`who`'s own person, signed in as themselves, or None: a view, support, an agent, Agent Ops or their Assistant
-    acting for them (`via`, `task_actor`) carries their actor but is not them. A saved order, its sort and its events
-    are the person's own."""
-    try:
-        person = str(ask_snoozes.person(who))
-    except Problem:
-        return None
-    return None if getattr(who, "via", "") or getattr(who, "task_actor", "") else person
-
-
-def begin(
-    claim_: Callable[[str], tuple[Any, bool]], work_: Callable[[str, Any], None], release: Callable[[str], None]
-) -> Row:
-    """Claim a sort (`claim_(now)`: the saved row as it was, whether claimed) and hand `work_(now, row)` to a thread;
-    never waits on it. With no thread to be had the claim goes (`release(now)`) and the next ask tries again.
-    {sorting, sorting_until} as the page shows it."""
-    now = str(H.now())
-    row, claimed = claim_(now)
-    if not claimed:
-        return state(row, now)
-    try:
-        spawn(lambda: work_(now, row))
-    except RuntimeError:
-        release(now)
-        return state(None, now)
-    return state({"started_at": now}, now)
 
 
 class NeedsYouSortAsk(Contract):

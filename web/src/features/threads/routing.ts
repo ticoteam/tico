@@ -22,7 +22,10 @@ export {
   type UpdateTab,
   type Cadence,
   type LatestUpdates,
+  letterQuery,
+  replyMail,
 } from './queries';
+export { senderName, type Letter } from './model';
 
 
 export { asksOf, type Asks } from './model';

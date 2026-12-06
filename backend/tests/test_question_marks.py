@@ -435,8 +435,8 @@ def test_a_snooze_of_a_question_mark_is_keyed_on_the_mark(ruled):
     r = api.post("/api/v2/needs-you/snooze", json={"id": "qmark:" + mark["id"], "until": until}, headers=headers())
     assert r.status_code == 200, r.text
     assert questions(api) == []
-    [row] = sql(api, "SELECT visit_id, requirement_id FROM ask_snoozes")
-    assert row == {"visit_id": "qmark", "requirement_id": mark["id"]}
+    [row] = sql(api, "SELECT item_ref, state FROM inbox_marks")
+    assert row == {"item_ref": "qmark:" + mark["id"], "state": "snoozed"}
     again = ask_on(api, task, text="Which tone should the note take?").json()["question"]
     assert [i["mark_id"] for i in questions(api)] == [again["id"]]  # a new ❓ is a new mark: it is back
 
