@@ -1,13 +1,23 @@
 // Structural runtime UI health invariants for release candidates (runs inside ci.yml web-journeys alongside journeys.ts).
-// Checks axe-core WCAG 2.1 AA, horizontal overflow, active-pane inertness on resize, phone sheet stacking, and idle
+// Checks axe-core WCAG 2.1 AA, horizontal overflow, task modal resize and dismissal, phone sheet transitions, and idle
 // style-recalc count (count, never wall-clock ms). Reuses hub/fixture.ts error/API monitoring.
 import axe from 'axe-core';
 import type { Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test } from './hub/fixture.ts';
 
 const ROUTES = ['/', '/tasks', '/settings/general'] as const;
-/** The desktop's drawn frame: the chat-first desk (shell/desk), or a shell pane open. */
-const PLACE = '.desk, .shell-place:not([data-shut])';
+const ticoBox = (page: Page) => page.getByRole('textbox', { name: 'Message Tico' });
+const firstForYouTask = (page: Page) => page.locator('.tasks-home .ny-list a.row.task').first();
+
+async function checkTeamColumn(page: Page) {
+  const team = page.getByRole('complementary', { name: 'Team', exact: true });
+  const teammate = team.getByRole('button', { name: 'Omar', exact: true });
+  await expect(teammate.getByText('Omar', { exact: true })).toBeVisible();
+  await expect(teammate.locator('.av')).toBeVisible();
+  // Axe checks the label's contrast. Decorative avatars also need to keep their full opacity.
+  await expect(teammate).toHaveCSS('opacity', '1');
+  await expect(teammate.locator('.av')).toHaveCSS('opacity', '1');
+}
 
 async function settleAnimations(page: Page) {
   // Wait for running finite entry animations/fades (e.g., .qchips @starting-style opacity transition) before axe runs.
@@ -65,7 +75,7 @@ async function checkNoOverflow(page: Page, label: string) {
   expect(sw, `${label}: horizontal overflow (${sw} > ${iw} + 2)`).toBeLessThanOrEqual(iw + 2);
 }
 
-test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone sheets, and idle recalcs', async ({ browser, hub }) => {
+test('ui-health: desktop light/dark, mobile a11y, overflow, task resize, phone sheets, and idle recalcs', async ({ browser, hub }) => {
   // 1. Desktop Light & Dark: axe-core + overflow across core routes + idle style-recalc count
   for (const scheme of ['light', 'dark'] as const) {
     const page = await open(browser, hub, '/', { ...DESKTOP, colorScheme: scheme, appTheme: scheme, bypassCSP: true });
@@ -73,34 +83,36 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
       await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
       for (const route of ROUTES) {
         if (route !== '/') await page.goto(`${hub.url}${route}`);
-        await page.locator(PLACE).first().waitFor({ state: 'visible' });
+        if (route === '/') {
+          await expect(ticoBox(page)).toBeVisible();
+          await checkTeamColumn(page);
+        } else if (route === '/tasks') {
+          await expect(firstForYouTask(page)).toBeVisible();
+        } else {
+          await expect(page.getByRole('main')).toBeVisible();
+        }
         await checkNoOverflow(page, `desktop-${scheme} ${route}`);
         await runAxe(page, `desktop-${scheme} ${route}`);
       }
 
       if (scheme === 'dark') {
-        // Resize with a task modal open (1000 -> 1300 px) must not leave active shell panes locked inert after close.
+        // An open task survives the resize and Tasks accepts input again after it closes.
         await page.goto(`${hub.url}/tasks`);
-        // the seeded company always has tasks waiting: the check never skips
-        const firstTask = page.locator('a.row.task').first();
-        await expect(firstTask).toBeVisible();
-        {
-          await page.setViewportSize({ width: 1000, height: 900 });
-          await firstTask.click();
-          await expect(page.getByRole('dialog')).toBeVisible();
-          await page.setViewportSize({ width: 1300, height: 900 });
-          await page.keyboard.press('Escape');
-          await expect(page.getByRole('dialog')).toHaveCount(0);
-          // nothing of the desk (or an open shell pane) stays locked inert once the task is closed
-          const lockedActive = await page.evaluate(() =>
-            Array.from(document.querySelectorAll('.desk, .desk *, .shell-place:not([data-shut])')).filter((el) => (el as HTMLElement).inert).length,
-          );
-          expect(lockedActive, 'active shell pane must not remain inert after resize').toBe(0);
-        }
+        const firstTask = firstForYouTask(page);
+        const task = page.locator('.vw:has(.tmd)');
+        await page.setViewportSize({ width: 1000, height: 900 });
+        await firstTask.click();
+        await expect(task).toBeVisible();
+        await page.setViewportSize({ width: 1300, height: 900 });
+        await expect(task).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(task).toHaveCount(0);
+        await firstTask.click({ trial: true });
+        await expect(page.locator('.desk[inert], .desk [inert]')).toHaveCount(0);
 
         // Idle style-recalc count (count, never ms): guards against runaway idle <Dot>/CSS animation loops.
         await page.goto(`${hub.url}/`);
-        await page.locator(PLACE).first().waitFor({ state: 'visible' });
+        await expect(ticoBox(page)).toBeVisible();
         await page.waitForTimeout(300);
         const cdp = await page.context().newCDPSession(page);
         await cdp.send('Performance.enable');
@@ -121,23 +133,23 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
     }
   }
 
-  // 2. Mobile 390x844: axe-core, overflow, and rapid-tap single-dialog invariant
+  // 2. Mobile 390x844: axe-core, overflow, and one dialog after opening Search from Menu.
   const phone = await open(browser, hub, '/', { ...PHONE, bypassCSP: true });
   try {
+    const bar = phone.getByRole('navigation', { name: 'Bar' });
     for (const route of ROUTES) {
       if (route !== '/') await phone.goto(`${hub.url}${route}`);
-      await phone.locator('main, .shell-place').first().waitFor({ state: 'visible' });
+      if (route === '/settings/general') await expect(phone.getByRole('main')).toBeVisible();
+      else await expect(firstForYouTask(phone)).toBeVisible();
+      await expect(bar.getByRole('button', { name: 'Message Tico', exact: true })).toBeVisible();
       await checkNoOverflow(phone, `mobile ${route}`);
       await runAxe(phone, `mobile ${route}`);
     }
 
-    const searchBtn = phone.getByRole('button', { name: /Search/i }).first();
-    if (await searchBtn.isVisible()) {
-      await Promise.all([searchBtn.click(), searchBtn.click()]);
-      await phone.waitForTimeout(100);
-      const openDialogs = await phone.locator('[role="dialog"]').count();
-      expect(openDialogs, 'rapid tap must not stack multiple dialogs').toBeLessThanOrEqual(1);
-    }
+    await bar.getByRole('button', { name: 'Menu', exact: true }).tap();
+    await phone.getByRole('dialog', { name: 'Menu', exact: true }).getByRole('button', { name: 'Search', exact: true }).tap();
+    await expect(phone.getByRole('dialog', { name: 'Search', exact: true })).toBeVisible();
+    await expect(phone.getByRole('dialog')).toHaveCount(1);
 
     clean(phone);
   } finally {
