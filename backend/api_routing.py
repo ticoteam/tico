@@ -25,6 +25,7 @@ Not backend/routing.py: that module decides which person takes routed work.
 """
 
 import inspect
+import operator
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar, cast
@@ -204,25 +205,25 @@ def include(app: FastAPI, made: APIRouter) -> None:
 
 class _KnownKeys:
     """The stable keys of the app's routes, kept on the app between `include` calls: about 240 routers each checked
-    against every route already added was 190,000 reads of a route's keys per app. The keys hold for the routes they
-    were read from while those routes are still the app's first `count`, ending in `last` (routes are appended:
-    `@app.get`, `include`); a list changed any other way (a route moved or removed, as task_moves_routes.place_many
+    against every route already added was 190,000 reads of a route's keys per app. The keys hold while the routes
+    they were read from are still, each the same object, the app's first routes (routes are appended: `@app.get`,
+    `include`); a list changed any other way (a route replaced, moved or removed, as task_moves_routes.place_many
     does) is read again whole."""
 
     def __init__(self) -> None:
         self.keys: set[Any] = set()
-        self.count = 0
-        self.last: Any = None
+        self.routes: list[Any] = []
 
     def update(self, routes: list[Any], keys: set[Any]) -> None:
-        self.keys, self.count, self.last = keys, len(routes), routes[-1] if routes else None
+        self.keys, self.routes = keys, list(routes)
 
     def catch_up(self, routes: list[Any]) -> None:
-        if self.count and (len(routes) < self.count or routes[self.count - 1] is not self.last):
-            self.keys, self.count = set(), 0
-        for route in routes[self.count :]:
+        read = len(self.routes)
+        if len(routes) < read or not all(map(operator.is_, self.routes, routes)):
+            self.keys, read = set(), 0
+        for route in routes[read:]:
             self.keys.update(_stable_keys(route))
-        self.count, self.last = len(routes), routes[-1] if routes else None
+        self.routes = list(routes)
 
 
 def _known_keys(app: FastAPI) -> _KnownKeys:

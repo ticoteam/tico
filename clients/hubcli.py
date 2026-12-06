@@ -25,6 +25,7 @@ this Mac's runner credential (`~/.config/tico/runner.json`).
 
 import argparse
 import contextvars
+import copy
 import difflib
 import functools
 import json
@@ -421,6 +422,16 @@ class HubParser(argparse.ArgumentParser):
     """The parser of the root and of every command: argparse builds each subparser from this class, so one error
     method covers all of them. Each error says what would have worked: the closest command, the closest flag, or the
     example of a command that was missing its id."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        """argparse's parse, with each list, dict or set on the answer a copy: a flag left out gets its default object
+        itself (`--query`'s []), and the parser is shared (parser()), so a command that appends to its own would
+        change every later line's."""
+        parsed, extra = super().parse_known_args(args, namespace)
+        for name, value in vars(parsed).items():
+            if isinstance(value, (list, dict, set)):
+                setattr(parsed, name, copy.copy(value))
+        return parsed, extra
 
     def error(self, message):
         if message.startswith("the following arguments are required"):

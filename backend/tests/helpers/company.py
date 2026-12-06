@@ -6,7 +6,7 @@ below the routes (the task engine, the task calls): they need a transaction, not
 
 from backend import bot_settings as BS
 from backend.store import H, Store, encode
-from backend.tests.app_snapshots import restore
+from backend.tests.app_snapshots import restore_new
 from backend.tests.helpers.api import api_settings, restrict
 
 
@@ -53,7 +53,7 @@ def company_store(tmp_path, api_database=None):
     with the company in it."""
     settings = api_settings(tmp_path)
     if api_database is not None:
-        restore(api_database, settings.db_path)
+        restore_new(api_database, settings.db_path)
     store = Store(settings)
     store.initialize()
     with store.transaction() as c:

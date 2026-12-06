@@ -105,8 +105,9 @@ def test_a_handler_taking_injected_services_is_shared_but_answers_from_its_own_a
     first, second = injected("first"), injected("second")
     one, two = dependant(first, "/who/{n}"), dependant(second, "/who/{n}")
     assert one.call is not two.call and one.dependencies is not two.dependencies
-    # The Depends below it names the module's get_deps: the one sub-dependant is shared, never a handler.
-    assert one.dependencies[0] is two.dependencies[0] and one.dependencies[0].call is D.get_deps
+    # The Depends below it names the module's get_deps: each app has a copy of its own, never a handler.
+    assert one.dependencies[0] is not two.dependencies[0] and one.dependencies[0].call is D.get_deps
+    assert two.dependencies[0].call is D.get_deps
     assert all(template.call is None for template in RM.DEPENDANTS.values())
     for app, store in ((first, "first"), (second, "second")):
         assert TestClient(app).get("/who/3?q=2").json() == {"store": store, "n": 3, "q": 2}
@@ -117,6 +118,36 @@ def test_a_handler_taking_injected_services_is_shared_but_answers_from_its_own_a
     # What FastAPI builds without the memo: the same document.
     monkeypatch.setattr(fastapi_routing, "get_dependant", RM._get_dependant)
     assert injected("plain").openapi() == first.openapi()
+
+
+def tuned(tune: int = Query(1)):
+    """A module-level dependency: kept by identity, with its signature by value."""
+    return tune
+
+
+def tuned_app():
+    app = FastAPI()
+
+    @app.get("/t")
+    def t(value: Annotated[int, Depends(tuned)]):
+        return {"value": value}
+
+    return app
+
+
+def test_an_app_changing_its_dependency_tree_changes_no_other_app():
+    first = tuned_app()
+    dependant(first, "/t").dependencies[0].call = lambda: -1  # one app's tree, changed in place
+    dependant(first, "/t").dependencies[0].query_params.clear()
+    second = tuned_app()
+    assert dependant(second, "/t").dependencies[0].call is tuned
+    assert TestClient(second).get("/t?tune=4").json() == {"value": 4}
+
+
+def test_a_dependency_whose_default_changed_is_analysed_again(monkeypatch):
+    assert TestClient(tuned_app()).get("/t").json() == {"value": 1}
+    monkeypatch.setattr(tuned, "__defaults__", (Query(7),))  # the same function, with a new default
+    assert TestClient(tuned_app()).get("/t").json() == {"value": 7}
 
 
 def test_a_dependency_made_inside_a_function_is_never_kept():

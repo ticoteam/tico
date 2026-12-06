@@ -20,20 +20,26 @@ A Store a test builds itself on a new file (`Store(settings).initialize()`, or i
 copy of this worker's migrated empty database: the baseline and every migration file, nothing a start writes. Its own
 initialize then runs once, as it did on the file it migrated, so the rows, the files and the in-memory state a start
 makes are the test's own. The copy is keyed by what migrating reads that a test can vary (TICO_ and HUB_ variables,
-monkeypatched attributes and items, the source scope, today's date); a test that patches the migration code itself
-(backend.migrations, backend.hubdb, the Store) migrates its own file as before.
+patched attributes named exactly, the source scope, today's date). A test migrates its own file as before when it
+patched the migration code itself (backend.migrations, backend.hubdb, the Store), moved the clock, patched a dictionary
+other than the environment, or patched in a value no name finds (a lambda, a closure, an instance, a mock).
 
-Every kept database is a file on its own (its WAL folded in, no -wal or -shm beside it), so a copy is a file copy.
+Every kept database is a file on its own (its WAL folded in, no -wal or -shm beside it), so a copy is a file copy. Each is
+made in a file of its own and kept once, never written again; a copy is linked into place only where nothing is.
 """
 
 import dataclasses
+import enum
 import functools
 import hashlib
 import os
 import re
 import shutil
 import sqlite3
+import sys
+import tempfile
 import threading
+import types
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
@@ -81,7 +87,7 @@ def fingerprint(settings, monkeypatch, own):
         parts.append(f"{field.name}={describe(value).replace(base, '<tmp>')}")
     parts += sorted(f"env {k}={v}" for k, v in os.environ.items() if k.startswith("TICO_"))
     for target, name, _old in getattr(monkeypatch, "_setattr", []):
-        if (target, name) != own:
+        if own is None or not (target is own[0] and name == own[1]):  # by identity: a patched Settings is unhashable
             owner = getattr(target, "__name__", type(target).__qualname__)
             parts.append(f"attr {owner}.{name}={describe(getattr(target, name, None))}")
     for target, name, _old in getattr(monkeypatch, "_setitem", []):
@@ -92,7 +98,7 @@ def fingerprint(settings, monkeypatch, own):
 
 def holds(path, text):
     """Whether any row of the database at `path` mentions `text` (a test's own directory)."""
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as c:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as c:  # no -wal or -shm made
         for (table,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'"):
             if re.search("_fts|^sqlite_", table):
                 continue
@@ -134,19 +140,50 @@ def snapshot(source, target):
     return standalone(target)
 
 
+def staging(folder, name):
+    """A new empty file of this process's own in `folder`, where a copy is made before it is put in place."""
+    handle, path = tempfile.mkstemp(dir=folder, prefix=f"{name}.", suffix=".staging")
+    os.close(handle)
+    return Path(path)
+
+
+def publish(kept, key, staged):
+    """Keep `staged` (a standalone file, or None) as `kept[key]` unless another store kept one first: each key is put
+    in place once, and a kept file is never written again, so a copy of it never reads one half made."""
+    with _PUBLISHING:
+        if key not in kept:
+            kept[key] = staged
+            return
+    if staged is not None:
+        staged.unlink(missing_ok=True)
+
+
+_PUBLISHING = threading.Lock()
+
+
 def restore(kept, target):
-    """`target`, a new file, as a copy of a kept standalone database. A -wal or -shm left at `target` (a file deleted
-    under an open connection) would be read as part of the copy, so then SQLite copies it page by page instead."""
+    """Put a copy of a kept standalone database at `target` when nothing is there: no file and no -wal or -shm (a
+    file deleted under an open connection, which SQLite would read as part of the copy). Whether it did. The copy is
+    made beside it and linked into place, which fails rather than replace a file another connection made meanwhile."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if any(sidecar.exists() for sidecar in sidecars(target)):
-        with closing(sqlite3.connect(kept.as_uri() + "?mode=ro", uri=True)) as a, closing(sqlite3.connect(target)) as b:
-            a.backup(b)
-        return
-    # Copied beside it and renamed into place: a connection opening the file meanwhile finds it missing or whole.
-    copying = target.with_name(target.name + ".copying")
-    shutil.copyfile(kept, copying)
-    os.replace(copying, target)
+    if target.exists() or any(sidecar.exists() for sidecar in sidecars(target)):
+        return False
+    staged = staging(target.parent, target.name)
+    try:
+        shutil.copyfile(kept, staged)
+        os.link(staged, target)
+    except FileExistsError:
+        return False
+    finally:
+        staged.unlink(missing_ok=True)
+    return True
+
+
+def restore_new(kept, target):
+    """`restore` for a fixture whose database file is its own and new: anything already there is a mistake."""
+    if not restore(kept, target):
+        raise FileExistsError(f"{target} (or its -wal or -shm) is already there")
 
 
 def snapshot_store(store_class, kept, folder, monkeypatch, own):
@@ -160,7 +197,7 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
             if not path.exists() and not deterministic(settings):
                 key = fingerprint(settings, monkeypatch, own)
                 if kept.get(key):
-                    restore(kept[key], path)
+                    restore(kept[key], path)  # a file made meanwhile stays, and migrates as always
                 elif key not in kept:
                     self._keep_as = key
             super().__init__(settings, *args, **kwargs)
@@ -171,12 +208,13 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
             if key is not None and not args and not kwargs:
                 path = Path(self.settings.db_path)
                 if holds(path, str(path.parent)):
-                    kept[key] = None
+                    publish(kept, key, None)
                 else:
-                    kept[key] = snapshot(path, folder / f"{key[:16]}.db")
+                    publish(kept, key, snapshot(path, staging(folder, key[:16])))
             return result
 
     SnapshotStore.__name__ = SnapshotStore.__qualname__ = store_class.__name__
+    SnapshotStore.tico_snapshot_of = store_class
     return SnapshotStore
 
 
@@ -184,23 +222,76 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
 MIGRATION_CODE = ("backend.hubdb", "backend.store", "backend.migrations")
 
 
+class Unnamed(Exception):
+    """A value a key cannot name exactly: two of them may differ while their names agree."""
+
+
+class Absent:
+    """What an attribute monkeypatch.delattr removed is named as."""
+
+
+def exact(value):
+    """A name for `value` that two values share only when they are equal plain data or the same function or class, or
+    Unnamed. A function or class is named by where it lives, and only when that name finds this very object: a lambda,
+    a closure, a functools.wraps copy, an instance or a mock is Unnamed."""
+    if isinstance(value, enum.Enum):
+        return f"{exact(type(value))}.{value.name}"
+    if isinstance(value, PLAIN):
+        return f"{type(value).__name__}:{value!r}"
+    if isinstance(value, Path):
+        return f"Path({value})"
+    if isinstance(value, type) and "tico_snapshot_of" in vars(value):
+        return f"snapshot_store({exact(value.tico_snapshot_of)})"  # conftest's Store for create_app migrates as its own
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = [(field.name, exact(getattr(value, field.name))) for field in dataclasses.fields(value)]
+        return exact(type(value)) + repr(fields)
+    if isinstance(value, (tuple, list, frozenset, set)):
+        items = [exact(item) for item in value]
+        return type(value).__name__ + repr(sorted(items) if isinstance(value, (set, frozenset)) else items)
+    if isinstance(value, dict):
+        return "dict" + repr(sorted((exact(k), exact(v)) for k, v in value.items()))
+    if isinstance(value, functools.partial):
+        return f"partial({exact(value.func)}, {exact(value.args)}, {exact(value.keywords)})"
+    if isinstance(value, types.MethodType):
+        return f"{exact(value.__self__)}.{value.__name__}"
+    if isinstance(value, types.ModuleType):
+        if sys.modules.get(value.__name__) is value:
+            return f"module {value.__name__}"
+        raise Unnamed(value)
+    module, qualname = getattr(value, "__module__", None), getattr(value, "__qualname__", None)
+    found = sys.modules.get(module) if isinstance(module, str) and isinstance(qualname, str) else None
+    for part in qualname.split(".") if found is not None else []:
+        found = getattr(found, part, None)
+    if found is None or found is not value:
+        raise Unnamed(value)
+    return f"{module}.{qualname}"
+
+
 def migration_key(monkeypatch, own):
-    """What migrating an empty file reads that a test can vary, or None when the test patched the migration code."""
+    """What migrating an empty file reads that a test can vary, or None when it cannot be named exactly: the test
+    patched the migration code, moved the clock (migrations write when they ran), patched a dictionary other than the
+    environment, or patched in a value `exact` cannot name. `own` holds (id(target), name) of the patches that install
+    the copy, by identity: a patched target need not be hashable."""
     from backend import sources
 
+    if getattr(sys.modules.get("time_machine"), "coordinates_stack", None):
+        return None
     parts = ["migrated", datetime.now(timezone.utc).date().isoformat(), f"scope {sources.scope()}"]
     parts += sorted(f"env {k}={v}" for k, v in os.environ.items() if k.startswith(("TICO_", "HUB_")))
-    for target, name, _old in getattr(monkeypatch, "_setattr", []):
-        if (target, name) in own:
-            continue
-        owner = getattr(target, "__name__", type(target).__qualname__)
-        module = str(getattr(target, "__module__", None) if isinstance(target, type) else owner)
-        if any(module == code or module.startswith(code + ".") for code in MIGRATION_CODE):
-            return None
-        parts.append(f"attr {owner}.{name}={describe(getattr(target, name, None))}")
-    for target, name, _old in getattr(monkeypatch, "_setitem", []):
-        if target is not os.environ:
-            parts.append(f"item {name}={describe(target.get(name))}")
+    try:
+        for target, name, _old in getattr(monkeypatch, "_setattr", []):
+            if (id(target), name) in own:
+                continue
+            where = exact(target) if isinstance(target, (types.ModuleType, type)) else None
+            module = target.__name__ if isinstance(target, types.ModuleType) else getattr(target, "__module__", "")
+            if where is None or any(module == code or module.startswith(code + ".") for code in MIGRATION_CODE):
+                return None
+            parts.append(f"attr {where}.{name}={exact(getattr(target, name, Absent))}")
+        for target, name, _old in getattr(monkeypatch, "_setitem", []):
+            if target is not os.environ:
+                return None
+    except Unnamed:
+        return None
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
@@ -218,17 +309,17 @@ def from_migrated(settings, kept, folder, monkeypatch, own):
     if key is None:
         return
     key = "migrated:" + key
-    # A test's threads may start stores at once: one builds the copy, and one puts a file in place while no other looks.
+    # A test's threads may start stores at once: one builds the copy, and the others wait for it.
     with _MIGRATED:
         if key not in kept:
             from backend import hubdb
 
-            template = folder / f"migrated-{key[9:25]}.db"
+            template = staging(folder, f"migrated-{key[9:25]}")
             hubdb.connect(template).close()
             standalone(template)
-            kept[key] = None if holds(template, str(folder)) else template
-        if kept[key] is not None and not path.exists():
-            restore(kept[key], path)
+            publish(kept, key, None if holds(template, str(folder)) else template)
+    if kept[key] is not None:
+        restore(kept[key], path)
 
 
 _MIGRATED = threading.RLock()
@@ -241,7 +332,7 @@ def migrated_stores(store_class, kept, folder, monkeypatch):
     from backend import sources
 
     migrate, initialize = store_class.migrate, store_class.initialize
-    own = {(store_class, "migrate"), (store_class, "initialize")}
+    own = {(id(store_class), "migrate"), (id(store_class), "initialize")}
 
     @functools.wraps(migrate)
     def migrate_from_copy(self):

@@ -2070,6 +2070,16 @@ def test_a_json_flag_no_command_takes_is_ignored(monkeypatch, capsys):
     assert args.payload == {"vendor": "v_1"}
 
 
+def test_the_shared_parser_hands_each_line_its_own_lists():
+    """parser() is built once: a command that changes its parsed --query must not change the next line's default."""
+    p = hubcli.parser()
+    for parse in (lambda line: hubcli.parse(p, line), p.parse_args):
+        first = parse(["tool", "call", "close-crm", "GET", "/me"])
+        first.query.append("leak=1")
+        assert parse(["tool", "call", "close-crm", "GET", "/me"]).query == []
+    assert hubcli.parser() is p
+
+
 def test_call_commands_run_the_call_tools_on_their_routes(monkeypatch):
     from clients import remotecli
 

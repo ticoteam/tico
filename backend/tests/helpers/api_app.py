@@ -5,7 +5,7 @@ Benchmarks, the rollback check and query tests that need more than one company c
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.tests.app_snapshots import restore
+from backend.tests.app_snapshots import restore_new
 from backend.tests.helpers.api import api_settings
 from backend.tests.helpers.company import seed
 
@@ -15,7 +15,7 @@ def api_client(tmp_path, api_database=None):
     given): seven bots, three people, Ben an admin, the inbox bot Ana's alone, and onboarding done."""
     settings = api_settings(tmp_path)
     if api_database is not None:
-        restore(api_database, settings.db_path)
+        restore_new(api_database, settings.db_path)
     app = create_app(settings)
     with TestClient(app) as client:
         with app.state.store.transaction() as c:

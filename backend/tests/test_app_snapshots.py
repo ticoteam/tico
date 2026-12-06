@@ -9,7 +9,19 @@ import pytest
 from backend.auth import Identity
 from backend.config import Settings
 from backend.store import Store
-from backend.tests.app_snapshots import fingerprint, holds, migrated_stores, migration_key
+from backend.tests import app_snapshots
+from backend.tests.app_snapshots import (
+    Unnamed,
+    exact,
+    fingerprint,
+    holds,
+    migrated_stores,
+    migration_key,
+    publish,
+    restore,
+    staging,
+    standalone,
+)
 
 
 def settings(tmp_path, owner="ana@acme.example", registry="owner: ana@acme.example\n"):
@@ -113,3 +125,93 @@ def test_a_test_that_patches_the_migration_code_or_its_inputs_gets_no_shared_cop
         assert migration_key(patched, set()) is None
     finally:
         patched.undo()
+
+
+@pytest.mark.fresh_database  # the conftest's own copy is off: this test installs its own
+def test_a_patched_settings_object_is_compared_by_identity_never_hashed(tmp_path):
+    kept, folder, patched = {}, tmp_path / "kept", pytest.MonkeyPatch()
+    folder.mkdir()
+    mine = settings(tmp_path / "a")
+    with pytest.raises(TypeError):
+        hash(mine)  # a dataclass that compares by value
+    store = Store(mine)
+    try:
+        migrated_stores(Store, kept, folder, patched)
+        patched.setattr(mine, "owner_email", "ben@acme.example")
+        store.migrate()  # an instance's attribute has no name a key could hold: it migrates its own file
+        assert kept == {} and (tmp_path / "a" / "hub.db").exists()
+    finally:
+        patched.undo()
+        store.close()
+
+
+def test_a_value_no_name_finds_or_a_moved_clock_gets_no_shared_copy():
+    import functools
+
+    import time_machine
+    from datetime import datetime, timezone
+
+    from backend import pipeline_settings
+
+    def presets(answer):
+        def ensure_presets(*args, **kwargs):  # the same qualified name for every answer
+            return answer
+
+        return ensure_presets
+
+    assert exact(pipeline_settings.ensure_presets) == "backend.pipeline_settings.ensure_presets"
+    for unnamed in (presets(1), lambda: 0, functools.wraps(pipeline_settings.ensure_presets)(presets(2)), object()):
+        with pytest.raises(Unnamed):
+            exact(unnamed)
+    patched = pytest.MonkeyPatch()
+    try:
+        plain = migration_key(patched, set())
+        patched.setattr(pipeline_settings, "ensure_presets", presets(1))
+        assert plain is not None and migration_key(patched, set()) is None
+    finally:
+        patched.undo()
+    with time_machine.travel(datetime(2026, 12, 6, 8, tzinfo=timezone.utc), tick=False):
+        assert migration_key(patched, set()) is None  # migrations write when they ran
+
+
+def database(path, value):
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("CREATE TABLE t(x)")
+        c.execute("INSERT INTO t VALUES(?)", (value,))
+        c.commit()
+    return standalone(path)
+
+
+def value(path):
+    with closing(sqlite3.connect(path)) as c:
+        return c.execute("SELECT x FROM t").fetchone()[0]
+
+
+def test_a_copy_goes_only_where_nothing_is_and_never_replaces_a_file_made_meanwhile(tmp_path, monkeypatch):
+    kept = database(tmp_path / "kept.db", "kept")
+    assert restore(kept, tmp_path / "new" / "hub.db") and value(tmp_path / "new" / "hub.db") == "kept"
+    theirs = database(tmp_path / "theirs.db", "theirs")
+    assert not restore(kept, theirs) and value(theirs) == "theirs"
+    (tmp_path / "left" / "hub.db-wal").parent.mkdir()
+    (tmp_path / "left" / "hub.db-wal").write_bytes(b"")  # a file deleted under an open connection
+    assert not restore(kept, tmp_path / "left" / "hub.db") and not (tmp_path / "left" / "hub.db").exists()
+    copy = app_snapshots.shutil.copyfile
+    raced = tmp_path / "raced" / "hub.db"
+
+    def copy_then_another_makes_it(source, target):
+        copy(source, target)
+        database(raced, "another")
+
+    monkeypatch.setattr(app_snapshots.shutil, "copyfile", copy_then_another_makes_it)
+    assert not restore(kept, raced) and value(raced) == "another"
+    assert list(tmp_path.rglob("*.staging")) == []
+
+
+def test_each_key_is_kept_once_and_a_later_copy_is_discarded(tmp_path):
+    kept = {}
+    first, second = staging(tmp_path, "k"), staging(tmp_path, "k")
+    assert first != second
+    publish(kept, "k", first)
+    publish(kept, "k", second)
+    publish(kept, "k", None)
+    assert kept == {"k": first} and first.exists() and not second.exists()

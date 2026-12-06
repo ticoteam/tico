@@ -12,7 +12,7 @@ from backend.credentials import Vault
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance.store import access as SA
 from backend.store import Store
-from backend.tests.app_snapshots import restore, standalone
+from backend.tests.app_snapshots import restore_new, standalone
 from backend.tests.helpers.api import api_settings
 from backend import bot_settings as BS
 
@@ -76,36 +76,38 @@ def _seed(c: sqlite3.Connection) -> None:
         BS.write(c, slug, {'team': team})
 
 
-# This worker's template, built by the first finance_template. About 70 test modules import the fixture, and pytest
-# makes a session fixture of each import: kept here, the template is built once a worker, not once a module.
-_TEMPLATE: list[Path] = []
+# This worker's template, built by the first finance_template of a pytest session. About 70 test modules import the
+# fixture, and pytest makes a session fixture of each import: kept here by the session's base temporary directory, the
+# template is built once a session, not once a module, and never outlives the session that made it.
+_TEMPLATES: dict[Path, Path] = {}
 
 
 @pytest.fixture(scope="session")
 def finance_template(tmp_path_factory: pytest.TempPathFactory, api_database: Path | None) -> Path:
     """The Acme org on an initialized database: the worker's schema snapshot (conftest.py api_database, built with the
     same settings), or a database initialized here when snapshots are off, with the org seeded. A standalone file."""
-    if _TEMPLATE:
-        return _TEMPLATE[0]
+    session = tmp_path_factory.getbasetemp()
+    if session in _TEMPLATES:
+        return _TEMPLATES[session]
     base = tmp_path_factory.mktemp("finance-template")
     settings = api_settings(base)
     store = Store(settings)
     if api_database is not None:
-        restore(api_database, settings.db_path)
+        restore_new(api_database, settings.db_path)
     else:
         store.initialize(seed_market=False)
     with store.transaction() as c:
         _seed(c)
     store.close()
-    _TEMPLATE.append(standalone(settings.db_path))
-    return _TEMPLATE[0]
+    _TEMPLATES[session] = standalone(settings.db_path)
+    return _TEMPLATES[session]
 
 
 @pytest.fixture
 def store(tmp_path: Path, finance_template: Path) -> Store:
     """A fresh hub with the Acme org and nothing in Finance yet."""
     s = Store(api_settings(tmp_path))
-    restore(finance_template, s.settings.db_path)
+    restore_new(finance_template, s.settings.db_path)
     FA.bind_vault(s, Vault(s))  # a local data key beside this test's database, bound to this store
     return s
 
