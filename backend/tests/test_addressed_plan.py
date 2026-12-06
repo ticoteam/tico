@@ -52,7 +52,9 @@ def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(tmp_
         c.set_trace_callback(None)
     [sql] = [s for s in seen if "FROM message_deliveries d" in s]
     plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, ("human:ana",) * sql.count("?"))]
-    assert "message_deliveries_addressed" in plan[0], plan
+    # The roots-first cap (thread_rail.newest_roots) runs the read as a co-routine: its first table read is deliveries.
+    first = next(p for p in plan if p.startswith(("SEARCH", "SCAN")))
+    assert "message_deliveries_addressed" in first, plan
     assert not any(p.startswith(("SCAN m", "SCAN cv", "SCAN d")) for p in plan), plan
 
 

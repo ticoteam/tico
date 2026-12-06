@@ -5,12 +5,16 @@ a root a person raised, a pinned one and every thread's history stay. The thread
 rule. Fictional people only: ana (the person read), ben (owner of the task), cara (the thread's maker), finance and ops
 (bots)."""
 
+from datetime import datetime, timedelta, timezone
+
 from backend import hubdb as H
+from backend import inbox_cache
 from backend import inbox_threads as IT
+from backend import thread_rail as R
 from backend import threads
 from backend.auth import Identity
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend.tests.helpers.api import get, put, setup_attempt
+from backend.tests.helpers.api import get, put, setup_attempt, unrelated_task_managers
 from backend.tests.helpers.thread_seed import members_thread, say
 
 
@@ -132,6 +136,144 @@ def test_roots_bots_alone_raised_are_capped_per_bot_and_in_all_and_the_rest_stay
     # Every root, listed or not, stays unread and readable in Catch up.
     caught = {i["thread"]["id"] for i in get(api, "threads/catch-up?limit=50", token="ana-test")["items"]}
     assert set(by_bot["bot:finance"]) | set(by_bot["bot:ops"]) <= caught
+
+
+def bot_at(api, bot="bot:finance", title="Numbers", to="ana"):
+    root = members_thread(api, members=("human:" + to,), title=title)
+    say(api, root, f"@{to} {title} is ready.", actor=bot)
+    return root
+
+
+def version(api, root):
+    with api.app.state.store.read() as c:
+        return IT.versions(c, [root])[root]
+
+
+def test_bot_ats_however_many_never_hide_an_older_root_a_person_raised_or_pinned(api, monkeypatch):
+    monkeypatch.setattr(R, "CATCH_UP_SHOWN", 4)  # the walk's stop, at 99 in use: four bot @s stand for ninety-nine
+    setup_attempt(api, "finance")
+    setup_attempt(api, "ops")
+    person = members_thread(api, title="From Cara")
+    say(api, person, "@ana a word on the lease?")
+    pinned = bot_at(api, "bot:ops", "Pinned")
+    put(api, "inbox/marks", {"item_ref": "thread:" + pinned, "pinned": True}, token="ana-test")
+    newer = [bot_at(api, title=f"Bot {k}") for k in range(4)]
+
+    listed, partial = lane(api)
+    assert person in listed and pinned in listed
+    assert set(newer) <= set(listed) and partial is False
+
+
+def test_a_bots_ats_in_sub_threads_under_read_messages_of_a_person_are_the_bots_and_capped(api):
+    setup_attempt(api, "finance")
+    roots = []
+    for k in range(IT.BOT_ROOTS_EACH + 1):
+        root = members_thread(api, title=f"Plan {k}")
+        topic = say(api, root, f"Plan {k} is up.")  # a person's, which ana reads before the bot writes under it
+        with api.app.state.store.transaction() as c:
+            threads.mark_all_read(c, ana_viewer(api), root)
+            sub = threads.sub_thread(c, "human:cara", topic["id"])["id"]
+        say(api, sub, f"@ana plan {k} has a gap.", actor="bot:finance")
+        roots.append(root)
+
+    listed, _ = lane(api)
+    assert len([r for r in roots if r in listed]) == IT.BOT_ROOTS_EACH
+
+
+def test_done_snoozed_and_hidden_roots_take_no_place_of_the_bot_cap_in_the_list_or_the_count(api, monkeypatch):
+    monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 2)
+    setup_attempt(api, "finance")
+    older, newer = bot_at(api, title="Oldest"), bot_at(api, title="Older")
+    hidden, snoozed, done = bot_at(api, title="Hidden"), bot_at(api, title="Snoozed"), bot_at(api, title="Done")
+    on_task = task_thread(api)
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "bot:finance", on_task, "@ana the budget total needs your check.")
+    for root, state in ((done, {"state": "done"}), (on_task, {"state": "done"})):
+        put(
+            api,
+            "inbox/marks",
+            {"item_ref": "thread:" + root, **state, "expected_version": version(api, root)},
+            token="ana-test",
+        )
+    until = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": "thread:" + snoozed,
+            "state": "snoozed",
+            "until": until,
+            "expected_version": version(api, snoozed),
+        },
+        token="ana-test",
+    )
+    put(api, "inbox/rules", {"rules": "Hide the hidden one."}, token="ana-test")
+    hide = {"thread:" + hidden: inbox_cache.Verdict(priority=0.0, needs_me=0.0, hide=0.95)}
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: object())
+    monkeypatch.setattr(inbox_cache, "rank", lambda *a, **k: inbox_cache.Ranking(hide, "rules", False))
+
+    def section(name):
+        body = get(api, f"inbox?lane=threads&section={name}", token="ana-test")
+        return {i["thread_id"] for i in body["items"]}, body["counts"]
+
+    main, counts = section("main")
+    assert main == {older, newer}
+    assert section("hidden")[0] == {hidden} and section("snoozed")[0] == {snoozed}
+    count = get(api, "inbox/count", token="ana-test")
+    assert counts["main"] == count["lanes"]["threads"] == 2
+
+
+def test_an_unread_message_of_a_person_the_reader_may_not_read_never_lifts_the_bot_cap(api, monkeypatch):
+    monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 1)
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        secret = H.task_create(c, "human:cara", "Private plan", "Details.", "human:cara", private=True, lint=False)[
+            "id"
+        ]
+    plain = bot_at(api, title="Plain", to="ben")
+    hiding = members_thread(api, members=("human:ben",), title="Hiding")
+    say(api, hiding, "Private numbers", refs={"task": secret})
+    say(api, hiding, "@ben Hiding is ready.", actor="bot:finance")
+
+    listed, _ = lane(api, token="ben-test")
+    assert hiding in listed and plain not in listed
+    assert "Private" not in str(listed)
+
+
+def test_a_bots_newer_dm_takes_its_place_before_its_older_ats(api, monkeypatch):
+    monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 2)
+    setup_attempt(api, "finance")
+    ats = [bot_at(api, title=f"At {k}") for k in range(2)]
+    with api.app.state.store.transaction() as c:
+        dm = threads.dm(c, "human:ana", ["bot:finance"], title="Finance")["id"]
+    say(api, dm, "Numbers are in.", actor="bot:finance")
+
+    listed, _ = lane(api)
+    assert dm in listed and ats[1] in listed and ats[0] not in listed
+
+
+def test_one_busy_thread_of_ats_never_pushes_another_open_at_out_of_the_sidebar(api, monkeypatch):
+    monkeypatch.setattr(R, "ATTENTION_SCAN", 2)  # roots read, at 500 in use: three @s in one root stand for 501
+    older = members_thread(api, title="Older")
+    say(api, older, "@ana the lease?")
+    busy = members_thread(api, title="Busy")
+    for k in range(3):
+        say(api, busy, f"@ana number {k}?")
+
+    attention = sidebar_attention(api)
+    assert attention[older]["mentioned"] is True and attention[busy]["mentioned"] is True
+
+
+def test_a_message_only_written_to_the_person_is_unread_until_read_and_never_an_open_at(api):
+    fyi = members_thread(api, title="FYI")
+    say(api, fyi, "The lease is filed.", to_actor="human:ana")
+
+    listed, _ = lane(api)
+    assert listed[fyi]["mention"] is False and fyi not in sidebar_attention(api)
+    with api.app.state.store.transaction() as c:
+        threads.mark_all_read(c, ana_viewer(api), fyi)
+    assert fyi not in lane(api)[0] and fyi not in sidebar_attention(api)
 
 
 def test_the_sidebar_attention_takes_the_same_statements_however_many_threads_name_the_person(api, monkeypatch):

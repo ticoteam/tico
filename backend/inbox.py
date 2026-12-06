@@ -79,8 +79,8 @@ def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]
 
 def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     """The writes held for the person, each with where it is reviewed (`href`): the thread it would land in when they
-    read it, else its task, else the company's rules, where holds are listed. A hold has no thread here, so its author
-    is named only to someone who may see them (`teammate_access.Known`), or not at all."""
+    read it, else its task, else the company's rules, where holds are listed. A hold has no thread here, so its author,
+    a person or a bot, is named only to someone who may see them (`_hold_author`), or not at all."""
     from . import org_rule_check, teammate_access, threads
 
     v = threads.viewer(auth, who)
@@ -92,8 +92,16 @@ def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
         place = org_rule_check.held_thread(c, v, h["id"])
         task = row["task_id"] if row else None
         href = f"/threads/{place}" if place else f"/task/{task}" if task else "/company/rules"
-        out.append({**dict(h), "href": href, "author": known.name(h["author"], None) if known else None})
+        out.append({**dict(h), "href": href, "author": _hold_author(known, h["author"])})
     return out
+
+
+def _hold_author(known: Any, author: Any) -> str | None:
+    """A held write's author as its card may name them: nobody for a bot the person may not see (Known.strangers), a
+    person they may not see named only as Known.name allows, else the author."""
+    if known is None or not author or author in known.strangers:
+        return None
+    return known.name(author, None) or None
 
 
 HOLD_LINES = {
@@ -280,8 +288,22 @@ def build(
         pairs.append((item, mark))
     out.pairs, out.by_ref = pairs, by_ref
     out.pins = {item.item_ref: bool(mark and mark.pinned) for item, mark in pairs}
-    out.ranked = [(by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, now)]
+    out.ranked = _ranked(out, pairs)
     return out
+
+
+def _ranked(
+    built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]]
+) -> list[tuple[dict[str, Any], rank_.Ranked]]:
+    """Every item in its section and order, less the main list's threads past the cap on roots bots alone raised
+    (inbox_threads.left_out). The cap reads sections, so a Done, snoozed or hidden root never takes a place of it, and
+    a list and a count read the same items."""
+    from . import inbox_threads
+
+    ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now)]
+    main = [cd for cd, r in ranked if r.section == "main" and not built.pins.get(cd["item_ref"])]
+    out = inbox_threads.left_out(main)
+    return [(cd, r) for cd, r in ranked if cd["item_ref"] not in out] if out else ranked
 
 
 def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
@@ -297,7 +319,7 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
         if found is not None:
             item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
         pairs.append((item, mark))
-    built.ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now)]
+    built.ranked = _ranked(built, pairs)
 
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS

@@ -401,3 +401,20 @@ def test_needs_you_names_a_held_writes_author_only_to_someone_who_may_see_them(a
     for token in ("eve-test", "fay-test"):
         items = ok(call(api, "GET", "inbox?lane=tasks", token))["items"]
         assert [i["sender"] for i in items if i["item_ref"] == "hold:hold-1"] == ["human:cara"], token
+
+
+def test_a_held_writes_bot_author_is_named_only_to_someone_who_may_see_the_bot(acme, monkeypatch):
+    """A bot is not always visible: a held write by a bot the person may not see names no author on its Inbox card."""
+    from backend import org_rule_check
+
+    api, _ = acme
+    set_access(api, "bots/analyst", see=LEGAL, read=LEGAL, write=LEGAL)
+    with api.app.state.store.read() as c:
+        analyst = "bot:" + H.resolve_bot(c, "analyst")["id"]
+    held = {"id": "hold-2", "author": analyst, "role": "reviewer", "created_at": "2026-11-01T00:00:00"}
+    monkeypatch.setattr(org_rule_check, "held_messages", lambda c, v, limit=None: [held])
+    seen = {}
+    for token in ("eve-test", "fay-test"):
+        items = ok(call(api, "GET", "inbox?lane=tasks", token))["items"]
+        [seen[token]] = [i.get("sender") for i in items if i["item_ref"] == "hold:hold-2"]
+    assert seen == {"eve-test": None, "fay-test": analyst}  # fay is in Legal's Contracts; eve is in Sales
