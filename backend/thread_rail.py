@@ -525,7 +525,15 @@ def archived(c, v, *, cursor=None, limit=None):
     limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
     after = _decode(cursor, 2)
     args = {"me": v.actor, **{f"name{i}": n for i, n in enumerate(v.member_names(c))}}
-    where = ["r.parent_id IS NULL", "r.archived_at IS NOT NULL", "r.deleted_at IS NULL", T.readable_sql(c, v, "r")]
+    from . import rooms
+
+    where = [
+        "r.parent_id IS NULL",
+        "r.archived_at IS NOT NULL",
+        "r.deleted_at IS NULL",
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # archived Assistant threads list at GET /api/v2/assistant/threads
+        T.readable_sql(c, v, "r"),
+    ]
     rows, position, fetch = [], after, limit + 20
     more = False
     while True:

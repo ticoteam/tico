@@ -899,6 +899,9 @@ def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_o
     assign(api, r, "assistant")
     ready(api, r, ["assistant"])
     post(api, "assistant/messages", {"text": "Plan my week", "thread": side}, token="ben-test")
+    # Opened untitled, it is called by what it was opened with.
+    named = {t["id"]: (t["title"], t["name"]) for t in get(api, "assistant/threads", "ben-test")["threads"]}
+    assert named[side] == ("", "Plan my week")
     attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
     assert get(api, "me", attempt["token"])["actor"] == "human:ben"
     with api.app.state.store.read() as c:
@@ -910,6 +913,37 @@ def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_o
         "path": "/api/v2/bots/ops/archive",
         "body": {"expected_revision": 1},
     }
+    in_main = post(api, "assistant/actions", operation, token="ben-test")
     card = post(api, "assistant/actions", operation, token=attempt["token"])
+    # The same card pending in Main is not this thread's: the turn's card is a new one, in its own thread.
+    assert card["message_id"] and card["action"]["id"] != in_main["action"]["id"]
     with api.app.state.store.read() as c:
         assert H.message(c, card["message_id"])["conversation_id"] == side
+        assert H.message(c, in_main["message_id"])["conversation_id"] == main
+    assert [a["id"] for a in get(api, f"assistant?thread={side}", "ben-test")["pending"]] == [card["action"]["id"]]
+    assert [a["id"] for a in room(api, "ben-test")["pending"]] == [in_main["action"]["id"]]
+
+
+def test_main_is_never_an_archived_thread_and_a_deleted_main_is_opened_again(api):
+    """With Main deleted and the only other thread archived, the next read opens a new Main: an archived thread is never
+    Main, so it stays archived and default sends never land in it."""
+    main = room(api, "ana-test")["room_id"]
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")["id"]
+    assert api.patch(f"/api/v2/threads/{side}", json={"archived": True}, headers=headers()).status_code == 200
+    gone = api.delete(f"/api/v2/threads/{main}", headers=headers())
+    assert gone.status_code == 200, gone.text
+    fresh = room(api, "ana-test")["room_id"]
+    assert fresh not in (main, side)
+    assert [t["id"] for t in get(api, "assistant/threads", "ana-test")["threads"]] == [fresh]
+    assert [t["id"] for t in get(api, "assistant/threads?archived=1", "ana-test")["threads"]] == [side]
+    assert say(api, "Back again", "ana-test")["message"]["conversation_id"] == fresh
+
+
+def test_a_send_to_main_hashes_as_it_did_before_threads_so_an_old_receipt_still_matches():
+    from backend import models as M
+
+    before = {"text": "Plan my week", "place": None, "page": None, "from_page": None}
+    assert M.AssistantMessage(text="Plan my week").model_dump() == before
+    assert M.AssistantMessage(text="Plan my week", thread="t1").model_dump() == {**before, "thread": "t1"}
+    upload = M.AssistantUpload(text="Notes").model_dump()
+    assert "thread" not in upload and M.AssistantUpload(text="Notes", thread="t1").model_dump()["thread"] == "t1"

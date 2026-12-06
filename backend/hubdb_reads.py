@@ -251,6 +251,8 @@ def chats_with(conn: Any, actor: Any, bot_actor_id: Any):
     Found directly, not from the newest conversations: a bot's page opened a month after the last
     message still finds its chat (conversations_for scans a recent window only)."""
     H = _H()
+    from . import rooms
+
     out: list[Any] = []
     for row in H._rows(
         conn.execute(
@@ -261,6 +263,10 @@ def chats_with(conn: Any, actor: Any, bot_actor_id: Any):
         )
     ):
         row["participants"] = H._json(row.get("participants"), []) or cast("list[Any]", [])
+        # With the Assistant, a person's chat is their Main; its other threads are GET /api/v2/assistant/threads'.
+        if row.get("scope") == rooms.PERSONAL and row.get("room_key") == rooms.ASSISTANT_ROOM:
+            if row["id"] != rooms.main_assistant_id(conn, row.get("owner_id")):
+                continue
         if actor in row["participants"] and bot_actor_id in row["participants"]:
             out.append(row)
     from . import bot_home_merge

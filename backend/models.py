@@ -1691,6 +1691,14 @@ class AssistantPage(Contract):
     title: Annotated[str, Field(max_length=200)] = ""
 
 
+def _without_thread(data):
+    """A send to Main as its idempotency receipt hashes it: without `thread`, as before Assistant threads, so a retry
+    across the upgrade still matches its receipt."""
+    if isinstance(data, dict) and data.get("thread") is None:
+        data.pop("thread", None)
+    return data
+
+
 class AssistantMessage(Contract):
     text: Annotated[str, Field(min_length=1, max_length=8000)]
     # place "updates" hands the turn the updates the person may read (backend/updates_chat.py).
@@ -1700,6 +1708,10 @@ class AssistantMessage(Contract):
     # The page it was written on, {page, label[, item]} (backend/page_owners.py check_from), handed to the turn.
     from_page: dict[str, Any] | None = None
     thread: ID | None = None  # one of the caller's own Assistant threads (GET /api/v2/assistant/threads); none is Main
+
+    @model_serializer(mode="wrap")
+    def _no_thread(self, handler):
+        return _without_thread(handler(self))
 
 
 class AssistantThreadNew(Contract):
@@ -1721,6 +1733,10 @@ class AssistantUpload(Contract):
     page: AssistantPage | None = None  # as AssistantMessage's, sent as JSON
     from_page: dict[str, Any] | None = None  # as AssistantMessage's, sent as JSON
     thread: ID | None = None  # as AssistantMessage's
+
+    @model_serializer(mode="wrap")
+    def _no_thread(self, handler):
+        return _without_thread(handler(self))
 
 
 class LibrarianResearch(Contract):

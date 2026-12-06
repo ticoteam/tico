@@ -538,6 +538,37 @@ def test_a_message_to_the_assistant_is_held_as_its_person_and_posted_only_when_s
     assert (row["sender_id"], row["recipient_id"]) == ("human:cara", "bot:" + settings.assistant_bot)
 
 
+def test_a_message_to_an_assistant_thread_is_checked_in_that_thread_not_in_main(ruled):
+    """A `where: thread:<X>` rule holds a message to the Assistant thread X and not one to Main; a rule on Main holds
+    Main's and not X's. The thread checked is the thread written to."""
+    api, _ = ruled
+    settings = api.app.state.auth.settings
+    as_bot(api, settings.assistant_bot, "coo-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE slug=?", (settings.assistant_bot,))
+    main = get(api, "assistant", "cara-test")["room_id"]
+    side = post(api, "assistant/threads", {}, token="cara-test")["id"]
+    block_everyone(api, where=[f"thread:{side}"])
+
+    def send(text, thread=None):
+        return post(
+            api, "assistant/messages", {"text": text, **({"thread": thread} if thread else {})}, token="cara-test"
+        )
+
+    held = send("Our favorite color is gold.", side)["held"]
+    assert json.loads(hold_row(api, held["id"])["payload"])["provenance"]["place"]["thread"] == side
+    assert "held" not in send("Our favorite color is teal.")
+    other = post(api, "assistant/threads", {}, token="cara-test")["id"]
+    block_everyone(api, where=[f"thread:{main}"])
+    assert "held" in send("Our favorite color is red.")
+    assert "held" not in send("Our favorite color is green.", other)
+    placed = sql(api, "SELECT body, conversation_id FROM messages WHERE body LIKE 'Our favorite color is%'")
+    assert {r["body"]: r["conversation_id"] for r in placed} == {
+        "Our favorite color is teal.": main,
+        "Our favorite color is green.": other,
+    }
+
+
 def test_a_held_answer_is_the_hold_its_sender_can_act_on_and_the_rule_author_can_send_her_own(ruled):
     api, _ = ruled
     block_everyone(api)  # Ana wrote the rule

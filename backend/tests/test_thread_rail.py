@@ -319,6 +319,32 @@ def test_the_sidebar_counts_unread_from_the_assistant_in_main_alone(api):
     assert api.get("/api/v2/threads", headers=headers("ana-test")).json()["bot_dms"].get("bot:assistant") == 1
 
 
+def test_assistant_threads_beside_main_are_left_out_of_the_lists_and_search_before_they_page(api):
+    """The sidebar, the archived list and message search leave out an Assistant thread beside Main and its sub-threads,
+    in their SQL, so they never take a page's place; Main shows as it did."""
+    main = api.get("/api/v2/assistant", headers=headers("ana-test")).json()["room_id"]
+    side = api.post("/api/v2/assistant/threads", json={}, headers=headers("ana-test")).json()["id"]
+    gone = api.post("/api/v2/assistant/threads", json={}, headers=headers("ana-test")).json()["id"]
+    for room in (main, side, gone):
+        sent = api.post(
+            "/api/v2/assistant/messages", json={"text": "zebrafish budget", "thread": room}, headers=headers("ana-test")
+        )
+        assert sent.status_code == 200, sent.text
+    opener = post_as(api, side, "human:ana", "zebrafish notes")
+    post_as(api, side, "human:ana", "zebrafish in a sub-thread", parent_message_id=opener["id"])
+    assert api.patch(f"/api/v2/threads/{gone}", json={"archived": True}, headers=headers()).status_code == 200
+    archived = new_thread(api, title="Old plan")
+    assert api.patch(f"/api/v2/threads/{archived['id']}", json={"archived": True}, headers=headers()).status_code == 200
+
+    page = api.get("/api/v2/threads", params={"limit": 1}, headers=headers("ana-test")).json()
+    listed = {t["id"] for key in ("attention", "threads", "dms") for t in page.get(key) or []}
+    assert main in listed and not listed & {side, gone}
+    shelf = api.get("/api/v2/threads/archived", headers=headers("ana-test")).json()["threads"]
+    assert [t["id"] for t in shelf] == [archived["id"]]
+    found = api.get("/api/v2/threads/search", params={"q": "zebrafish"}, headers=headers("ana-test")).json()["hits"]
+    assert found and {h["thread_id"] for h in found} == {main}
+
+
 @pytest.mark.parametrize("read_list", [thread_rail.rail, threads.sidebar])
 def test_a_list_summarizes_its_roots_and_one_person_dms_in_one_statement(api, read_list):
     root = new_thread(api)

@@ -1532,10 +1532,12 @@ def create_proposal(
         for s in body["actions"] if path == BATCH_PATH else ():
             refuse_unrunnable(routes, s["method"], s["path"], s["body"])
     require_addressed(c, who, path, body)
+    # In an Assistant thread the same card is the same card in that thread: another thread gets its own to click.
+    in_thread = (room or {}).get("scope") == rooms.PERSONAL and (room or {}).get("room_key") == rooms.ASSISTANT_ROOM
     same = c.execute(
         "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' AND method=? AND path=? "
-        "AND body=? AND proposer=?",
-        (who.actor, method, path, json.dumps(body), proposer),
+        "AND body=? AND proposer=?" + (" AND conversation_id=?" if in_thread else ""),
+        (who.actor, method, path, json.dumps(body), proposer, *((room["id"],) if in_thread else ())),
     ).fetchone()
     if same:
         # The same card again is the same card: a retried command never leaves two to click.
@@ -1664,6 +1666,11 @@ def room_bot(settings, room):
 def find_room(c, actor):
     """The person's Main Assistant thread, or None (rooms.main_assistant_room)."""
     return rooms.main_assistant_room(c, actor)
+
+
+def find_room_id(c, actor):
+    """The id of `find_room`, or None."""
+    return rooms.main_assistant_id(c, actor)
 
 
 def own_room(c, who, conversation_id):
@@ -2041,10 +2048,16 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
     )
     visuals.for_reader(app, settings, c, who, snap["messages"])
     ids = [m["refs"]["action"] for m in snap["messages"] if isinstance(m.get("refs"), dict) and m["refs"].get("action")]
+    # An Assistant thread beside Main shows its own cards; Main shows the rest, as it did before there were threads.
+    # Needs you keeps every card the person has to confirm.
+    main = not room or room["id"] == find_room_id(c, who.actor)
     pending = [
         action_view(dict(r), c)
         for r in c.execute(
-            "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' ORDER BY created_at", (who.actor,)
+            "SELECT * FROM assistant_actions a WHERE owner=? AND status='pending' AND "
+            + (f"NOT {rooms.side_assistant_sql('a.conversation_id')}" if main else "conversation_id=?")
+            + " ORDER BY created_at",
+            (who.actor,) if main else (who.actor, room["id"]),
         )
     ]
     info = availability(c, settings, who)
@@ -2179,10 +2192,11 @@ def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):
     return info["bot"]
 
 
-def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text):
+def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text, room_id=None):
     """The org rule check of a person's message to their Assistant, outside the write, as `chat` checks one to a
-    bot: the chat is its place (`where:` rules), the bot its destination. Held, nothing is written (`assistant_say`).
-    None when no rule is in force, so nothing is read or called."""
+    bot: the Assistant thread it is written to (`room_id`, which the write then uses; Main when none is named) is its
+    place (`where:` rules), the bot its destination. Held, nothing is written (`assistant_say`). None when no rule is in
+    force, so nothing is read or called."""
     from . import org_rule_check
 
     if not text:
@@ -2190,8 +2204,7 @@ def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text):
     with store.read() as c:
         if not org_rule_check.in_force(c):
             return None
-        room = find_room(c, who.actor)
-    room_id = (room or {}).get("id") or ""
+        room_id = room_id or (find_room(c, who.actor) or {}).get("id") or ""
     judge: Callable[..., Any] | None = app.state.judge
     return org_rule_check.preflight(
         store,
@@ -2241,13 +2254,20 @@ def _uploads(app: "FastAPI") -> SimpleNamespace:
     return uploads
 
 
-def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None):
+def _destination(c, settings, who, thread):
+    """The id of the Assistant thread a person's message goes to, as its rule check and its write both read it:
+    `thread` (one of their own, else 403), or Main; None before they have a Main, which the write opens."""
+    return (thread_room(c, settings, who, thread, create=False) or {}).get("id")
+
+
+def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None, thread=None):
+    """The write of a person's message to their Assistant, in `thread` (`_destination`, the place its rule check read)."""
     settings = _settings(request)
     page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
 
     def work(c):
         bot = _chat_bot_for(deps.auth, settings, c, who)
-        room = thread_room(c, settings, who, getattr(body, "thread", None))
+        room = thread_room(c, settings, who, thread)
         refs = {"assistant": True}
         if getattr(body, "place", None) == "updates":
             refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
@@ -2279,13 +2299,13 @@ async def assistant_message(request: Request, body: M.AssistantMessage, deps: In
 
     def read():
         with store.read() as c:
-            return availability(c, settings, who)
+            return availability(c, settings, who), _destination(c, settings, who, body.thread)
 
-    info = await asyncio.to_thread(read)
+    info, thread = await asyncio.to_thread(read)
     if not info["available"]:
         raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
-    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, info["bot"], body.text)
-    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, None, rc)
+    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, info["bot"], body.text, thread)
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, None, rc, thread)
 
 
 @router.post(
@@ -2387,16 +2407,17 @@ async def assistant_upload(request: Request, deps: Injected):
         page_owners.check_from({"from_page": body.from_page})
         with store.read() as c:
             _chat_bot_for(auth, settings, c, who)
+            _destination(c, settings, who, body.thread)  # a thread not theirs keeps no byte; the write checks again
 
     body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
 
     def bot_of():
         with store.read() as c:
-            return _chat_bot_for(auth, settings, c, who)
+            return _chat_bot_for(auth, settings, c, who), _destination(c, settings, who, body.thread)
 
-    bot = await asyncio.to_thread(bot_of)
-    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, body.text)
-    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc)
+    bot, thread = await asyncio.to_thread(bot_of)
+    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, body.text, thread)
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc, thread)
 
 
 @router.post(

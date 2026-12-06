@@ -157,22 +157,40 @@ def assistant_root(c, conversation_id):
 
 
 def main_assistant_room(c, person):
-    """A person's Main Assistant thread: their oldest open, undeleted Assistant room, or None. Writes are serialized and
-    `assistant.ensure_room` looks again inside its write, so a person never gets two at once; every later one is a thread
-    they opened beside it, and the next oldest becomes Main only when Main is deleted."""
+    """A person's Main Assistant thread: their oldest open, undeleted, unarchived Assistant room, or None. Writes are
+    serialized and `assistant.ensure_room` looks again inside its write, so a person never gets two at once; every later
+    one is a thread they opened beside it. When Main is deleted the next oldest open one is Main; an archived thread never
+    is, and with none left `ensure_room` opens a new Main."""
     found = main_assistant_id(c, person)
     return H.conversation(c, found) if found else None
 
 
 def main_assistant_id(c, person):
-    """The id of `main_assistant_room`, or None. The literal scope and open test let the query use
-    one_active_personal_room."""
-    row = c.execute(
-        "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? AND closed_at IS NULL "
-        "AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1",
-        (person, ASSISTANT_ROOM),
-    ).fetchone()
-    return row["id"] if row else None
+    """The id of `main_assistant_room`, or None: read once per person in a snapshot (read_cache; a write reads it again).
+    The literal scope and open test let the query use one_active_personal_room."""
+
+    def read():
+        row = c.execute(
+            "SELECT id FROM conversations WHERE scope='personal' AND owner_id=? AND room_key=? AND closed_at IS NULL "
+            "AND deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at, id LIMIT 1",
+            (person, ASSISTANT_ROOM),
+        ).fetchone()
+        return row["id"] if row else None
+
+    return read_cache.value(c, ("assistant_main", person), read, True)
+
+
+def side_assistant_sql(root):
+    """SQL that holds when `root`, an SQL expression naming a root conversation's id, is an Assistant thread other than
+    its owner's Main (`main_assistant_room`): the Assistant's own list shows those, and the Threads lists and search
+    leave them out before they page."""
+    return (
+        f"EXISTS (SELECT 1 FROM conversations sa WHERE sa.id={root} AND sa.scope='personal' "
+        f"AND sa.room_key='{ASSISTANT_ROOM}' AND sa.id IS NOT (SELECT mn.id FROM conversations mn "
+        f"WHERE mn.scope='personal' AND mn.owner_id=sa.owner_id AND mn.room_key='{ASSISTANT_ROOM}' "
+        "AND mn.closed_at IS NULL AND mn.deleted_at IS NULL AND mn.archived_at IS NULL ORDER BY mn.created_at, mn.id "
+        "LIMIT 1))"
+    )
 
 
 def signs_in(c, person):

@@ -427,15 +427,19 @@ def search(c: Any, v: Any, query: Any, *, limit: Any = 20, before: Any = None):
     T = _T()
     from . import thread_search
 
+    from . import rooms
+
     viewer = T.viewer(None, v)
     # A person finds what a timeline shows: Tico's notices to a bot have no seq (H.run_notice).
     shown = "" if viewer.is_bot else " AND m.seq IS NOT NULL"
+    # An Assistant thread beside Main, and its sub-threads, are found in the Assistant's own list, not here.
+    beside = f" AND NOT {rooms.side_assistant_sql('COALESCE(cv.root_id, cv.id)')}"
     found = cast(
         dict[str, Any],
         thread_search.search(  # pyright: ignore[reportUnknownMemberType]
             c,
             query,
-            thread_sql=T.readable_sql(c, viewer, "cv"),
+            thread_sql=f"({T.readable_sql(c, viewer, 'cv')}){beside}",
             message_sql=f"({T.message_sql(c, viewer, 'm')}){shown}",
             readable=lambda m: T.message_readable(c, viewer, m),  # pyright: ignore[reportUnknownLambdaType]
             limit=limit,

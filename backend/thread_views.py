@@ -327,6 +327,13 @@ def view(
     out["live_call"] = (calls if calls is not None else T.live_calls(c, [out["id"]])).get(out["id"])
     # What the thread is called: its title, or the name its people give it (`_name`). Never stored.
     out["name"] = T._name(c, v, root, out["title"])
+    if out.get("assistant") and not out["main"] and not out["title"] and not row.get("parent_id"):
+        # An untitled Assistant thread beside Main reads as what it was opened with, not as the Assistant's name again.
+        first = c.execute(
+            "SELECT body FROM messages WHERE conversation_id=? AND deleted_at IS NULL ORDER BY rowid LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        out["name"] = (T.sub_thread_title(first[0]) if first else "") or out["name"]
     if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
     elif v is not None:
@@ -1359,10 +1366,13 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # their own. The full Threads page, the Tasks page and search still show it.
     is_task = "COALESCE(r.audience,'participants')='task'"
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
+    from . import rooms
+
     where = [
         "r.parent_id IS NULL",
         "r.archived_at IS NULL",
         "r.closed_at IS NULL",
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
         f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
         f"(r.audience IN ('company','team') OR r.owner_id=:me OR {is_needing} OR EXISTS (SELECT 1 FROM "
         f"thread_members m WHERE m.thread_id=r.id AND m.actor IN ({marks})) OR r.id IN (SELECT s.root_id FROM "
