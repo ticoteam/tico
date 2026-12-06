@@ -31,6 +31,7 @@ import {
   type PagesSearch,
 } from './queries';
 import type { FilesSearch } from './search';
+import './pages.css';
 
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;

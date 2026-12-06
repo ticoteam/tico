@@ -2083,46 +2083,6 @@ export type PagesSearch = PageFilters & { file?: string; v?: number; vs?: number
 
 const REFRESH_PAGES_MS = 5 * 60_000;
 
-/** The filters both page reads take, each left out when unset (in this order on the wire). */
-const params = (filters: PageFilters) => ({
-  writer: filters.writer || undefined,
-  linked: filters.linked || undefined,
-  page_kind: filters.kind || undefined,
-  stale: filters.stale || undefined,
-  tag: filters.tag || undefined,
-});
-
-export const pagesListQuery = (filters: PageFilters) =>
-  infiniteQueryOptions({
-    queryKey: ['pages', 'list', filters],
-    initialPageParam: '',
-    refetchInterval: REFRESH_PAGES_MS,
-    queryFn: ({ signal, pageParam }) =>
-      operation('GET /api/v2/pages', { query: { ...params(filters), archived: filters.archived || undefined, cursor: pageParam || undefined } }, { signal }),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-  });
-
-export const pagesSearchQuery = (filters: PageFilters) =>
-  queryOptions({
-    queryKey: ['pages', 'search', filters],
-    refetchInterval: REFRESH_PAGES_MS,
-    enabled: !filters.archived && !!filters.q && filters.q.trim().length > 1,
-    queryFn: async ({ signal }) => {
-      const query = { ...params(filters), q: filters.q ?? '', kind: 'page', limit: 50 };
-      const { results } = await operation('GET /api/v2/files/search', { query }, { signal });
-      return results.map((result) => ({
-        file_id: result.id,
-        title: result.title,
-        writers: result.writers,
-        links: result.links,
-        stale_days: result.page_marks?.stale_days ?? null,
-        live: result.page_marks?.live,
-        has_app: result.page_marks?.has_app,
-        approved: result.page_marks?.approved,
-      }));
-    },
-  });
-
 export const libraryPageQuery = (id: string) =>
   queryOptions({
     queryKey: ['pages', 'detail', id],
