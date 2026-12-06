@@ -56,12 +56,18 @@ export function ageOf(at: string | null | undefined, now: number): string {
   return `${Math.floor(s / 86_400)}d`;
 }
 
+/* The lines doneLines made, by the object itself: a stored message's refs can say `done: true` too (the message API
+   takes refs as sent), and only these are finished tasks a chat may fold into "N tasks done". */
+const made = new WeakSet<ChatMessage>();
+
+/** Whether a row is a finished task's ✓ line from the task lists (doneLines), not a message that looks like one. */
+export const isDoneLine = (m: ChatMessage) => made.has(m);
+
 /** The finished tasks as ✓ lines among the chat's messages, each at when it finished. */
 export function doneLines(lists: readonly (readonly DotTask[] | undefined)[], who: string): ChatMessage[] {
-  return merged(lists, who, 'done').map((t) => ({
-    id: `done:${t.id}`,
-    created_at: t.done_at ?? t.updated_at,
-    body: '',
-    refs: { did: t.title, done: true, task: t.id },
-  }));
+  return merged(lists, who, 'done').map((t) => {
+    const line: ChatMessage = { id: `done:${t.id}`, created_at: t.done_at ?? t.updated_at, body: '', refs: { did: t.title, done: true, task: t.id } };
+    made.add(line);
+    return line;
+  });
 }

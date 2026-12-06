@@ -1,6 +1,7 @@
+import { createRef } from 'react';
 import { act, render, screen, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { VirtualList } from './VirtualList';
+import { VirtualList, type VirtualListHandle } from './VirtualList';
 
 // jsdom lays nothing out: give every element a 340 x 400 box so the list has a window to fill.
 const box = { clientHeight: 340, clientWidth: 400 };
@@ -145,5 +146,63 @@ describe('a timeline', () => {
     act(() => void log.dispatchEvent(new Event('scroll')));
     grow(80);
     expect(top).toBe(end - 340);
+  });
+
+  it('keeps a row the person opens in place where it was while it grows, then follows the end again once back at it', () => {
+    const watching: { cb: ResizeObserverCallback; els: Element[] }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        els: Element[] = [];
+        constructor(public cb: ResizeObserverCallback) {
+          watching.push(this);
+        }
+        observe(el: Element) {
+          this.els.push(el);
+        }
+        unobserve() {}
+        disconnect() {
+          this.els = [];
+        }
+      },
+    );
+    const ref = createRef<VirtualListHandle>();
+    render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+    const log = screen.getByRole('log', { name: 'Chat' });
+    const space = log.firstElementChild!;
+    let end = 1700;
+    let top = end - 340; // at the end
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => end });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, end - 340))) });
+    // the row opened sits 200px down the window: its top in the window moves as the scroller does
+    const row = [...log.querySelectorAll<HTMLElement>('.vl-item')].at(-1)!;
+    const rowAt = end - 140;
+    row.getBoundingClientRect = () => ({ top: rowAt - top }) as DOMRect;
+    const grow = (by: number, virtualizerFollows = false) => {
+      end += by;
+      if (virtualizerFollows) top = end - 340;
+      act(() => {
+        for (const o of watching) if (o.els.includes(space)) o.cb([], o as unknown as ResizeObserver);
+      });
+    };
+
+    const opened = top;
+    act(() => ref.current!.keepInView(row.dataset['key']!));
+    // its rows come in under it: the end does not pull it up, even when the virtualizer had followed the end itself
+    grow(600, true);
+    expect(top).toBe(opened);
+    expect(rowAt - top).toBe(200);
+
+    // the hold is over: still above the end, what comes in leaves the place alone
+    const now = Date.now();
+    const later = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
+    grow(100);
+    expect(top).toBe(opened);
+    // back at the end, it follows again
+    top = end - 340;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    grow(80);
+    expect(top).toBe(end - 340);
+    later.mockRestore();
   });
 });

@@ -4,6 +4,8 @@ import './VirtualList.css';
 
 /** Within this many px of its end, a timeline counts as at it: a change in its window's height keeps it there. */
 const END_PX = 24;
+/** How long a row opened in place keeps its place (`keepInView`), while it and the rows around it are measured. */
+const HOLD_MS = 400;
 
 /** What a list's owner may do to it: a chat goes to its end when the person sends. */
 export type VirtualListHandle = {
@@ -17,6 +19,10 @@ export type VirtualListHandle = {
   height: () => number;
   /** Whether the row with that key is in the window now (not only drawn ahead of it). */
   inView: (key: string) => boolean;
+  /** A row the person opens in place (a folded run) is about to grow: for a moment its top stays where it is in the
+      window, and a timeline at its end does not follow the growth (which would carry the row up and out of view).
+      What comes in later is followed as before once the person is back at the end. */
+  keepInView: (key: string) => void;
 };
 
 export type VirtualListProps<T> = {
@@ -49,6 +55,28 @@ export type VirtualListProps<T> = {
   ref?: Ref<VirtualListHandle>;
 };
 
+/** A drawn row's top, in px from the top of the scroller's window; null when it is not drawn. */
+function rowTop(el: HTMLElement, key: string): number | null {
+  const row = [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
+  return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+}
+
+/** While a row is kept in place, scroll it back to where it was; false once the hold is over (or the row is gone). */
+function holdRow(el: HTMLElement, held: { current: { key: string; top: number; until: number } | null }): boolean {
+  const h = held.current;
+  if (!h || Date.now() > h.until) {
+    held.current = null;
+    return false;
+  }
+  const top = rowTop(el, h.key);
+  if (top === null) {
+    held.current = null;
+    return false;
+  }
+  if (top !== h.top) el.scrollTop += top - h.top;
+  return true;
+}
+
 /** The only wrapper over TanStack Virtual (architecture.md 4): any list that can pass 50 rows. Overscan 6. */
 export function VirtualList<T>({
   items,
@@ -70,6 +98,8 @@ export function VirtualList<T>({
   // The virtualizer mutates itself between renders; the React Compiler must not memoize what it returns.
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
+  // the row being kept in place (keepInView): its key, its top in the window when opened, and until when
+  const held = useRef<{ key: string; top: number; until: number } | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
   const scroller = () => (scrollParent ? scrollRef.current?.closest<HTMLElement>(scrollParent) ?? null : scrollRef.current);
   useLayoutEffect(() => {
@@ -134,6 +164,17 @@ export function VirtualList<T>({
       const range = v.range;
       return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
     },
+    keepInView: (key) => {
+      const el = scrollRef.current;
+      const top = el ? rowTop(el, key) : null;
+      if (!el || top === null || scrollParent) return;
+      held.current = { key, top, until: Date.now() + HOLD_MS };
+      // the virtualizer's own follow of the end lands in the frames after the growth: put the row back each frame
+      const tick = () => {
+        if (holdRow(el, held)) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
   }));
   const rows = v.getVirtualItems();
   const first = rows[0]?.index;
@@ -175,13 +216,26 @@ export function VirtualList<T>({
         atEnd = el.scrollHeight - el.scrollTop - was <= END_PX;
         was = h;
       }
+      // a row opened in place grows under its own line: keep that line where it was, not the end
+      if (holdRow(el, held)) {
+        atEnd = el.scrollHeight - el.scrollTop - h <= END_PX;
+        return;
+      }
       if (atEnd && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
     });
+    // the person scrolling takes over from a row kept in place
+    const release = () => {
+      held.current = null;
+    };
     el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', release, { passive: true });
+    el.addEventListener('touchmove', release, { passive: true });
     resize.observe(el);
     if (space) resize.observe(space);
     return () => {
       el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', release);
+      el.removeEventListener('touchmove', release);
       resize.disconnect();
     };
   }, [anchor, scrollParent]);
@@ -198,7 +252,7 @@ export function VirtualList<T>({
     <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && anchor === 'start' && label ? `vl:${label}` : undefined}>
       <div className="vl-space" ref={v.containerRef}>
         {rows.map((r) => (
-          <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} ref={v.measureElement}>
+          <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} data-key={String(r.key)} ref={v.measureElement}>
             {renderItem(items[r.index]!, r.index)}
           </div>
         ))}

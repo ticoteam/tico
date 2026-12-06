@@ -21,6 +21,7 @@ import { BlockerLine, DoneRunLine, GroupLine, type FeedBlocker, type FeedGroup, 
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
+import { isDoneLine } from './taskDots';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
@@ -145,7 +146,7 @@ const names = (text: string, at: string) => new RegExp(`(^|\\s)${at.replace(/[.*
 
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
-  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; at?: string }
+  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; at?: string; task?: boolean }
   | DoneRun<Item>
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
@@ -275,7 +276,7 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       last = null;
     }
     const dids = didsOf(m);
-    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true, at: m.created_at });
+    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true, at: m.created_at, task: isDoneLine(m) });
     if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true, done: false });
     if (dids.length || m.refs?.fault) last = null;
     if (!saysSomething(m)) continue;
@@ -454,14 +455,23 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const unfold = (key: string) => setUnfolded((was) => new Set(was).add(key));
   const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, unfolded, log: variant === 'task' });
   const items: Item[] = foldDone ? foldDoneRuns(listed) : listed;
-  // the folded runs of finished tasks the person opened, by the run's key (its first row's)
-  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleRun = (key: string) =>
-    setOpenRuns((was) => {
+  // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
+  // and the oldest leaves the lists (its first row, and so its own key, changes)
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  const runOpen = (run: DoneRun<Item>) => run.rows.some((r) => openRows.has(r.key));
+  const toggleRun = (run: DoneRun<Item>) => {
+    const open = runOpen(run);
+    setOpenRows((was) => {
       const next = new Set(was);
-      if (!next.delete(key)) next.add(key);
+      for (const r of run.rows) {
+        if (open) next.delete(r.key);
+        else next.add(r.key);
+      }
       return next;
     });
+    // opening grows the row in place: the end of the chat does not pull its line out of view
+    if (!open) scroller.current?.keepInView(run.key);
+  };
   // the row each ask's answers are drawn in (what "Your turn" measures and a link lands on): their own row, under its
   // message or by itself; an ask with nothing to answer from, its message's
   const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
@@ -834,8 +844,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'done-run')
             return (
-              <DoneRunLine n={it.n} days={it.label} open={openRuns.has(it.key)} onToggle={() => toggleRun(it.key)}>
-                {it.rows.map((r) => (r.k === 'did' ? <DidLine key={r.key} text={r.text} fault={r.fault} done={r.done} /> : null))}
+              <DoneRunLine n={it.n} days={it.label} open={runOpen(it)} onToggle={() => toggleRun(it)}>
+                {it.body.map((r) =>
+                  r.k === 'did' ? (
+                    <DidLine key={r.key} text={r.text} fault={r.fault} done={r.done} />
+                  ) : r.k === 'day' ? (
+                    <div key={r.key} className="day">
+                      <span>{r.label}</span>
+                    </div>
+                  ) : null,
+                )}
               </DoneRunLine>
             );
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;

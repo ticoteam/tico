@@ -3,13 +3,13 @@ import { foldDoneRuns, runDays, type DoneRun } from './doneRuns';
 
 type It =
   | { k: 'day'; key: string; label: string; isNew: boolean }
-  | { k: 'did'; key: string; done: boolean; at?: string }
+  | { k: 'did'; key: string; task: boolean; at?: string }
   | { k: 'msg'; key: string };
 
 const NOW = new Date(2026, 10, 18, 15, 0); // Wed, Nov 18 2026, local time
 const on = (day: number, hour = 10) => new Date(2026, 10, day, hour).toISOString();
 const day = (d: number): It => ({ k: 'day', key: `day:${d}`, label: `day ${d}`, isNew: false });
-const done = (id: string, d: number, hour = 10): It => ({ k: 'did', key: `did:${id}`, done: true, at: on(d, hour) });
+const done = (id: string, d: number, hour = 10): It => ({ k: 'did', key: `did:${id}`, task: true, at: on(d, hour) });
 const msg = (id: string): It => ({ k: 'msg', key: id });
 const keys = (items: readonly (It | DoneRun<It>)[]) => items.map((it) => (it.k === 'done-run' ? `run(${it.n}: ${it.label})` : it.key));
 
@@ -21,6 +21,14 @@ describe('folding runs of finished tasks', () => {
     const run = out[2] as DoneRun<It>;
     expect(run.rows.map((r) => r.key)).toEqual(['did:a', 'did:b', 'did:c', 'did:d']);
     expect(run.key).toBe('run:did:a');
+    // opened, a run over days keeps its day breaks, its first day's included
+    expect(run.body.map((r) => r.key)).toEqual(['day:17', 'did:a', 'did:b', 'day:18', 'did:c', 'did:d']);
+  });
+
+  it('opened, a run within one day is its rows alone: the folded line already names the day', () => {
+    const run = foldDoneRuns([day(18), done('a', 18), done('b', 18), done('c', 18)], NOW)[0] as DoneRun<It>;
+    expect(run.label).toBe('today');
+    expect(run.body.map((r) => r.key)).toEqual(['did:a', 'did:b', 'did:c']);
   });
 
   it('leaves a run of one or two as it is, day breaks and all', () => {
@@ -44,8 +52,8 @@ describe('folding runs of finished tasks', () => {
     expect(keys(foldDoneRuns(items, NOW))).toEqual(['did:a', 'did:b', 'new', 'did:c']);
   });
 
-  it('a ✓ line that is not a finished task (what Tico did) is not part of a run', () => {
-    const did: It = { k: 'did', key: 'did:x', done: false, at: on(18) };
+  it('a ✓ line that is not a finished task from the task lists (what Tico did, a message saying done) is not part of a run', () => {
+    const did: It = { k: 'did', key: 'did:x', task: false, at: on(18) };
     const items = [done('a', 18), did, done('b', 18), done('c', 18)];
     expect(keys(foldDoneRuns(items, NOW))).toEqual(['did:a', 'did:x', 'did:b', 'did:c']);
   });

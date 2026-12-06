@@ -9,22 +9,26 @@ export const FOLD_AT = 3;
 
 /** A day break in the list (Conversation's `day` item); the "New" line (`isNew`) is never part of a run. */
 type DayItem = { k: 'day'; key: string; label: string; isNew: boolean };
-/** A ✓ line (Conversation's `did` item): a finished task when `done`, at `at`. */
-type DidItem = { k: 'did'; key: string; done: boolean; at?: string };
+/** A ✓ line (Conversation's `did` item), at `at`. `task`: a finished task's line from the chat's own task lists
+    (taskDots.ts doneLines, `isDoneLine`), never one a stored message carries, so no message can fold behind
+    "N tasks done". */
+type DidItem = { k: 'did'; key: string; task?: boolean; at?: string };
 
-/** One folded run: how many, its days in words, and the rows it stands for (the ✓ lines alone, no day breaks). */
+/** One folded run: how many, its days in words, the finished tasks' lines (`rows`), and what it opens to (`body`: those
+    lines with the day breaks between them, and the first day's too when it spans days). */
 export interface DoneRun<T> {
   k: 'done-run';
   key: string;
   n: number;
   label: string;
   rows: T[];
+  body: T[];
 }
 
 type Base = { k: string; key: string };
 
 const isBreak = (it: Base): it is DayItem => it.k === 'day' && !(it as Partial<DayItem>).isNew;
-const isDone = (it: Base): it is DidItem => it.k === 'did' && (it as Partial<DidItem>).done === true;
+const isDone = (it: Base): it is DidItem => it.k === 'did' && (it as Partial<DidItem>).task === true;
 
 /** "today", "yesterday" or "Tue, Nov 17", as the day breaks say it, mid-line. */
 const dayWords = (at: string | undefined, now: Date) => {
@@ -63,7 +67,9 @@ export function foldDoneRuns<T extends Base>(items: readonly T[], now = new Date
       i = end;
       continue;
     }
-    out.push({ k: 'done-run', key: `run:${rows[0]!.key}`, n: rows.length, label: runDays(rows[0]!.at, rows.at(-1)!.at, now), rows });
+    const spansDays = dayKey(rows[0]!.at) !== dayKey(rows.at(-1)!.at);
+    const body = spansDays ? span : span.slice(span.indexOf(rows[0]!));
+    out.push({ k: 'done-run', key: `run:${rows[0]!.key}`, n: rows.length, label: runDays(rows[0]!.at, rows.at(-1)!.at, now), rows, body });
     // what follows on the run's last day keeps that day's break, which the run took
     const lastBreak = span.findLast(isBreak) as T | undefined;
     const next = items[end];
