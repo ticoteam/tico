@@ -360,17 +360,6 @@ def tool_sign_in(api, args):
     return _as_person(api).post(f"api-tools/{_api_tool(args)}/sign-in", {}, key=_key(args))
 
 
-@tool(
-    "tico_tool_forget",
-    "Delete a learning from a tool's page (the owner only).",
-    {"service": _s("Tool name"), "id": _s("The learning's id, from tico_tool_show")},
-    required=("service", "id"),
-    writes=True,
-)
-def tool_forget(api, args):
-    return _as_person(api).post(f"tools/{_q(args['service'])}/learnings/{_q(args['id'])}/delete", {}, key=_key(args))
-
-
 # ----------------------------------------------------------------------------- auth templates (backend/tool_templates.py)
 @tool(
     "tico_tool_templates",
@@ -766,7 +755,6 @@ AUDIENCE = {
         "tico_tool_mcp_probe",
         "tico_tool_mcp_add",
         "tico_tool_sign_in",
-        "tico_tool_forget",
         "tico_tool_templates",
         "tico_tool_template_set",
         "tico_tool_ungroup",
@@ -828,8 +816,6 @@ ROUTES = {
     "POST /api/v2/bots/{bot}/tools": "tico_tool_add",
     "POST /api/v2/bots/{bot}/tools/{tool_id}/update": "tico_tool_update",
     "POST /api/v2/bots/{bot}/tools/{tool_id}/delete": "tico_tool_remove",
-    "POST /api/v2/tools/{service}/learnings": "tico_tool_learn",
-    "POST /api/v2/tools/{service}/learnings/{lid}/delete": "tico_tool_forget",
     "PUT /api/v2/tool-guides/{slug}": "tico_tool_guide_write",
     "DELETE /api/v2/tool-guides/{slug}": "tico_tool_guide_archive",
     "PUT /api/v2/bots/{bot}/tool-guides/{slug}": "tico_tool_mine_add",
@@ -942,7 +928,6 @@ TOOL_CLI = (
         "start an MCP tool's OAuth sign-in: the address a person opens",
         example="tico tool sign-in linear",
     ),
-    Command("tool forget", "delete a learning from a tool (the owner)", example="tico tool forget posthog l1"),
     Command(
         "tool propose-grant",
         "the Tools Owner: propose where keys dropped in its chat go; the person grants on the card",

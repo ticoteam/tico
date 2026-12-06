@@ -1,28 +1,22 @@
 """Automations with runs (a loop the run guard held and Ben dropped, declined cards, nightly bookkeeping, device and
-release checks), a week of Learnings nights, and Tico release updates delivered to two bots.
+release checks), and Tico release updates delivered to two bots.
 
 Everything goes through the code a real install runs: automations are saved through the API, events and mail reach the
 automation engine through its own entry points (`hubdb.hook`, `automations.on_mail`), the engine drains the runs, and
-the Learnings and update-feed modules write their own rows. Bots work their queue through the runner's own endpoints
-(claim, started, memory report, complete), and a person reads a thread through the thread API. Direct SQL keeps the
-scheduler's bookkeeping, holds unrelated jobs during the replay, and reads Update delivery receipts and task threads.
+the update-feed module writes its own rows. A person reads a thread through the thread API. Direct SQL keeps the
+scheduler's bookkeeping and reads task threads. `_hold_queued` and `_release_held` hold unrelated jobs while a section
+(schedules.py) replays its own turns.
 """
 
-import hashlib
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from backend import automations, learnings, update_feeds, updates
+from backend import automations, update_feeds
 from ..demo_seed import say_done
 from backend.scheduler import next_due
 from backend.store import H
 
-FINISH_AFTER = timedelta(minutes=12)  # how long a night's run takes after it starts
-MAX_AHEAD_JOBS = 40  # queued jobs a delivery turn works through before its own
-CLAIM_TRIES = 30  # polls a computer makes for a bot's job before it gives up
-CLAIM_POLL = timedelta(seconds=5)  # the gap between two polls on the demo clock (a computer takes work after 120 s)
-WORK_WINDOW = timedelta(minutes=5)  # room a delivery turn needs before the build's now
 CLOSE_MARGIN = timedelta(minutes=1)  # a task closed "now" is closed this long before the build's now
 
 CONTENT = {
@@ -640,154 +634,6 @@ CONTENT = {
     "hold": {"at": [2, 9.0], "automation": "orders", "action": "drop", "by": "human:ben"},
     # The schedule fires every night at 02:00 Pacific, for this many nights back from the day it is seeded.
     "nightly_days": 6,
-    # Learnings: one night's run per local day at 03:00. Items are what people said and decided that day, as sourced
-    # from a task. `hours` is how long before the run it was said. Scores are per bot: relevance, 0 to 1.
-    "learnings": {
-        "read": "Read. Kept the rule for the next task.",
-        # Update delivers the items after Learn finishes; the bot saves what it learned in that turn.
-        "work_after_minutes": 25,
-        "nights": [
-            {"days": 6, "items": []},
-            {
-                "days": 5,
-                "items": [
-                    {
-                        "task": "refund-policy",
-                        "author": "human:ana",
-                        "hours": 6,
-                        "label": "Ana in Update the Support instructions",
-                        "text": "Keep the refund wording short. Customers read it on their phones.",
-                        "learnable": 0.8,
-                        "scores": {"support-owner": 0.8, "success-manager": 0.7, "growth-manager": 0.2},
-                    }
-                ],
-            },
-            {
-                "days": 4,
-                "items": [
-                    {
-                        "task": "tag-refunds",
-                        "author": "human:ben",
-                        "hours": 7,
-                        "label": "Ben in Tag last week's refund requests",
-                        "text": "Until Ana sets the refund limit, do not promise a refund over $100 in a reply. "
-                        "Send anything bigger to me first.",
-                        "learnable": 0.95,
-                        "scores": {
-                            "support-owner": 0.95,
-                            "success-manager": 0.9,
-                            "escalations-manager": 0.7,
-                            "reputation-manager": 0.3,
-                        },
-                    }
-                ],
-            },
-            {
-                "days": 3,
-                "items": [
-                    {
-                        "task": "ticket-replies",
-                        "author": "human:ben",
-                        "hours": 6,
-                        "label": "Ben in Draft replies for the open support tickets",
-                        "text": "Login problems: check the app version before you reply. Most are one old version.",
-                        "learnable": 0.9,
-                        "scores": {
-                            "support-owner": 0.9,
-                            "technical-support-engineer": 0.8,
-                            "support-quality-analyst": 0.7,
-                        },
-                    },
-                    {
-                        "task": "creator-contracts",
-                        "author": "human:ana",
-                        "hours": 8,
-                        "label": "Ana in Get the twelve creator contracts signed",
-                        "text": "Creators get the Storefront demo a week before the launch post.",
-                        "learnable": 0.85,
-                        "scores": {"creators": 0.9, "growth-manager": 0.8, "content-owner": 0.6},
-                    },
-                ],
-            },
-            {
-                "days": 2,
-                "items": [
-                    {
-                        "task": "cal-callbacks",
-                        "author": "human:ben",
-                        "hours": 5,
-                        "label": "Ben in Call back owners whose calibration failed twice",
-                        "text": "Calibration: hold the phone still at the wall, not panning. A moving phone is the usual cause.",
-                        "learnable": 0.9,
-                        "scores": {"technical-support-engineer": 0.9, "support-owner": 0.8, "content-owner": 0.7},
-                    }
-                ],
-                # The technical-support-engineer bot works its packet and saves one line (a smaller change).
-                "learned": [
-                    {
-                        "bot": "technical-support-engineer",
-                        "subject": "Hold the phone still at the wall while calibrating",
-                        "rule": "Calibration: hold the phone still at the wall, not panning.",
-                        "source": 'task Ben in Call back owners whose calibration failed twice: "Calibration: hold the '
-                        'phone still at the wall, not panning."',
-                        "summary": "Read the packet. Saved the calibration callback rule.",
-                    }
-                ],
-            },
-            {
-                "days": 1,
-                "items": [
-                    {
-                        "task": "cal-units",
-                        "author": "human:ben",
-                        "hours": 6,
-                        "label": "Ben in Decide whether owners get a unit swap after two failed calibrations",
-                        "text": "After two failed calibrations, offer the owner a unit swap. Do not book a third redo.",
-                        "learnable": 0.8,
-                        "scores": {
-                            "technical-support-engineer": 0.8,
-                            "success-manager": 0.6,
-                            "escalations-manager": 0.5,
-                        },
-                    }
-                ],
-            },
-            {
-                "days": 0,
-                "items": [
-                    {
-                        "task": "cal-callbacks",
-                        "author": "human:ben",
-                        "hours": 3,
-                        "label": "Ben in Call back owners whose calibration failed twice",
-                        "text": "Correction: ask customers to set the phone on a flat surface before calibrating.",
-                        "learnable": 0.95,
-                        "scores": {"technical-support-engineer": 0.95},
-                    },
-                    {
-                        "task": "ticket-replies",
-                        "author": "human:ben",
-                        "hours": 5,
-                        "label": "Ben in Draft replies for the open support tickets",
-                        "text": "Send login help in this order: version check, then the reset link, then the call.",
-                        "learnable": 0.85,
-                        "scores": {"success-manager": 0.8, "support-owner": 0.9},
-                    },
-                ],
-                # The technical-support-engineer bot works the correction in its packet and saves it as a working rule.
-                "learned": [
-                    {
-                        "bot": "technical-support-engineer",
-                        "subject": "Learned from Ben: set the phone on a flat surface before calibrating",
-                        "rule": "Before calibrating, ask the customer to set the phone on a flat surface.",
-                        "source": 'task Ben in Call back owners whose calibration failed twice: "Correction: ask '
-                        'customers to set the phone on a flat surface before calibrating."',
-                        "summary": "Read the packet. Saved the flat-surface correction as a working rule.",
-                    }
-                ],
-            },
-        ],
-    },
     # Tico release updates: two bots subscribe to the Tico feed, and hear about each release after its first.
     "feed": {
         "subscribed_days": 6,
@@ -829,7 +675,6 @@ def seed(b):
     _mail_loop(b, aids)
     _hold(b, aids, TOKENS)
     _nightly(b, aids["nightly"])
-    _learn(b)
     _feed(b)
     store.automations.drain()
 
@@ -1012,32 +857,6 @@ def _nightly(b, aid):
         _close(b, aid, spec["closer"], spec["note"], read_by=spec.get("read_by"))
 
 
-def _learn(b):
-    """One Learn run per day, carried by Update turns before the next day."""
-    today = learnings.local(b.now).date()
-    previous = None
-    work_after = timedelta(minutes=CONTENT["learnings"]["work_after_minutes"])
-    # The story already contains assignments from later in the week. Claiming them during an earlier delivery
-    # starts their tasks days too soon; an empty completion then leaves that work stuck in Doing.
-    queued = b.write(_hold_queued)
-    try:
-        for spec in CONTENT["learnings"]["nights"]:
-            day = today - timedelta(days=spec["days"])
-            run_at = datetime.combine(day, time(learnings.HOUR), tzinfo=learnings.ZONE).astimezone(timezone.utc)
-            if run_at + work_after + WORK_WINDOW > b.now:
-                break  # this run and its delivery turns have not finished yet
-            if previous:
-                b.clock.at = run_at - timedelta(hours=2)
-                _finish_deliveries(b, previous)
-            b.clock.at = run_at
-            previous = _night(b, spec, day.isoformat(), run_at)
-            for learned in spec.get("learned", []):
-                b.clock.at = run_at + work_after
-                _run(b, learned["bot"], dict(previous["deliveries"])[learned["bot"]], learned["summary"], learned)
-    finally:
-        b.write(lambda c: _release_held(c, queued))
-
-
 def _hold_queued(c):
     """Hold existing jobs while a section replays its own turns; held jobs are skipped by the runner's claim."""
     ids = [row[0] for row in c.execute("SELECT id FROM jobs WHERE state='queued' AND held=0").fetchall()]
@@ -1049,99 +868,6 @@ def _release_held(c, ids):
     c.executemany("UPDATE jobs SET held=0 WHERE id=?", [(job,) for job in ids])
 
 
-def _night(b, spec, night, run_at):
-    box = {}
-
-    def work(c):
-        run_id = learnings.claim(c, night)
-        items = []
-        for n, row in enumerate(spec["items"], 1):
-            ref = {"task": b.tasks[row["task"]]} if row["task"] in b.tasks else {}
-            items.append(
-                {
-                    "key": f"{night}-{n}",
-                    "source": "task",
-                    "ref": ref,
-                    "author": row["author"],
-                    "label": row["label"],
-                    "text": row["text"],
-                    "created_at": learnings.utc(run_at - timedelta(hours=row["hours"])),
-                    "learnable": row["learnable"],
-                    "scores": {_bot(c, slug): score for slug, score in row["scores"].items()},
-                }
-            )
-        qset = {"thresholds": {"relevant": 0.6, "noise": 0.2, "per_recipient": learnings.PER_RECIPIENT}}
-        chosen = learnings.packets(items, qset, limit=15)
-        team = {slug: {"name": (H.bot(c, slug) or {}).get("display_name") or slug} for slug in chosen}
-        detail = {}
-        _, routed = learnings.dispatch(c, run_id, night, items, chosen, team, detail)
-        learnings.advance(c, items, learnings.utc(run_at))
-        deliveries = []
-        # The learnings ride each recipient's update request that night.
-        for rank, recipient in enumerate(chosen):
-            updates.requeue(c, recipient, night, rank, None)
-            row = c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (recipient, night)).fetchone()
-            updates.send_request(c, row)
-            deliveries.append((recipient, row["id"]))
-        box.update(run=run_id, read=len(items), routed=routed, detail=detail, deliveries=deliveries)
-
-    b.write(work)
-    b.clock.at = run_at + FINISH_AFTER
-    learnings.finish(
-        b.store, box["run"], "done" if box["routed"] else "quiet", box["detail"], read=box["read"], routed=box["routed"]
-    )
-    b.write(lambda c: learnings.refresh_details(c, box["run"]))
-    box["run_at"] = run_at
-    return box
-
-
-def _run(b, slug, batch_id, summary, learned):
-    """A bot takes its Update request, reports a memory commit and completes its turn."""
-    box = {}
-
-    def request(c):
-        box["message"] = c.execute("SELECT message_id FROM update_queue WHERE id=?", (batch_id,)).fetchone()[0]
-        # The request waits for a warm session (backend/wake_presets.py); the demo's computer is warm, so it goes.
-        c.execute(
-            "UPDATE jobs SET held=0, released=json_object('warm',1,'waited',0,'at',?) "
-            "WHERE message_id=? AND held=1 AND state='queued'",
-            (H.now(), box["message"]),
-        )
-
-    b.write(request)
-    for _ in range(MAX_AHEAD_JOBS):
-        claim = _claim(b, slug)
-        if claim is None:
-            raise RuntimeError(f"{slug} was handed no job for Update {batch_id}")
-        aid = claim["id"]
-        mine = (claim.get("message") or {}).get("id") == box["message"]
-        b.call("POST", f"attempts/{aid}/started", {"thread_id": claim["conversation"]["id"]}, token=b.mac["token"])
-        if mine and learned:
-            b.call(
-                "POST",
-                f"bots/{slug}/memory/report",
-                {"commits": [_commit(slug, learned, aid, b.clock.at)]},
-                token=b.mac["token"],
-            )
-        text = summary + f"\nlearnings_saved: {int(bool(learned))}" if mine else ""
-        b.call(
-            "POST",
-            f"attempts/{aid}/complete",
-            {"outcome": "completed", "text": text, "last_seq": 0},
-            token=b.mac["token"],
-        )
-        if mine:
-
-            def settle(c):
-                row = c.execute("SELECT * FROM update_queue WHERE id=?", (batch_id,)).fetchone()
-                updates.settle_sent(c, row)
-
-            b.write(settle)
-            _keep_focus(b, slug)
-            return
-    raise RuntimeError(f"{slug} has more than {MAX_AHEAD_JOBS} jobs queued ahead of Update {batch_id}")
-
-
 def _keep_focus(b, slug):
     """A finished run leaves its bot idle with no focus, as the product does. The company's story gives each bot its
     focus, so after the run the bot has the focus it had: the run came and went, and the story's status stays."""
@@ -1149,47 +875,6 @@ def _keep_focus(b, slug):
 
     if FOCUS.get(slug):
         b.write(lambda c: H.status_set(c, H.TICO_ACTOR, slug, focus=FOCUS[slug]))
-
-
-def _claim(b, slug):
-    """The computer's next job for the bot, or None. The computer polls as its runner does: an empty claim is a pass,
-    and the next poll comes CLAIM_POLL later on the demo clock. It takes work only after two minutes of unbroken
-    contact, so a single claim at one instant would never be handed a job."""
-    for _ in range(CLAIM_TRIES):
-        claim = b.call("POST", "jobs/claim", {"bot": slug}, token=b.mac["token"])["attempt"]
-        if claim:
-            return claim
-        b.clock.at += CLAIM_POLL
-    return None
-
-
-def _commit(slug, learned, aid, at):
-    """The memory commit a bot's run makes: one working rule in memory/learnings.md, sourced to the item it came from."""
-    diff = (
-        "--- a/memory/learnings.md\n+++ b/memory/learnings.md\n@@ -1 +1,2 @@\n## Working rules\n"
-        f"+- {learned['rule']} [source: {learned['source']}]\n"
-    )
-    return {
-        "sha": hashlib.sha1(f"{slug}|{learned['subject']}|{at.isoformat()}".encode()).hexdigest(),
-        "subject": learned["subject"],
-        "author": slug,
-        "committed": _stamp(at),
-        "files": ["memory/learnings.md"],
-        "diff": diff,
-        "attempt": aid,
-    }
-
-
-def _finish_deliveries(b, night):
-    for recipient, batch_id in night["deliveries"]:
-        box = {}
-
-        def state(c, box=box, batch_id=batch_id):
-            box["state"] = c.execute("SELECT state FROM update_queue WHERE id=?", (batch_id,)).fetchone()[0]
-
-        b.write(state)
-        if box["state"] == "sent":
-            _run(b, recipient, batch_id, CONTENT["learnings"]["read"], None)
 
 
 def _release(b, release):

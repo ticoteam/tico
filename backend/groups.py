@@ -46,6 +46,7 @@ SYSTEM_BOTS = (
     "automations-owner",
     H.TOOLS_OWNER,
     H.RELATIONSHIP_WORKER,
+    H.LOOP_AGENT,
 )
 # The General Manager's team, the built-in bots: Tico's own. Its id and name are the same for every company.
 BUILT_IN = "built-in"
@@ -61,6 +62,7 @@ GENERAL_TEAM = (
     "automations-owner",
     "updates-owner",
     H.TOOLS_OWNER,
+    H.LOOP_AGENT,
 )
 
 

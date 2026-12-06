@@ -77,5 +77,4 @@ said on a call, read Meetings (`tico meeting search "<company>"`), not the raw a
 
 ## Learnings
 
-What bots and people learn about this integration is added with `tico tool learn close-crm "…"` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this integration is folded into this page by a person. The page is the rule.

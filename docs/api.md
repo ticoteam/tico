@@ -79,6 +79,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Automations | A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; one permission rule for UI, CLI and MCP. |
 | Roadmaps | The Roadmap's ranked Product tasks and internal requesters ([guide](roadmaps.md)). |
 | Support | Reports to Tico support ([guide](support.md)). |
+| Improve | Improve ([guide](improve.md)): the changes the Loop Agent and the daily pre-pass propose for the company and each shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path. |
 | Rules | Org rules: what teammates follow (internal) and what someone outside requires (external), with their due dates and sources. |
 | Risk | Risks: tags of kind risk that any task can carry, the matter facts and key dates of each tagged task, and the rules and documents linked to a risk. |
 | Page history | The pages the signed-in person opened in the app in the last 30 days, newest first, kept so Tico knows where they have been. Nobody else reads them; clearing removes the list. |

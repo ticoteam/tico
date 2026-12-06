@@ -84,5 +84,4 @@ in your environment; you never see or type it, and an error never shows it. The 
 
 ## Learnings
 
-What bots and people learn about this integration is added with `tico tool learn postgres "..."` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this integration is folded into this page by a person. The page is the rule.

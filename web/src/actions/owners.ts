@@ -18,6 +18,7 @@ export const AREAS: Readonly<Record<string, string>> = {
   'github': 'features/start',
   'goals': 'features/company',
   'growth': 'features/money',
+  'improve': 'features/improve',
   'kpis': 'features/money',
   'learned': 'features/threads',
   'listening': 'features/routines',

@@ -7,7 +7,7 @@
   reports in the attempt's events (`record_runner_usage`), and a person's `/name` to a bot in a thread
   (`record_thread_usage`). One row per (session, tool id); a repeat is ignored. A bot's call to a skill the directory
   does not have is only a daily count by name and bot (`unlisted_skill_usage_dailies`), which the Skills page lists as
-  "Not in directory" and the Suggest step reads (backend/skill_suggestions.py).
+  "Not in directory".
 
 Spec: emp-tico-open-source reports/2026-11-05-company-skills/spec.md §4 Bots and §5. Tables:
 backend/migrations/baseline.sql.

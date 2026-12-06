@@ -94,7 +94,7 @@ _OPEN = (
     # A task blocked by one it depends on is nobody's turn and goes on when that ends (task_depends); a stall rule
     # catches one whose blockers went quiet (stage_rule_timers).
     f"AND NOT {task_depends.BLOCKED % 't'} "
-    # Nobody waits on an auto dream: its release policy and the auto pass end it, never a manager (dream_auto.py).
+    # Nobody waits on an auto dream: the never-stuck pass closes a stale one (dream.close_stale_auto), never a manager.
     "AND NOT EXISTS(SELECT 1 FROM events e WHERE e.action='dream.auto' AND e.target=t.id) "
     "ORDER BY v.entered_at, v.id"
 )
@@ -166,13 +166,13 @@ def check(
     if runs("clear_gone"):
         with unit("clear_gone"):
             question_marks.clear_gone(conn)
-    from . import dream_auto  # lazy: dream_auto reads the views, which read this module
+    from . import dream  # lazy: dream reads the views, which read this module
 
-    # An auto dream that never ran goes quietly: nobody waits on it, and the pass passes it over (_OPEN).
+    # A retired auto dream that never ran goes quietly: nobody waits on it, and the pass passes it over (_OPEN).
     stamp = H.parse_ts(at)
     if stamp is not None and runs("close_stale"):
         with unit("close_stale"):
-            dream_auto.close_stale(conn, stamp)
+            dream.close_stale_auto(conn, stamp)
     # Each task's open wait span, compared with what the pass reads of it. A redo with no task reads none.
     spans = wait_spans.open_spans(conn) if redo is None or redo.tasks or "wait_spans" in redo.steps else {}
     wanted: dict[str, wait_spans.Key | None] = {}  # and the span each should have, written after every read

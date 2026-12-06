@@ -6,8 +6,8 @@ reads: []                        # other bot repositories this one may clone rea
 # The Rules Owner's tasks are private (its requester and the Rules Owner only); matches the server's default for this template.
 private_tasks_default: true
 
-# Each task is judged on its own: no session carries over to the next task, no memory/ is read or kept, and
-# nightly learnings skip it (backend/hubdb.py stateless, STATELESS_BY_TEMPLATE).
+# Each task is judged on its own: no session carries over to the next task, and no memory/ is read or kept
+# (backend/hubdb.py stateless, STATELESS_BY_TEMPLATE).
 stateless: true
 
 # No routines and no watchers: The Rules Owner only runs on a task (a document added, or a question asked).

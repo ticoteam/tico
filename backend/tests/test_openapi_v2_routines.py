@@ -120,8 +120,8 @@ def test_the_webhook_answers_match_the_live_ones(api, call):
 def test_the_maintenance_and_system_job_answers_match_the_live_ones(api, call):
     call("getMaintenance", "get", "/api/v2/maintenance")
     call("saveMaintenance", "patch", "/api/v2/maintenance", json={"paused": True})
-    started = call("runMaintenance", "post", "/api/v2/maintenance/run", json={"step": "learn"})
-    assert started["started"] is True and started["run"]["step"] == "learn"
+    started = call("runMaintenance", "post", "/api/v2/maintenance/run", json={"step": "improve"})
+    assert started["started"] is True and started["run"]["step"] == "improve"
     call("listMaintenanceRuns", "get", "/api/v2/maintenance/runs", params={"limit": "10"})
     jobs = call("listSystemRoutines", "get", "/api/v2/system-routines")["jobs"]
     assert jobs

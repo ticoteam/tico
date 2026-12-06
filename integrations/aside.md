@@ -91,5 +91,4 @@ refused it. The REPL stops after 120 s; a `task` after 900 s (`ASIDE_TASK_TIMEOU
 
 ## Learnings
 
-What bots and people learn about this Tool is added with `tico tool learn aside "…"` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this Tool is folded into this page by a person. The page is the rule.

@@ -1747,13 +1747,8 @@ def bot_files(request: Request, bot: str, deps: Injected):
         if not instruction:
             instruction = c.execute("SELECT content FROM mail_agent_instructions WHERE bot=?", (bot,)).fetchone()
         instructions = instruction["content"] if instruction and instruction["content"].strip() else ""
-        from .memory_history import documents
-
-        memory = documents(c, bot, auth.settings.assistant_bot)
         return {
             "AGENTS.md": instructions,
-            "memory/learnings.md": memory.get("memory/learnings.md", ""),
-            "memory/decisions.md": memory.get("memory/decisions.md", ""),
             "bot.yaml": yaml.safe_dump(safe, sort_keys=False, allow_unicode=True),
             "employee.yaml": yaml.safe_dump(safe, sort_keys=False, allow_unicode=True),
             "playbooks": {},

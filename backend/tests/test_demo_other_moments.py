@@ -103,8 +103,6 @@ def test_a_demo_built_early_in_the_day_in_another_year_keeps_its_invariants(tmp_
         with signed_in(settings) as api:
             every_rule_of_the_task_engine_holds(settings, label)
             the_market_is_dated_to_the_year(api, 2027, label)
-            nights = [night["night"] for night in api.get("/api/v2/learnings").json()["nights"]]
-            assert len(nights) == 6 and "2027-01-15" not in nights, f"{label}: a night that has not finished is seeded"
             ids = {row["name"]: row["id"] for row in api.get("/api/v2/automations?limit=100").json()["automations"]}
             runs = api.get(f"/api/v2/automations/{ids['Nightly orders to bookkeeping']}/runs?limit=100").json()["runs"]
             assert len(runs) == 6, f"{label}: nightly orders to bookkeeping has {len(runs)} runs"

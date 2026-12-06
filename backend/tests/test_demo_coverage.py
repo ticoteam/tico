@@ -55,6 +55,8 @@ PAGES = {
     "risk-disputes": page("matters", "matters", kind="dispute", open="true"),
     # Risk › Obligations: the dates under the risks' standing rules (backend/modules/demo/demo_sections/risk.py DATES).
     "risk-obligations": page("risk/obligations", "obligations"),
+    # Improve (web/src/features/improve): the changes proposed on the org chart (demo_sections/improve.py).
+    "improve": page("improve", "items"),
     "rules": page("rules", "rules"),
     # The Rules section's tabs, one row each under Rules (ui/app/org-rules.ts reads).
     "rules-internal": page("rules", "rules", kind="internal"),
@@ -64,7 +66,6 @@ PAGES = {
     # Rules › Links (web/src/features/company/RuleLinks.tsx): each way out, from the demo's tools.
     "rules-links": page("rule-links", "links"),
     "automations": page("automations", "automations", limit=500),
-    "learnings": page("learnings", "nights"),
     "usage": page("usage", "rows", **{"from": str(WEEK_AGO.date()), "to": str(NOW.date())}),
     "limits": page("limits", "pace"),
     "changelog": page("changelog", "entries"),

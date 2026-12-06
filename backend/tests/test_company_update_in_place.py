@@ -290,6 +290,19 @@ def updated(before):
     learn = ("Learn from how tools are used", "tools-owner", "schedule", 1)
     if learn not in after["automations"]:
         after["automations"] = sorted([*after["automations"], learn])
+    # onboarding.ensure_loop_agent: a company from before Improve was built in gets the stateless Loop Agent once,
+    # under the General Manager, on Agent Ops' computer and the shared cloud machine like the other built-ins.
+    if "loop-agent" not in after["bots"]:
+        after["bots"]["loop-agent"] = {
+            "name": "Loop Agent",
+            "state": "active",
+            "manager": "general-manager",
+            "team": "built-in",
+            "setup": None,
+        }
+        agent_ops = next(runner for bot, runner in after["placed"] if bot == "agent-ops")
+        after["placed"] = sorted([*after["placed"], ("loop-agent", agent_ops)])
+        after["cloud"] = sorted([*after["cloud"], ("loop-agent", "cloud", "shared", None, None)])
     return after
 
 

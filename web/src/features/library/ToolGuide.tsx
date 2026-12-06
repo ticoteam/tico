@@ -62,7 +62,6 @@ export function GuideView({ slug: named, origin: asked }: { slug: string; origin
   // Used by answers bot ids; an agent's page is under its slug.
   const roster = useQuery(agentsQuery).data;
   const slugOfBot = (id: string) => roster?.find((r) => r.id === id)?.slug ?? id;
-  const learnings = guide?.learnings ?? [];
   return (
     <ToolPage
       name={name}
@@ -142,16 +141,6 @@ export function GuideView({ slug: named, origin: asked }: { slug: string; origin
               </span>
               {u.last_used_at ? <Ago at={u.last_used_at} className="row-age" /> : <span className="row-age" />}
             </Row>
-          ))}
-        </Section>
-      )}
-      {learnings.length > 0 && (
-        <Section name="Learnings" count={learnings.length} target={`tool-learned:${slug}`}>
-          {learnings.map((l) => (
-            <div key={l.id} className="tool-read tool-learned">
-              <Markdown text={l.text} />
-              <Ago at={l.created_at} className="row-age" />
-            </div>
           ))}
         </Section>
       )}

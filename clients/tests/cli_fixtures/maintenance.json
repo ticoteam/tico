@@ -34,9 +34,7 @@
    "--every",
    "5",
    "--unit",
-   "hours",
-   "--max-bots",
-   "5"
+   "hours"
   ],
   "tools": [
    [
@@ -46,7 +44,6 @@
      "custom_unit": "hours",
      "enabled": true,
      "frequency": "run",
-     "max_bots": 5,
      "monthly_cap_usd": 2.5,
      "operation_id": null,
      "paused": true,
@@ -74,8 +71,7 @@
        "enabled": true,
        "frequency": "run",
        "custom_every": 5,
-       "custom_unit": "hours",
-       "max_bots": 5
+       "custom_unit": "hours"
       }
      ]
     }
@@ -267,7 +263,7 @@
    "maintenance",
    "set",
    "--step",
-   "dream",
+   "improve",
    "--off"
   ],
   "tools": [
@@ -276,7 +272,7 @@
     {
      "enabled": false,
      "operation_id": null,
-     "step": "dream"
+     "step": "improve"
     }
    ]
   ],
@@ -292,7 +288,7 @@
     {
      "steps": [
       {
-       "key": "dream",
+       "key": "improve",
        "enabled": false
       }
      ]

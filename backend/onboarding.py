@@ -1096,7 +1096,7 @@ class Onboarding:
 
     def complete_company(self, c, failed=None):
         """What makes a set-up company whole once its bots can run: the built-ins it is missing (`_ensure_builtin`: the
-        Librarian, the Strategy Owner, the General Manager, the Rules Owner, the Design Owner, the Tools Owner, and the Finance Owner
+        Librarian, the Strategy Owner, the General Manager, the Rules Owner, the Design Owner, the Tools Owner, the Loop Agent, and the Finance Owner
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
         (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
@@ -1118,6 +1118,7 @@ class Onboarding:
             ("constitution", lambda c: org_rules.ensure_constitution(c) if load(c)["completed"] else None),
             ("brand_owner", self.ensure_brand_owner),
             ("tools_owner", self.ensure_tools_owner),
+            ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
             ("builtin_routines", self.ensure_builtin_routines),
@@ -1178,6 +1179,11 @@ class Onboarding:
         """The same for the Tools Owner: a company from before it was built in gets it once it can run it, and
         `ensure_general_team` then puts it under the General Manager. It owns the Tools page (backend/page_owners.py)."""
         return self._ensure_builtin(c, H.TOOLS_OWNER, "Tools Owner", "tools_owner.turned_on")
+
+    def ensure_loop_agent(self, c):
+        """The same for the Loop Agent: the stateless helper that reads each scope's Improve digest and proposes changes
+        (backend/improve.py). It sits under the General Manager."""
+        return self._ensure_builtin(c, H.LOOP_AGENT, "Loop Agent", "loop_agent.turned_on")
 
     def ensure_general_team(self, c, laid=()):
         """Every built-in has one manager: the General Manager's team (Groups.GENERAL_TEAM) reports to it, and it, the

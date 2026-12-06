@@ -261,7 +261,6 @@ def test_private_execution_writes_company_work_like_any_run_and_its_task_stays_p
     )
     assert made["private"] is False
     post(api, "updates", {"kind": "daily", "body": "- Shared result"}, attempt["token"])
-    post(api, "tools/github/learnings", {"text": "Shared result"}, attempt["token"])
     # The private task itself is still only its readers'.
     assert not sql(api, "SELECT id FROM tasks WHERE id='" + row["id"] + "'")
     get(api, "tasks/" + row["id"], "cara-test", expected=404)

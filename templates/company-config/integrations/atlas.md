@@ -59,5 +59,4 @@ tico tool query-search atlas signups
 
 ## Learnings
 
-What bots and humans learn about this tool is added with `tico tool learn atlas "..."` and
-shown under this page; a human folds it into the page over time. The page is the rule.
+A reusable lesson about this tool is folded into this page by a person. The page is the rule.

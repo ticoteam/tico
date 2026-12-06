@@ -158,5 +158,4 @@ spam are kept by Gmail for 30 days, and `untrash` and `not-spam` bring them back
 
 ## Learnings
 
-What bots and people learn about this integration is added with `tico tool learn mail "…"` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this integration is folded into this page by a person. The page is the rule.

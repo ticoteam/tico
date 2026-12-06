@@ -1,4 +1,4 @@
-"""Demo automations, Learnings nights and Tico release updates: built as the demo builds them, read back as Ana."""
+"""Demo automations and Tico release updates: built as the demo builds them, read back as Ana."""
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -96,46 +96,8 @@ def _the_run_guard_held_a_loop_and_ben_dropped_it(api):
     assert api.get(f"/api/v2/automations/{orders}").json().get("hold") is None
 
 
-def _learnings_shows_a_week_of_nights(api):
-    nights = api.get("/api/v2/learnings").json()["nights"]
-    assert len(nights) == 7
-    assert sorted(night["status"] for night in nights) == ["done"] * 6 + ["quiet"]
-    correction = next(night for night in nights if night["night"] == "2026-09-21")
-    packet = api.get(f"/api/v2/learnings/{correction['id']}/packets/success-manager")
-    assert packet.status_code == 200
-    assert any("refund" in item["text"].lower() for item in packet.json()["items"])
-
-
 def task_of(run):
     return next(step["outputs"]["task"] for step in run["steps"] if (step.get("outputs") or {}).get("task"))
-
-
-def _last_night_shows_the_routed_correction_with_its_source(api):
-    nights = api.get("/api/v2/learnings").json()["nights"]
-    last = nights[0]
-    assert last["night"] == "2026-09-25" and last["updates"] == 1
-    detail = api.get(f"/api/v2/learnings/{last['id']}").json()
-    bot = next(row for row in detail["sections"]["bots"] if row["id"] == "technical-support-engineer")
-    assert bot["id"] == "technical-support-engineer" and "1 task" in bot["saw"]
-    [entry] = bot["entries"]
-    assert "flat surface" in entry["title"]
-    [source] = [s for s in entry["sources"] if "Correction" in s["quote"]]
-    assert source["label"].startswith("task Ben in Call back owners whose calibration failed twice")
-    assert "Before calibrating" in entry["change"]["diff"]
-
-
-def _the_night_before_saves_a_smaller_change(api):
-    night = next(n for n in api.get("/api/v2/learnings").json()["nights"] if n["night"] == "2026-09-23")
-    assert night["updates"] == 1
-    bot = next(
-        row
-        for row in api.get(f"/api/v2/learnings/{night['id']}").json()["sections"]["bots"]
-        if row["id"] == "technical-support-engineer"
-    )
-    [entry] = bot["entries"]
-    assert "hold the phone still" in entry["title"].lower()
-    [source] = [s for s in entry["sources"] if "hold the phone still" in s["quote"].lower()]
-    assert source["label"].startswith("task Ben in Call back owners whose calibration failed twice")
 
 
 LAST_HOUR = "2026-09-25T17:30:00.000000Z"  # the build's now is 18:30 UTC
@@ -242,7 +204,7 @@ def _the_packet_runs_leave_technical_support_its_focus(api):
     assert status["technical-support-engineer"]["focus"] == "Calibration callbacks"
 
 
-def _learning_deliveries_leave_later_assignments_unstarted(api):
+def _later_assignments_stay_unstarted(api):
     expected = {
         title: status
         for key, title, _body, _owner, _requester, status, *_rest in D.TASKS
@@ -260,22 +222,19 @@ def _two_bots_hear_each_tico_release_after_the_first(api):
     assert notes == ["bot:botops", "bot:botops", "bot:product-manager", "bot:product-manager"]
 
 
-def test_the_demo_automations_and_learnings_tell_their_story(demo_settings, subtests):
+def test_the_demo_automations_tell_their_story(demo_settings, subtests):
     """All the read-only subtests share one signed-in app and one demo build."""
     with signed_in(demo_settings) as api:
         for check in (
             _each_automation_shows_its_runs_and_drops,
             _review_replies_are_done_while_bens_read_tasks_wait_for_him,
             _the_run_guard_held_a_loop_and_ben_dropped_it,
-            _learnings_shows_a_week_of_nights,
-            _last_night_shows_the_routed_correction_with_its_source,
-            _the_night_before_saves_a_smaller_change,
             _runs_spread_over_the_week_and_some_fall_in_the_last_hour,
             _every_enabled_schedule_ran_at_its_times_this_week_and_is_next_in_the_future,
             _the_ledger_and_declined_card_tasks_are_done_and_read_by_ana,
             _each_deploy_closes_its_own_release_notes_task,
             _the_packet_runs_leave_technical_support_its_focus,
-            _learning_deliveries_leave_later_assignments_unstarted,
+            _later_assignments_stay_unstarted,
             _two_bots_hear_each_tico_release_after_the_first,
         ):
             with subtests.test(check.__name__):

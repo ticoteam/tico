@@ -15,7 +15,7 @@ harness reports every skill use, `skill_events`; a person's skills helper with r
 
 Skills a bot used that the directory does not have are a daily count by name and bot only
 (`unlisted_skill_usage_dailies`, written by backend/skill_runtime.py). Admins see them as `popular_elsewhere`; the rollup
-deletes their days past 90; backend/skill_suggestions.py reads them, and the unused installs, for its suggestions.
+deletes their days past 90.
 
 Rows hold a skill, who, where and when. Nothing here reads or writes prompt text, arguments or file contents.
 """

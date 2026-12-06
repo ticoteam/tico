@@ -44,7 +44,6 @@ ALREADY_POSTED = "it had posted since it was due"
 # the bot can run; the rest of the queue goes on without it.
 WAIT_PREFIX = "waiting: "
 PAYER_WAITS = ("payer_wait", "cooling_off")
-LEARNINGS_MAX = 15  # learnings a bot is handed in one request (the Learn step, PR5)
 CLEANUP_MAX = 8  # stale tasks and ❓ the update turn's cleanup lists
 TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
 # An update's shape (three bullets of work, plus any `Blocked:` and `Suggestion:` bullets) is asked for in the request
@@ -401,7 +400,7 @@ def author_actor(author):
 
 
 def batch_of(row):
-    """The learnings and suggestions batch a request delivers (`update_queue.batch_id`): one per cadence occurrence,
+    """The suggestions batch a request delivers (`update_queue.batch_id`): one per cadence occurrence,
     shared by its retries. A row from before batches were kept is its own batch."""
     return (row["batch_id"] if "batch_id" in row.keys() else None) or row["id"]
 
@@ -456,7 +455,7 @@ def settle_sent(c, row):
     not, so the request's run and its receipts are waited for."""
     posted = day_update(c, row["bot"], row["day"], since=row["sent_at"] or "")
     if posted:
-        learning_feedback(c, row, posted)
+        delivery_feedback(c, row, posted)
         _finish(c, row, "posted")
         # Posted on its own while the request still waited to start: that wake has nothing left to ask.
         _cancel_waiting_job(c, row["message_id"], "the update was posted before its request ran")
@@ -477,7 +476,7 @@ def settle_sent(c, row):
     now, since = H.parse_ts(H.now()), H.parse_ts(started) or H.parse_ts(row["sent_at"])
     age = (now - since).total_seconds() if now and since else 0.0
     if job and job["state"] == "completed":
-        learning_feedback(c, row)
+        delivery_feedback(c, row)
     if job and job["state"] in ("completed", "canceled", "uncertain", "held"):
         _retry_or_miss(
             c,
@@ -505,50 +504,23 @@ def settle_sent(c, row):
     return True
 
 
-def learning_feedback(c, row, posted=None):
-    """Use this bot's batch receipt, or its own completed turn's final reply."""
-    from . import learnings, suggestions
+def delivery_feedback(c, row, posted=None):
+    """Settle the suggestions this bot's batch delivered, from its post's receipt or its completed turn."""
+    from . import suggestions
 
-    saved, attempt, batch = None, None, batch_of(row)
-    if posted is not None:
-        if posted["delivery_batch_id"] not in (None, batch):
-            return
-        saved = posted["learnings_saved"]
+    batch = batch_of(row)
+    if posted is not None and posted["delivery_batch_id"] not in (None, batch):
+        return
     seen = posted["suggestions_seen"] if posted is not None else []
     if isinstance(seen, str):
         seen = json.loads(seen)
     if "redo" not in row.keys() or not row["redo"]:
         suggestions.feedback(c, row["bot"], batch, seen or (), settled=posted is not None)
-    if saved is None:
-        attempt = c.execute(
-            "SELECT a.final_text FROM learning_deliveries d "
-            "JOIN jobs j ON j.message_id=coalesce(d.feedback_message_id,d.message_id) AND j.bot_id=d.recipient "
-            "JOIN attempts a ON a.id=j.attempt_id "
-            "WHERE d.update_batch_id=? AND d.recipient=? AND j.state='completed' "
-            "ORDER BY a.finished_at DESC LIMIT 1",
-            (batch, row["bot"]),
-        ).fetchone()
-        match = re.search(r"(?im)^\s*learnings_saved:\s*(\d{1,2})\s*$", (attempt[0] or "") if attempt else "")
-        saved = int(match[1]) if match else None
-    if saved is not None:
-        learnings.record_saved(c, row["bot"], batch, saved)
-    if attempt:
-        learnings.settle_delivery(c, row["bot"], batch)
     suggestions.settle_delivery(c, row["bot"], batch)
 
 
-def settle_learnings(c):
-    """A post can arrive before the turn's final reply; collect its count on a later pump tick."""
-    rows = c.execute(
-        "SELECT DISTINCT d.update_batch_id AS id,d.recipient AS bot,d.sent_at "
-        "FROM learning_deliveries d JOIN jobs j "
-        "ON j.message_id=coalesce(d.feedback_message_id,d.message_id) AND j.bot_id=d.recipient "
-        "WHERE j.state='completed' AND d.settled_at IS NULL AND d.sent_at IS NOT NULL "
-        "ORDER BY d.sent_at DESC LIMIT 100"
-    ).fetchall()
-    for row in rows:
-        learning_feedback(c, row)
-    # Suggestions bound to a request whose turn completed and never got a post: delivered.
+def settle_suggestions(c):
+    """Suggestions bound to a request whose turn completed and never got a post: delivered."""
     from . import suggestions
 
     for row in c.execute(
@@ -561,13 +533,11 @@ def settle_learnings(c):
 
 def request_slots(c, bot, suggestion_items=None, since=None):
     """What later steps put in a bot's request, each a list of one-line strings: its stale tasks and ❓ to clean up
-    (`quiet_tasks`, untouched since `since`), learnings to keep (Learn, at most LEARNINGS_MAX) and suggestions
-    (Suggest)."""
-    from . import learnings, suggestions
+    (`quiet_tasks`, untouched since `since`) and suggestions (Suggest)."""
+    from . import suggestions
 
     return {
         "quiet_tasks": quiet_tasks(c, bot, since or window(c, bot)),
-        "learnings": [i["line"] for i in learnings.pending(c, bot)],
         "suggestions": [
             suggestion_line(i) for i in (suggestions.pending(c, bot) if suggestion_items is None else suggestion_items)
         ],
@@ -617,7 +587,7 @@ def _goal_line(c, goal):
 
 RETRY_LEAD = (
     "Time for your update ({day}), again: an earlier try of this request ended without posting it. Only post the "
-    "update now. Do not clean up tasks, check in on goals, move or file a task, act on suggestions or save learnings "
+    "update now. Do not clean up tasks, check in on goals, move or file a task or act on suggestions "
     "again: what the earlier try did stands, and doing it twice writes it twice."
 )
 
@@ -633,10 +603,9 @@ def _post_step(post_day):
     )
 
 
-def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, suggestion_items=None, retry=False):
+def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, retry=False):
     """What the bot is asked, with its facts: done since its last update (never more than its cadence ago), open
-    work, what waits on a person, its goals with their ids, its stale tasks and ❓ to clean up, learnings and
-    suggestions, and for a manager its reports' latest updates and a count-only line each to steer by. It writes from
+    work, what waits on a person, its goals with their ids, its stale tasks and ❓ to clean up, suggestions, and for a manager its reports' latest updates and a count-only line each to steer by. It writes from
     these, so the turn is short: a bounded cleanup, a check-in per goal, at most one task moved up or filed, and the
     update. A redo takes that day's window (`request_window`, both ends) and the bot's old update to rewrite. A
     `retry` (an earlier try ended without a post) asks only for the post and the receipts the earlier try owes, never
@@ -645,36 +614,21 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
     actor = H.bot_actor(bot)
     since, until = request_window(c, bot, day, redo)
     slots = request_slots(c, bot, [] if redo else suggestion_items, since)
-    if learning_items is not None:
-        slots["learnings"] = [i["line"] for i in learning_items]
     if redo:
         slots["suggestions"], slots["quiet_tasks"] = [], []
     batch = str(batch_id or "the request id")
     receipts = []
-    if retry and not redo and (slots["learnings"] or slots["suggestions"]):
+    if retry and not redo and slots["suggestions"]:
         receipts = [
             "",
-            "If the earlier try kept learnings or acted on suggestions, pass learnings_saved and suggestions_seen as "
-            "it would have when posting, with delivery_batch_id=" + batch + ", and report learnings_saved: n in your "
-            "final reply.",
+            "If the earlier try acted on suggestions, pass suggestions_seen as it would have when posting, with "
+            "delivery_batch_id=" + batch + ".",
         ]
     elif slots["suggestions"]:
         slots["suggestions"] = [
             *slots["suggestions"],
             "When posting an update, pass suggestions_seen with only the ids you acted on and "
             "delivery_batch_id=" + batch + ".",
-        ]
-    learning_block = []
-    if slots["learnings"] and not redo and not retry:
-        learning_block = [
-            "",
-            "Learnings for you:",
-            "Read memory/learnings.md and its working rules first. Keep durable statements and corrections; "
-            "merge related entries and skip what is already known. Quote the source, keep personal preferences "
-            "out of shared memory, and send instruction or settings changes to Agent Ops. Commit and push changes.",
-            *["- " + str(item) for item in slots["learnings"][:LEARNINGS_MAX]],
-            "Report learnings_saved: n (including zero) in your final reply. When posting an update, "
-            "also pass learnings_saved and delivery_batch_id=" + batch + ".",
         ]
     line = lambda rows, f: "\n".join("- " + f(r) for r in rows) or "- (none)"
     shared = shared_tasks_sql(_hidden_for(c, bot))
@@ -724,7 +678,7 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
     if not redo and not retry:
         facts += ["Clean up (untouched since your last update):", line(slots["quiet_tasks"], str)]
         facts += ["Suggestions:", line(slots["suggestions"], str)]
-    facts += learning_block + receipts
+    facts += receipts
     reports = readable_reports(c, bot)
     team = team_updates(c, bot, reports, until)
     if reports:
@@ -881,13 +835,12 @@ def shipped_release():
 def send_request(c, row):
     redo = bool(row["redo"]) if "redo" in row.keys() else False
     tries = row["tries"] if "tries" in row.keys() else 0
-    from . import learnings, suggestions
+    from . import suggestions
 
     # A new cadence occurrence is a new batch, even on a row asked before that day; a retry keeps its occurrence's.
     batch = batch_of(row)
     if not redo and not tries and (row["batch_id"] or row["asked_at"]):
         batch = H.new_id()
-    items = [] if redo else learnings.pending(c, row["bot"], batch)
     suggestion_items = [] if redo else suggestions.pending(c, row["bot"], batch)
     refs = {"update_request": row["id"], "wake": "update"}
     if "tries" in row.keys() and row["tries"]:
@@ -907,7 +860,6 @@ def send_request(c, row):
             row["bot"],
             row["day"],
             redo,
-            learning_items=items,
             batch_id=batch,
             suggestion_items=suggestion_items,
             retry=bool(row["tries"]) if "tries" in row.keys() else False,
@@ -922,8 +874,6 @@ def send_request(c, row):
         "asked_at=CASE WHEN redo=0 AND tries=0 THEN ? ELSE asked_at END WHERE id=?",
         (message["id"], now, batch, now, row["id"]),
     )
-    if items:
-        learnings.mark_sent(c, row["bot"], batch, message["id"], items)
     if suggestion_items:
         suggestions.mark_sent(c, row["bot"], batch, message["id"], suggestion_items)
     return message
@@ -933,7 +883,7 @@ def dispatch(c, at=None, build=True):
     """One step, from the scheduler's tick: settle the request that is out and send the next one. With `build` (from
     START_HOUR), every bot that is due now is queued first (`build_queue`). At most one request is out at a time. A bot
     that cannot be asked now (paused, busy, waiting out a limit) is passed over for the next one, never waited for."""
-    settle_learnings(c)
+    settle_suggestions(c)
     from . import suggestions
 
     suggestions.expire(c)
@@ -1137,7 +1087,7 @@ def post(
     places that show one (MCP summaries). `inputs` are the reports' updates it was written from (by default each
     readable report's latest). `source` is the automation run posting it ({automation, run, task}); any other post
     clears it. `warning` is an org rule's warn line (org_rule_check), put before the update. What the turn reports back
-    is stored as given: `learnings_saved` (how many learnings it kept), `suggestions_seen` (the suggestions it acted
+    is stored as given: `learnings_saved` (an older runner's count, kept and never read), `suggestions_seen` (the suggestions it acted
     on) and `delivery_batch_id` (the delivery it answers). Every post is written as the current format version. An
     empty post, or one past MAX_CHARS, is refused."""
     day = day or today()
@@ -1221,7 +1171,7 @@ def post(
         from . import thread_cards
 
         thread_cards.post_card(c, uid, bot, day)
-    if learnings_saved is not None or suggestions_seen is not None:
+    if suggestions_seen is not None:
         batch = c.execute(
             "SELECT * FROM update_queue WHERE bot=? AND "
             + (
@@ -1232,11 +1182,10 @@ def post(
             (bot, delivery_batch_id) if delivery_batch_id else (bot, day),
         ).fetchone()
         if batch:
-            learning_feedback(
+            delivery_feedback(
                 c,
                 batch,
                 {
-                    "learnings_saved": learnings_saved,
                     "delivery_batch_id": delivery_batch_id,
                     "suggestions_seen": suggestions_seen,
                 },

@@ -692,7 +692,7 @@ def repo_product_create(api, args):
 @tool(
     "tico_tool_list",
     "Every tool the team uses (each outside system): how you reach it (`access`), its credentials "
-    "or env names, how it is declared, writes, and query and learning counts. Read this before "
+    "or env names, how it is declared, writes, and query counts. Read this before "
     "touching an outside system; `tico_tool_show` is the full page. With `bot`, the tools that "
     "bot uses (its model and harness, its repository, each declared tool), with who it acts as, "
     "what it may do, its scope and a status (ready, problem, unknown, or pending while Agent Ops "
@@ -709,8 +709,7 @@ def tool_list(api, args):
 
 @tool(
     "tico_tool_show",
-    "One tool's page: how you reach it, what you may do, its "
-    "queries and the learnings. Read it before using an outside system.",
+    "One tool's page: how you reach it, what you may do, its queries. Read it before using an outside system.",
     {"service": _s("Tool name")},
     required=("service",),
 )
@@ -730,17 +729,6 @@ def tool_show(api, args):
 )
 def queries(api, args):
     return api.get(f"tools/{args['service']}/queries", term=args.get("term") or None, id=args.get("id"))
-
-
-@tool(
-    "tico_tool_learn",
-    "Add a reusable learning about a tool: a limit, a working command, a gotcha.",
-    {"service": _s("Tool name"), "text": _s("The learning")},
-    required=("service", "text"),
-    writes=True,
-)
-def learn(api, args):
-    return api.post(f"tools/{args['service']}/learnings", {"text": args["text"]}, key=_key(args))
 
 
 # ----------------------------------------------------------------------------- tool index (backend/api_tools.py)
@@ -935,8 +923,7 @@ def integrations_text(rows):
     blocks = []
     for row in rows:
         head = (
-            f"{row['service']:<24} {row['kind']:<8} {row['writes']:<9} {row['summary']}"
-            f"  [{row['query_count']} queries, {row['learning_count']} learnings]"
+            f"{row['service']:<24} {row['kind']:<8} {row['writes']:<9} {row['summary']}  [{row['query_count']} queries]"
         )
         extra = [f"  credentials: {c}" for c in (row.get("credentials") or [])]
         if row.get("access"):
@@ -976,9 +963,6 @@ def integration_text(page):
             + ("" if m.get("active", True) else "  (suspended: the vendor dropped it; mark it again to use it)")
             for m in marks
         ]
-    notes = page.get("learnings") or []
-    out += ["", f"## Learnings ({len(notes)}; add one with `tico tool learn {page['service']} \"...\"`)"]
-    out += [f"  {n['created_at'][:10]}  {n['actor']}: {n['text']}" for n in notes] or ["  none yet"]
     return "\n".join(out)
 
 
@@ -1044,7 +1028,7 @@ TOOL = (
     ),
     Command(
         "tool show",
-        "one tool: the page, its queries and the learnings",
+        "one tool: the page and its queries",
         render=lambda args, result: integration_text(result),
         example="tico tool show posthog",
     ),
@@ -1073,9 +1057,6 @@ TOOL_AFTER_CALL = (
         run=_query_search,
         render=lambda args, result: query_text(result) if args.id else queries_text(result),
         example="tico tool query-search posthog signups",
-    ),
-    Command(
-        "tool learn", 'add a learning: tico tool learn <service> "<text>"', example='tico tool learn posthog "..."'
     ),
     Command(
         "tool report",

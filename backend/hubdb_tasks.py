@@ -472,11 +472,11 @@ def _demote_sessions(conn: Any, task_id: Any, owner: Any = None):
             )
 
 
-# Bots that keep nothing from one task to the next (the Rules Owner): each task is judged on its own. Their runner starts a
+# Bots that keep nothing from one task to the next (the Rules Owner, the Loop Agent): each task is judged on its own. Their runner starts a
 # session for every task and never resumes one across tasks, reads and keeps no memory/, copies no harness
-# memory into the repository, and gets no nightly learnings (backend/learnings.py roster). A bot's config says
+# memory into the repository. A bot's config says
 # `stateless: true`; a template listed here makes its bots stateless too, so bots built before the flag are.
-STATELESS_BY_TEMPLATE = ("rules-owner",)
+STATELESS_BY_TEMPLATE = ("rules-owner", "loop-agent")
 
 
 def stateless(config: Any):
@@ -1665,7 +1665,7 @@ def task_create(
     `top`.
     `number` keeps an imported task's number: a mover's (`mover`), and free.
     `routine` is an automation's own run: a Monitor or Reviewer takes it as its own work.
-    `housekeeping` is upkeep the server files for a bot (an auto dream, backend/dream_auto.py; an automation's own turn,
+    `housekeeping` is upkeep the server files for a bot (an Improve review, backend/improve.py; an automation's own turn,
     automation_actions.start_turn): Tico is its requester, while `actor` still files it, routes it and keeps reading it
     (a reader when it is private), and it is stored as routine (`tasks.routine`), so lists can keep it quiet. A person's
     own message routine's turn keeps that person as its requester. A task for a person is never housekeeping. Only

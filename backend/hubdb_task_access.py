@@ -58,6 +58,7 @@ __all__ = [
     "RULES_OWNER",
     "DESIGN_OWNER",
     "TOOLS_OWNER",
+    "LOOP_AGENT",
     "RELATIONSHIP_WORKER",
     "new_bot_id",
     "bot_folder",
@@ -693,6 +694,10 @@ DESIGN_OWNER = "design-owner"
 
 # The built-in Tools Owner's slug: it owns the Tools page, its chat and its key cards (backend/page_owners.py).
 TOOLS_OWNER = "tools-owner"
+
+
+# The built-in Loop Agent's slug: it reads a scope's Improve digest and proposes changes (backend/improve.py).
+LOOP_AGENT = "loop-agent"
 
 
 RELATIONSHIP_WORKER = "relationship-worker"

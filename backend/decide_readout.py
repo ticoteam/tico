@@ -9,7 +9,7 @@ are grouped by question set, the id before the `@` of their label, so a set's ve
 It names nothing a caller wrote. A label is free text, so only the shipped question sets (`questions/*.json`, the
 company's registry copy, and the few sets the code asks inline) are named; every other label is one "(other labels)"
 row with counts and cost. The text after a named set's `@` is free text too: a version is shown only when the set
-defines it (1 to the set's version, or the nightly learnings run's own marker), and any other suffix is counted under
+defines it (1 to the set's version), and any other suffix is counted under
 the set and never shown. An answer is a band or an option of the set's own questions: a yes/no as under 0.3, 0.3
 to 0.7 or 0.7 and over; a score as its level; a choice as the set's fixed option, and "(an open item)" for an option
 the caller added (a roadmap item, a bot). A question the set does not define (one per bot, as Slack routing and live
@@ -30,7 +30,6 @@ OTHER_QUESTIONS = "(other questions)"
 OPEN_ITEM = "(an open item)"
 BANDS = ("under 0.3", "0.3 to 0.7", "0.7 and over")
 MAX_DAYS = 31
-RUN = {"learnings-route": "run"}  # backend/learnings.py audits a night's run as one `learnings-route@run` row
 # The Gateway's language-model levels (Decide Medium and High), as the id sent: the row's own id or its alias.
 TIER = re.compile(r"^tico-decide-(medium|high)(?:-[0-9]+\.[0-9]+)?$")
 
@@ -65,8 +64,6 @@ def known_sets(registry_dir=None):
             if isinstance(q, dict)
         }
         versions[data["id"]] = {str(n) for n in range(1, data["version"] + 1)}
-    for name, marker in RUN.items():
-        versions.setdefault(name, set()).add(marker)
     return out, versions
 
 
@@ -124,7 +121,7 @@ def _decision_model(model):
 
 def _calls(detail):
     """(native decisions, historical fallback calls, failures, Medium and High decisions) from one audit row."""
-    if isinstance(detail.get("models"), dict):  # one nightly learnings run: its calls added up
+    if isinstance(detail.get("models"), dict):  # one batch row: its calls added up
         models = {str(m): int(n) for m, n in detail["models"].items() if isinstance(n, int) and not isinstance(n, bool)}
         decisions = sum(n for m, n in models.items() if _decision_model(m))
         tiers = Counter()
@@ -150,7 +147,7 @@ def _calls(detail):
 
 
 def _answers(detail):
-    """Each call's answers on one `judge.call` row: a nightly learnings run keeps a list, one map per call."""
+    """Each call's answers on one `judge.call` row: a batch row keeps a list, one map per call."""
     answers = detail.get("answers")
     if isinstance(answers, dict):
         return [answers]

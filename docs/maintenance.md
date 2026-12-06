@@ -17,10 +17,9 @@ In order:
 | --- | --- | --- |
 | Clean up | Prunes old rows: events, mail, retry keys, finished webhook and automation runs, and Maintenance's own runs older than 30 days. Deadline work stays in the server's hourly check. | Every run |
 | Check health | Plain-code health checks: urgent findings file at once, noisy ones on their second run. Setup problems become Agent Ops tasks; Tico bugs follow the support report path. | Every run |
-| Learn (beta) | Scores activity with Tico Decide and keeps up to 15 items per bot for its next Update turn. Off by default. The nightly timer and System routines control are retired; both legacy Run now endpoints run this step. | Once a day |
-| Suggest | Makes company skills' Remove and Ask to submit suggestions from this install's own data for the Skills page ([Skills](skills.md#suggestions)). With Privacy consent, also fetches suggestions from Tico Gateway with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update. | Once a day |
+| Suggest | With Privacy consent, fetches suggestions from Tico Gateway with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update ([Suggest](learnings.md#suggest)). | Once a day |
 | Update | Queues every bot due on its own cadence from 05:00, work or not, deepest on the org chart first; while this step is on, the server queues bots as they come due and keeps sending requests after the run ends. | Once a day |
-| Dream | The auto dream: starts a dream for up to "Most bots per run" bots (three by default, 1 to 20). | Once a day |
+| Improve | Proposes retiring rules nobody used in 30 days, then files one Loop Agent task for each scope (the company, each shared pipeline) with shared activity since the last run ([Improve](improve.md)). | Once a day |
 
 ## How often
 
@@ -34,7 +33,7 @@ In order:
 
 Suggest waits at least 24 hours between successful fetches, measured from the request time. A skip inside that window keeps its daily attempt for a later run that day.
 
-When every Dream start is refused by the shared wake limiter, it keeps its daily attempt for a later run that day. A pass that starts a dream or encounters another refusal or failure counts for the day.
+Improve files no Loop Agent task while the month's spend is at the cap below, while the Loop Agent is not set up, or for a scope whose last task is still open; its unused-rule pass runs anyway.
 
 Update skips before 05:00 company time without using up its cadence, so it can build the day's queue on a later run.
 
@@ -67,22 +66,16 @@ allowed run. With the default schedule, it tries again one hour later.
 
 ## Switches moved from the old jobs
 
-- Learnings became Learn.
-- Auto dream became Dream.
 - Health scan became Check health.
 
 A switch you chose keeps its value. A switch you never chose takes the new default.
 
-Learn takes the latest saved learnings switch at cutover only while its Maintenance setting is still seeded.
-A person's Maintenance choice is preserved, including one made before cutover. The old setting and its read-only
-Automations mirror are retired, and unfinished mirror runs are skipped.
+The Learn and Dream steps are retired: Improve replaces them. Their past runs still show in Runs.
 
 ## Where to see it
 
-The Learn step's settings include the last seven days of runs, items read, items sent per bot, saved, dropped and cost. `GET /api/v2/maintenance` returns these as the Learn row's `stats` (`days`, `runs`, `items_read`, `items_sent`, `saved`, `dropped`, `cost_usd`).
-
 - Web: Automations › Maintenance. It is the first row of the list. Its screen has the run's schedule, the pause switch
-  and the monthly cap, one row per step with its switch, How often and number of bots, Run now, and a Runs tab with each
+  and the monthly cap, one row per step with its switch and How often, Run now, and a Runs tab with each
   step's line. Anyone signed in can read it; only an owner or an admin can change it.
 - API: `GET /api/v2/maintenance`, `PATCH /api/v2/maintenance`, `GET /api/v2/maintenance/runs`, `POST /api/v2/maintenance/run`.
 - CLI: `tico maintenance status`, `tico maintenance set`, `tico maintenance run`, `tico maintenance runs`.

@@ -341,7 +341,6 @@ HISTORY = {
     "skill_usages": "used_at",
     "skill_usage_dailies": "used_on",
     "unlisted_skill_usage_dailies": "used_on",
-    "skill_suggestions": "created_at",
     # Run steps before their runs: a step row points at its run.
     "maintenance_run_steps": "started_at",
     "maintenance_runs": "started_at",
@@ -418,10 +417,6 @@ KEEP = frozenset(
         "bot_files",
         "file_tags",  # the company's tags on a file (backend/file_details.py)
         "file_metadata",  # a file's own fields, one JSON object
-        "bot_memory_documents",
-        "bot_memory_oversized",
-        "bot_memory_seen",
-        "bot_memory_updates",
         "bot_repo_access",
         "bot_status",
         "bot_task_tabs",
@@ -477,19 +472,15 @@ KEEP = frozenset(
         "kpi_definitions",
         "kpi_readings",
         "kpis",
-        "learning_cursors",
         # Threads: the search index (its triggers follow the messages kept), and the digest ledger, which stops the copy
         # emailing again what the source already did.
         "thread_digests",
-        "learning_deliveries",
-        "learning_items",
-        "learning_runs",
-        "learnings",
         # The Tools registry's guides and each agent's list (backend/tool_guides.py): words and names, no key.
         "tool_guides",
         "bot_tool_guides",
         "lens_runs",
         "learned_entries",
+        "improve_items",  # Improve's proposals and what a person decided: words and ids, they reach nothing
         "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
         "assistant_share_settings",
         "assistant_ok_settings",  # whether a person lets their Assistant give OKs for them: a choice

@@ -286,34 +286,6 @@ export const runsQuery = (slug: string) =>
     queryFn: ({ signal }) => api.get<Run[]>(`/api/runs?${q({ bot: slug })}`, { signal }),
   });
 
-/** What it learned: its memory's commits (GET .../memory), newest first. */
-export interface Learned {
-  sha: string;
-  subject: string;
-  when: string;
-  /** The task it learned on, when the reader may see it (backend/memory_history.py source). */
-  source?: { task?: string; title?: string } | null;
-}
-
-export const learnedQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['team', 'learned', slug] as const,
-    queryFn: async ({ signal }) =>
-      (await api.get<{ updates?: Learned[] }>(`/api/v2/bots/${at(slug)}/memory?include_documents=false`, { signal })).updates ?? [],
-  });
-
-/** Its memory files (GET .../memory): `memory/decisions.md` is what the Decisions section lists. */
-export interface Memory {
-  documents?: Record<string, string> | null;
-  document_status?: Record<string, { oversized?: boolean; updated_at?: string | null } | undefined> | null;
-}
-
-export const memoryQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['team', 'memory', slug] as const,
-    queryFn: ({ signal }) => api.get<Memory>(`/api/v2/bots/${at(slug)}/memory?${q({ limit: 1 })}`, { signal }),
-  });
-
 /** A dream (backend/dream.py): a cleanup task the agent runs over its own memory, with at most one round of questions. */
 export type Dream = NonNullable<BotDreamView['dream']>;
 export const dreamOpen = (d: Dream | null | undefined): boolean => !!d && d.state !== 'done' && d.state !== 'stopped';
@@ -366,12 +338,10 @@ export function stopDream(slug: string, task: string) {
   });
 }
 
-/** Wake up: the finished dream is put away and its memory read again. */
+/** Wake up: the finished dream is put away. */
 export function wakeUp(slug: string, task: string) {
   woken.add(task);
   queryClient.setQueryData(dreamQuery(slug).queryKey, null);
-  void queryClient.invalidateQueries({ queryKey: memoryQuery(slug).queryKey });
-  void queryClient.invalidateQueries({ queryKey: learnedQuery(slug).queryKey });
 }
 
 /** Changes to its settings (GET /api/v2/settings/history?bot=). */

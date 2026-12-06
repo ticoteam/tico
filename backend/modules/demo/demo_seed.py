@@ -257,6 +257,18 @@ class Builder:
     def company(self):
         store = self.store
         store.initialize()
+
+        # The migration that seeds built-in tags draws ids from randomblob and times from SQLite's own clock; nothing
+        # refers to them yet, so give each row a deterministic id (in key order) and timestamp so same-date builds match.
+        def _seed_builtin_tags(c):
+            now = hubdb.now()
+            for (old_id,) in c.execute("SELECT id FROM tags WHERE kind='builtin' ORDER BY key").fetchall():
+                c.execute(
+                    "UPDATE tags SET id=?, created_at=?, updated_at=? WHERE id=?",
+                    (hubdb.new_id(), now, now, old_id),
+                )
+
+        self.write(_seed_builtin_tags)
         registry = yaml.safe_load((self.settings.registry_dir / "employees.yaml").read_text())
         entries = {
             e["name"]: {**registry["defaults"], **e, "host": "keeper", "tasks": "hub"} for e in registry["employees"]

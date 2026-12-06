@@ -6,7 +6,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
-import { decisionsOf, dreamCards, dreamReply } from './model';
+import { dreamCards, dreamReply } from './model';
 import { agentsQuery, groupsQuery, peopleQuery, type AgentRow, type Dream } from './queries';
 import { TeamWho } from './TeamWho';
 
@@ -51,16 +51,6 @@ const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana'
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const roster: AgentRow[] = [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3 } as AgentRow];
 
-const DECISIONS = [
-  '# Decisions',
-  'What I chose and why.',
-  '- 2026-10-02 Keep the weekly digest short',
-  '- 2026-11-14 Ask before moving a launch date',
-  '  because the last move surprised people',
-  '- Use plain words in release notes',
-  '- **2026-10-20**: Draft posts in the shared folder',
-].join('\n');
-
 const dreaming = (over: Partial<Dream>): Dream => ({
   auto: false,
   closed_at: null,
@@ -84,47 +74,6 @@ beforeEach(() => {
   queryClient.setQueryData(peopleQuery.queryKey, { people: [{ id: 'p1', name: 'Pat Doe' }], seats: [] });
 });
 afterEach(() => vi.unstubAllGlobals());
-
-describe('Decisions @s622', () => {
-  it('reads decisions.md newest first, an undated entry kept with the one above it', () => {
-    const rows = decisionsOf(DECISIONS);
-    expect(rows.map((r) => r.title)).toEqual([
-      'Ask before moving a launch date',
-      'Use plain words in release notes',
-      'Draft posts in the shared folder',
-      'Keep the weekly digest short',
-    ]);
-    expect(rows[0]?.on).toBe('2026-11-14');
-    expect(rows[0]?.text).toContain('the last move surprised people');
-  });
-
-  it("lists them on the agent's settings", async () => {
-    serve((url) => (url.includes('/bots/ana/memory') ? { status: 200, body: { documents: { 'memory/decisions.md': DECISIONS } } } : undefined));
-    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
-    const section = await screen.findByRole('region', { name: 'Decisions' });
-    const rows = section.querySelectorAll('.row');
-    expect(rows).toHaveLength(4);
-    expect(rows[0]?.textContent).toContain('Ask before moving a launch date');
-    expect(within(section).getByText('Keep the weekly digest short')).toBeTruthy();
-  });
-
-  it('past 20, "N more" opens the rest', async () => {
-    const lines = Array.from({ length: 22 }, (_, i) => `- 2026-10-${String(i + 1).padStart(2, '0')} Decision ${i + 1}`);
-    serve((url) => (url.includes('/bots/ana/memory') ? { status: 200, body: { documents: { 'memory/decisions.md': ['# Decisions', ...lines].join('\n') } } } : undefined));
-    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
-    const section = await screen.findByRole('region', { name: 'Decisions' });
-    expect(section.querySelectorAll('.row')).toHaveLength(20);
-    fireEvent.click(within(section).getByRole('button', { name: '2 more' }));
-    expect(section.querySelectorAll('.row')).toHaveLength(22);
-  });
-
-  it('shows no Decisions section when the file is empty', async () => {
-    serve(() => undefined);
-    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
-    await screen.findByRole('region', { name: 'Rules' });
-    expect(screen.queryByRole('region', { name: 'Decisions' })).toBeNull();
-  });
-});
 
 describe('Dream @s623', () => {
   it('splits numbered questions and numbers the reply to match', () => {

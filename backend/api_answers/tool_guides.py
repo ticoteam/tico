@@ -94,20 +94,10 @@ class ToolGuideUser(TypedDict):
 
 
 @answer
-class ToolGuideLearning(TypedDict):
-    id: str
-    actor: str
-    text: str
-    created_at: DateTime
-
-
-@answer
 class ToolGuideDetail(ToolGuide):
     access: list[ToolGuideAccess]
     used_by: list[ToolGuideUser]
     """Agents that list it, and agents seen using it in the last 30 days"""
-    learnings: list[ToolGuideLearning]
-    """What agents learned using this vendor's tools (the integration page's learnings)"""
 
 
 @answer

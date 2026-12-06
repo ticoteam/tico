@@ -9,7 +9,7 @@ can run again.
 
 A step is a module in backend/maintenance_steps/ exposing run(c, ctx) -> dict. The contract (frozen for the builders):
 - c is a pooled connection with no transaction open. Read with it. Each write goes in its own store.transaction(), since
-  what a step calls (dream_auto, the sweeps) opens its own.
+  what a step calls (the sweeps, Improve's task) opens its own.
 - ctx: run_id, window_start, window_end, settings (the step's row as a dict), now, cap (the month's spend cap in USD),
   store and auth. The last two are added for steps that open their own transactions. Times are H.now() strings.
 - It returns {status: ran|skipped|failed|pending, reason, checked, found, woke, cost_usd, details}. `ran` moves the step's
@@ -30,9 +30,9 @@ from datetime import datetime, time, timedelta, timezone
 
 from fastapi import Request
 
-from . import api_routing, learnings, suggestions, updates
+from . import api_routing, suggestions, updates
 from . import models as M
-from .maintenance_steps import check_health, clean_up, dream, learn, suggest, update
+from .maintenance_steps import check_health, clean_up, improve, suggest, update
 from .store import H, Problem
 from .updates import START_HOUR, ZONE
 from . import sources as SRC
@@ -44,26 +44,24 @@ REGISTRY_KEY = "maintenance"  # registry_metadata: the run's schedule, pause and
 STEP_SOURCES = {"check_health": "check-health"}  # what a step's own lines are written as
 # Stuck tasks are the never-stuck check's, on the Heartbeat (backend/never_stuck.py): no Maintenance step. A stored
 # find_stuck row from migration 0090 is left alone: only the steps named here run or show.
-ORDER = ("clean_up", "check_health", "learn", "suggest", "update", "dream")
+ORDER = ("clean_up", "check_health", "suggest", "update", "improve")
 NAMES = {
     "clean_up": "Clean up",
     "check_health": "Check health",
-    "learn": "Learn",
     "suggest": "Suggest",
     "update": "Update",
-    "dream": "Dream",
+    "improve": "Improve",
 }
 EVERY_RUN = ("clean_up", "check_health")  # "How often" is every run, and fixed
 LIVE = {
     "clean_up": clean_up.run,
     "check_health": check_health.run,
-    "learn": learn.run,
     "suggest": suggest.run,
     "update": update.run,
-    "dream": dream.run,
+    "improve": improve.run,
 }
 SCHEDULES = {"hourly": 1, "2h": 2, "3h": 3, "6h": 6, "12h": 12, "daily": 0}
-MAX_BOTS_STEPS = ("dream",)  # the steps that take "Most bots per run"
+MAX_BOTS_STEPS: tuple[str, ...] = ()  # the steps that take "Most bots per run": none since auto dreams retired
 STATUSES = ("ran", "skipped", "failed", "pending")
 ABANDONED_MINUTES = 30  # a live run with no heartbeat this long is abandoned
 HEARTBEAT_SECONDS = 60
@@ -837,8 +835,6 @@ def listing(c, settings, auth, who):
                 "cursor_at": step["cursor_at"],
             }
         )
-        if key == "learn":
-            rows[-1]["stats"] = learnings.beta_stats(c)
         if key == "suggest":
             rows[-1]["consent"] = suggestions.privacy(c, settings)["share_stats_for_suggestions"]
     last = c.execute("SELECT id FROM maintenance_runs ORDER BY started_at DESC LIMIT 1").fetchone()
@@ -883,7 +879,7 @@ router = api_routing.router()
     **api_v2(
         "Health",
         "getMaintenance",
-        "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, Learn's seven-day stats, the last run, the live run, the next run, and whether the viewer may change it",
+        "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, the last run, the live run, the next run, and whether the viewer may change it",
         "Maintenance",
     ),
 )

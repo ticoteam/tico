@@ -982,12 +982,21 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
         else:
             out = edit(conn, person, rule["suggests"], {**_fields(rule), "then_params": params})
         conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, rule_id))
+        _settled(conn, rule_id, "accept", person)
         return out
     _skip_checked(conn, _check(_fields(rule)), rule_id)  # a suggestion goes live only if it would save today
     conn.execute("UPDATE stage_rules SET status='active', updated_at=? WHERE id=?", (ts, rule_id))
+    _settled(conn, rule_id, "accept", person)
     out = get(conn, rule_id) or {}
     _logged(conn, person, rule, out)
     return out
+
+
+def _settled(conn: Any, rule_id: str, action: str, person: str) -> None:
+    """The Improve item that proposed this suggestion stops waiting once a person decides it here."""
+    from . import improve
+
+    improve.settle_native(conn, "stage_rule", rule_id, action, person)
 
 
 def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
@@ -997,4 +1006,5 @@ def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
     conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (_h().now(), _h().now(), rule_id))
+    _settled(conn, rule_id, "skip", person)
     return get(conn, rule_id) or {}

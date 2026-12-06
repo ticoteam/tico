@@ -156,8 +156,6 @@ ARGS = {
     "POST /api/v2/bots/{bot}/tools": {"bot": "ops", "service": "linear", "can": ["read"]},
     "POST /api/v2/bots/{bot}/tools/{tool_id}/update": {"bot": "ops", "id": "t1", "note": "Read only"},
     "POST /api/v2/bots/{bot}/tools/{tool_id}/delete": {"bot": "ops", "id": "t1"},
-    "POST /api/v2/tools/{service}/learnings": {"service": "linear", "text": "Paginate with first: 50"},
-    "POST /api/v2/tools/{service}/learnings/{lid}/delete": {"service": "linear", "id": "l1"},
     "PUT /api/v2/tool-guides/{slug}": {"slug": "refund-report", "summary": "Refunds by reason"},
     "DELETE /api/v2/tool-guides/{slug}": {"slug": "refund-report"},
     "PUT /api/v2/bots/{bot}/tool-guides/{slug}": {"bot": "ops", "slug": "duckdb", "note": "Weekly revenue"},
