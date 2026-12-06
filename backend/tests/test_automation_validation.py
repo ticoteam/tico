@@ -223,6 +223,7 @@ def test_bad_steps_are_refused(step, words):
         ({"owner": "team:x"}, "owner"),
         ({"group": "engineering"}, "group"),
         ({"spend_cap": {"per_30m": -1}}, "spend_cap"),
+        ({"spend_cap": {"per_30m": 10**400}}, "spend_cap"),
         ({"spend_cap": {"per_hour": 1}}, "spend_cap"),
         ({"batch": {"times": ["8am"]}}, "batch"),
         ({"batch": {"times": []}}, "batch"),
