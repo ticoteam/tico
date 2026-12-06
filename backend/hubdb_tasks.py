@@ -1599,6 +1599,45 @@ def human_roles(conn: Any, actor: Any, value: Any, roles: Any) -> Any:
     return {**named, "human": wanted}  # pyright: ignore[reportPossiblyUnboundVariable]
 
 
+def _origin_thread(conn: Any, parent: Any) -> str | None:
+    """The person's Assistant thread a new task comes from (`tasks.origin_thread_id`), or None: the open Assistant room
+    (or the root of a sub-thread of one) of the Assistant's own turn filing it, or of the call there whose spoken request
+    its voice session is answering (assistant.call_turn, the verified citation), else of the card the person just
+    confirmed, else its parent's. A task another agent files later in its own run carries one only through its parent.
+    """
+    H = _H()
+    from . import rooms
+
+    run = H.RUN.get()
+    if run:
+        row = conn.execute(
+            "SELECT a.bot_id, m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (run,),
+        ).fetchone()
+        if row and H.bot_actor(row["bot_id"]) == H.assistant_actor(conn):
+            room = rooms.assistant_root(conn, row["conversation_id"])
+            person = rooms.pinned_person(conn, run) if not room else ""
+            if person:
+                from types import SimpleNamespace
+
+                from . import assistant
+
+                helper: Any = assistant
+                spoken = helper.call_turn(conn, SimpleNamespace(attempt_id=run, actor=person))
+                said = helper.cited_message(conn, spoken["cited"]) if spoken else None
+                room = rooms.assistant_root(conn, said["conversation_id"]) if said else None
+            if room:
+                return room["id"]
+    origin = H.DELEGATION_ORIGIN.get() or {}
+    if origin.get("kind") == "confirm_card" and origin.get("cited"):
+        card = conn.execute("SELECT conversation_id FROM assistant_actions WHERE id=?", (origin["cited"],)).fetchone()
+        room = rooms.assistant_root(conn, card["conversation_id"]) if card else None
+        if room:
+            return room["id"]
+    return (parent or {}).get("origin_thread_id") or None
+
+
 def task_create(
     conn: Any,
     actor: Any,
@@ -1949,15 +1988,17 @@ def task_create(
             "rule_due_id": (rule_due_id or None) if occurrence else None,
             "entity_id": entity_id or "",
             "routine": int(keeps_house),
+            "origin_thread_id": _origin_thread(conn, parent),
         }
         conn.execute(
             "INSERT INTO tasks (id, title, body, requester_id, owner_id, status, due_at, "
             "conversation_id, created_at, updated_at, done_at, closed_at, closed_by_id, note, lane, rank, "
-            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id, routine) VALUES "
+            "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id, routine, "
+            "origin_thread_id) VALUES "
             "(:id, :title, :body, :requester_id, :owner_id, :status, :due_at, "
             ":conversation_id, :created_at, :updated_at, :done_at, :closed_at, :closed_by_id, :note, "
             ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id, "
-            ":routine)",
+            ":routine, :origin_thread_id)",
             row,
         )
         H._building(conn, row["id"])  # its first stage is part of task.created, not a change

@@ -37,7 +37,7 @@ SECRET_TABLES = (
     "sqlite_sequence",
     "_litestream_seq",
 )
-SECRET_COLUMNS = (("attempts", "token_hash"), ("service_jobs", "token_hash"))
+SECRET_COLUMNS = (("attempts", "token_hash"), ("service_jobs", "token_hash"), ("tasks", "origin_thread_id"))
 REJECTED = (
     "PRAGMA table_info(messages)",
     "DELETE FROM messages",
