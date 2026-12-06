@@ -1,11 +1,12 @@
 # pyright: strict
-"""The Floor (Company's first card): work standing in the Growth, Success and Product factories' stages, so each hall
-has stacks of different heights, a few teammates holding them, a rate in and out, and one that waits on Ana.
+"""The Floor (Company's first card): work standing in the Lead, Opportunity, Customer and Engineering pipelines'
+stages, so each pipeline has stacks of different heights, a few teammates holding them, a rate in and out, and one
+that waits on Ana.
 
 Leads come in all week and most stop at Targets; a few reach Outreach and Replies, one is Qualified, and three closed
-out as Done. Bids talks to three venues and has two proposals out. Most customers sit in Active. The Product factory's
-Engineering pipeline has builds in Build and Review, one in QA, and one in Release that Ana holds. Each task enters its pipeline on its day and is moved on by Ana with a reason, the way a
-person moves work past a stage it has no check for yet.
+out as Done. Bids talks to three venues and has two proposals out. Most customers sit in Active. Engineering has
+builds in Build and Review, one in QA, and one in Release that Ana holds. Each task enters its pipeline on its day and
+is moved on by Ana with a reason, the way a person moves work past a stage it has no check for yet.
 """
 
 import sqlite3

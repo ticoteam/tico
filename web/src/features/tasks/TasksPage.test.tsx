@@ -1470,7 +1470,6 @@ describe('A board owner on the board (board settings, part 2)', () => {
     prefix: null,
     manager_id: 'bot:pm',
     owner_id: 'human:dana',
-    factory_id: null,
     settings_version: 3,
     done: null,
     closed: null,

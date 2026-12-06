@@ -77,7 +77,6 @@ from .models_tasks import (
     PipelineFromPreset as PipelineFromPreset,
     ReleaseScheduleUpdate as ReleaseScheduleUpdate,
     ReleaseNow as ReleaseNow,
-    FactoryNew as FactoryNew,
     FileReview as FileReview,
     FileVersionEdit as FileVersionEdit,
     TaskComment as TaskComment,

@@ -373,11 +373,10 @@ def test_company_floor_stays_under_its_budget_with_many_holders(api):
     from backend import company_floor
 
     store = api.app.state.store
-    factory = post(api, "factories", {"name": "Operations"})["factory"]
     stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
     for p in range(12):
         stages = [{"id": f"p{p}-s{s}", "name": f"Stage {s}", **stage} for s in range(4)]
-        post(api, f"pipelines/p{p}", {"name": f"Pipeline {p}", "factory_id": factory["id"], "stages": stages})
+        post(api, f"pipelines/p{p}", {"name": f"Pipeline {p}", "stages": stages})
     with store.transaction() as c:
         for i in range(960):
             tid = H.task_create(c, "human:ana", f"Work {i}", "x", "bot:ops", pipeline=f"p{i % 12}", lint=False)["id"]
@@ -386,7 +385,7 @@ def test_company_floor_stays_under_its_budget_with_many_holders(api):
             c.execute("UPDATE tasks SET owner_id=?, stage_id=? WHERE id=?", where)
         c.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
     opened = api.get("/api/v2/company/floor", headers=headers())
-    stages = [s for f in opened.json()["factories"] for p in f["pipelines"] for s in p["stages"]]
+    stages = [s for p in opened.json()["pipelines"] if p["id"] != "general" for s in p["stages"]]
     assert len(stages) == 48 and all(s["count"] == 20 for s in stages)
     assert all(len(s["owners"]) == company_floor.OWNERS_MAX and s["more"] == {"owners": 8, "count": 8} for s in stages)
     assert len(opened.content) <= 48 * KB, len(opened.content)

@@ -1,17 +1,16 @@
 """The reads the cut-over's screens need (docs/dev/pipelines-v3.md S7, S10, S12): a list's pipeline, stage, waiting-on and
-pushed-past filters, a row's `pushed_past` and `turn.running`, the factories, the manager rail's Log, a person's
+pushed-past filters, a row's `pushed_past` and `turn.running`, the manager rail's Log, a person's
 preferences and a support report's answer."""
 
 from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner
 
 
-def product(api, factory_id=None):
+def product(api):
     """A pipeline of two work stages, Spec then Build, each left when its owner is done with it."""
     stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
     record = {
         "name": "Product",
         "goal": "Specs that ship",
-        "factory_id": factory_id,
         "stages": [{"id": "spec", "name": "Spec", **stage}, {"id": "build", "name": "Build", **stage}],
     }
     return post(api, "pipelines/product", record)["pipeline"]
@@ -90,37 +89,6 @@ def test_a_bots_turn_says_whether_its_run_is_going_now(api):
     assert line() == "starting"
     expire(api, attempt["id"])
     assert line() == "up_next"
-
-
-def test_factories_count_done_in_the_period_and_mark_what_needs_a_person(api):
-    made = post(api, "factories", {"name": "Product development", "goal": "Ship the roadmap"})["factory"]
-    r = api.post("/api/v2/factories", json={"name": "product development"}, headers=headers())
-    assert r.status_code == 409, r.text
-    r = api.post("/api/v2/factories", json={"name": "Growth"}, headers=headers("cara-test"))
-    assert r.status_code == 403, r.text
-    product(api, made["id"])
-    one = post(api, "tasks", {"title": "Saved carts", "body": "As discussed.", "owner": "ana", "pipeline": "product"})
-    post(api, "tasks", {"title": "Order export", "body": "As discussed.", "owner": "ana", "pipeline": "product"})
-    post(api, f"tasks/{one['id']}/move", {"to": "done", "why": "Shipped early"})
-    closed = post(
-        api, "tasks", {"title": "Gift receipts", "body": "As discussed.", "owner": "ana", "pipeline": "product"}
-    )
-    post(api, f"tasks/{closed['id']}/move", {"to": "closed", "why": "Not now"})
-    seen = get(api, "factories?period=7d")
-    factory = next(f for f in seen["factories"] if f["id"] == made["id"])
-    assert factory == {
-        "id": made["id"],
-        "name": "Product development",
-        "goal": "Ship the roadmap",
-        "manager_id": None,
-        "done": 1,
-    }
-    pipes = {p["id"]: p for p in seen["pipelines"]}
-    assert pipes["product"]["factory_id"] == made["id"] and pipes["product"]["open"] == 1
-    assert pipes["product"]["mark"] == "needs_person" and pipes["product"]["files_into"] == []
-    assert pipes["general"]["factory_id"] is None
-    r = api.get("/api/v2/factories?period=2d", headers=headers())
-    assert r.status_code == 422, r.text
 
 
 def test_the_manager_rails_log_names_each_push_past_by_task_title(api):
@@ -246,20 +214,6 @@ def test_waiting_on_narrows_the_changes_since_a_cursor(api):
     assert [t["id"] for t in seen["tasks"]] == [bens["id"]]
 
 
-def test_a_pipelines_mark_counts_only_the_tasks_the_reader_may_read(api):
-    product(api)
-    hidden = post(
-        api,
-        "tasks",
-        {"title": "Quiet acquisition", "body": "As discussed.", "owner": "ben", "pipeline": "product", "private": True},
-    )
-    assert api.get("/api/v2/tasks/" + hidden["id"], headers=headers("cara-test")).status_code == 404
-    mine = {p["id"]: p for p in get(api, "factories")["pipelines"]}["product"]
-    assert mine["open"] == 1 and mine["mark"] == "needs_person"
-    theirs = {p["id"]: p for p in get(api, "factories", token="cara-test")["pipelines"]}["product"]
-    assert theirs["open"] == 0 and theirs["mark"] is None
-
-
 def test_only_the_screens_preferences_are_kept_and_each_is_small(api):
     for key in ("ui.rails", "org.history", "org.mine", "tasks.view", "tasks.pins", "pipeline.rail_hidden"):
         assert post(api, "preferences/" + key, {"value": {"at": 1}})["value"] == {"at": 1}
@@ -359,8 +313,6 @@ def test_the_screens_reads_are_in_the_served_document_and_answer_as_it_says(api)
     call("getReleaseSchedule", "get", "/api/v2/release-schedule")
     call("updateReleaseSchedule", "patch", "/api/v2/release-schedule", json={"on": True})
     call("releaseNow", "post", "/api/v2/release/now", json={})
-    call("listFactories", "get", "/api/v2/factories")
-    call("createFactory", "post", "/api/v2/factories", json={"name": "Growth"})
     call("getPipelineLog", "get", "/api/v2/pipelines/product/log")
 
 

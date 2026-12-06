@@ -33,7 +33,6 @@ const REC: PipelineSettingsRecord = {
   prefix: 'E',
   manager_id: 'bot:ops',
   owner_id: 'human:maya',
-  factory_id: null,
   settings_version: 5,
   may_change: true,
   may_choose_owner: true,
@@ -180,11 +179,9 @@ function serve(handler: (url: string, method: string, body: unknown) => { status
                   }
                 : url.startsWith('/api/v2/stage-rules')
                   ? { status: 200, body: { items: [], built_in: [], may_add: true } }
-                  : url.startsWith('/api/v2/factories')
-                    ? { status: 200, body: { factories: [{ id: 'f1', name: 'Acme web app' }] } }
-                    : url.startsWith('/api/v2/needs-you')
-                      ? { status: 200, body: { count: 0, items: [] } }
-                      : { status: 200, body: {} });
+                  : url.startsWith('/api/v2/needs-you')
+                    ? { status: 200, body: { count: 0, items: [] } }
+                    : { status: 200, body: {} });
     return new Response(JSON.stringify(out.body), { status: out.status, headers: { 'Content-Type': 'application/json' } });
   });
 }

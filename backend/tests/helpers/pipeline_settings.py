@@ -15,7 +15,6 @@ def ops(**fields: Any) -> dict[str, Any]:
         "manager_id": "bot:manager",
         "owner_id": CARA,
         "private": False,
-        "factory_id": None,
         "preset": None,
         "stages": [
             {

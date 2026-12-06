@@ -419,7 +419,7 @@ MOVED += (
     "task_bulk_routes",
     "task_caps",
     "task_comments_routes",
-    "task_factories_routes",
+    "task_floor_routes",
     "task_followers_routes",
     "task_links_routes",
     "task_list_routes",

@@ -8,7 +8,6 @@ import {
   moveGoal,
   setGoalColour,
   createGoal,
-  createFactory,
   createProduct,
   createRisk,
   decideProposal,
@@ -23,7 +22,6 @@ import {
   updateProduct,
   updateRisk,
 } from './queries';
-import { chatAddress } from '@/lib';
 
 /* Every change and every move a person makes on Company, Strategy, Products and Risk. Panels live in `?panel=`, so
    Back closes them; a change is shown first and taken back if the server refuses it. */
@@ -81,17 +79,6 @@ export const openTeammate = defineAction({
   run: ({ router }, { who }) => router.navigate({ to: `/team/${encodeURIComponent(who)}` }),
   did: () => 'Opened the teammate',
   target: ({ who }) => ({ kind: 'page', id: `/team/${who}` }),
-});
-
-/** A hall's manager's chat beside the Floor (company.js companyChat): who you talk to about that hall. */
-export const chatWith = defineAction({
-  id: 'company.chatWith',
-  title: "Open a hall manager's chat beside the Floor",
-  kind: 'view',
-  input: z.strictObject({ who: actor }),
-  run: ({ router }, { who }) => router.navigate({ to: '/company', search: { chat: chatAddress(who) } as never }),
-  did: () => 'Opened the chat',
-  target: ({ who }) => ({ kind: 'chat', id: chatAddress(who) }),
 });
 
 export const openGoal = defineAction({
@@ -435,19 +422,6 @@ export const orgLead = defineAction({
   run: (_ctx, { group, who }) => setTeamLead(group, who),
   did: ({ who }) => (who ? 'Made the lead' : 'Cleared the lead'),
   target: ({ who }) => (who ? { kind: 'mate', id: who } : null),
-});
-
-/** A factory: a name and what it is for (POST /api/v2/factories). The server has no way to remove one, so it is the
-    person's own press: Tico is refused. */
-export const orgNewFactory = defineAction({
-  id: 'org.newFactory',
-  title: 'Make a factory',
-  kind: 'change',
-  input: z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(60)), goal: z.optional(z.string().check(z.maxLength(200))) }),
-  can: (ctx) => ctx.via !== 'tico',
-  run: (_ctx, { name, goal }) => createFactory(name.trim(), (goal ?? '').trim()),
-  did: ({ name }) => `Made ${name}`,
-  target: (_input, out) => (out ? { kind: 'factory', id: out.factory.id } : null),
 });
 
 // ---------------------------------------------------------------- tier 2 gaps: Needs you, records, brand, market

@@ -62,14 +62,13 @@ def test_a_private_pipeline_never_admits_a_task_the_shared_assistant_owns_or_wou
 
 # ----------------------------------------------------------------------------- the presets
 def test_legal_and_finance_wait_for_their_owner_bots(company):
-    """No owner bot, no pipeline (never the General Manager standing in), and no empty Corporate factory. Each appears
+    """No owner bot, no pipeline (never the General Manager standing in). Each appears
     once its bot does, managed and staffed by it, with no limit and no person's OK."""
     with company.transaction() as c:
         X.pipeline(c)
         _bot(c, "general-manager", "general-manager")
         PS.ensure_presets(c)
         assert not c.execute("SELECT 1 FROM pipelines WHERE id IN ('legal','finance')").fetchone()
-        assert not c.execute("SELECT 1 FROM factories WHERE id='corporate'").fetchone()
         assert PS.preset(c, "legal")["manager_id"] is None  # not the General Manager
 
         _bot(c, "legal-owner", "legal-owner")
@@ -83,7 +82,6 @@ def test_legal_and_finance_wait_for_their_owner_bots(company):
         ):
             record = PS.read(c, pid)
             assert record["private"] and record["manager_id"] == owner and record["prefix"] == prefix
-            assert record["factory_id"] == "corporate"
             assert [s["name"] for s in record["stages"]] == stages
             for stage in record["stages"]:
                 assert stage["owner"] == owner and stage["task_limit"] is None
@@ -236,12 +234,13 @@ def test_non_readers_see_nothing_of_it_but_the_pipeline(api):
         assert get(api, "tasks?pipeline=legal", token=token)["tasks"] == []
         assert get(api, "tasks?q=Zebra", token=token)["tasks"] == []
         get(api, f"tasks/{made['id']}", token=token, expected=404)
-        strip = {p["id"]: p for p in get(api, "factories", token=token)["pipelines"]}
-        assert strip["legal"]["open"] == 0  # counts are the viewer's own
-        assert "Zebra" not in str(get(api, "factories", token=token))
+        floor = get(api, "company/floor", token=token)
+        assert "legal" not in {p["id"] for p in floor["pipelines"]}  # nothing of it to read, so not on the Floor
+        assert "Zebra" not in str(floor)
     for token in ("ana-test", "cara-test"):  # the company's owner and the requester
         assert [t["id"] for t in get(api, "tasks?pipeline=legal", token=token)["tasks"]] == [made["id"]]
-        assert {p["id"]: p for p in get(api, "factories", token=token)["pipelines"]}["legal"]["open"] == 1
+        legal = {p["id"]: p for p in get(api, "company/floor", token=token)["pipelines"]}["legal"]
+        assert sum(s["count"] for s in legal["stages"]) == 1
         get(api, f"tasks/{made['id']}", token=token)
     # The bot that is its manager reads it through the same rules a bot's reads use.
     auth = api.app.state.auth

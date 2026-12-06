@@ -106,10 +106,11 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .sp-facts{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
 .sp-pp-facts{display:grid;gap:var(--s-2) var(--s-2h);grid-template-columns:repeat(6,minmax(0,1fr))}
 .sp-pp-facts>.sp-s2{grid-column:span 2;min-width:0}
+.sp-pp-facts>.sp-s3{grid-column:span 3;min-width:0}
 .sp-pp-facts>.sp-s4{grid-column:span 4;min-width:0}
 .sp-pp-facts>.sp-full{grid-column:1/-1;min-width:0}
 html[data-layout="cards"] .sp-pp-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
-html[data-layout="cards"] .sp-pp-facts>.sp-s2,html[data-layout="cards"] .sp-pp-facts>.sp-s4{grid-column:span 1}
+html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:span 1}
 .sp-gline{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
 .sp-gline>.sp-lab{font-size:var(--t-sm);color:var(--muted);margin-right:var(--s-0)}
 .sp-file-select{min-width:140px}

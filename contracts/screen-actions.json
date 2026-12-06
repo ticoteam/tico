@@ -2169,27 +2169,6 @@
       }
     },
     {
-      "id": "company.chatWith",
-      "title": "Open a hall manager's chat beside the Floor",
-      "kind": "view",
-      "input": {
-        "type": "object",
-        "properties": {
-          "who": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200,
-            "pattern": "^(human|bot):\\S+$",
-            "description": "human:<id> or bot:<slug>"
-          }
-        },
-        "required": [
-          "who"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "company.closePanel",
       "title": "Close the panel",
       "kind": "view",
@@ -5246,29 +5225,6 @@
           "who",
           "from",
           "to"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "org.newFactory",
-      "title": "Make a factory",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 60
-          },
-          "goal": {
-            "type": "string",
-            "maxLength": 200
-          }
-        },
-        "required": [
-          "name"
         ],
         "additionalProperties": false
       }
@@ -10701,19 +10657,6 @@
               }
             ]
           },
-          "factory_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "description": "a factory id"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "prefix": {
             "anyOf": [
               {
@@ -11192,19 +11135,6 @@
                 "minLength": 1,
                 "maxLength": 120,
                 "description": "an actor id: human:<id> or bot:<slug>"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "factory_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "description": "a factory id"
               },
               {
                 "type": "null"

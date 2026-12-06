@@ -1,14 +1,11 @@
 import { useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useNavigate } from '@tanstack/react-router';
 import { useAction } from '@/actions';
-import { useActor, useDirectory } from '@/data';
 import { Button } from '@/kit/Button';
 import { Sparkline } from '@/kit/Chart';
 import { FlowMark } from '@/kit/FlowMark';
 import { MenuItem } from '@/kit/Menu';
-import { FoldButton } from '@/kit/SectionHead';
-import { chatAddress, fmtAge } from '@/lib';
+import { fmtAge } from '@/lib';
 import { Dashboard, type Figure, FiguresStrip, PageMore, ReadFault, SidePanel } from '@/pagekinds';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
 import { floorQuery, loadMoreStageTasks, revenueQuery, spendQuery, stageTasksQuery, type Pipeline, type Stage } from './queries';
@@ -16,7 +13,7 @@ import './company.css';
 import { useNeedsYou, waitsOnMe } from '@/features/tasks/routing';
 
 /* Company (pages/3-company/company.js companyPage): a Dashboard, Floor variant. Figures across the top, each from its
-   own area and linking to its page; then one hall per team with its pipelines, every stage a stack of tasks per owner.
+   own area and linking to its page; then every live pipeline, every stage a stack of tasks per owner.
    A stage opens its tasks in a panel (`?panel=stage:<pipeline>:<stage>`). */
 
 export interface CompanySearch {
@@ -24,7 +21,6 @@ export interface CompanySearch {
 }
 
 const CAP = 7;
-type Factory = { id: string | null; manager_id: string | null; name: string; pipelines: Pipeline[] };
 
 export function CompanyPage({ search }: { search: CompanySearch }) {
   const { data: floor } = useSuspenseQuery(floorQuery);
@@ -33,8 +29,8 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
   const close = () => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, panel: undefined }) as never });
   // Set up (setup.open): Tico's sheet on the first run while it is owed, else Tico takes the setup over in its chat.
   const setup = useAction('setup.open', {});
-  const halls = floor.factories as Factory[];
-  const pipeline = open && halls.flatMap((h) => h.pipelines).find((p) => p.id === open.pipeline);
+  const pipelines = floor.pipelines;
+  const pipeline = open && pipelines.find((p) => p.id === open.pipeline);
   const stage = pipeline && pipeline.stages.find((s) => s.id === open.stage);
   return (
     <Dashboard
@@ -48,7 +44,7 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
           </PageMore>
         )
       }
-      state={halls.length ? 'ready' : 'empty'}
+      state={pipelines.length ? 'ready' : 'empty'}
       empty={{
         title: 'Nothing is running yet',
         action: setup.can && (
@@ -60,9 +56,11 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
       figures={<CompanyFigures />}
       chart={
         <div className="floor">
-          {halls.map((h) => (
-            <Hall key={h.id ?? h.name} hall={h} open={open} />
-          ))}
+          <div className="pipes">
+            {pipelines.map((p) => (
+              <Pipe key={p.id} pipe={p} open={open?.pipeline === p.id ? open.stage : null} />
+            ))}
+          </div>
         </div>
       }
       panel={pipeline && stage && <StagePanel key={search.panel} pipeline={pipeline} stage={stage} onClose={close} />}
@@ -94,46 +92,6 @@ function CompanyFigures() {
     });
   }
   return figures.length ? <FiguresStrip figures={figures} label="Company figures" /> : null;
-}
-
-/** A hall's manager is who you talk to about that hall: their face opens their chat beside the Floor (company.js
-    companyChat), and Back closes it. */
-function ManagerChat({ who }: { who: string }) {
-  const actor = who.includes(':') ? who : `bot:${who}`;
-  const name = useActor(actor)?.name ?? 'the manager';
-  return (
-    <Link to="." search={((prev: Record<string, unknown>) => ({ ...prev, chat: chatAddress(actor) })) as never} className="crew-face" aria-label={`Chat with ${name}`} title={`Chat with ${name}`} data-target={`chat:${chatAddress(actor)}`}>
-      <Face id={actor} />
-    </Link>
-  );
-}
-
-/** One team: its name (folds the hall), its crew's faces, then its pipelines. */
-function Hall({ hall, open }: { hall: Factory; open: { pipeline: string; stage: string } | null }) {
-  const [shown, setShown] = useState(true);
-  const crew = useDirectory((d) => d.actors.filter((a) => a.team === hall.name && a.id !== hall.manager_id)) ?? [];
-  return (
-    <section className={shown ? 'hall' : 'hall is-folded'} aria-label={hall.name}>
-      <header className="hall-head">
-        <h2>
-          <FoldButton name={hall.name} open={shown} onToggle={() => setShown(!shown)} />
-        </h2>
-        <div className="crew" aria-label={`${hall.name} team`}>
-          {hall.manager_id && <ManagerChat who={hall.manager_id} />}
-          {crew.slice(0, 8).map((a) => (
-            <Face key={a.id} id={a.id} />
-          ))}
-        </div>
-      </header>
-      {shown && (
-        <div className="pipes">
-          {hall.pipelines.map((p) => (
-            <Pipe key={p.id} pipe={p} open={open?.pipeline === p.id ? open.stage : null} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
 }
 
 /** A pipeline: its name, tasks in a day, its stages on one line, tasks out a day. */

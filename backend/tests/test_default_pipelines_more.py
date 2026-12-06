@@ -1,8 +1,8 @@
 """The default pipelines beyond Product and Engineering (backend/pipeline_presets_more.py, docs/dev/pipelines-v3.md
-"Default pipelines"): a new company gets Growth Experiments, Growth Monitoring, Lead and Opportunity in the Growth factory
-and Customer, Success Experiments and Success Monitoring in the Success factory, once; nothing it retired comes back; no
-stage is left without an owner; an experiment goes live only once a person approves its Release report. Legal and
-Finance (private, in the Corporate factory) are made once their owner bot is: a fresh install has the built-in Finance
+"Default pipelines"): a new company gets Growth Experiments, Growth Monitoring, Lead and Opportunity, and Customer,
+Success Experiments and Success Monitoring, once; nothing it retired comes back; no stage is left without an owner; an
+experiment goes live only once a person approves its Release report. Legal and Finance (private) are made once their
+owner bot is: a fresh install has the built-in Finance
 Owner (Legal starts once a company adds a Legal Owner)."""
 
 import pytest
@@ -32,12 +32,6 @@ NEW = (
     "growth-monitoring",
     "success-monitoring",
 )
-FACTORIES = [
-    ("product", ["engineering", "product"]),
-    ("growth", ["growth-experiments", "growth-monitoring", "lead", "opportunity"]),
-    ("success", ["customer", "success-experiments", "success-monitoring"]),
-    ("corporate", ["finance"]),
-]
 
 
 def _new_company(environment):
@@ -51,37 +45,21 @@ def _restart(environment):
     return environment(seed_roster=False)
 
 
-def _layout(api):
-    """[(factory, sorted pipelines)] in factory order, and the live pipelines."""
-    factories = rows(api, "SELECT id FROM factories WHERE retired_at IS NULL ORDER BY position")
-    out = [
-        (
-            f["id"],
-            sorted(
-                r["id"]
-                for r in rows(api, "SELECT id FROM pipelines WHERE factory_id=? AND retired_at IS NULL", (f["id"],))
-            ),
-        )
-        for f in factories
-    ]
-    live = {r["id"] for r in rows(api, "SELECT id FROM pipelines WHERE retired_at IS NULL")}
-    return out, live
+def _live(api):
+    return {r["id"] for r in rows(api, "SELECT id FROM pipelines WHERE retired_at IS NULL")}
 
 
 def _snapshot(api):
     return (
-        rows(api, "SELECT id,name,prefix,manager_id,factory_id,settings_version,retired_at FROM pipelines ORDER BY id"),
+        rows(api, "SELECT id,name,prefix,manager_id,settings_version,retired_at FROM pipelines ORDER BY id"),
         rows(api, "SELECT id,pipeline_id,name,owner,position,retired_at FROM stages ORDER BY id"),
-        rows(api, "SELECT id,name,position,retired_at FROM factories ORDER BY id"),
         rows(api, "SELECT id,stage_id,kind,person_id FROM requirements WHERE visit_id IS NULL ORDER BY id"),
     )
 
 
-def test_a_new_company_gets_every_default_pipeline_in_its_factory(environment):
+def test_a_new_company_gets_every_default_pipeline(environment):
     api = _new_company(environment)
-    layout, live = _layout(api)
-    assert [(f, sorted(p)) for f, p in FACTORIES] == layout
-    assert live == {"general", "product", "engineering", "finance", *NEW}
+    assert _live(api) == {"general", "product", "engineering", "finance", *NEW}
     stages = [r["name"] for r in rows(api, "SELECT name FROM stages WHERE pipeline_id='lead' ORDER BY position")]
     assert stages == ["Targets", "Outreach", "Replies", "Qualified", "Done", "Closed"]
     stages = [
@@ -143,10 +121,8 @@ def test_a_company_set_up_before_these_presets_gets_them_at_its_next_start(envir
         c.execute(f"DELETE FROM requirements WHERE stage_id IN (SELECT id FROM stages WHERE pipeline_id IN ({ids}))")
         c.execute(f"DELETE FROM stages WHERE pipeline_id IN ({ids})")
         c.execute(f"DELETE FROM pipelines WHERE id IN ({ids})")
-        c.execute("DELETE FROM factories WHERE id IN ('growth','success')")
-    assert _layout(api)[0] == [(f, sorted(p)) for f, p in FACTORIES if f in ("product", "corporate")]
-    # Corporate stayed, so Growth and Success come after it here; what each factory holds is the same.
-    assert sorted(_layout(_restart(environment))[0]) == sorted((f, sorted(p)) for f, p in FACTORIES)
+    assert _live(api) == {"general", "product", "engineering", "finance"}
+    assert _live(_restart(environment)) == {"general", "product", "engineering", "finance", *NEW}
 
 
 # ----------------------------------------------------------------------------- an experiment, end to end
