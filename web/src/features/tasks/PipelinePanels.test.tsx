@@ -363,7 +363,8 @@ describe('Inline Edit stage SidePanel', () => {
       check_rubric: 'PR is approved',
       limit: 5,
     });
-    expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(1);
+    // The pipeline's rule still acts on the stage, so the preview asks it as well.
+    expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(2);
 
     // Always skip takes the stage off the main flow: helper line, no skip textarea, and the exit goes back
     await pickSkipping(panel, 'Always skip');
@@ -414,6 +415,12 @@ describe('Inline Edit stage SidePanel', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /^Queue PRs/ }));
     expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
     expect(panel.querySelector('[data-target="arrive:review:add"]')).toBeNull();
+
+    // A side stage takes no action, so the one set stays in view with its remove until it goes
+    await pickSkipping(panel, 'Always skip');
+    expect(within(panel).getByText('Queue PRs')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove what a task gets on arrival' }));
+    await waitFor(() => expect(panel.querySelector('[data-target="arrive:review"]')).toBeNull());
   });
 
   it('names the person a Human approval asks when the stage is a person’s', async () => {

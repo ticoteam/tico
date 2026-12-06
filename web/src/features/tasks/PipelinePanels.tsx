@@ -814,6 +814,10 @@ function StageEditorPanel({
   const savedSkipRule = skipRuleOn(allSkipRules, pipeline, stageId);
 
   const savedStageWatches: WatchDraft[] = (monitorsQ.data?.groups?.find((g) => g.level === 'stage')?.monitors ?? []).map(watchDraftFromRule);
+  // A rule the Rules page keeps on the whole pipeline or company still acts here: the preview asks it too.
+  const coveringWatches: WatchDraft[] = (monitorsQ.data?.groups ?? [])
+    .filter((g) => g.level === 'pipeline' || g.level === 'company')
+    .flatMap((g) => g.monitors.map(watchDraftFromRule));
 
   const [draft, setDraft] = useState<StageEditState | null>(null);
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
@@ -1164,7 +1168,7 @@ function StageEditorPanel({
     (shown?.side !== savedStage.side ||
       gatesOf(reqs, onEnter) !== gatesOf((savedStage.requirements ?? []) as Req[], (savedStage.on_enter ?? {}) as Record<string, unknown>));
 
-  const previewWatchRules: StagePreviewWatchRuleDraft[] = watches
+  const previewWatchRules: StagePreviewWatchRuleDraft[] = [...watches, ...coveringWatches]
     .map(toPreviewWatchRule)
     .filter((r): r is StagePreviewWatchRuleDraft => r !== null)
     .slice(0, MAX_PREVIEW_WATCH_RULES);
@@ -1370,7 +1374,8 @@ function StageEditorPanel({
             }}
           />
 
-          {!shown.side && (mayEdit || Object.keys(onEnter).length > 0) && (
+          {/* A side stage takes no action; one left from before stays here until removed, since saving refuses it. */}
+          {((!shown.side && mayEdit) || Object.keys(onEnter).length > 0) && (
             <div className="sp-gline" data-target={`arrive:${stageId}`}>
               <span className="sp-lab">When a task arrives</span>
               {Object.keys(onEnter).length > 0 && (
@@ -1383,7 +1388,7 @@ function StageEditorPanel({
                   )}
                 </span>
               )}
-              {filing && mayEdit && (
+              {filing && mayEdit && !shown.side && (
                 <div className="sp-file-select">
                   <Select
                     label="File into"
@@ -1398,7 +1403,7 @@ function StageEditorPanel({
                   />
                 </div>
               )}
-              {mayEdit && !busy && !Object.keys(onEnter).length && (
+              {mayEdit && !busy && !shown.side && !Object.keys(onEnter).length && (
                 <Menu
                   align="start"
                   trigger={

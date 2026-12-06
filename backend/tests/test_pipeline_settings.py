@@ -486,7 +486,7 @@ def test_a_stage_has_one_move_on_text_and_the_upgrade_folds_further_checks_into_
     # As a release before this one saved them: a stage with further checks of its own.
     stage, full = saved["stages"][1]["id"], long["stages"][1]["id"]
     X.requirement(c, stage, "check", settings={"rubric": "Docs  updated\nfor users"}, position=1)
-    X.requirement(c, stage, "check", settings={"rubric": "Changelog written"}, position=2)
+    X.requirement(c, stage, "check", settings={"rubric": "Changelog written"}, position=2, can_push_past=0)
     X.requirement(c, full, "check", settings={"rubric": "Changelog written"}, position=1)
 
     migration = importlib.import_module("backend.migrations.20261206173929_one_move_on_text")
@@ -496,6 +496,8 @@ def test_a_stage_has_one_move_on_text_and_the_upgrade_folds_further_checks_into_
     assert [r["settings"]["rubric"] for r in checks] == [
         "The spec is approved.\n- Docs updated for users\n- Changelog written"
     ]
+    # A check no one could push past stays one: the text it is now part of cannot be pushed past either.
+    assert [r["can_push_past"] for r in checks] == [False]
     assert after["settings_version"] == saved["settings_version"] + 1
     # A text with no room for the lines keeps its checks as they were.
     kept = [r for r in _stage(PS.read(c, long["id"]), 1)["requirements"] if r["kind"] == "check"]

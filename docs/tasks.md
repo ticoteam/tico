@@ -294,8 +294,9 @@ or tell me what to do?"), and Agent Ops asks for it when it cannot run; the ques
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
-rule's tag filter and question in its edit view. A rule watches stages, never a whole pipeline or the company: the
-panel adds one to its own stage, and a new one on a whole pipeline is refused (`POST /api/v2/monitors/{on}`). A new
+rule's tag filter and question in its edit view. The panel adds a rule to its own stage, and a new rule on a whole
+pipeline or the company is refused there (`POST /api/v2/monitors/{on}`). The Rules page can still make one, and it
+applies to every stage it covers (the stage's preview includes it, the stage's list does not show it). A new
 company or pipeline has none, but Support's reply-time alerts, made on each Support stage tasks don't leave by hand. A
 company upgraded from a release with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet,
 the decision model asks whether the task stalled, it wakes the owner and then the pipeline's manager), and each rule it

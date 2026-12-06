@@ -3,7 +3,7 @@
 A stage judged its first `check` requirement's rubric as its Move on when… text, and each further `check` ("Another
 check") as a check of its own. Each further check's text is appended to the first's as one `- ` line, in order, and the
 further check is withdrawn as a stage's removed requirement is (`withdrawn_at`, pipeline_settings._write_requirements);
-the engine then judges the one text. A text the lines would take past 1000 characters (the stage panel's limit, its
+the engine then judges the one text. The one check can be pushed past only when each it holds could be. A text the lines would take past 1000 characters (the stage panel's limit, its
 RULE_TEXT_MAX) is left as it was, with every check of the stage, and the migration logs which stage. Running it again
 changes nothing: a stage it folded has one check left.
 """
@@ -39,32 +39,34 @@ def up(conn):
     if not {"requirements", "stages", "pipelines"} <= _tables(conn):
         return
     rows = conn.execute(
-        "SELECT r.id, r.stage_id, r.settings, s.pipeline_id FROM requirements r JOIN stages s ON s.id = r.stage_id "
+        "SELECT r.id, r.stage_id, r.settings, r.can_push_past, s.pipeline_id FROM requirements r JOIN stages s ON s.id = r.stage_id "
         "WHERE r.kind = 'check' AND r.stage_id IS NOT NULL AND r.withdrawn_at IS NULL "
         "ORDER BY r.stage_id, r.position, r.created_at, r.id"
     ).fetchall()
     stages = {}
-    for rid, stage_id, settings, pipeline_id in rows:
-        stages.setdefault((stage_id, pipeline_id), []).append((rid, settings))
+    for rid, stage_id, settings, push, pipeline_id in rows:
+        stages.setdefault((stage_id, pipeline_id), []).append((rid, settings, push))
     ts = _now()
     kept = []
     for (stage_id, pipeline_id), checks in stages.items():
         if len(checks) < 2:
             continue
-        (first_id, first_settings), extras = checks[0], checks[1:]
+        (first_id, first_settings, _), extras = checks[0], checks[1:]
         said, text = _rubric(first_settings)
-        lines = [" ".join(_rubric(settings)[1].split()) for _, settings in extras]
+        lines = [" ".join(_rubric(settings)[1].split()) for _, settings, _ in extras]
         added = "\n".join(f"- {line}" for line in lines if line)
         merged = f"{text.rstrip()}\n{added}" if text.strip() and added else (text.rstrip() or added)
         if len(merged) > TEXT_MAX:
             kept.append(stage_id)
             continue
+        push = 1 if all(push for _, _, push in checks) else 0
         conn.execute(
-            "UPDATE requirements SET settings=? WHERE id=?", (json.dumps({**said, "rubric": merged}), first_id)
+            "UPDATE requirements SET settings=?, can_push_past=? WHERE id=?",
+            (json.dumps({**said, "rubric": merged}), push, first_id),
         )
         conn.execute(
             f"UPDATE requirements SET withdrawn_at=? WHERE id IN ({','.join('?' * len(extras))})",
-            (ts, *(rid for rid, _ in extras)),
+            (ts, *(rid for rid, _, _ in extras)),
         )
         conn.execute(
             "UPDATE pipelines SET settings_version = settings_version + 1, updated_at=? WHERE id=?", (ts, pipeline_id)
