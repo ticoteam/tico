@@ -1192,8 +1192,8 @@ def pipeline_note_list(api, args):
 @tool(
     "tico_pipeline_note_add",
     "Add a line to a pipeline's or a stage's Goal: the note, why, since when and its evidence. It is appended to the "
-    "Goal at once, which a bot's first turn there reads, and the note is kept, retired as merged into Goal. People who "
-    "may change the pipeline only; a bot never changes a Goal. "
+    "Goal at once, which a bot's first turn there reads, and the note is kept, retired as merged into Goal. Whoever "
+    "may change the pipeline: its owner, its manager (a bot too) and Admins. "
     'Example: tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers '
     'got two cards" --evidence "#4237"',
     {
@@ -1216,7 +1216,7 @@ def pipeline_note_add(api, args):
 @tool(
     "tico_pipeline_note_edit",
     "Tighten or loosen a note in force: only the fields given change, and `message` (required) says what changed and "
-    "why, kept under the note. People who may change the pipeline. "
+    "why, kept under the note. Whoever may change the pipeline. "
     'Example: tico pipeline note edit n_1a2b3c4d --note "Runs over 100 tests go to RunsOn" -m "Loosened: small runs '
     'stay local"',
     {
@@ -1242,7 +1242,7 @@ def pipeline_note_edit(api, args):
 
 @tool(
     "tico_pipeline_note_retire",
-    "Retire a note in force, saying why: it reaches no turn and stays readable. People who may change the pipeline. "
+    "Retire a note in force, saying why: it reaches no turn and stays readable. Whoever may change the pipeline. "
     'Example: tico pipeline note retire n_1a2b3c4d -m "The guard covers it now"',
     {"note_id": NOTE_ID, "message": NOTE_LINE},
     required=("note_id", "message"),
@@ -1276,10 +1276,6 @@ AUDIENCE = {
         "tico_requirement_add",
         "tico_requirement_update",
         "tico_requirement_remove",
-        # Only a person adds, edits and retires notes: a bot never changes a Goal.
-        "tico_pipeline_note_add",
-        "tico_pipeline_note_edit",
-        "tico_pipeline_note_retire",
     )
 }
 SHELL_ONLY = {"tico_task_wait"}
@@ -1370,19 +1366,19 @@ CLI = (
     ),
     Command(
         "pipeline note add",
-        "add a line to a pipeline's or a stage's Goal: note, why, since, evidence" + " (people who may change it)",
+        "add a line to a pipeline's or a stage's Goal: note, why, since, evidence" + CHANGERS,
         args=_NOTE_FLAGS,
         example='tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers got two cards" --evidence "#4237"',
     ),
     Command(
         "pipeline note edit",
-        "tighten or loosen a note in force, saying what changed and why (people who may change the pipeline)",
+        "tighten or loosen a note in force, saying what changed and why" + CHANGERS,
         args=_NOTE_MESSAGE,
         example='tico pipeline note edit n_1a2b3c4d --note "Runs over 100 tests go to RunsOn" -m "Loosened: small runs stay local"',
     ),
     Command(
         "pipeline note retire",
-        "retire a note in force, saying why (people who may change the pipeline)",
+        "retire a note in force, saying why" + CHANGERS,
         args=_NOTE_MESSAGE,
         example='tico pipeline note retire n_1a2b3c4d -m "The guard covers it now"',
     ),

@@ -1,6 +1,6 @@
 """A pipeline's and a stage's Goal and the notes that add lines to it (backend/pipeline_notes.py): who adds, edits,
-retires them (people only: a bot never changes a Goal); what a task's turn is handed; and the migration that merged
-notes into Goals and retired old proposals.
+retires them (whoever may change the pipeline, a bot as well as a person, with no approval step); what a task's turn is
+handed; and the migration that merged notes into Goals and retired old proposals.
 
 The org (backend/tests/helpers/org_rules.py): Ana owns the company, Ben and Cara are plain members, Ops and Finance are
 bots. Engineering is managed by the bot Finance; Product by nobody."""
@@ -82,10 +82,10 @@ def in_force(api, fields, stage=None, state="active", by="human:ana"):
 
 def test_a_person_who_may_change_the_pipeline_adds_a_line_to_its_goal_and_the_note_is_kept_merged(api):
     engineering(api)
-    # A plain member may not, and a bot never changes a Goal: there is nothing for it to propose.
-    post(api, "pipelines/eng/notes", HEAVY, token="cara-test", expected=403)
-    refused = post(api, "pipelines/eng/notes", HEAVY, token="ops-test", expected=403)
-    assert "never changes a Goal" in refused["error"]["detail"]
+    # A plain member may not, and neither may a bot with no rights on the pipeline: refused the same way.
+    person = post(api, "pipelines/eng/notes", HEAVY, token="cara-test", expected=403)
+    bot = post(api, "pipelines/eng/notes", HEAVY, token="ops-test", expected=403)
+    assert bot["error"]["detail"] == person["error"]["detail"]
     post(api, "pipelines/eng/notes", {**HEAVY, "why": " "}, expected=422)
     post(api, "pipelines/eng/notes", {**APPROVAL, "stage": "Spec"}, expected=422)
     with api.app.state.store.transaction() as c:
@@ -112,6 +112,33 @@ def test_a_person_who_may_change_the_pipeline_adds_a_line_to_its_goal_and_the_no
         c.execute("UPDATE stages SET purpose=? WHERE id=?", ("x" * (N.GOAL_MAX - 20), BUILD))
     post(api, "pipelines/eng/notes", {**APPROVAL, "stage": "Build"}, expected=409)
     assert goal(api, BUILD) == "x" * (N.GOAL_MAX - 20)
+
+
+def test_a_bot_that_manages_the_pipeline_changes_its_goal_directly_and_its_history_names_it(api):
+    engineering(api)
+    # Finance manages Engineering: it adds a line, appended at once with no approval step.
+    added = post(api, "pipelines/eng/notes", APPROVAL, token="finance-test")
+    assert goal(api, QA).endswith("- " + APPROVAL["note"] + " (why: Approvers got two cards for one decision)")
+    assert added["state"] == "retired" and added["created_by"] == "bot:finance"
+    with api.app.state.store.read() as c:
+        assert [(ch["by_id"], ch["kind"]) for ch in N.changes(c, added["id"])] == [
+            ("bot:finance", "added"),
+            ("bot:finance", "retired"),
+        ]
+    # And edits and retires a note in force, each change kept with who made it and why.
+    heavy = in_force(api, HEAVY)
+    path = f"pipeline-notes/{heavy['id']}"
+    tighter = {"note": "Heavy checks run one at a time per machine.", "line": "Tightened: RunsOn is optional."}
+    post(api, path, tighter, token="ops-test", expected=403)
+    post(api, path, tighter, token="finance-test")
+    post(api, f"{path}/retire", {"reason": "The guard covers it now."}, token="ops-test", expected=403)
+    post(api, f"{path}/retire", {"reason": "The guard covers it now."}, token="finance-test")
+    with api.app.state.store.read() as c:
+        kept = [(ch["by_id"], ch["kind"], ch["line"]) for ch in N.changes(c, heavy["id"])]
+    assert kept == [
+        ("bot:finance", "edited", "Tightened: RunsOn is optional."),
+        ("bot:finance", "retired", "The guard covers it now."),
+    ]
 
 
 def test_a_note_still_in_force_is_edited_and_retired_and_every_change_says_why(api):

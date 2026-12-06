@@ -5,10 +5,11 @@
   hands the task's two Goals (`for_task`) as text; the runner sends each once per session, again when its text changes
   or the session is new, and never in the system prompt, so the cached prefix stays the same (runner-rs/src/prompt.rs,
   the Notes parts).
-- Only people change a Goal: a person who may change the pipeline (pipeline_settings.may_change) edits it in the
-  pipeline editor, or adds a note, a line with what we tried, when and why, appended to the Goal at once. The note is
-  kept, retired with the line "merged into Goal" (`pipeline_note_changes`). A bot changes neither. Notes a bot
-  proposed before were retired with the line "proposals removed" (the migration 20261206070528_goal_takes_notes); the
+- Whoever may change the pipeline (pipeline_settings.may_change: the company's owner and Admins, the pipeline's owner
+  and its manager, a bot among them) changes its Goal, with no approval step: in the pipeline editor, or by adding a
+  note, a line with what we tried, when and why, appended to the Goal at once. The note is kept, retired with the line
+  "merged into Goal", and each change names who made it and why (`pipeline_note_changes`). Notes a bot proposed
+  before were retired with the line "proposals removed" (the migration 20261206070528_goal_takes_notes); the
   `proposed`, `declined` and `accepted` states and change kinds stay only so those rows read back.
 - A note still in force is one the Goal had no room for (`GOAL_MAX`) when notes were merged into it (the migration
   20261206070528_goal_takes_notes): it is read after the Goal's own text until someone edits or retires it.
@@ -84,8 +85,8 @@ def changes(c: Any, note_id: str) -> list[Row]:
 
 
 def may_change(c: Any, actor: str, pipeline: Row) -> bool:
-    """A person who may change the pipeline adds, edits and retires its notes. A bot never does."""
-    return bool(H.is_human(actor)) and bool(pipeline_settings.may_change(c, actor, pipeline))
+    """Whoever may change the pipeline, a person or a bot, adds, edits and retires its notes."""
+    return bool(pipeline_settings.may_change(c, actor, pipeline))
 
 
 def _text(value: Any, name: str, limit: int, *, required: bool) -> str:
@@ -175,7 +176,7 @@ def _insert(c: Any, by: str, pipeline: Row, stage: Row | None, data: Row, state:
 
 
 def add(c: Any, by: str, pipeline_id: str, stage_id: str | None, fields: Row) -> Row:
-    """A line for a Goal, written by a person who may change the pipeline: appended at once, the note kept."""
+    """A line for a Goal, written by whoever may change the pipeline: appended at once, the note kept."""
     pipeline = _pipeline(c, pipeline_id)
     stage = _stage(c, pipeline["id"], stage_id)
     _refuse_writer(c, by, pipeline)
@@ -221,10 +222,8 @@ def _merge(c: Any, by: str, note: Row) -> Row:
 
 
 def _refuse_writer(c: Any, by: str, pipeline: Row) -> None:
-    if H.is_human(by) and may_change(c, by, pipeline):
+    if may_change(c, by, pipeline):
         return
-    if not H.is_human(by):
-        raise Problem("forbidden", "A bot never changes a Goal or its notes: a person edits the Goal.", 403)
     raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Goal and notes.", 403)
 
 

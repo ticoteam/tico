@@ -60,11 +60,13 @@ already had it, `retracted`; held, then given back after a compaction during the
 or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not
 the prompt built around it.
 
-Only people change a Goal: a person who may change the pipeline edits it in the stage panel, or adds a line to it as a
-note, with why, since when and its evidence (`tico pipeline note add`), appended as a `- ` line at once and kept,
-retired with the line "merged into Goal". A bot never changes a Goal and has no way to propose a line. Notes from before
-Goals took them were merged the same way on upgrade; a Goal with no room for its notes kept them in force, read after
-the Goal, until someone edits or retires them. Notes a bot had proposed were retired with the line "proposals removed".
+Whoever may change the pipeline (the company's owner and Admins, the pipeline's owner and its manager, a bot as well
+as a person) changes its Goal directly, with no approval step: in the stage panel, or by adding a line to it as a note,
+with why, since when and its evidence (`tico pipeline note add`, or its MCP tool), appended as a `- ` line at once and
+kept, retired with the line "merged into Goal". Anyone else, bot or person, is refused the same way. Each note's history
+names who changed it and why, so an agent's edit shows like a person's. Notes from before Goals took them were merged
+the same way on upgrade; a Goal with no room for its notes kept them in force, read after the Goal, until someone edits
+or retires them. Notes a bot had proposed were retired with the line "proposals removed".
 
 ### Moving a task to another pipeline
 

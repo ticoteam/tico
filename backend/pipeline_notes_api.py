@@ -1,10 +1,10 @@
 # pyright: strict
-"""Pipeline and stage notes over HTTP: read a pipeline's notes, and a person's add (a line appended to the Goal),
-edit and retire. Every check is backend/pipeline_notes.py's; this module only reads the request.
+"""Pipeline and stage notes over HTTP: read a pipeline's notes, and add (a line appended to the Goal), edit and
+retire them. Every check is backend/pipeline_notes.py's; this module only reads the request.
 
 - Reading: every teammate reads every pipeline's notes, retired ones and old proposals included (`state`).
-- Writing: only a person who may change the pipeline; an edit or retire needs a `line` on what changed and why. A bot
-  writes none.
+- Writing: whoever may change the pipeline, a person or a bot, the same check for both; an edit or retire needs a
+  `line` on what changed and why.
 """
 
 from typing import Any, Literal
@@ -87,10 +87,10 @@ def notes_list(
 
 @router.post(
     "/api/v2/pipelines/{pipeline_id}/notes",
-    **api_v2("Pipelines", "addPipelineNote", "A person adds a line to a pipeline's or a stage's Goal, kept as a note"),
+    **api_v2("Pipelines", "addPipelineNote", "Add a line to a pipeline's or a stage's Goal, kept as a note"),
 )
 def notes_add(request: Request, pipeline_id: str, body: NoteFields, deps: Injected) -> Row:
-    """A person who may change the pipeline adds a line to its Goal or a stage's. A bot is refused."""
+    """Whoever may change the pipeline adds a line to its Goal or a stage's."""
     who: Any = request.state.identity
     auth: Any = deps.auth
     auth.domain(who)
@@ -104,7 +104,7 @@ def notes_add(request: Request, pipeline_id: str, body: NoteFields, deps: Inject
 
 @router.post(
     "/api/v2/pipeline-notes/{note_id}",
-    **api_v2("Pipelines", "editPipelineNote", "A person changes a note in force, with a line on what and why"),
+    **api_v2("Pipelines", "editPipelineNote", "Change a note in force, with a line on what and why"),
 )
 def notes_edit(request: Request, note_id: str, body: NoteEdit, deps: Injected) -> Row:
     """Change a note in force: only the fields sent, with `line` (required) on what changed and why."""
@@ -121,7 +121,7 @@ def notes_edit(request: Request, note_id: str, body: NoteEdit, deps: Injected) -
 
 @router.post(
     "/api/v2/pipeline-notes/{note_id}/retire",
-    **api_v2("Pipelines", "retirePipelineNote", "A person retires a note in force, saying why"),
+    **api_v2("Pipelines", "retirePipelineNote", "Retire a note in force, saying why"),
 )
 def notes_retire(request: Request, note_id: str, body: NoteRetire, deps: Injected) -> Row:
     """Retire a note: it reaches no turn and stays readable with its lines."""
