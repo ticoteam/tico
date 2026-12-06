@@ -3,7 +3,7 @@
 Two modules:
 - `viewer.py`: canonical request-local viewer snapshot (`Viewer`, `DirectHumanPrincipal`, `acl_epoch`,
   `begin_cache_build`, `is_direct_human`, `is_guest_actor`, `guest_email`).
-- `readable.py`: unified readability predicates and SQL clauses (`readable_sql`, task/thread/meeting helpers,
+- `readable.py`: unified readability predicates and SQL clauses (task/thread/meeting helpers,
   sticky personal-integration taint Guard S1, chain-read audit + visibility chip Guard S3).
 """
 
@@ -20,7 +20,6 @@ from .readable import (
     meeting_sql,
     meeting_visibility,
     normalize_meeting_visibility,
-    readable_sql,
     record_chain_read,
     record_chain_reads,
     saved_meeting_readable,
@@ -68,7 +67,6 @@ __all__ = [
     "meeting_sql",
     "meeting_visibility",
     "normalize_meeting_visibility",
-    "readable_sql",
     "record_chain_read",
     "record_chain_reads",
     "saved_meeting_readable",

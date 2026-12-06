@@ -49,7 +49,7 @@ def test_the_strategy_owners_deleted_checks_and_level_are_no_setting_and_no_card
 
 
 def test_agent_ops_never_runs_a_confirm_setting_when_no_card_can_be_made():
-    e = ENTRY("team.rules.admin_sql")
+    e = ENTRY("team.rules.members_add_bots_and_keys")
     with pytest.raises(Problem) as refused:
         settings_catalog.plan(None, None, _owner(), e, "off", propose=None)
     assert refused.value.code == "unavailable" and e.card in refused.value.detail
@@ -74,11 +74,14 @@ def test_the_theme_is_found_but_has_no_request_to_plan():
     assert refused.value.status == 422 and e.card in refused.value.detail
 
 
-def test_find_lists_admins_see_sql_with_its_place_and_class(api):
-    found = get(api, "settings/catalog?q=sql")["settings"]
-    sql = next(s for s in found if s["key"] == "team.rules.admin_sql")
-    assert sql["name"] == "Admins see SQL" and sql["class"] == "confirm" and sql["where"].startswith("Settings >")
-    assert sql["card"].endswith(ENTRY("team.rules.admin_sql").card)
+def test_find_lists_members_add_bots_and_keys_with_its_place_and_class(api):
+    found = get(api, "settings/catalog?q=keys")["settings"]
+    rule = next(s for s in found if s["key"] == "team.rules.members_add_bots_and_keys")
+    assert rule["class"] == "confirm" and rule["where"].startswith("Settings >")
+    assert rule["card"].endswith(ENTRY("team.rules.members_add_bots_and_keys").card)
+    # Retired rules and old names are not settings to find or set any more (cleared in Settings, not set).
+    keys = {s["key"] for s in get(api, "settings/catalog?q=sql")["settings"]}
+    assert "team.rules.members_add_bots_and_keys" not in keys and "team.rules.assistant_direct" not in keys
 
 
 def ENTRY(key):  # noqa: N802
@@ -109,10 +112,12 @@ def test_a_member_changes_a_direct_setting_through_agent_ops_and_the_reply_names
 
 
 def test_a_confirm_setting_from_agent_ops_is_a_card_and_nothing_changes(api, agent_ops):
-    ana = turn(api, agent_ops, person="ana-test", text="Stop admins seeing SQL")
-    err, card = mcp(api, "tico_settings_set", {"key": "team.rules.admin_sql", "value": "off"}, ana["token"])
+    ana = turn(api, agent_ops, person="ana-test", text="Stop members adding bots and keys")
+    err, card = mcp(
+        api, "tico_settings_set", {"key": "team.rules.members_add_bots_and_keys", "value": "off"}, ana["token"]
+    )
     assert not err and card["needs_confirm"] is True, card
-    assert get(api, "access")["rules"]["admin_sql"] is True
+    assert get(api, "access")["rules"]["members_add_bots_and_keys"] is True
     finish(api, agent_ops, ana)
 
 

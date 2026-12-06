@@ -1,14 +1,17 @@
 """CI completeness & zero-drift gate for the single declarative route-policy table (`backend/route_policy.py`).
 
 Verifies:
-1. Every mutating `/api/v2/` route registered on `app.routes` is classified by `route_policy.classify_route`
-   (zero unclassified routes; no catch-all wildcard in `route_policy`).
-2. Zero drift across `agent_ops_act`, `assistant`, `settings_catalog` / `settings_entries`,
-   `tools_delegation`, and `support_access`.
-3. Dynamic route body refiners behave consistently across all surfaces.
+1. `route_inventory.txt` lists exactly the mutating `/api/v2/` routes on `app.routes`: a new route fails until it is
+   added (after deciding its surfaces in `route_policy`), and a deleted route fails until it is removed.
+2. No catch-all wildcard in `ROUTE_POLICIES`; unknown leaves fail closed on Agent Ops and Tico Support (app).
+3. Zero drift across `agent_ops_act`, `assistant`, `settings_catalog` / `settings_entries`, `tools_delegation`, and
+   `support_access`.
+4. Dynamic route body refiners behave consistently across all surfaces, and the routes promoted from the old
+   per-domain labels keep their Assistant verdicts.
 """
 
 import re
+from pathlib import Path
 
 from fastapi.routing import APIRoute
 
@@ -16,40 +19,54 @@ from backend import agent_ops_act, assistant, route_policy, settings_catalog, to
 from backend.modules.support import support_access
 from backend.settings_entries import ENTRIES
 
+INVENTORY = Path(__file__).with_name("route_inventory.txt")
 _PARAM = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
 
 
-def _sample_path(template: str) -> str:
-    """Turn a FastAPI route template (`/api/v2/bots/{bot}/tools/{tid}`) into a valid normalized sample path."""
+def _inventory() -> list[str]:
+    return [line for line in INVENTORY.read_text().splitlines() if line.strip()]
 
-    def fill(match: re.Match[str]) -> str:
-        name, kind = match.group(1), match.group(2) or ""
-        if kind == "path":
-            return "a/b"
-        if name == "grantee_type":
-            return "bot"
-        if name == "n":
-            return "1"
-        return "x"
 
-    return _PARAM.sub(fill, template)
+def _template_regex(template: str) -> re.Pattern[str]:
+    """A FastAPI route template (`/api/v2/bots/{bot}/tools/{tid}`) as a regex over concrete paths."""
+    out, last = "", 0
+    for m in _PARAM.finditer(template):
+        out += re.escape(template[last : m.start()]) + (".+" if m.group(2) == "path" else "[^/]+")
+        last = m.end()
+    return re.compile(out + re.escape(template[last:]))
+
+
+def test_route_inventory_matches_app_routes_exactly(api):
+    """CI completeness gate: `route_inventory.txt` is exactly the app's mutating `/api/v2/` routes."""
+    live = {
+        f"{method} {route.path}"
+        for route in api.app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/api/v2/")
+        for method in route.methods or ()
+        if method not in ("GET", "HEAD", "OPTIONS")
+    }
+    listed = _inventory()
+    assert listed == sorted(set(listed)), "route_inventory.txt must be sorted, one route per line, no duplicates"
+    assert len(live) > 500, f"Expected the full app route table, found {len(live)} mutating routes"
+    added, gone = sorted(live - set(listed)), sorted(set(listed) - live)
+    assert not added and not gone, (
+        "route_inventory.txt is out of date. Decide each new route's Assistant / Agent Ops / Support policy in "
+        "backend/route_policy.py (no entry: Assistant runs it, Agent Ops refuses it, Support app refuses it), then "
+        "update the list.\nNew routes:\n" + "\n".join(added) + "\nRoutes no longer on the app:\n" + "\n".join(gone)
+    )
 
 
 def test_no_catchall_or_suffix_wildcards_in_route_policy():
-    """Neither ROUTE_POLICIES nor DOMAIN_POLICIES may contain catch-all or suffix wildcards (`.*`, `(?:/.*)?`)."""
+    """ROUTE_POLICIES may not contain catch-all or suffix wildcards (`.*`, `(?:/.*)?`); only the security denials do."""
     forbidden = {".*", ".+", ".*?", ".+?", "(?:/.*)?", "/.*"}
-    for entry in (*route_policy.ROUTE_POLICIES, *route_policy.DOMAIN_POLICIES):
+    for entry in route_policy.ROUTE_POLICIES:
         assert entry.pattern not in forbidden, f"Catch-all pattern forbidden: {entry}"
-        assert ".*" not in entry.pattern, f"Suffix/embedded `.*` wildcard forbidden in classify table: {entry}"
+        assert ".*" not in entry.pattern, f"Suffix/embedded `.*` wildcard forbidden in ROUTE_POLICIES: {entry}"
         assert not entry.pattern.endswith("(?:/.*)?"), f"Suffix wildcard forbidden: {entry}"
-    for entry in route_policy.DOMAIN_POLICIES:
-        assert entry.method in ("POST", "PUT", "PATCH", "DELETE"), (
-            f"DOMAIN_POLICIES entries must declare an explicit mutating HTTP method: {entry}"
-        )
 
 
 def test_unknown_leaves_and_methods_fail_closed():
-    """Fabricated unknown leaves or wrong HTTP methods under existing namespaces MUST return None."""
+    """Fabricated unknown leaves or wrong HTTP methods under existing namespaces are not delegable and not app-tier."""
     for method, path in (
         ("POST", "/api/v2/tasks/t1/nonexistent-action"),
         ("DELETE", "/api/v2/bots/b1/nonexistent"),
@@ -60,37 +77,21 @@ def test_unknown_leaves_and_methods_fail_closed():
         ("DELETE", "/api/v2/access/rules"),
         ("PATCH", "/api/v2/access/owner"),
     ):
-        assert route_policy.classify_route(method, path) is None, f"Should fail closed: {method} {path}"
-
-
-def test_every_mutating_api_v2_route_is_classified(api):
-    """CI completeness gate: every mutating `/api/v2/` route on `app.routes` MUST have a policy."""
-    unclassified = []
-    checked = 0
-    for route in api.app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api/v2/"):
-            continue
-        mutating = sorted(m for m in (route.methods or ()) if m not in ("GET", "HEAD", "OPTIONS"))
-        if not mutating:
-            continue
-        sample = _sample_path(route.path)
-        for method in mutating:
-            checked += 1
-            policy = route_policy.classify_route(method, sample)
-            if policy is None:
-                unclassified.append(f"{method} {route.path} (sample={sample})")
-    assert checked > 500, f"Expected full app route table, only checked {checked}"
-    assert not unclassified, "Unclassified mutating /api/v2/ routes:\n" + "\n".join(sorted(unclassified))
+        assert route_policy.agent_ops_classify(method, path) is None, f"Should fail closed: {method} {path}"
+        assert route_policy.support_allowed("app", method, path)[0] is False, f"Should fail closed: {method} {path}"
 
 
 def test_settings_catalog_zero_drift_with_route_policy():
-    """Every non-browser, non-upload Settings catalog entry aligns with `route_policy` and Confirm-card gates."""
+    """Every non-browser, non-upload Settings catalog entry names a live route and aligns with Confirm-card gates."""
+    templates = [(line.split(" ", 1)[0], _template_regex(line.split(" ", 1)[1])) for line in _inventory()]
     for entry in ENTRIES:
         if entry.route.startswith("browser/") or entry.value == "upload":
             continue
         probe = settings_catalog.probe(entry)
-        policy = route_policy.classify_route(entry.method, probe)
-        assert policy is not None, f"Settings entry {entry.key} ({entry.method} {probe}) has no route policy"
+        path = route_policy.normalize_path(probe)
+        assert path and any(m == entry.method and t.fullmatch(path) for m, t in templates), (
+            f"Settings entry {entry.key} ({entry.method} {probe}) names no route in route_inventory.txt"
+        )
         if entry.kind == "confirm":
             assert route_policy.is_proposable(entry.method, probe, None, "botops"), (
                 f"Confirm setting {entry.key} not proposable in route_policy"
@@ -201,3 +202,43 @@ def test_dynamic_route_body_refiners_are_consistent():
     assert assistant.allowed("PUT", "/api/v2/me/signature", {"signature": "hi"}) == "person"
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "botops") is False
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "assistant") is False
+
+
+def test_promoted_routes_keep_their_assistant_verdicts():
+    """Routes the old per-domain labels called confirm or human-only, which the Assistant ran on a turn's own say-so:
+    a send, a spend, a stop or a wider audience is a card; the person's own OKs, the Vision and support access are
+    person-only. Agent Ops still does not delegate any of them, and Tico Support (app) still does not write them."""
+    for method, path, verdict in (
+        ("POST", "/api/v2/cloud-agents/codex/add", "card"),
+        ("POST", "/api/v2/company/pause", "card"),
+        ("POST", "/api/v2/company/resume", "card"),
+        ("POST", "/api/v2/finance/actions", "card"),
+        ("PUT", "/api/v2/finance/bills-address", "card"),
+        ("POST", "/api/v2/finance/books/c1/disconnect", "card"),
+        ("POST", "/api/v2/finance/turn-off/acknowledge", "card"),
+        ("POST", "/api/v2/finance/turn-off/freeze-cards", "card"),
+        ("POST", "/api/v2/hosted-servers/s1/start", "card"),
+        ("POST", "/api/v2/letters/l1/send", "card"),
+        ("POST", "/api/v2/pages/f1/convert", "card"),
+        ("POST", "/api/v2/pages/f1/share", "card"),
+        ("POST", "/api/v2/postal/items/i1/retry", "card"),
+        ("POST", "/api/v2/service-keys/k1/revoke", "card"),
+        ("POST", "/api/v2/company", "person"),
+        ("POST", "/api/v2/support/access", "person"),
+        ("PUT", "/api/v2/outbound-actions/policy", "person"),
+        ("POST", "/api/v2/outbound-actions/o1/approve", "person"),
+        ("POST", "/api/v2/outbound-actions/o1/confirm-sent", "person"),
+        ("POST", "/api/v2/outbound-actions/o1/superseded", "person"),
+        ("POST", "/api/v2/tasks/t1/asks/r1/ok", "person"),
+        # Left as they were: harmless, access-reducing, or a bot's own route the Assistant never reaches.
+        ("POST", "/api/v2/cloud-agents/codex/request", "run"),
+        ("POST", "/api/v2/letters/quotes", "run"),
+        ("POST", "/api/v2/letters/l1/cancel", "run"),
+        ("POST", "/api/v2/outbound-actions/o1/cancel", "run"),
+        ("POST", "/api/v2/support/access/s1/stop", "run"),
+    ):
+        assert route_policy.assistant_verdict(method, path, {}) == verdict, (method, path)
+        assert route_policy.agent_ops_classify(method, path) is None, (method, path)
+        assert route_policy.support_allowed("app", method, path)[0] is False, (method, path)
+    # A card here is not something the Assistant may put on its own card (none of these is on its proposable list).
+    assert not route_policy.is_assistant_direct_proposable("POST", "/api/v2/company/pause")

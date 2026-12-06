@@ -99,7 +99,7 @@ def test_a_renamed_cloud_machine_keeps_its_name_when_it_enrolls_again_or_is_made
 
 def test_with_assistant_acts_without_asking_off_a_rename_is_a_confirm_card_the_person_taps(api):  # noqa: F811
     rid = runner(api, label="Test Mac")["runner_id"]
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     r, attempt = assistant_turn(api, "ana-test", "Rename Test Mac to Studio Mac")
     err, card = mcp(
         api,

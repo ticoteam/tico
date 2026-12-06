@@ -14,6 +14,7 @@ from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import claim, get, headers, post, restrict  # noqa: F401
 from backend.tests.helpers.member_bots import agent_ops, call, close_computer, finish, register, runner, turn  # noqa: F401  (fixtures)
+from backend.tests.helpers.retired_rules import store_retired
 
 
 def add_dee(api):
@@ -203,7 +204,9 @@ def test_an_admin_is_a_credential_administrator_until_the_owner_says_otherwise(a
     assert (
         call(api, "put", "access/rules", "ben-test", {"admin_credentials": False}).status_code == 403
     )  # the owner's rule
-    assert call(api, "put", "access/rules", "ana-test", {"admin_credentials": False}).status_code == 200
+    refused = call(api, "put", "access/rules", "ana-test", {"admin_credentials": False})  # retired: never added again
+    assert refused.status_code == 422, refused.text
+    store_retired(api, "admin_credentials")  # an owner who said so before the rule retired
     assert [is_admin(t) for t in ("ana-test", "ben-test")] == [True, False]
     assert call(api, "put", "access/rules", "ana-test", {"admin_credentials": True}).status_code == 200
     assert is_admin("ben-test")

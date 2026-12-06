@@ -638,7 +638,7 @@ def test_agent_ops_resetting_the_gateway_to_its_default_address_waits_for_the_ow
     with fake_gateway() as fake:
         fake.active(KEY, 0.1)
         save(api, fake)
-        put(api, "access/rules", {"agent_ops_direct": True})
+        put(api, "access/rules", {"delegated_bots_direct": True})
         ana = turn(api, agent_ops, person="ana-test", text="Put the Gateway back to Tico's address")
         revision = gateway(api)["revision"]
         held(act(api, ana, "PUT", "providers/gateway", {"url": "", "expected_revision": revision}))

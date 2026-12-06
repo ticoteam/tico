@@ -4,6 +4,7 @@ from backend import agent_ops_act as B
 from backend.tests.helpers.api import post, put, ready  # noqa: F401  (fixture)
 from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.member_bots import agent_ops, call, turn  # noqa: F401  (fixtures)
+from backend.tests.helpers.retired_rules import store_retired
 
 
 def test_which_routes_run_without_a_card_and_which_still_need_one():
@@ -93,7 +94,7 @@ def test_agent_ops_keeps_a_computer_for_inbox_bots_as_the_person_who_asked(api, 
 
 def test_a_member_makes_a_personal_token_until_the_owner_says_otherwise(api):
     assert post(api, "me/tokens", {"label": "laptop"}, "cara-test")["token"].startswith("tico_pt_")
-    assert put(api, "access/rules", {"member_tokens": False}, "ana-test")["member_tokens"] is False
+    store_retired(api, "member_tokens")  # the owner said so before the rule retired
     assert call(api, "post", "me/tokens", "cara-test", {"label": "again"}).status_code == 403
     assert call(api, "get", "me/tokens", "cara-test").json()["can_create"] is False  # no Connect on her row
     assert call(api, "get", "me/tokens", "ben-test").json()["can_create"] is True

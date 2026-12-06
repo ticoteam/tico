@@ -322,7 +322,7 @@ def test_app_access_reads_and_changes_setup_and_nothing_else(environment, hq):
 def test_full_access_is_the_owners_reach_but_not_the_session_or_tokens(environment, hq):
     api = environment()
     token = bearer(start(api, tier="full").json())
-    assert api.put("/api/v2/access/rules", json={"admin_sql": False}, headers=token).status_code == 200
+    assert api.put("/api/v2/access/rules", json={"topic_fresh": True}, headers=token).status_code == 200
     for method, path in (
         ("GET", "/api/v2/support/access"),
         ("POST", "/api/v2/me/tokens"),

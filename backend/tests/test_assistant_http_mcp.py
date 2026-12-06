@@ -25,7 +25,7 @@ def turn(api, request):
     """The person's Assistant turn under one cell of the matrix: the switch on or off, by the direct API or HTTP MCP.
     `write(path, body, tool, args)` makes one write through that transport and answers (refused?, result)."""
     direct, over_mcp = request.param
-    put(api, "access/rules", {"assistant_direct": direct})
+    put(api, "access/rules", {"delegated_bots_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "Mark what's new read, then create a task to review the budget.")
     token = attempt["token"]
 
@@ -53,7 +53,7 @@ def test_the_persons_read_marks_run_on_every_transport_and_switch(api, turn, mon
 
 @pytest.mark.parametrize("direct", [False, True], ids=["direct-off", "direct-on"])
 def test_the_tool_listing_answers_on_every_switch(api, direct):
-    put(api, "access/rules", {"assistant_direct": direct})
+    put(api, "access/rules", {"delegated_bots_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "What can you do for me?")
     token = attempt["token"]
     tools = {tool["name"] for tool in rpc(api, "tools/list", token=token)["result"]["tools"]}
@@ -73,7 +73,7 @@ def test_a_write_the_switch_holds_back_is_refused_on_both_transports(api, turn):
 
 
 def test_the_envelope_still_needs_an_unedited_cited_turn_with_direct_actions_off(api, monkeypatch, tmp_path):
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     _, attempt = assistant_turn(api, "ben-test", "Mark what's new read.")
     entry = shipped(api, monkeypatch, tmp_path)
     with api.app.state.store.transaction() as c:

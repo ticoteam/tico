@@ -60,54 +60,6 @@ FULL = {"see": True, "read": True, "write": True, "manage": True}
 NONE = {"see": False, "read": False, "write": False, "manage": False}
 
 
-def ensure(c):
-    """Every start: the one data step. The table is migration 0047."""
-    migrate_team_pages(c)
-
-
-def migrate_team_pages(c):
-    """A team page's "Seen by" (pin_places.audience_json) is now its group's Read: the page is the group's content,
-    while See (being on the chart) stays as it was. Each narrowed page moves into its group's Read once, only when
-    Read is still Everyone; when both are narrowed, Read becomes whoever both let in. Nothing widens. Then it is
-    cleared."""
-    try:
-        rows = c.execute(
-            "SELECT place, audience FROM pin_places WHERE place LIKE 'team:%' AND audience IS NOT NULL"
-        ).fetchall()
-    except sqlite3.OperationalError:  # a database from before team pages
-        return
-    from . import audit_log
-
-    for place, raw in ((r[0], r[1]) for r in rows):
-        gid = place[5:]
-        try:
-            level = A.audience(json.loads(raw))
-        except (ValueError, TypeError):
-            level = {"everyone": True}
-        if not level.get("everyone"):
-            row = c.execute(
-                "SELECT id, access FROM teammate_accesses WHERE target_type='group' AND target_id=?", (gid,)
-            ).fetchone()
-            before = _complete(row[1] if row else None, "group", gid)
-            doc = dict(before, read=_narrowest(c, before["read"], level))
-            if doc != before:
-                text, now = json.dumps(doc, sort_keys=True, separators=(",", ":")), H.now()
-                if row:
-                    c.execute(
-                        "UPDATE teammate_accesses SET access=?,revision=revision+1,updated_by='system',updated_at=? "
-                        "WHERE id=?",
-                        (text, now, row[0]),
-                    )
-                else:
-                    c.execute(
-                        "INSERT INTO teammate_accesses (id,target_type,target_id,access,revision,updated_by,"
-                        "created_at,updated_at) VALUES (?,?,?,?,1,'system',?,?)",
-                        (H.new_id(), "group", gid, text, now, now),
-                    )
-                audit_log.write(c, "system", f"group:{gid}:access", before, doc, "team-page-audience")
-        c.execute("UPDATE pin_places SET audience=NULL WHERE place=?", (place,))
-
-
 def _narrowest(c, stored, legacy):
     """Whoever both audiences let in. Everyone gives way to the other; one that lets in no one the other does not is
     kept as it is (its groups still resolve live); otherwise the people and bots in both, named one by one."""
@@ -701,7 +653,7 @@ def hidden(c, viewer, level="see", kinds=KINDS, auth=None):
         kinds = tuple(k for k in kinds if k == "bot")
         if not kinds:
             return set()
-    if level in ("see", "read") and "bot" not in kinds and not stored_rows(c):
+    if level == "read" and "bot" not in kinds and not stored_rows(c):
         return set()  # nobody narrowed a person or a group: the defaults let everyone see them
     from . import views
 

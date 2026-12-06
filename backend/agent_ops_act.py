@@ -281,20 +281,7 @@ def _routes(*rows):
 
 
 # Route classifications live in the single declarative table `backend/route_policy.py`.
-# Derived views below keep backward compatibility for callers/tests inspecting module attributes.
-THREADS = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "threads") if m is not None]
-DO = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops in ("do", "tightened")) if m is not None]
-TIGHTENED = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "tightened") if m is not None]
-CONFIRM = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "confirm") if m is not None]
-ALWAYS = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.always_card) if m is not None]
-ADMIN_ONLY = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.admin_only) if m is not None]
-OWNER_ONLY = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.owner_only) if m is not None]
-OWN_POWER_RULES = team_rules.OWN_POWER_RULES
 RULES = re.compile(API + r"access/rules")
-LIMITS = re.compile(API + rf"usage/limits(/{_S})?")
-MESSAGES = re.compile(API + r"messages")
-NO_READ = route_policy.NO_READ
-DETAIL_PERSON_ONLY = route_policy.DETAIL_PERSON_ONLY
 
 # Named like a secret: refused whatever route it is on.
 SECRET_KEYS = re.compile(
@@ -482,9 +469,6 @@ OWN_TASK_END = re.compile(API + rf"tasks/({_S})/(done|move|snooze)")
 
 
 # A manager bot's report, made, archived or restored by Agent Ops on the manager's ask (backend/report_managers.py).
-LIFECYCLE = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.lifecycle) if m is not None]
-
-
 def lifecycle_call(method, path):
     """Whether this call creates, archives or restores a bot: the routes a manager bot's ask may reach through Agent Ops."""
     return route_policy.agent_ops_lifecycle(method, path)

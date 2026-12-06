@@ -22,7 +22,6 @@ MANAGERS = ("bot", "creator", "operator", "scope")
 # A value each entry's route takes. An entry left out sends `{}` (json) or the type's plain sample; a route that does
 # not take it says so with a 422, which the test reports as not proven rather than passing.
 SAMPLES = {
-    "team.rules.go_ahead_days": 3,
     "people.allowed": {"allowed": [], "allowed_domains": ["acme.example"], "expected_revision": 1},
     "owner.transfer": {"person": "ben", "confirm": True, "expected_revision": 1},
     "people.add": {"email": "dee@acme.example"},
@@ -69,8 +68,6 @@ SAMPLES = {
     "release.writer": "finance",
     **{"pages." + page + ".owner": "finance" for page in page_owners.PAGES},
     "mail.legal_bot": {"legal_bot_id": "finance"},
-    "rules.task_rule": {"on": False},
-    "rules.task_rule.create": {"name": "Parity rule", "when": {}, "then": {}},
     "rules.system": {"enabled": True},
     "webhooks.incoming.create": {"name": "Orders"},
     "webhooks.incoming": {"name": "Orders again"},
@@ -109,8 +106,6 @@ NOT_PROVEN = {
     "bot.owners": "422: the entry sends owners without expected_revision",
     "bot.profile": "422: the body shape",
     "rules.system": "422: the body shape",
-    "rules.task_rule": "404: no synthetic task rule yet",
-    "rules.task_rule.create": "422: the body shape",
     "tasks.tag": "422: the body shape",
     "inbound.inbox.create": "422: the body shape",
     "inbound.inbox": "422: no synthetic inbox yet",

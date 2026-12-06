@@ -15,6 +15,7 @@ from backend import assistant, team_rules
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.member_bots import agent_ops, call, finish, register, turn  # noqa: F401
+from backend.tests.helpers.retired_rules import store_retired
 
 
 # ---------------------------------------------------------------------------
@@ -68,9 +69,17 @@ def test_five_company_rules_and_strictest_and_migration(api):
 
 
 def test_retired_overrides_enforced_surfaced_and_explicitly_cleared(api):
-    # Owner sets retired restrictive keys to False -> enforced + surfaced as visible removable rows.
+    # Overrides stored before the keys retired -> enforced + surfaced as visible removable rows.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES('rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps({"admin_sql": False, "member_tokens": False}),),
+        )
+    # A write never adds one, but may name one already stored as False (kept as it is).
+    refused = api.put("/api/v2/access/rules", json={"admin_credentials": False}, headers=headers("ana-test"))
+    assert refused.status_code == 422 and "admin_credentials" in refused.json()["error"]["detail"], refused.text
     saved = put(api, "access/rules", {"admin_sql": False, "member_tokens": False}, "ana-test")
-    assert saved["admin_sql"] is False and saved["member_tokens"] is False
+    assert saved["admin_sql"] is False and saved["member_tokens"] is False and saved["admin_credentials"] is True
     assert {o["key"] for o in saved["retired_overrides"]} == {"admin_sql", "member_tokens"}
 
     # Saving an unrelated operational rule never silently widens stored False overrides.
@@ -407,7 +416,6 @@ def test_route_policy_helper_edge_cases():
     from backend import route_policy
 
     assert route_policy.matching_policies("POST", "/api/v2/../bad") == []
-    assert route_policy.classify_route("POST", "/api/v2/../bad") is None
     assert route_policy.matching_policies("POST", "/api/v2/bots/ops/archive")
     assert route_policy.agent_ops_classify("GET", "/api/v2/me/tokens") is None
     assert route_policy.agent_ops_classify("GET", "/api/v2/bots") == "do"
@@ -431,8 +439,8 @@ def test_blocker1_delegated_and_token_callers_cannot_clear_retired_overrides(api
     from backend.tests.helpers.agent_ops_parity import act
     from backend.tests.helpers.assistant import assistant_turn
 
-    # Set a retired restriction first as owner.
-    put(api, "access/rules", {"admin_sql": False, "member_tokens": False}, "ana-test")
+    # A retired restriction the owner set before the keys retired.
+    store_retired(api, "admin_sql", "member_tokens")
 
     # 1. Owner personal API token is refused on both PUT clear and DELETE retired/{key}.
     tok = post(api, "me/tokens", {"label": "owner-script"}, "ana-test")["token"]

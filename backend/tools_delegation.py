@@ -15,7 +15,6 @@ write follows (backend/tool_access.py `may_change_access`), with the person's ri
 built-in that acted is never given a key itself, and through the Tools Owner a person's own access stays their tap.
 """
 
-import re
 from typing import Any
 
 from . import route_policy as route_policy_module
@@ -30,11 +29,6 @@ API = "/api/v2/"
 VIA = "tools-owner"
 # Every `via` that means "a built-in acting with a person's rights": Agent Ops, and the Tools Owner on Tools changes.
 DELEGATE_VIAS = ("botops", VIA)
-
-# Derived from the single declarative route-policy table (backend/route_policy.py).
-ROUTES: list[tuple[str, re.Pattern[str]]] = [
-    (m, pat) for m, pat in route_policy.patterns_where(lambda p: p.tools_owner) if m is not None
-]
 
 
 def route(method: str, path: str) -> bool:

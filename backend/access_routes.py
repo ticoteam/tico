@@ -134,6 +134,8 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
     new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
     fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
+    # Rules since dropped from AccessRules (dead, no reader): every receipt hashed them as None, so new ones still do.
+    fingerprint.update(dict.fromkeys(("bots_go_ahead", "go_ahead_days")))
 
     class _RulesReceipt:
         def model_dump(self):

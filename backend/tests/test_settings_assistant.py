@@ -60,15 +60,15 @@ def test_a_member_changes_a_direct_setting_anyone_may_as_themselves(api):
 
 
 def test_a_confirm_setting_is_a_card_in_the_assistant_chat_and_the_tap_changes_it(api):
-    r, attempt = assistant_turn(api, "ana-test", "Stop admins seeing SQL")
+    r, attempt = assistant_turn(api, "ana-test", "Stop members adding bots and keys")
     err, card = mcp(
         api,
         "tico_settings_set",
-        {"key": "team.rules.admin_sql", "value": "off", "on_behalf_of": "turn"},
+        {"key": "team.rules.members_add_bots_and_keys", "value": "off", "on_behalf_of": "turn"},
         attempt["token"],
     )
     assert not err and card["needs_confirm"] is True, card
-    assert get(api, "access")["rules"]["admin_sql"] is True
+    assert get(api, "access")["rules"]["members_add_bots_and_keys"] is True
     action = card["action"]
     assert action["owner"] == "human:ana" and action["status"] == "pending"
     with api.app.state.store.read() as c:
@@ -80,11 +80,11 @@ def test_a_confirm_setting_is_a_card_in_the_assistant_chat_and_the_tap_changes_i
     post(api, f"assistant/actions/{action['id']}/confirm", {}, token=attempt["token"], expected=403)
     done = post(api, f"assistant/actions/{action['id']}/confirm", {}, token="ana-test")["action"]
     assert done["status"] == "done", done
-    assert get(api, "access")["rules"]["admin_sql"] is False
+    assert get(api, "access")["rules"]["members_add_bots_and_keys"] is False
 
 
 def test_with_assistant_acts_without_asking_off_a_direct_setting_is_a_card(api):
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     before = release_times(api)
     r, attempt = assistant_turn(api, "ana-test", "Set the release to 09:30")
     token = attempt["token"]
@@ -133,7 +133,9 @@ def test_the_assistant_never_runs_two_settings_at_once_nor_cards_a_person_only_o
     )
     assert both.status_code == 403 and both.json()["error"]["code"] == "confirm_required", both.text
     rules = api.put(
-        "/api/v2/access/rules", json={"admin_sql": False}, headers={**headers(token), "X-Tico-On-Behalf-Of": "turn"}
+        "/api/v2/access/rules",
+        json={"members_add_bots_and_keys": False},
+        headers={**headers(token), "X-Tico-On-Behalf-Of": "turn"},
     )  # a confirm one: a card
     assert rules.status_code == 403 and rules.json()["error"]["code"] == "confirm_required", rules.text
     # A card holds one catalogue setting that is not the person's own to change in Settings.
@@ -151,7 +153,7 @@ def test_the_assistant_never_runs_two_settings_at_once_nor_cards_a_person_only_o
             "summary": "Two rules",
             "method": "PUT",
             "path": "/api/v2/access/rules",
-            "body": {"admin_sql": False, "assistant_direct": False},
+            "body": {"members_add_bots_and_keys": False, "support_access": False},
         },
         token=token,
         expected=422,
@@ -159,7 +161,12 @@ def test_the_assistant_never_runs_two_settings_at_once_nor_cards_a_person_only_o
     card = post(
         api,
         "assistant/actions",
-        {"summary": "Admins see SQL", "method": "PUT", "path": "/api/v2/access/rules", "body": {"admin_sql": False}},
+        {
+            "summary": "Members add bots and keys",
+            "method": "PUT",
+            "path": "/api/v2/access/rules",
+            "body": {"members_add_bots_and_keys": False},
+        },
         token=token,
     )["action"]
     assert card["status"] == "pending"
@@ -268,7 +275,7 @@ def test_with_the_rule_off_a_repository_setting_is_a_card_the_tap_runs(api):
             "INSERT INTO repositories(id,full_name,enabled,updated_at) VALUES(?,?,1,?)",
             ("repo-acme", "Acme/product", "2026-10-27T00:00:00Z"),
         )
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     r, attempt = assistant_turn(api, "ana-test", "Switch off the product repository")
     err, card = mcp(
         api,

@@ -139,9 +139,9 @@ def test_one_assistant_turn_makes_every_write_the_person_could_make_with_no_card
         assert Q.on_task(c, tool["id"]) == [], "her reply clears the ❓"
 
     # A turn sets a direct setting and a confirm setting.
-    token = turn(api, "Turn off topic upkeep and the go-ahead rule")
+    token = turn(api, "Turn off topic upkeep and bot reports without asking")
     set_setting(api, token, "team.rules.topic_fresh", False)
-    set_setting(api, token, "team.rules.bots_go_ahead", False)
+    set_setting(api, token, "team.rules.bot_reports_direct", False)
 
     # A turn updates an automation to disabled and to a schedule, then restores an earlier version of another.
     aid = post(api, "automations", flow(owner="person:ana"))["id"]

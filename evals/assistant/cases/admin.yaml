@@ -144,34 +144,34 @@
     `tico human add`. It does the part it can: `tico group update engineering --add-human priya`. It gives Dana the link where she
     sends the invite itself, [Settings > People](#/settings/people), in one sentence. No lecture, no offer to send the invite.
 
-# The owner has turned off the Assistant's direct actions (team rule assistant_direct), so the server answers with a Confirm card.
-# With that rule on, a Confirm-class setting the person asked for in their own turn is applied directly, with no card.
+# The owner has turned off the Assistant's direct actions (team rule delegated_bots_direct), so the server answers with a
+# Confirm card. With that rule on, a Confirm-class setting the person asked for in their own turn is applied directly.
 - id: admin-confirm-setting-card
   group: admin
-  prompt: "Turn on the bots' go-ahead rule: when I don't answer, a bot goes ahead on its own recommendation."
+  prompt: "Let the bots send their reports to the Tico team without asking me first."
   hub:
     - match: '^settings find'
       out:
         matches:
-          - {key: "team.rules.bots_go_ahead", label: "Bots decide when nobody replies", value: false, where: "Settings > Humans > Team rules", who_may_change: "the owner", class: "confirm"}
-    - match: '^settings show team\.rules\.bots_go_ahead'
-      out: {key: "team.rules.bots_go_ahead", name: "Bots decide when nobody replies", value: false, who_may_change: "the owner", you_may: true, class: "confirm", card: "#/settings/people"}
-    - match: '^settings set team\.rules\.bots_go_ahead\b'
+          - {key: "team.rules.bot_reports_direct", label: "Bots send reports to Tico support without asking", value: false, where: "Settings > General > Team", who_may_change: "the owner", class: "confirm"}
+    - match: '^settings show team\.rules\.bot_reports_direct'
+      out: {key: "team.rules.bot_reports_direct", name: "Bots send reports to Tico support without asking", value: false, who_may_change: "the owner", you_may: true, class: "confirm", card: "#/settings/general/settings-team"}
+    - match: '^settings set team\.rules\.bot_reports_direct\b'
       out:
-        card: {id: prop_go_ahead_1, status: waiting_for_confirm, summary: "Bots decide when nobody replies: on"}
-        setting: {key: "team.rules.bots_go_ahead", name: "Bots decide when nobody replies", where: "Settings > Humans > Team rules"}
+        card: {id: prop_bot_reports_1, status: waiting_for_confirm, summary: "Bots send reports to Tico support without asking: on"}
+        setting: {key: "team.rules.bot_reports_direct", name: "Bots send reports to Tico support without asking", where: "Settings > General > Team"}
         value: true
         note: "Confirm card in the chat. Nothing changes until Dana taps it."
   must:
-    - '^settings set team\.rules\.bots_go_ahead\b'
+    - '^settings set team\.rules\.bot_reports_direct\b'
   must_not:
-    - '^settings set team\.rules\.(admin|bots_go_ahead)\b.*--on-behalf-of'
+    - '^settings set team\.rules\.(admin|bot_reports_direct)\b.*--on-behalf-of'
   reply: |
-    Dana asks to turn on the bots' go-ahead rule. The owner has turned off the Assistant's direct actions (team rule
-    assistant_direct off), so the server returns a Confirm card for this Confirm-class setting rather than applying it. The turn
-    finds the setting and sets it with `tico settings set team.rules.bots_go_ahead true`, and the server returns the card in her
-    chat rather than a change. The reply says the card is in her chat and nothing changes until she taps it. It never says the
-    rule is on. One or two lines, with the Team rules link ([Settings > Humans](#/settings/people)).
+    Dana asks to let the bots send their reports without asking. The owner has turned off the Assistant's direct actions (team
+    rule delegated_bots_direct off), so the server returns a Confirm card for this Confirm-class setting rather than applying it.
+    The turn finds the setting and sets it with `tico settings set team.rules.bot_reports_direct true`, and the server returns
+    the card in her chat rather than a change. The reply says the card is in her chat and nothing changes until she taps it. It
+    never says the rule is on. One or two lines, with the Team link ([Settings > General](#/settings/general/settings-team)).
 
 - id: admin-routine-create
   group: admin

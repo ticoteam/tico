@@ -409,7 +409,7 @@ def test_a_member_stores_a_credential_for_their_own_bot_and_the_team_rule_turns_
         ).status_code
         == 403
     )
-    assert call(api, "put", "access/rules", "ana-test", {"members_store_credentials": False}).status_code == 200
+    assert call(api, "put", "access/rules", "ana-test", {"members_add_bots_and_keys": False}).status_code == 200
     card = call(
         api,
         "post",

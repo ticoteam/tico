@@ -6,6 +6,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
+from backend.tests.helpers.retired_rules import store_retired
 
 REDIRECT = "https://agent.example/callback"
 VERIFIER = "v" * 50
@@ -183,7 +184,7 @@ def test_authorization_code_exchange_rechecks_member_rule_standing_and_synced_ac
 
     # 1. Owner turns off member_tokens after Cara approves the grant, before the code is exchanged.
     cara_code = approve(api, client_id, token="cara-test")["code"]
-    assert put(api, "access/rules", {"member_tokens": False}, "ana-test")["member_tokens"] is False
+    store_retired(api, "member_tokens")
     refused = token(
         api,
         grant_type="authorization_code",
@@ -233,7 +234,7 @@ def test_authorization_code_exchange_rechecks_member_rule_standing_and_synced_ac
         )
     with api.app.state.store.read() as c:
         api.app.state.auth.sync_access(c)
-    assert put(api, "access/rules", {"member_tokens": False}, "ana-test")["member_tokens"] is False
+    store_retired(api, "member_tokens")
     # Ben approves two grants while admin; exchange one now for refresh test, hold the other for code test.
     code_for_refresh = approve(api, client_id, token="ben-test")["code"]
     code_for_exchange = approve(api, client_id, token="ben-test")["code"]
