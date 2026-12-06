@@ -252,3 +252,14 @@
   color: var(--muted);
   font-size: var(--t-sm);
 }
+
+/* on a phone (shell/phone/phone.css), here so the first load does not carry them: the mark is the Inbox's tray, amber;
+   the reply box is the bar's box, the page reaching down to it, the bar see-through over it; while typing it takes the
+   width the mark and ≡ kept */
+.phone[data-tray] .tab-tico{color:var(--st-ask);background:color-mix(in srgb,var(--st-ask) 16%,transparent)}
+.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
+.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar>.tab-box{visibility:hidden}
+.phone:has(>.pg .bar-box)>.pg{grid-row:1/-1}
+.phone>.pg .bar-box{padding:4px 62px calc(var(--sab) + 4px)}
+.phone>.pg .bar-box.is-none{min-height:calc(var(--sab) + 56px)}
+.phone[data-typing] .pg .bar-box{padding-left:10px;padding-right:10px}

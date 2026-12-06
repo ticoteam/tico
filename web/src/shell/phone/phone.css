@@ -59,25 +59,19 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tab[aria-current]{background:var(--selected);color:var(--ink)}
 .phone .tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
 .phone .tab-face{display:grid;place-items:center}
-/* what waits in the Inbox, on the mark; with the Inbox open the mark is its tray, amber */
+/* what waits in the Inbox, on the mark (amber while the Inbox is open: features/inbox/inbox.css) */
 .phone .tab-n{position:absolute;right:-2px;top:-3px;min-width:17px;height:17px;line-height:17px;padding:0 4px;border-radius:9px;background:var(--st-ask);color:var(--on-ask);
   font-size:11px;font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;box-shadow:0 0 0 2px var(--raised)}
 .phone .tab-n:empty{display:none}
-.phone[data-tray] .tab-tico{color:var(--st-ask);background:color-mix(in srgb,var(--st-ask) 16%,transparent)}
 /* Tico's box while what is up has none of its own: a tap brings Tico up, typing */
 .phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--faint);text-align:left;padding:0 16px;
   font:inherit;font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;-webkit-tap-highlight-color:transparent}
 /* Tico's card and a chat's reach down into the bar: their own box sits between the mark and ≡, the bar see-through */
 .phone>:is(.ly-tico,.ly-chat:not(.is-sheet)){grid-row:1/-1}
-.phone:is([data-card="tico"],[data-card="chat"]:not([data-sheet]),[data-under])>.tabbar,
-.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
-.phone:is([data-card="tico"],[data-card="chat"],[data-under])>.tabbar>.tab-box,
-.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar>.tab-box{visibility:hidden}
+.phone:is([data-card="tico"],[data-card="chat"]:not([data-sheet]),[data-under])>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
+.phone:is([data-card="tico"],[data-card="chat"],[data-under])>.tabbar>.tab-box{visibility:hidden}
 .phone>.tabbar>.tab{pointer-events:auto}
-/* the Inbox's reply box is the bar's box: the page reaches down to it */
-.phone:has(>.pg .bar-box)>.pg{grid-row:1/-1}
-.phone>.pg .bar-box{padding:4px 62px calc(var(--sab) + 4px)}
-.phone>.pg .bar-box.is-none{min-height:calc(var(--sab) + 56px)}
+/* the Inbox's reply box is the bar's box: its rules load with the Inbox (features/inbox/inbox.css) */
 
 /* ---------- sheets over what is up: the menu (≡), a chat over Tico's card ---------- */
 .phone>.ph-scrim{grid-row:1/-1;grid-column:1;z-index:calc(var(--z-tico) + 1);background:var(--scrim);opacity:.6}
@@ -142,7 +136,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-typing]{padding-bottom:var(--kb)}
 .phone:is([data-typing="tico"],[data-typing="chat"],[data-typing="page"]){--sab:4px}
 .phone[data-typing]>.tabbar,.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
-.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot,.pg .bar-box){padding-left:10px;padding-right:10px}
+.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot){padding-left:10px;padding-right:10px}
 .phone[data-typing] :is(.ly-tico .chat-foot,.dock){padding-bottom:8px}
 .phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
 .phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}

@@ -3,7 +3,7 @@
   "base": "/next/",
   "entry": "index.html",
   "js": { "raw": 1650000, "gzip": 600000 },
-  "css": { "raw": 175000, "gzip": 43000 },
+  "css": { "raw": 177000, "gzip": 43000 },
   "stylesheets": 32,
   "forbidden": [
     { "what": "marked (Markdown parser)", "chunk": "^marked[.-]", "module": "node_modules/marked/", "text": "marked(): input parameter is undefined or null" },
