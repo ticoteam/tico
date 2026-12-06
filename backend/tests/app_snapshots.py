@@ -13,15 +13,27 @@ The fingerprint is everything initialize reads that a test can vary: the Setting
 `<tmp>`, the contents of files the test wrote there (registry, catalog, token), TICO_ environment variables, each
 attribute or item the test monkeypatched (value, or a function's name), and today's date (time_machine moves it). A
 database whose rows hold the test's directory is never kept, and a demo build (its ids come from a counter) neither
-keeps nor takes one. A file that exists (an old schema, a copied hub) and a
-Store a test builds itself (the migration tests) are never touched; @pytest.mark.fresh_database turns it off for a test.
+keeps nor takes one. A file that exists (an old schema, a copied hub) is never touched; a Store a test builds itself
+gets only the migrated schema (below). @pytest.mark.fresh_database turns both off for a test.
+
+A Store a test builds itself on a new file (`Store(settings).initialize()`, or its first connection) starts from a
+copy of this worker's migrated empty database: the baseline and every migration file, nothing a start writes. Its own
+initialize then runs once, as it did on the file it migrated, so the rows, the files and the in-memory state a start
+makes are the test's own. The copy is keyed by what migrating reads that a test can vary (TICO_ and HUB_ variables,
+monkeypatched attributes and items, the source scope, today's date); a test that patches the migration code itself
+(backend.migrations, backend.hubdb, the Store) migrates its own file as before.
+
+Every kept database is a file on its own (its WAL folded in, no -wal or -shm beside it), so a copy is a file copy.
 """
 
 import dataclasses
+import functools
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
+import threading
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
@@ -96,9 +108,45 @@ def deterministic(settings):
     return getattr(settings, "demo", False) or getattr(uuid.uuid4, "__module__", "uuid") != "uuid"
 
 
-def copy(source, target):
+SIDECARS = ("-wal", "-shm")
+
+
+def sidecars(path):
+    return [Path(str(path) + suffix) for suffix in SIDECARS]
+
+
+def standalone(path):
+    """Fold the file's WAL into it and remove the -wal and -shm, so the file alone is the whole database. Nothing else
+    may have it open. A plain connection's last close checkpoints and deletes them (hubdb.connect's do not:
+    leave_wal_for_litestream)."""
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    left = [str(sidecar) for sidecar in sidecars(path) if sidecar.exists()]
+    if left:
+        raise RuntimeError(f"{left} still there after the last close: something else has {path} open")
+    return path
+
+
+def snapshot(source, target):
+    """`target` as a standalone copy of the database at `source`, which may be open and in WAL mode (an app's)."""
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as a, closing(sqlite3.connect(target)) as b:
         a.backup(b)
+    return standalone(target)
+
+
+def restore(kept, target):
+    """`target`, a new file, as a copy of a kept standalone database. A -wal or -shm left at `target` (a file deleted
+    under an open connection) would be read as part of the copy, so then SQLite copies it page by page instead."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if any(sidecar.exists() for sidecar in sidecars(target)):
+        with closing(sqlite3.connect(kept.as_uri() + "?mode=ro", uri=True)) as a, closing(sqlite3.connect(target)) as b:
+            a.backup(b)
+        return
+    # Copied beside it and renamed into place: a connection opening the file meanwhile finds it missing or whole.
+    copying = target.with_name(target.name + ".copying")
+    shutil.copyfile(kept, copying)
+    os.replace(copying, target)
 
 
 def snapshot_store(store_class, kept, folder, monkeypatch, own):
@@ -112,8 +160,7 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
             if not path.exists() and not deterministic(settings):
                 key = fingerprint(settings, monkeypatch, own)
                 if kept.get(key):
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    copy(kept[key], path)
+                    restore(kept[key], path)
                 elif key not in kept:
                     self._keep_as = key
             super().__init__(settings, *args, **kwargs)
@@ -126,10 +173,97 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
                 if holds(path, str(path.parent)):
                     kept[key] = None
                 else:
-                    snapshot = folder / f"{key[:16]}.db"
-                    copy(path, snapshot)
-                    kept[key] = snapshot
+                    kept[key] = snapshot(path, folder / f"{key[:16]}.db")
             return result
 
     SnapshotStore.__name__ = SnapshotStore.__qualname__ = store_class.__name__
     return SnapshotStore
+
+
+# What migrating a new file runs; a test that patches any of it migrates its own file.
+MIGRATION_CODE = ("backend.hubdb", "backend.store", "backend.migrations")
+
+
+def migration_key(monkeypatch, own):
+    """What migrating an empty file reads that a test can vary, or None when the test patched the migration code."""
+    from backend import sources
+
+    parts = ["migrated", datetime.now(timezone.utc).date().isoformat(), f"scope {sources.scope()}"]
+    parts += sorted(f"env {k}={v}" for k, v in os.environ.items() if k.startswith(("TICO_", "HUB_")))
+    for target, name, _old in getattr(monkeypatch, "_setattr", []):
+        if (target, name) in own:
+            continue
+        owner = getattr(target, "__name__", type(target).__qualname__)
+        module = str(getattr(target, "__module__", None) if isinstance(target, type) else owner)
+        if any(module == code or module.startswith(code + ".") for code in MIGRATION_CODE):
+            return None
+        parts.append(f"attr {owner}.{name}={describe(getattr(target, name, None))}")
+    for target, name, _old in getattr(monkeypatch, "_setitem", []):
+        if target is not os.environ:
+            parts.append(f"item {name}={describe(target.get(name))}")
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def from_migrated(settings, kept, folder, monkeypatch, own):
+    """Put a copy of this worker's migrated empty database at the settings' new database file (see the module
+    docstring). Only a file that does not exist yet: never one that exists, even empty (a connection may have it open),
+    a database in memory, a link, or a demo build."""
+    path = getattr(settings, "db_path", None)
+    if path is None or str(path) == ":memory:" or deterministic(settings):
+        return
+    path = Path(path)
+    if path.is_symlink() or path.exists():
+        return
+    key = migration_key(monkeypatch, own)
+    if key is None:
+        return
+    key = "migrated:" + key
+    # A test's threads may start stores at once: one builds the copy, and one puts a file in place while no other looks.
+    with _MIGRATED:
+        if key not in kept:
+            from backend import hubdb
+
+            template = folder / f"migrated-{key[9:25]}.db"
+            hubdb.connect(template).close()
+            standalone(template)
+            kept[key] = None if holds(template, str(folder)) else template
+        if kept[key] is not None and not path.exists():
+            restore(kept[key], path)
+
+
+_MIGRATED = threading.RLock()
+
+
+def migrated_stores(store_class, kept, folder, monkeypatch):
+    """Patch `store_class` (backend.store.Store) for one test so a new file starts from the migrated copy, both where a
+    file is first migrated: `migrate` (create_app, a first connection) and `initialize`. With `monkeypatch` None (a
+    process a test starts, `process_migrated_stores`) the patch stays for the process and the key reads no patches."""
+    from backend import sources
+
+    migrate, initialize = store_class.migrate, store_class.initialize
+    own = {(store_class, "migrate"), (store_class, "initialize")}
+
+    @functools.wraps(migrate)
+    def migrate_from_copy(self):
+        with sources.writing_as("system:migration"):  # the scope Store.migrate migrates in
+            from_migrated(self.settings, kept, folder, monkeypatch, own)
+        return migrate(self)
+
+    @functools.wraps(initialize)
+    def initialize_from_copy(self, *args, **kwargs):
+        from_migrated(self.settings, kept, folder, monkeypatch, own)
+        return initialize(self, *args, **kwargs)
+
+    patch = monkeypatch.setattr if monkeypatch is not None else setattr
+    patch(store_class, "migrate", migrate_from_copy)
+    patch(store_class, "initialize", initialize_from_copy)
+
+
+def process_migrated_stores(folder):
+    """For a process a test starts that builds many stores of its own (the screening eval): every new Store file starts
+    from one migrated copy kept in `folder`, as in the test worker. Nothing it reads is patched by a test."""
+    from backend.store import Store
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    migrated_stores(Store, {}, folder, None)

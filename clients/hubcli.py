@@ -24,7 +24,9 @@ this Mac's runner credential (`~/.config/tico/runner.json`).
 """
 
 import argparse
+import contextvars
 import difflib
+import functools
 import json
 import os
 import re
@@ -428,7 +430,9 @@ class HubParser(argparse.ArgumentParser):
                 print(line, file=sys.stderr)
             self.exit(2, f"{self.prog}: error: {message}\n")
         hint = ""
-        argv = getattr(self, "hub_argv", None)
+        parsing, argv = _PARSING.get()
+        if parsing is not self:
+            argv = None  # the line is the parser `parse` was given's; a subparser's own error names none
         if argv is not None and message.startswith("argument cmd: invalid choice"):
             names = [" ".join(path) for path in command_paths(self)]
             hint = did_you_mean(typed_words(argv), names)
@@ -456,7 +460,23 @@ def _group_subparsers(sub, name):
 
 def parser(off=frozenset()):
     """The whole command line. A module the company runs `off` (backend/module_state.py, read by modules_off) adds
-    none of its commands, so help lists none."""
+    none of its commands, so help lists none.
+
+    Built once per set of modules off and shared: it takes about 60 ms, and a process that runs many command lines (the
+    tests, an agent's tool calls) parsed each one with a new parser. Parsing changes nothing on it: the line `parse`
+    names in its errors is held per call (_PARSING), not on the parser. Never change the parser it returns."""
+    return _parser(frozenset(off))
+
+
+# The parser `parse` is running and the line it was given, for HubParser.error: per thread and per task, so lines parsed
+# at once on one shared parser never name each other.
+_PARSING: contextvars.ContextVar[tuple[object, list[str] | None]] = contextvars.ContextVar(
+    "tico_parsing", default=(None, None)
+)
+
+
+@functools.lru_cache(maxsize=8)
+def _parser(off):
     p = HubParser(
         prog=PROG,
         description="Tico: tasks, messages, bots and the rest of your team's work",
@@ -1568,12 +1588,15 @@ def parse(p, argv):
     """`p.parse_args(argv)`, except that a `--json` no command on the line takes is ignored, so a bot that adds it out of
     habit gets the command's normal answer instead of a usage error. One parse: a value read from standard input is read
     once, a `--json` after `--` stays a value, and a command with its own `--json` (`tico tool list`) still gets it."""
-    p.hub_argv = list(argv)  # the errors below name the closest command the line could have meant
-    args, extra = p.parse_known_args(argv)
-    left = [a for a in extra if a != "--json"]
-    if left:
-        p.error("unrecognized arguments: " + " ".join(left))
-    return args
+    token = _PARSING.set((p, list(argv)))  # the errors below name the closest command the line could have meant
+    try:
+        args, extra = p.parse_known_args(argv)
+        left = [a for a in extra if a != "--json"]
+        if left:
+            p.error("unrecognized arguments: " + " ".join(left))
+        return args
+    finally:
+        _PARSING.reset(token)
 
 
 def removed_notice(argv):

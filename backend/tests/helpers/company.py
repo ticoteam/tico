@@ -4,11 +4,9 @@
 and onboarding done. `company_store` is a Store on such a database with no FastAPI app around it, for tests of code
 below the routes (the task engine, the task calls): they need a transaction, not a client."""
 
-import sqlite3
-from contextlib import closing
-
 from backend import bot_settings as BS
 from backend.store import H, Store, encode
+from backend.tests.app_snapshots import restore
 from backend.tests.helpers.api import api_settings, restrict
 
 
@@ -55,9 +53,7 @@ def company_store(tmp_path, api_database=None):
     with the company in it."""
     settings = api_settings(tmp_path)
     if api_database is not None:
-        with closing(sqlite3.connect(api_database.as_uri() + "?mode=ro", uri=True)) as source:
-            with closing(sqlite3.connect(settings.db_path)) as target:
-                source.backup(target)
+        restore(api_database, settings.db_path)
     store = Store(settings)
     store.initialize()
     with store.transaction() as c:

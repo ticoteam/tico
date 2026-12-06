@@ -6,7 +6,10 @@ app took to build. The handlers are closures over each app's own store and setti
 rebuilt every time, but three things are pure functions of their inputs and are shared here:
 
 - a handler's `Dependant`, keyed by the path, the options and the typed signature by value. Each app gets its own copy
-  with its own handler and lists; the template kept here holds no handler;
+  with its own handler and lists; the template kept here holds no handler. A `Depends` in the signature (`deps:
+  Injected`, backend/deps.py, on nearly every route) is keyed by its fields, its dependency by identity, and kept only
+  when that dependency and every one below it is module-level: what FastAPI built for it is then the same for every
+  app, and is shared. A dependency made inside a function (one per app) or with its own concurrency limit never is;
 - a field's `TypeAdapter`, keyed by a by-value copy of exactly what FastAPI builds it from (the annotation, its
   metadata and the field's attributes). A key holds only values and module-level classes and functions; a field
   that names anything else (a model class made inside `install`, one per app, or the body model FastAPI generates
@@ -26,6 +29,7 @@ import types
 import typing
 
 import annotated_types
+from fastapi import params as fastapi_params
 from fastapi import routing as fastapi_routing
 from fastapi._compat import v2 as fastapi_v2
 from fastapi.datastructures import DefaultPlaceholder
@@ -119,6 +123,16 @@ def frozen(value, depth=0):
                 (name, frozen(getattr(value, name), depth + 1)) for name in _field_names(value) if hasattr(value, name)
             ),
         )
+    if isinstance(value, fastapi_params.Depends):
+        # A Depends (`deps: Injected`) by its fields: its dependency is a module-level function or class by identity, or
+        # the key is refused. One with max_concurrency holds a limit of its own and is never shared.
+        if getattr(value, "max_concurrency", None) is not None or getattr(value, "_concurrency", None) is not None:
+            raise Uncacheable
+        return (
+            "depends",
+            kind,
+            tuple((f.name, frozen(getattr(value, f.name), depth + 1)) for f in dataclasses.fields(value)),
+        )
     if dataclasses.is_dataclass(value) and _module_level(kind):
         return ("dataclass", kind, tuple(frozen(getattr(value, f.name), depth + 1) for f in dataclasses.fields(value)))
     if kind is DefaultPlaceholder:  # FastAPI's "not given" marker (a Param's deprecated `example`): its value
@@ -162,8 +176,8 @@ def _field_parts(field_info, depth):
 
 
 def adapter_key(field_info, config):
-    if config is not None:
-        raise Uncacheable
+    if config is not None or isinstance(field_info.annotation, (str, typing.ForwardRef)):
+        raise Uncacheable  # a forward reference resolves in its own module's namespace: never shared by its text
     return (type(field_info), _field_parts(field_info, 0))
 
 
@@ -219,13 +233,25 @@ def get_dependant(
     template = DEPENDANTS.get(key)
     if template is None:
         dependant = _get_dependant(call=call, **options)
-        if dependant.dependencies:  # a Depends: its own handler, compared by identity; none in Tico
+        if not all(_shareable(sub) for sub in dependant.dependencies):
             return dependant
         if len(DEPENDANTS) >= ADAPTER_LIMIT:
             DEPENDANTS.clear()
         DEPENDANTS[key] = _copy_dependant(dependant, None)  # never an app's handler
         return dependant
     return _copy_dependant(template, call, own_oauth_scopes=own_oauth_scopes, parent_oauth_scopes=parent_oauth_scopes)
+
+
+def _shareable(dependant, depth=0):
+    """Whether a sub-dependant (a `Depends` in the handler's signature, such as `deps: Injected`) may be kept for every
+    later app: its callable and every one below it are module-level (one object for the process, so its signature and
+    what FastAPI built from it are the same for every app) and none carries its own concurrency limit (a per-declaration
+    semaphore). A closure or a per-app lambda is never shared."""
+    if depth > 12 or dependant.call is None or getattr(dependant, "concurrency", None) is not None:
+        return False
+    if not _module_level(dependant.call):
+        return False
+    return all(_shareable(sub, depth + 1) for sub in dependant.dependencies)
 
 
 def _copy_dependant(dependant, call, **options):
