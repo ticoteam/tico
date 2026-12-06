@@ -17,6 +17,11 @@ export type VirtualListHandle = {
   height: () => number;
   /** Whether the row with that key is in the window now (not only drawn ahead of it). */
   inView: (key: string) => boolean;
+  /** A timeline stops following its end until the person is back at it (their scroll, or `scrollToEnd`): a row they
+      open in place grows under its own line instead of carrying it up out of view. */
+  unpin: () => void;
+  /** Bring a drawn row into the window: all of it when it fits (the nearest edge), else its top at the top. */
+  reveal: (key: string) => void;
 };
 
 export type VirtualListProps<T> = {
@@ -70,6 +75,15 @@ export function VirtualList<T>({
   // The virtualizer mutates itself between renders; the React Compiler must not memoize what it returns.
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
+  // A timeline follows its end while the person is at it: the scroller's own check (atEnd) and, for the virtualizer's
+  // follow on append and on a row's growth, `pinned` (its end threshold). `unpin` clears both; being at the end again
+  // sets both.
+  const atEnd = useRef(true); // it opens at its end
+  const [pinned, setPinned] = useState(true);
+  const pin = (on: boolean) => {
+    atEnd.current = on;
+    setPinned(on);
+  };
   const [scrollMargin, setScrollMargin] = useState(0);
   const scroller = () => (scrollParent ? scrollRef.current?.closest<HTMLElement>(scrollParent) ?? null : scrollRef.current);
   useLayoutEffect(() => {
@@ -105,6 +119,8 @@ export function VirtualList<T>({
     overscan: 6,
     anchorTo: anchor,
     followOnAppend: anchor === 'end',
+    // unpinned, no distance from the end counts as at it: neither an append nor a row's growth follows the end
+    scrollEndThreshold: pinned ? 1 : -1,
     // Scrolling moves the rows in the DOM; React draws again only when the rows in view change.
     directDomUpdates: true,
     // Each row is registered so it can be placed; fixed rows keep their given height rather than being measured.
@@ -112,6 +128,7 @@ export function VirtualList<T>({
   });
   useImperativeHandle(ref, () => ({
     scrollToEnd: (smooth) => {
+      if (anchor === 'end') pin(true);
       if (smooth) v.scrollToEnd({ behavior: 'smooth' });
       else if (scrollParent) v.scrollToIndex(items.length - 1, { align: 'end' });
       else {
@@ -133,6 +150,18 @@ export function VirtualList<T>({
       const i = items.findIndex((it) => getKey(it) === key);
       const range = v.range;
       return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
+    },
+    unpin: () => pin(false),
+    reveal: (key) => {
+      const el = scroller();
+      const row = el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
+      if (!el || !row) return;
+      const box = el.getBoundingClientRect();
+      const r = row.getBoundingClientRect();
+      const top = r.top - box.top;
+      const bottom = r.bottom - box.top;
+      if (top < 0 || r.height > el.clientHeight) el.scrollTop += top;
+      else if (bottom > el.clientHeight) el.scrollTop += bottom - el.clientHeight;
     },
   }));
   const rows = v.getVirtualItems();
@@ -165,17 +194,18 @@ export function VirtualList<T>({
     const space = el?.firstElementChild;
     if (anchor !== 'end' || scrollParent || !el || typeof ResizeObserver === 'undefined') return;
     let was = el.clientHeight;
-    let atEnd = true; // it opens at its end
     const onScroll = () => {
-      atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
+      const now = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
+      if (now !== atEnd.current) pin(now);
     };
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
-        atEnd = el.scrollHeight - el.scrollTop - was <= END_PX;
+        const now = el.scrollHeight - el.scrollTop - was <= END_PX;
+        if (now !== atEnd.current) pin(now);
         was = h;
       }
-      if (atEnd && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
+      if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
     });
     el.addEventListener('scroll', onScroll, { passive: true });
     resize.observe(el);
@@ -198,7 +228,7 @@ export function VirtualList<T>({
     <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && anchor === 'start' && label ? `vl:${label}` : undefined}>
       <div className="vl-space" ref={v.containerRef}>
         {rows.map((r) => (
-          <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} ref={v.measureElement}>
+          <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} data-key={String(r.key)} ref={v.measureElement}>
             {renderItem(items[r.index]!, r.index)}
           </div>
         ))}

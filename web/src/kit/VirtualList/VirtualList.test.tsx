@@ -1,6 +1,7 @@
+import { createRef } from 'react';
 import { act, render, screen, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { VirtualList } from './VirtualList';
+import { VirtualList, type VirtualListHandle } from './VirtualList';
 
 // jsdom lays nothing out: give every element a 340 x 400 box so the list has a window to fill.
 const box = { clientHeight: 340, clientWidth: 400 };
@@ -145,5 +146,95 @@ describe('a timeline', () => {
     act(() => void log.dispatchEvent(new Event('scroll')));
     grow(80);
     expect(top).toBe(end - 340);
+  });
+
+  describe('a row opened in place (unpin, then reveal)', () => {
+    // a timeline 340px tall at its end; its last row, a folded run, sits 40px above the bottom with a 24px line
+    const setup = () => {
+      const watching: { cb: ResizeObserverCallback; els: Element[] }[] = [];
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          els: Element[] = [];
+          constructor(public cb: ResizeObserverCallback) {
+            watching.push(this);
+          }
+          observe(el: Element) {
+            this.els.push(el);
+          }
+          unobserve() {}
+          disconnect() {
+            this.els = [];
+          }
+        },
+      );
+      const ref = createRef<VirtualListHandle>();
+      render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+      const log = screen.getByRole('log', { name: 'Chat' });
+      const space = log.firstElementChild!;
+      const s = { end: 1700, top: 1700 - 340, rowH: 24 };
+      const rowAt = s.end - 40; // where the run's line starts, in the content
+      Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => s.end });
+      Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => s.top, set: (v: number) => (s.top = Math.max(0, Math.min(v, s.end - 340))) });
+      log.scrollTo = ((o: ScrollToOptions) => {
+        log.scrollTop = o.top ?? 0;
+        log.dispatchEvent(new Event('scroll'));
+      }) as typeof log.scrollTo;
+      const row = [...log.querySelectorAll<HTMLElement>('.vl-item')].at(-1)!;
+      row.getBoundingClientRect = () => ({ top: rowAt - s.top, bottom: rowAt - s.top + s.rowH, height: s.rowH }) as DOMRect;
+      /** The rows under the window grow by `by` (the run's rows laid out under its line). */
+      const grow = (by: number, rowGrows = true) => {
+        s.end += by;
+        if (rowGrows) s.rowH += by;
+        act(() => {
+          for (const o of watching) if (o.els.includes(space)) o.cb([], o as unknown as ResizeObserver);
+        });
+      };
+      const scrolled = () => act(() => void log.dispatchEvent(new Event('scroll')));
+      const lineTop = () => rowAt - s.top; // the run's line, in px from the window's top
+      return { ref, row, s, grow, scrolled, lineTop };
+    };
+
+    it('opening the last run at the bottom shows its line and its first rows, not the end', () => {
+      const { ref, row, grow, lineTop } = setup();
+      act(() => ref.current!.unpin());
+      grow(200); // 8 rows of 25px open under the line: 224px, it fits
+      expect(lineTop()).toBe(300); // the end did not carry the line up
+      act(() => ref.current!.reveal(row.dataset['key']!));
+      // all of it in view: the line, and the rows under it to the bottom edge
+      expect(lineTop()).toBe(340 - 224);
+      expect(lineTop()).toBeGreaterThanOrEqual(0);
+      expect(lineTop() + 24 + 25).toBeLessThanOrEqual(340); // the first opened row
+    });
+
+    it('a run taller than the window opens with its line at the top', () => {
+      const { ref, row, grow, lineTop } = setup();
+      act(() => ref.current!.unpin());
+      grow(900);
+      act(() => ref.current!.reveal(row.dataset['key']!));
+      expect(lineTop()).toBe(0);
+    });
+
+    it('back at the end (their scroll), what comes in is followed again', () => {
+      const { ref, s, grow, scrolled } = setup();
+      act(() => ref.current!.unpin());
+      grow(200);
+      grow(60, false); // something comes in while it is unpinned and above the end: left alone
+      expect(s.top).toBe(1360);
+      s.top = s.end - 340;
+      scrolled();
+      grow(80, false);
+      expect(s.top).toBe(s.end - 340);
+    });
+
+    it('going to the end (a send) after opening goes there and follows again', () => {
+      const { ref, s, grow } = setup();
+      act(() => ref.current!.unpin());
+      grow(200);
+      act(() => ref.current!.scrollToEnd());
+      expect(s.top).toBe(s.end - 340);
+      grow(120, false);
+      expect(s.top).toBe(s.end - 340);
+    });
   });
 });

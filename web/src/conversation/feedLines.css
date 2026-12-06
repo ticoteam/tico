@@ -8,6 +8,9 @@
 .feed-chev .ico{width:12px;height:12px}
 .feed-head[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}
 :root[data-motion="off"] .feed-chev{transition:none}
+/* a run of finished tasks: its count in ink, and under it the ✓ lines as they were */
+.feed-group.is-run .feed-head b{font-weight:var(--w-strong);color:var(--ink-2)}
+.feed-run{display:flex;flex-direction:column}
 .feed-rows{margin:0 0 var(--s-2) var(--s-6);padding:0 0 0 var(--s-2h);list-style:none;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:var(--s-1);font-size:var(--t-sm);color:var(--ink-2)}
 .feed-rows a{color:inherit}
 .feed-more{color:var(--muted)}

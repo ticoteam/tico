@@ -781,6 +781,59 @@ describe('the page it sits beside', () => {
     expect(screen.getByText('Fix the login bug').closest('.did')?.classList.contains('is-done')).toBe(true);
   });
 
+  it("on an agent's page folds a run of three finished tasks into one line that opens in place; a run of two stays", async () => {
+    seed([msg(5, 'bot:qa', 'Next up: the pricing page')]);
+    serve(() => ({ status: 200, body: {} }));
+    const task = (id: string, title: string, min: number) => ({ id, title, status: 'done', updated_at: at(min), done_at: at(min) });
+    const done = doneLines([[task('k1', 'Fix the login bug', 1), task('k2', 'Ship the report', 2), task('k3', 'Write the docs', 3), task('k4', 'Tag the photos', 6), task('k5', 'Sort the inbox', 7)]], 'bot:qa');
+    render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={done} foldDone />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const run = await screen.findByRole('button', { name: /3 tasks done · today/ });
+    expect(run.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Fix the login bug')).toBeNull();
+    // after the message, two in a row stay as they are
+    expect(screen.getByText('Tag the photos').closest('.did')?.classList.contains('is-done')).toBe(true);
+    expect(screen.getByText('Sort the inbox')).toBeTruthy();
+    fireEvent.click(run);
+    expect(run.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Fix the login bug').closest('.did')?.classList.contains('is-done')).toBe(true);
+    expect(screen.getByText('Write the docs')).toBeTruthy();
+    fireEvent.click(run);
+    expect(screen.queryByText('Fix the login bug')).toBeNull();
+  });
+
+  it('never folds a stored message whose refs say done: only the task lists finish tasks', async () => {
+    seed([msg(5, 'bot:qa', '', { refs: { did: ['Merged the branch', 'Closed the ticket', 'Told the team'], done: true } })]);
+    serve(() => ({ status: 200, body: {} }));
+    render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} foldDone />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByText('Merged the branch')).toBeTruthy();
+    expect(screen.getByText('Told the team')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /tasks done/ })).toBeNull();
+  });
+
+  it('an open run stays open when a new finish joins it and the oldest leaves the list', async () => {
+    seed([]);
+    serve(() => ({ status: 200, body: {} }));
+    const task = (id: string, title: string, min: number) => ({ id, title, status: 'done', updated_at: at(min), done_at: at(min) });
+    const k1 = task('k1', 'Fix the login bug', 1);
+    const k2 = task('k2', 'Ship the report', 2);
+    const k3 = task('k3', 'Write the docs', 3);
+    const k4 = task('k4', 'Tag the photos', 4);
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+    const { rerender } = render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={doneLines([[k1, k2, k3]], 'bot:qa')} foldDone />, { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: /3 tasks done/ }));
+    expect(screen.getByText('Fix the login bug')).toBeTruthy();
+    // the lists keep the newest few: k4 comes, k1 goes
+    rerender(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={doneLines([[k2, k3, k4]], 'bot:qa')} foldDone />);
+    const run = screen.getByRole('button', { name: /3 tasks done/ });
+    expect(run.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Tag the photos')).toBeTruthy();
+    expect(screen.queryByText('Fix the login bug')).toBeNull();
+  });
+
   it("in Tico's chat leaves out a finished task's ✓ line that a loaded report back on that finish covers", async () => {
     seed([
       msg(3, 'bot:assistant', 'Back on the login bug', { refs: { report_back: true, task: 'k1' } }),
