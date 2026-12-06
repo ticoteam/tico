@@ -41,7 +41,7 @@ export function leaveWords(q: StageReq): string {
   const kind = str(q.kind);
   if (kind === 'page' && str(settingsOf(q).document)) return `Approve ${str(settingsOf(q).document)}`;
   if (str(q.line)) return str(q.line);
-  if (kind === 'ok' && peopleOnly(q)) return 'Person OK';
+  if (kind === 'ok' && peopleOnly(q)) return 'Human approval';
   if (kind === 'item') return KINDS[str(q.condition)] || str(q.condition) || 'An item';
   return KINDS[kind] || kind;
 }

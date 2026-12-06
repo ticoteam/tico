@@ -6,6 +6,9 @@ rows), count toward its row limit and are turned into "What wakes" automations b
 which a stage rule is.
 
 - **On**: `pipeline_id` ('' = every pipeline, the company) and `stages` (a JSON list of stage ids; empty = every stage).
+  A Rule saved in the editor watches stages (monitors_api refuses a new one on a whole pipeline or the company); the
+  rules a company had on a whole pipeline or company became one per stage (the migration
+  20261206173930_stall_rules_on_stages), and a default on a whole pipeline is seeded the same way (`ensure_defaults`).
 - **When** (`event`): one action, or several comma-separated: `enters` (the task enters the stage, filed into it or
   moved), `owner_changes` (someone gives it another owner), `bot_snoozes` (a bot sets it aside); or `timer` with
   `timer` = {"kind": "in_stage" | "quiet" | "waiting_person", "hours": N} (backend/stage_rule_timers.py).
@@ -528,7 +531,7 @@ def ensure_defaults(conn: Any) -> list[str]:
     made: list[str] = []
     moved = False
     for rule in DEFAULTS:
-        if conn.execute("SELECT 1 FROM stage_rules WHERE id=?", (rule["id"],)).fetchone():
+        if conn.execute("SELECT 1 FROM stage_rules WHERE id=? OR builtin=?", (rule["id"], rule["builtin"])).fetchone():
             moved = _bring_up_to_date(conn, rule) or moved
             continue
         pipeline_id, stages = "", list(rule.get("stages") or [])
@@ -537,11 +540,34 @@ def ensure_defaults(conn: Any) -> list[str]:
             if not found:
                 continue
             pipeline_id, stages = found
-        _insert(conn, rule, pipeline_id, stages)
-        made.append(rule["id"])
+        if stages:
+            _insert(conn, rule, pipeline_id, stages)
+            made.append(rule["id"])
+            continue
+        # A rule watches a stage: a default on every stage of a pipeline is a copy on each, as the migration
+        # 20261206173930_stall_rules_on_stages made of the rules a company had on a whole pipeline.
+        for stage_id in _watched(conn, pipeline_id, rule):
+            copy = {**rule, "id": f"{rule['id']}_on_{stage_id}"}
+            _insert(conn, copy, pipeline_id, [stage_id])
+            made.append(copy["id"])
     if OWNER_ON_TEAM in made or moved:
         sweep_owners(conn)
     return made
+
+
+def _watched(conn: Any, pipeline_id: str, rule: dict[str, Any]) -> list[str]:
+    """The live work stages of `pipeline_id` a rule on all of them watches: for a timer rule, those its timer reads
+    (stage_rule_timers reads no stage tasks leave by hand)."""
+    timer_only = str(rule.get("event") or "") == "timer"
+    return [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT id FROM stages WHERE pipeline_id=? AND kind='work' AND retired_at IS NULL"
+            + (" AND by_hand=0" if timer_only else "")
+            + " ORDER BY position, id",
+            (pipeline_id,),
+        )
+    ]
 
 
 def _insert(conn: Any, rule: dict[str, Any], pipeline_id: str, stages: list[str]) -> None:

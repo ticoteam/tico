@@ -162,8 +162,6 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-mc-main{display:grid;gap:var(--s-0);min-width:0}
 .sp-mc-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-0) var(--s-1h);font-weight:var(--w-strong);color:var(--ink)}
 .sp-mc-arr{color:var(--faint);font-weight:var(--w-text)}
-.sp-mc-src{border:0;margin-left:var(--s-0);padding:var(--s-0) var(--s-1h);border-radius:var(--r-pill);background:var(--well-2);color:var(--muted);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);cursor:pointer}
-.sp-mc-src:hover{color:var(--ink)}
 .sp-mc-tools{display:flex;align-items:center;opacity:.6}
 .sp-mc:hover .sp-mc-tools,.sp-mc-tools:focus-within{opacity:1}
 @media (hover:none){.sp-mc-tools{opacity:1}}

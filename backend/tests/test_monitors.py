@@ -350,8 +350,8 @@ def test_facts_only_support_sla_sweeps_cover_human_tasks_batch_once_and_suppress
         urgent_hits = c.execute("SELECT COUNT(*) FROM limit_hits WHERE action='manager.tell_urgent'").fetchone()[0]
         assert urgent_hits == 1
         msgs = c.execute(
-            "SELECT body FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor')=?",
-            (MANAGER, SR.URGENT_SUPPORT),
+            "SELECT body FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor') LIKE ?",
+            (MANAGER, f"{SR.URGENT_SUPPORT}_on_%"),
         ).fetchall()
         assert (
             len(msgs) == 1
@@ -366,8 +366,8 @@ def test_facts_only_support_sla_sweeps_cover_human_tasks_batch_once_and_suppress
     assert res2["acted"] == 1 and res2["left_alone"] == 2
     with company.read() as c:
         routine_msgs = c.execute(
-            "SELECT body FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor')=?",
-            (MANAGER, SR.SUPPORT_WAITS),
+            "SELECT body FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor') LIKE ?",
+            (MANAGER, f"{SR.SUPPORT_WAITS}_on_%"),
         ).fetchall()
         assert len(routine_msgs) == 1 and "Routine ticket" in routine_msgs[0][0]
         assert "Urgent outage 1" not in routine_msgs[0][0] and "Urgent outage 2" not in routine_msgs[0][0]
@@ -628,8 +628,12 @@ def test_plain_rules_http_save_preview_and_health_edit(api, monkeypatch):
     by_id = {row["task_id"]: row for row in r.json()["results"]}
     assert by_id[due_id]["word"] == "yes" and by_id[fresh_id]["word"] == "no"
 
+    # A new Rule watches a stage: one on the whole pipeline is refused.
+    refused = api.post("/api/v2/monitors/pipeline:general", json=PLAIN_DRAFT, headers=headers("ana-test"))
+    assert refused.status_code == 422 and "watches a stage" in refused.text
+
     # Wake sweep rules save receipt-free over HTTP (restored to v2 OpenAPI!).
-    saved = api.post("/api/v2/monitors/pipeline:general", json=PLAIN_DRAFT, headers=headers("ana-test"))
+    saved = api.post("/api/v2/monitors/stage:general-todo", json=PLAIN_DRAFT, headers=headers("ana-test"))
     assert saved.status_code == 200, saved.text
     assert saved.json()["ask"] == PLAIN_DRAFT["ask"] and saved.json()["do"] == "wake_owner"
 
