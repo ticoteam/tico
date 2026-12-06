@@ -494,7 +494,7 @@ def health_report(api, args):
     return api.post("health/findings/" + quote(key, safe="") + "/report", {}, key=_key(args))
 
 
-MAINTENANCE_STEPS = ["clean_up", "check_health", "learn", "suggest", "update", "dream"]
+MAINTENANCE_STEPS = ["clean_up", "check_health", "suggest", "update", "improve"]
 
 
 @tool(
@@ -511,7 +511,7 @@ def maintenance_status(api, args):
     "tico_maintenance_set",
     "Maintenance: set the schedule (hourly, 2h, 3h, 6h, 12h or daily), pause or resume it, or set the "
     "monthly judge spend cap in dollars. With `step`, change that step: `enabled` on or off, `frequency` (run = every run, "
-    "day, week, or custom with `custom_every` and `custom_unit`) and `max_bots` for dream. "
+    "day, week, or custom with `custom_every` and `custom_unit`). "
     "The owner or an admin.",
     {
         "schedule": {
@@ -539,20 +539,15 @@ def maintenance_status(api, args):
         },
         "custom_every": {"type": "integer", "minimum": 1, "maximum": 999, "description": "Custom: every N units"},
         "custom_unit": {"type": "string", "enum": ["hours", "days"], "description": "Custom: the unit"},
-        "max_bots": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Dream: most bots a run"},
     },
     writes=True,
 )
 def maintenance_set(api, args):
     body = {k: args[k] for k in ("schedule", "paused", "monthly_cap_usd") if args.get(k) is not None}
-    change = {
-        k: args[k]
-        for k in ("enabled", "frequency", "custom_every", "custom_unit", "max_bots")
-        if args.get(k) is not None
-    }
+    change = {k: args[k] for k in ("enabled", "frequency", "custom_every", "custom_unit") if args.get(k) is not None}
     if change:
         if not args.get("step"):
-            raise ValueError("name the step: --step KEY with --on/--off, --frequency, --every, --unit or --max-bots")
+            raise ValueError("name the step: --step KEY with --on/--off, --frequency, --every or --unit")
         body["steps"] = [{"key": args["step"], **change}]
     if not body:
         raise ValueError("name something to change: --schedule, --pause/--resume, --cap or a step's switch")
@@ -684,7 +679,7 @@ MAINTENANCE = (
             Arg("custom_unit", "--unit"),
         ),
         exclusive=(("paused",), ("enabled",)),
-        example="tico maintenance set --step learn --on --frequency custom --every 6 --unit hours",
+        example="tico maintenance set --step improve --on --frequency custom --every 2 --unit days",
     ),
     Command(
         "maintenance run",

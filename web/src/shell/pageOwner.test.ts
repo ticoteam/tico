@@ -29,6 +29,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   // old Flow links: they only pass on, to the task and to Needs you
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
   'flow.index.tsx': ['/flow', 'flow', null],
+  'improve.tsx': ['/improve', 'improve', 'tico'],
   'inbox.tsx': ['/inbox', 'inbox', 'tico'],
   'index.tsx': ['/', 'tasks', 'page'],
   'learned.tsx': ['/learned', 'learned', 'tico'],

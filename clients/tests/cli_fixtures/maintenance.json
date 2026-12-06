@@ -267,7 +267,7 @@
    "maintenance",
    "set",
    "--step",
-   "dream",
+   "improve",
    "--off"
   ],
   "tools": [
@@ -276,7 +276,7 @@
     {
      "enabled": false,
      "operation_id": null,
-     "step": "dream"
+     "step": "improve"
     }
    ]
   ],
@@ -292,7 +292,7 @@
     {
      "steps": [
       {
-       "key": "dream",
+       "key": "improve",
        "enabled": false
       }
      ]

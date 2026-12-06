@@ -422,6 +422,7 @@ from .hubdb_task_access import (
     RULES_OWNER as RULES_OWNER,
     DESIGN_OWNER as DESIGN_OWNER,
     TOOLS_OWNER as TOOLS_OWNER,
+    LOOP_AGENT as LOOP_AGENT,
     RELATIONSHIP_WORKER as RELATIONSHIP_WORKER,
     new_bot_id as new_bot_id,
     bot_folder as bot_folder,
@@ -1049,6 +1050,7 @@ PRODUCT_BOT_SLUGS = frozenset(
         "updates-owner",
         "automations-owner",
         TOOLS_OWNER,
+        LOOP_AGENT,
     }
 )
 

@@ -18,7 +18,7 @@ import './Menu.css';
    Team is the org chart and your DMs; Threads every other conversation. No counts there: bold is new, and the Dot on
    a row marks a conversation that asks you (never on a tab or a folded row). */
 
-export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'permissions' | 'limits' | 'calendar' | 'company' | 'library';
+export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'calendar' | 'company' | 'library';
 export type MenuTalk = 'team' | 'threads';
 
 export interface MenuCounts {
@@ -30,6 +30,8 @@ export interface MenuCounts {
   next?: string;
   /* Tico support's replies not read yet, on the "?" */
   support?: number;
+  /* the changes waiting on Improve, in a pill beside it */
+  improve?: number;
 }
 export interface MenuMate {
   id: string;
@@ -110,6 +112,7 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'inbox', label: 'Inbox', icon: 'inbox' },
   { id: 'tasks', label: 'Tasks', icon: 'tasks' },
   { id: 'alignment', label: 'Alignment', icon: 'updates' },
+  { id: 'improve', label: 'Improve', icon: 'spark' },
   { id: 'permissions', label: 'Permissions', icon: 'lock' },
   { id: 'limits', label: 'Limits', icon: 'sliders' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },
@@ -341,6 +344,7 @@ export function Menu(p: MenuProps) {
       ) : null;
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
     if (id === 'inbox' && c.inbox) return <span className="nav-next">{c.inbox}</span>;
+    if (id === 'improve' && c.improve) return <span className="nav-pill">{c.improve}</span>;
     if (hasKids)
       return (
         <>

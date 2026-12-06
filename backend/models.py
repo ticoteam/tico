@@ -1618,7 +1618,7 @@ class SystemRoutineUpdate(Contract):
     at: str | None = Field(default=None, max_length=5)
 
 
-MaintenanceStepKey = Literal["clean_up", "check_health", "learn", "suggest", "update", "dream"]
+MaintenanceStepKey = Literal["clean_up", "check_health", "suggest", "update", "improve"]
 
 
 class MaintenanceStepChange(Contract):

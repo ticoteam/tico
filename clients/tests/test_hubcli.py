@@ -1649,7 +1649,7 @@ def test_agent_ops_settings_commands_run_as_the_person_who_asked(monkeypatch):
         ["release", "schedule", "--off"],
         ["release", "now", "--note", "hotfix"],
         ["general-manager", "bot", "off"],
-        ["maintenance", "set", "--step", "learn", "--off"],
+        ["maintenance", "set", "--step", "improve", "--off"],
         ["team", "budget", "--hour", "5"],
         ["trigger", "create", "Orders"],
         ["trigger", "update", "orders", "--name", "Shop"],

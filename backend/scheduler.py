@@ -158,7 +158,7 @@ FIXED = {
 
 def run_now(store, auth, key, actor):
     """Run now (Settings > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
-    row when this returns (a failure is recorded, not raised). Learn runs through Maintenance. Returns whether
+    row when this returns (a failure is recorded, not raised). Returns whether
     background work started."""
     from .store import Problem
 
@@ -171,10 +171,6 @@ def run_now(store, auth, key, actor):
     elif key in heartbeat.CONTROLLED:
         heartbeat.run_now(store, auth, key)  # a Heartbeat step's block once, its outcome on its step row
         running = False
-    elif key == "learnings":
-        from . import maintenance
-
-        _, running = maintenance.run_now(store, auth, actor, step="learn")
     else:
         raise Problem("invalid", "Nothing to run", 422)
     with store.transaction() as c:

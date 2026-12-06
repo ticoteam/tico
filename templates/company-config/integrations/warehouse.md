@@ -59,5 +59,4 @@ tico db warehouse "SELECT status, count(*) FROM orders WHERE placed_at >= :since
 
 ## Learnings
 
-What bots and humans learn about this database is added with `tico tool learn warehouse "..."` and shown
-under this page; a human folds it into the page over time. The page is the rule.
+A reusable lesson about this database is folded into this page by a person. The page is the rule.

@@ -196,7 +196,6 @@ class Paid:
 
 def test_a_batch_stops_calling_once_its_own_answers_reach_the_cap(api, monkeypatch):
     """One engine serves a whole batch, so the cap is counted call by call, not only when the engine is made."""
-    from backend import learnings as L
     from backend import listening as listening_module
     from backend.listening import run_pass
     from backend.tests.helpers.automation_runs import sql
@@ -226,59 +225,6 @@ def test_a_batch_stops_calling_once_its_own_answers_reach_the_cap(api, monkeypat
     assert sql(api, "SELECT count(*) AS n FROM listening_items WHERE claimed_at IS NOT NULL")[0]["n"] == 0
     with store.read() as c:
         assert B.spent_this_month(c) == pytest.approx(1.1)
-
-    # Learnings: a night that reaches the cap sends nothing and keeps its cursors, so nothing read is lost.
-    items = [
-        {
-            "key": f"chat:{n}",
-            "source": "chat",
-            "created_at": H.now(),
-            "audience": None,
-            "label": "Chat",
-            "text": f"Invoices go out on Friday {n}.",
-            "author": "human:ana",
-            "ref": {},
-        }
-        for n in range(3)
-    ]
-    team = {"ops": {"profile": "Ops runs invoicing."}}
-    spend(api, -0.6)  # back to $0.50, so the night starts
-    night = Paid(
-        0.6,
-        lambda state, questions, label=None: {
-            "model": "judge-1.13.0",
-            "ms": 5,
-            "answers": {qid: {"type": "noul", "noul": 0.9} for qid in questions},
-        },
-    )
-    monkeypatch.setattr(L, "primary_engine", lambda *args, **kwargs: night)
-    monkeypatch.setattr(L, "WORKERS", 1)
-    monkeypatch.setattr(L, "roster", lambda *args, **kwargs: team)
-    monkeypatch.setattr(L, "collect", lambda *args, **kwargs: (items, 0))
-    with store.transaction() as c:
-        run_id = L.claim(c, "2026-10-12")
-    L.run(store, run_id)
-    with store.read() as c:
-        row = c.execute("SELECT status,detail FROM learning_runs WHERE id=?", (run_id,)).fetchone()
-        assert row["status"] == "capped" and json.loads(row["detail"])["failed"] == {"spend_cap": 2}
-        assert c.execute("SELECT count(*) FROM learning_deliveries").fetchone()[0] == 0
-        assert c.execute("SELECT count(*) FROM learning_cursors").fetchone()[0] == 0, "the cursors did not move"
-        audit = json.loads(
-            c.execute(
-                "SELECT detail FROM events WHERE target=? ORDER BY rowid DESC LIMIT 1", (f"{L.QUESTION_SET}@run",)
-            ).fetchone()[0]
-        )
-        assert audit["calls"] == 1 and audit["cost_usd"] == 0.6, "the call it did make is counted"
-        assert audit["answers"] == [
-            {
-                "learnable": {"type": "noul", "value": 0.9, "confidence": 0.8},
-                "rel_ops": {"type": "noul", "value": 0.9, "confidence": 0.8},
-            }
-        ], "and what it answered"
-    assert len(night.calls) == 1
-    with store.transaction() as c:  # a capped night may be run again
-        c.execute("UPDATE learning_runs SET night=? WHERE id=?", (L.night_of(L.datetime.now(L.timezone.utc)), run_id))
-    assert api.post("/api/v2/learnings/run", json={}, headers=headers()).status_code == 200
 
 
 def test_non_gate_stops_at_80_percent_while_enforcing_gate_uses_reserved_headroom(api):

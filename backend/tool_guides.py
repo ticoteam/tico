@@ -72,8 +72,6 @@ def _mod(name: str) -> Any:
         from . import bot_tools as found
     elif name == "credentials":
         from . import credentials as found
-    elif name == "integrations":
-        from . import integrations as found
     elif name == "names":
         from . import names as found
     elif name == "page_owners":
@@ -456,8 +454,8 @@ def _named(who: Any, row: Row) -> Row:
 
 def detail(c: Any, who: Any, auth: Any, admins: Any, slug: str) -> Row:
     """`GET /api/v2/tool-guides/{slug}`: one guide, how the caller reaches each of its tools, the agents that list or
-    use it (those the caller may read), and the vendor's learnings."""
-    integrations, names = _mod("integrations"), _mod("names")
+    use it (those the caller may read)."""
+    names = _mod("names")
     tools = tools_of(c, who, admins, auth)
     reg = registry(c, tools)
     found = resolve(reg, slug)
@@ -481,10 +479,8 @@ def detail(c: Any, who: Any, auth: Any, admins: Any, slug: str) -> Row:
         for bot, (listed_, note, uses, at) in users.items()
     ]
     used_by.sort(key=lambda u: (not u["listed"], -u["uses"], u["name"].lower()))
-    learned: list[Any] = integrations.learnings(c, found)[:50] if vrows else []
-    learnings = [{k: r[k] for k in ("id", "actor", "text", "created_at")} for r in learned]
     access = [_reach(c, who, r) for r in vrows] + [_named(who, r) for r in tools.named.get(found, [])]
-    return {**guide, "access": access, "used_by": used_by, "learnings": learnings}
+    return {**guide, "access": access, "used_by": used_by}
 
 
 def _signed_in(who: Any) -> None:
@@ -807,7 +803,7 @@ def tool_guides(
         "Tools",
         "getToolGuide",
         "One tool's guide, how you reach each of its Tools rows (a level, the variables' names, never a value, and "
-        "the command that asks for access when you have none), the agents that list or use it and its learnings",
+        "the command that asks for access when you have none) and the agents that list or use it",
         ToolGuideDetail,
     ),
 )

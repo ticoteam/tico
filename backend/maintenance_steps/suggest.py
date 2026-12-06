@@ -1,14 +1,9 @@
-"""Suggest: company skills' remove and promote suggestions from this install's own data (backend/skill_suggestions.py,
-for the Skills page; no consent needed, nothing leaves the install), then guidance fetched from Tico Gateway with
-count-only stats once daily, with explicit install consent."""
+"""Suggest: guidance fetched from Tico Gateway with count-only stats once daily, with explicit install consent."""
 
-import logging
 from datetime import timedelta
 
-from .. import skill_suggestions, suggestions
+from .. import suggestions
 from ..store import H
-
-LOG = logging.getLogger("tico.maintenance")
 
 
 def _result(status, reason, checked=0, found=0, details=None):
@@ -24,20 +19,10 @@ def _result(status, reason, checked=0, found=0, details=None):
 
 
 def run(c, ctx):
-    """c is read only. The skills part writes in its own transaction; fetch and report release all write transactions
-    before HTTP. The result is the Gateway part's, with the skills part's counts added when it made or closed any."""
+    """c is read only. Fetch and report release all write transactions before HTTP."""
     if not ctx["settings"].get("enabled", True):
         return _result("skipped", "Suggest is off")
-    try:
-        skills = skill_suggestions.run(ctx["store"], H.parse_ts(ctx["now"]))
-    except Exception as exc:  # a fault here must not cost the Gateway part its day; it shows in details
-        LOG.exception("skill suggestions failed")
-        skills = {"made": 0, "closed": 0, "error": type(exc).__name__}
-    result = _gateway(c, ctx)
-    if skills["made"] or skills["closed"] or skills.get("error"):
-        result["found"] += skills["made"]
-        result["details"] = {**result["details"], "skills": skills}
-    return result
+    return _gateway(c, ctx)
 
 
 def _gateway(c, ctx):

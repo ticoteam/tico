@@ -6,11 +6,9 @@ Ana owns the company, Ben is an admin, Cara is a member (the base fixture). The 
 """
 
 import importlib.util
-from datetime import datetime, timezone
 from pathlib import Path
 
 from backend import skill_catalog as SC
-from backend import skill_suggestions as SS
 from backend import bot_settings as BS
 from backend.store import H
 from backend.tests.helpers.api import get, restrict  # noqa: F401  (fixture)
@@ -237,15 +235,11 @@ def test_a_shipped_skills_usage_is_the_bots_daily_counts_and_it_is_not_in_direct
     assert detail["source"] == "tico" and detail["totals"]["uses"] == 12
     assert detail["totals"]["by_trigger"] is None and detail["totals"]["people"] is None
     assert [a["id"] for a in detail["actors"]] == [ops]
-    # Asking a bot to submit a skill Tico already ships would be noise: only the other one is suggested.
-    with api.app.state.store.read() as c:
-        found = SS.candidates(c, datetime.now(timezone.utc))
-    assert ("promote", "warranty-lookup") in found and ("promote", SHIPPED) not in found
 
 
 def test_a_bots_own_skill_with_a_shipped_name_stays_its_own(api):
     """Only a bot whose role ships the name used the shipped skill: another bot's skill of that name is its own, not in
-    the directory and one to ask for, as before."""
+    the directory, as before."""
     ops, finance = bot_id(api, "ops"), bot_id(api, "finance")
     with api.app.state.store.transaction() as c:
         BS.update(c, ops, {"template": "support-owner"})
@@ -258,9 +252,6 @@ def test_a_bots_own_skill_with_a_shipped_name_stays_its_own(api):
     assert elsewhere["uses"] == 20 and [b["id"] for b in elsewhere["bots"]] == [finance]
     detail = get(api, f"skills/{SHIPPED}/usage?days=30", "ben-test")
     assert detail["totals"]["uses"] == 3 and [a["id"] for a in detail["actors"]] == [ops]
-    with api.app.state.store.read() as c:
-        found = SS.candidates(c, datetime.now(timezone.utc))
-    assert found[("promote", SHIPPED)]["target_id"] == finance and found[("promote", SHIPPED)]["uses_count"] == 20
 
 
 def test_approving_a_shipped_skill_into_the_directory_keeps_its_last_use(api):

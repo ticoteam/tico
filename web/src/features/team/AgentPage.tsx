@@ -30,7 +30,7 @@ import { CopiesSection, CopyFacts, CopyPick, useCanMakeCopy } from './Copies';
 import { ArchiveDialog, CredentialDialog, WorksForDialog } from './dialogs';
 import { FilesSection } from './Files';
 import { LastRun } from './LastRun';
-import { DecisionsSection, DreamSection } from './Learnings';
+import { DreamSection } from './Learnings';
 import { AddToolDialog, ToolsSection } from './Tools';
 import { AllTasks, EditDialog, Foot, Fold, OwnRow, OwnRows, PickLine, waitsOn } from './parts';
 import {
@@ -48,7 +48,6 @@ import {
   instructionsQuery,
   latestUpdateQuery,
   lastStopQuery,
-  learnedQuery,
   modelsQuery,
   openTasksQuery,
   othersPage,
@@ -453,7 +452,7 @@ const HOW: Record<RuleLine['how'], [IconName, string]> = {
   own: ['rules', 'Its own'],
   outside: ['link', 'From outside'],
 };
-const KIND: Record<HistLine['kind'], [IconName, string]> = { run: ['play', 'Run'], set: ['gear', 'Setting'], learn: ['spark', 'Learned'] };
+const KIND: Record<HistLine['kind'], [IconName, string]> = { run: ['play', 'Run'], set: ['gear', 'Setting'] };
 const HISTORY_ROWS = 40;
 
 /** `pick`: opened at `?tab=model` (the Settings page's link), the model picker over Settings; closing it leaves Settings. */
@@ -468,7 +467,6 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
   const instructions = useQuery(instructionsQuery(slug));
   const rules = useQuery(rulesQuery(slug));
   const runs = useQuery(runsQuery(slug));
-  const learned = useQuery(learnedQuery(slug));
   const changes = useQuery(changesQuery(slug));
   const [editing, setEditing] = useState<'' | 'role' | 'model' | 'users' | 'credential' | 'instructions'>('');
   const newRule = useAction('agents.newRule');
@@ -487,7 +485,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
   const role = row?.description ?? detail.data?.description ?? '';
   const manage = row?.can_manage !== false;
   const users = row?.users ?? [];
-  const history = historyOf(runs.data ?? [], learned.data ?? [], changes.data ?? []);
+  const history = historyOf(runs.data ?? [], changes.data ?? []);
   const lead = (instructions.data?.content ?? '')
     .split(/\n\s*\n/)
     // a heading is the file's own title (often the agent's name): the lines start with what it says
@@ -643,7 +641,6 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               </div>
             ))}
           </Section>
-          <DecisionsSection slug={slug} />
           <Section name="History">
             {history.slice(0, HISTORY_ROWS).map((h) => (
               <HistRow key={h.key} h={h} />
@@ -917,7 +914,6 @@ function HistRow({ h }: { h: HistLine }) {
       </span>
       <span className="row-title">
         {h.title}
-        {h.from && <small className="rule-from">From {h.from}</small>}
         {h.live && (
           <span className="typing">
             <i />
@@ -926,7 +922,7 @@ function HistRow({ h }: { h: HistLine }) {
           </span>
         )}
       </span>
-      <span className="row-pills">{h.bad ? <Pill flag>{h.bad}</Pill> : h.kind === 'learn' ? <Pill>Learned</Pill> : null}</span>
+      <span className="row-pills">{h.bad ? <Pill flag>{h.bad}</Pill> : null}</span>
       <span className="hist-meta">
         <span className="num">{h.dur ?? ''}</span>
         <span className="num">{h.cost ? fmtMoney(h.cost, { cents: true }) : ''}</span>
@@ -934,7 +930,7 @@ function HistRow({ h }: { h: HistLine }) {
       </span>
     </>
   );
-  const cls = ['row hist', h.bad && 'is-bad', h.kind === 'learn' && 'is-learn'].filter(Boolean).join(' ');
+  const cls = ['row hist', h.bad && 'is-bad'].filter(Boolean).join(' ');
   return h.task ? (
     <Link className={cls} href={`/task/${encodeURIComponent(h.task)}`} title={h.title}>
       {cells}

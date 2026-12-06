@@ -38,7 +38,7 @@ def answered(label, model, cost, answers, fallback=None):
 
 def a_week_of_use(api):
     """Support triage: 3 on Jev, 1 on the fallback, 1 failed; a dedupe once, matched to an open item;
-    a night of learnings; a Slack message per bot; a free-text label; and a call from before the week."""
+    a batch of thread ranks; a Slack message per bot; a free-text label; and a call from before the week."""
     kind = lambda value, urgency, spam: {  # noqa: E731
         "spam_or_injection": {"type": "noul", "value": spam, "confidence": 0.8},
         "kind": {"type": "choice", "value": value, "confidence": 0.9},
@@ -86,13 +86,13 @@ def a_week_of_use(api):
     )
     audit(api, "judge.spend", "covered@1", {"label": "covered@1", "model": "jev-1.14", "cost_usd": 0.002})
 
-    # One audit row for a night of learnings, with its calls added up; its spend rows carry the set's own label.
+    # One audit row for a batch, with its calls added up; its spend rows carry the set's own label.
     audit(
         api,
         "judge.call",
-        "learnings-route@run",
+        "thread-rank@1",
         {
-            "label": "learnings-route@run",
+            "label": "thread-rank@1",
             "items": 12,
             "calls": 10,
             "fallbacks": 1,
@@ -101,9 +101,7 @@ def a_week_of_use(api):
             "cost_usd": 0.05,
         },
     )
-    audit(
-        api, "judge.spend", "learnings-route@1", {"label": "learnings-route@1", "model": "jev-1.14", "cost_usd": 0.05}
-    )
+    audit(api, "judge.spend", "thread-rank@1", {"label": "thread-rank@1", "model": "jev-1.14", "cost_usd": 0.05})
 
     # Slack routing keeps no answers, and asks one question per bot.
     audit(
@@ -233,7 +231,7 @@ def test_a_bot_reads_it_through_the_tool(api):
 
 def test_a_named_sets_label_shows_only_a_version_the_set_defines(api):
     """The text after a shipped set's `@` is free text: a route call under a made-up suffix is counted under the set
-    and never named; the set's own version and the nightly learnings run's marker still read back."""
+    and never named; the set's own version still reads back."""
     jev = fake(api)
     first = jev.__call__
     api.app.state.judge = lambda s, q, label=None: {**first(s, q, label), "model": "jev-1.14"}
@@ -244,12 +242,6 @@ def test_a_named_sets_label_shows_only_a_version_the_set_defines(api):
         "support-triage@4155550142",
     ):
         post(api, "decisions", {"state": {"subject": "Invoice"}, "questions": QUESTIONS, "label": label})
-    audit(
-        api,
-        "judge.call",
-        "learnings-route@run",
-        {"label": "learnings-route@run", "items": 2, "calls": 2, "models": {"jev-1.14": 2}, "cost_usd": 0.01},
-    )
     out = get(api, "decisions/readout")
     for private in ("PRIVATE_SENTINEL", "Dana", "divorce", "4155550142"):
         assert private not in json.dumps(out), private
@@ -265,34 +257,7 @@ def test_a_named_sets_label_shows_only_a_version_the_set_defines(api):
             "WHERE action='judge.spend' AND target LIKE 'support-triage@%'"
         ).fetchone()
     assert spent[0] == 4 and support["cost_usd"] == round(spent[1], 6) > 0, "every call's spend counts under the set"
-    assert sets["learnings-route"]["versions"] == ["run"] and sets["learnings-route"]["calls"] == 2
-    assert "support-triage v1: 4 calls" in out["text"] and "learnings-route vrun: 2 calls" in out["text"]
-
-
-def test_a_nightly_learnings_row_spreads_each_calls_answers(api):
-    """The night's one `judge.call` row keeps a list of answers, one per call: each counts, a bot's relevance under
-    (other questions), and anything that is not a call's answers is skipped."""
-    per_call = lambda p: {
-        "learnable": {"type": "noul", "value": p, "confidence": 0.8},  # noqa: E731
-        "rel_ops": {"type": "noul", "value": 0.2, "confidence": 0.6},
-    }
-    audit(
-        api,
-        "judge.call",
-        "learnings-route@run",
-        {
-            "label": "learnings-route@run",
-            "items": 3,
-            "calls": 3,
-            "models": {"jev-1.14": 3},
-            "cost_usd": 0.001,
-            "answers": [per_call(0.9), per_call(0.95), per_call(0.1), "x"],
-        },
-    )
-    out = get(api, "decisions/readout")
-    (row,) = [r for r in out["sets"] if r["set"] == "learnings-route"]
-    assert row["answers"] == {"(other questions)": {"under 0.3": 3}, "learnable": {"0.7 and over": 2, "under 0.3": 1}}
-    assert "learnable: 0.7 and over 2, under 0.3 1" in out["text"] and "not kept" not in out["text"]
+    assert "support-triage v1: 4 calls" in out["text"]
 
 
 def test_a_tico_decide_answer_from_the_gateway_counts_as_a_decision_model(api):
@@ -317,12 +282,12 @@ def test_a_tico_decide_answer_from_the_gateway_counts_as_a_decision_model(api):
     audit(
         api,
         "judge.call",
-        "learnings-route@1",
-        {"label": "learnings-route@1", "calls": 3, "models": {"tico-classify-1.0": 2, "gpt-6.2-sol": 1}},
+        "thread-rank@1",
+        {"label": "thread-rank@1", "calls": 3, "models": {"tico-classify-1.0": 2, "gpt-6.2-sol": 1}},
     )
     sets = {row["set"]: row for row in get(api, "decisions/readout")["sets"]}
     assert (sets["support-triage"]["decision_model"], sets["support-triage"]["fallback"]) == (2, 1)
-    assert (sets["learnings-route"]["jev"], sets["learnings-route"]["fallback"]) == (2, 1)
+    assert (sets["thread-rank"]["jev"], sets["thread-rank"]["fallback"]) == (2, 1)
 
 
 def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_as_jev(api):
@@ -347,9 +312,9 @@ def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_
     audit(
         api,
         "judge.call",
-        "learnings-route@1",
+        "thread-rank@1",
         {
-            "label": "learnings-route@1",
+            "label": "thread-rank@1",
             "calls": 4,
             "models": {"tico-decide-high-1.0": 2, "tico-decide-1.0": 1, "gpt-6.2-sol": 1},
         },
@@ -364,7 +329,7 @@ def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_
         0,
         {"Decide High": 1, "Decide Medium": 1},
     )
-    assert (sets["learnings-route"]["jev"], sets["learnings-route"]["fallback"], sets["learnings-route"]["tiers"]) == (
+    assert (sets["thread-rank"]["jev"], sets["thread-rank"]["fallback"], sets["thread-rank"]["tiers"]) == (
         1,
         1,
         {"Decide High": 2},

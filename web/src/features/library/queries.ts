@@ -789,7 +789,7 @@ const guideChanged = () =>
   ]);
 
 /** A guide written or changed (any teammate may): shown once the server agrees, then the tool (its answer has no
-    access, users or learnings: the page reads them again), the list and the agents' Tools read again. */
+    access or users: the page reads them again), the list and the agents' Tools read again. */
 export const saveToolGuide = (slug: string, change: ToolGuideChange) =>
   write<ToolGuideSaved>({
     key: ['tools', 'guide', slug],

@@ -91,14 +91,13 @@ describe('team model', () => {
     expect(startOfWeek(now).getDay()).toBe(1);
   });
 
-  it('merges runs, changes and what it learned, newest first, a stopped run marked', () => {
+  it('merges runs and changes, newest first, a stopped run marked', () => {
     const h = historyOf(
       [{ id: 'r1', issue: '42', finished_at: '2026-11-19T10:00:00Z', outcome: 'failed', duration_s: 480 }],
-      [{ sha: 'a', subject: 'Prefers short replies', when: '2026-11-19T11:00:00Z' }],
       [{ id: 'c1', field: 'model', created_at: '2026-11-19T09:00:00Z' }],
     );
-    expect(h.map((x) => x.title)).toEqual(['Prefers short replies', 'Task 42', 'Model changed']);
-    expect(h[1]).toMatchObject({ bad: 'Stopped', dur: '8m', task: '42' });
+    expect(h.map((x) => x.title)).toEqual(['Task 42', 'Model changed']);
+    expect(h[0]).toMatchObject({ bad: 'Stopped', dur: '8m', task: '42' });
   });
 
   it('says how a computer is doing in short facts', () => {

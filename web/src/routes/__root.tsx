@@ -33,6 +33,7 @@ import { useFileOpen } from '@/features/library/routing';
 import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
 import { SUPPORT_CHAT, supportUnreadQuery } from '@/features/support/routing';
+import { improvePendingQuery } from '@/features/improve/routing';
 import { TaskModal } from '@/features/task/exports';
 import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive, useForYouCount } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
@@ -580,6 +581,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
   // the Inbox's main list, as its page counts it ("99+" past the cap): a count alone, no sender or subject
   const { data: inbox } = useQuery({ ...inboxCountQuery, enabled: badgesEnabled, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) });
+  const { data: improving } = useQuery({ ...improvePendingQuery, enabled: badgesEnabled });
   const companies = useCompanies();
   const [calling, setCalling] = useState(false);
   const [messaging, setMessaging] = useState(false);
@@ -599,7 +601,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // the Features pipeline read as horizons: only a company that has one gets the line
             ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
           ]}
-          counts={{ inbox, flow: some(flow), support: some(support) }}
+          counts={{ inbox, flow: some(flow), support: some(support), improve: some(improving) }}
           // a module the company runs off has no page in the menu (Company › Finance)
           can={pageShown(modulesOff(config))}
           threads={

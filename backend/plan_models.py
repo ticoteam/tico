@@ -38,7 +38,9 @@ PLAN_OF_RUNTIME = {"claude": CLAUDE, "codex": CHATGPT}
 
 HEAVY, REVIEWER_2, LIGHT, ASSISTANT = "heavy", "reviewer-2", "light", "assistant"
 # Routine built-ins: little judgment per turn, many turns.
-LIGHT_TEMPLATES = frozenset(("librarian", "rules-owner", "updates-owner", "automations-owner", "finance-owner"))
+LIGHT_TEMPLATES = frozenset(
+    ("librarian", "rules-owner", "updates-owner", "automations-owner", "finance-owner", "loop-agent")
+)
 ASSISTANT_TEMPLATE = "assistant"
 
 # role -> {plans connected: (model, effort)} for the bot's own turns. Heavy is every role not named: every Feature Owner

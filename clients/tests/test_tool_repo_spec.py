@@ -35,7 +35,6 @@ _PAGE = {
     "declared_as": "- service: posthog\n",
     "body": "Read events.\n",
     "queries": [_QUERY, {"id": "churn", "title": "Churn", "sql": "select 2"}],
-    "learnings": [{"created_at": "2026-11-01T00:00:00Z", "actor": "ana", "text": "use EU host"}],
 }
 
 
@@ -63,7 +62,7 @@ def test_tool_show_prints_the_page(monkeypatch):
     _answers(monkeypatch)
     out = run_line(["tool", "show", "posthog"], monkeypatch)["stdout"]
     assert out.startswith("# PostHog (posthog, api, writes: no, owner: ops)")
-    assert "  2026-11-01  ana: use EU host" in out and "## Queries (2;" in out
+    assert "## Queries (2;" in out and "Learnings" not in out
 
 
 def test_tool_show_lists_an_mcp_tools_only_reads_marks_with_who_marked_them(monkeypatch):

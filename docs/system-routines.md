@@ -1,6 +1,6 @@
 # System routines
 
-System routines are the jobs Tico runs on its own, such as Goal asks and the Books check. They appear in one list, separate from bot routines, which are [Automations](routines.md) now. Learn runs in [Maintenance](maintenance.md), with its switch and schedule there; its nightly timer and read-only Automations mirror are retired.
+System routines are the jobs Tico runs on its own, such as Goal asks and the Books check. They appear in one list, separate from bot routines, which are [Automations](routines.md) now. The daily [Improve](improve.md) pass runs in [Maintenance](maintenance.md), with its switch and schedule there.
 
 Open **Automations → System jobs** (`#/automations/system-jobs`), a built-in row beside Maintenance; old `#/settings/system`, `#/settings/rules` and `#/settings/routines` links land there too. The same jobs also show read-only on the Automations page. Everyone who can open Automations sees the flat list of built-in jobs, without group headings.
 
@@ -51,9 +51,7 @@ Times use company time (Pacific). Leave the time field or press Enter to save it
 
 **Run now** appears only on the scheduled built-ins in the permissions table. Switch the job on first. It runs through the same checks and caps as its scheduled run, then shows the result on the row. A job asking Decide shows **Running…** while it works. **Start fresh when the topic changes** has no **Run now** button.
 
-The retired `learnings` Run now endpoint starts Maintenance's Learn step and returns `{run, started}`. Learn is off by default; its switch stays in effect for Run now.
-
-**Auto dream** is not a System routine. It is Maintenance's Dream step, once a day, for up to "Most bots per run" bots (three by default). Its switch and "Most bots per run" are in Automations › Maintenance. See [Learnings](learnings.md#dream).
+A person starts a bot's Dream from its page; nothing starts one on a schedule. See [Memory and Dream](learnings.md#dream).
 
 ## Which AI answered
 

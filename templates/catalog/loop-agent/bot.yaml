@@ -1,0 +1,14 @@
+name: loop-agent                 # the slug: it matches the repository bot-loop-agent and the label owner:loop-agent
+display_name: "Loop Agent"
+labels: [owner:loop-agent]
+reads: []                        # other bot repositories this one may clone read-only
+
+# Each task is one scope's daily digest, judged on its own: no session carries over to the next task and no memory/ is
+# read or kept (backend/hubdb.py stateless, STATELESS_BY_TEMPLATE). What it learned is what a person accepted.
+stateless: true
+
+# No routines and no watchers: Maintenance's Improve step files its tasks (backend/maintenance_steps/improve.py).
+routines: []
+
+# It reads only its task and writes proposals through `tico improve propose`; it has no credential and sends nothing.
+tools: []

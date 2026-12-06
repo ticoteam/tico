@@ -47,7 +47,7 @@ LIMITS = {"owner": (5000, 20.0), "human": (500, 5.0), "bot": (500, 5.0)}
 ANSWER_BYTES = 16 << 20
 FETCH_ROWS = 100  # rows read and converted at a time
 # Readable as they are, by everyone: nothing personal, nothing secret, plus the schema.
-OPEN = {"rate_limits", "service_health", "learnings", "sqlite_master"}
+OPEN = {"rate_limits", "service_health", "sqlite_master"}
 # A message's own read rule (guarded), as a view of the unfiltered messages that no caller reads by name: the views of
 # the tables read it, `messages` among them with the timeline's cut (a person's timeline shows only messages with a seq).
 READABLE_MESSAGES = "readable_messages"

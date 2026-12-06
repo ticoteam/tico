@@ -72,6 +72,8 @@ TAGS = {
     "one permission rule for UI, CLI and MCP.",
     'Roadmaps': "The Roadmap's ranked Product tasks and internal requesters (docs/roadmaps.md).",
     'Support': 'Reports to Tico support (docs/support.md).',
+    'Improve': "Improve (docs/improve.md): the changes the Loop Agent and the daily pre-pass propose for the company and each "
+    "shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path.",
     'Rules': "Org rules: what teammates follow (internal) and what someone outside requires (external), with their "
     "due dates and sources.",
     'Risk': "Risks: tags of kind risk that any task can carry, the matter facts and key dates of each tagged task, and the rules and "

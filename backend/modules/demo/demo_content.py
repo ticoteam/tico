@@ -1860,7 +1860,7 @@ TASKS = [
         "",
         None,
     ),
-    # The refund items the Learnings nights cite (automations_learnings.py): both began before their nights.
+    # Two refund items from before the demo's week: one done, one waiting on Ana's refund limit.
     (
         "tag-refunds",
         "Tag last week's refund requests by reason",

@@ -2568,7 +2568,6 @@ describe('the tools registry', () => {
     updated_at: null,
     access: [],
     used_by: [],
-    learnings: [],
   });
   /** Tools as the app has it: the page follows the address. */
   function live(path: string) {
@@ -2622,7 +2621,6 @@ describe('the tools registry', () => {
       updated_at: null,
       access: [],
       used_by: [{ id: 'b1', name: 'Clerk', listed: true, note: 'Triage', uses: 4, last_used_at: null }],
-      learnings: [{ id: 'l1', actor: 'bot:b1', text: 'The rate limit is low.', created_at: '2026-11-20T09:00:00Z' }],
     };
     let saved = guide; // the server keeps what was written: a re-read after the write answers it
     const sent = serve((url, method) =>
@@ -2642,7 +2640,6 @@ describe('the tools registry', () => {
     expect(await within(vendor).findByRole('region', { name: /^Raygun API/ })).toBeTruthy(); // its access, as before
     const used = within(vendor).getByRole('region', { name: /^Used by/ });
     expect(within(used).getByText('Clerk').closest('a')?.getAttribute('href')).toBe('/team/b1');
-    expect(within(within(vendor).getByRole('region', { name: /^Learnings/ })).getByText('The rate limit is low.')).toBeTruthy();
     const guidance = within(vendor).getByRole('region', { name: /^Company guidance/ });
     fireEvent.click(within(guidance).getByRole('button', { name: 'Edit guidance' }));
     fireEvent.change(within(guidance).getByRole('textbox', { name: 'Guidance' }), { target: { value: 'Ask first' } });

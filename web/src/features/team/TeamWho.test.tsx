@@ -517,19 +517,15 @@ describe("An agent's Settings", () => {
     expect(sent).toEqual([]);
   });
 
-  it('lists its runs and what it learned in one History, newest first @s618 @s638', async () => {
+  it('lists its runs in its History @s618 @s638', async () => {
     serve((url) => {
       if (url.includes('/api/runs')) return ok([{ id: 'run1', issue: '12', state: 'done', outcome: 'success', finished_at: '2026-11-17T10:00:00Z' }]);
-      if (url.includes('/bots/ana/memory')) return ok({ updates: [{ sha: 'a1', subject: 'Prefers short subject lines', when: '2026-11-18T10:00:00Z' }] });
       return undefined;
     });
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     const history = await screen.findByRole('region', { name: 'History' });
-    const learned = await within(history).findByText('Prefers short subject lines');
-    expect(within(learned.closest('.row')! as HTMLElement).getByText('Learned')).toBeTruthy();
-    const ran = within(history).getByText('Task 12');
+    const ran = await within(history).findByText('Task 12');
     expect(ran.closest('a')?.getAttribute('href')).toBe('/task/12');
-    expect(learned.compareDocumentPosition(ran) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('changes who it works for @s717', async () => {

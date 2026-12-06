@@ -268,6 +268,10 @@ def _configure_app(
     api_routing.include(app, account_routes.session_router)
     org_routes.wire(app, settings_admin=settings_admin)
     api_routing.include(app, org_routes.router)
+    from . import improve
+
+    improve.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, improve.router)
 
     people_routes.wire(
         app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
@@ -2690,10 +2694,10 @@ def _install_features(
 
     integrations.wire(app, store)
     api_routing.include(app, integrations.router)
-    from . import memory_history
-    from .memory_history import MAX_REPORT_BYTES
+    from . import memory_report
+    from .memory_report import MAX_REPORT_BYTES
 
-    api_routing.include(app, memory_history.router)
+    api_routing.include(app, memory_report.router)  # a no-op kept for v0.6.0 runners
     from . import template_refresh
 
     api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
@@ -2701,9 +2705,6 @@ def _install_features(
 
     dream.wire(app, task_create, cap_before_preflight)
     api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
-    from . import learnings
-
-    api_routing.include(app, learnings.router)
     from . import learned
 
     api_routing.include(app, learned.router)
@@ -2824,14 +2825,10 @@ def _install_features(
 
     bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
     api_routing.include(app, bot_copy.router)
-    # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
-    # `skills/suggestions` are not skill names.
+    # Usage reads first: `skills/usage`, `skills/installed` and `skills/install-targets` are not skill names.
     from . import skill_usage
 
     api_routing.include(app, skill_usage.router)
-    from . import skill_suggestions
-
-    api_routing.include(app, skill_suggestions.router)
     from . import skills
 
     api_routing.include(app, skills.router)

@@ -94,5 +94,4 @@ type it, and an error never shows it.
 
 ## Learnings
 
-What bots and people learn about this integration is added with `tico tool learn mongodb "..."` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this integration is folded into this page by a person. The page is the rule.

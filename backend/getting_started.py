@@ -135,7 +135,7 @@ def _saved_provider(c, *, allow_keys):
 
 def built_in(settings):
     """The bots every install starts with: the four a person talks to, the General Manager (docs/general-manager.md), the
-    Finance Owner (docs/bookkeeper.md), the Design Owner, the Updates, Automations and Tools Owners, and the Rules Owner, which
+    Finance Owner (docs/bookkeeper.md), the Design Owner, the Updates, Automations and Tools Owners, the Loop Agent, and the Rules Owner, which
     onboarding.ensure_counsel adds once a computer enrolls. The Rules Owner is built in, so it is not one of the company's own
     bots (own_bots)."""
     return {
@@ -150,6 +150,7 @@ def built_in(settings):
         "updates-owner",
         "automations-owner",
         H.TOOLS_OWNER,
+        H.LOOP_AGENT,
     }
 
 

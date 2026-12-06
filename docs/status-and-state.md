@@ -547,7 +547,7 @@ Without a CHECK (values are whatever the code writes):
   `worktree_waits.state`, `check_waits.state`, `calendar_actions.status`, `listening_items.status`, `support_tickets.status`,
   `runner_versions.update_state`, `runner_harness_actions.state`, `update_queue.state`,
   `mail_items.state`, `mail_items.status`, `market_*.status`, `inbound_inboxes.state`, `bills_inbound.state`,
-  `learning_runs.status`, `lens_runs.status`, `listening_sources.status`, `flight_slow.status`, `redesign_migrations.state`,
+  `lens_runs.status`, `listening_sources.status`, `flight_slow.status`, `redesign_migrations.state`,
   `task_trash.status`, `assistant_actions.status`, `automation_mail_actions.state`, `ask_ingest_items.outcome`,
   `batches.state`, `attempts.outcome`, `schedule_occurrences.outcome`, `stale_suggestions.verdict`,
   `trigger_bodies.outcome`, `trigger_deliveries.outcome`, `webhook_attempts.status`, `org_rule_holds.reviewer`, `kpis.stage`
