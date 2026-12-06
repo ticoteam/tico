@@ -19,6 +19,7 @@ import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
+import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadDock, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
 
@@ -38,7 +39,9 @@ let loadedChatModule: TicoChatModule | null = null;
    page's first-visit intro is one more of Tico's messages (Intro.tsx useIntroLines).
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
-   life. */
+   life.
+   Beside Main, the person's other threads with Tico (./threads): on a computer a dock at the sheet's left edge picks
+   which one shows; on a phone a sheet of them comes up from the head's title or Tico's mark on the bar. */
 export function TicoSheet() {
   const power = useTicoPower();
   const room = useQuery(ticoRoomQuery);
@@ -108,78 +111,113 @@ export function TicoSheet() {
     if (wasOwed.current && !owed && wentLive(setupLines)) tuck?.();
     wasOwed.current = owed;
   }, [owed, setupLines, tuck]);
+  // which of the person's threads with Tico shows: Main (the room) unless another is picked
+  const threads = useQuery({ ...asstThreadsQuery(false), enabled: chatting });
+  const [open, setOpen] = useOpenThread();
+  const [picks] = useIconPicks();
+  const sheetUp = useThreadSheet();
+  // the card put down takes the sheet of threads with it
+  useEffect(() => {
+    if (!shown) setThreadSheet(false);
+  }, [shown]);
+  const list = threads.data ?? [];
+  const pick = shownThread(threads.data, open);
+  const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
+  const chatId = pick === NEW ? null : (pick ?? room.data);
+  const onMain = pick === null;
+  const docked = !phone && shown && chatting;
+  const title = pick === NEW ? 'New thread' : (thread?.title ?? 'Tico');
+  const titleEl =
+    phone && chatting ? (
+      <ThreadMenu t={thread}>
+        <button type="button" className="th-title" onClick={() => setThreadSheet(true)}>
+          {title}
+        </button>
+      </ThreadMenu>
+    ) : (
+      <ThreadMenu t={thread}>
+        <span className="th-title">{title}</span>
+      </ThreadMenu>
+    );
   const visibilityLabel = chatting
     ? (power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT))
     : null;
   return (
-    <Sheet kind="tico" label="Tico">
-      <SheetHead
-        kind="tico"
-        title="Tico"
-        sub={visibilityLabel ? <VisibilityChip label={visibilityLabel} tainted={Boolean(power?.personal_tainted)} /> : undefined}
-        lead={phone ? undefined : <Dot size={TICO_MARK} />}
-        status={
-          chatting && me && shown && chatMod ? (
-            <chatMod.AskStrip me={me} room={room.data} />
-          ) : undefined
-        }
-      >
-        {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
-      </SheetHead>
-      {owed ? (
-        <Suspense fallback={<MessageBones label="Loading setup" />}>
-          <SetupChat />
-        </Suspense>
-      ) : power?.available === false ? (
-        <TicoOff canTurnOn={power.can_turn_on} />
-      ) : room.data && !opened ? (
-        <TicoDot id={room.data} />
-      ) : room.data && chatMod ? (
-        // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not
-        <chatMod.TicoChat room={room.data} from={fromPage(pageAt(path ?? '/', search))} extra={extra.length ? extra : undefined} feed={feed.lines} />
-      ) : room.data && chatFailed ? (
-        <>
+    <Sheet kind="tico" label="Tico" className={docked ? 'has-dock' : undefined}>
+      {docked && <ThreadDock list={list} shown={pick} onOpen={setOpen} />}
+      <div className="th-col">
+        <SheetHead
+          kind="tico"
+          title={titleEl}
+          sub={visibilityLabel ? <VisibilityChip label={visibilityLabel} tainted={Boolean(power?.personal_tainted)} /> : undefined}
+          lead={thread ? <ThreadTile icon={iconOf(thread, picks)} size={phone ? 26 : TICO_MARK} /> : phone ? undefined : <Dot size={TICO_MARK} />}
+          status={
+            chatting && me && shown && chatMod ? (
+              <chatMod.AskStrip me={me} room={room.data} />
+            ) : undefined
+          }
+        >
+          {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
+        </SheetHead>
+        {owed ? (
+          <Suspense fallback={<MessageBones label="Loading setup" />}>
+            <SetupChat />
+          </Suspense>
+        ) : power?.available === false ? (
+          <TicoOff canTurnOn={power.can_turn_on} />
+        ) : room.data && !opened ? (
           <TicoDot id={room.data} />
-          <div className="chat-body">
-            <div className="empty">
-              <span aria-hidden="true">
-                <Fault label="Could not load Tico" size={16} />
-              </span>
-              <p>Could not load Tico</p>
-              <div className="q-row">
-                <Button onClick={retryChat}>Try again</Button>
+        ) : room.data && chatMod && pick === NEW ? (
+          <chatMod.NewThread from={fromPage(pageAt(path ?? '/', search))} onStarted={setOpen} />
+        ) : room.data && chatMod && chatId ? (
+          // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not.
+          // Main carries the day's feed, the setup's lines and the page intros; another thread is its messages alone.
+          <chatMod.TicoChat key={chatId} room={chatId} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
+        ) : room.data && chatFailed ? (
+          <>
+            <TicoDot id={room.data} />
+            <div className="chat-body">
+              <div className="empty">
+                <span aria-hidden="true">
+                  <Fault label="Could not load Tico" size={16} />
+                </span>
+                <p>Could not load Tico</p>
+                <div className="q-row">
+                  <Button onClick={retryChat}>Try again</Button>
+                </div>
               </div>
             </div>
+          </>
+        ) : room.data ? (
+          <>
+            <TicoDot id={room.data} />
+            <MessageBones label="Loading Tico" />
+          </>
+        ) : fault ? (
+          // The grey fault and why, then the one way out (the kit's empty-state row).
+          <div className="chat-body">
+            <div className="empty">
+              {/* the line says it: the mark is drawn only */}
+              <span aria-hidden="true">
+                <Fault label={fault} size={16} />
+              </span>
+              <p>{fault}</p>
+              {stuck && (
+                <div className="q-row">
+                  <Button onClick={retry}>Try again</Button>
+                </div>
+              )}
+            </div>
           </div>
-        </>
-      ) : room.data ? (
-        <>
-          <TicoDot id={room.data} />
+        ) : room.data === null ? (
+          <div className="chat-body">
+            <Fault label="Tico has no chat yet" />
+          </div>
+        ) : (
           <MessageBones label="Loading Tico" />
-        </>
-      ) : fault ? (
-        // The grey fault and why, then the one way out (the kit's empty-state row).
-        <div className="chat-body">
-          <div className="empty">
-            {/* the line says it: the mark is drawn only */}
-            <span aria-hidden="true">
-              <Fault label={fault} size={16} />
-            </span>
-            <p>{fault}</p>
-            {stuck && (
-              <div className="q-row">
-                <Button onClick={retry}>Try again</Button>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : room.data === null ? (
-        <div className="chat-body">
-          <Fault label="Tico has no chat yet" />
-        </div>
-      ) : (
-        <MessageBones label="Loading Tico" />
-      )}
+        )}
+      </div>
+      {phone && chatting && <ThreadSheet up={sheetUp && shown} list={list} shown={pick} onOpen={setOpen} onPage={() => phone.tuck()} />}
     </Sheet>
   );
 }
