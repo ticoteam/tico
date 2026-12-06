@@ -46,7 +46,7 @@ export interface BoardColumnProps {
   target?: string;
   /** "12 more", under the cards a column shows. */
   more?: ReactNode;
-  /** The head's "⋯", at its right. */
+  /** The head's "⋯", at its right edge. */
   menu?: ReactNode;
   /** In the name's place while it is being edited (Rename). */
   editing?: ReactNode;
@@ -70,6 +70,7 @@ export function BoardColumn({ name, count, waits, folded = false, onToggle, targ
             </>
           ))}
         </h2>
+        {!folded && <span className="col-gap" aria-hidden="true" />}
         {waits}
         {menu}
       </header>

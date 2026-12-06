@@ -22,7 +22,6 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Panel } from '@/kit/Panel';
 import { useCards } from '@/kit/Popover';
 import { Select, type SelectOption } from '@/kit/Select';
-import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -777,6 +776,18 @@ function PipelineEditorPanel({
 
 /* ================================================================ Edit Stage SidePanel */
 
+type SkipMode = 'never' | 'when' | 'always';
+
+/** Where a task goes next, as a quiet pill beside a block's heading. */
+function StageTo({ name }: { name: string }) {
+  return (
+    <span className="sp-to">
+      <Icon name="arrow" />
+      <span>{name}</span>
+    </span>
+  );
+}
+
 interface StageEditState {
   name: string;
   owner: string | null;
@@ -1138,7 +1149,7 @@ function StageEditorPanel({
   };
 
   const posLabel = shown?.side
-    ? 'Off main flow'
+    ? 'Always skipped'
     : mainIndex >= 0
       ? `Stage ${mainIndex + 1} of ${mainStages.length}`
       : 'Stage';
@@ -1148,11 +1159,15 @@ function StageEditorPanel({
   const keepsLinked = (x: Req) => !!filing && str(x.kind) === 'linked_done' && linkedCount === 1;
   const skipSet = !blocked && !!effectiveSkip.trim();
 
-  const exitTitle = shown?.side
-    ? 'Returns when…'
-    : isLast
-      ? `${doneName} when…`
-      : `Goes to ${nextName} when…`;
+  const exitTitle = shown?.side ? 'Goes back when…' : isLast ? 'Done when…' : 'Move on when…';
+  // the heading already says Done on the last stage, unless the pipeline names its done stage otherwise
+  const exitTo = shown?.side || (isLast && doneName === 'Done') ? undefined : nextName;
+  const skipping: SkipMode = shown?.side ? 'always' : !blocked && shown?.skipOn ? 'when' : 'never';
+  const setSkipping = (mode: SkipMode) => {
+    if (!shown) return;
+    if (mode === 'always') change({ side: true, owner: shown.owner === 'pick' ? null : shown.owner, skipOn: false });
+    else change({ side: false, skipOn: mode === 'when' });
+  };
 
   const unsavedGates =
     !!savedStage &&
@@ -1320,35 +1335,19 @@ function StageEditorPanel({
 
           {!isFirst && (
             <div className="sp-tgrp">
-              <div className="sp-trow">
-                <span>Off main flow</span>
-                <Switch
-                  label="Off main flow"
-                  labelHidden
-                  checked={shown.side}
-                  disabled={locked}
-                  onCheckedChange={(side) =>
-                    change(side ? { side, owner: shown.owner === 'pick' ? null : shown.owner, skipOn: false } : { side })
-                  }
-                />
-              </div>
-              {shown.side && <p className="sp-tnote">Moved here by hand; returns to its previous stage when done.</p>}
-            </div>
-          )}
-
-          {!isFirst && !shown.side && (
-            <div className="sp-tgrp">
-              <div className={blocked ? 'sp-trow is-dis' : 'sp-trow'}>
-                <span>Allow skipping</span>
-                <Switch
-                  label="Allow skipping"
-                  labelHidden
-                  checked={!blocked && shown.skipOn}
-                  disabled={locked || !!blocked}
-                  onCheckedChange={(skipOn) => change({ skipOn })}
-                />
-              </div>
-              {blocked && (
+              <Select<SkipMode>
+                label="Skipping"
+                options={[
+                  { value: 'never', label: 'Never skip' },
+                  { value: 'when', label: 'Skip when…', disabled: !!blocked },
+                  { value: 'always', label: 'Always skip' },
+                ]}
+                value={skipping}
+                onValueChange={setSkipping}
+                disabled={locked}
+              />
+              {shown.side && <p className="sp-tnote">Tasks only come here by hand and go back where they came from.</p>}
+              {!shown.side && blocked && (
                 <>
                   <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
                     {blocked}
@@ -1366,13 +1365,14 @@ function StageEditorPanel({
                   )}
                 </>
               )}
-              {!blocked && shown.skipOn && (
+              {skipping === 'when' && (
                 <div className="sp-blk sp-skip-blk">
                   <header className="sp-blk-h">
-                    <h4>Skip to {nextName} when…</h4>
+                    <h4>Skip when…</h4>
+                    {nextName && <StageTo name={nextName} />}
                   </header>
                   <Field
-                    label={`Skip to ${nextName} when…`}
+                    label="Skip when…"
                     labelHidden
                     area
                     value={shown.skip.text}
@@ -1381,10 +1381,10 @@ function StageEditorPanel({
                       shown.skip.text.length > RULE_TEXT_MAX
                         ? TOO_LONG
                         : skipMissingRequired
-                          ? 'Required while on'
+                          ? 'Say when a task can skip'
                           : undefined
                     }
-                    placeholder={`Required: describe when a task can go straight to ${nextName}…`}
+                    placeholder="When can a task skip this stage?"
                     disabled={locked}
                     onValueChange={setSkipText}
                   />
@@ -1430,6 +1430,7 @@ function StageEditorPanel({
           <section className="sp-blk">
             <header className="sp-blk-h">
               <h4>{exitTitle}</h4>
+              {exitTo && <StageTo name={exitTo} />}
             </header>
             <Field
               label="Ready to leave when…"
@@ -1521,7 +1522,7 @@ function StageEditorPanel({
                         : g.key === 'file' && !pipes.some((x) => x.id !== pipeline)
                           ? 'No other pipeline to file into'
                           : skipSet
-                            ? 'Clear Skip to next when first'
+                            ? 'Clear the skip rule first'
                             : '';
                     return <MenuItem key={g.key} label={g.label} sub={why || g.sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
                   })}

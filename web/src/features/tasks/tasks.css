@@ -115,10 +115,12 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-gline>.sp-lab{font-size:var(--t-sm);color:var(--muted);margin-right:var(--s-0)}
 .sp-file-select{min-width:140px}
 .sp-tgrp{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr)}
-.sp-trow{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);min-height:28px;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
-.sp-trow.is-dis{color:var(--muted)}
 .sp-tnote{margin:calc(var(--s-0) * -1) 0 0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
 .sp-skip-blk{margin-top:var(--s-0)}
+/* where a block sends the task, beside its heading: a quiet pill, so the stage name does not read as part of the sentence */
+.sp-to{display:inline-flex;align-items:center;gap:var(--s-1);min-width:0;max-width:100%;padding:var(--s-0) var(--s-2);border-radius:var(--r-pill);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong)}
+.sp-to>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sp-to>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sp-confirm{margin:var(--s-3) var(--s-4) 0;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);display:grid;gap:var(--s-2h);font-size:var(--t-sm)}
 .sp-confirm p{margin:0}
 .sp-confirm-acts{display:flex;gap:var(--s-2);justify-content:flex-end}
