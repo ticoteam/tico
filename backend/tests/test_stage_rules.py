@@ -6,6 +6,8 @@ suggestion. Owner on the team's tests are with the Engineering preset's (test_pr
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
 
+import importlib
+
 import pytest
 
 from backend import judge
@@ -15,6 +17,8 @@ from backend.hubdb import Refused
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import post  # noqa: F401  (api is a fixture)
+from backend.tests.helpers.stuck import ASK as STUCK_ASK
+from backend.tests.helpers.stuck import stuck_check
 from backend.tests.helpers.tasks_board import bot_token
 
 ANA = X.ANA
@@ -65,10 +69,12 @@ def _stored(c, rule_id, event, cond="{}", then="block", jev="", timer="{}"):
 
 
 def test_the_retired_defaults_are_never_made(c):
-    """Snooze only for a real wait and Quiet bot tasks are not defaults any more: a start makes neither."""
+    """Snooze only for a real wait, Quiet bot tasks and the company-wide Stuck check are not defaults any more: a start
+    makes none of them, so a new company has no stall rule until a stage gets one."""
     assert SR.ensure_defaults(c) == []
-    assert SR.get(c, "sr_real_wait") is None and SR.get(c, "sr_quiet_bot_tasks") is None
-    assert {r["id"] for r in SR.DEFAULTS} == {SR.OWNER_ON_TEAM, SR.SUPPORT_WAITS, SR.URGENT_SUPPORT, SR.STUCK_CHECK}
+    for retired in ("sr_real_wait", "sr_quiet_bot_tasks", SR.STUCK_CHECK):
+        assert SR.get(c, retired) is None
+    assert {r["id"] for r in SR.DEFAULTS} == {SR.OWNER_ON_TEAM, SR.SUPPORT_WAITS, SR.URGENT_SUPPORT}
 
 
 def test_a_rule_with_a_decision_model_question_never_acts_and_a_bots_snooze_asks_no_model(c, model_calls):
@@ -344,3 +350,53 @@ def test_a_saved_rule_with_a_condition_nothing_reads_is_not_acting_and_never_hol
     assert SR.matches(c, SR.get(c, "sr_sent_back_timer"), row) == (False, "")
     # A person takes the condition out and the rule acts again.
     assert SR.edit(c, ANA, "sr_turn", {"cond": {}})["not_acting"] == ""
+
+
+def test_the_upgrade_gives_each_stage_a_bot_works_its_own_stuck_check_and_retires_the_companys(c):
+    """The company-wide Stuck check a company has in force moves onto each live work stage whose owner is not a person,
+    unchanged, so no stall goes unwatched; a person's stage gets none, and the company rule is retired for good."""
+    migration = importlib.import_module("backend.migrations.20261206070529_stuck_check_per_stage")
+    eng = X.pipeline(
+        c,
+        "eng",
+        "Engineering",
+        stages=(
+            {"name": "Build", "owner": "bot:ops"},
+            {"name": "QA", "owner": "assignee"},
+            {"name": "Sign off", "owner": ANA},
+        ),
+    )
+    gone = X.pipeline(c, "old", "Old", stages=({"name": "Spec", "owner": "bot:ops"},))
+    c.execute("UPDATE pipelines SET retired_at=? WHERE id='old'", (H.now(),))
+    stuck_check(c)
+    # a company's own change to it moves with it
+    c.execute("UPDATE stage_rules SET timer=? WHERE id=?", ('{"kind": "quiet", "hours": 3}', SR.STUCK_CHECK))
+
+    migration.up(c)
+    build, qa, sign_off = (eng["stages"][n] for n in ("Build", "QA", "Sign off"))
+    looked = (SR.get(c, f"sr_stall_{s}") for s in (build, qa, sign_off, gone["stages"]["Spec"]))
+    made = {r["id"]: r for r in looked if r}
+    assert set(made) == {f"sr_stall_{build}", f"sr_stall_{qa}"}
+    for stage, rule in ((build, made[f"sr_stall_{build}"]), (qa, made[f"sr_stall_{qa}"])):
+        assert (rule["pipeline_id"], rule["stages"], rule["scope"]) == ("eng", [stage], "stage")
+        assert rule["retired_at"] is None and rule["status"] == "active"
+        assert (rule["timer"], rule["cond"], rule["ask"], rule["do"]) == (
+            {"kind": "quiet", "hours": 3},
+            {"turn": "bot"},
+            STUCK_ASK,
+            "wake_owner",
+        )
+    assert SR.get(c, SR.STUCK_CHECK)["retired_at"]
+    # Again, nothing changes; and a stage's copy is its own to edit or remove.
+    migration.up(c)
+    assert SR.get(c, f"sr_stall_{build}")["revision"] == 1
+    assert SR.retire(c, ANA, f"sr_stall_{qa}")["retired_at"]
+
+
+def test_the_upgrade_makes_no_stuck_check_where_the_company_had_retired_its_own(c):
+    migration = importlib.import_module("backend.migrations.20261206070529_stuck_check_per_stage")
+    eng = X.pipeline(c, "eng", "Engineering", stages=({"name": "Build", "owner": "bot:ops"},))
+    stuck_check(c)
+    SR.retire(c, ANA, SR.STUCK_CHECK)
+    migration.up(c)
+    assert SR.get(c, f"sr_stall_{eng['stages']['Build']}") is None

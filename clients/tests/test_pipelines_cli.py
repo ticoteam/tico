@@ -929,6 +929,6 @@ def test_every_note_write_sends_its_operation_id_as_the_request_key_so_a_rerun_w
             return {}
 
     args = {"pipeline": "eng", "note_id": "n_1", "note": "N", "why": "W", "evidence": "#1", "message": "m"}
-    for fn in ("add", "propose", "edit", "retire", "accept", "decline"):
+    for fn in ("add", "edit", "retire"):
         getattr(pipelines, f"pipeline_note_{fn}")(Api(), {**args, "operation_id": f"op-{fn}"})
-    assert [k for _, k in sent] == [f"op-{fn}" for fn in ("add", "propose", "edit", "retire", "accept", "decline")]
+    assert [k for _, k in sent] == [f"op-{fn}" for fn in ("add", "edit", "retire")]

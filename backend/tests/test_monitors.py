@@ -21,6 +21,7 @@ from backend import stage_rules as SR
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.stuck import stuck_check
 from clients import judge as J
 
 ANA = X.ANA
@@ -78,6 +79,7 @@ def store(company, time_machine):
             X.bot(c, slug)
         X.pipeline(c, manager=MANAGER)
         SR.ensure_defaults(c)
+        stuck_check(c)
     return company
 
 
@@ -332,9 +334,7 @@ def test_facts_only_support_sla_sweeps_cover_human_tasks_batch_once_and_suppress
         # Support preset pipeline with bot manager.
         X.pipeline(c, pid="support", name="Support", manager=MANAGER)
         c.execute("UPDATE pipelines SET preset='support' WHERE id='support'")
-        SR.ensure_defaults(c)
-        # Retire Stuck check so only the $0 Support SLA sweeps run.
-        SR.retire(c, ANA, SR.STUCK_CHECK)
+        SR.ensure_defaults(c)  # no Stuck check: only the $0 Support SLA sweeps run
         # Two urgent human-owned routed tasks (parity with Support SLAs) + one routine human-owned task.
         u1 = X.new_task(c, ANA, "Urgent outage 1", assignee=ANA, pipeline_id="support")["id"]
         u2 = X.new_task(c, ANA, "Urgent outage 2", assignee=ANA, pipeline_id="support")["id"]

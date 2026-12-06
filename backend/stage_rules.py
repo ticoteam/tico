@@ -80,6 +80,8 @@ TIMERS_ONLY = {"turn": "Whose turn it is is read by timer rules only: pick a tim
 OWNER_ON_TEAM = "sr_owner_on_team"
 URGENT_SUPPORT = "sr_urgent_support"
 SUPPORT_WAITS = "sr_support_waits"
+# The company-wide Stuck check retired into a rule on each stage a bot works (the migration
+# 20261206070529_stuck_check_per_stage, `sr_stall_<stage id>`); a new company or pipeline has none.
 STUCK_CHECK = "sr_stuck_check"
 # A rule that asks the decision model never acts: a write is never held on a model call, and timers read tables only.
 NO_MODEL = "A stage rule no longer asks the decision model: remove its question and use fixed conditions"
@@ -134,21 +136,6 @@ DEFAULTS: list[dict[str, Any]] = [
         "then_params": {"do": "tell_manager"},
         "reason": "1 h quiet on an urgent task",
         "builtin": URGENT_SUPPORT,
-    },
-    {
-        # Every pipeline: a bot's task quiet for 2 h, with no run on it and no wake on the way, is judged in plain
-        # English. Stalled escalates in code: 1st yes wakes owner, 2nd yes on unchanged evidence wakes manager, then
-        # silent until evidence moves or the 72h Quiet floor catches it. Editable and removable like any other rule.
-        "id": STUCK_CHECK,
-        "name": "Stuck check",
-        "event": "timer",
-        "timer": {"kind": "quiet", "hours": 2},
-        "cond": {"turn": "bot"},
-        "jev": "Has it stalled? Ignore if waiting on CI, a PR review, a watcher, or a person.",
-        "then": MONITOR,
-        "then_params": {"do": "wake_owner"},
-        "reason": "A bot's task quiet for 2 h: stalled or waiting on something outside?",
-        "builtin": STUCK_CHECK,
     },
 ]
 # What the engine still does in code, read-only on the Rules page ("in code"). Candidates for later default rules.
