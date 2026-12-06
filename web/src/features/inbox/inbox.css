@@ -260,6 +260,6 @@
 .phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
 .phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar>.tab-box{visibility:hidden}
 .phone:has(>.pg .bar-box)>.pg{grid-row:1/-1}
-.phone>.pg .bar-box{padding:4px 62px calc(var(--sab) + 4px)}
+.phone>.pg .bar-box{padding:var(--s-1) calc(var(--s-12) + var(--s-3h)) calc(var(--sab) + var(--s-1))}
 .phone>.pg .bar-box.is-none{min-height:calc(var(--sab) + 56px)}
-.phone[data-typing] .pg .bar-box{padding-left:10px;padding-right:10px}
+.phone[data-typing] .pg .bar-box{padding-left:var(--s-2h);padding-right:var(--s-2h)}
