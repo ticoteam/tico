@@ -551,6 +551,8 @@ def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refuse
         "pass " + "qzxjk" + "!?!?!",
         "db-" + "pass hunterrr!",
         "db." + "pw hunterrr!",
+        "(db-" + "pass hunterrr).",
+        "(db." + "pw secret).",
         "my pass " + "hunterrr" + ".",
         "pass " + "hunterrr" + "!",
     ):

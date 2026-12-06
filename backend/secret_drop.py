@@ -3,9 +3,9 @@
 (ui/app/secret-drop.ts) on a paste before it reaches the text box; this one is the backstop on every message a person
 puts into the Tools owner's conversation, from any client, before it is stored or reaches a model.
 
-The rules are `secret_rules.json`, beside this file, the one file both sides read (the page fetches it from
-GET /api/v2/secret-rules). `backend/tests/fixtures/secret_drop_cases.json` is run by both test suites, so the two
-detectors agree on every case (tier and value). Keep this file and secret-drop.ts step for step alike.
+The rules are `secret_rules.json`, beside this file, served at GET /api/v2/secret-rules for a browser paste check.
+No browser client is in this repo at this commit; `backend/tests/fixtures/secret_drop_cases.json` is run by this
+file's own tests (test_secret_drop.py, test_task_text_keys.py), so those cases pin this detector only.
 
   RULES                      the rule file, read once
   normalize(text)            NFKC, zero-width characters removed: what both sides scan
@@ -141,16 +141,18 @@ def _spelled_like_english(word: str) -> bool:
     `reset` are; `qzxjk` is not. A short word has too few humps for wordlike to judge, so this is the test for it."""
     low = word.lower()
     pairs = [low[i : i + 2] for i in range(len(low) - 1)]
-    return bool(pairs) and sum(p in PAIRS for p in pairs) >= 0.8 * len(pairs)
+    return bool(pairs) and 5 * sum(p in PAIRS for p in pairs) >= 4 * len(pairs)
 
 
 def _in_parentheses(text: str, m: "re.Match[str]", name: int, value: int) -> bool:
     """`(pass four).`: `pass` or `pw` opens a parenthesis, one space follows it, and one English word that the
     parenthesis closes comes next. Anything else after them (`my pass hunterrr.`, `db-pass hunterrr!`) is a password."""
     start = m.start(name)
-    if start < 1 or text[start - 1] != "(" or text[m.end(name) : m.start(value)] != " ":
+    if m.group(name).lower() not in ("pass", "pw") or start < 1 or text[start - 1] != "(":
         return False
-    word = _re("([A-Za-z]+)\\)[.:?!)\\]\u201d\u2019]*").match(m.group(value))
+    if text[m.end(name) : m.start(value)] != " ":
+        return False
+    word = _re("([A-Za-z]+)\\)[.:?!)\\]\u201d\u2019]*").fullmatch(m.group(value))
     return bool(word) and _spelled_like_english(word.group(1))
 
 
@@ -187,7 +189,7 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         if prose and (named_word.get("type") != "password" or plain_pass):
             continue
         if check in ("env", "context"):
-            word = _word(named)
+            word = named_word
             if shapes != "negative" and (_placeholder(value) or _negative_full(value, shapes)):
                 continue
             if shapes == "negative" and not secretish(value):
@@ -195,7 +197,7 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
         elif check == "secretish" and named:
-            word = _word(named)
+            word = named_word
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
         service = str(rule.get("service", ""))
