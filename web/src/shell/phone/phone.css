@@ -117,7 +117,6 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .m-scroll .nav-kid{height:40px;font-size:var(--t-base)}
 .phone .tree-row,.phone .tree-team{height:44px;font-size:15px}
 .phone .tree-team{font-size:var(--t-base)}
-.phone .tree-head{height:36px}
 .phone .ly-menu .co-pick{min-height:44px;font-size:var(--t-md)}
 .phone .ly-menu .co-pick .co-mark{color:var(--c-menu)}
 
