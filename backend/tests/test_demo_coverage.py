@@ -58,28 +58,6 @@ def built(tmp_path_factory):
         return demo.build(tmp_path_factory.mktemp("demo"), now=NOW)
 
 
-@pytest.fixture
-def api(built):
-    """The owner's client for the page checks, closed when they end: the checks after them open their own."""
-    with signed_in(built) as client:
-        yield client
-
-
-def test_the_build_settles_previews_itself_and_the_apps_previews_worker_runs_no_batch(built):
-    """The build describes pending files in its own order (demo_seed `drain_media`), so the same build writes the same
-    rows; a batch from the app's worker would land at a moment of its own."""
-    assert built and WORKER_BATCHES == []
-
-
-def test_every_scan_is_settled_before_the_build_is_saved(built):
-    """Before any check opens the app: the app's media worker would settle a pending scan and hide a build that saved
-    without draining them (74f1d278f)."""
-    _every_scan_is_settled_before_the_build_is_saved(built)
-
-
-WEEK_AGO = NOW - timedelta(days=7)
-
-
 def page(path, key=None, **query):
     return path, key, query
 
@@ -905,90 +883,92 @@ def _nothing_leaves_the_machine(built):
         socket.create_connection(("192.0.2.1", 9), timeout=0.2)
 
 
-def test_the_demo_fills_every_page_and_links_its_records(api, subtests):
-    """A subtest per nav page, named for it, then the records' own checks."""
-    for name in sorted(PAGES.keys() - NO_DEMO_DATA.keys()):
-        with subtests.test(msg=name):
-            _page_has_demo_data(api, name)
-    for check in (
-        _full_page_audience_editor_has_a_restricted_example,
-        _a_demo_task_and_meeting_link_to_each_other,
-        _meeting_follow_up_is_an_ask_in_needs_you,
-        _demo_task_has_an_editor_for_the_live_task_page,
-        _task_pages_have_demo_data,
-        _a_demo_task_has_a_page_made_by_its_person,
-        _mail_settings_have_a_read_grant_and_keep_owner_routing,
-        _skills_page_has_usage_proposals_and_an_unused_install,
-    ):
-        with subtests.test(check.__name__):
-            check(api)
+def _the_build_settles_previews_itself_and_the_apps_previews_worker_runs_no_batch(built):
+    """The build describes pending files in its own order (demo_seed `drain_media`), so the same build writes the same
+    rows; a batch from the app's worker would land at a moment of its own."""
+    assert built and WORKER_BATCHES == []
 
 
-def test_the_demo_services_tell_their_story(built, subtests):
-    """Each check as its own subtest, in file order. The checks that patch a client run inside their own MonkeyPatch
-    context."""
-    for check in (
-        _company_inboxes_and_phone_line_hold_their_messages,
-        _email_and_phone_page_reads_configured_in_the_demo_and_still_refuses_writes,
-        _phone_requests_read_is_empty_in_the_demo_not_an_error,
-        _letters_out_keeps_a_local_proof_and_a_provider_receipt_in_the_demo,
-        _letters_carry_the_mailing_address_and_reach_their_owners,
-        _gateway_connection_and_models_in_use_per_level,
-        _macbook_agents_choose_the_provider,
-        _the_demo_computers_run_a_codex_new_enough_for_every_codex_model,
-        _github_and_slack_show_as_connected,
-        _bots_declare_their_mcp_tools_as_ready,
-        _the_demo_never_asks_the_gateway_its_catalog_or_github,
-        _github_app_status_reads_as_connected_in_the_demo,
-        _a_stored_key_that_will_not_sign_reads_as_the_stored_choice,
-        _the_demo_sends_nothing_with_its_gateway_key,
-        _email_and_phone_writes_refuse_in_the_demo_before_any_call_out,
-        _billing_is_a_sample_that_agrees_with_the_usage_page,
-    ):
+def _the_demo_fills_every_page_and_links_its_records(built, subtests):
+    """A subtest per nav page, named for it, then the records' own checks, on one owner's client closed when they end:
+    the checks after them open their own."""
+    with signed_in(built) as api:
+        for name in sorted(PAGES.keys() - NO_DEMO_DATA.keys()):
+            with subtests.test(msg=name):
+                _page_has_demo_data(api, name)
+        for check in (
+            _full_page_audience_editor_has_a_restricted_example,
+            _a_demo_task_and_meeting_link_to_each_other,
+            _meeting_follow_up_is_an_ask_in_needs_you,
+            _demo_task_has_an_editor_for_the_live_task_page,
+            _task_pages_have_demo_data,
+            _a_demo_task_has_a_page_made_by_its_person,
+            _mail_settings_have_a_read_grant_and_keep_owner_routing,
+            _skills_page_has_usage_proposals_and_an_unused_install,
+        ):
+            with subtests.test(check.__name__):
+                check(api)
+
+
+# Every check of the one built demo, in this order: one test, so a parallel run builds the demo once on one worker
+# whatever its scheduler. Each check is its own subtest, named for the function that failed.
+BEFORE_THE_APP_OPENS = (
+    _the_build_settles_previews_itself_and_the_apps_previews_worker_runs_no_batch,
+    # the app's media worker would settle a pending scan and hide a build that saved without draining them (74f1d278f)
+    _every_scan_is_settled_before_the_build_is_saved,
+)
+SERVICES_STORY = (
+    _company_inboxes_and_phone_line_hold_their_messages,
+    _email_and_phone_page_reads_configured_in_the_demo_and_still_refuses_writes,
+    _phone_requests_read_is_empty_in_the_demo_not_an_error,
+    _letters_out_keeps_a_local_proof_and_a_provider_receipt_in_the_demo,
+    _letters_carry_the_mailing_address_and_reach_their_owners,
+    _gateway_connection_and_models_in_use_per_level,
+    _macbook_agents_choose_the_provider,
+    _the_demo_computers_run_a_codex_new_enough_for_every_codex_model,
+    _github_and_slack_show_as_connected,
+    _bots_declare_their_mcp_tools_as_ready,
+    _the_demo_never_asks_the_gateway_its_catalog_or_github,
+    _github_app_status_reads_as_connected_in_the_demo,
+    _a_stored_key_that_will_not_sign_reads_as_the_stored_choice,
+    _the_demo_sends_nothing_with_its_gateway_key,
+    _email_and_phone_writes_refuse_in_the_demo_before_any_call_out,
+    _billing_is_a_sample_that_agrees_with_the_usage_page,
+)
+STRATEGY_STORY = (
+    _the_live_strategy_has_three_active_bets_and_its_sections,
+    _an_earlier_version_and_a_diff_show_the_change,
+    _bets_serve_the_goals_the_core_seed_made,
+    _the_strategy_bot_proposal_is_accepted_and_live,
+    _this_weeks_briefing_is_posted_by_the_librarian,
+    _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes,
+    _where_we_play_has_a_market_with_us_next_and_sized_segments,
+    _related_news_lists_listening_finds_from_the_last_week,
+    _the_brand_book_is_published_by_the_owner,
+)
+THREADS_AND_RULES_STORY = (
+    _the_rules_say_who_follows_them_and_with_whom,
+    _bens_rule_suggestion_waits_as_a_suggestion,
+    _the_refund_draft_is_held_for_ben_and_written_nowhere,
+    _the_engineering_home_has_the_pause_and_its_fix_thread,
+    _ana_sidebar_lists_her_department_homes_and_her_dms,
+    _the_company_thread_and_ana_assistant_dm_show,
+    _ana_and_pricing_talk_through_the_december_price,
+)
+# Last: the saved demo is reopened with an edit, and a market question is asked with the network blocked.
+EDITS_PROFILES_HOSTS_AND_NETWORK = (
+    _saved_demo_reopens_with_edits_and_the_same_owner_session,
+    _every_bot_has_a_profile_and_no_one_is_told_of_a_change,
+    _only_localhost_may_ask,
+    _nothing_leaves_the_machine,
+)
+
+
+def test_the_built_demo_tells_its_whole_story(built, subtests):
+    for check in BEFORE_THE_APP_OPENS:
         with subtests.test(check.__name__):
             check(built)
-
-
-def test_the_demo_strategy_tells_its_story(built, subtests):
-    """Each check as its own subtest, in file order."""
-    for check in (
-        _the_live_strategy_has_three_active_bets_and_its_sections,
-        _an_earlier_version_and_a_diff_show_the_change,
-        _bets_serve_the_goals_the_core_seed_made,
-        _the_strategy_bot_proposal_is_accepted_and_live,
-        _this_weeks_briefing_is_posted_by_the_librarian,
-        _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes,
-        _where_we_play_has_a_market_with_us_next_and_sized_segments,
-        _related_news_lists_listening_finds_from_the_last_week,
-        _the_brand_book_is_published_by_the_owner,
-    ):
-        with subtests.test(check.__name__):
-            check(built)
-
-
-def test_the_demo_threads_and_rules_tell_their_story(built, subtests):
-    """Each check as its own subtest, in file order."""
-    for check in (
-        _the_rules_say_who_follows_them_and_with_whom,
-        _bens_rule_suggestion_waits_as_a_suggestion,
-        _the_refund_draft_is_held_for_ben_and_written_nowhere,
-        _the_engineering_home_has_the_pause_and_its_fix_thread,
-        _ana_sidebar_lists_her_department_homes_and_her_dms,
-        _the_company_thread_and_ana_assistant_dm_show,
-        _ana_and_pricing_talk_through_the_december_price,
-    ):
-        with subtests.test(check.__name__):
-            check(built)
-
-
-def test_the_built_demo_keeps_its_edits_profiles_hosts_and_network(built, subtests):
-    """Last: the saved demo is reopened with an edit, and a market question is asked with the network blocked. Each
-    check as its own subtest, in file order."""
-    for check in (
-        _saved_demo_reopens_with_edits_and_the_same_owner_session,
-        _every_bot_has_a_profile_and_no_one_is_told_of_a_change,
-        _only_localhost_may_ask,
-        _nothing_leaves_the_machine,
-    ):
+    _the_demo_fills_every_page_and_links_its_records(built, subtests)
+    for check in SERVICES_STORY + STRATEGY_STORY + THREADS_AND_RULES_STORY + EDITS_PROFILES_HOSTS_AND_NETWORK:
         with subtests.test(check.__name__):
             check(built)

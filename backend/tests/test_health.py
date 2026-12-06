@@ -5,7 +5,8 @@ import re
 
 import pytest
 
-from backend import health, models_preset, releases, replication, runner_online
+from backend import health, health_fleet, health_github, health_server
+from backend import models_preset, releases, replication, runner_online
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.getting_started import SIGNED_IN, add_bot, enrolled, heartbeat  # noqa: F401
@@ -2350,6 +2351,7 @@ def test_a_patch_of_health_datetime_reaches_quiet_minutes(monkeypatch):
         def now(cls, tz=None):
             return datetime(2026, 11, 30, 12, 0, tzinfo=tz)
 
+    assert health.quiet_minutes is health_fleet.quiet_minutes
     monkeypatch.setattr(health, "datetime", Frozen)
     assert health.quiet_minutes("2026-11-30T11:00:00Z") == 60
     assert health.quiet_minutes("") == 0
@@ -2377,6 +2379,7 @@ def test_a_patch_of_a_name_on_health_reaches_its_own_module(monkeypatch):
 
 
 def test_a_patch_of_a_constant_on_health_reaches_the_server_checks(monkeypatch):
+    assert health._unsent_limit is health_server._unsent_limit
     monkeypatch.setattr(health.replication, "sync_interval_seconds", lambda: 60)
     assert health._unsent_limit() == health.BACKUP_UNSENT_FILES
     monkeypatch.setattr(health, "BACKUP_UNSENT_FILES", 7)
@@ -2385,5 +2388,6 @@ def test_a_patch_of_a_constant_on_health_reaches_the_server_checks(monkeypatch):
 
 def test_a_patch_of_one_domain_reaches_another_through_health(monkeypatch):
     # GitHub's unpublished-history check reads the fleet's readiness warnings through health.
+    assert (health._unpublished, health._reported) == (health_github._unpublished, health_fleet._reported)
     monkeypatch.setattr(health, "_reported", lambda c, prefix, limit=200: [("ana", f"{prefix}x"), ("bo", "y")])
     assert health._unpublished(None, withheld=("bo",)) == [("ana", health.PUBLISH_WARNING + "x")]

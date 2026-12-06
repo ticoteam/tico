@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import time_machine
 
 from backend import automations
-from backend import automation_triggers
+from backend import automation_builtins, automation_triggers
 from backend import hubdb as H
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.automation_turns import finish
@@ -493,3 +493,14 @@ def test_automations_pure_helpers_answer():
     assert automations._calendar_invite(["x.ics"])  # a bare name is read as the name alone
     assert not automations._calendar_invite([{"name": "notes.txt"}, "notes.txt"])
     assert automations._key("person:ana") == "p:ana"
+
+
+def test_the_market_briefing_built_in_reads_automations_names_when_it_runs(monkeypatch):
+    # automation_builtins reaches the Librarian's slug through automations, so a patch there reaches the built-in.
+    assert automations.briefing_flow is automation_builtins.briefing_flow
+    monkeypatch.setattr(automations, "LIBRARIAN", "scribe")
+    flow = automations.briefing_flow(tz="UTC")
+    assert flow["owner"] == "bot:scribe" and flow["steps"][0]["bot"] == "bot:scribe"
+    routine = {"bot": "scribe", "title": "Daily briefing", "routine_key": None, "event_name": None}
+    assert automations.is_briefing_routine(routine)
+    assert not automations.is_briefing_routine({**routine, "event_name": "mail.received"})

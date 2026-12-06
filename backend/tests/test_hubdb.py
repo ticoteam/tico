@@ -23,6 +23,8 @@ from backend import (
     hubdb_severity,
     hubdb_tags,
     hubdb_task_access,
+    hubdb_task_calls,
+    hubdb_task_rooms,
     hubdb_tasks,
 )
 from backend import bot_settings as BS
@@ -791,3 +793,15 @@ def test_a_patch_of_hubdb_actor_helpers_reaches_task_operations(conn, monkeypatc
     monkeypatch.setattr(H, "actor_id", lambda actor: "ana")
     assert H.actor_name(conn, "bot:stand-in") == "Tico"
     assert H.actor_name(conn, H.human_actor("someone-else")) == H.human(conn, "ana")["name"]
+
+
+def test_task_calls_and_task_rooms_read_through_hubdb(conn):
+    # The task calls live in backend/task_calls.py; hubdb takes them through hubdb_task_calls, as their own objects.
+    from backend import task_calls
+
+    assert H.task_move is hubdb_task_calls.task_move is task_calls.task_move
+    assert H.TASK_DONE is hubdb_task_calls.TASK_DONE is task_calls.DONE
+    assert (H.task_from_chat, H.give_task_room) == (hubdb_task_rooms.task_from_chat, hubdb_task_rooms.give_task_room)
+    row = H.task_create(conn, "human:ana", "Renewals", "Check the renewals.", "bot:cmo", lint=False)
+    assert not H.task_from_chat(conn, row["id"])  # filed straight to the bot, not from a chat
+    assert H.give_task_room(conn, row) == row  # not in a chat room: nothing to move

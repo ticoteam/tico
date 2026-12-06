@@ -32,13 +32,6 @@ def book(tmp_path_factory):
         yield settings, EARLY_MONTH
 
 
-def test_the_demo_finance_tells_its_story(book, subtests):
-    """One build (the book) for every check, in file order, each as its own subtest."""
-    for check in CHECKS:
-        with subtests.test(check.__name__):
-            check(book)
-
-
 def owner_api(settings):
     client = TestClient(create_app(settings), base_url="http://127.0.0.1:8765")
     client.headers["Authorization"] = "Bearer " + settings.local_owner_token_file.read_text().strip()
@@ -99,14 +92,21 @@ def _the_hire_last_week_closed_its_seat_and_kept_the_bot(built):
         assert "Creator Partnerships" not in open_seats(api)
 
 
-def test_the_demo_recruit_tells_its_story(book, subtests):
-    """The same build, each check as its own subtest, in file order."""
+RECRUIT_STORY = (
+    _open_seats_sit_under_their_managers,
+    _applicants_are_open_recruiter_tasks_one_asking_ana_and_one_snoozed,
+    _the_cloud_agent_request_is_in_flight_with_its_first_task,
+    _the_hire_last_week_closed_its_seat_and_kept_the_bot,
+)
+
+
+def test_the_demo_finance_and_recruit_tell_their_story(book, subtests):
+    """One build (the book) for every check, in one test so a parallel run builds it once on one worker: the finance
+    checks (helpers/demo_finance.py CHECKS) and then the recruit checks, each as its own subtest named for its check."""
+    for check in CHECKS:
+        with subtests.test(check.__name__):
+            check(book)
     built, _ = book
-    for check in (
-        _open_seats_sit_under_their_managers,
-        _applicants_are_open_recruiter_tasks_one_asking_ana_and_one_snoozed,
-        _the_cloud_agent_request_is_in_flight_with_its_first_task,
-        _the_hire_last_week_closed_its_seat_and_kept_the_bot,
-    ):
+    for check in RECRUIT_STORY:
         with subtests.test(check.__name__):
             check(built)

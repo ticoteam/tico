@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from backend import cloud_access, cloud_machines as CM, performance, placement, readiness
+from backend import cloud_machines_manager, cloud_machines_views
 from backend.cloud_machine_health import file_card as file_health_card
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
@@ -4867,6 +4868,7 @@ def test_a_manager_failure_is_logged_as_cloud_machines(caplog):
         def transaction(self):
             raise RuntimeError("the database is gone")
 
+    assert CM.Manager is cloud_machines_manager.Manager
     manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
     with caplog.at_level("ERROR"):
         manager.failed("builder", RuntimeError("a look failed"))
@@ -4875,6 +4877,7 @@ def test_a_manager_failure_is_logged_as_cloud_machines(caplog):
 
 def test_a_patch_of_cloud_machines_problems_reaches_the_problem_words(monkeypatch):
     # PROBLEMS stays in cloud_machines.py (it names OFFLINE_RESTARTING at load); the views read it there.
+    assert CM.problem_words is cloud_machines_views.problem_words
     assert CM.problem_words("stuck") == CM.PROBLEMS["stuck"]
     monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "patched"})
     assert CM.problem_words("stuck") == "patched"
@@ -4901,6 +4904,7 @@ def test_a_patch_of_cloud_machines_now_reaches_the_health(monkeypatch):
         asked.append(args)
         return SimpleNamespace(fetchall=lambda: [])
 
+    assert CM.health is cloud_machines_views.health
     monkeypatch.setattr(CM, "now", lambda: 1_000_000.0)
     monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
     assert CM.health(SimpleNamespace(execute=execute), skip=frozenset({"r-2", "r-1"})) is None
