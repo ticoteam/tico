@@ -463,3 +463,48 @@ def test_legacy_bot_settings_turn_budget_without_override_row_is_ignored_by_enfo
     for _ in range(2):
         complete(api, machine, claim(api, machine))
     assert claim(api, machine) is not None and get(api, "bots/ops/budget")["held"] is None
+
+
+def test_store_seed_preserves_imported_turn_budgets_in_limit_overrides(tmp_path):
+    import yaml
+    from backend.config import Settings
+    from backend.store import Store
+
+    reg = tmp_path / "reg"
+    reg.mkdir()
+    (reg / "employees.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "employees": [
+                    {"name": "ops", "turns_per_hour": 7},
+                    {"name": "helper"},
+                ]
+            }
+        )
+    )
+    (reg / "people.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "default_user": "ana",
+                "people": [{"id": "ana", "name": "Ana", "email": "ana@acme.example", "role": "owner"}],
+            }
+        )
+    )
+    store = Store(
+        Settings(
+            db_path=tmp_path / "hub.sqlite",
+            registry_dir=reg,
+            owner_email="ana@acme.example",
+        )
+    )
+    try:
+        store.seed()
+        with store.read() as c:
+            assert turn_budgets.own_for_bot(c, "ops") == {"turns_per_hour": 7, "turns_per_day": None}
+            assert turn_budgets.limits(c, "ops") == {
+                "turns_per_hour": 7,
+                "turns_per_day": turn_budgets.DEFAULTS["turns_per_day"],
+            }
+            assert turn_budgets.own_for_bot(c, "helper") == {"turns_per_hour": None, "turns_per_day": None}
+    finally:
+        store.close()

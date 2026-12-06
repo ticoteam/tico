@@ -96,6 +96,16 @@ def own_for_bot(c, bot):
     return {key: _whole(rows[win]["ceiling"]) if (win := _KEY_TO_WINDOW[key]) in rows else None for key in KEYS}
 
 
+def seed_declared(c, bot, declared):
+    """Write any valid runaway budget declared in an initial registry import into `limit_overrides`."""
+    if not isinstance(declared, dict):
+        return
+    for key, win in _KEY_TO_WINDOW.items():
+        val = _whole(declared.get(key))
+        if val is not None:
+            RL.set_override(c, scope(bot), RUNAWAY_ACTION, win, val, H.TICO_ACTOR)
+
+
 def limits(c, bot):
     """The limits in force for a bot: its own override in `limit_overrides`, else the team's. 0 is no limit."""
     mine = own_for_bot(c, bot)
