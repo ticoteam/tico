@@ -854,7 +854,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         )
         try:
             await start(app, workers)
-            yield
+            from . import maintenance
+
+            # Copied into each request as it arrives: Run now launches into the lifespan that accepted it (#6574).
+            yield {maintenance.LIFESPAN_STATE: app.state.maintenance}
         finally:
             try:
                 await workers.shutdown()
