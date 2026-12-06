@@ -120,11 +120,11 @@ def test_every_bot_posts_its_update_and_friday_covers_the_team(ana):
 
 def test_the_pricing_decision_waits_for_ana(ana):
     waiting = [
-        item
-        for item in ana.get("/api/v2/needs-you").json()["items"]
-        if item["task"]["title"] == "Raise Home Pro from $449 to $479 for December?"
+        row
+        for row in ana.get("/api/v2/threads?limit=200").json()["attention"]
+        if row["title"] == "Raise Home Pro from $449 to $479 for December?"
     ]
-    assert [item["kind"] for item in waiting] == ["question"]  # the Pricing Analyst's ❓ to her
+    assert len(waiting) == 1 and waiting[0]["mentioned"] is True  # the Pricing Analyst's @mention to her
 
 
 def test_tasks_are_open_done_or_closed_and_show_asks_snoozes_and_sub_tasks(ana):
@@ -227,7 +227,7 @@ def test_ana_sidebar_leaves_unread_only_the_decisions_she_still_owes(ana):
     rows = listing["threads"] + listing["dms"] + listing["attention"]
     unread = {row["title"] for row in rows if row.get("kind") == "task" and (row.get("me") or {}).get("unread")}
     assert unread <= set(D.KEEP_UNREAD), sorted(unread - set(D.KEEP_UNREAD))
-    owed = {item["task"]["title"] for item in ana.get("/api/v2/needs-you").json()["items"]}
+    owed = {row["title"] for row in listing["attention"] if row.get("mentioned")}
     assert {"Raise Home Pro from $449 to $479 for December?", "Sign the FCC filing for Home Pro 2"} <= owed
 
 

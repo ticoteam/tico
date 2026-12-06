@@ -24,7 +24,7 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, loops, onboarding, person_asks, providers, routines, updates
+from backend import docs, goals as G, hubdb, loops, onboarding, person_asks, providers, routines, task_engine, updates
 from backend.modules.market import market
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
@@ -644,7 +644,9 @@ class Builder:
             hubdb.task_update(c, owner, tid, note=note, seen_version=version(c, tid))
         if key in D.TASK_ASKS:
             person, line = D.TASK_ASKS[key]
-            person_asks.mention(c, owner, tid, person, line, let_in=True)
+            task_engine.add_requirement(
+                c, tid, owner, "ok", person, line, seen_version=version(c, tid), for_action=True
+            )
         if key in D.TASK_SNOOZES:
             why, days = D.TASK_SNOOZES[key]
             hubdb.task_snooze(c, owner, tid, why, stamp(self.now + timedelta(days=days)), version(c, tid))
@@ -1068,13 +1070,13 @@ class Builder:
     def read_task_threads(self):
         """Ana's task threads are read, except the decisions and the firmware rollout she still has to settle (KEEP_UNREAD),
         so the sidebar's unread list shows those. Read through the API as her own reads."""
-        rows = self.write(
-            lambda c: c.execute(
-                "SELECT t.title, cv.id, cv.last_seq FROM tasks t JOIN conversations cv ON cv.id=t.conversation_id "
-                "WHERE cv.last_seq>0 AND (t.owner_id='human:ana' OR t.requester_id='human:ana') ORDER BY cv.id"
-            ).fetchall()
-        )
-        for row in rows:
+        listing = self.call("GET", "threads?limit=200")
+        rows = {
+            row["id"]: row
+            for row in listing["threads"] + listing["dms"] + listing["attention"]
+            if row.get("kind") == "task" and (row.get("last_seq") or 0) > 0
+        }
+        for row in [rows[tid] for tid in sorted(rows)]:
             if row["title"] not in D.KEEP_UNREAD:
                 self.call("POST", f"threads/{row['id']}/read", {"seq": row["last_seq"]})
 
@@ -1104,7 +1106,6 @@ class Builder:
         and random bytes stamp some rows (triggers, the change feed, a census), so those take this build's time and ids:
         the same build then writes the same rows."""
         self.drain_media()
-        self.read_task_threads()
         # Every bot gets its profile, as the next start would, without the notice that explains a change to bots an
         # owner already had (backend/profiles.py).
         from backend import profiles as Profiles
@@ -1113,6 +1114,7 @@ class Builder:
         from .demo_sections import services
 
         services.mail_access(self)
+        self.read_task_threads()
 
         def work(c):
             c.execute(
