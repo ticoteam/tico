@@ -108,8 +108,8 @@ export function openTasksOver(r: AnyRouter): void {
       to: here.pathname,
       search: withOpen(here.search as Record<string, unknown>, { task: cold.task, list, words: cold.words }),
       // the page's hash stays, unless the link names one of the task's messages (`#msg-<id>`), which its Comments open
-      // on; one an earlier task's link left goes
-      hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) ? undefined : here.hash || undefined,
+      // on; one an earlier task's link left goes, and so does an old app address (`#/task/12`) that brought it here
+      hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) || here.hash.startsWith('/') ? undefined : here.hash || undefined,
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
       // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it. The

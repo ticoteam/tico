@@ -6,6 +6,8 @@ import type { Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test } from './hub/fixture.ts';
 
 const ROUTES = ['/', '/tasks', '/settings/general'] as const;
+/** The desktop's drawn frame: the chat-first desk (shell/desk), or a shell pane open. */
+const PLACE = '.desk, .shell-place:not([data-shut])';
 
 async function settleAnimations(page: Page) {
   // Wait for running finite entry animations/fades (e.g., .qchips @starting-style opacity transition) before axe runs.
@@ -71,7 +73,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
       await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
       for (const route of ROUTES) {
         if (route !== '/') await page.goto(`${hub.url}${route}`);
-        await page.locator('.shell-place:not([data-shut])').first().waitFor({ state: 'visible' });
+        await page.locator(PLACE).first().waitFor({ state: 'visible' });
         await checkNoOverflow(page, `desktop-${scheme} ${route}`);
         await runAxe(page, `desktop-${scheme} ${route}`);
       }
@@ -86,15 +88,17 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
           await page.setViewportSize({ width: 1300, height: 900 });
           await page.keyboard.press('Escape');
           await page.waitForTimeout(150);
+          await expect(page.getByRole('dialog')).toHaveCount(0);
+          // nothing of the desk (or an open shell pane) stays locked inert once the task is closed
           const lockedActive = await page.evaluate(() =>
-            Array.from(document.querySelectorAll('.shell-place:not([data-shut])')).filter((el) => (el as HTMLElement).inert).length,
+            Array.from(document.querySelectorAll('.desk, .desk *, .shell-place:not([data-shut])')).filter((el) => (el as HTMLElement).inert).length,
           );
           expect(lockedActive, 'active shell pane must not remain inert after resize').toBe(0);
         }
 
         // Idle style-recalc count (count, never ms): guards against runaway idle <Dot>/CSS animation loops.
         await page.goto(`${hub.url}/`);
-        await page.locator('.shell-place:not([data-shut])').first().waitFor({ state: 'visible' });
+        await page.locator(PLACE).first().waitFor({ state: 'visible' });
         await page.waitForTimeout(300);
         const cdp = await page.context().newCDPSession(page);
         await cdp.send('Performance.enable');

@@ -71,6 +71,14 @@ describe('a task opened from a page', () => {
     expect(p.state.location.hash).toBe('notes');
   });
 
+  it('drops the old app address (`#/task/12`) that opened a task over the page', async () => {
+    const r = await at('/team/qa#/task/7');
+    await r.navigate({ href: '/task/7' });
+    expect(r.state.location.pathname).toBe('/team/qa');
+    expect(r.state.location.search).toMatchObject({ task: 7 });
+    expect(r.state.location.hash).toBe('');
+  });
+
   it('drops an open task’s message link when the next task opens by its words on the page', async () => {
     const r = await at('/team/qa?task=7#msg-m42');
     await r.navigate({ to: '.', search: ((s: Record<string, unknown>) => withOpen(s, { task: '8' })) as never } as never);
