@@ -86,6 +86,16 @@ def test_dm_is_the_viewers_open_dm_with_one_person_or_bot_and_is_not_listed_agai
     assert match(api, "human:ben", token="cara-test")["dm"] is None
 
 
+def test_the_dm_with_the_assistant_is_main_however_recent_another_assistant_thread_is(api):
+    main = api.get("/api/v2/assistant", headers=headers("ana-test")).json()["room_id"]
+    side = api.post("/api/v2/assistant/threads", json={}, headers=headers("ana-test")).json()["id"]
+    sent = api.post("/api/v2/assistant/messages", json={"text": "Newest", "thread": side}, headers=headers("ana-test"))
+    assert sent.status_code == 200, sent.text
+    with api.app.state.store.read() as c:
+        assert threads._open_dm(c, "human:ana", ["bot:assistant"]) == main
+    assert match(api, "bot:assistant")["dm"] == main
+
+
 def test_the_match_reads_its_candidates_through_the_membership_index(api):
     new_thread(api, "Pricing", ["human:ben", "human:cara"])
     seen = []

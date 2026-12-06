@@ -291,6 +291,34 @@ def test_the_sidebar_counts_unread_in_each_one_person_dm(api):
     assert first["person_dms"] == {"human:ana": 2} and "bot_dms" in first
 
 
+def test_the_sidebar_counts_unread_from_the_assistant_in_main_alone(api):
+    """Another Assistant thread is the Assistant's own list's: the Team tab's count for it is Main's."""
+    main = api.get("/api/v2/assistant", headers=headers("ana-test")).json()["room_id"]
+    side = api.post("/api/v2/assistant/threads", json={}, headers=headers("ana-test")).json()["id"]
+    for room in (main, side):
+        sent = api.post("/api/v2/assistant/messages", json={"text": "Hi", "thread": room}, headers=headers("ana-test"))
+        assert sent.status_code == 200, sent.text
+    with api.app.state.store.transaction() as c:
+        for room, replies in ((main, 1), (side, 2)):
+            for _ in range(replies):
+                H._write_message(
+                    c,
+                    "bot:assistant",
+                    "human:ana",
+                    "Done",
+                    H.conversation(c, room),
+                    "say",
+                    {},
+                    None,
+                    None,
+                    delivered_at=H.now(),
+                )
+    with api.app.state.store.read_transaction() as c:
+        pairs = threads._one_dm_pairs(c, threads.viewer(api.app.state.auth, who(api, "ana-test")))
+    assert pairs.get(main) == "bot:assistant" and side not in pairs
+    assert api.get("/api/v2/threads", headers=headers("ana-test")).json()["bot_dms"].get("bot:assistant") == 1
+
+
 @pytest.mark.parametrize("read_list", [thread_rail.rail, threads.sidebar])
 def test_a_list_summarizes_its_roots_and_one_person_dms_in_one_statement(api, read_list):
     root = new_thread(api)

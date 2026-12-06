@@ -1083,10 +1083,17 @@ def _one_dm_pairs(c: Any, v: Any) -> dict[Any, Any]:
     # Every such DM, read or not: what is unread may be in a sub-thread, which the subtree's summary counts.
     pairs: dict[Any, Any] = {}
     rows, members = T.read_threads(c, v, ids)
+    from . import rooms
+
+    main: list[Any] = []  # the viewer's Main, read only when an Assistant thread is among their DMs
     for thread_id in ids:
         root = rows.get(thread_id)
         if root is None or T.audience_of(root) not in ("personal", "participants") or not T.thread_readable(c, v, root):
             continue
+        if root.get("room_key") == rooms.ASSISTANT_ROOM and root.get("scope") == rooms.PERSONAL:
+            main = main or [rooms.main_assistant_id(c, v.actor)]
+            if thread_id != main[0]:
+                continue  # the viewer's Assistant counts in Team as its Main alone; its other threads are its own list's
         others = [a for a in T._dm_members(c, root, rows=members[thread_id]) if a != v.actor]
         if len(others) == 1:
             pairs[thread_id] = others[0]

@@ -323,7 +323,19 @@ def _dm_members_for(c: Any, actor: Any, members: Any):
 
 def _open_dm(c: Any, actor: Any, resolved: Any, legacy: Any = True):
     """The open personal thread with exactly `resolved` and the actor, or None. `legacy` False: only a member-private
-    one (audience personal, its members exactly these), never an older chat read by its participant list."""
+    one (audience personal, its members exactly these), never an older chat read by its participant list. With the
+    Assistant, of a person's many threads with it, their Main (rooms.main_assistant_room)."""
+    from . import rooms
+
+    found = _find_dm(c, actor, resolved, legacy)
+    room = H.conversation(c, found) if found else None
+    if room and room.get("scope") == rooms.PERSONAL and room.get("room_key") == rooms.ASSISTANT_ROOM:
+        return rooms.main_assistant_id(c, room.get("owner_id")) or found
+    return found
+
+
+def _find_dm(c: Any, actor: Any, resolved: Any, legacy: Any):
+    """`_open_dm`'s match, the most recently active first."""
     T = _T()
     want = set(resolved) | {actor}
     for r in c.execute(
