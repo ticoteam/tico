@@ -662,6 +662,18 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import heartbeat
 
             rest = heartbeat.Rest()
+            # Each pass runs on a thread fenced to this run of the store (Store.fenced): a pass the way out could not wait
+            # for opens no connection to the store a later start reopened, and launches Maintenance only into this
+            # run's owner (backend/maintenance.py `_owner`).
+            epoch = maintenance_runs.epoch
+
+            def fenced(work):
+                def run(*args):
+                    with store.fenced(epoch):
+                        return work(*args)
+
+                return run
+
             while not stop.is_set():
                 # The Heartbeat (backend/heartbeat.py): personal alerts, the tick's due-time and recovery steps and the
                 # call sweeps, in that order, each on its own (one failing never stops the next; each goes to
@@ -671,17 +683,17 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 if scheduler.outside is not None:
                     scheduler.outside.wake(ctx.at)
                 try:
-                    await workers.offload("scheduler", heartbeat.beat, ctx)
+                    await workers.offload("scheduler", fenced(heartbeat.beat), ctx)
                 except Exception as exc:
                     telemetry.capture("heartbeat", exc)
                 # The rest of the pass, at most every 10 s however short the beat (heartbeat.REST_FLOOR). A skipped
                 # pass's beat failures ride on the next one, so they still reach the scheduler's health row.
                 if rest.due(ctx):
                     try:
-                        await workers.offload("scheduler", scheduler.tick, ctx.at, ctx)
+                        await workers.offload("scheduler", fenced(scheduler.tick), ctx.at, ctx)
                         if scheduler.outside is not None:
                             # The release check, here only while the worker's thread is dead.
-                            await workers.offload("scheduler", scheduler.outside.rest_fallback)
+                            await workers.offload("scheduler", fenced(scheduler.outside.rest_fallback))
                     except Exception as exc:
                         telemetry.capture("scheduler", exc)
                         import logging
@@ -690,7 +702,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 try:
                     # Seconds between beats (Automations > Heartbeat), read each pass: 10 by default, 5 to 60.
                     await asyncio.wait_for(
-                        stop.wait(), timeout=await workers.offload("scheduler", heartbeat.interval, store)
+                        stop.wait(), timeout=await workers.offload("scheduler", fenced(heartbeat.interval), store)
                     )
                 except TimeoutError:
                     pass

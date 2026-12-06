@@ -305,25 +305,28 @@ class Runs:
     A thread still running past the way out's deadline is fenced to the run of the store it started in (Store.fenced):
     it opens no connection once the store has closed, so it never reaches a store a later start reopened (#6521)."""
 
-    def __init__(self):
+    def __init__(self, epoch):
+        self.epoch = (
+            epoch  # the run of the store this lifespan opened (Store.fence): every run it admits is fenced to it
+        )
         self.lock = threading.Lock()
         self.live = set()  # one Event per running thread, set as it ends
         self.stopping = threading.Event()  # read by each run's thread before its next step
         self.way_out = asyncio.Event()  # what `drained` waits for, on the event loop
 
     def launch(self, store, work, *args):
-        """Runs `work(*args)` on a thread this owns, fenced to the store's current run. False, and nothing runs, once
-        the way out has stopped it."""
+        """Runs `work(*args)` on a thread this owns, fenced to the run of the store this lifespan opened (never the one
+        current when the thread starts: a close and a restart can come between). False, and nothing runs, once the way
+        out has stopped it."""
         with self.lock:
             if self.stopping.is_set():
                 return False
             ended = threading.Event()
             self.live.add(ended)
-        epoch = store.fence()
 
         def run():
             try:
-                with store.fenced(epoch):
+                with store.fenced(self.epoch):
                     work(*args)
             finally:
                 with self.lock:
@@ -363,8 +366,9 @@ _OWNERS_LOCK = threading.Lock()
 
 
 def own(store):
-    """A run of the lifespan takes ownership of the store's Maintenance runs until `release`."""
-    runs = Runs()
+    """A run of the lifespan takes ownership of the store's Maintenance runs until `release`, from the run of the store
+    open now (call it after the start's store.initialize)."""
+    runs = Runs(store.fence())
     with _OWNERS_LOCK:
         _OWNERS.setdefault(store, []).append(runs)
     return runs
@@ -379,10 +383,20 @@ def release(store, runs):
             owners.remove(runs)
 
 
+_GONE = object()  # the lifespan a fenced caller belongs to has released its runs: nothing launches
+
+
 def _owner(store):
+    """The owner a launch from this thread goes to. A thread fenced to a run of the store (the scheduler's passes,
+    backend/app.py) launches only into the lifespan that opened that run, or nowhere once it has gone, never into a
+    later start's or onto a thread of its own. An unfenced caller gets the newest lifespan's, else None: outside any
+    lifespan (a test, a script) a run has a thread of its own."""
+    fence = store.thread_fence() if hasattr(store, "thread_fence") else None
     with _OWNERS_LOCK:
-        owners = _OWNERS.get(store)
-        return owners[-1] if owners else None
+        owners = _OWNERS.get(store) or []
+        if fence is None:
+            return owners[-1] if owners else None
+        return next((runs for runs in owners if runs.epoch == fence), _GONE)
 
 
 def _start(store, auth, run_id, only, wait):
@@ -395,7 +409,10 @@ def _start(store, auth, run_id, only, wait):
         threading.Thread(target=_execute, args=(store, auth, run_id, only), name="maintenance-run", daemon=True).start()
         return
     # The launch reads `_execute` when its thread runs it, as the thread above does.
-    if not runs.launch(store, lambda: _execute(store, auth, run_id, only, stopping=runs.stopping.is_set)):
+    if runs is _GONE or not runs.launch(
+        store, lambda: _execute(store, auth, run_id, only, stopping=runs.stopping.is_set)
+    ):
+        # Once its run of the store has closed, this write is refused (StoreClosed) and logged: recovery ends the run.
         _finish(store, run_id, {}, STOPPING)
 
 
@@ -416,6 +433,8 @@ def _execute(store, auth, run_id, only=None, stopping=None):
     except Exception as exc:
         LOG.exception("maintenance run %s stopped", run_id)
         error = type(exc).__name__
+    if error is None and stopping is not None and stopping():
+        error = STOPPING  # the server began stopping during its last step: a run live at the stop ends "Stopped"
     _finish(store, run_id, tally, error)
 
 
