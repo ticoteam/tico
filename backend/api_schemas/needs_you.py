@@ -32,6 +32,11 @@ NEEDS_ITEM = obj(
             "type": "boolean",
             "description": "Whether the caller may snooze this row for themselves (PUT /api/v2/inbox/marks)",
         },
+        "item_version": {
+            "type": "string",
+            "description": "On a row the caller may snooze: its Inbox item's version as listed, the `expected_version` "
+            "a snooze of it sends (PUT /api/v2/inbox/marks)",
+        },
         "line": "s",
         "since": "n",
         "task": {"oneOf": [ref("TaskBrief"), {"type": "null"}], "description": "The brief task it is about"},

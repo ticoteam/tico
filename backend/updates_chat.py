@@ -169,12 +169,18 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
             [who.actor, *[H.bot_actor(a) for a in authors]],
         )
     }
-    # A bot's task for a person is its own task with its question or OK to them (backend/person_asks.py): it waits on the
-    # reader while that is in their Needs you.
+    # A bot's task for a person is its own task with its question or OK to them: it waits on the reader while its
+    # comment that asks them is open (backend/person_asks.py) or the OK is in their Needs you.
+    from . import person_asks
     from . import waiting_on as W
 
+    asking = c.execute(
+        "SELECT id, sender_id FROM messages WHERE json_valid(refs) AND json_extract(refs, '$.asks')=? "
+        "AND sender_id LIKE 'bot:%' AND deleted_at IS NULL",
+        (who.actor,),
+    ).fetchall()
+    waiting |= {r[1] for r in asking if r[1] in [H.bot_actor(a) for a in authors] and person_asks.open_mention(c, r[0])}
     need = W.needs(c, who.actor)
-    waiting |= {n["bot_id"] for n in need if n.get("kind") == "question" and n.get("bot_id")}
     asked = [n["requirement_id"] for n in need if n.get("kind") == "ask" and n.get("requirement_id")]
     if asked:
         waiting |= {

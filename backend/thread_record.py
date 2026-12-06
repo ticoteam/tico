@@ -255,7 +255,11 @@ def _record(c: Any, message: Any, conv: Any) -> dict[str, Any]:
     warnings: list[dict[str, Any]]
     in_audience: list[tuple[str, str]]
     warnings, in_audience = [], []
-    found = T.mentions(c, thread, message.get("body") or "", author=author, refused=warnings) if named else []
+    asked = T.asked_of(refs, author)
+    if asked is not None:
+        found = asked
+    else:
+        found = T.mentions(c, thread, message.get("body") or "", author=author, refused=warnings) if named else []
     if not refs.get("no_mentions"):
         found = T.with_reply_mention(c, thread, author, message.get("in_reply_to"), found)
     now = T._now()  # pyright: ignore[reportPrivateUsage]
@@ -342,6 +346,15 @@ def reply_mention(c: Any, thread: Any, author: Any, in_reply_to: Any):
         return None
     replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     return replied if replied and replied != author else None
+
+
+def asked_of(refs: Any, author: Any) -> list[tuple[str, str]] | None:
+    """The one person a server-written ask mentions (`refs.asks`, person_asks.mention), exactly: whoever else its words
+    would name by alias is no reader of it. None when the message asks no one, so its words are read as any are."""
+    asked = refs.get("asks") if isinstance(refs, dict) else None
+    if not isinstance(asked, str) or not asked:
+        return None
+    return [] if asked == author else [(asked, "mention")]
 
 
 def with_reply_mention(c: Any, thread: Any, author: Any, in_reply_to: Any, found: Any):
@@ -677,6 +690,13 @@ def plan(
     replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     if replied:
         wanted.setdefault(replied, "reply")
+    if not system and str(author).startswith("human:"):
+        from . import person_asks
+
+        # A person's post where a bot asked them (person_asks.mention) answers it, as a Reply to it would: a plain
+        # "Done" from the Inbox reaches the bot that asked.
+        for bot in person_asks.asking_bots(c, thread["id"], author, exclude):
+            wanted.setdefault(bot, "reply")
     # A task's comments are a log (decision 1): its followers are reached by nothing, only whom a comment addresses.
     if not system and not on_task:
         for actor, notify, reason in T._follower_rows(c, thread["id"]):  # pyright: ignore[reportPrivateUsage]

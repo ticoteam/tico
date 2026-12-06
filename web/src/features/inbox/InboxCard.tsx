@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';

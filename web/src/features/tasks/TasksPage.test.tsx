@@ -1078,7 +1078,7 @@ describe('Needs you @s5 @s112', () => {
         snoozed = false;
         return { status: 200, body: {} };
       }
-      if (url.includes('section=snoozed')) return { status: 200, body: { items: snoozed ? [snoozedItem(ask)] : [], next_cursor: null } };
+      if (url.includes('section=snoozed')) return { status: 200, body: { items: snoozed ? [snoozedItem(ask)] : [], next_cursor: null, counts: { main: 0, hidden: 0, snoozed: snoozed ? 1 : 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 } } } };
       if (url.includes('/needs-you?limit=')) return { status: 200, body: { items: snoozed ? [] : [ask] } };
       return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { count: +!snoozed } };
     });
@@ -1102,7 +1102,7 @@ describe('Needs you @s5 @s112', () => {
       let countdowns = 0;
       serve((url) => {
         const snoozed = performance.now() < expiry;
-        if (url.includes('section=snoozed')) return { status: 200, body: { items: snoozed ? [snoozedItem(ask)] : [], next_cursor: null } };
+        if (url.includes('section=snoozed')) return { status: 200, body: { items: snoozed ? [snoozedItem(ask)] : [], next_cursor: null, counts: { main: 0, hidden: 0, snoozed: snoozed ? 1 : 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 } } } };
         // the list on screen times the snooze's end itself (no count read beside it), by the server's clock
         if (url.includes('/needs-you?limit=')) {
           countdowns++;

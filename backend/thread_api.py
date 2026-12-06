@@ -707,7 +707,11 @@ def check(store, auth, rule_check, who, thread_id, body):
         lambda c: recipients(c, auth, who, thread_id, body.to),
         "",
         {"thread_id": thread_id},
-        place=thread_place(auth, who, thread_id),
+        place=org_rule_check.bot_asks(
+            who,
+            thread_place(auth, who, thread_id),
+            lambda c: org_rule_check.addresses_person(c, who.actor, thread_id, body.text),
+        ),
     )
 
 
@@ -2093,7 +2097,11 @@ def messages(
             operation,
             body.text,
             lambda c: rule_message_audience(c, who, body),
-            place=place or rule_message_place(who, body),
+            place=org_rule_check.bot_asks(
+                who,
+                place or rule_message_place(who, body),
+                lambda c: org_rule_check.addresses_person(c, who.actor, body.conversation_id, body.text),
+            ),
         )
 
     @org_rule_check.replayer("message")

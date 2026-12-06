@@ -226,12 +226,53 @@ def in_force(c, ask=False):
     return bool(R.any_active(c, ask)) and on(c)
 
 
-def asking(place):
+def asking(place, c=None):
     """Whether a write's place (a dict, or the function that reads it) is a bot's question to a person: marked by
-    task_rule_gate.TaskRules.place, read before anything else so no other write pays for a `kind:ask` rule."""
+    task_rule_gate.TaskRules.place, read before anything else so no other write pays for a `kind:ask` rule. A
+    `PersonAsk` is read only when a rule met by asks alone is all that is in force: with another rule in force the check
+    goes ahead anyway and its place says whether it asks, and with none nothing more is read."""
     if isinstance(place, dict):
         return bool(place.get("ask"))
-    return bool(getattr(place, "asks_person", False))
+    ask = getattr(place, "asks_person", False)
+    if callable(ask):
+        return c is not None and not R.any_active(c) and R.any_active(c, True) and bool(ask(c))
+    return bool(ask)
+
+
+class PersonAsk:
+    """A bot's write that may ask a person, for the check: its place, marked `ask` when `asks(c)` finds a person its
+    words @mention (how a bot asks one: person_asks), so a `kind:ask` rule ("Asks to a person") meets it.
+    `asks_person(c)` lets `asking` read that before the place, once."""
+
+    def __init__(self, place, asks):
+        self.place, self.asks, self.found = place, asks, None
+
+    def asks_person(self, c):
+        if self.found is None:
+            self.found = bool(self.asks(c))
+        return self.found
+
+    def __call__(self, c, author, recipients):
+        found = self.place(c, author, recipients) if callable(self.place) else self.place
+        out = dict(found or {})
+        if self.asks_person(c):
+            out["ask"] = True
+        return out
+
+
+def bot_asks(who, place, asks):
+    """`place` as a bot's write that may ask a person (`PersonAsk`); anyone else's as it is."""
+    return PersonAsk(place, asks) if getattr(who, "role", None) == "bot" and H.is_bot(who.actor) else place
+
+
+def addresses_person(c, author, thread_id, text):
+    """Whether a write in thread `thread_id` (none: a direct message) @mentions a person in its words: a bot's question
+    to them. A plain message in their direct chat, or a reply, asks nothing: the built-in Asks-to-a-person rule would
+    otherwise judge every message a bot sends a person."""
+    if "@" not in str(text or ""):
+        return False
+    row = T.thread_row(c, thread_id) if thread_id else None
+    return any(H.is_human(a) for a, _ in T.mentions(c, row, text, author=author))
 
 
 def _can_hold_reply(rule):
@@ -659,7 +700,7 @@ def check_as(
         recipients = sorted({r for r in recipients or () if r and r != author})
         is_person = H.is_human(author)
         with store.read() as c:
-            if not in_force(c, asking(place)):
+            if not in_force(c, asking(place, c)):
                 return None  # no rule in force: nothing more is read, and the output is never serialized
             where = _place_now(c, place, author, recipients)
             rules = _rule_rows(R.matching(c, author, recipients, where))

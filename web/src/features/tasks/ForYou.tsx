@@ -94,10 +94,10 @@ function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEnt
   );
 }
 
-function SnoozedAsk({ id, title, href, until }: { id: string; title: string; href?: string; until: string }) {
+function SnoozedAsk({ id, title, href, until, version }: { id: string; title: string; href?: string; until: string; version?: string }) {
   // a swipe right and its own Unsnooze are the one change, one at a time (one guard), each with the Undo bar once the
-  // server has taken it
-  const unsnooze = unsnoozeAskSide(id, until);
+  // server has taken it; its Undo snoozes it again at the version it was snoozed at
+  const unsnooze = unsnoozeAskSide(id, until, version);
   const guard = useSwipeGuard();
   return (
     <div className="flow-row">
@@ -124,7 +124,7 @@ export function SnoozedAsks() {
   const items = (read.data?.items ?? []).flatMap((it) => {
     const task = it.task_number ?? (it.task_id && encodeURIComponent(it.task_id));
     return it.needs_id && it.snoozed_until
-      ? [{ id: it.needs_id, title: it.line || it.title || 'Ask', href: it.href ?? (task ? `/task/${task}` : undefined), until: it.snoozed_until }]
+      ? [{ id: it.needs_id, title: it.line || it.title || 'Ask', href: it.href ?? (task ? `/task/${task}` : undefined), until: it.snoozed_until, ...(it.item_version && { version: it.item_version }) }]
       : [];
   });
   if (!items.length) return <p className="flow-shelf-state">Nothing snoozed</p>;

@@ -103,6 +103,24 @@ def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_clearing_it_brings_it
     assert needs_id in [i["id"] for i in get(api, "needs-you", token="ben-test")["items"]]
 
 
+def test_a_needs_you_row_carries_the_version_its_snooze_holds(api):
+    item = ask_ben(api)
+    [row] = [i for i in get(api, "needs-you", token="ben-test")["items"] if i["id"] == item["needs_id"]]
+    assert row["item_version"] == item["item_version"], "Snooze from For you sends the version the row was drawn at"
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": item["item_ref"],
+            "state": "snoozed",
+            "until": at(hours=2),
+            "expected_version": row["item_version"],
+        },
+        token="ben-test",
+    )
+    assert item["item_ref"] in refs(api, section="snoozed")
+
+
 def test_a_pin_outlives_the_snooze_and_done_is_refused_off_threads(api):
     item = ask_ben(api)
     ref = item["item_ref"]

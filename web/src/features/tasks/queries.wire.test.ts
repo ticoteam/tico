@@ -3,16 +3,20 @@ import { queryClient } from '@/data';
 import {
   flowCountQuery,
   flowOriginQuery,
+  flowQuery,
+  flowSnoozedAsksQuery,
   moveMany,
   pipelineSettingsQuery,
   pipelineTasksQuery,
   removeRequester,
   requestersQuery,
   shelfCountQuery,
+  snoozeForYou,
   stagePriorityQuery,
   tagsQuery,
   taskHitsQuery,
   unsnoozeForYou,
+  type Flow,
   type TaskListParams,
 } from './queries';
 
@@ -145,5 +149,47 @@ describe('task writes by operation', () => {
       { method: 'POST', url: '/api/v2/tasks/t%201/requesters/r%2F1/delete', body: {} },
     ]);
     expect(sent.filter((s) => s.method !== 'GET').every((s) => !!s.key)).toBe(true);
+  });
+});
+
+describe('For you snoozes and Snoozed', () => {
+  const snoozedPage = (refs: string[], next: string | null, extra: object = {}) => ({
+    items: refs.map((item_ref) => ({ item_ref })),
+    next_cursor: next,
+    counts: { main: 0, hidden: 0, snoozed: 120, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 } },
+    ...extra,
+  });
+  const cursorOf = (url: string) => new URL(url, 'http://x').searchParams.get('cursor');
+
+  it('snoozes a row at the version it was drawn at, with no read of the Inbox: a row that changed since is refused', async () => {
+    const flow: Flow = {
+      count: 1,
+      items: [{ entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?', version: 'iv-drawn' }] }] as unknown as Flow['items'],
+      requests: [{ id: 'access:a1', item_version: 'iv-access' }] as unknown as Flow['requests'],
+    };
+    queryClient.setQueryData(flowQuery.queryKey, flow);
+    await snoozeForYou('v1:r1', '2026-12-07T08:00:00.000Z');
+    await snoozeForYou('access:a1', '2026-12-07T08:00:00.000Z');
+    await snoozeForYou('v9:r9', '2026-12-07T08:00:00.000Z', 'iv-undo');
+    expect(urls().filter((u) => u.startsWith('GET'))).toEqual([]);
+    expect(sent.map((s) => (s.body as { expected_version?: string }).expected_version)).toEqual(['iv-drawn', 'iv-access', 'iv-undo']);
+  });
+
+  it('reads every page of snoozed asks, each once, and stops at a cursor it has seen', async () => {
+    answer = (url) =>
+      ({ '': snoozedPage(['ask:a', 'ask:b'], 'c1'), c1: snoozedPage(['ask:b', 'ask:c'], 'c2'), c2: snoozedPage(['ask:d'], 'c1') })[
+        cursorOf(url) ?? ''
+      ];
+    const read = await queryClient.fetchQuery(flowSnoozedAsksQuery);
+    expect(read.items.map((it) => it.item_ref)).toEqual(['ask:a', 'ask:b', 'ask:c', 'ask:d']);
+    expect(read.counts.snoozed).toBe(120);
+    expect(sent.map((s) => cursorOf(s.url))).toEqual([null, 'c1', 'c2']);
+  });
+
+  it('stops with what it has when the order moved under it (reset)', async () => {
+    answer = (url) => (cursorOf(url) ? snoozedPage(['ask:z'], null, { reset: true }) : snoozedPage(['ask:a'], 'c1'));
+    const read = await queryClient.fetchQuery(flowSnoozedAsksQuery);
+    expect(read.items.map((it) => it.item_ref)).toEqual(['ask:a']);
+    expect(sent).toHaveLength(2);
   });
 });

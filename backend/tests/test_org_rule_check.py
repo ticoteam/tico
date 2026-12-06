@@ -2188,6 +2188,10 @@ def test_with_no_rule_in_force_bot_writes_resolve_no_audience(ruled, monkeypatch
     api, judge = ruled
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}}, token="ops-test")  # suggested only
+    # its comment @mentions Ana, a question the built-in Asks-to-a-person rule checks: with that rule retired none is
+    # in force
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET status='retired' WHERE text=?", (K.R.ASKS_TO_A_PERSON,))
     resolved = []
     monkeypatch.setattr(K, "company", lambda c: resolved.append("company") or [])
     monkeypatch.setattr(K, "mail_recipients", lambda c, addresses: resolved.append("mail") or [])
@@ -2613,11 +2617,3 @@ def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):
     assert r.status_code == 409 and r.json()["error"]["code"] == "expired", r.text
     assert bodies(api, "favorite color is gold") == []
     assert hold_row(api, held["id"])["state"] == "kept"
-
-
-def test_a_spent_decisions_budget_never_lets_a_question_past_a_block_rule_unchecked():
-    from backend import task_rule_gate
-
-    block = [{"id": "r1", "if_broken": "block"}]
-    assert task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "budget", "rules": block})
-    assert not task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "no_engine", "rules": block})

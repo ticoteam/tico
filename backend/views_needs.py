@@ -335,6 +335,14 @@ def needs_items(
         {**it, "snoozable": may and it["kind"] in inbox_marks.SNOOZABLE}
         for it in sorted(items + taskless, key=V.needs_key)
     ]
+    if not count_only:
+        from . import inbox
+
+        # The version a snooze of each row holds, as the page draws it: Snooze sends it, so a row that changed since is
+        # refused (409), never snoozed as what it asks now.
+        for it in out:
+            if it["snoozable"]:
+                it["item_version"] = inbox.task_version(c, {"_wait": it, "created_at": str(it.get("since") or "")})
     if getattr(who, "direct_human", False) and out:
         from . import visibility
 

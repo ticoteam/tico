@@ -574,9 +574,9 @@ const OWN_REFS = new Set(['access', 'key', 'key_drop', 'goal', 'tico_ok']);
 export const inboxRefOf = (id: string): string => (OWN_REFS.has(id.split(':')[0] ?? '') ? id : `ask:${id}`);
 
 /** What a snooze of the Inbox item `ref` holds (`item_version`), from the person's Inbox Tasks lane, where every For
-    you row is; null when it is not there any more. */
+    you row is (snoozed too, for an Undo's snooze again); null when it is not there any more. */
 async function inboxVersion(ref: string): Promise<string | null> {
-  for (const section of ['main', 'hidden'] as const) {
+  for (const section of ['main', 'hidden', 'snoozed'] as const) {
     let cursor: string | undefined;
     do {
       const page = await operation('GET /api/v2/inbox', { query: { lane: 'tasks', section, limit: 50, ...(cursor && { cursor }) } });
@@ -591,13 +591,26 @@ async function inboxVersion(ref: string): Promise<string | null> {
 /** Snooze one For you row for the person alone until `until` (PUT /api/v2/inbox/marks, at the version their Inbox
     shows): an ask on a task, or a row with none the server lets them snooze (`snoozable`). Snoozed reads again; For you
     is the caller's. */
-export async function snoozeForYou(id: string, until: string): Promise<void> {
+export async function snoozeForYou(id: string, until: string, version?: string): Promise<void> {
   const item_ref = inboxRefOf(id);
-  const expected_version = await inboxVersion(item_ref);
+  // the version the row was drawn at, so a row that changed since is refused (409), never snoozed as what it asks now
+  const expected_version = version ?? drawnVersion(id) ?? (await inboxVersion(item_ref));
   if (expected_version === null) throw new Error('It is no longer waiting on you');
   await operation('PUT /api/v2/inbox/marks', { body: { item_ref, state: 'snoozed', until, expected_version } }, { idempotencyKey: newId() });
   void queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
   void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+}
+
+/** The version For you's read drew the row `id` at (`item_version`), when it is in that read. */
+function drawnVersion(id: string): string | undefined {
+  const flow = queryClient.getQueryData(flowQuery.queryKey);
+  const request = flow?.requests?.find((r) => r.id === id);
+  if (request) return request.item_version;
+  for (const item of flow?.items ?? []) {
+    const entry = item.entries?.find((e) => e.id === id);
+    if (entry) return entry.version;
+  }
+  return undefined;
 }
 
 /** Bring a snoozed For you row back now (PUT /api/v2/inbox/marks, `clear_state`), Snoozed read again before it
@@ -1042,6 +1055,8 @@ export interface FlowEntry {
   about?: string;
   /** The person may snooze it for themselves (snoozableOf). */
   snoozable?: boolean;
+  /** Its Inbox item's version as read (`item_version`): what a snooze of it holds. */
+  version?: string;
 }
 
 /** An approval that waits on the person, always with the requirement it answers. */
@@ -1139,13 +1154,33 @@ export function useFlowCountRefresh(enabled: boolean) {
   }, [enabled, wakeAt, dataUpdatedAt]);
 }
 
-/** The asks the person snoozed: their Inbox's snoozed Tasks (GET /api/v2/inbox?lane=tasks&section=snoozed, one page of
-    50). Its own root, never under ['flow']: each `needs` event reads Needs you again, and this list moves only by a
-    snooze (the person's own, which reads it again), its end (useFlowCountRefresh) or a reconnect after a gap (a quiet
-    root). A `needs` event only marks it stale. */
+/** The most pages of snoozed asks Snoozed reads (each SNOOZED_PAGE long); its count is the server's, past them too. */
+const SNOOZED_PAGES = 10;
+const SNOOZED_PAGE = 50;
+
+/** The asks the person snoozed: their Inbox's snoozed Tasks (GET /api/v2/inbox?lane=tasks&section=snoozed), every page
+    up to SNOOZED_PAGES, each item once; `counts.snoozed` is how many there are. A page that says the order moved
+    (`reset`), or a cursor seen before, ends the read with what it has. Its own root, never under ['flow']: each `needs`
+    event reads Needs you again, and this list moves only by a snooze (the person's own, which reads it again), its end
+    (useFlowCountRefresh) or a reconnect after a gap (a quiet root). A `needs` event only marks it stale. */
 export const flowSnoozedAsksQuery = queryOptions({
   queryKey: ['flow-snoozed'] as const,
-  queryFn: ({ signal }) => operation('GET /api/v2/inbox', { query: { lane: 'tasks', section: 'snoozed', limit: 50 } }, { signal }),
+  queryFn: async ({ signal }) => {
+    const read = (cursor?: string) =>
+      operation('GET /api/v2/inbox', { query: { lane: 'tasks', section: 'snoozed', limit: SNOOZED_PAGE, ...(cursor && { cursor }) } }, { signal });
+    const first = await read();
+    const items = [...first.items];
+    const seen = new Set<string>();
+    let cursor = first.next_cursor;
+    for (let n = 1; cursor && n < SNOOZED_PAGES && !seen.has(cursor); n++) {
+      seen.add(cursor);
+      const page = await read(cursor);
+      if (page.reset) break;
+      for (const it of page.items) if (!items.some((had) => had.item_ref === it.item_ref)) items.push(it);
+      cursor = page.next_cursor;
+    }
+    return { ...first, items, next_cursor: cursor ?? null };
+  },
 });
 
 export const flowOriginQuery = (id: string) => queryOptions({
@@ -1265,7 +1300,7 @@ export const snoozableOf = (it: NeedsYouItem): boolean => (it as { snoozable?: b
 const entryOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait: string): FlowEntry => {
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   const about = it.requirement_id?.startsWith('paid_render:') ? `${it.line} · ${t.title}` : it.about;
-  return { id: it.id, wait, line: it.line, ...(about && { about }), snoozable: snoozableOf(it) };
+  return { id: it.id, wait, line: it.line, ...(about && { about }), snoozable: snoozableOf(it), ...(it.item_version && { version: it.item_version }) };
 };
 
 /** One Needs-you row on a task, as Flow lists it. */

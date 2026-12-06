@@ -17,7 +17,9 @@ plain one (`shaped`).
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from . import hubdb_core, hubdb_text
@@ -39,6 +41,10 @@ PLAIN_WHY = "Only a person can act on it."
 # Why a bot's task for a person asks them, in the words of the bot that asks (app.py, POST /api/v2/tasks).
 HANDED_WHY = "I need a person to do this before I can carry on."
 ASKS = "asks"  # the refs key of a comment that asks a person (`mention`): who it asks
+# Set while `mention` writes its comment: `refs.asks`, and a `refs.shows` naming a browser, are the server's alone
+# (hubdb.check_message_refs), since an open ask lets its person into that browser (browser_commands.asks_person).
+ASKING: ContextVar[bool] = ContextVar("person_asks_asking", default=False)
+BROWSER_SHOWS = "browser:"
 
 log = logging.getLogger(__name__)
 
@@ -191,43 +197,98 @@ def mention(
     calls: Any = task_calls
     calls.bring_in(conn, asker, row, person)
     marks: Row = {**(refs or {}), ASKS: person}
-    said: Row = H.task_comment(
-        conn, asker, task_id, f"@{H.actor_id(person)} {text}", wake=False, checked=False, extra_refs=marks
-    )
+    # The @ in its words is for the reader: the comment mentions `person` alone, by `refs.asks`
+    # (thread_record.asked_of), never whoever else those words would name.
+    with asking():
+        said: Row = H.task_comment(
+            conn, asker, task_id, f"@{H.actor_id(person)} {text}", wake=False, checked=False, extra_refs=marks
+        )
     return said
 
 
+@contextmanager
+def asking() -> Generator[None]:
+    """The server writing an ask (`mention`): the only writer hubdb.check_message_refs lets set `refs.asks`."""
+    token = ASKING.set(True)
+    try:
+        yield
+    finally:
+        ASKING.reset(token)
+
+
+def forged(refs: Any) -> bool:
+    """Whether a message's `refs` would mark an ask that no `mention` is writing: `asks`, or a `shows` that names a
+    browser."""
+    if not isinstance(refs, dict) or ASKING.get():
+        return False
+    shows: Any = refs.get("shows")
+    browser = isinstance(shows, list) and any(str(s).startswith(BROWSER_SHOWS) for s in shows)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    return ASKS in refs or browser
+
+
+def _waits_on(conn: "sqlite3.Connection", person: str, task_id: str | None) -> bool:
+    """Whether an ask can still wait on `person`: they are a person still here who can act, and the task it is on
+    (when it is on one) is open and theirs to read."""
+    from . import task_requirements
+
+    if not task_requirements.active_person(conn, person):
+        return False
+    if not task_id:
+        return True
+    H = _h()
+    row: Any = H.task(conn, task_id)
+    if not row or row.get("status") != "open":
+        return False
+    return not H.task_private(conn, row) or bool(H.task_private_readable(conn, person, row))
+
+
 def open_mention(conn: "sqlite3.Connection", message_id: str) -> bool:
-    """Whether a comment `mention` wrote still waits on the person it asks: not deleted, and they have posted nothing in
-    its chat since."""
+    """Whether a comment `mention` wrote still waits on the person it asks: not deleted, they have posted nothing in
+    its chat since, and it can still wait on them (`_waits_on`: still here, its task open and theirs to read)."""
     found: Any = conn.execute(
-        "SELECT conversation_id, created_at, json_extract(refs, '$.' || ?) FROM messages "
-        "WHERE id=? AND deleted_at IS NULL AND json_valid(refs)",
+        "SELECT m.conversation_id, m.created_at, json_extract(m.refs, '$.' || ?), "
+        "COALESCE(c.task_id, json_extract(m.refs, '$.task')) FROM messages m "
+        "LEFT JOIN conversations c ON c.id = m.conversation_id "
+        "WHERE m.id=? AND m.deleted_at IS NULL AND json_valid(m.refs)",
         (ASKS, message_id),
     ).fetchone()
     if not found or not found[2]:
         return False
-    return (
-        conn.execute(
-            "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND created_at>? AND deleted_at IS NULL "
-            "LIMIT 1",
-            (found[0], found[2], found[1]),
-        ).fetchone()
-        is None
-    )
+    answered = conn.execute(
+        "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND created_at>? AND deleted_at IS NULL LIMIT 1",
+        (found[0], found[2], found[1]),
+    ).fetchone()
+    return answered is None and _waits_on(conn, str(found[2]), str(found[3]) if found[3] else None)
 
 
 def open_on_task(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Whether a comment on the task's chat that asks a person (`mention`) still waits on them (`open_mention`)."""
-    found: Any = conn.execute(
-        "SELECT 1 FROM tasks t JOIN messages m ON m.conversation_id = t.conversation_id WHERE t.id=? "
+    people: Any = conn.execute(
+        "SELECT DISTINCT json_extract(m.refs, '$.' || ?) FROM tasks t JOIN messages m "
+        "ON m.conversation_id = t.conversation_id WHERE t.id=? AND t.status='open' "
         "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?) IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id "
-        "AND r.sender_id = json_extract(m.refs, '$.' || ?) AND r.created_at > m.created_at AND r.deleted_at IS NULL) "
-        "LIMIT 1",
-        (task_id, ASKS, ASKS),
-    ).fetchone()
-    return found is not None
+        "AND r.sender_id = json_extract(m.refs, '$.' || ?) AND r.created_at > m.created_at AND r.deleted_at IS NULL)",
+        (ASKS, task_id, ASKS, ASKS),
+    ).fetchall()
+    return any(_waits_on(conn, str(p[0]), task_id) for p in people)
+
+
+def asking_bots(conn: "sqlite3.Connection", conversation_id: str, person: str, exclude: str | None = None) -> list[str]:
+    """The bots whose comments in this chat ask `person` (`mention`) and still wait on them (`open_mention`): what a
+    post of theirs there answers, so it reaches those bots as a Reply to them would (thread_record.plan). `exclude`:
+    the post being delivered, which is not an answer to itself."""
+    rows: Any = conn.execute(
+        "SELECT m.id, m.sender_id FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.sender_id LIKE 'bot:%' "
+        "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS "
+        "(SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id AND r.sender_id=? AND r.id<>? "
+        "AND r.created_at > m.created_at AND r.deleted_at IS NULL) ORDER BY m.created_at, m.id",
+        (conversation_id, exclude or "", ASKS, person, person, exclude or ""),
+    ).fetchall()
+    task: Any = conn.execute("SELECT task_id FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+    if not rows or not _waits_on(conn, person, str(task[0]) if task and task[0] else None):
+        return []
+    return list(dict.fromkeys(str(r[1]) for r in rows))
 
 
 def replied(conn: "sqlite3.Connection", message: Row, room: Row, person: str) -> None:

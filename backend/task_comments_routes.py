@@ -341,6 +341,13 @@ def _comment_audience(auth, rule_comment_audience, c, who, tid, body):
     return rule_comment_audience(c, who, row, body.text, *found)
 
 
+def _asks_person(auth, c, who, tid, body):
+    """Whether a comment @mentions a person (`org_rule_check.addresses_person`): a bot's such comment is its question
+    to them, which a `kind:ask` org rule checks."""
+    row = auth.task(c, who, auth.resolve_task(c, who, tid))
+    return org_rule_check.addresses_person(c, who.actor, row.get("conversation_id"), body.text)
+
+
 # Before POST: the API document lists a path's methods in the order they are registered.
 @router.get(
     "/api/v2/tasks/{tid}/comments",
@@ -404,7 +411,7 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         "comment",
         body.text,
         lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, body),
-        place=s.task_place(who, tid),
+        place=org_rule_check.bot_asks(who, s.task_place(who, tid), lambda c: _asks_person(auth, c, who, tid, body)),
     )
     result = mutate(
         request,

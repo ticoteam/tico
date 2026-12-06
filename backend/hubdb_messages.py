@@ -58,6 +58,17 @@ def check_message_refs(refs: Any, *, make_page: Any = False):
         from .store import Problem
 
         raise Problem("forbidden", "Use the task’s Make page control", 403)
+    if refs:
+        from . import person_asks
+
+        if person_asks.forged(refs):
+            from .store import Problem
+
+            # An open ask lets its person into the browser it shows (browser_commands.asks_person): only
+            # person_asks.mention marks one.
+            raise Problem(
+                "forbidden", "To ask a person, @mention them in a comment: an ask is marked by the server", 403
+            )
     if refs and any(card in refs or refs.get("card") == card for card in ("key_grant", "access_request")):
         from . import key_grants
         from .store import Problem

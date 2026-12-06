@@ -35,7 +35,7 @@ export function TasksHome() {
   const pipes = useSuspenseQuery(pipelinesQuery).data;
   const pill: HomePill = useLocation({ select: (l) => PILLS.find((p) => p === (l.search as { pill?: unknown }).pill) ?? 'for-you' });
   const flow = useQuery(flowQuery);
-  const snoozed = useQuery(flowSnoozedAsksQuery).data?.items.length ?? 0;
+  const snoozed = useQuery(flowSnoozedAsksQuery).data?.counts.snoozed ?? 0;
   const rows = flow.data ? forYouCount(flow.data) : 0;
   // an ask with no task opens its sheet over For you (`?ask=`), from its row or from a link
   const asking = useAskSheet(pill === 'for-you');

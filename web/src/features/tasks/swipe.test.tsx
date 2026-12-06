@@ -379,4 +379,21 @@ describe('For you and Snoozed', () => {
     await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
     await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv1' }));
   });
+
+  it('Snoozed: Undo snoozes again at the version the row was drawn at, with no read of the Inbox', async () => {
+    const right = unsnoozeAskSide('v1:r1', '2026-12-04T08:00:00.000Z', 'iv-drawn');
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Toasts />
+        <Swipe right={right}>
+          <a href="#t7">Ship it?</a>
+        </Swipe>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
+    const toast = await bar('Unsnoozed');
+    await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
+    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv-drawn' }));
+    expect(calls).not.toContain('GET /api/v2/inbox');
+  });
 });

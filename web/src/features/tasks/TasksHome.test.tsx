@@ -109,7 +109,7 @@ beforeEach(() => {
       u.pathname === '/api/v2/needs-you' && q.has('limit')
         ? { actor: ME, items: needs, next: null }
         : u.pathname === '/api/v2/inbox' && q.get('section') === 'snoozed'
-          ? { items: snoozedAsks, next_cursor: null }
+          ? { items: snoozedAsks, next_cursor: null, counts: { main: 0, hidden: 0, snoozed: snoozedAsks.length, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 } } }
           : u.pathname === '/api/v2/pipelines'
             ? { pipelines: pipes }
             : u.pathname === '/api/v2/tasks'

@@ -1518,6 +1518,7 @@ from .thread_record import (
     _widens as _widens,
     reply_mention as reply_mention,
     with_reply_mention as with_reply_mention,
+    asked_of as asked_of,
     reaches as reaches,
     FOLLOWS as FOLLOWS,
     _follow as _follow,

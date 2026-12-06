@@ -54,7 +54,7 @@ const turnedOn = async (who: string) =>
 /** Where a click on an ask goes: its task, else its thread, else Tasks (Needs you on top). */
 function askAddress(it: NeedsYouItem): string {
   if (it.task) return `/task/${it.task.number ?? encodeURIComponent(it.task.id)}`;
-  const room = it.root_id || it.conversation_id;
+  const room = it.conversation_id;
   return room ? `/threads/${encodeURIComponent(room)}` : '/tasks';
 }
 const ownAsk = (it: NeedsYouItem, who: string) => it.ask?.asked_by === who || it.from_id === who;
