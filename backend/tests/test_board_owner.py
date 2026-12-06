@@ -70,10 +70,10 @@ def test_a_board_owner_who_is_not_an_admin_renames_and_changes_limits_order_and_
     saved = _board(c)
     intake, sign = copy.deepcopy(saved["stages"])
     intake["name"] = "Triage"
-    sign["task_limit"] = 5
+    sign["purpose"] = "Final sign off"
     after = PS.save(c, CARA, dict(saved, goal="Keep it tidy", stages=[intake, sign]))
     assert [s["name"] for s in after["stages"]] == ["Triage", "Sign off"]
-    assert (after["stages"][1]["task_limit"], after["goal"]) == (5, "Keep it tidy")
+    assert (after["stages"][1]["purpose"], after["goal"]) == ("Final sign off", "Keep it tidy")
     assert [s["id"] for s in after["stages"]] == [s["id"] for s in saved["stages"]]  # a rename keeps the stage
 
 
@@ -124,14 +124,14 @@ def test_the_log_says_what_changed_from_and_to_with_the_version_and_the_full_lis
     line = _log(c, saved["id"])[0]
     assert line["text"] == "Cara renamed the stage Intake to Triage"
     assert (line["version"], line["changes"]) == (after["settings_version"], ["renamed the stage Intake to Triage"])
-    sign["task_limit"] = 5
+    sign["purpose"] = "Final review"
     intake["purpose"] = "Sort it"
     PS.save(c, CARA, dict(after, goal="Keep it tidy", stages=[intake, sign]))
     line = _log(c, saved["id"])[0]
     assert line["changes"] == [
         "changed the goal from Keep the office running to Keep it tidy",
         "changed Triage's goal from Sort what came in to Sort it",
-        "changed Sign off's limit from 2 to 5",
+        "changed Sign off's goal from none to Final review",
     ]
     assert line["text"] == "Cara changed the goal from Keep the office running to Keep it tidy and 2 more changes"
     assert _log(c, saved["id"])[-1]["text"] == "Ben made the pipeline"
@@ -222,11 +222,9 @@ _TIMER = {
 def test_the_log_says_where_each_stage_moved_and_what_an_approval_changed_from_and_to(c):
     saved = _board(c)
     intake, sign = copy.deepcopy(saved["stages"])
-    sign["task_limit"] = None  # the first stage has no limit
     after = PS.save(c, BEN, dict(saved, stages=[sign, intake]))
     assert _log(c, saved["id"])[0]["changes"] == [
         "changed the order of the stages: Sign off from 2 to 1, Intake from 1 to 2",
-        "changed Sign off's limit from 2 to none",
     ]
     sign, intake = copy.deepcopy(after["stages"])
     sign["requirements"][0]["who_oks"] = "people_with_exceptions"

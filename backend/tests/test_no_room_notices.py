@@ -20,8 +20,8 @@ WRITER, BUILDER, WATCHER, AREA = "bot:writer", "bot:builder", "bot:watcher", "bo
 START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
 
 
-def _work(owner, limit=1):
-    return {"name": "Next", "owner": owner, "task_limit": limit, "requirements": [{"kind": "owner_done"}]}
+def _work(owner):
+    return {"name": "Next", "owner": owner, "requirements": [{"kind": "owner_done"}]}
 
 
 # Every kind of by-hand stage with a limited stage after it: Product's Ideas (a fixed owner, a person's request moves
@@ -121,26 +121,21 @@ def test_a_persons_idea_moves_in_and_nobody_is_told_about_room(c):
     assert _room_messages(c) == []
 
 
-def test_when_one_slot_frees_the_older_of_two_requests_moves_and_nothing_else_is_written(c, time_machine):
-    """Given Spec is full and two people's ideas wait, when one slot frees, then the older one moves and nothing is
-    written but its owner's turn in Spec."""
-    holder = X.new_task(c, ANA, "Holder", "product", assignee=WRITER)
-    _pass(c)
-    assert _stage(c, holder) == "product-next"
+def test_multiple_requests_move_in_and_no_room_notices_are_written(c, time_machine):
+    """Given two people's ideas and a bot's idea in Ideas, when the pass runs, both people's ideas move into Spec,
+    the bot's idea stays in Ideas, and nothing is written except their owner's turn in Spec."""
     older = X.new_task(c, ANA, "Older", "product", assignee=WRITER)
     time_machine.shift(timedelta(minutes=1))
     newer = X.new_task(c, ANA, "Newer", "product", assignee=WRITER)
     idea = X.new_task(c, WRITER, "Brief", "product")
-    _pass(c)
-    assert (_stage(c, older), _stage(c, newer)) == ("product-ideas", "product-ideas")
-    E.move(c, holder["id"], E.CLOSED, ANA, "Done elsewhere")
     X.settled(c)
     before = _messages(c)
-    assert _pass(c)["moved"] == 1
-    assert (_stage(c, older), _stage(c, newer), _stage(c, idea)) == ("product-next", "product-ideas", "product-ideas")
+    assert _pass(c)["moved"] == 2
+    assert (_stage(c, older), _stage(c, newer), _stage(c, idea)) == ("product-next", "product-next", "product-ideas")
     new = json.dumps(sorted(_messages(c) - before))
     keys = [
         row[0]
         for row in c.execute("SELECT wake_key FROM messages WHERE id IN (SELECT value FROM json_each(?))", (new,))
     ]
-    assert keys and all(key.startswith(older["id"] + ":") for key in keys), keys
+    assert keys and all(key.startswith((older["id"] + ":", newer["id"] + ":")) for key in keys), keys
+    assert _room_messages(c) == []

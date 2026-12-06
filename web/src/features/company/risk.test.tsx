@@ -176,7 +176,7 @@ describe('One risk @n:re:risk-one', () => {
     expect(figures.textContent).toContain('$412');
     expect(href(within(screen.getByRole('region', { name: 'Matters' })).getByText('Refund dispute A'))).toBe('/company/risk?risk=r1&panel=matter:t1');
     expect(within(screen.getByRole('region', { name: 'Dates' })).getByText('Send evidence within 7 days')).toBeTruthy();
-    expect(href(within(screen.getByRole('region', { name: 'Rules' })).getByText('A chargeback opens, send evidence'))).toBe('/company/rules?panel=org:ru1');
+    expect(href(within(screen.getByRole('region', { name: 'Rules' })).getByText('A chargeback opens, send evidence'))).toBe('/rules?panel=org:ru1');
     expect(href(within(screen.getByRole('region', { name: 'Sources' })).getByText('Card network rules'))).toBe('/library/contacts?panel=document/card-network-rules');
     expect(screen.getByText('Most say the kit did not arrive.')).toBeTruthy();
     // the owner pick is only for those who may change the risk
@@ -220,7 +220,7 @@ describe('One risk @n:re:risk-one', () => {
     expect(href(row)).toBe('/company/risk?risk=r1&panel=due:d1:2026-11-24');
     fireEvent.click(row);
     const panel = await screen.findByRole('complementary', { name: 'Send evidence to Stripe' });
-    expect(href(within(panel).getByRole('link', { name: 'Send evidence within 7 days' }))).toBe('/company/rules?panel=org:ru1');
+    expect(href(within(panel).getByRole('link', { name: 'Send evidence within 7 days' }))).toBe('/rules?panel=org:ru1');
     expect(within(panel).getByRole('button', { name: 'Waive' })).toBeTruthy();
     expect(within(panel).getByRole('button', { name: 'Missed' })).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Add proof' }));

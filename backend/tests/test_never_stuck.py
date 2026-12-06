@@ -606,22 +606,21 @@ def test_a_second_wake_for_one_bot_and_task_folds_into_one(c, general):
     assert quiet and _queued(c, row["id"]) == [BUILDER]  # a quiet note folds nothing and starts nothing
 
 
-def test_a_task_with_everything_met_moves_on_the_next_pass_and_takes_a_free_slot(c, general, later, time_machine):
+def test_a_task_with_everything_met_moves_on_the_next_pass(c, general, later, time_machine):
     stages = (
         {"name": "On deck"},
-        {"name": "Build", "owner": BUILDER, "task_limit": 1, "requirements": [{"kind": "owner_done"}]},
+        {"name": "Build", "owner": BUILDER, "requirements": [{"kind": "owner_done"}]},
     )
     X.pipeline(c, "eng", "Engineering", stages, manager=MANAGER)
     first = X.new_task(c, ANA, "Build the importer", "eng")["id"]
-    time_machine.shift(timedelta(seconds=1))  # the clock stands still here: without this the two enter at once
+    time_machine.shift(timedelta(seconds=1))
     second = X.new_task(c, ANA, "Build the exporter", "eng")["id"]
-    assert later(seconds=10) == {"moved": 1}  # On deck needs nothing, and Build has room for one
-    assert E.task(c, first)["stage"]["name"] == "Build" and _states(c, second) == [("room", "eng-build")]
+    assert later(seconds=10) == {"moved": 2}  # On deck needs nothing: both enter Build
+    assert E.task(c, first)["stage"]["name"] == "Build" and E.task(c, second)["stage"]["name"] == "Build"
+    assert _states(c, second) == [("bot", BUILDER)] and X.wakes(c, second, BUILDER)
     X.say_done(c, E.task(c, first))  # written straight into the table: nothing told the engine
     assert later(seconds=10) == {"moved": 1}
-    assert later(seconds=10) == {"moved": 1}  # the slot it left is filled on the next pass
-    assert E.task(c, first)["status"] == "done" and E.task(c, second)["stage"]["name"] == "Build"
-    assert _states(c, second) == [("bot", BUILDER)] and X.wakes(c, second, BUILDER)
+    assert E.task(c, first)["status"] == "done"
 
 
 def test_a_task_the_check_cannot_work_out_is_left_as_it_was_and_the_rest_still_happen(c, general, later, monkeypatch):
@@ -669,11 +668,12 @@ def test_a_deleted_snoozed_task_leaves_nothing_the_check_trips_on(c, general, la
 
 
 def test_each_rule_that_breaks_is_named(c, general, later, monkeypatch):
-    stages = ({"name": "Build", "owner": BUILDER, "task_limit": 1, "requirements": [{"kind": "owner_done"}]},)
+    stages = ({"name": "Build", "owner": BUILDER, "requirements": [{"kind": "owner_done"}]},)
     X.pipeline(c, "eng", "Engineering", stages, manager=MANAGER)
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     mine = X.new_task(c, ANA, "Call the bank", assignee=ANA)["id"]
     built = X.new_task(c, ANA, "Build the importer", "eng")["id"]
+    other = X.new_task(c, ANA, "Build the exporter", "eng")["id"]
     assert NS.rules_hold(c) == []
 
     def broken():
@@ -696,15 +696,6 @@ def test_each_rule_that_breaks_is_named(c, general, later, monkeypatch):
     )
     assert broken() == ["7"]
     _settled(c)
-    # 6: a stage over its limit by forward moves.
-    c.execute("UPDATE visits SET entered_how='met' WHERE task_id=?", (built,))
-    c.execute("UPDATE stages SET task_limit=NULL WHERE id='eng-build'")
-    assert broken() == []  # no limit
-    other = X.new_task(c, ANA, "Build the exporter", "eng")["id"]
-    c.execute("UPDATE visits SET entered_how='met' WHERE task_id=?", (other,))
-    c.execute("UPDATE stages SET task_limit=1 WHERE id='eng-build'")
-    assert broken() == ["6"]
-    c.execute("UPDATE stages SET task_limit=NULL WHERE id='eng-build'")
     # 4: the guard left open, and a second open visit cannot exist at all.
     c.execute("UPDATE task_move_guards SET open=1, task_id=? WHERE id=1", (mine,))
     assert broken() == ["4"]

@@ -98,7 +98,7 @@ RESOLVE = {
     "bills": "/company/finance?tab=payables",
     "gateway_key": "/company/finance?tab=budgets",
     "open_bills": "/company/finance?tab=payables",
-    "rules": "/company/rules",
+    "rules": "/rules",
 }
 
 

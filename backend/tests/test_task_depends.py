@@ -39,7 +39,7 @@ def c(company):
         yield conn
 
 
-def build(c, limit=None, minutes=None, release=None):
+def build(c, minutes=None, release=None):
     """Build, owned by the Builder bot, left when the owner says done; with `release`, a Release stage whose In a
     release has those settings."""
     X.bot(c, "builder")
@@ -47,7 +47,6 @@ def build(c, limit=None, minutes=None, release=None):
         {
             "name": "Build",
             "owner": B,
-            "task_limit": limit,
             "timer_minutes": minutes,
             "requirements": [{"kind": "owner_done"}],
         },
@@ -194,15 +193,10 @@ def later(minutes):
     return H.shift(H.now(), minutes=minutes)
 
 
-def test_a_blocked_task_holds_no_slot_and_is_not_handed_on(c):
-    build(c, limit=2)
+def test_a_blocked_task_is_not_handed_on(c):
+    build(c)
     blocker, blocked = task(c, "Part 1"), task(c, "Part 2")
-    stage = E.task(c, blocker)["stage_id"]
-    assert not E.has_room(c, E.stage(c, stage))  # both hold Build's two slots
     TR.relate(c, X.ANA, blocked, blocker, "depends_on")
-    assert E.has_room(c, E.stage(c, stage)) and W.slots(c, stage).held == 1
-    third = task(c, "Part 3")
-    assert E.task(c, third)["stage_id"] == stage  # took the slot the blocked task gave up
     entered = X.wakes(c, blocked)
     NS.check(c, later(180))
     NS.check(c, later(300))

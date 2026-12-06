@@ -24,8 +24,8 @@ it('shows each link with its mode, and counts only where it is measured', async 
   ];
   queryClient.setQueryData(ruleLinksQuery.queryKey, links);
   const root = createRootRoute({ component: Outlet });
-  const route = createRoute({ getParentRoute: () => root, path: '/company/rules/links', component: RuleLinks });
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/company/rules/links'] }) });
+  const route = createRoute({ getParentRoute: () => root, path: '/rules/links', component: RuleLinks });
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/rules/links'] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

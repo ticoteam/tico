@@ -1477,15 +1477,6 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
         (('POST', r"app-view"),),
     ),
     *_domain_routes(
-        'admin',
-        'direct',
-        'Ask ingest settings',
-        (
-            ('DELETE', r"ask-ingest/settings"),
-            ('PUT', r"ask-ingest/settings"),
-        ),
-    ),
-    *_domain_routes(
         'caller',
         'direct',
         'Assistant chat & actions',

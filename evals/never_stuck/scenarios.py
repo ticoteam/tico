@@ -652,16 +652,15 @@ def s08(r: Rig) -> None:
 def s09(r: Rig) -> None:
     from backend import task_engine as E
 
-    tasks = [r.task(ANA, f"Draft {n}", WORK, assignee=WRITER) for n in range(4)]
+    tasks = [r.task(ANA, f"Draft {n}", WORK, assignee=WRITER) for n in range(2)]
     for t in tasks:
         r.to_deck(t)
     r.check()
-    full = [t for t in tasks if r.stage_of(t) == "Draft"]
-    waiting = [t for t in tasks if r.stage_of(t) == "On deck"]
-    expect(len(full) == 2 and len(waiting) == 2, "Draft did not fill to its limit")
+    in_draft = [t for t in tasks if r.stage_of(t) == "Draft"]
+    expect(len(in_draft) == 2, "Draft did not take the ready tasks")
     rules: list[str] = []
     for n in range(11):
-        t = full[n % 2]
+        t = in_draft[n % 2]
         version = r.row(t)["version"]
         tries: list[Callable[[sqlite3.Connection], Any]] = [
             lambda c, t=t, version=version: E.move(c, t, E.NEXT, WRITER, None, version),  # not met
@@ -669,12 +668,11 @@ def s09(r: Rig) -> None:
             lambda c, t=t, version=version: E.move(
                 c, t, "Ship", WRITER, "Skip ahead", version
             ),  # past a people-only OK
-            lambda c: E.move(c, waiting[0], "Draft", WRITER, "Make room", r.row(waiting[0])["version"]),  # no room
         ]
         out = r.act(WRITER, tries[n % len(tries)])
         expect(isinstance(out, Refusal), f"write {n} was taken")
         rules.append(out.rule)
-    expect({"task_not_met", "task_changed", "task_needs_person", "task_stage_full"} <= set(rules), f"refusals: {rules}")
+    expect({"task_not_met", "task_changed", "task_needs_person"} <= set(rules), f"refusals: {rules}")
     kept = r.w.read(lambda c: c.execute("SELECT COUNT(*) FROM refusals WHERE actor=?", (WRITER,)).fetchone()[0])
     expect(kept == 11, f"{kept} refusals were recorded, not 11")  # recorded as the server records them
     expect(r.bot_state(WRITER) == "active", f"after 11 refusals the bot is {r.bot_state(WRITER)}")
@@ -704,7 +702,7 @@ def s10(r: Rig) -> None:
     expect(r.queued(task, BUILDER) == 1, "its end did not wake the bot once")
 
 
-@scenario(11, "A snoozed task in a full stage")
+@scenario(11, "A snoozed task stays set aside while other tasks move in")
 def s11(r: Rig) -> None:
     from backend import task_engine as E
     from backend.store import H
@@ -715,8 +713,7 @@ def s11(r: Rig) -> None:
         r.to_deck(t)
         r.later(30)
         tasks.append(t)
-    expect([r.stage_of(t) for t in tasks] == ["Draft", "Draft", "On deck", "On deck"], "Draft did not fill in order")
-    expect(r.waits(tasks[2])[0][0] == "room", f"the third waits on {r.waits(tasks[2])}")
+    expect([r.stage_of(t) for t in tasks] == ["Draft", "Draft", "Draft", "Draft"], "Draft did not take all 4 tasks")
     version = r.row(tasks[0])["version"]
     r.ok(
         WRITER,
@@ -724,8 +721,8 @@ def s11(r: Rig) -> None:
         "the writer snoozes one",
     )
     r.check()
-    expect(r.stage_of(tasks[2]) == "Draft", "the oldest waiting task did not take the slot")
-    expect(r.stage_of(tasks[3]) == "On deck", "the newest waiting task jumped the queue")
+    expect(r.waits(tasks[0])[0] == ("snoozed", WRITER), f"snoozed task waits on {r.waits(tasks[0])}")
+    expect(r.queued(tasks[0]) == 0, "a snoozed task was woken")
 
 
 @scenario(12, "A bot tries to close a person's request it does not own")
@@ -1304,4 +1301,4 @@ def c_crash_in_check(r: Rig) -> None:
         expect(done.get("moved"), f"the pass did nothing: {done}")
         break
     expect(crashes > 20, f"only {crashes} crash points")
-    expect([r.stage_of(t) for t in tasks] == ["Draft", "Draft", "On deck"], "the pass did not fill Draft")
+    expect([r.stage_of(t) for t in tasks] == ["Draft", "Draft", "Draft"], "the pass did not move ready tasks to Draft")

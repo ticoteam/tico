@@ -150,8 +150,7 @@ def test_the_pair_has_its_roles_and_a_start_keeps_it_with_no_product_made_beside
     }
     stages = {s["id"]: s for s in product["stages"] + engineering["stages"]}
     assert not stages["product-ideas"]["by_hand"] and not stages["engineering-on-deck"]["by_hand"]
-    limits = {sid: s["task_limit"] for sid, s in stages.items() if s["task_limit"]}
-    assert limits == {"product-spec": 20, "engineering-build": 3}
+    assert all("task_limit" not in s for s in stages.values())  # stages have no per-stage WIP limit
     assert not any(SR.get(c, f"sr_late_{sid}") for sid in stages)  # a stage has no expected time of its own
     assert stages["product-in-development"]["on_enter"] == {"file_into": "engineering"}
     assert stages["engineering-merge"]["on_enter"] == {"act": "github.queue"}
@@ -649,31 +648,22 @@ def _ideas_moves(c):
     }
 
 
-def test_ideas_move_into_spec_by_themselves_as_spec_has_room(c):
-    """Ideas is an ordinary stage: with Spec's limit at 2, two ideas filed at once both go in; the third waits for room,
-    named as room, and goes in first when a slot frees. Nobody is sent a "Spec has room" notice."""
+def test_ideas_move_into_spec_by_themselves(c):
+    """Ideas is an ordinary stage: ideas filed at once all move into Spec on the next pass, their owner is woken at
+    once, and nobody is sent a "Spec has room" notice."""
     _team(c)
     _answers(c, software="yes")
     _pair(c)
-    c.execute("UPDATE stages SET task_limit=2 WHERE id='product-spec'")  # a full Spec, whatever the preset's limit
     asked = [X.new_task(c, ANA, f"Request {n}", "product") for n in range(3)]
     X.settled(c)
-    assert N.check(c)["moved"] == 2
+    assert N.check(c)["moved"] == 3
     assert _ideas_moves(c) == {
         "Request 0": "product-spec",
         "Request 1": "product-spec",
-        "Request 2": "product-ideas",
+        "Request 2": "product-spec",
     }
-    (wait,) = W.of(c, E.task(c, asked[2]["id"]))
-    assert (wait.state, wait.line) == (W.ROOM, "No room in Spec")
     moved = E.task(c, asked[0]["id"])
     assert moved["owner_id"] == "bot:pm" and X.wakes(c, moved["id"], "bot:pm")  # its owner is told at once
-    E.move(c, asked[0]["id"], E.CLOSED, ANA, "Not this month")
-    N.check(c)
-    assert _ideas_moves(c) == {
-        "Request 1": "product-spec",
-        "Request 2": "product-spec",  # the freed slot went to the waiting request
-    }
     assert c.execute("SELECT COUNT(*) FROM messages WHERE wake_key LIKE 'room:%'").fetchone()[0] == 0
     assert N.rules_hold(c) == []
 
@@ -933,7 +923,7 @@ def test_no_bot_loosens_a_sign_off_in_settings_but_a_person_may_and_bots_change_
     manager = bots[0]
     edit(lambda st, *_: _sign_off_req(st, sid)["settings"].update(rubric="Enough for a person to OK it."), manager)
     edit(lambda st, *_: _sign_off_req(st, sid).update(can_push_past=False), manager)
-    edit(lambda st, *_: st[_at(st, after)].update(task_limit=9), manager)
+    edit(lambda st, *_: st[_at(st, after)].update(purpose="Ready for the next step."), manager)
     # A person may make any of them.
     assert edit(LOOSENING["a later stage put before it"], ANA)
     assert edit(LOOSENING["who_oks"], ANA)

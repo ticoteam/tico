@@ -857,7 +857,7 @@ export const newAgentRule = defineAction({
   run: ({ router, queryClient }, { slug }) => {
     const actor = queryClient.getQueryData(directoryQuery.queryKey)?.actors.find((a) => a.kind === 'agent' && a.slug === slug);
     const id = actor?.id ?? (rosterRow(queryClient, slug) ? `bot:${rosterRow(queryClient, slug)!.id}` : undefined);
-    return router.navigate({ to: '/company/rules', search: { ...(id ? { who: id } : {}), panel: 'org:new' } });
+    return router.navigate({ to: '/rules', search: { ...(id ? { who: id } : {}), panel: 'org:new' } });
   },
   did: () => 'Opened a new rule',
   target: () => ({ kind: 'panel', id: 'rule:new' }),

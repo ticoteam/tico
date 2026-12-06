@@ -235,7 +235,7 @@ def presets(r: SoftRig) -> None:
     expect(not on_deck["requirements"], f"On deck has {on_deck['requirements']}")
     stages = {s["name"]: s for s in [*product["stages"], *engineering["stages"]]}
     expect(not stages["Ideas"]["by_hand"], "tasks leave Ideas by hand")
-    expect(stages["Spec"]["task_limit"] == 20 and stages["Build"]["task_limit"] == 3, "the limits")
+    expect(all("task_limit" not in s for s in stages.values()), "stages should have no task_limit")
     owners = {name: stages[name]["owner"] for name in ("Build", "Review 1", "Review 2", "Merge", "Release")}
     want = {"Build": BUILDER, "Review 1": REVIEWER_1, "Review 2": REVIEWER_2, "Merge": RELEASE, "Release": RELEASE}
     expect(owners == want, f"owners {owners}")
@@ -323,16 +323,14 @@ def push_past_pr_merged(r: SoftRig) -> None:
 
 
 @case(
-    "spec-full",
-    "A third idea into Spec at its limit of 2 waits; a freed slot takes it in, with no notice",
+    "ideas-move-on",
+    "People's ideas move into Spec by themselves with no room notices; a snoozed brief stays in Ideas",
     covers=(20,),
 )
 def spec_full(r: SoftRig) -> None:
     from backend import task_engine as E
 
-    pid = r.preset(PRODUCT)["id"]
-    with r.w.tx() as c:  # the preset gives Spec 20; a limit of 2 keeps the case small
-        c.execute("UPDATE stages SET task_limit=2 WHERE pipeline_id=? AND name='Spec'", (pid,))
+    r.preset(PRODUCT)
     ideas = []
     for i in range(1, 4):  # a person's: not snoozed, a second apart so oldest first is their order
         ideas.append(r.idea(f"Idea {i}"))
@@ -340,14 +338,8 @@ def spec_full(r: SoftRig) -> None:
     brief = r.idea("The PM's own brief", by=PM)
     r.ok(ANA, lambda c: E.snooze(c, brief, ANA), "a person holds the PM's own brief")
     r.check()
-    for p in ideas[:2]:
+    for p in ideas:
         r.at(p, "Spec")
-    third = ideas[2]
-    expect(r.stage_of(third) == "Ideas", "a third idea went into a full Spec")
-    expect([s for s, _ in r.waits(third)] == ["room"], f"the third idea waits on {r.waits(third)}, not room")
-    r.ok(ANA, lambda c: E.move(c, ideas[0], E.CLOSED, ANA, "Not this quarter"), "an idea in Spec closes")
-    r.check()
-    r.at(third, "Spec")
     r.later(hours=2)
     r.check()
     expect(not r.room_wakes(PM), f"the PM was sent a room notice: {r.room_wakes(PM)}")

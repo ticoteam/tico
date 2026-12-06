@@ -1,13 +1,10 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
-import { RulesPage } from '@/features/routines/exports';
-import { loadRules, validateRulesSearch } from '@/features/routines/routing';
-import { pageSearch } from '@/lib';
+import { validateRulesSearch } from '@/features/routines/routing';
 
-/** Rules: flat zero-tab table (`?scope=`, `?action=`, `?q=`, `?panel=`), normalizing legacy `?tab=` bookmarks. */
+/** Legacy `/company/rules` redirect → top-level `/rules` (or `/company/routines` for legacy due/on-tasks tabs). */
 export const Route = createFileRoute('/company/rules')({
   validateSearch: validateRulesSearch,
   beforeLoad: ({ search }) => {
-    // Legacy ?tab=due and ?tab=on-tasks move to Routines while preserving ?panel= and ?q=.
     if (search.tab === 'due' || search.tab === 'on-tasks') {
       throw redirect({
         to: '/company/routines',
@@ -18,12 +15,6 @@ export const Route = createFileRoute('/company/rules')({
         replace: true,
       });
     }
+    throw redirect({ to: '/rules', search, replace: true });
   },
-  loaderDeps: ({ search: { scope, action, q, who, suggested } }) => ({ scope, action, q, who, suggested }),
-  loader: ({ context, deps }) => loadRules(context.queryClient, deps),
-  component: Page,
 });
-
-function Page() {
-  return <RulesPage search={Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true })} />;
-}

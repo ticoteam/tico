@@ -39,9 +39,9 @@ const REC: PipelineSettingsRecord = {
   done: { id: 'done', name: 'Done', side: false },
   closed: { id: 'closed', name: 'Closed', side: false },
   stages: [
-    { id: 'triage', name: 'Triage', purpose: 'Check clarity', owner: 'bot:ops', side: false, by_hand: false, requests_move_on: false, task_limit: null, on_enter: {}, requirements: [] },
-    { id: 'review', name: 'Review', purpose: 'Check tests and security', owner: 'bot:rev', side: false, by_hand: false, requests_move_on: false, task_limit: null, on_enter: {}, requirements: [{ id: 'req1', kind: 'check', settings: { rubric: 'PR is approved' } }] },
-    { id: 'release', name: 'Release', purpose: 'Ship to users', owner: 'human:maya', side: false, by_hand: false, requests_move_on: false, task_limit: null, on_enter: {}, requirements: [] },
+    { id: 'triage', name: 'Triage', purpose: 'Check clarity', owner: 'bot:ops', side: false, by_hand: false, requests_move_on: false, on_enter: {}, requirements: [] },
+    { id: 'review', name: 'Review', purpose: 'Check tests and security', owner: 'bot:rev', side: false, by_hand: false, requests_move_on: false, on_enter: {}, requirements: [{ id: 'req1', kind: 'check', settings: { rubric: 'PR is approved' } }] },
+    { id: 'release', name: 'Release', purpose: 'Ship to users', owner: 'human:maya', side: false, by_hand: false, requests_move_on: false, on_enter: {}, requirements: [] },
   ],
 };
 

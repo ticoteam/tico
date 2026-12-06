@@ -70,7 +70,7 @@ describe('Menu', () => {
     expect(tasks.querySelector('.nav-flow')?.textContent).toBe('8');
     expect(tasks.querySelector('.nav-chev')).toBeTruthy();
     const rows = [...nav.querySelectorAll('.nav-items > .nav-item .nav-label')].map((x) => x.textContent);
-    expect(rows).toEqual(['Inbox', 'Tasks', 'Alignment', 'Improve', 'Permissions', 'Limits', 'Calendar', 'Company', 'Library']);
+    expect(rows).toEqual(['Inbox', 'Tasks', 'Alignment', 'Improve', 'Permissions', 'Limits', 'Rules', 'Calendar', 'Company', 'Library']);
   });
 
   it('on a view of Needs you (All, Snoozed, Done) marks Tasks, where Needs you is, as the page', async () => {
@@ -156,8 +156,9 @@ describe('Menu', () => {
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
     const nav = await show({}, '/company/finance');
-    for (const name of ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'])
+    for (const name of ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'])
       expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/company/${name.toLowerCase()}`);
+    expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
     expect(within(nav).getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
   });

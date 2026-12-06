@@ -106,7 +106,6 @@ def _stage(stage, actors):
         **_pick_shown(stage, actors),
         "side": bool(stage.get("side")),
         "by_hand": bool(stage.get("by_hand")),
-        "task_limit": stage.get("task_limit"),
         "to_leave": [
             {
                 "requirement_id": r.get("id"),
@@ -180,7 +179,7 @@ def pipeline_list(api, args):
 @tool(
     "tico_pipeline_show",
     "One pipeline, by id or name: its goal, manager, settings version and every stage in order, with who holds it, "
-    "whether tasks leave it by hand, its task limit and what it takes to leave it (each requirement and who gives "
+    "whether tasks leave it by hand, and what it takes to leave it (each requirement and who gives "
     "its OK), and the notes in force on the pipeline and on each stage (what the team learned there, with why). "
     "`record` gives the whole settings record instead, as tico_pipeline_save takes it. Anyone on the team "
     "may read it. Example: tico pipeline show product",
@@ -483,6 +482,7 @@ def _confirmed(args, name):
 EXPECTED_MOVED = (
     "A stage has no expected time any more: a bot's snooze is bounded by `task.snooze` in backend/limits.py"
 )
+LIMIT_MOVED = "A stage has no task limit any more: pacing lives in Limits (/limits)"
 
 
 def _stage_fields(api, args, stage):
@@ -495,10 +495,8 @@ def _stage_fields(api, args, stage):
         stage["side"] = bool(args["side"])
     if args.get("by_hand") is not None:
         stage["by_hand"] = bool(args["by_hand"])
-    if args.get("no_limit"):
-        stage["task_limit"] = None
-    elif args.get("limit") is not None:
-        stage["task_limit"] = args["limit"]
+    if args.get("no_limit") or args.get("limit") is not None:
+        raise APIError("usage", LIMIT_MOVED)
     if args.get("expected_minutes") is not None:
         raise APIError("usage", EXPECTED_MOVED)
     return stage
@@ -595,7 +593,7 @@ STAGE_FIELDS = {
     "limit": {
         "type": "integer",
         "minimum": 1,
-        "description": "At most this many open tasks in it (not the first stage)",
+        "description": "Refused: a stage has no task limit; pacing lives in Limits (/limits)",
     },
     "expected_minutes": {
         "type": "integer",
@@ -746,13 +744,16 @@ def stage_add(api, args):
     "tico_stage_update",
     "Change a stage: its name, purpose, who holds it (one holder, or One of several with `pick_from`, `pick`, "
     "`limit_each`, `prefer` and `owns_task`; only a person changes who a stage picks from), whether tasks leave it "
-    "by hand, whether it is a side stage, its task limit. Who may change the pipeline. "
+    "by hand, whether it is a side stage. Who may change the pipeline. "
     "Example: tico stage update engineering-review-1 --pick-from reviewer-1 --pick-from reviewer-2 --prefer new",
     {
         "stage": STAGE,
         "name": _s("A new name"),
         **STAGE_FIELDS,
-        "no_limit": {"type": "boolean", "description": "Take its task limit off"},
+        "no_limit": {
+            "type": "boolean",
+            "description": "Refused: a stage has no task limit; pacing lives in Limits (/limits)",
+        },
         "version": VERSION_SEEN,
     },
     required=("stage",),
@@ -1465,7 +1466,7 @@ CLI = (
     ),
     Command(
         "stage update",
-        "change a stage: name, purpose, holder or the bots it picks from, by hand, task limit" + CHANGERS,
+        "change a stage: name, purpose, holder or the bots it picks from, by hand" + CHANGERS,
         args=(
             _either("side"),
             _either("by_hand"),

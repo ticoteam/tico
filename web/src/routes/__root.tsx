@@ -511,7 +511,7 @@ function TeamRows({ team, onAccess }: { team: MenuTeam; onAccess: () => void }) 
   return (
     <>
       <MenuItem label="Add teammate" icon="plus" onSelect={press('team.addTeammate', { team: team.id })} />
-      <MenuItem label="Rules" icon="rules" onSelect={() => void router.navigate({ to: '/company/rules', search: { who: `group:${team.id}` } as never })} />
+      <MenuItem label="Rules" icon="rules" onSelect={() => void router.navigate({ to: '/rules', search: { who: `group:${team.id}` } as never })} />
       {reach?.you?.manage ? <MenuItem label="Access" icon="lock" onSelect={onAccess} /> : null}
     </>
   );

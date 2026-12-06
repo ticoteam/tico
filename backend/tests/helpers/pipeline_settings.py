@@ -24,7 +24,6 @@ def ops(**fields: Any) -> dict[str, Any]:
                 "side": False,
                 "by_hand": False,
                 "requests_move_on": False,
-                "task_limit": None,
                 "on_enter": {},
                 "requirements": [
                     {
@@ -46,7 +45,6 @@ def ops(**fields: Any) -> dict[str, Any]:
                 "side": False,
                 "by_hand": False,
                 "requests_move_on": False,
-                "task_limit": 2,
                 "on_enter": {},
                 "requirements": [
                     {

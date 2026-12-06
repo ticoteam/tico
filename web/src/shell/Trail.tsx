@@ -106,6 +106,10 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
     case 'permissions':
       add('Permissions', '/permissions');
       break;
+    case 'rules':
+      add('Rules', '/rules');
+      if (a === 'links') add('Links', '/rules/links');
+      break;
     case 'settings':
       add('Settings', '/settings');
       if (a) add(words(a), at('settings', a));

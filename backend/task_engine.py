@@ -328,46 +328,9 @@ def depth(conn: "sqlite3.Connection", task_id: str) -> int:
         levels += 1
 
 
-# The task that filed this one, on the visit it filed it in, is still on that visit and in that stage.
-_FILER_IN = (
-    "SELECT 1 FROM links l JOIN tasks p ON p.id = l.from_task_id AND p.status='open' AND p.stage_id=? "
-    "JOIN visits v ON v.id = l.visit_id AND v.task_id = p.id AND v.left_at IS NULL WHERE l.to_task_id=?"
-)
-
-
-def rides_with_filer(conn: "sqlite3.Connection", task_id: str, stage_id: str) -> bool:
-    """A sub-task filed by a task that is still in `stage_id`, on the visit that filed it: it goes into that stage on
-    its filer's slot. The filer waits on it, so making it wait for room there could hold both forever."""
-    return conn.execute(_FILER_IN, (stage_id, task_id)).fetchone() is not None
-
-
-# The open tasks in a stage that could hold a slot: not snoozed, not blocked.
-_IN_STAGE_COUNT = (
-    "SELECT COUNT(*) FROM tasks t WHERE t.pipeline_id IS NOT NULL AND t.stage_id=? AND t.status='open' "
-    "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id AND s.ended_at IS NULL) "
-    f"AND NOT {task_depends.BLOCKED % 't'}"
-)
-
-
 def has_room(conn: "sqlite3.Connection", stage_row: Row, extra: int = 0, task_row: Row | None = None) -> bool:
-    """A stage has room when it has no limit, or fewer of its tasks hold a slot than its limit. A task holds a slot
-    while it is open, not snoozed and not blocked by a task it depends on (task_depends), unless it waits only on a person's OK or answer (`waiting_on.slots`): bots keep
-    working while people review. For `task_row`, it also has room when the task that filed it is there
-    (`rides_with_filer`): the stage may then hold one over its limit, and takes no other task until it is under
-    again."""
-    limit = stage_row.get("task_limit")
-    if not is_main_work(stage_row) or not limit:
-        return True
-    if task_row and rides_with_filer(conn, str(task_row["id"]), str(stage_row["id"])):
-        return True
-    from . import read_cache
-
-    everyone = read_cache.one(conn, _IN_STAGE_COUNT, (stage_row["id"],))[0]  # once a snapshot for each stage
-    if everyone + extra < limit:
-        return True  # room even if every task held a slot: no task's waits are read
-    from . import waiting_on
-
-    return waiting_on.slots(conn, str(stage_row["id"])).held + extra < limit
+    """Stages have no per-stage WIP limit; pacing lives in backend/limits.py."""
+    return True
 
 
 def next_stage(conn: "sqlite3.Connection", task_row: Row) -> Row | None:
@@ -1609,24 +1572,6 @@ def move(
                     row=row,
                     version=row.get("version"),
                 )
-    if kind in ("forward", "side") and not has_room(conn, target, task_row=row):
-        # A stage tasks leave by hand needs another move when the target has room.
-        held_here = bool(row["stage"].get("by_hand")) and not not_held_by_hand(conn, row)
-        then_what = (
-            f"It holds {target['task_limit']} a bot is working on: move it again when one leaves."
-            if held_here
-            else "The task moves in when there is room."
-        )
-        _refuse(
-            conn,
-            by,
-            "task_stage_full",
-            f"No room in {target['name']}. {then_what}",
-            task_id,
-            row=row,
-            then=("snooze", "close"),
-            version=row.get("version"),
-        )
     if kind in ("forward", "done") and not side:
         _decide(conn, by, row, why, decided)
         pushed = _push_past(conn, by, row, why, missing, ts)
@@ -1875,8 +1820,8 @@ def refile(
     rule, stage rules, room and wake apply. The old visit ends `moved` (its asks withdrawn), a snooze ends, and what the
     old stage did on entering is undone as a back move undoes it, except that sub-tasks stay open where they are. An
     open task lands in the work stage `to` names (none: the first), a Done or Closed one in the new pipeline's Done or
-    Closed. A bot says why. Refused while a bot's turn on the task runs (`task_turn_running`), and into a full stage
-    (`task_stage_full`). `batch` is the bulk move it is part of, on its event."""
+    Closed. A bot says why. Refused while a bot's turn on the task runs (`task_turn_running`). `batch` is the bulk
+    move it is part of, on its event."""
     from . import private_pipelines
 
     H = _h()
@@ -1926,15 +1871,6 @@ def refile(
             row=row,
             version=row.get("version"),
             said={**held, "fix": fix_for(conn, by, row, held)},
-        )
-    if target["kind"] == "work" and not has_room(conn, target, task_row=row):
-        _refuse(
-            conn,
-            by,
-            "task_stage_full",
-            f"No room in {where_line(conn, target)}. Move it again when one leaves.",
-            task_id,
-            version=row.get("version"),
         )
     ts = H.now()
     # The visit ends before what it filed closes, as in `move`: a closed hand-off it depends on releases it
@@ -2304,8 +2240,8 @@ def own_snooze(row: Row) -> bool:
 
 
 def ready_but_snoozed(conn: "sqlite3.Connection", row: Row) -> bool:
-    """Whether the task, its snooze aside, has everything met and only waits for a slot in the next stage
-    (`waiting_on.all_met`): "Moving to Review 1" or "No room in Review 1"."""
+    """Whether the task, its snooze aside, has everything met and is ready for the next stage
+    (`waiting_on.all_met`): "Moving to Review 1"."""
     from . import waiting_on as W
 
     if row.get("status") != "open" or row["stage"].get("by_hand"):

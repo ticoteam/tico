@@ -760,8 +760,6 @@ export interface StageDraft {
   /** The stage's goal, stored as `purpose`. */
   purpose?: string;
   owner?: string | null;
-  /** At most this many tasks at once; not on the first stage or a side stage. */
-  task_limit?: number | null;
   /** What it takes to leave the stage, as the record holds them (a decision model check is `kind: 'check'`); left out,
       the record's stay. */
   requirements?: readonly Record<string, unknown>[];
@@ -786,14 +784,13 @@ export interface PipelineFacts {
 const defined = <T extends object>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 /** A drafted stage over the record's (or a new one): what the editor does not show is sent back as it was read. */
-function stageOut(d: StageDraft, was: Record<string, unknown> | undefined, index: number): Record<string, unknown> {
-  const base = was ?? { purpose: '', owner: null, task_limit: null, requirements: [] };
+function stageOut(d: StageDraft, was: Record<string, unknown> | undefined): Record<string, unknown> {
+  const base = was ?? { purpose: '', owner: null, requirements: [] };
   const out: Record<string, unknown> = { ...base, ...defined(d) };
   if (!d.id) delete out.id;
   // One of several keeps its list; any other owner has none (a side stage never picks). The next-pick line is the server's.
   if (out.owner !== 'pick') delete out.pick;
   delete out.pick_next;
-  if (out.side || index === 0) out.task_limit = null;
   return out;
 }
 
@@ -814,7 +811,7 @@ export interface PipelineSave {
 export async function savePipeline(pipeline: string, { stages, facts = {}, version, moveTo }: PipelineSave): Promise<Pipeline> {
   const rec = await queryClient.ensureQueryData(pipelineSettingsQuery(pipeline));
   const held = new Map(rec.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));
-  const next = stages.map((d, i) => stageOut(d, d.id ? held.get(d.id) : undefined, i));
+  const next = stages.map((d) => stageOut(d, d.id ? held.get(d.id) : undefined));
   const { bot_families: _families, may_change: _may, may_choose_owner: _choose, ...kept } = rec;
   const shown = (list: Pipeline[] | undefined) =>
     list?.map((p) =>
@@ -918,7 +915,7 @@ export function pipelineIdFor(name: string, taken: ReadonlySet<string>): string 
 export async function createPipeline(facts: PipelineFacts & { name: string }, stages: readonly StageDraft[]): Promise<Pipeline> {
   const all = await operation('GET /api/v2/pipelines');
   const id = pipelineIdFor(facts.name, new Set(all.pipelines.map((p) => p.id)));
-  const record = { ...defined(facts), stages: stages.map((d, i) => stageOut({ ...d, id: undefined }, undefined, i)) };
+  const record = { ...defined(facts), stages: stages.map((d) => stageOut({ ...d, id: undefined }, undefined)) };
   const made: Pipeline = { id, name: facts.name, stages: [], owner: facts.manager_id ?? null, done: null, closed: null, mayChange: true, manager: facts.manager_id ?? null };
   const out = await write<PipelineSettingsResult>({
     key: pipelinesQuery.queryKey,

@@ -23,10 +23,10 @@ BUILDER = "bot:builder"
 START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
 
 
-def _stages(limit=None):
+def _stages():
     return (
         {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
-        {"name": "Review 1", "owner": "assignee", "task_limit": limit, "requirements": [{"kind": "owner_done"}]},
+        {"name": "Review 1", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
     )
 
 
@@ -39,10 +39,10 @@ def c(company, time_machine):
         yield conn
 
 
-def _snoozed_and_ready(c, pid="eng", limit=None, by=BUILDER):
+def _snoozed_and_ready(c, pid="eng", by=BUILDER):
     """A Build task the Builder owns, snoozed by `by` "until its checks pass", then everything Build asks is met (the
     checks passed while it slept)."""
-    X.pipeline(c, pid=pid, name=pid, stages=_stages(limit), manager="bot:manager")
+    X.pipeline(c, pid=pid, name=pid, stages=_stages(), manager="bot:manager")
     row = X.new_task(c, BUILDER, "Fix the flaky test", pipeline_id=pid)
     E.snooze(
         c,
@@ -73,16 +73,6 @@ def test_finished_checks_move_a_ready_task_on_at_once(c):
     assert _checks_finish(c, task_id) == [task_id]
     row = E.task(c, task_id)
     assert row["stage"]["name"] == "Review 1" and not row.get("snooze")
-
-
-def test_finished_checks_end_the_snooze_of_a_ready_task_with_no_room_and_it_waits_for_room(c):
-    task_id = _snoozed_and_ready(c, limit=1)
-    full = X.new_task(c, BUILDER, "Already in review", pipeline_id="eng")
-    X.say_done(c, full, by=BUILDER)
-    assert E.advance(c, full["id"])
-    assert _checks_finish(c, task_id) == [task_id]
-    row = E.task(c, task_id)
-    assert row["stage"]["name"] == "Build" and not row.get("snooze")
 
 
 def test_the_never_stuck_pass_moves_a_ready_task_its_owner_snoozed(c):

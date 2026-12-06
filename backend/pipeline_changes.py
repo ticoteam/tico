@@ -25,7 +25,6 @@ TOP = (
 STAGE = (
     ("purpose", "goal"),
     ("owner", "holder"),
-    ("task_limit", "limit"),
     ("side", "Side"),
     ("by_hand", "By hand"),
     ("requests_move_on", "Asks to move on"),

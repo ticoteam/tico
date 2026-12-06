@@ -163,76 +163,54 @@ def _view(rule: Row, may: bool) -> Row:
     return {**{k: rule.get(k) for k in keep}, "on_kind": _level(rule), "can_edit": may}
 
 
+def _wake_item(r: Row, source_kind: str, can_edit: bool) -> Row:
+    rid = str(r["id"])
+    ask_text = str(r.get("ask") or "").strip()
+    outcome = str(r.get("then_outcome") or "wake")
+    return {
+        "id": rid,
+        "name": str(r.get("note") or rid),
+        "status": "active" if r.get("enabled") else "paused",
+        "enabled": bool(r.get("enabled")),
+        "revision": int(r.get("revision") or 1),
+        "event": str(r.get("event") or "comment"),
+        "outcome": outcome,
+        "do": outcome,
+        "ask": ask_text,
+        "cost": "decision_model" if ask_text else "free",
+        "last": r.get("updated_at"),
+        "source_kind": source_kind,
+        "on_kind": "bot",
+        "can_edit": can_edit,
+    }
+
+
 def _bot_wake_items(c: Any, slug: str, bot_id: str, can_edit: bool) -> list[Row]:
-    """All wake rules for one bot across both `auto_wakes_*` automations and the `rules` table."""
+    """All wake rules for one bot across `auto_wakes_*` automations and any legacy `rules` rows."""
     from . import redesign_migration as RM
 
     scope_ids = {slug, bot_id}
     items: list[Row] = []
     seen: set[str] = set()
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules'").fetchone():
-        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
-        sel = (
-            "id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at"
-            + (", ask" if "ask" in cols else "")
-            + (", questions" if "questions" in cols else "")
-        )
+    rows = [
+        (dict(r), "automation")
+        for r in RM.wake_rows(c)
+        if str(r.get("scope_kind") or "") == "bot" and str(r.get("scope_id") or "") in scope_ids
+    ]
+    rows.extend(
+        (dict(raw), "rule")
         for raw in c.execute(
-            f"SELECT {sel} FROM rules WHERE scope_kind='bot' AND scope_id IN (?, ?) ORDER BY position, id",
+            "SELECT id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at, ask "
+            "FROM rules WHERE scope_kind='bot' AND scope_id IN (?, ?) ORDER BY position, id",
             (slug, bot_id),
-        ).fetchall():
-            r = dict(raw)
-            rid = str(r["id"])
-            if rid in seen:
-                continue
-            seen.add(rid)
-            ask_text = str(r.get("ask") or "").strip() or RM._first_ask(r.get("questions"))
-            outcome = str(r.get("then_outcome") or "wake")
-            items.append(
-                {
-                    "id": rid,
-                    "name": str(r.get("note") or rid),
-                    "status": "active" if r.get("enabled") else "paused",
-                    "enabled": bool(r.get("enabled")),
-                    "revision": int(r.get("revision") or 1),
-                    "event": str(r.get("event") or "comment"),
-                    "outcome": outcome,
-                    "do": outcome,
-                    "ask": ask_text,
-                    "cost": "decision_model" if ask_text else "free",
-                    "last": r.get("updated_at"),
-                    "source_kind": "rule",
-                    "on_kind": "bot",
-                    "can_edit": can_edit,
-                }
-            )
-    for r in RM.wake_rows(c):
-        if str(r.get("scope_kind") or "") != "bot" or str(r.get("scope_id") or "") not in scope_ids:
-            continue
+        ).fetchall()
+    )
+    for r, source_kind in rows:
         rid = str(r.get("id") or "")
         if not rid or rid in seen:
             continue
         seen.add(rid)
-        ask_text = str(r.get("ask") or "").strip() or RM._first_ask(r.get("questions"))
-        outcome = str(r.get("then_outcome") or "wake")
-        items.append(
-            {
-                "id": rid,
-                "name": str(r.get("note") or rid),
-                "status": "active" if r.get("enabled") else "paused",
-                "enabled": bool(r.get("enabled")),
-                "revision": int(r.get("revision") or 1),
-                "event": str(r.get("event") or "comment"),
-                "outcome": outcome,
-                "do": outcome,
-                "ask": ask_text,
-                "cost": "decision_model" if ask_text else "free",
-                "last": r.get("updated_at"),
-                "source_kind": "automation",
-                "on_kind": "bot",
-                "can_edit": can_edit,
-            }
-        )
+        items.append(_wake_item(r, source_kind, can_edit))
     return items
 
 
@@ -629,24 +607,20 @@ def _flat_inventory(
     )
     wake_entries: list[Row] = []
     seen_wake_ids: set[str] = set()
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules'").fetchone():
-        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
-        has_ask = "ask" in cols
-        has_q = "questions" in cols
-        sel = (
-            "id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at"
-            + (", ask" if has_ask else "")
-            + (", questions" if has_q else "")
-        )
-        for row in c.execute(f"SELECT {sel} FROM rules WHERE enabled=1 ORDER BY position, id").fetchall():
-            r = dict(row)
-            seen_wake_ids.add(str(r["id"]))
-            wake_entries.append(r)
     for row in RM.wake_rows(c):
         rid = str(row.get("id") or "")
         if rid and rid not in seen_wake_ids:
             seen_wake_ids.add(rid)
             wake_entries.append(dict(row))
+    for row in c.execute(
+        "SELECT id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at, ask "
+        "FROM rules WHERE enabled=1 ORDER BY position, id"
+    ).fetchall():
+        r = dict(row)
+        rid = str(r["id"])
+        if rid not in seen_wake_ids:
+            seen_wake_ids.add(rid)
+            wake_entries.append(r)
     for r in wake_entries:
         sk = str(r.get("scope_kind") or "")
         sid = str(r.get("scope_id") or "")
@@ -677,7 +651,7 @@ def _flat_inventory(
         else:
             where = "All agents"
             edit_target = {"kind": "wake_rule", "id": str(r["id"])}
-        ask_text = str(r.get("ask") or "").strip() or RM._first_ask(r.get("questions"))
+        ask_text = str(r.get("ask") or "").strip()
         outcome = str(r.get("then_outcome") or "wake")
         wake_act = (
             "note"
@@ -1021,52 +995,24 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
         event = str(fields.get("event") or "comment").strip() or "comment"
         outcome = str(fields.get("outcome") or "wake")
         rid = f"wr_{H.new_id()}"
-        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
-        if "ask" in cols:
-            c.execute(
-                "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
-                "position, note, created_by, created_at, updated_at, revision, ask) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    rid,
-                    "bot",
-                    bot_id,
-                    event,
-                    "{}",
-                    outcome,
-                    "{}",
-                    1,
-                    100,
-                    str(fields.get("name") or ""),
-                    who.actor,
-                    now,
-                    now,
-                    1,
-                    ask,
-                ),
-            )
-        else:
-            c.execute(
-                "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
-                "position, note, created_by, created_at, updated_at, revision) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    rid,
-                    "bot",
-                    bot_id,
-                    event,
-                    "{}",
-                    outcome,
-                    "{}",
-                    1,
-                    100,
-                    str(fields.get("name") or ""),
-                    who.actor,
-                    now,
-                    now,
-                    1,
-                ),
-            )
+        row: Row = {
+            "id": rid,
+            "scope_kind": "bot",
+            "scope_id": bot_id,
+            "event": event,
+            "condition": "{}",
+            "then_outcome": outcome,
+            "params": "{}",
+            "enabled": 1,
+            "position": 100,
+            "note": str(fields.get("name") or ""),
+            "created_by": who.actor,
+            "created_at": now,
+            "updated_at": now,
+            "revision": 1,
+            "ask": ask,
+        }
+        RM.add_wake_rules(c, "bot", bot_id, [row], via="monitors_api", actor=who.actor)
         return {
             "id": rid,
             "name": str(fields.get("name") or rid),
@@ -1087,50 +1033,40 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
     if rev is None:
         raise Problem("validation", "Changing a wake rule needs its revision as read", 422)
 
-    # 1. Check `rules` table first.
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules'").fetchone():
-        found = c.execute(
-            "SELECT * FROM rules WHERE id=? AND scope_kind='bot' AND scope_id IN (?, ?)",
-            (mid, slug, bot_id),
-        ).fetchone()
-        if found:
-            cur = dict(found)
-            if int(cur.get("revision") or 1) != int(rev):
-                raise Problem("conflict", "This wake rule changed while you were editing it.", 409)
-            if removing:
-                c.execute("DELETE FROM rules WHERE id=?", (mid,))
-                return {"id": str(mid), "removed": True, "on_kind": "bot"}
-            next_rev = int(cur.get("revision") or 1) + 1
-            enabled_val = (
-                int(bool(fields["enabled"])) if fields.get("enabled") is not None else int(cur.get("enabled", 1))
-            )
-            cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
-            if "ask" in cols:
-                c.execute(
-                    "UPDATE rules SET ask=?, enabled=?, revision=?, updated_at=? WHERE id=?",
-                    (ask, enabled_val, next_rev, now, mid),
-                )
-            else:
-                c.execute(
-                    "UPDATE rules SET enabled=?, revision=?, updated_at=? WHERE id=?",
-                    (enabled_val, next_rev, now, mid),
-                )
-            outcome = str(cur.get("then_outcome") or "wake")
-            return {
-                "id": str(mid),
-                "name": str(cur.get("note") or mid),
-                "status": "active" if enabled_val else "paused",
-                "enabled": bool(enabled_val),
-                "revision": next_rev,
-                "event": str(cur.get("event") or "comment"),
-                "outcome": outcome,
-                "do": outcome,
-                "ask": ask,
-                "cost": "decision_model" if ask else "free",
-                "last": now,
-                "on_kind": "bot",
-                "can_edit": True,
-            }
+    # 1. Check `rules` table for any legacy row.
+    found = c.execute(
+        "SELECT * FROM rules WHERE id=? AND scope_kind='bot' AND scope_id IN (?, ?)",
+        (mid, slug, bot_id),
+    ).fetchone()
+    if found:
+        cur = dict(found)
+        if int(cur.get("revision") or 1) != int(rev):
+            raise Problem("conflict", "This wake rule changed while you were editing it.", 409)
+        if removing:
+            c.execute("DELETE FROM rules WHERE id=?", (mid,))
+            return {"id": str(mid), "removed": True, "on_kind": "bot"}
+        next_rev = int(cur.get("revision") or 1) + 1
+        enabled_val = int(bool(fields["enabled"])) if fields.get("enabled") is not None else int(cur.get("enabled", 1))
+        c.execute(
+            "UPDATE rules SET ask=?, enabled=?, revision=?, updated_at=? WHERE id=?",
+            (ask, enabled_val, next_rev, now, mid),
+        )
+        outcome = str(cur.get("then_outcome") or "wake")
+        return {
+            "id": str(mid),
+            "name": str(cur.get("note") or mid),
+            "status": "active" if enabled_val else "paused",
+            "enabled": bool(enabled_val),
+            "revision": next_rev,
+            "event": str(cur.get("event") or "comment"),
+            "outcome": outcome,
+            "do": outcome,
+            "ask": ask,
+            "cost": "decision_model" if ask else "free",
+            "last": now,
+            "on_kind": "bot",
+            "can_edit": True,
+        }
 
     # 2. Check `auto_wakes_*` automations for this bot.
     for sid_candidate in dict.fromkeys((slug, bot_id)):
@@ -1159,7 +1095,10 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
                         after["steps"][s_idx]["rules"].pop(r_idx)
                         if not after["steps"][s_idx]["rules"]:
                             after["steps"].pop(s_idx)
-                        automations._save(c, who.actor, aid, after, flow, via="monitors_api")
+                        if after["steps"]:
+                            automations._save(c, who.actor, aid, after, flow, via="monitors_api")
+                        else:
+                            automations.remove(c, who.actor, auto_row, via="monitors_api")
                         return {"id": str(mid), "removed": True, "on_kind": "bot"}
                     next_rev = cur_rev + 1
                     target_rule = after["steps"][s_idx]["rules"][r_idx]

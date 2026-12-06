@@ -29,10 +29,10 @@ def c(company, time_machine):
         yield conn
 
 
-def _pipeline(c, limit=None):
+def _pipeline(c):
     stages = (
         {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
-        {"name": "Review 1", "owner": "assignee", "task_limit": limit, "requirements": [{"kind": "owner_done"}]},
+        {"name": "Review 1", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
     )
     X.pipeline(c, pid="eng", name="eng", stages=stages, manager="bot:manager")
 
@@ -83,12 +83,9 @@ def _skips(caplog):
 
 
 def test_checks_that_pass_when_the_stage_moves_on_by_itself_wake_no_one(c, caplog):
-    _pipeline(c, limit=1)
-    X.new_task(c, BUILDER, "Already in review", pipeline_id="eng")
-    full = X.new_task(c, BUILDER, "Fills Review 1", pipeline_id="eng")["id"]
-    X.say_done(c, E.task(c, full), by=BUILDER)  # Review 1 is full now
+    _pipeline(c)
     task_id = _task(c)
-    X.say_done(c, E.task(c, task_id), by=BUILDER)  # everything Build asks is met; it waits for room
+    X.say_done(c, E.task(c, task_id), by=BUILDER)  # everything Build asks is met; the next pass moves it on
     _queue(c, task_id)
     with caplog.at_level(logging.INFO, logger="tico.task_engine"):
         assert _flush(c, task_id) == (False, True)  # a note for its next run, no run

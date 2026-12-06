@@ -40,7 +40,6 @@ SCHEMAS.update(
                 "side": STAGE_SIDE,
                 "by_hand": "b",
                 "requests_move_on": "b",
-                "task_limit": {"type": ["integer", "null"]},
                 "on_enter": "o",
                 "requirements": items("o"),
             }

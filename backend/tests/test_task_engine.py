@@ -20,7 +20,7 @@ from backend.tests.helpers import engine as X
 ANA = X.ANA
 BUILD = (
     {"name": "On deck"},
-    {"name": "Build", "owner": "bot:builder", "task_limit": 1, "requirements": [{"kind": "owner_done"}]},
+    {"name": "Build", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
     {
         "name": "Review",
         "owner": "bot:reviewer",
@@ -140,28 +140,20 @@ def test_a_bot_sends_the_version_it_saw_and_an_old_one_is_refused(c, general):
     assert E.task(c, row["id"])["status"] == "open"
 
 
-def test_forward_needs_room_back_and_close_never_do_and_the_oldest_takes_a_free_slot(c, build):
+def test_ready_tasks_advance_back_moves_need_why_and_close_never_does(c, build):
     first = X.new_task(c, ANA, "Build the importer", "eng")
     second = X.new_task(c, ANA, "Build the exporter", "eng")
     third = X.new_task(c, ANA, "Build the report", "eng")
-    assert E.fill_open_slots(c) == [first["id"]]  # On deck needs nothing: the oldest moves when Build has room
-    assert E.task(c, second["id"])["stage"]["name"] == "On deck"
-    with _refused("task_stage_full"):
-        E.move(c, second["id"], E.NEXT, ANA)
-    with _refused("task_stage_full"):
-        E.move(c, second["id"], E.NEXT, ANA, "It is urgent")  # a reason does not push past the limit
+    assert E.fill_open_slots(c) == [first["id"], second["id"], third["id"]]
     built = E.task(c, first["id"])
     assert built["owner_id"] == "bot:builder"
     X.say_done(c, built)
     assert E.advance(c, first["id"])["stage"]["name"] == "Review"
-    assert E.fill_open_slots(c) == [second["id"]]
-    assert E.task(c, third["id"])["stage"]["name"] == "On deck"
     review = E.task(c, first["id"])
     with _refused("task_why"):
         E.move(c, first["id"], "Build", "bot:reviewer", seen_version=review["version"])
     back = E.move(c, first["id"], "Build", "bot:reviewer", "The importer drops rows", seen_version=review["version"])
-    assert back["stage"]["name"] == "Build" and back["visit"]["entered_how"] == "back"  # one over the limit is allowed
-    assert not E.has_room(c, back["stage"])
+    assert back["stage"]["name"] == "Build" and back["visit"]["entered_how"] == "back"
     assert E.move(c, third["id"], E.CLOSED, ANA)["status"] == "closed"  # a person need not say why
 
 
@@ -593,14 +585,13 @@ def test_snooze_a_bot_says_why_and_one_past_the_tasks_snooze_limit_is_refused(c,
     assert E.snooze(c, row["id"], ANA)["snooze"]["until_at"] is None  # a person needs no reason and no date
 
 
-def test_a_snoozed_task_holds_no_slot_and_ending_the_task_ends_the_snooze(c, build):
+def test_ending_a_snoozed_task_ends_the_snooze(c, build):
     first = X.new_task(c, ANA, "Build the importer", "eng")
-    second = X.new_task(c, ANA, "Build the exporter", "eng")
     E.fill_open_slots(c)
     E.snooze(c, first["id"], ANA)
-    assert E.fill_open_slots(c) == [second["id"]]  # the snoozed task's slot is free
+    assert E.task(c, first["id"])["snooze"] is not None
     E.unsnooze(c, first["id"], ANA)
-    assert not E.has_room(c, E.task(c, first["id"])["stage"])  # one over the limit until a task leaves
+    assert E.task(c, first["id"])["snooze"] is None
     E.snooze(c, first["id"], ANA)
     closed = E.move(c, first["id"], E.CLOSED, ANA)
     assert closed["snooze"] is None
@@ -688,58 +679,3 @@ def test_a_reassign_names_only_someone_who_can_act(c, general):
     assert E.task(c, row["id"])["owner_id"] == "bot:builder"
     assert E.reassign(c, row["id"], "bot:reviewer", ANA)["owner_id"] == "bot:reviewer"
     assert E.reassign(c, row["id"], ANA, ANA)["owner_id"] == ANA
-
-
-def _filed_in_build(c):
-    """Build (limit 1) holds the importer; the exporter waits on deck; then the importer's builder files a fix for its
-    own failing check into the same pipeline (Tico Team, Nov 12: Engineering's Build was full with the parent in it)."""
-    parent = X.new_task(c, ANA, "Build the importer", "eng")
-    other = X.new_task(c, ANA, "Build the exporter", "eng")
-    assert E.fill_open_slots(c) == [parent["id"]]
-    child = X.new_task(c, "bot:builder", "Fix the importer's browser check", "eng", parent=parent["id"])
-    return parent, other, child
-
-
-def test_a_sub_task_goes_into_the_full_stage_its_filer_is_in_and_the_limit_holds_for_the_rest(c, build):
-    from backend import never_stuck
-    from backend import waiting_on as W
-
-    parent, other, child = _filed_in_build(c)
-    waits = W.of(c, E.task(c, parent["id"]))
-    assert (waits[0].state, waits[0].who) == (W.TASKS, child["id"])  # the importer waits on its fix
-    assert E.fill_open_slots(c) == [child["id"]]  # the older exporter has no room; the fix rides the importer's slot
-    assert E.task(c, child["id"])["stage"]["name"] == "Build"
-    assert E.task(c, other["id"])["stage"]["name"] == "On deck"
-    assert [(w.state, w.line) for w in W.of(c, E.task(c, other["id"]))] == [(W.ROOM, "No room in Build")]
-    with _refused("task_stage_full"):
-        E.move(c, other["id"], E.NEXT, ANA)
-    assert not [b for b in never_stuck.rules_hold(c) if b[:2] in ("1:", "6:")]  # one over is the filer's slot
-    # The fix done, it moves on, and the importer, done too, frees the slot the exporter takes.
-    X.say_done(c, E.task(c, child["id"]))
-    assert E.advance(c, child["id"])["stage"]["name"] == "Review"
-    assert E.task(c, other["id"])["stage"]["name"] == "On deck"
-    X.say_done(c, E.task(c, parent["id"]))
-    assert E.advance(c, parent["id"])["stage"]["name"] == "Review"
-    assert E.fill_open_slots(c) == [other["id"]]
-
-
-def test_a_sub_task_filed_on_an_earlier_visit_waits_for_room_like_any_other(c, build):
-    parent, _other, child = _filed_in_build(c)
-    review = E.move(c, parent["id"], "Review", ANA, "Built by hand")
-    back = E.move(c, parent["id"], "Build", "bot:reviewer", "It drops rows", seen_version=review["version"])
-    assert back["stage"]["name"] == "Build"
-    assert not E.rides_with_filer(c, child["id"], back["stage_id"])  # the filer left the visit that filed it
-    assert E.advance(c, child["id"]) is None
-
-
-def test_never_stuck_flags_a_filer_that_waits_on_a_sub_task_waiting_for_its_room(c, build, monkeypatch):
-    from backend import never_stuck
-
-    monkeypatch.setattr(E, "rides_with_filer", lambda *_: False)  # the engine before the fix
-    parent, _other, child = _filed_in_build(c)
-    assert E.fill_open_slots(c) == []
-    found = [b for b in never_stuck.rules_hold(c) if "waits for room" in b]
-    assert found == [
-        f"1: task {parent['id']} waits on {child['id']}, which waits for room in the stage {parent['id']} holds"
-    ]
-    assert found[0].tasks == (parent["id"], child["id"])

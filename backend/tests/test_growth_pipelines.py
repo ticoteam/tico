@@ -141,26 +141,14 @@ def test_a_persons_request_moves_on_by_itself_only_from_a_by_hand_stage_that_say
 
 
 # ----------------------------------------------------------------------------- (a) starting an idea
-def test_a_bot_starts_its_own_idea_when_building_has_room_and_is_told_plainly_when_it_is_full(c):
+def test_a_bot_starts_its_own_idea_and_a_person_can_start_any_idea(c):
     _set_up(c)
     ideas = [_idea(c, OWNER, f"Idea {n}") for n in range(8)]
     assert {E.task(c, i["id"])["owner_id"] for i in ideas} == {OWNER}
-    for idea in ideas[:6]:
+    for idea in ideas[:7]:
         moved = _move(c, idea["id"], BUILDING, OWNER)
         assert (moved["stage_id"], moved["owner_id"]) == (BUILDING, OWNER)
-    with pytest.raises(
-        H.Refused,
-        match=r"^task_stage_full: No room in Building\. It holds 6 a bot is working on: move it again when one leaves\.$",
-    ):
-        _move(c, ideas[6]["id"], BUILDING, OWNER)
-    assert E.task(c, ideas[6]["id"])["stage_id"] == IDEAS
-    # A slot frees: the bot starts the next one itself. Nothing moved it there in the meantime.
-    _move(c, ideas[0]["id"], E.CLOSED, OWNER, "Not worth it after all")
-    N.check(c)
-    assert E.task(c, ideas[6]["id"])["stage_id"] == IDEAS
-    assert _move(c, ideas[6]["id"], BUILDING, OWNER)["stage_id"] == BUILDING
-    # A person can start any idea, a bot's included, when there is room.
-    _move(c, ideas[1]["id"], E.CLOSED, OWNER, "Dropped")
+    # A person can start any idea, a bot's included.
     moved = _move(c, ideas[7]["id"], BUILDING, ANA)
     assert (moved["stage_id"], moved["owner_id"]) == (BUILDING, OWNER)
 

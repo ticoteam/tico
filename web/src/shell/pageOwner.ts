@@ -100,6 +100,8 @@ function mapped(path: string): PageAt {
       return page('goals', 'Alignment');
     case 'limits':
       return page('limits', 'Limits');
+    case 'rules':
+      return page('rules', 'Rules');
     case 'permissions':
       return page('settings', 'Permissions');
     case 'company': {

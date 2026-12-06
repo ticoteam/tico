@@ -266,7 +266,7 @@ def test_only_a_person_changes_how_releases_are_cut(company):
             with pytest.raises(H.Refused, match="Only a person changes how releases are cut") as raised:
                 edit(EM, change)  # the pipeline's manager bot
             assert raised.value.rule == "task_settings"
-        edit(EM, lambda stage: stage.update(task_limit=5))  # the rest of it a manager bot still changes
+        edit(EM, lambda stage: stage.update(purpose="Ship on schedule"))  # the rest of it a manager bot still changes
         assert edit(EM, setting(prereleases=True))  # explicitly enabling the default changes no policy
         assert edit(ANA, setting(prereleases=False))
         with pytest.raises(H.Refused, match="Only a person changes how releases are cut"):

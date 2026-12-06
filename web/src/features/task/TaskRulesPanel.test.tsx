@@ -183,7 +183,7 @@ describe('Task ⋯ → Rules on this task', () => {
     const links = within(panel).getAllByRole('link', { name: 'Edit where it lives' }).map((a) => a.getAttribute('href'));
     expect(links).toContain('/tasks/eng?panel=stage%3Areview');
     expect(links).toContain('/tasks/eng?panel=pipeline');
-    expect(links).toContain('/company/rules?panel=org%3Ao1');
+    expect(links).toContain('/rules?panel=org%3Ao1');
     expect(within(panel).getByText('Built in')).toBeTruthy();
   });
 });

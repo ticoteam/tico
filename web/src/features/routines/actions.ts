@@ -72,7 +72,7 @@ export { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RULE_TABS, RUNS_RANGE, type 
    action's). Anything that makes or rotates a webhook's secret is the person's own press: `tico: false`. */
 
 export const ROUTINES = '/company/routines';
-export const RULES = '/company/rules';
+export const RULES = '/rules';
 export const LISTENING = '/company/market';
 
 export const BUILTINS = ['maintenance', 'heartbeat', 'system'] as const;

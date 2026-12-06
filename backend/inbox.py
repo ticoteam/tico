@@ -91,7 +91,7 @@ def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
         row = c.execute("SELECT task_id FROM org_rule_holds WHERE id=?", (h["id"],)).fetchone()
         place = org_rule_check.held_thread(c, v, h["id"])
         task = row["task_id"] if row else None
-        href = f"/threads/{place}" if place else f"/task/{task}" if task else "/company/rules"
+        href = f"/threads/{place}" if place else f"/task/{task}" if task else "/rules"
         out.append({**dict(h), "href": href, "author": _hold_author(known, h["author"])})
     return out
 

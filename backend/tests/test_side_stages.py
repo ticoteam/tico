@@ -155,18 +155,6 @@ def test_an_enters_block_rule_refuses_the_proposed_owner_in_both_directions(c):
     assert [row[0] for row in logged] == [rule["id"], rule["id"]]
 
 
-def test_a_main_stage_task_limit_still_refuses_a_move_out_of_a_side_stage(c):
-    _pipeline(c, (IN_PROGRESS, REJECTED, dict(BOT_QA, task_limit=1)))
-    first = X.new_task(c, ANA, "Build the importer", "eng")
-    X.say_done(c, first)
-    assert E.advance(c, first["id"])["stage"]["name"] == "Bot QA"  # takes the only slot
-    second = X.new_task(c, ANA, "Build the exporter", "eng")
-    _move(c, second["id"], "Rejected", BUILDER)
-    with pytest.raises(H.Refused, match="task_stage_full"):
-        _move(c, second["id"], "Bot QA", ANA, "It is urgent")  # a reason does not push past a limit
-    assert E.task(c, second["id"])["stage"]["name"] == "Rejected"
-
-
 def test_next_from_a_side_stage_goes_to_the_first_main_stage_after_it(c):
     _pipeline(c, RELEASE)
     row = X.new_task(c, ANA, "Ship the importer", "eng")
@@ -236,7 +224,6 @@ def _stage(name, **fields):
         "owner": BUILDER,
         "by_hand": False,
         "requests_move_on": False,
-        "task_limit": None,
         "on_enter": {},
         "requirements": [],
         **fields,

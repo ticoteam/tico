@@ -429,8 +429,6 @@ KEEP = frozenset(
         "bot_transitions",
         "bots",
         "strategy_actions",
-        "ask_ingest_items",
-        "ask_ingest_settings",
         "changes",
         "chat_goals",
         "schema_migrations",

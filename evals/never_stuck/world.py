@@ -100,14 +100,12 @@ WORK_RECORD: dict[str, Any] = {
         {
             "name": "Draft",
             "owner": "assignee",
-            "task_limit": 2,
             "requirements": [{"kind": "owner_done"}],
         },
         {"name": "Build", "owner": "assignee", "requirements": [{"kind": "linked_done"}]},
         {
             "name": "Review",
             "owner": "assignee",
-            "task_limit": 2,
             "requirements": [
                 {"kind": "ok", "person_id": REVIEWER, "line": "Reviewer checks the draft"},
                 {"kind": "ok", "person_id": BEN, "who_oks": "people_only", "line": "Ben signs off"},

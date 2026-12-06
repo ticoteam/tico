@@ -14,8 +14,7 @@ import { Select } from '@/kit/Select';
 import { LinksEntry } from '@/features/company/exports';
 import { List, PageMore, Section } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
-import { PartyPick } from './CompanyRules';
-import { Find, press, pressOut, RuleRow, useConfirmRemove } from './parts';
+import { Find, PartyPick, press, pressOut, RuleRow, useConfirmRemove } from './parts';
 import {
   constitutionQuery,
   monitorsInventoryInfiniteQuery,

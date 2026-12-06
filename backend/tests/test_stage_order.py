@@ -334,7 +334,7 @@ def test_a_page_reads_a_few_statements_whatever_the_stages_size(api):
     """A 20-row page of an unsorted stage arranges the whole stage from the tasks' own columns: the same statements for
     30 tasks as for 300, never a wait or a query per task off the page (a ready task whose next stage is full reads
     whether it rides with its filer, one statement each)."""
-    stages = [{"id": "triage", "name": "Triage", "owner": "assignee"}, {"id": "ship", "name": "Ship", "task_limit": 1}]
+    stages = [{"id": "triage", "name": "Triage", "owner": "assignee"}, {"id": "ship", "name": "Ship"}]
     post(api, "pipelines/ops", {"name": "Ops", "stages": stages})
     filed = [post(api, "tasks", {"title": t, "body": "x", "owner": "ana", "pipeline": "ops"})["id"] for t in "ab"]
     post(api, f"tasks/{filed[0]}/move", {"to": "ship", "why": "Full"})

@@ -62,7 +62,7 @@ def test_general_from_its_preset_has_the_fixed_ids_and_a_task_goes_from_to_do_to
     assert [s["id"] for s in general["stages"]] == ["general-todo"]
     assert (general["done"]["id"], general["closed"]["id"]) == ("general-done", "general-closed")
     todo = general["stages"][0]
-    assert (todo["name"], todo["owner"], todo["task_limit"]) == ("To do", "assignee", None)
+    assert (todo["name"], todo["owner"]) == ("To do", "assignee") and "task_limit" not in todo
     assert "expected_minutes" not in todo and "late_minutes" not in todo  # a stage has no expected time
     assert not c.execute("SELECT 1 FROM stage_rules WHERE pipeline_id='general'").fetchone()  # nor a Late rule
     assert [r["kind"] for r in todo["requirements"]] == ["owner_done"]
@@ -82,7 +82,6 @@ def test_presets_run_on_every_boot_make_general_once_and_never_change_it_again(c
     assert _made(c) == []
     changed = PS.read(c, "general")
     changed["goal"] = "Everything that has no other home"
-    changed["stages"][0]["task_limit"] = None
     PS.save(c, ANA, changed)
     X.bot(c, "general-manager")  # a General Manager that arrives later does not change General either
     assert _made(c) == []
@@ -139,11 +138,6 @@ CASES = {
     "a stage called Done": (lambda r: _stage(r, 1).update(name="Done"), "Every pipeline ends in Done and Closed"),
     "an owner nobody is": (lambda r: _stage(r).update(owner="bot:nobody"), "must be a bot, a person or the task's"),
     "an owner word": (lambda r: _stage(r).update(owner="whoever"), "must be a bot, a person or the task's"),
-    "a limit on the first stage": (
-        lambda r: _stage(r).update(task_limit=3),
-        "The first stage of a pipeline has no limit (Intake).",
-    ),
-    "a limit of zero": (lambda r: _stage(r, 1).update(task_limit=0), "The limit on Sign off is a whole number"),
     "an expected time": (
         lambda r: _stage(r).update(expected_minutes=60),
         "A stage has no expected time any more (Intake)",
@@ -339,7 +333,6 @@ def test_stage_and_requirement_ids_stay_the_same_across_saves_and_the_change_is_
     intake, sign = saved["stages"]
     intake["name"] = "Triage"
     edited = dict(saved, stages=[sign, intake, {"name": "Intake", "requirements": [{"kind": "owner_done"}]}])
-    sign["task_limit"] = None  # it is the first stage now
     after = PS.save(c, ANA, edited)
     assert [s["id"] for s in after["stages"][:2]] == [sign["id"], intake["id"]]
     assert after["stages"][1]["requirements"][0]["id"] == intake["requirements"][0]["id"]
@@ -356,7 +349,7 @@ def test_a_stage_with_open_tasks_cannot_be_removed_and_an_empty_one_is_retired(c
     intake, sign = saved["stages"]
     row = X.new_task(c, ANA, "Order more paper", saved["id"])
     with _refused("task_settings", "Move its 1 task first"):
-        PS.save(c, ANA, dict(saved, stages=[dict(sign, task_limit=None)]))
+        PS.save(c, ANA, dict(saved, stages=[sign]))
     after = PS.save(c, ANA, dict(saved, stages=[intake]))
     assert [s["id"] for s in E.stages(c, saved["id"])] == [intake["id"], saved["done"]["id"], saved["closed"]["id"]]
     assert E.stage(c, sign["id"])["retired_at"]
@@ -381,22 +374,6 @@ def test_a_removed_requirement_lets_a_waiting_task_move_in_the_same_step(c):
     assert R.get(c, looks)["withdrawn_at"]  # withdrawn, not deleted
     notes = c.execute("SELECT notes FROM answers WHERE answer='no' AND visit_id=?", (row["visit"]["id"],)).fetchone()
     assert notes[0] == "Which paper?"  # the answer given to it stays readable
-
-
-def test_a_raised_limit_lets_the_oldest_waiting_task_in(c):
-    record = _ops()
-    # Sign off's owner has work there too: a task waiting only on Ben's OK would hold no slot (task_engine.has_room).
-    _stage(record, 1)["requirements"].append(_stage(record)["requirements"][0])
-    _stage(record)["requirements"] = []
-    _stage(record, 1)["task_limit"] = 1
-    saved = PS.save(c, ANA, record)
-    first = X.new_task(c, ANA, "Order more paper", saved["id"])
-    second = X.new_task(c, ANA, "Order more pens", saved["id"])
-    E.fill_open_slots(c)
-    assert E.task(c, second["id"])["stage"]["name"] == "Intake"
-    _stage(saved, 1)["task_limit"] = 2
-    PS.save(c, ANA, saved)
-    assert [E.task(c, t["id"])["stage"]["name"] for t in (first, second)] == ["Sign off", "Sign off"]
 
 
 def test_who_may_make_change_and_retire_a_pipeline(c):

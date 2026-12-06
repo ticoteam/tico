@@ -28,10 +28,10 @@ A stage move keeps the task's rank. The owner changes at each stage; the assigne
 
 The moves ([The moves](dev/pipelines-v3.md#the-moves)):
 
-- **Forward.** The engine moves the task the moment everything is met and the next stage has room.
+- **Forward.** The engine moves the task the moment everything is met.
 - **Push past.** Forward with something unmet, with a reason. Anyone may, bots included.
 - **Back.** To an earlier stage. Never refused.
-- **Side.** Move a task into or out of a side stage by hand. Entry rules and the destination's limit still apply.
+- **Side.** Move a task into or out of a side stage by hand. Entry rules still apply.
 - **Close.** From any stage. Never refused. Its open sub-tasks close with it. A bot gives a reason.
 - **Reopen.** From Done or Closed back to a stage, with a note.
 - **Reassign.** A new owner for this visit to the stage.
@@ -83,7 +83,7 @@ first with the count ("Close 22 tasks?"). Each is one write that makes the singl
 caller's rights; a task that can't change stays, and the board says how many and why.
 
 - It is a re-file, not a forward move: the old stage's unmet requirements don't hold it. Entering the new stage is a
-  normal entry: its owner rule, stage rules, limit and wake apply (a by-hand stage wakes nobody).
+  normal entry: its owner rule, stage rules and wake apply (a by-hand stage wakes nobody).
 - The task keeps its label: D18450 stays D18450 on the Backlog board, and `D18450` still finds it. The prefix is the
   task's own, from the pipeline it was made in.
 - Numbers are one sequence for the whole team. A task gets the next one when it is made in a pipeline with a prefix
@@ -92,8 +92,8 @@ caller's rights; a task that can't change stays, and the board says how many and
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
 - A Done or Closed task lands in the new pipeline's Done or Closed, never reopened.
-- Refused, and listed in a move of many: a task whose bot is mid-turn (`task_turn_running`), a full stage
-  (`task_stage_full`), one the mover can't read. There is no undo: move it back the same way.
+- Refused, and listed in a move of many: a task whose bot is mid-turn (`task_turn_running`), or one the mover can't read.
+  There is no undo: move it back the same way.
 - Anyone who can read the task may move it, into any pipeline. A bot never lands a task past a person's OK, and only a
   person moves a task into a private pipeline (entering one makes it private and adds the pipeline's readers).
 - The history reads "Steven moved it from Dev › Ideas to Backlog › On ice — why". The event is `task.moved` (from and
@@ -188,7 +188,7 @@ tico chat take-back <question id>
 ## Snooze
 
 Snooze is the only hold. It sets a task aside until a date, or with no end. While snoozed, nothing wakes
-or chases it, it is not Late, it holds no slot in a stage with a limit, and it leaves Needs you.
+or chases it, it is not Late, and it leaves Needs you.
 
 ```sh
 tico task snooze <id> --until 2026-11-14 -m "vendor replies by Nov 14" --version N
@@ -207,7 +207,7 @@ moon is its one button, Unsnooze.
 
 ### Product's Ideas
 
-Product's Ideas is an ordinary stage. An idea that is not snoozed moves on to Spec by itself when Spec has room, oldest
+Product's Ideas is an ordinary stage. An idea that is not snoozed moves on to Spec by itself, oldest
 first. A duplicate is merged by hand ([Merge](#merge)).
 
 A bot filing a person's ask files it for them, from the message they asked in; the task is then the person's, and its history names the bot:

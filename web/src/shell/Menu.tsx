@@ -18,7 +18,7 @@ import './Menu.css';
    Team is the org chart and your DMs; Threads every other conversation. No counts there: bold is new, and the Dot on
    a row marks a conversation that asks you (never on a tab or a folded row). */
 
-export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'calendar' | 'company' | 'library';
+export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
 export type MenuTalk = 'team' | 'threads';
 
 export interface MenuCounts {
@@ -115,12 +115,13 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'improve', label: 'Improve', icon: 'spark' },
   { id: 'permissions', label: 'Permissions', icon: 'lock' },
   { id: 'limits', label: 'Limits', icon: 'sliders' },
+  { id: 'rules', label: 'Rules', icon: 'rules' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },
   { id: 'company', label: 'Company', icon: 'company' },
   { id: 'library', label: 'Library', icon: 'library' },
 ];
 const KIDS: Partial<Record<MenuRowId, string[]>> = {
-  company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'],
+  company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
 };
 const slug = (s: string) => s.toLowerCase();
