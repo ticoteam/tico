@@ -279,12 +279,6 @@ class Builder:
         card_names = {card["template"]: card["name"] for card in onboarding.read_cards(self.settings)}
 
         def record(c):
-            # SQLite seeds Starred outside the demo clock. Stabilize the row before later steps can reference it.
-            when = stamp(self.now)
-            c.execute(
-                "UPDATE tags SET id=?, created_at=?, updated_at=? WHERE kind='builtin' AND key='starred'",
-                (uuid.uuid5(NAMESPACE, "starred-tag").hex, when, when),
-            )
             names = {
                 "company_name": D.COMPANY,
                 "app_name": self.settings.app_name,
