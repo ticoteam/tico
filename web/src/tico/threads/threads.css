@@ -18,22 +18,30 @@ button.th-title{cursor:pointer}
 .th-dock{width:90px;flex:none;display:flex;flex-direction:column;padding:var(--s-3) 0 var(--s-2);position:relative;z-index:var(--z-pop)}
 .th-dock .grow{flex:1}
 .th-div{height:1px;border:0;background:var(--line);margin:var(--s-1h) var(--s-3);flex:none}
+/* the threads between the fixed rows scroll; the scroller reaches over the chat so a whole name can show beside its
+   row, and lets the pointer through everywhere but its rows */
+.th-scroll{flex:0 1 auto;min-height:0;width:360px;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;pointer-events:none;display:flex;flex-direction:column}
+.th-scroll::-webkit-scrollbar{display:none}
+.th-scroll>.th-row{pointer-events:auto;width:90px}
 .th-row{height:30px;display:flex;align-items:center;position:relative;flex:none;padding-left:var(--s-3)}
 .th-go{display:flex;align-items:center;gap:var(--s-2);border:0;background:none;padding:0;color:var(--muted);font:inherit;cursor:pointer;min-width:0;text-align:left}
-.th-ic{width:24px;height:24px;flex:none;display:grid;place-items:center;position:relative;transform:scale(var(--s,1));transform-origin:left center;transition:transform 90ms linear}
+.th-ic{width:24px;height:24px;flex:none;display:grid;place-items:center;position:relative;transform:scale(var(--s,1));transform-origin:left center;transition:transform 120ms ease-out}
 .th-ic>.ico{width:16px;height:16px}
-/* the name: about four letters, fading, until the pointer comes near and it opens on a raised backing */
-.th-lb{flex:none;max-width:var(--w,34px);overflow:hidden;white-space:nowrap;font-size:var(--t-xs);padding:var(--s-0) var(--s-2) var(--s-0) var(--s-0);border-radius:var(--r-ctl);position:relative;
-  transform:scale(var(--ls,1));transform-origin:left center;
+/* the name: its first letters, fading; over them the whole name on a raised backing, shown as the pointer comes near
+   (Dock.tsx useSwell sets --s, --ls and --o) or the row has the keys' focus */
+.th-lb{flex:none;max-width:34px;overflow:hidden;white-space:nowrap;font-size:var(--t-xs);opacity:calc(1 - var(--o,0));
   /* stylelint-disable-next-line color-no-hex -- mask */
-  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - var(--fade,14px)),transparent);
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 14px),transparent);
   /* stylelint-disable-next-line color-no-hex -- mask */
-  mask-image:linear-gradient(90deg,#000 calc(100% - var(--fade,14px)),transparent);
-  transition:max-width 90ms linear,transform 90ms linear}
-.th-lb::before{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--raised);box-shadow:var(--lift-1);opacity:var(--bga,0)}
-.th-lb>span{position:relative}
+  mask-image:linear-gradient(90deg,#000 calc(100% - 14px),transparent)}
+.th-fly{position:absolute;left:calc(var(--s-3) + 24px + var(--s-2) - var(--s-1h));top:50%;max-width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-xs);
+  padding:var(--s-0) var(--s-2) var(--s-0) var(--s-1h);border-radius:var(--r-ctl);background:var(--raised);box-shadow:var(--lift-1);pointer-events:none;
+  opacity:var(--o,0);transform:translateY(-50%) translateX(calc((var(--s,1) - 1) * 24px)) scale(var(--ls,1));transform-origin:left center;
+  transition:opacity 120ms ease-out,transform 120ms ease-out}
+.th-go:focus-visible .th-fly{opacity:1;transform:translateY(-50%)}
+.th-go:focus-visible .th-lb{opacity:0}
 .th-row.is-on .th-go,.th-row.is-unseen .th-go,.th-row.is-main .th-go{color:var(--ink)}
-.th-row.is-unseen .th-lb,.th-row.is-main .th-lb{font-weight:var(--w-strong)}
+.th-row.is-unseen :is(.th-lb,.th-fly),.th-row.is-main :is(.th-lb,.th-fly){font-weight:var(--w-strong)}
 .th-row.is-on .th-ic::before{content:"";position:absolute;left:calc(-1 * var(--s-3));width:3px;height:16px;border-radius:var(--r-chip);background:var(--ink)}
 .th-row.is-inbox .th-ic{color:var(--st-ask)}
 .th-row.is-add .th-ic{border:1.5px dashed var(--line-strong);border-radius:var(--r-row);color:var(--faint)}
@@ -41,15 +49,15 @@ button.th-title{cursor:pointer}
 .th-row.is-dragging{opacity:.35}
 .th-row[aria-busy]{opacity:.5;pointer-events:none}
 .th-n{position:absolute;top:calc(-1 * var(--s-1h));right:calc(-1 * var(--s-2));min-width:15px;height:15px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:15px;text-align:center;padding:0 var(--s-0);box-shadow:0 0 0 2px var(--surface)}
-.th-n.is-quiet{background:var(--well-2);color:var(--muted)}
-/* hover: an × at the tile's corner archives it */
-.th-x{position:absolute;left:var(--s-0);top:50%;margin-top:calc(-1 * var(--s-2));width:16px;height:16px;border-radius:50%;border:0;padding:0;background:var(--well-2);color:var(--ink-2);display:none;place-items:center;z-index:var(--z-pop);cursor:pointer}
+/* an × at the tile's corner archives it: on hover, and on the keys' focus anywhere in the row (Tab reaches it) */
+.th-x{position:absolute;left:var(--s-0);top:50%;margin-top:calc(-1 * var(--s-2));width:16px;height:16px;border-radius:50%;border:0;padding:0;background:var(--well-2);color:var(--ink-2);display:grid;place-items:center;z-index:var(--z-pop);cursor:pointer;opacity:0;pointer-events:none}
 .th-x>.ico{width:10px;height:10px}
+.th-row:focus-within .th-x{opacity:1;pointer-events:auto}
 @media (hover:hover) and (pointer:fine){
-  .th-row:hover .th-x,.th-x:focus-visible{display:grid}
+  .th-row:hover .th-x{opacity:1;pointer-events:auto}
   .th-go:hover{color:var(--ink)}
 }
-@media (prefers-reduced-motion:reduce){.th-ic,.th-lb{transition:none}}
+:root[data-motion="off"] :is(.th-ic,.th-fly){transition:none}
 
 /* ---- the phone's sheet of threads, over Tico's card ---- */
 .th-scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity 200ms ease-out;z-index:var(--z-scrim)}
@@ -57,7 +65,7 @@ button.th-title{cursor:pointer}
 .th-sheet{position:absolute;left:0;right:0;bottom:0;top:var(--s-6);background:var(--raised);border-top-left-radius:var(--r-pane);border-top-right-radius:var(--r-pane);box-shadow:var(--lift-3);display:flex;flex-direction:column;
   transform:translateY(102%);transition:transform 240ms cubic-bezier(.23,1,.32,1);z-index:var(--z-dialog)}
 .th-sheet.is-up{transform:none}
-@media (prefers-reduced-motion:reduce){.th-sheet,.th-scrim{transition:none}}
+:root[data-motion="off"] :is(.th-sheet,.th-scrim){transition:none}
 .th-grab{width:36px;height:4px;border-radius:var(--r-pill);background:var(--line-strong);margin:var(--s-2) auto var(--s-1);flex:none}
 .th-find{display:flex;align-items:center;gap:var(--s-1);padding:var(--s-1) var(--s-2) var(--s-1h) var(--s-3);flex:none}
 .th-find .search{flex:1;margin:0}
@@ -71,6 +79,11 @@ button.th-title{cursor:pointer}
 .th-pins{border-top:1px solid var(--line);margin:var(--s-1) var(--s-1h) 0;padding:var(--s-1h) 0 var(--s-3);display:flex;flex-direction:column;gap:var(--s-0);flex:none}
 .th-pins .th-t{font-weight:var(--w-strong)}
 .th-inbox{width:28px;height:28px;border-radius:var(--r-bot);display:grid;place-items:center;flex:none;color:var(--st-ask);background:var(--well)}
+.th-inbox.is-quiet{color:var(--muted)}
+.th-line.is-on{background:var(--hover)}
+.th-line[aria-busy]{opacity:.5}
+.th-none{margin:auto;padding:var(--s-4);color:var(--faint);font-size:var(--t-sm)}
+.th-more{display:flex;justify-content:center;padding:var(--s-1h) 0;flex:none}
 .th-count{min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
 
 /* ---- Change icon ---- */

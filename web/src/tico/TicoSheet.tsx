@@ -112,7 +112,8 @@ export function TicoSheet() {
     wasOwed.current = owed;
   }, [owed, setupLines, tuck]);
   // which of the person's threads with Tico shows: Main (the room) unless another is picked
-  const threads = useQuery({ ...asstThreadsQuery(false), enabled: chatting });
+  // read while the sheet is open; folded, it keeps what it had
+  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && shown });
   const [open, setOpen] = useOpenThread();
   const [picks] = useIconPicks();
   const sheetUp = useThreadSheet();
@@ -135,13 +136,25 @@ export function TicoSheet() {
         </button>
       </ThreadMenu>
     ) : (
-      <ThreadMenu t={thread}>
-        <span className="th-title">{title}</span>
+      // on a computer the name opens the thread's menu (a right click too): its actions, by the keys as well
+      <ThreadMenu t={thread} click>
+        {thread ? (
+          <button type="button" className="th-title">
+            {title}
+          </button>
+        ) : (
+          <span className="th-title">{title}</span>
+        )}
       </ThreadMenu>
     );
-  const visibilityLabel = chatting
-    ? (power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT))
-    : null;
+  // who may read what is said here: the thread's own, a new one's as a fresh room has it, Main's from Tico's info
+  const seen = !chatting
+    ? null
+    : pick === NEW
+      ? { label: CHAIN_VISIBLE_TEXT, tainted: false }
+      : thread
+        ? { label: thread.visibility_label ?? (thread.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!thread.personal_tainted }
+        : { label: power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!power?.personal_tainted };
   return (
     <Sheet kind="tico" label="Tico" className={docked ? 'has-dock' : undefined}>
       {docked && <ThreadDock list={list} shown={pick} onOpen={setOpen} />}
@@ -149,7 +162,7 @@ export function TicoSheet() {
         <SheetHead
           kind="tico"
           title={titleEl}
-          sub={visibilityLabel ? <VisibilityChip label={visibilityLabel} tainted={Boolean(power?.personal_tainted)} /> : undefined}
+          sub={seen ? <VisibilityChip label={seen.label} tainted={seen.tainted} /> : undefined}
           lead={thread ? <ThreadTile icon={iconOf(thread, picks)} size={phone ? 26 : TICO_MARK} /> : phone ? undefined : <Dot size={TICO_MARK} />}
           status={
             chatting && me && shown && chatMod ? (
@@ -157,7 +170,8 @@ export function TicoSheet() {
             ) : undefined
           }
         >
-          {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
+          {/* a call is Main's: the server ties it to Main */}
+          {onMain && !owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         </SheetHead>
         {owed ? (
           <Suspense fallback={<MessageBones label="Loading setup" />}>
@@ -168,11 +182,11 @@ export function TicoSheet() {
         ) : room.data && !opened ? (
           <TicoDot id={room.data} />
         ) : room.data && chatMod && pick === NEW ? (
-          <chatMod.NewThread from={fromPage(pageAt(path ?? '/', search))} onStarted={setOpen} />
+          <chatMod.NewThread from={fromPage(pageAt(path ?? '/', search))} />
         ) : room.data && chatMod && chatId ? (
           // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not.
           // Main carries the day's feed, the setup's lines and the page intros; another thread is its messages alone.
-          <chatMod.TicoChat key={chatId} room={chatId} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
+          <chatMod.TicoChat key={chatId} room={chatId} main={onMain} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
         ) : room.data && chatFailed ? (
           <>
             <TicoDot id={room.data} />

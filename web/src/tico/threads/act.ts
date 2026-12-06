@@ -2,8 +2,9 @@
 // server answers; then it leaves with a toast whose Undo brings it back.
 import { useSyncExternalStore } from 'react';
 import { toast } from '@/kit/Toast';
-import type { AsstThread, Open } from './model';
+import type { AsstThread } from './model';
 import { archiveThread } from './queries';
+import { openNow, setOpenNow } from './state';
 
 const busy = new Set<string>();
 const told = new Set<() => void>();
@@ -27,14 +28,15 @@ export function useBusy(id: string): boolean {
 
 const short = (title: string) => (title.length > 32 ? `${title.slice(0, 31)}…` : title);
 
-/** Archives `t` (never Main); the open thread gives way to Main once the server has taken it. */
-export async function archive(t: AsstThread, open: Open, setOpen: (o: Open) => void): Promise<void> {
+/** Archives `t` (never Main). Once the server has taken it, Main shows in its place if it is still what shows: a
+    thread the person moved to meanwhile stays. */
+export async function archive(t: AsstThread): Promise<void> {
   if (t.main || busy.has(t.id)) return;
   mark(t.id, true);
   try {
     await archiveThread(t, true);
-    if (open === t.id) setOpen(null);
-    toast({ text: 'Archived', name: short(t.title), action: { label: 'Undo', run: () => void restore(t, setOpen) } });
+    if (openNow() === t.id) setOpenNow(null);
+    toast({ text: 'Archived', name: short(t.title), action: { label: 'Undo', run: () => void restore(t) } });
   } catch {
     toast({ text: "Couldn't archive", name: short(t.title), kind: 'failed' });
   } finally {
@@ -42,15 +44,17 @@ export async function archive(t: AsstThread, open: Open, setOpen: (o: Open) => v
   }
 }
 
-/** Brings an archived thread back and opens it. */
-export async function restore(t: AsstThread, setOpen: (o: Open) => void): Promise<void> {
-  if (busy.has(t.id)) return;
+/** Brings an archived thread back and opens it; resolves whether the server took it. */
+export async function restore(t: AsstThread): Promise<boolean> {
+  if (busy.has(t.id)) return false;
   mark(t.id, true);
   try {
     await archiveThread(t, false);
-    setOpen(t.id);
+    setOpenNow(t.id);
+    return true;
   } catch {
     toast({ text: "Couldn't bring back", name: short(t.title), kind: 'failed' });
+    return false;
   } finally {
     mark(t.id, false);
   }

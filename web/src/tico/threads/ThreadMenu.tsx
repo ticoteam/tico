@@ -2,47 +2,51 @@ import { useState, type ReactElement } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
-import { ContextMenu, MenuItem, MenuRule } from '@/kit/Menu';
+import { ContextMenu, Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { archive } from './act';
 import { GLYPHS, type Glyph } from './glyphs';
 import { iconOf, type AsstThread } from './model';
 import { renameThread } from './queries';
 import { iconFor } from './rules';
-import { useIconPicks, useOpenThread } from './state';
+import { useIconPicks } from './state';
 import { ThreadTile } from './ThreadTile';
 import WORDS from './words.json';
 
 /** Each glyph in the hue its words.json rule gives it; a plain shape in the thread's own hue. */
 const HUE_OF = new Map((WORDS as { icon: string; hue: number }[]).map((r) => [r.icon, r.hue]));
 
-/** A thread's menu on a right click or a long press (a dock row, the head's title): Rename, Change icon, Archive.
-    Main has none: it keeps its name and is never archived. */
-export function ThreadMenu({ t, children }: { t: AsstThread | undefined; children: ReactElement }) {
+/** A thread's menu on a right click or a long press (a dock row, the head's title), or with `click` on a press of
+    `children` (a button: the head's title on a computer, so the keys reach it too): Rename, Change icon, Archive. Main
+    has none: it keeps its name and is never archived. */
+export function ThreadMenu({ t, click = false, children }: { t: AsstThread | undefined; click?: boolean; children: ReactElement }) {
   const [dialog, setDialog] = useState<'rename' | 'icon' | null>(null);
-  const [open, setOpen] = useOpenThread();
   if (!t || t.main) return children;
   const close = (o: boolean) => !o && setDialog(null);
+  const items = (
+    <>
+      <MenuItem label="Rename" icon="edit" onSelect={() => setDialog('rename')} />
+      <MenuItem label="Change icon" icon="smile" onSelect={() => setDialog('icon')} />
+      <MenuRule />
+      <MenuItem label="Archive" icon="archive" onSelect={() => void archive(t)} />
+    </>
+  );
   return (
     <>
-      <ContextMenu
-        items={
-          <>
-            <MenuItem label="Rename" icon="edit" onSelect={() => setDialog('rename')} />
-            <MenuItem label="Change icon" icon="smile" onSelect={() => setDialog('icon')} />
-            <MenuRule />
-            <MenuItem label="Archive" icon="archive" onSelect={() => void archive(t, open, setOpen)} />
-          </>
-        }
-      >
-        {children}
-      </ContextMenu>
-      <Rename t={t} open={dialog === 'rename'} onOpenChange={close} />
+      {click ? (
+        <Menu trigger={children} side="bottom" align="start">
+          {items}
+        </Menu>
+      ) : (
+        <ContextMenu items={items}>{children}</ContextMenu>
+      )}
+      {/* drawn only while open: each Rename starts from the name as it is now */}
+      {dialog === 'rename' && <Rename t={t} onOpenChange={close} />}
       <ChangeIcon t={t} open={dialog === 'icon'} onOpenChange={close} />
     </>
   );
 }
 
-function Rename({ t, open, onOpenChange }: { t: AsstThread; open: boolean; onOpenChange: (o: boolean) => void }) {
+function Rename({ t, onOpenChange }: { t: AsstThread; onOpenChange: (o: boolean) => void }) {
   const [title, setTitle] = useState(t.title);
   const save = async () => {
     const next = title.trim();
@@ -51,11 +55,8 @@ function Rename({ t, open, onOpenChange }: { t: AsstThread; open: boolean; onOpe
   };
   return (
     <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        if (o) setTitle(t.title);
-        onOpenChange(o);
-      }}
+      open
+      onOpenChange={onOpenChange}
       title="Rename"
       actions={
         <>

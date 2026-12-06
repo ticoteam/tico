@@ -1,11 +1,15 @@
 // The person's threads with Tico as the dock and the phone's sheet show them: plain rules, no server, no React.
 import { iconFor, type ThreadIcon } from './rules';
 
-/** One of the caller's Assistant threads (GET /api/v2/assistant/threads): the thread view, `main` on Main. */
+/** One of the caller's Assistant threads (GET /api/v2/assistant/threads): the thread view, `main` on Main. `title` is
+    the name shown: the server's title once it has one, else the start of its first message as sent from this device
+    (queries.ts `named`). */
 export interface AsstThread {
   id: string;
   title: string;
   main?: boolean;
+  visibility_label?: string | null;
+  personal_tainted?: boolean;
   created_at?: string;
   last_message_at?: string | null;
   archived_at?: string | null;
@@ -36,6 +40,13 @@ export function dockRows(list: readonly AsstThread[], order: readonly string[]):
   return [...rest, ...placed];
 }
 
+/** The dock's rows while `drag` moves one: none moves once its row is gone (archived elsewhere meanwhile). */
+export function dragRows(rows: readonly AsstThread[], drag: { id: string; before: string | null } | null): AsstThread[] {
+  if (!drag || !rows.some((t) => t.id === drag.id)) return [...rows];
+  const by = new Map(rows.map((t) => [t.id, t]));
+  return moveId([...by.keys()], drag.id, drag.before).map((id) => by.get(id)!);
+}
+
 /** The dock's ids after `id` is dropped before `before` (null: at the end). */
 export function moveId(ids: readonly string[], id: string, before: string | null): string[] {
   const out = ids.filter((x) => x !== id);
@@ -49,14 +60,21 @@ export function moveId(ids: readonly string[], id: string, before: string | null
  * over the Main and Inbox rows), only those whose title has every word typed in its search.
  */
 export function sheetRows(list: readonly AsstThread[], open: Open, query = ''): AsstThread[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  return list
+  return found(list, query)
     .filter((t) => !t.main && !t.archived_at && t.id !== open)
-    .filter((t) => words.every((w) => t.title.toLowerCase().includes(w)))
     .sort((a, b) => lastAt(a) - lastAt(b));
 }
 
-/** The thread to show: the one picked while it is still open, the new thread being started, else Main (null). */
+/** The phone sheet's archived threads, as they read (newest first), turned so the newest is at the bottom too. */
+export const archivedRows = (list: readonly AsstThread[], query = ''): AsstThread[] => found(list, query).reverse();
+
+function found(list: readonly AsstThread[], query: string): AsstThread[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter((t) => words.every((w) => t.title.toLowerCase().includes(w)));
+}
+
+/** The thread to show: the one picked while it is still open, the new thread being started, else Main (null). `list` is
+    every open thread (queries.ts reads every page), so a thread is checked by its id, wherever it falls. */
 export function shownThread(list: readonly AsstThread[] | undefined, open: Open): Open {
   if (open === NEW) return NEW;
   if (!open || !list) return list ? null : open;

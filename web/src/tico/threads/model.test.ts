@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { dockRows, iconOf, moveId, NEW, sheetRows, shownThread, titleFrom, type AsstThread } from './model';
+import { archivedRows, dockRows, dragRows, iconOf, moveId, NEW, sheetRows, shownThread, titleFrom, type AsstThread } from './model';
 
 const t = (id: string, over: Partial<AsstThread> = {}): AsstThread => ({ id, title: id, created_at: '2026-12-01T00:00:00Z', ...over });
 const MAIN = t('main', { main: true, title: 'Main' });
@@ -56,4 +56,20 @@ it('names a new thread after the first line of its first message, cut at a word'
   expect(long.length).toBeLessThanOrEqual(61);
   expect(long.endsWith('…')).toBe(true);
   expect(long).not.toMatch(/\s…$/);
+});
+
+it('a drag previews its row in place, and ends once that row is gone (archived elsewhere)', () => {
+  expect(dragRows([C, B, A], { id: 'a', before: 'c' }).map((x) => x.id)).toEqual(['a', 'c', 'b']);
+  // its row gone, nothing moves and nothing is drawn for it
+  expect(dragRows([C, B], { id: 'a', before: 'c' }).map((x) => x.id)).toEqual(['c', 'b']);
+  // the row it was to go before gone: it goes to the end
+  expect(dragRows([B, A], { id: 'a', before: 'c' }).map((x) => x.id)).toEqual(['b', 'a']);
+  expect(dragRows([C, B], null).map((x) => x.id)).toEqual(['c', 'b']);
+});
+
+it('the phone sheet\'s archived threads: newest at the bottom, searched by every word', () => {
+  const x = t('x', { title: 'Flights to Lisbon' });
+  const y = t('y', { title: 'Lisbon hotel' });
+  expect(archivedRows([y, x]).map((r) => r.id)).toEqual(['x', 'y']);
+  expect(archivedRows([y, x], 'lisbon fli').map((r) => r.id)).toEqual(['x']);
 });
