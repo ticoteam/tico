@@ -7,4 +7,3 @@ e2e/rollback_server.py -> backend.tests.test_api
 # Existing debt, allowed by the ratchet: these test modules import names from other test modules. Moving the shared
 # names into helpers/ is separate work; new imports still fail the guard.
 backend/tests/test_thread_archive_closed.py -> backend.tests.test_thread_rail
-backend/tests/test_fv17_file_signings.py -> backend.tests.test_file_signings
