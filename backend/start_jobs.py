@@ -79,15 +79,6 @@ def run(store, onboarding, telemetry, vault=None):
             task_depends.on_release(c, releases.version(), settings.release_repo)
     except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
         telemetry.capture("depends_released", exc)
-    # Questions written before a question was a ❓ are taken back, and the bot that asked each is woken to ask again with
-    # a ❓ (backend/old_questions.py). Idempotent: what it took back is deleted, so a later start finds nothing.
-    try:
-        from . import old_questions
-
-        with _transaction(store) as c:
-            old_questions.carry_over(c)
-    except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
-        telemetry.capture("old_questions", exc)
     # Tico's library skills are approved skills in the directory, installable by anyone (backend/skill_library.py):
     # one sha compare when this release changed none. TICO_SKILL_LIBRARY=off (the tests, conftest.py) skips it.
     if os.environ.get("TICO_SKILL_LIBRARY", "").strip().lower() != "off":

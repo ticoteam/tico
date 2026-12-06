@@ -578,6 +578,85 @@ def needs_you_show(api, args):
     return {"total": len(items), "by_kind": by_kind, "items": listed, "more": max(0, len(shown) - limit)}
 
 
+# The Inbox's lanes and sections (backend/inbox_marks.py LANES, backend/inbox.py SECTIONS) and the states a mark sets.
+INBOX_LANES = ("tasks", "threads", "mail")
+INBOX_SECTIONS = ("main", "hidden", "snoozed")
+INBOX_STATES = ("snoozed", "done")
+
+
+@tool(
+    "tico_inbox_show",
+    "One page of the person's Inbox: everything waiting on them in one list, in its order, read from where it lives "
+    "(lane tasks: their Needs you and the writes held for their review; threads: the chats that need them; mail: the "
+    "unread mail of their own mailbox). Each item has `item_ref`, `lane`, `section` and `item_version`; `counts` has "
+    "every section's count and `next_cursor` the next page. Mark an item with tico_inbox_mark.",
+    {
+        "lane": _s("Only this lane; omit for every lane", enum=list(INBOX_LANES)),
+        "section": _s("main (the default), hidden (their Inbox Rules hid it) or snoozed", enum=list(INBOX_SECTIONS)),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "The items in the page (default 30)"},
+        "cursor": _s("The `next_cursor` of the page before"),
+        "refresh": {"type": "boolean", "description": "Read their mail from Gmail again"},
+    },
+)
+def inbox_show(api, args):
+    query = {k: args[k] for k in ("lane", "section", "limit", "cursor") if args.get(k) not in (None, "")}
+    if args.get("refresh"):
+        query["refresh"] = "true"
+    return api.get("inbox", **query)
+
+
+@tool(
+    "tico_inbox_mark",
+    "Mark one item of the person's own Inbox, for them alone: snooze it until a time, mark a thread done, bring it back "
+    "now (clear_state), or pin it to their main list. A state is set only on the version they saw: pass the item's "
+    "`item_version` from tico_inbox_show as expected_version (a changed item is refused: show it again). Done is for a "
+    "thread; a task's ask is answered, and mail is read or archived.",
+    {
+        "item_ref": _s("The item's `item_ref`, from tico_inbox_show"),
+        "state": _s("snoozed (with until) or done (a thread only)", enum=list(INBOX_STATES)),
+        "until": _s("With snoozed: an ISO date-time to come, at most a year on"),
+        "clear_state": {"type": "boolean", "description": "Bring a snoozed or done item back now"},
+        "pinned": {"type": "boolean", "description": "true keeps it in their main list; false unpins it"},
+        "expected_version": _s("With state: the item's `item_version`, as tico_inbox_show gave it"),
+    },
+    required=("item_ref",),
+    writes=True,
+)
+def inbox_mark(api, args):
+    if args.get("state") and args.get("clear_state"):
+        from clients.tico import APIError
+
+        raise APIError("clear_state", "state sets a state and clear_state clears it: give one of them")
+    body = {k: args[k] for k in ("item_ref", "state", "until", "expected_version") if args.get(k) not in (None, "")}
+    if args.get("clear_state"):
+        body["clear_state"] = True
+    if args.get("pinned") is not None:
+        body["pinned"] = bool(args["pinned"])
+    return api.call("PUT", "inbox/marks", body, key=_key(args))
+
+
+# `tico inbox ...` (clients/cli_spec.py): the person's own Inbox and their marks on it. `tico inbox` alone is still the
+# old spelling of `tico message list` (clients/hubcli.py RENAMED); these subcommands are new.
+INBOX = (
+    Group("inbox", "the person's Inbox: their tasks, threads and mail in one list (backend/inbox.py)"),
+    Command(
+        "inbox show",
+        "one page of your Inbox, in its order, with every section's count",
+        example="tico inbox show --lane threads --limit 10",
+    ),
+    Command(
+        "inbox mark",
+        "snooze, mark done, bring back or pin one item of your Inbox",
+        args=(
+            Arg("pinned", "--pin", action="store_const", const=True),
+            Arg("pinned", "--unpin", action="store_const", const=False),
+        ),
+        exclusive=(("state", "clear_state"), ("pinned",)),
+        example="tico inbox mark thread:th_1 --state done --expected-version 7",
+    ),
+)
+
+
 # `tico needs-you ...` (clients/cli_spec.py): the walk through what needs the person, one bot's batch at a time. The
 # respond leaf's --decision choices are the tool's enum, so they are the server's list (NEEDS_YOU_DECISIONS).
 NEEDS_YOU = (

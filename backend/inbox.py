@@ -36,7 +36,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
-from . import ask_snoozes
+from . import inbox_marks
 from . import inbox_cache
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
@@ -67,7 +67,7 @@ def _ref(it: dict[str, Any]) -> str:
     """A Needs-you wait's Inbox ref: an ask under `ask:`, a task to share `task:<id>`, any other its own id."""
     if it["kind"] == "task":
         return "task:" + str(it["task_id"])
-    return ask_snoozes.ref_of(str(it["id"]))
+    return inbox_marks.ref_of(str(it["id"]))
 
 
 def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]]:
@@ -166,14 +166,14 @@ def task_item(c: Any, auth: Any, who: Any, item_ref: str) -> dict[str, Any] | No
 
 
 def task_version(c: Any, item: dict[str, Any]) -> str:
-    """A Tasks-lane item's version, as its snooze holds it (backend/ask_snoozes.py): `<asked_at>|<what it asks>`."""
+    """A Tasks-lane item's version, as its snooze holds it (backend/inbox_marks.py): `<asked_at>|<what it asks>`."""
     wait: dict[str, Any] | None = item.get("_wait")
-    if wait is None or wait["kind"] not in ask_snoozes.SNOOZABLE:
+    if wait is None or wait["kind"] not in inbox_marks.SNOOZABLE:
         return f"{item['created_at']}|"
-    if wait["kind"] in ask_snoozes.TASKLESS:
-        asked, version = ask_snoozes.occurrence(wait)
+    if wait["kind"] in inbox_marks.TASKLESS:
+        asked, version = inbox_marks.occurrence(wait)
         return f"{asked}|{version}"
-    return f"{wait.get('since') or ''}|{ask_snoozes._version(c, wait)}"
+    return f"{wait.get('since') or ''}|{inbox_marks._version(c, wait)}"
 
 
 class Built:
@@ -556,7 +556,7 @@ def get_inbox(
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
-    me = ask_snoozes.person(who)
+    me = inbox_marks.person(who)
     if section not in SECTIONS:
         raise Problem("section", "section is main, hidden or snoozed", 422)
     lane = _lane(lane)
@@ -609,7 +609,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
-    me = ask_snoozes.person(who)
+    me = inbox_marks.person(who)
     with store.read_transaction() as c:
         rules = rules_of(c, me)["rules"]
         engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
@@ -637,7 +637,7 @@ class InboxRulesBody(Contract):
 )
 def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> dict[str, Any]:
     who = request.state.identity
-    me = ask_snoozes.person(who)
+    me = inbox_marks.person(who)
     text = body.rules.strip()
 
     def run(c: Any) -> dict[str, Any]:
@@ -653,7 +653,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         )
         # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
         # changed, never what they say.
-        H.event(c, ask_snoozes.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
+        H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
         return {"rules": text, "previous_rules": before, "can_revert": True}
 
     return deps.mutate(request, body, run)

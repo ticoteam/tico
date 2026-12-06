@@ -46,12 +46,12 @@ def test_a_snooze_holds_only_while_its_time_is_to_come_and_on_the_version_snooze
     assert R.section(item(item_version="v2"), snoozed, NOW) == "main", "asked again: it is back"
 
 
-def test_done_is_a_thread_with_an_open_mention_at_the_version_marked_and_nothing_else():
+def test_done_is_a_thread_at_the_version_marked_and_nothing_else():
     done = R.Mark("done", None, "41")
     thread = item("thread:t", "threads", item_version="41", open_mention=True)
     assert R.section(thread, done, NOW) == "done"
     assert R.section(item("thread:t", "threads", item_version="42", open_mention=True), done, NOW) == "main"
-    assert R.section(item("thread:t", "threads", item_version="41"), done, NOW) == "main", "no open @"
+    assert R.section(item("thread:t", "threads", item_version="41"), done, NOW) == "done", "unread, with no open @"
     assert R.section(item(item_version="41"), done, NOW) == "main", "a task is answered, never Done"
     assert R.section(item("mail:m:t", "mail", item_version="41"), done, NOW) == "main"
 

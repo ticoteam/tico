@@ -254,6 +254,11 @@ AUDIENCE = {
     "tico_assistant_read": PEOPLE,
     "tico_assistant_send": PEOPLE,
     "tico_needs_you_show": HUMANS_AND_ASSISTANT,  # views.human_only: a person's own list
+    # A person's own Inbox and their marks on it (backend/inbox.py, backend/inbox_marks.py `person`): the person, or their
+    # own Assistant; a bot never. A mark the Assistant makes is a write, so the switch "Assistant acts without asking"
+    # holds it back as it does any other.
+    "tico_inbox_show": HUMANS_AND_ASSISTANT,
+    "tico_inbox_mark": HUMANS_AND_ASSISTANT,
     "tico_screen_show": HUMANS_AND_ASSISTANT,  # views.human_only: the person's own open app
     # A person's own layers (backend/learned.py): the person, or their own chat's turn; never a bot of its own.
     "tico_assistant_learn": HUMANS_AND_ASSISTANT,
@@ -397,7 +402,7 @@ ASSISTANT_TOOLS = frozenset(
     {
         # A key the person gives in chat: stored for a bot and granted, never read back (backend/assistant.py `allowed`).
         "tico_credential_set",
-        # Tasks, the person's Needs you and undo (always listed).
+        # Tasks, the person's Needs you and Inbox, and undo (always listed).
         "tico_task_create",
         "tico_task_list",
         "tico_task_show",
@@ -410,6 +415,8 @@ ASSISTANT_TOOLS = frozenset(
         "tico_task_answer",
         "tico_task_ask",
         "tico_needs_you_show",
+        "tico_inbox_show",
+        "tico_inbox_mark",
         "tico_origin_show",
         # Its own proposals, what it learned, and the morning message.
         "tico_assistant_propose",

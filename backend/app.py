@@ -2564,13 +2564,11 @@ def _install_features(
     from . import setup_gaps
 
     api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
-    from . import ask_snoozes, stage_order
-
-    api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
-    from . import inbox, inbox_marks
+    from . import inbox, inbox_marks, stage_order
 
     api_routing.include(app, inbox.router)  # the derived Inbox: Tasks, Threads and the person's own Mail, one list
-    api_routing.include(app, inbox_marks.router)  # a person's snoozes, Done and pins on their own Inbox items
+    # a person's snoozes, Done and pins on their own Inbox items, and the snooze of one ask in their own Needs you
+    api_routing.include(app, inbox_marks.router)
     from . import wake_retry
 
     api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying

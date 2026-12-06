@@ -2643,7 +2643,7 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
         f"WHERE left_at IS NULL AND task_id IN ({marks}) AND {acted}",
         (ts, str(by), *ids),
     )
-    # each person's snooze or pin of an ask on its visits (backend/ask_snoozes.py: `ask:<visit>:<requirement>`)
+    # each person's snooze or pin of an ask on its visits (backend/inbox_marks.py: `ask:<visit>:<requirement>`)
     conn.execute(
         "DELETE FROM inbox_marks WHERE item_ref LIKE 'ask:%' AND "
         f"substr(item_ref, 5, instr(substr(item_ref, 5), ':') - 1) IN ({every})",

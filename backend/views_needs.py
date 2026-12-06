@@ -280,7 +280,7 @@ def needs_items(
     in Threads' Needs attention (C28). Only what the person may read is listed. Each item has `kind` (task, ask, paused,
     question: a bot's ❓), `id`, `line`, `since` and the brief `task`; an ask also has the fields of its requirement in `to_leave` (`ask`). `count_only` leaves out the brief
     task and the ask's fields: a count needs neither. `task_view` is the callers' and not read here. An ask the person
-    snoozed for themselves (backend/ask_snoozes.py) is out until its time; `snoozed` "only" lists just those, each with
+    snoozed for themselves (backend/inbox_marks.py) is out until its time; `snoozed` "only" lists just those, each with
     its `snoozed_until`.
 
     One build serves every caller at the same change (backend/needs_share.py): opening the app asks for it from up to
@@ -294,14 +294,14 @@ def needs_items(
     them (`goal`, goal_items), which stands in place of the ask on its Strategy Owner task, so one decision is listed
     once; a Confirm card of theirs still in its day (`tico_ok`, tico_items), unless it only settles asks they have here
     already; and a bot of theirs held by its own spending limit (`notice`, notice_items). A person snoozes the requests,
-    goal decisions and cards for themselves as they do an ask (backend/ask_snoozes.py, TASKLESS). Every row says whether
+    goal decisions and cards for themselves as they do an ask (backend/inbox_marks.py, TASKLESS). Every row says whether
     the caller may snooze it (`snoozable`).
 
     Last, one row per task (`group_tasks`): every ask, ❓ and task wait on one task this caller may read, in this list
     (active, or snoozed with `snoozed` "only"), is one row with each wait in `children`. Counts, marks and pages count
     rows, so a task is one row however many waits it has."""
     V = _V()
-    from . import ask_snoozes, needs_cache, needs_share, waiting_on
+    from . import inbox_marks, needs_cache, needs_share, waiting_on
 
     if not H.is_human(who.actor):
         return []
@@ -311,7 +311,7 @@ def needs_items(
         snoozed,
         lambda: V._needs_items(c, auth, who, False, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
-        wakes=lambda: ask_snoozes.next_end(c, who),
+        wakes=lambda: inbox_marks.next_end(c, who),
     )
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
     me = str(who.actor)
@@ -327,15 +327,15 @@ def needs_items(
     cards = [card for card in cards if not V._settles_asks(c, auth, who, card, asked, read)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
     taskless: list[dict[str, Any]] = []
     for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
-        until = ask_snoozes.held(snoozes, me, it) if it["kind"] in ask_snoozes.TASKLESS else None
+        until = inbox_marks.held(snoozes, me, it) if it["kind"] in inbox_marks.TASKLESS else None
         if (snoozed == "hide" and until) or (snoozed == "only" and not until):
             continue
         taskless.append({**it, "snoozed_until": until} if until else it)
-    may = ask_snoozes.may_snooze(who)
+    may = inbox_marks.may_snooze(who)
     # Sorted again with the rows without a task in: the same order as one sort over the whole list (a stable sort).
     # Copies: a shared build's rows are other callers' too (needs_share).
     out = [
-        {**it, "snoozable": may and it["kind"] in ask_snoozes.SNOOZABLE}
+        {**it, "snoozable": may and it["kind"] in inbox_marks.SNOOZABLE}
         for it in sorted(items + taskless, key=V.needs_key)
     ]
     if getattr(who, "direct_human", False) and out:
@@ -758,14 +758,14 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
 
 def needs_wake(snooze_end: Any, items: Any) -> str | None:
     """The next moment the caller's list changes by the clock alone, or None: a snooze of theirs ends (`snooze_end`,
-    ask_snoozes.next_end read before the list was, so a snooze that ends while it is built still wakes the page), a
+    inbox_marks.next_end read before the list was, so a snooze that ends while it is built still wakes the page), a
     Confirm card of theirs expires, or a notice's limit resets. The page reads the list again then (`snoozed_until`)."""
-    from . import ask_snoozes
+    from . import inbox_marks
 
     ends = [snooze_end]
     ends += [it.get("expires_at") for it in items if it.get("kind") == "tico_ok"]
     ends += [it.get("until") for it in items if it.get("kind") == "notice"]
-    return ask_snoozes.earliest(ends)
+    return inbox_marks.earliest(ends)
 
 
 def request_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:

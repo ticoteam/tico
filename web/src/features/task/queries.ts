@@ -240,7 +240,7 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
   );
 }
 
-/** Snooze one ask for the person alone until `until` (POST /api/v2/needs-you/snooze, backend/ask_snoozes.py): it leaves
+/** Snooze one ask for the person alone until `until` (POST /api/v2/needs-you/snooze, backend/inbox_marks.py): it leaves
     their Needs you and its count at once, and comes back then; the task, its stage and its bot do not change. The ask's
     id in Needs you is its task's visit and the requirement (waiting_on.ask_id). */
 export async function snoozeAsk(id: string, rid: string, visit: string, until: string): Promise<void> {

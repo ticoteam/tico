@@ -557,7 +557,7 @@ change), but the note is handed on, so the next stage and the person who OKs QA 
 - While snoozed: no wakes, no Late, no slot held, and it leaves Needs you.
 - A bot's snooze never hides a person's open ask: that ask stays in the person's Needs you, and their answer ends the
   snooze. Only the person's own snooze takes it out of their list.
-- A person can also snooze one ask for themselves (Flow's Snooze on an ask, or the Inbox's, backend/ask_snoozes.py, kept in `inbox_marks`): it leaves their
+- A person can also snooze one ask for themselves (Flow's Snooze on an ask, or the Inbox's, backend/inbox_marks.py, kept in `inbox_marks`): it leaves their
   own Needs you and count until the time they pick (1 hour, 1 day, 1 week, 1 month or a time of their own, at most a
   year), or until the ask is asked again. Everyone else's list, the task and its bot are unchanged; the bot is not told.
 - Finishing or closing a task ends its snooze.

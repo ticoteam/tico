@@ -253,7 +253,7 @@ def _listed(api):
 
 def test_a_new_version_of_the_earlier_page_ends_a_snooze_of_the_ok(api):
     """The page the OK shows from an earlier stage is part of what it asks (flow_opinions.ask_refs): a person's snooze
-    of it (backend/ask_snoozes.py) holds only while that page is the version they snoozed."""
+    of it (backend/inbox_marks.py) holds only while that page is the version they snoozed."""
     from datetime import datetime, timedelta, timezone
 
     task_id, fid = _released(api)

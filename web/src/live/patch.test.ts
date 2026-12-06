@@ -26,15 +26,15 @@ afterEach(() => {
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 
-it('reads every list, Flow shelf and shelf count again on any change to a task on its pipeline but its status line', () => {
+it('reads every list and shelf count again on any change to a task on its pipeline but its status line', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
-  const flow = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
-  const held = [open, flow, shelf];
+  const every = ['tasks', 'list', { status: 'open', claimable: 'true' }];
+  const held = [open, every, shelf];
   let seq = 900;
   const reads = (kind: string, t: ReturnType<typeof task> | null, extra: Record<string, unknown> = {}) => {
     resetPatchState();
     queryClient.setQueryData(open, { tasks: [task('t1')], cursor: '900.x' });
-    queryClient.setQueryData(flow, { pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] });
+    queryClient.setQueryData(every, { tasks: [task('t1')], cursor: '900.x' });
     queryClient.setQueryData(shelf, { tasks: [], counts: { total: 3 } });
     seq++;
     FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], ...(t && { task: t }), ...extra }));
@@ -48,7 +48,7 @@ it('reads every list, Flow shelf and shelf count again on any change to a task o
   for (const [kind, over] of [['update', { title: 'Renamed' }], ['relation', {}], ['snooze', { snoozed: true }], ['insert', {}]] as const)
     expect(reads(kind, on(over)), kind).toEqual([true, true, true]);
   expect(reads('delete', null, { gone: true }), 'gone').toEqual([true, true, true]);
-  // a task on another pipeline moves nothing of this one's reads, only of those across every pipeline (Flow's)
+  // a task on another pipeline moves nothing of this one's reads, only of those across every pipeline
   expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toEqual([false, true, false]);
   expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toEqual([false, true, false]);
   expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one').toEqual([true, true, true]);
@@ -364,17 +364,14 @@ describe('tasks', () => {
     expect(queryClient.getQueryData(open)).toBe(held);
   });
 
-  it('take a task the reader lost out of every list and Flow page at once, and read them again', () => {
-    const flow = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+  it('take a task the reader lost out of every list at once, and read them again', () => {
     queryClient.setQueryData<TaskList>(open, { tasks: [task('t1'), task('t2')], cursor: '900.x' });
-    queryClient.setQueryData(flow, { pages: [{ tasks: [task('t2')], cursor: '900' }], pageParams: [null] });
     queryClient.setQueryData(['tasks', 'detail', 't2'], task('t2'));
     FakeEventSource.last.feed(frame(null, 'tasks', { task_id: 't2', gone: true }));
     flushFrame();
     expect(queryClient.getQueryData<TaskList>(open)?.tasks.map((t) => t.id)).toEqual(['t1']);
-    expect(queryClient.getQueryData<{ pages: TaskList[] }>(flow)?.pages[0]?.tasks).toEqual([]);
     expect(queryClient.getQueryData(['tasks', 'detail', 't2'])).toBeUndefined();
-    expect([open, flow].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true]);
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
   });
 
   it('read a stage by priority again once its first read is in, when a task moved into it while that read was out', async () => {
@@ -484,9 +481,9 @@ function onScreen(key: unknown[], auto = true) {
   return { reads: () => reads, answer: () => waiting.shift()?.(), stop };
 }
 
-describe("a Flow shelf's status lines", () => {
-  it('read a shelf again after its first read when a status line comes while that read is out: it may predate it', async () => {
-    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
+describe("a task list's status lines", () => {
+  it('read a list again after its first read when a status line comes while that read is out: it may predate it', async () => {
+    const mine = ['tasks', 'list', { owner: 'human:p1', exact: 'true', status: 'open' }];
     const reads: ((v: unknown) => void)[] = [];
     const seen = new QueryObserver(queryClient, { queryKey: mine, queryFn: () => new Promise((go) => reads.push(go)), staleTime: Infinity });
     const stop = seen.subscribe(() => {});
@@ -494,33 +491,12 @@ describe("a Flow shelf's status lines", () => {
       expect(reads).toHaveLength(1);
       FakeEventSource.last.feed(taskFrame(901, task('t1', { status_line: 'working', version: 2 }), 'run'));
       flushFrame();
-      await act(async () => reads[0]!({ pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] }));
+      await act(async () => reads[0]!({ tasks: [task('t1')], cursor: '900.x' }));
       await vi.waitFor(() => expect(reads).toHaveLength(2));
-      await act(async () => reads[1]!({ pages: [{ tasks: [task('t1', { status_line: 'working', version: 2 })], cursor: '901' }], pageParams: [null] }));
+      await act(async () => reads[1]!({ tasks: [task('t1', { status_line: 'working', version: 2 })], cursor: '901.x' }));
     } finally {
       stop();
     }
-  });
-
-  it('take a run or status change to a row a loaded page holds in place, reading nothing again, and never go back', () => {
-    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
-    resetPatchState();
-    const first = { tasks: [task('t0')], cursor: '900' };
-    queryClient.setQueryData(all, { pages: [first, { tasks: [task('t1', { version: 2 }), task('t2')], cursor: '900' }], pageParams: [null, 'c2'] });
-    const status = (seq: number, version: number, focus: string) =>
-      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind: 'status', kinds: ['status'], task: task('t1', { version, focus }) }));
-    status(901, 3, 'Running the tests');
-    flushFrame();
-    const held = () => queryClient.getQueryData<{ pages: TaskList[] }>(all);
-    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
-    expect(held()?.pages[1]?.tasks.map((t) => [t.id, (t as { focus?: string }).focus])).toEqual([['t1', 'Running the tests'], ['t2', undefined]]);
-    expect(held()?.pages[0]).toEqual(first);
-    // an older status line than the row's is no change
-    status(902, 1, 'Queued');
-    flushFrame();
-    expect((held()?.pages[1]?.tasks[0] as { focus?: string }).focus).toBe('Running the tests');
-    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
-    resetPatchState();
   });
 });
 
@@ -650,15 +626,6 @@ describe('read-again topics', () => {
     FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'org' }));
     flushFrame();
     expect(rosters.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, true]);
-  });
-
-  it("reads Flow's All lists again when who is available changes, and leaves a person's Mine lists alone", () => {
-    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
-    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
-    for (const key of [all, mine]) queryClient.setQueryData(key, { pages: [], pageParams: [] });
-    FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'availability' }));
-    flushFrame();
-    expect([all, mine].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, false]);
   });
 
   it("reads the holds on screen again on a `needs` frame, so a held reply follows its hold's decision without polling", () => {

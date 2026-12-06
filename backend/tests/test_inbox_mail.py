@@ -15,6 +15,8 @@ from backend import channel_hooks, gmail_live, gmail_watch
 from backend.modules.channels.mail import inbox_mail as M
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, put
+from backend.tests.helpers.assistant import assistant_turn, room
+from backend.tests.helpers.mcp import call
 
 BEN = "human:ben"
 
@@ -247,3 +249,14 @@ def test_personal_mail_shown_taints_the_reader_turn(api, gmail, monkeypatch):
     assert tainted == [], "counts carry no sender or subject"
     mail_items(api)
     assert tainted == ["ben@acme.example"]
+
+
+def test_the_assistants_inbox_tool_shows_personal_mail_and_taints_its_turn(api, gmail):
+    """tico_inbox_show is the Inbox's own read: Ben's Assistant sees the senders and subjects of Ben's mail over MCP,
+    and its turn is tainted as Mail's routes taint it."""
+    _, attempt = assistant_turn(api, "ben-test", "What is in my inbox?")
+    assert not room(api, "ben-test").get("personal_tainted")
+    err, shown = call(api, "tico_inbox_show", {"lane": "mail"}, token=attempt["token"])
+    assert not err, shown
+    assert [i["item_ref"] for i in shown["items"]] == ["mail:box-ben:t1", "mail:box-ben:t2"]
+    assert room(api, "ben-test")["personal_tainted"] is True

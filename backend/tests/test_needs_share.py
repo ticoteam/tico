@@ -185,14 +185,14 @@ def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch,
     """Done-when 3: no write moves the list when a snooze ends by the clock; the kept list is at most TTL old."""
     from datetime import timedelta
 
-    from backend import ask_snoozes
+    from backend import inbox_marks
 
     time_machine.move_to(H.parse_ts(H.now()), tick=False)
     _ask(api, "Renew the domain")
     item = get(api, "needs-you")["items"][0]
     until = H.shift(H.now(), seconds=1)
     with api.app.state.store.transaction() as c:
-        ask_snoozes.snooze(c, api.app.state.auth, ANA, item["id"], until)
+        inbox_marks.snooze(c, api.app.state.auth, ANA, item["id"], until)
     assert get(api, "needs-you")["items"] == []
     time_machine.move_to(H.parse_ts(until) + timedelta(seconds=1), tick=False)
     at = needs_share.clock()

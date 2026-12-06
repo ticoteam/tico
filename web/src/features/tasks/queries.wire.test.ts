@@ -3,8 +3,6 @@ import { queryClient } from '@/data';
 import {
   factoryChoicesQuery,
   flowCountQuery,
-  flowListParams,
-  flowListQuery,
   flowOriginQuery,
   moveMany,
   pipelineSettingsQuery,
@@ -105,18 +103,12 @@ describe('task reads by operation', () => {
 
 describe('a task list key', () => {
   // The keys these lists had before their params were typed: a boolean is written 'true', as in the URL, so cached
-  // pages, the stream's patches and Flow's refetch on an availability change still find them.
+  // pages and the stream's patches still find them.
   it('keeps the string values the lists were cached under', () => {
     expect(pipelineTasksQuery('ops', { due: 'week' }).queryKey).toEqual([
       'tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true', due: 'week' },
     ]);
     expect(taskHitsQuery('E-12', 5).queryKey).toEqual(['tasks', 'list', { search: 'E-12', limit: 5, brief: 'true', hits: 'true' }]);
-    expect(flowListQuery(flowListParams(undefined, 'open')).queryKey).toEqual([
-      'tasks', 'flow', { claimable: 'true', status: 'open', limit: 100, brief: 'true' },
-    ]);
-    expect(flowListQuery(flowListParams('human:ana', 'done')).queryKey).toEqual([
-      'tasks', 'flow', { owner: 'human:ana', exact: 'true', status: 'done', sort: 'finished', limit: 100, brief: 'true' },
-    ]);
   });
 
   it('sends the typed params on the wire while the cache keeps the written ones', async () => {

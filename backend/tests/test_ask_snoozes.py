@@ -1,4 +1,4 @@
-"""A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py, #3769): it leaves their list, count and
+"""A person's snooze of one ask in their own Needs you (backend/inbox_marks.py, #3769): it leaves their list, count and
 Flow until its time and stays in everyone else's; the task and its bot are untouched; it comes back at the time, or
 when the ask is asked again; only a person the ask waits on snoozes it, for themselves, at most a year on."""
 
@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import ask_snoozes as S
+from backend import inbox_marks as S
 from backend import events
 from backend import task_engine as E
 from backend import task_pages as P

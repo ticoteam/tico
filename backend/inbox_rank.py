@@ -16,7 +16,8 @@ days), at most 0.20, so an old item sinks but never below a new one by more than
 
 Sections, first match wins:
 - `snoozed`: the person snoozed it, its time is to come and it is still the version they snoozed;
-- `done`: they marked a thread with an open mention Done, and it is still that version (left out of every list);
+- `done`: they marked a thread Done, and it is still that version (left out of every list): its next message is a new
+  version, so it comes back;
 - `main`: they pinned it;
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
 - `main`: anything else.
@@ -116,7 +117,7 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
         until = _moment(mark.until or "")
         if mark.state == "snoozed" and current and until is not None and until > now:
             return "snoozed"
-        if mark.state == "done" and current and item.lane == "threads" and item.open_mention:
+        if mark.state == "done" and current and item.lane == "threads":
             return "done"
         if mark.pinned:
             return "main"

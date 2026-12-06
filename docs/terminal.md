@@ -37,6 +37,7 @@ tico pipeline log engineering     # what happened in a pipeline lately
 tico task list --pipeline engineering --stage engineering-build
 tico task list --waiting-on me    # open tasks whose turn is yours
 tico needs-you show               # everything that waits on you, in one list
+tico inbox show                   # your Inbox: your tasks, threads and mail in one list, in its order
 ```
 
 ## File a request and watch it to merged

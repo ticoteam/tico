@@ -115,3 +115,36 @@ def test_needs_you_show_lines_an_item_by_what_its_ask_is_about():
 
     out = needs_you_show(Api(), {})
     assert [item["line"] for item in out["items"]] == ["Pay 540.00 USD to Figma by ach", "Can you look?"]
+
+
+def test_inbox_show_sends_only_what_was_asked(monkeypatch):
+    result = run_line(["inbox", "show", "--lane", "threads", "--limit", "5", "--refresh"], monkeypatch)
+    assert result["tools"][0][0] == "tico_inbox_show"
+    assert result["http"] == [["GET", "inbox?lane=threads&limit=5&refresh=true", None]]
+
+
+def test_inbox_mark_sends_a_pin_only_when_asked_and_one_state_at_most(monkeypatch):
+    """A left-out --pin must not unpin (a switch would send false): the pin is sent only by --pin or --unpin."""
+    done = run_line(["inbox", "mark", "thread:t1", "--state", "done", "--expected-version", "7"], monkeypatch)
+    assert done["http"] == [["PUT", "inbox/marks", {"item_ref": "thread:t1", "state": "done", "expected_version": "7"}]]
+    unpin = run_line(["inbox", "mark", "ask:v1:r1", "--unpin"], monkeypatch)
+    assert unpin["http"] == [["PUT", "inbox/marks", {"item_ref": "ask:v1:r1", "pinned": False}]]
+    both = run_line(["inbox", "mark", "thread:t1", "--state", "done", "--clear-state"], monkeypatch)
+    assert both["exit"] != 0 and both["http"] == []
+    pin_and_unpin = run_line(["inbox", "mark", "thread:t1", "--pin", "--unpin"], monkeypatch)
+    assert pin_and_unpin["exit"] != 0 and pin_and_unpin["http"] == []
+    old = run_line(["inbox"], monkeypatch)
+    assert old["tools"][0][0] == "tico_message_list", "`tico inbox` alone is still the old message list"
+
+
+def test_inbox_mark_refuses_a_state_with_clear_state_before_any_call():
+    """An MCP caller can send both (the CLI cannot): the tool refuses it, as the server does."""
+    from clients.commands.assistant import inbox_mark
+    from clients.tico import APIError
+
+    class Api:
+        def call(self, *a, **k):
+            raise AssertionError("nothing is sent")
+
+    with pytest.raises(APIError):
+        inbox_mark(Api(), {"item_ref": "thread:t1", "state": "done", "clear_state": True})

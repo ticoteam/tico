@@ -18,8 +18,6 @@ export const keys = {
   },
   tasks: {
     list: (params: unknown) => ['tasks', 'list', asWritten(params)] as const,
-    /** Flow's lists (Needs you's Mine and All shelves), keyed like `list`. */
-    flow: (params: unknown) => ['tasks', 'flow', asWritten(params)] as const,
     /** A shelf's count for its pill (one row read, with the server's total), keyed like `list`; never patched in
         place, read again on any task change but a status line (live/patch.ts). */
     shelfCount: (params: unknown) => ['tasks', 'shelf-count', asWritten(params)] as const,

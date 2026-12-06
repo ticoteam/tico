@@ -1029,27 +1029,6 @@ export function useContactNames(pages: readonly (readonly Pick<FlowItem, 'entity
   return new Map(reads.flatMap((read) => read.isSuccess ? Object.entries(read.data.names) : []));
 }
 
-/** Mine's history is the person's tasks. All uses the same scope on each shelf as on its open list. */
-export const flowListParams = (owner: string | undefined, shelf: 'open' | 'snoozed' | 'done'): TaskListParams => ({
-  ...(owner === undefined ? { claimable: true } : { owner, exact: true }),
-  status: shelf === 'done' ? 'done' : 'open',
-  ...(shelf === 'snoozed' && { snoozed: 'only' }),
-  ...(shelf === 'done' && { sort: 'finished' }),
-  limit: FLOW_PAGE,
-  brief: true,
-});
-
-export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infiniteQueryOptions({
-  // The list patcher refetches Flow's loaded pages for relevant task events.
-  queryKey: keys.tasks.flow(params),
-  initialPageParam: null as string | null,
-  queryFn: ({ pageParam, signal }): Promise<TaskPage> =>
-    operation('GET /api/v2/tasks', { query: pageParam ? { ...params, after: pageParam } : params }, { signal }),
-  getNextPageParam: (page) => page.next_after ?? undefined,
-  staleTime: STATUS_BACKSTOP_MS,
-  refetchInterval: STATUS_BACKSTOP_MS,
-});
-
 export const flowCountStatusQuery = queryOptions({
   queryKey: ['flow', 'count'] as const,
   queryFn: async ({ signal }) => {

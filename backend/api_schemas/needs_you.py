@@ -186,7 +186,7 @@ NEEDS_ITEM["properties"]["children"] = {
 
 SCHEMAS.update(
     {
-        # POST /api/v2/needs-you/snooze (backend/ask_snoozes.py snooze).
+        # POST /api/v2/needs-you/snooze (backend/inbox_marks.py snooze).
         "AskSnoozed": obj({"id": "s", "snoozed_until": "s"}),
         "NeedsYouItem": NEEDS_ITEM,
         "NeedsYou": {

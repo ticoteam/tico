@@ -96,7 +96,7 @@ def items(
 ) -> Items:
     """`build()`'s list for this viewer at the caller's change mark: kept, being built by another caller, or built here
     and kept; a copy of the caller's own each time. `alone()` when the list is not shared: the caller's own build.
-    `wakes()` is when the caller's next snoozed ask comes back (ask_snoozes.next_end): part of the key, so the list
+    `wakes()` is when the caller's next snoozed ask comes back (inbox_marks.next_end): part of the key, so the list
     the app reads again at that moment holds it, with no write to move the mark."""
     if getattr(_local, "building", False):
         return alone()

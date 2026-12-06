@@ -287,7 +287,6 @@ def test_report_order_writes_are_registered_before_the_org_rule_seal(tmp_path, a
 # Route modules whose install closures became module routers (no-install-closure, wave 1).
 MOVED = (
     "app_view",
-    "ask_snoozes",
     "audit_log",
     "brand_icons",
     "documents",
