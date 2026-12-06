@@ -433,11 +433,12 @@ const reread = (id: string) => queryClient.invalidateQueries({ queryKey: keys.ta
     chat to the agent that asked, which wakes it. The server sends it only while that ❓ is open (409 `answered` once
     it is not: one reply, however many taps), and it clears that ❓ alone. Resolves with the hold (its id and reason)
     when a company rule held the reply (nothing sent yet), else null. Sent, the ❓ leaves Needs you at once (its row,
-    Dot and count, as an approval's answer does); refused, Needs you is read again. The task is read again either way. */
-export async function answerQuestion(task: string, question: string, text: string): Promise<{ id: string; reason: string } | null> {
+    Dot and count, as an approval's answer does); refused, Needs you is read again. The task is read again either way.
+    `key`: the request's identity, kept by a caller that sends the same answer again after a failure. */
+export async function answerQuestion(task: string, question: string, text: string, key?: string): Promise<{ id: string; reason: string } | null> {
   let r: OperationAnswer<'POST /api/v2/tasks/{tid}/comments'>;
   try {
-    r = await operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ask: question } }, { idempotencyKey: newId() });
+    r = await operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ask: question } }, { idempotencyKey: key ?? newId() });
   } catch (e) {
     settleNeedsYou();
     throw e;

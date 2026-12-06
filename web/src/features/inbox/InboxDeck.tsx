@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import type { CSSProperties } from 'react';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { InboxCard } from './InboxCard';
 import type { InboxItem } from './queries';
@@ -16,6 +17,8 @@ export interface DeckProps {
   triage: Triage;
   /** Move on without a write (Keep unread), or back. */
   onStep: (by: 1 | -1) => void;
+  /** How many wait in this view (the server's count, less what is pending here): the "n of N" under the card. */
+  total?: number;
 }
 
 function SnoozeButton({ t, item }: { t: Triage; item: InboxItem }) {
@@ -54,10 +57,11 @@ export function TriageBar({ item, triage, onStep }: { item: InboxItem; triage: T
   );
 }
 
-export function InboxDeck({ items, current, triage, onStep }: DeckProps) {
-  if (!current) return <Empty icon="inbox" title="You're all caught up" text="Nothing in your Inbox waits on you." />;
+export function InboxDeck({ items, current, triage, onStep, total }: DeckProps) {
+  if (!current) return <Empty icon="inbox" title="Nothing waiting on you" />;
   const at = items.indexOf(current);
   const under = Math.min(EDGES, Math.max(0, items.length - at - 1));
+  const of = Math.max(total ?? 0, items.length);
   return (
     <div className="ibx-deck">
       <div className="ibx-stack" data-under={under}>
@@ -67,6 +71,13 @@ export function InboxDeck({ items, current, triage, onStep }: DeckProps) {
         <InboxCard key={current.item_ref} item={current} />
       </div>
       <TriageBar item={current} triage={triage} onStep={onStep} />
+      <div className="ibx-under">
+        <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={at <= 0} onClick={() => onStep(-1)} />
+        <span aria-live="polite">
+          {at + 1} of {of}
+        </span>
+        <IconButton icon="chevron" label="Next" size="sm" quiet disabled={at >= items.length - 1} onClick={() => onStep(1)} />
+      </div>
     </div>
   );
 }

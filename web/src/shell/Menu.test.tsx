@@ -382,22 +382,33 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
-  it('on a phone, the menu is a card from the bar’s Menu icon: the pick, the "?" and a way to tuck it away in its head, no foot; search is on the bar @s1210', async () => {
-    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} />} /> });
+  /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team and Threads opening in place,
+     Help, then the pick at its foot. Search and the page owner's chat sit over it (PhoneCards). */
+  it('on a phone, ≡ is a sheet of every page (the Inbox first), then Team, Threads and Help, the pick at its foot', async () => {
+    const help = vi.fn();
+    const root = createRootRoute({
+      component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} threads={<a href="/threads/t1">Refund policy</a>} />} onSearch={() => undefined} />,
+    });
     render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
-    for (const name of ['Tasks', 'Alignment', 'Permissions', 'Limits', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
-    expect(within(nav).getByRole('tab', { name: 'Threads' })).toBeTruthy();
-    expect(within(card).queryByRole('button', { name: 'Search' })).toBeNull();
-    const head = card.querySelector<HTMLElement>('.m-head')!;
-    expect(within(head).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
-    expect(within(head).getByRole('button', { name: 'Tico support' })).toBeTruthy();
-    expect(card.querySelector('.m-foot')).toBeNull();
-    fireEvent.click(within(head).getByRole('button', { name: 'Tuck the menu away' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
+    const pages = ['Inbox', 'Tasks', 'Calendar', 'Company', 'Library', 'Alignment', 'Improve', 'Rules', 'Automations', 'Permissions', 'Limits'];
+    const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
+    expect(shown).toEqual([...pages, 'Team', 'Threads', 'Help']);
+    expect(within(card).getByRole('button', { name: 'Search' })).toBeTruthy();
+    // Threads opens in place
+    expect(within(nav).queryByRole('link', { name: 'Refund policy' })).toBeNull();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Threads' }));
+    expect(within(nav).getByRole('link', { name: 'Refund policy' })).toBeTruthy();
+    // Team opens in place, with Message and Call
+    fireEvent.click(within(nav).getByRole('button', { name: 'Team' }));
+    for (const name of ['Message', 'Call']) expect(within(nav).getByRole('button', { name })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Help' }));
+    expect(help).toHaveBeenCalledOnce();
+    const foot = card.querySelector<HTMLElement>('.m-foot')!;
+    expect(within(foot).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
+    localStorage.clear();
   });
 
   /* J1c (Dec 2): on a desktop the company and you live in the title bar (TitleBar.tsx). */
@@ -417,12 +428,23 @@ describe('Menu', () => {
     expect(within(nav).getByRole('button', { name: 'Open the menu' }).closest('.nav-foot')).toBeTruthy();
   });
 
-  it('with the title bar, a phone’s menu card still has the pick in its head', async () => {
+  it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
+    localStorage.clear();
+    const deep: MenuNode[] = [row('gm', 'Growth Manager', [row('sm', 'Sales Manager', [row('rep', 'Sales Rep')], { team: { id: 'sales', name: 'Sales' } })]), ...ORG];
+    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} org={deep} reveal="sales" />} /> });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/calendar'] }) })} />);
+    const card = await screen.findByRole('dialog', { name: 'Menu' });
+    expect(within(card).getByRole('button', { name: 'Team' }).getAttribute('aria-expanded')).toBe('true');
+    expect(await within(card).findByRole('link', { name: 'Sales Rep' })).toBeTruthy();
+    localStorage.clear();
+  });
+
+  it('with the title bar, a phone’s ≡ still has the pick at its foot', async () => {
     const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} titleBar />} /> });
     render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
-    const head = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-head')!;
-    expect(within(head).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
+    const foot = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-foot')!;
+    expect(within(foot).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
   });
 
   /* Dec 3: folded, a section's icon opens the menu on that section (what is under it is what the person is after); the

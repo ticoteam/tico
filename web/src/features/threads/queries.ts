@@ -230,9 +230,11 @@ export const letterQuery = (box: string, id: string) =>
   });
 
 /** A reply in a mail thread: Gmail drafts it in the thread, then the send gate sends that draft (its undo window and
-    any OK it needs are the gate's). Nothing shows before: the thread is read again after, as mail is after every write. */
-export function replyMail(box: string, thread: string, body: string) {
+    any OK it needs are the gate's). Nothing shows before: the thread is read again after, as mail is after every write.
+    `key`: the request's identity, kept by a caller that sends the same reply again after a failure. */
+export function replyMail(box: string, thread: string, body: string, key?: string) {
   return write({
+    ...(key && { idempotencyKey: key }),
     key: mailKeys.letter(box, thread),
     optimistic: (d: Letter[] | undefined) => d,
     send: async (idempotencyKey) => {

@@ -1,15 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
 import { QuestionCard } from '@/features/task/exports';
-import { flowQuery } from '@/features/tasks/routing';
-import { letterQuery, replyMail, senderName } from '@/features/threads/routing';
+import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
+import { useAsk } from './ask';
 import type { InboxItem } from './queries';
 import { nativeHref } from './triage';
 
@@ -42,26 +41,25 @@ export function CardHead({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Tasks item: the ask, at most CHOICES_SHOWN answers when it is a ❓, and the task it is on. It is answered (or
-    approved) there or here, never marked Done: it leaves when its cause clears. */
+/** A Tasks item: the ask, at most CHOICES_SHOWN answers when it is a ❓ (chips; typed words go from the box under the
+    deck), and the task it is on. It is answered (or approved) there or here, never marked Done: it leaves when its
+    cause clears. */
 function TaskBody({ item }: { item: InboxItem }) {
-  const { data: flow } = useQuery(flowQuery);
-  const on = flow?.items.find((i) => i.id === item.task_id);
-  const question = on?.entries?.find((e) => e.id === item.needs_id)?.question;
+  const ask = useAsk(item);
   const href = nativeHref(item);
   return (
     <div className="ibx-body">
       <h2 className="ibx-title">{item.title}</h2>
       {item.line && item.line !== item.title && <p className="ibx-ask">{item.line}</p>}
-      {question && on && (
+      {ask?.question.detail && <p className="ibx-ask">{ask.question.detail}</p>}
+      {ask && (
         <QuestionCard
-          id={question.id}
-          task={on.id}
-          line={question.line}
-          detail={question.detail}
-          choices={question.choices.slice(0, CHOICES_SHOWN)}
-          who={question.by}
-          slim
+          id={ask.question.id}
+          task={ask.task}
+          line={ask.question.line}
+          choices={ask.question.choices.slice(0, CHOICES_SHOWN)}
+          who={ask.question.by}
+          bare
         />
       )}
       {href && (
@@ -73,18 +71,18 @@ function TaskBody({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Threads item: the thread itself, read and written in place. The Inbox marks it read only when the person says so
-    (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
+/** A Threads item: the thread itself, read in place; the box under the deck writes in it. The Inbox marks it read only
+    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
 function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
-      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads />
+      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} />
     </div>
   );
 }
 
-/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone), and a reply box. */
+/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone); the box under the deck replies. */
 function MailBody({ item }: { item: InboxItem }) {
   const box = item.mailbox ?? '';
   const id = item.mail_thread_id ?? '';
@@ -109,27 +107,7 @@ function MailBody({ item }: { item: InboxItem }) {
           </article>
         ))
       )}
-      {box && id && <MailReply box={box} thread={id} />}
     </div>
-  );
-}
-
-function MailReply({ box, thread }: { box: string; thread: string }) {
-  const [text, setText] = useState('');
-  return (
-    <form
-      className="ibx-reply"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!text.trim()) return;
-        void replyMail(box, thread, text.trim()).then(() => setText(''));
-      }}
-    >
-      <textarea aria-label="Reply" placeholder="Reply…" value={text} onChange={(e) => setText(e.target.value)} rows={2} />
-      <Button type="submit" variant="primary" disabled={!text.trim()}>
-        Send
-      </Button>
-    </form>
   );
 }
 

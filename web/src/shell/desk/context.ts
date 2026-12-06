@@ -5,6 +5,8 @@ import { createContext, use } from 'react';
     panel away, and whose chat stands in Tico's place. Outside the desk (a phone, tests) there is none. */
 export interface DeskControls {
   parked: boolean;
+  /** the Inbox is the mode: its deck in Tico's place (the dock lights Inbox, the Team column who asks) */
+  inbox: boolean;
   /** Back to Tico's chat: closes the chat or the wide page in its place, keeping a page open beside it. */
   home: () => void;
   /** Puts the panel's page away, keeping a chat in Tico's place. */

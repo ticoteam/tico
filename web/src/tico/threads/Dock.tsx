@@ -20,8 +20,9 @@ import './threads.css';
    The pointer near it swells the tiles under it and shows their names (`useSwell`); the keys' focus shows a row's name
    too. Drag a tile to move it; × or ⌘⇧S archives (the open one, for the keys), a toast's Undo brings it back.
    While a page or a teammate's chat stands in Tico's place (`parked`), the thread shown there keeps a grey ring;
-   picking it brings Tico back. */
-export function ThreadDock({ list, shown, onOpen, parked = false }: { list: AsstThread[]; shown: Open; onOpen: (o: Open) => void; parked?: boolean }) {
+   picking it brings Tico back. While the Inbox is the mode (`inbox`) its row is lit and no thread's is; Inbox again,
+   Main or a thread leaves it. */
+export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox = false, onInbox }: { list: AsstThread[]; shown: Open; onOpen: (o: Open) => void; parked?: boolean; inbox?: boolean; onInbox?: () => void }) {
   const navigate = useNavigate();
   const ref = useRef<HTMLElement>(null);
   const [order, setOrder] = useDockOrder();
@@ -66,8 +67,8 @@ export function ThreadDock({ list, shown, onOpen, parked = false }: { list: Asst
   /* Inbox, Main and Search stay at the top, and New thread and Archived at the foot: only the threads between scroll. */
   return (
     <nav ref={ref} className="th-dock" aria-label="Threads">
-      <Row cls="is-inbox" label="Inbox" icon={<Icon name="inbox" />} count={inbox} onClick={() => void navigate({ to: '/inbox' })} />
-      <Row cls="is-main" label="Main" on={shown === null} parked={parked} icon={<Dot size={22} still />} onClick={() => onOpen(null)} />
+      <Row cls="is-inbox" label="Inbox" on={inInbox} icon={<Icon name="inbox" />} count={inbox} onClick={onInbox ?? (() => void navigate({ to: '/inbox' }))} />
+      <Row cls="is-main" label="Main" on={!inInbox && shown === null} parked={parked} icon={<Dot size={22} still />} onClick={() => onOpen(null)} />
       <Row cls="is-search" label="Search" icon={<Icon name="search" />} onClick={() => openSearch()} />
       <hr className="th-div" />
       <div className="th-scroll">
@@ -76,7 +77,7 @@ export function ThreadDock({ list, shown, onOpen, parked = false }: { list: Asst
             key={t.id}
             t={t}
             tile={<ThreadTile icon={iconOf(t, picks)} />}
-            on={t.id === shown}
+            on={!inInbox && t.id === shown}
             parked={parked}
             dragging={drag?.id === t.id}
             onOpen={() => onOpen(t.id)}
@@ -92,7 +93,7 @@ export function ThreadDock({ list, shown, onOpen, parked = false }: { list: Asst
           />
         ))}
       </div>
-      <Row cls="is-add" label="New thread" on={shown === NEW} parked={parked} icon={<Icon name="plus" />} onClick={() => onOpen(NEW)} />
+      <Row cls="is-add" label="New thread" on={!inInbox && shown === NEW} parked={parked} icon={<Icon name="plus" />} onClick={() => onOpen(NEW)} />
       <span className="grow" />
       <div className="th-row is-archived">
         <Menu

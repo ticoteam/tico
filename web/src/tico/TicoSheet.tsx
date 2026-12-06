@@ -21,6 +21,7 @@ import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
 import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
+import { ThreadFaces } from './ThreadFaces';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
 
@@ -42,7 +43,8 @@ let loadedChatModule: TicoChatModule | null = null;
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
    life.
    Beside Main, the person's other threads with Tico (./threads): on a computer the desk's dock picks which one shows
-   (TicoDock); on a phone a sheet of them comes up from the head's title or Tico's mark on the bar. */
+   (TicoDock); on a phone a sheet of them comes up from the head's title or Tico's mark on the bar, and the faces of who
+   the thread pings sit under the title (ThreadFaces). */
 export function TicoSheet() {
   const power = useTicoPower();
   const room = useQuery(ticoRoomQuery);
@@ -175,6 +177,8 @@ export function TicoSheet() {
           {/* a call is Main's: the server ties it to Main */}
           {onMain && !owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         </SheetHead>
+        {/* on a phone, who the thread pings, under its title: a face opens your chat with them over this card */}
+        {phone && chatting && shown && <ThreadFaces />}
         {owed ? (
           <Suspense fallback={<MessageBones label="Loading setup" />}>
             <SetupChat />

@@ -10,6 +10,7 @@ import { forgetPlaces } from '@/lib';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
+import { setThreadSheet } from '@/tico/threads/state';
 import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -26,6 +27,7 @@ afterEach(() => {
   width(1440);
   window.history.replaceState(null, '', '/');
   forgetPlaces();
+  setThreadSheet(false);
 });
 
 /** The frame as the root draws it, on a phone, at an address. */
@@ -44,85 +46,248 @@ function onPhone(node: () => ReactNode, at: string) {
 const cards = (more: Partial<PhoneCardsProps> = {}) => (
   <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
 );
-/** The page's own chat (its owner's): the key the frame gives only to it, which turns the Agent icon on. */
+/** The page's own chat (its owner's): the key the frame gives only to it, which puts it at the top of ≡. */
 const OWNER = '/company/finance';
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
 const icons = () => within(bar()).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
 const icon = (name: string) => within(bar()).getByRole('button', { name });
 const current = () => within(bar()).getAllByRole('button').filter((b) => b.getAttribute('aria-current')).map((b) => b.getAttribute('aria-label'));
 const up = () => document.querySelector('.phone')?.getAttribute('data-card');
+const phone = () => document.querySelector('.phone') as HTMLElement;
+const menuCard = () => screen.getByRole('dialog', { name: 'Menu' });
+/** The page owner's chat, from its row at the top of ≡. */
+const openOwner = (name = 'Finance Owner') => {
+  fireEvent.click(icon('Menu'));
+  fireEvent.click(within(menuCard()).getByRole('button', { name }));
+};
+const BAR = ['Tico', 'Message Tico', 'Menu'];
 
 describe('the phone’s bar', () => {
-  it('on a page: Search, Menu, Tico, Page and Agent, in that order, icons only, the page being Page', () => {
+  it('on a page: the mark, Tico’s box and ≡, in that order; nothing is current', () => {
     render(cards());
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
-    expect(bar().textContent).toBe('');
-    expect(current()).toEqual(['Page']);
+    expect(icons()).toEqual(BAR);
+    expect(bar().textContent).toBe('Message Tico');
+    expect(current()).toEqual([]);
     expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('with a teammate’s chat (a DM): the Agent icon shows its face, last, in the same five places', () => {
-    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true, faces: { chat: <i data-testid="face" /> } }));
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Finance Owner']);
-    expect(within(icon('Finance Owner')).getByTestId('face')).toBeTruthy();
-    expect(icon('Finance Owner').hasAttribute('aria-disabled')).toBe(false);
-    expect(current()).toEqual(['Page']);
+  it('the mark carries the Inbox count', () => {
+    render(cards({ faces: { count: '4' } }));
+    expect(within(icon('Tico')).getByText('4')).toBeTruthy();
   });
 
-  it('Menu and Page each bring their own card forward, from any card', () => {
+  it('the mark brings Tico up with its sheet of threads; again, the sheet goes and Tico stays', () => {
+    render(cards());
+    fireEvent.click(icon('Tico'));
+    expect(up()).toBe('tico');
+    expect(current()).toEqual(['Tico']);
+    fireEvent.click(icon('Tico'));
+    expect(up()).toBe('tico');
+    expect(current()).toEqual([]);
+  });
+
+  it('in the Inbox the mark is its tray, and still opens the sheet of threads', () => {
+    render(cards({ inbox: true, faces: { count: '2' } }));
+    expect(icons()).toEqual(['Inbox', 'Message Tico', 'Menu']);
+    expect(phone().hasAttribute('data-tray')).toBe(true);
+    expect(within(icon('Inbox')).getByText('2')).toBeTruthy();
+    fireEvent.click(icon('Inbox'));
+    expect(up()).toBe('tico');
+    expect(icons()).toEqual(BAR);
+    expect(current()).toEqual(['Tico']);
+  });
+
+  it('≡ is a sheet over what is up: ≡ again puts it back to what was under it', () => {
+    render(cards());
+    fireEvent.click(icon('Menu'));
+    expect(menuCard()).toBeTruthy();
+    expect(current()).toEqual(['Menu']);
+    expect(phone().hasAttribute('data-sheet')).toBe(true);
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('none');
+    fireEvent.click(icon('Message Tico'));
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    expect(phone().getAttribute('data-under')).toBe('tico');
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('tico');
+    expect(phone().hasAttribute('data-under')).toBe(false);
+  });
+
+  it('≡ carries the page owner’s chat at its top, with its face', () => {
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true, faces: { chat: <i data-testid="face" /> } }));
+    fireEvent.click(icon('Menu'));
+    expect(within(within(menuCard()).getByRole('button', { name: 'Finance Owner' })).getByTestId('face')).toBeTruthy();
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
+    expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
+    expect(up()).toBe('chat');
+  });
+
+  it('≡ over a card has a Page row: the page comes back as it was, with no navigation; over the page, none', () => {
+    window.history.replaceState(null, '', '/tasks/eng?view=list');
+    const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
-    expect(screen.getByRole('dialog', { name: 'Menu' })).toBeTruthy();
-    expect(current()).toEqual(['Menu']);
-    // Menu again keeps the menu up: Page is the way back
+    expect(within(menuCard()).queryByRole('button', { name: 'Page' })).toBeNull();
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
+    expect(up()).toBe('chat');
     fireEvent.click(icon('Menu'));
-    expect(up()).toBe('menu');
-    fireEvent.click(icon('Page'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    expect(up()).toBe('none');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(current()).toEqual(['Page']);
-    fireEvent.click(icon('Tico'));
-    expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
-    expect(current()).toEqual(['Tico']);
-    fireEvent.click(icon('Menu'));
-    expect(screen.getByRole('dialog', { name: 'Menu' })).toBeTruthy();
-    fireEvent.click(icon('Finance Owner'));
-    expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
-    expect(current()).toEqual(['Finance Owner']);
-    fireEvent.click(icon('Page'));
-    expect(up()).toBe('none');
-    fireEvent.click(icon('Page'));
-    expect(up()).toBe('none');
+    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
+    expect(window.location.pathname + window.location.search).toBe('/tasks/eng?view=list');
+    expect(window.history.length).toBe(before);
   });
 
-  it('on a page with no owner the Agent icon keeps its place, dimmed: it does nothing', () => {
+  /** A face under Tico's thread title, as tico/ThreadFaces draws it: its chat as a sheet over Tico, by the address. */
+  function Face({ who }: { who: string }) {
+    const phone = usePhoneCards();
+    const r = useRouter();
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          phone?.overTico();
+          void r.navigate({ to: '/tasks/eng' as never, search: { chat: who } as never });
+        }}
+      >
+        {who}
+      </button>
+    );
+  }
+  /** Tico's card with two faces; the page owner's chat behind its row in ≡, or the chat the address names. */
+  function faceShell(close?: () => void) {
+    window.history.replaceState(null, '', '/tasks/eng');
+    function Shell() {
+      const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
+      const tico = (
+        <>
+          <Face who="agent:builder" />
+          <Face who="agent:qa" />
+        </>
+      );
+      return chat
+        ? cards({ tico, chat: <p>{chat}</p>, labels: { chat }, ...(close && { onCloseChat: close }) })
+        : cards({ tico, chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+    }
+    const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
+    render(<RouterProvider router={router} />);
+    return router;
+  }
+  const isSheetOverTico = (name: string) => {
+    expect(screen.getByRole('dialog', { name }).classList.contains('is-sheet')).toBe(true);
+    expect(phone().getAttribute('data-under')).toBe('tico');
+  };
+
+  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+    faceShell(() => undefined);
+    await screen.findByRole('navigation', { name: 'Bar' });
+    // over the page owner's chat
+    fireEvent.click(icon('Message Tico'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
+    // over another chat the address named: Tico in front, then another face
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(icon('Message Tico'));
+    expect(up()).toBe('tico');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:qa' })));
+    isSheetOverTico('agent:qa');
+  });
+
+  it('the same face again, its chat still in the address, opens its sheet again', async () => {
+    faceShell();
+    await screen.findByRole('navigation', { name: 'Bar' });
+    fireEvent.click(icon('Message Tico'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
+    // put away with no close of its own: back to Tico, the address still naming the chat
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'agent:builder' }), { key: 'Escape' });
+    expect(up()).toBe('tico');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
+  });
+
+  it('a chat the address names with no face’s ask comes up as before, the whole card', async () => {
+    window.history.replaceState(null, '', '/tasks/eng');
+    function Shell() {
+      const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
+      return chat ? cards({ chat: <p>{chat}</p>, labels: { chat } }) : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+    }
+    const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('navigation', { name: 'Bar' });
+    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
+    expect(screen.getByRole('dialog', { name: 'agent:builder' }).classList.contains('is-sheet')).toBe(false);
+  });
+
+  it('a card put down without the focus in it forgets what raised it: a later card goes back to the bar, not to that', () => {
+    const { rerender } = render(cards());
+    act(() => icon('Menu').focus());
+    fireEvent.click(icon('Menu'));
+    // the focus left for the page; the scrim puts ≡ away
+    act(() => (document.activeElement as HTMLElement).blur());
+    fireEvent.click(document.querySelector('.phone > .ph-scrim')!);
+    expect(up()).toBe('none');
+    // a chat the address names comes up by itself, and is put away from inside it
+    rerender(cards({ chat: <textarea aria-label="Message Finance Owner" /> }));
+    expect(up()).toBe('chat');
+    const box = screen.getByRole('textbox', { name: 'Message Finance Owner' });
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Tico'));
+  });
+
+  it('Escape gives the focus back to the control that raised the card (≡)', () => {
     render(cards());
-    const agent = icon('Agent');
-    expect(agent.getAttribute('aria-disabled')).toBe('true');
-    expect(agent.hasAttribute('disabled')).toBe(false); // still a focus stop, read as unavailable
-    fireEvent.click(agent);
-    expect(up()).toBe('none');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => icon('Menu').focus());
     fireEvent.click(icon('Menu'));
-    fireEvent.click(icon('Agent'));
-    expect(up()).toBe('menu');
+    fireEvent.keyDown(menuCard(), { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Menu'));
   });
 
-  it('a chat opened on its own on an unowned page (support from Help) comes up, but Agent stays dimmed', () => {
+  it('on a page with no owner ≡ has no chat row', () => {
+    render(cards());
+    fireEvent.click(icon('Menu'));
+    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
+  });
+
+  it('a chat opened on its own on an unowned page (support from Help) comes up, with no row in ≡', () => {
     render(cards({ chat: <p>Tico support</p>, labels: { chat: 'Tico support' } }));
     expect(screen.getByRole('dialog', { name: 'Tico support' })).toBeTruthy();
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
-    expect(icon('Agent').getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(icon('Page'));
-    fireEvent.click(icon('Agent'));
-    expect(up()).toBe('none');
+    expect(icons()).toEqual(BAR);
+    fireEvent.click(icon('Menu'));
+    expect(within(menuCard()).queryByRole('button', { name: 'Tico support' })).toBeNull();
+  });
+
+  it('a chat opened over Tico’s card (a face under its title) lies on it as a sheet; × and the scrim close it', () => {
+    const close = vi.fn();
+    const { rerender } = render(cards());
+    fireEvent.click(icon('Message Tico'));
+    rerender(cards({ chat: <p>Builder's chat</p>, labels: { chat: 'Birch Builder' }, onCloseChat: close }));
+    const sheet = screen.getByRole('dialog', { name: 'Birch Builder' });
+    expect(sheet.classList.contains('is-sheet')).toBe(true);
+    expect(phone().getAttribute('data-under')).toBe('tico');
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledTimes(1);
+    fireEvent.click(document.querySelector('.phone > .ph-scrim')!);
+    expect(close).toHaveBeenCalledTimes(2);
+    // the address drops the chat: Tico's card is what is left
+    rerender(cards({ onCloseChat: close }));
+    expect(up()).toBe('tico');
+    expect(phone().hasAttribute('data-sheet')).toBe(false);
   });
 
   it('a tap on an icon adds nothing to the history: Back is navigation only', () => {
     window.history.replaceState(null, '', '/tasks/eng');
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
-    for (const name of ['Tico', 'Finance Owner', 'Page', 'Menu', 'Tico', 'Page']) fireEvent.click(icon(name));
+    for (const name of ['Message Tico', 'Menu', 'Menu', 'Tico', 'Tico', 'Menu']) fireEvent.click(icon(name));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
     expect(window.history.length).toBe(before);
     expect(window.history.state).toBeNull();
   });
@@ -144,7 +309,7 @@ describe('the phone’s bar', () => {
         labels: {},
       }),
     );
-    fireEvent.click(icon('Agent'));
+    openOwner('Agent');
     expect(screen.getByRole('dialog', { name: 'Agent' })).toBeTruthy();
     const approve = screen.getByRole('button', { name: 'Approve' });
     expect(approve.closest('.phone > .ph-dock')).toBeTruthy();
@@ -152,27 +317,28 @@ describe('the phone’s bar', () => {
     expect(document.querySelector('.phone > .pg')?.hasAttribute('inert')).toBe(true);
   });
 
-  it('Search opens search; the card stays as it was', () => {
+  it('Search sits at the top of ≡: the sheet goes and search opens', () => {
     const search = vi.fn();
     render(cards({ onSearch: search }));
-    fireEvent.click(icon('Search'));
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Search' }));
     expect(search).toHaveBeenCalledOnce();
     expect(up()).toBe('none');
   });
 
-  it('tucks an active card when opening Search from the bar so Search does not stack over it', () => {
+  it('Search from ≡ over Tico’s card puts both away, so search does not stack over them', () => {
     const search = vi.fn();
     render(cards({ onSearch: search }));
-    fireEvent.click(icon('Tico'));
+    fireEvent.click(icon('Message Tico'));
     expect(up()).toBe('tico');
-    expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
-    fireEvent.click(icon('Search'));
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Search' }));
     expect(search).toHaveBeenCalledOnce();
     expect(up()).toBe('none');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('Tico comes up at its latest message with the cursor already in its box (iOS raises the keyboard only then)', () => {
+  it('Tico’s box on the bar brings Tico up at its latest message with the cursor already in its box (iOS raises the keyboard only then)', () => {
     const tico = (
       <>
         <div className="chat-body" data-testid="tico-chat" />
@@ -190,7 +356,7 @@ describe('the phone’s bar', () => {
     let shown = false;
     const seen = () => (shown = !!document.activeElement?.closest('.ly-tico.is-up'));
     window.addEventListener('click', seen);
-    fireEvent.click(icon('Tico'));
+    fireEvent.click(icon('Message Tico'));
     window.removeEventListener('click', look);
     window.removeEventListener('click', seen);
     const field = screen.getByRole('textbox', { name: 'Message Tico' });
@@ -214,13 +380,13 @@ describe('the phone’s bar', () => {
       return <textarea aria-label="Message Tico" />;
     }
     render(cards({ tico: <Box /> }));
-    fireEvent.click(icon('Tico'));
+    fireEvent.click(icon('Message Tico'));
     const box = screen.getByRole('textbox', { name: 'Message Tico' });
     expect(document.activeElement).toBe(box);
     expect(document.querySelector('.phone')?.getAttribute('data-typing')).toBe('tico');
     fireEvent.keyDown(box, { key: 'Escape' });
     expect(up()).toBe('none');
-    expect(document.activeElement).toBe(icon('Page'));
+    expect(document.activeElement).toBe(icon('Tico'));
     expect(document.querySelector('.phone')?.hasAttribute('data-typing')).toBe(false);
   });
 
@@ -231,28 +397,25 @@ describe('the phone’s bar', () => {
     expect(menu.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(icon('Page'));
+    expect(document.activeElement).toBe(icon('Tico'));
   });
 });
 
 describe('the phone’s chat card', () => {
-  it('a chat that opens comes up; one that ends goes, its icon dimmed in the same place', () => {
+  it('a chat that opens comes up; one that ends goes, the bar as it was', () => {
     const { rerender } = render(cards());
-    const slot = icon('Agent');
     rerender(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER }));
     expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
-    expect(icon('Finance Owner')).toBe(slot);
     rerender(cards());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
-    expect(icon('Agent').getAttribute('aria-disabled')).toBe('true');
+    expect(icons()).toEqual(BAR);
   });
 
   it('is set again when its key (the page owner’s address) changes; a raise holds until then', () => {
     const at = (key: string) => cards({ chat: <p>Owner's chat</p>, tucked: true, chatKey: key });
     const { rerender } = render(at('/company'));
     expect(up()).toBe('none');
-    fireEvent.click(icon('Finance Owner'));
+    openOwner();
     rerender(at('/company'));
     expect(up()).toBe('chat');
     rerender(at('/company/finance'));
@@ -335,7 +498,7 @@ describe('the phone’s chat card', () => {
   it('a card out of view takes no focus: it is inert until it comes up', () => {
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     for (const s of ['tico', 'menu', 'chat']) expect(document.querySelector(`.phone > .ly-${s}`)?.hasAttribute('inert')).toBe(true);
-    fireEvent.click(icon('Finance Owner'));
+    openOwner();
     expect(document.querySelector('.phone > .ly-chat')?.hasAttribute('inert')).toBe(false);
     expect(document.querySelector('.phone > .pg')?.hasAttribute('inert')).toBe(true);
   });
@@ -363,14 +526,14 @@ describe('phone: the bar while typing', () => {
 
   it("Tico's box: the bar goes with no keyboard measured", () => {
     render(cards({ tico: <textarea aria-label="Message Tico" /> }));
-    fireEvent.click(icon('Tico'));
+    fireEvent.click(icon('Message Tico'));
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message Tico' }));
     expect(typing()).toBe('tico');
   });
 
   it("a bot's chat box: the bar goes", () => {
-    render(cards({ chat: <textarea aria-label="Message Finance Owner" />, chatKey: OWNER }));
-    fireEvent.click(icon('Finance Owner'));
+    render(cards({ chat: <textarea aria-label="Message Finance Owner" />, chatKey: OWNER, tucked: true }));
+    openOwner();
     act(() => screen.getByRole('textbox', { name: 'Message Finance Owner' }).focus());
     expect(typing()).toBe('chat');
   });
@@ -406,7 +569,7 @@ describe('phone: the bar while typing', () => {
       });
     try {
       render(cards({ tico: <textarea aria-label="Message Tico" /> }));
-      fireEvent.click(icon('Tico'));
+      fireEvent.click(icon('Message Tico'));
       keyboard(300);
       expect(typing()).toBe('tico');
       keyboard(0);
@@ -531,12 +694,12 @@ describe('phone: the frame', () => {
     const head = await screen.findByRole('heading', { name: 'Pricing review' });
     expect(head.closest('.phone > .pg')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
-    expect(current()).toEqual(['Page']);
+    expect(icons()).toEqual(BAR);
+    expect(current()).toEqual([]);
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
   });
 
-  it('an agent’s own page opens on the page, its chat behind the Agent icon', async () => {
+  it('an agent’s own page opens on the page, its chat at the top of ≡', async () => {
     onPhone(
       () => (
         <Frame
@@ -556,8 +719,9 @@ describe('phone: the frame', () => {
     );
     expect(await screen.findByRole('heading', { name: 'Birch Builder' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
-    expect(icon('Agent').hasAttribute('aria-disabled')).toBe(false);
+    expect(icons()).toEqual(BAR);
+    fireEvent.click(icon('Menu'));
+    expect(within(menuCard()).getByRole('button', { name: 'Agent' })).toBeTruthy();
   });
 
   it('an agent’s page opens on its chat', async () => {
@@ -580,7 +744,6 @@ describe('phone: the frame', () => {
       '/team/builder',
     );
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
-    expect(current()).toEqual(['Agent']);
   });
 
   it('another agent’s page opens on its own chat, though the last one’s was put down', async () => {
@@ -625,21 +788,24 @@ describe('phone: the frame', () => {
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
-  it('the company’s mark is the Menu icon, as it is the menu’s tucked edge on a computer', async () => {
-    onPhone(
-      () => <Frame arrangement="page" tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Finance</h1>} marks={{ menu: <span className="co-mark">F</span> }} />,
-      '/company/finance',
-    );
+  it('the Inbox count the root gives the frame is on the mark', async () => {
+    onPhone(() => <Frame arrangement="page" tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Finance</h1>} marks={{ inbox: '4' }} />, '/company/finance');
     await screen.findByRole('heading', { name: 'Finance' });
-    expect(within(icon('Menu')).getByText('F')).toBeTruthy();
+    expect(within(icon('Tico')).getByText('4')).toBeTruthy();
+  });
+
+  it('the Inbox page is the mode: the frame turns the mark into its tray', async () => {
+    onPhone(() => <Frame arrangement="page" inbox tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Inbox</h1>} />, '/inbox');
+    await screen.findByRole('heading', { name: 'Inbox' });
+    expect(icons()).toEqual(['Inbox', 'Message Tico', 'Menu']);
   });
 
   it('on a computer (760 and wider) there is no bar: the frame lays out its sheets as before', () => {
     width(1440);
-    render(<Frame arrangement="page" tico={<p>Tico</p>} menu={<p>Menu</p>} page={<h1>Finance</h1>} marks={{ menu: <span className="co-mark">F</span> }} />);
+    render(<Frame arrangement="page" tico={<p>Tico</p>} menu={<p>Menu</p>} page={<h1>Finance</h1>} marks={{ inbox: '4' }} />);
     expect(document.querySelector('.phone')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Bar' })).toBeNull();
-    expect(document.querySelector('.tab-menu, .tab-page, .tab-agent')).toBeNull();
+    expect(document.querySelector('.tab-menu, .tab-tico, .tab-box')).toBeNull();
   });
 
   it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
