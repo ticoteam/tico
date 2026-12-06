@@ -700,6 +700,36 @@ def test_a_recalled_guest_holds_every_lapsed_turn_of_its_generation_for_recovery
     assert states == ["uncertain", "uncertain"]
 
 
+def test_a_guest_sent_home_holds_a_lapsed_turn_for_recovery(api, fleet):
+    store, base, burst = fleet
+    make_sticky(api, store, burst)
+    queue(api, "One more")
+    turn = claim(api, burst, "ops")
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "one"}, burst["token"])
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id=?", (H.now(), turn["id"]))
+        c.execute("UPDATE jobs SET state='queued' WHERE id=?", (turn["job_id"],))
+        compute_pool.send_home(c, burst["runner_id"], "ops", "ineligible")
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "uncertain"
+    assert placement(store)[0] == base["runner_id"]
+
+
+def test_an_unmanaged_pool_computer_gone_offline_sends_its_sticky_guests_home(api, fleet):
+    store, base, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    manager = api.app.state.cloud_machines
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store)[0] == burst["runner_id"]  # online: it stays
+    with store.transaction() as c:
+        assert not cloud_machines.burst_managed(c, burst["runner_id"])
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
 def test_an_offline_pool_computer_sends_its_sticky_guests_home(api, fleet):
     store, base, burst = fleet
     entry, attempt = make_sticky(api, store, burst)
@@ -1388,9 +1418,16 @@ def test_a_sticky_guest_keeps_its_worker_past_the_cooldown_and_returns_when_idle
     post(api, f"attempts/{sticky['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
     assert placement(store) == (burst["runner_id"], attempt["generation"])
 
-    later = H.shift(H.now(), seconds=compute_pool.BURST_BOT_IDLE_S - 60)
+    # Its last turn ended 19 minutes ago, though it was placed there long before: under 20 minutes idle.
     with store.transaction() as c:
-        c.execute("UPDATE attempts SET finished_at=? WHERE bot_id='ops'", (later,))
+        c.execute(
+            "UPDATE attempts SET finished_at=? WHERE bot_id='ops'",
+            (H.shift(H.now(), seconds=-(compute_pool.BURST_BOT_IDLE_S - 60)),),
+        )
+        c.execute(
+            "UPDATE assignments SET updated_at=? WHERE bot='ops'",
+            (H.shift(H.now(), seconds=-compute_pool.BURST_BOT_IDLE_S - 1),),
+        )
         compute_pool.return_idle(c)
     assert placement(store)[0] == burst["runner_id"]  # idle under 20 minutes: it stays
     with store.transaction() as c:

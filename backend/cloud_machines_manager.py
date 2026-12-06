@@ -312,11 +312,25 @@ class Manager:
                 "SELECT runner_id,min(return_pending IN ('',?)) FROM burst_guests GROUP BY runner_id",
                 (CM.compute_pool.STICKY,),
             ).fetchall():
-                # A recall marks every guest still there, whatever another guest on the same computer awaits.
-                if CM.burst_managed(c, runner_id) and (frozen or self.burst_unhealthy(c, runner_id, at)):
+                # A recall marks every guest still there, whatever another guest on the same computer awaits. Credit
+                # and leases are Tico's to watch on a managed computer only; any pool computer gone offline recalls.
+                if (
+                    frozen or self.burst_unhealthy(c, runner_id, at)
+                    if CM.burst_managed(c, runner_id)
+                    else self.burst_offline(c, runner_id)
+                ):
                     CM.compute_pool.recall(c, runner_id)
                 if not pending:
                     CM.compute_pool.return_guests(c, runner_id)
+
+    @staticmethod
+    def burst_offline(c: Any, runner_id: Any):
+        """A pool computer still enrolled that has stopped checking in."""
+        CM = _CM()
+        seen = c.execute(
+            "SELECT last_seen_at FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
+        ).fetchone()
+        return bool(seen and not CM.runner_online.is_online(seen[0]))
 
     @staticmethod
     def burst_unhealthy(c: Any, runner_id: Any, at: Any):
@@ -1183,31 +1197,31 @@ class Manager:
                             ):
                                 CM.save(c, key, problem="delete_unknown", problem_at=CM.H.now())
                         return
-                    with self.store.transaction() as c:
-                        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
                     settled = True
                 else:
                     settled = CM.deletion_settled(answer, current["machine_id"])
-                    with self.store.transaction() as c:
-                        if settled:
-                            c.execute(
-                                "DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
-                            )
-                        else:
-                            CM.deletion_retry(c, current["machine_id"])
-                if cooldown:
+                with self.store.transaction() as c:
                     if not settled:
                         # HQ took the request but still has the machine: the intent's sweep asks again until HQ
-                        # confirms (`deletion_done`), and only then is the row deleted and its computer revoked. A
-                        # list that shows it running with no delete pending gives the row back for the next look.
-                        return
-                    # A pool computer empty past its cooldown: deleted for good, its computer revoked.
-                    with self.store.transaction() as c:
+                        # confirms (`deletion_done`), and only then is a pool computer's row deleted and its computer
+                        # revoked. A list that shows it running with no delete pending gives the row back.
+                        CM.deletion_retry(c, current["machine_id"])
+                    else:
+                        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
                         live = CM.row(c, key)
-                        if live and live["machine_id"] == current["machine_id"] and live["state"] != "deleted":
+                        if (
+                            cooldown
+                            and live
+                            and live["machine_id"] == current["machine_id"]
+                            and live["state"] != "deleted"
+                        ):
+                            # A pool computer empty past its cooldown: deleted for good and its computer revoked in
+                            # the transaction that drops its intent, so no interruption leaves a live-looking row
+                            # with no deletion left to finish.
                             CM.deleted(
                                 c, live, CM.H.TICO_ACTOR, details={"reason": "burst_cooldown"}, execution=self.execution
                             )
+                if cooldown:
                     return
                 self.never_enrolled(current)
                 return

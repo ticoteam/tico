@@ -799,8 +799,9 @@ def return_guests(c: Connection, runner: str) -> bool:
             # Nowhere to go, or Base became the browser host or an inbox-only computer meanwhile: the guest waits
             # here, taking no turn (sent home), and its computer is kept (`burst_work`) until a person changes it.
             continue
-        if pending in ("revoke", "expired", "drain"):
-            # Every lane's turn that lapsed out there, not only the first: each may have changed the checkout.
+        if pending != "settled":
+            # Whatever sends it back (lost, drained, sent home, idle), every lane's turn that lapsed out there and
+            # was never reported ended is held for recovery first: each may have changed the checkout there.
             for lost in c.execute(
                 "SELECT a.id,a.job_id,json_extract(a.result,'$.source_continuation') IS NOT NULL "
                 "OR json_extract(a.result,'$.source_pending')=1 AS saved "
