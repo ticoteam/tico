@@ -46,7 +46,7 @@ export function RulesSheet({ open, onOpenChange, rules, previous, canRevert }: R
         <>
           {canRevert && (
             <Button disabled={busy} onClick={() => void save(previous ?? '', 'Previous rules back')}>
-              Revert previous rules
+              Revert rules
             </Button>
           )}
           <Button variant="primary" busy={busy} disabled={text === rules} onClick={() => void save(text, 'Rules saved')}>
