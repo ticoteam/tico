@@ -243,3 +243,12 @@
     display: none;
   }
 }
+/* a reply that failed: its words stay in the box, and Retry sends the same request */
+.ibx-unsent {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}

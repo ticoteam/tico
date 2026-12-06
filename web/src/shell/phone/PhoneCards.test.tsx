@@ -11,7 +11,7 @@ import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
 import { setThreadSheet } from '@/tico/threads/state';
-import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
+import { chatOverTico, PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
@@ -122,6 +122,75 @@ describe('the phone’s bar', () => {
     fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
     expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
     expect(up()).toBe('chat');
+  });
+
+  it('≡ over a card has a Page row: the page comes back as it was, with no navigation; over the page, none', () => {
+    window.history.replaceState(null, '', '/tasks/eng?view=list');
+    const before = window.history.length;
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
+    fireEvent.click(icon('Menu'));
+    expect(within(menuCard()).queryByRole('button', { name: 'Page' })).toBeNull();
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
+    expect(up()).toBe('chat');
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    expect(up()).toBe('none');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
+    expect(window.location.pathname + window.location.search).toBe('/tasks/eng?view=list');
+    expect(window.history.length).toBe(before);
+  });
+
+  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+    window.history.replaceState(null, '', '/tasks/eng');
+    function Shell() {
+      const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
+      return chat
+        ? cards({ chat: <p>{chat}</p>, labels: { chat: chat }, onCloseChat: () => undefined })
+        : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+    }
+    const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('navigation', { name: 'Bar' });
+    // over the page owner's chat
+    fireEvent.click(icon('Message Tico'));
+    chatOverTico();
+    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
+    let sheet = screen.getByRole('dialog', { name: 'agent:builder' });
+    expect(sheet.classList.contains('is-sheet')).toBe(true);
+    expect(phone().getAttribute('data-under')).toBe('tico');
+    // over another chat the address named: Tico in front, then a face
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(icon('Message Tico'));
+    expect(up()).toBe('tico');
+    chatOverTico();
+    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:qa' } as never }));
+    sheet = screen.getByRole('dialog', { name: 'agent:qa' });
+    expect(sheet.classList.contains('is-sheet')).toBe(true);
+    expect(phone().getAttribute('data-under')).toBe('tico');
+  });
+
+  it('a chat the address names with no face’s ask comes up as before, the whole card', async () => {
+    window.history.replaceState(null, '', '/tasks/eng');
+    function Shell() {
+      const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
+      return chat ? cards({ chat: <p>{chat}</p>, labels: { chat } }) : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+    }
+    const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('navigation', { name: 'Bar' });
+    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
+    expect(screen.getByRole('dialog', { name: 'agent:builder' }).classList.contains('is-sheet')).toBe(false);
+  });
+
+  it('Escape gives the focus back to the control that raised the card (≡)', () => {
+    render(cards());
+    act(() => icon('Menu').focus());
+    fireEvent.click(icon('Menu'));
+    fireEvent.keyDown(menuCard(), { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Menu'));
   });
 
   it('on a page with no owner ≡ has no chat row', () => {

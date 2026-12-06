@@ -29,6 +29,15 @@ const opensTask = (a: HTMLAnchorElement): boolean => {
 };
 
 export type PhoneCard = 'none' | 'tico' | 'menu' | 'chat';
+
+/* A face under Tico's thread title asked for its chat (tico/ThreadFaces): the chat its address names next comes up as a
+   sheet over Tico's card, whatever chat (the page owner's, another named one) was there before. Read while drawing;
+   cleared once the card has moved. */
+let overTico = false;
+/** The chat the address is about to name opens as a sheet over Tico's card (a face under its thread's title). */
+export function chatOverTico(): void {
+  overTico = true;
+}
 type Slot = Exclude<PhoneCard, 'none'>;
 
 export interface PhoneCardsProps {
@@ -117,6 +126,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
   const second = !!chat;
   const named = () => /[?&]chat=/.test(router ? router.state.location.searchStr : window.location.search);
+  // the chat the address names now (none outside a router): a face asks for a new one
+  const chatAt = second && router ? String((router.state.location.search as Record<string, unknown>).chat ?? '') : '';
   const comesUp = () => second && (!tucked || named());
   const [card, setCard] = useState<PhoneCard>(() => (comesUp() ? 'chat' : 'none'));
   // the card left in view under a sheet: Tico's (or a chat's) under the menu, Tico's under a chat opened over it
@@ -136,7 +147,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
   const [wasFront, setWasFront] = useState(front);
-  if (seen !== second) {
+  const [wasChatAt, setWasChatAt] = useState(chatAt);
+  if (wasChatAt !== chatAt && chatAt && overTico && (card === 'tico' || under === 'tico')) {
+    // a face's chat: a sheet over Tico, though another chat (the page owner's) was already behind it
+    setSeen(second);
+    setUnder('tico');
+    setCard('chat');
+  } else if (seen !== second) {
     setSeen(second);
     if (comesUp()) {
       // a chat opened from Tico's card (a face under its title) lies over it
@@ -156,6 +173,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
+  if (wasChatAt !== chatAt) setWasChatAt(chatAt);
   if (wasFront !== front) {
     setWasFront(front);
     if (front && card !== 'none') {
@@ -169,6 +187,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   // a card put down with the focus in it gives the focus back to the bar. Decided before it goes: a box in a card turned
   // inert can lose the focus (the browser's fix-up) before the effect below runs.
   const giveBack = useRef(false);
+  // the control that raised what is up (≡, the mark, a row in a card): the focus goes back to it
+  const opener = useRef<HTMLElement | null>(null);
+  const noteOpener = () => {
+    const el = document.activeElement as HTMLElement | null;
+    // a control in the bar or on the page; a box in a card (Tico's, just focused) is not one to go back to
+    if (el && el !== document.body && !el.closest('.phone > .ly')) opener.current = el;
+  };
   useEffect(() => {
     const prev = was.current;
     const back = giveBack.current;
@@ -182,8 +207,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     // a card that came up with the cursor already in it (Tico's box, from the bar) keeps it there
     if (up && !up.contains(document.activeElement)) up.focus({ preventScroll: true });
     else if (!up && prev !== 'none' && (back || el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))) {
-      // the tab of what is in view now, else the mark
-      const tab = el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]') ?? el.querySelector<HTMLElement>(':scope > .tabbar > .tab-tico');
+      // the control that raised it, while it is still there to take it; else the tab of what is in view now, else the mark
+      const back = opener.current;
+      opener.current = null;
+      const tab =
+        (back?.isConnected && !back.closest('[inert]') ? back : null) ??
+        el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]') ??
+        el.querySelector<HTMLElement>(':scope > .tabbar > .tab-tico');
       if (!tab) return;
       // a box typed in kept the bar hidden (data-typing): it is shown first, or the focus does not take. The focusin
       // that follows sets the typing state again from the tab, a field no more.
@@ -191,8 +221,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       tab.focus({ preventScroll: true });
     }
   }, [card, onCardChange]);
+  // a face's ask holds only for the move it asked for
+  useEffect(() => {
+    overTico = false;
+  }, [card, chatAt]);
 
   const raise = (next: Slot) => {
+    if (card === 'none') noteOpener();
     setUnder(next === 'menu' && (card === 'tico' || card === 'chat') ? card : null);
     setCard(next);
   };
@@ -226,6 +261,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
      only for a focus() inside the tap's own handler, so the box (drawn all along, out of reach while the card is down)
      is let out and focused here, before the card moves. */
   const typeToTico = () => {
+    noteOpener();
     const ly = root.current?.querySelector<HTMLElement>(':scope > .ly-tico');
     const box = ly?.querySelector<HTMLElement>('.composer textarea, textarea, [contenteditable="true"]');
     if (ly && box) {
@@ -373,6 +409,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
                   >
                     <Icon name="search" />
                     <span className="nav-label">Search</span>
+                  </button>
+                )}
+                {/* the page under Tico's card or a chat: back to it as it was, with no navigation */}
+                {under && (
+                  <button type="button" className="nav-item" onClick={tuck}>
+                    <Icon name="file" />
+                    <span className="nav-label">Page</span>
                   </button>
                 )}
                 {/* the page owner's chat (the Agent bar's): its face and name */}

@@ -120,8 +120,9 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'company', label: 'Company', icon: 'company' },
   { id: 'library', label: 'Library', icon: 'library' },
 ];
-/* ≡'s order on a phone: what Tico hands work to first, then the company's pages (the Inbox is the mark's) */
-const PHONE_ROWS: MenuRowId[] = ['tasks', 'calendar', 'company', 'library', 'alignment', 'improve', 'rules', 'permissions', 'limits'];
+/* ≡'s order on a phone: the Inbox (the mark's too, but the mark needs Tico's chat), what Tico hands work to, then the
+   company's pages */
+const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'calendar', 'company', 'library', 'alignment', 'improve', 'rules', 'permissions', 'limits'];
 export const KIDS: Partial<Record<MenuRowId, string[]>> = {
   company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
@@ -213,10 +214,12 @@ export function Menu(p: MenuProps) {
     revealed.current = revealing;
     setRowsShown({ ...rowsShown, ...Object.fromEntries(reveal.open.map(k => [k, true])) });
     setTalk('team');
+    // on a phone the Team section of ≡ opens too, so the row is there to bring into view
+    if (phone) setSections({ ...(sections ?? { [topOf(first)]: true }), 'talk:team': true });
     phone?.raise('menu');
     const row = reveal.first;
     requestAnimationFrame(() => document.querySelector(`[data-row="${CSS.escape(row)}"]`)?.scrollIntoView?.({ block: 'center' }));
-  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, setTalk, phone]);
+  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, setTalk, phone, sections, first, setSections]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
   const kidsOf = (id: MenuRowId) =>
@@ -556,8 +559,8 @@ export function Menu(p: MenuProps) {
       </Tabs.Panel>
     </Tabs.Root>
   );
-  /* On the phone the menu is ≡'s sheet (tico-chat-first-t1.html, pass four): every page (Tasks, Calendar, Company,
-     Library, Alignment, Improve, Rules, Automations, Permissions, Limits; the Inbox is the mark's), then Team and
+  /* On the phone the menu is ≡'s sheet (tico-chat-first-t1.html, pass four): every page (Inbox, Tasks, Calendar, Company,
+     Library, Alignment, Improve, Rules, Automations, Permissions, Limits), then Team and
      Threads, each opening in place as Company does (Team with Message and Call), then Help, and at the foot the pick:
      the companies, this one's settings, you. Search and the page owner's chat sit over it (PhoneCards). */
   if (phone) {

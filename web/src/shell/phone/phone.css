@@ -136,13 +136,13 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 
 /* ---------- the keyboard: what is typed in ends at it (platforms.md 2.3) ----------
    The system keyboard sets the pace, so what follows it has no transition of its own. The stack is shifted down by
-   any pan iOS made, so it fills exactly what can be seen. Typing in the bar's box (Tico's, a chat's, the Inbox's
-   reply) the bar rides the keys, its mark and ≡ beside the box; typing anywhere else it waits under them. */
+   any pan iOS made, so it fills exactly what can be seen. While anything is typed in, the bar of icons goes (as it
+   always has): the box being typed in (Tico's, a chat's, the Inbox's reply) takes the width the mark and ≡ kept. */
 .phone[data-typing]{transform:translateY(var(--vv-top))}
 .phone[data-typing]{padding-bottom:var(--kb)}
 .phone:is([data-typing="tico"],[data-typing="chat"],[data-typing="page"]){--sab:4px}
-.phone:is([data-typing="menu"],[data-typing="dock"])>.tabbar,.phone[data-typing="page"]:not(:has(.bar-box :focus))>.tabbar,
-.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
+.phone[data-typing]>.tabbar,.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
+.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot,.pg .bar-box){padding-left:10px;padding-right:10px}
 .phone[data-typing] :is(.ly-tico .chat-foot,.dock){padding-bottom:8px}
 .phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
 .phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}

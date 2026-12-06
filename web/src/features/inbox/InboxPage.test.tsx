@@ -154,4 +154,39 @@ describe('the Inbox page', () => {
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
     localStorage.clear();
   });
+
+  it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {
+    chose.mockClear();
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    await screen.findByTestId('card');
+    const main = document.querySelector('main.ibx')!;
+    main.setAttribute('inert', '');
+    fireEvent.keyDown(window, { key: '1' });
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(chose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('card').textContent).toBe('Thread 1');
+    main.removeAttribute('inert');
+    fireEvent.keyDown(window, { key: '1' });
+    fireEvent.keyDown(window, { key: '1', repeat: true });
+    expect(chose).toHaveBeenCalledOnce();
+  });
+
+  it('the pills count every lane though one lane is read; the deck counts the lane read', async () => {
+    const lanes = { tasks: 4, threads: 2, mail: 0 };
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
+      const body =
+        lane === 'threads'
+          ? page([item(1, 0.5), item(2, 0.4)], { lane: 'threads', counts: { main: 2, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 2, mail: 0 } } })
+          : page([item(1, 0.5), item(2, 0.4)], { counts: { main: 6, hidden: 0, snoozed: 0, capped: false, lanes } });
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    draw();
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^All/ }).textContent).toContain('6'));
+    expect(screen.getByRole('button', { name: /^Tasks/ }).textContent).toContain('4');
+  });
 });

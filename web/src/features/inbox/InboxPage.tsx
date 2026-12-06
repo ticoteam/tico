@@ -62,6 +62,8 @@ export function InboxPage() {
   const [refreshing, setRefreshing] = useState(false);
   const client = useQueryClient();
   const read = useInfiniteQuery(inboxQuery(lane, section));
+  // the pills' badges are every lane's, whatever lane is read (the same read while it is All)
+  const all = useInfiniteQuery(inboxQuery('all', section)).data?.pages[0]?.counts;
   const pages = read.data?.pages;
   const first = pages?.[0];
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): the pages before it
@@ -174,6 +176,8 @@ export function InboxPage() {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('[role="dialog"]:not(.ly), [role="alertdialog"]')) return;
+      // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
+      if (!deck.current || deck.current.closest('[inert]')) return;
       const { current: item, step: go, triage: t, mode: m } = keys.current;
       const k = e.key;
       by.current = 'keys';
@@ -182,6 +186,8 @@ export function InboxPage() {
       else if (k === 'h') setHiddenOpen(true);
       else if (!item || m !== 'deck') return;
       else if (/^[1-3]$/.test(k)) {
+        // a key held down presses the answer once
+        if (e.repeat) return;
         // the card's answers, in the order they are drawn
         const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-card .askcard-choice')[Number(k) - 1];
         if (!chip || chip.disabled) return;
@@ -199,7 +205,7 @@ export function InboxPage() {
   const counts = first?.counts;
   const capped = !!counts?.capped;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
-  const laneCount = (l: Lane) => (section !== 'main' ? undefined : l === lane ? left : l === 'all' ? counts?.main : counts?.lanes[l]);
+  const laneCount = (l: Lane) => (section !== 'main' ? undefined : l === lane ? left : l === 'all' ? all?.main : all?.lanes[l]);
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   return (
     <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
@@ -233,7 +239,7 @@ export function InboxPage() {
         </div>
         <span className="grow" />
         <Button variant="quiet" onClick={() => setHiddenOpen(true)}>
-          {counts?.hidden ? `Hidden ${countText(counts.hidden, capped)}` : 'Hidden'}
+          {all?.hidden ? `Hidden ${countText(all.hidden, capped)}` : 'Hidden'}
         </Button>
         <Button variant="quiet" aria-pressed={section === 'snoozed'} className={section === 'snoozed' ? 'is-on' : undefined} onClick={() => show(section === 'snoozed' ? 'main' : 'snoozed')}>
           Snoozed
@@ -260,9 +266,11 @@ export function InboxPage() {
         </p>
       )}
       <div className="ibx-main" ref={deck}>
-        {read.isPending ? (
+        {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
+            again failed */}
+        {!pages && read.isPending ? (
           <SkeletonRows label="Loading your Inbox" />
-        ) : read.isError ? (
+        ) : !pages ? (
           <p className="ibx-status" role="alert">
             Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
           </p>
@@ -284,7 +292,7 @@ export function InboxPage() {
           </Button>
         )}
       </div>
-      {mode === 'deck' && <ReplyBar item={current} />}
+      {mode === 'deck' && <ReplyBar item={pages ? current : undefined} />}
       <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={first?.rules ?? ''} previous={first?.previous_rules ?? null} canRevert={!!first?.can_revert} />
       <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
     </main>

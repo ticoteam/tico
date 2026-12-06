@@ -384,7 +384,7 @@ describe('Menu', () => {
 
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team and Threads opening in place,
      Help, then the pick at its foot. Search and the page owner's chat sit over it (PhoneCards). */
-  it('on a phone, ≡ is a sheet of every page, then Team, Threads and Help, the pick at its foot', async () => {
+  it('on a phone, ≡ is a sheet of every page (the Inbox first), then Team, Threads and Help, the pick at its foot', async () => {
     const help = vi.fn();
     const root = createRootRoute({
       component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} threads={<a href="/threads/t1">Refund policy</a>} />} onSearch={() => undefined} />,
@@ -393,7 +393,7 @@ describe('Menu', () => {
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
-    const pages = ['Tasks', 'Calendar', 'Company', 'Library', 'Alignment', 'Improve', 'Rules', 'Automations', 'Permissions', 'Limits'];
+    const pages = ['Inbox', 'Tasks', 'Calendar', 'Company', 'Library', 'Alignment', 'Improve', 'Rules', 'Automations', 'Permissions', 'Limits'];
     const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
     expect(shown).toEqual([...pages, 'Team', 'Threads', 'Help']);
     expect(within(card).getByRole('button', { name: 'Search' })).toBeTruthy();
@@ -426,6 +426,17 @@ describe('Menu', () => {
     for (const name of ['Company', 'Library']) expect(within(nav).getByRole('button', { name }).getAttribute('title')).toBe(name);
     expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-foot')).toBeTruthy();
     expect(within(nav).getByRole('button', { name: 'Open the menu' }).closest('.nav-foot')).toBeTruthy();
+  });
+
+  it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
+    localStorage.clear();
+    const deep: MenuNode[] = [row('gm', 'Growth Manager', [row('sm', 'Sales Manager', [row('rep', 'Sales Rep')], { team: { id: 'sales', name: 'Sales' } })]), ...ORG];
+    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} org={deep} reveal="sales" />} /> });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/calendar'] }) })} />);
+    const card = await screen.findByRole('dialog', { name: 'Menu' });
+    expect(within(card).getByRole('button', { name: 'Team' }).getAttribute('aria-expanded')).toBe('true');
+    expect(await within(card).findByRole('link', { name: 'Sales Rep' })).toBeTruthy();
+    localStorage.clear();
   });
 
   it('with the title bar, a phone’s ≡ still has the pick at its foot', async () => {
