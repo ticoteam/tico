@@ -85,6 +85,7 @@ def test_the_stage_rule_answers_match_the_live_ones(api, call):
     rule = {
         "name": "Quiet",
         "pipeline": "eng",
+        "stages": ["eng-build"],
         "event": "timer",
         "timer": {"kind": "quiet", "hours": 6},
         "then": "tell_manager",

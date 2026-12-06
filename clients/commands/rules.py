@@ -59,11 +59,11 @@ EXACT_CHECK = {
 STAGE = "sr_"  # a stage rule's id starts with it (backend/stage_rules.py); an org rule's never does
 STAGE_FIELDS = {
     "name": _s("Stage rule: its name"),
-    "pipeline": _s("Stage rule: the pipeline it is on (its id); left out or empty: the company, every pipeline"),
+    "pipeline": _s("Stage rule: the pipeline it is on (its id)"),
     "stages": {
         "type": "array",
         "items": {"type": "string"},
-        "description": "Stage rule: the stage ids it is on; empty: the whole pipeline",
+        "description": "Stage rule: the stage ids of that pipeline it is on, one or more; a new rule on no stage is refused",
     },
     "event": {
         "type": "string",

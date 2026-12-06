@@ -44,7 +44,7 @@ KINDS = ("task", "stage", "pipeline", "company", "system", "bot")
 SYSTEM_TARGETS = ("health",)
 SCOPES = ("all", "internal", "external", "pipelines", "agents", "system")
 # A Rule watches a stage, or one task: a new one on a whole pipeline or the company is refused (stage_rules `On`).
-ON_A_STAGE = "A Rule watches a stage: add it on each stage it should watch"
+ON_A_STAGE = stage_rules_api.ON_A_STAGE
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
 LISTED = 200  # rules one scoped listing returns, at most
 
