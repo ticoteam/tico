@@ -1,6 +1,6 @@
 """Tico cloud machines (phase B): the bots of a Tico Cloud company run on cloud machines, started when there is work
-and stopped when there is none. Light bots share one machine per company; heavy ones (developers, the Video Owner)
-each get their own.
+and stopped when there is none. Every bot shares the company's one Always-on Large machine (Base) unless a person
+gives it its own; when Base is busy, bots spill onto Large overflow computers (compute_pool).
 
 A machine is a boat.dev VM Tico HQ owns (tico-services); HQ keeps the boat key, billing, caps, the boat-side ttl and the
 14-day keep-alive. This module is the server's half: it decides *when*. The contract (same key and auth as
@@ -27,9 +27,10 @@ shared one, so each is made once. HQ counts the shared machine as one machine ag
 One row per bot (`cloud_machines`): where it runs (`mode` cloud, or computer: any other Computer), on which cloud
 machine (`placement` shared, the default, or own), its own machine's size, Always on and Pause after, and that machine
 as HQ last described it. The shared machine is one more row, keyed SHARED, with the company's size, Always on and Pause
-after for it. A bot's placement defaults by role when its row is made (`default_placement`): `own` for a bot from a
-template in OWN_TEMPLATES (the Video Owner) or a Builder (the `builder` template, a copy of one, or a bot named "Builder", "Builder 2" or "Builder (...)"), `shared`
-for every other, the rest of Engineering included; a person switches it either way. Off a cloud company (cloud_access.state is None) there are no rows, the option
+after for it: Large and Always on when Tico makes it (`ensure_shared`). Every bot's placement defaults to `shared`
+(`default_placement`), Builders and the Video Owner included: heavy turns spill onto the company's Large overflow
+computers (`_burst:<n>`, compute_pool) when Base is busy. A person may still give a bot its own machine, and rows
+already `own` keep it. Off a cloud company (cloud_access.state is None) there are no rows, the option
 is hidden and nothing here runs; on one, the same until HQ has listed its sizes (`offered`). On one, a bot with no
 computer defaults to a cloud machine (placement.auto_place; a setup that finished before HQ listed its sizes is placed
 when they come, Onboarding.on_cloud_offered); choosing another computer for it (Execution.assign) sets `computer`, and
@@ -102,7 +103,6 @@ machine; a shared machine's facts are its member bots' together:
 import hashlib
 import json
 import logging
-import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
@@ -119,7 +119,6 @@ from . import cloud_access, compute_pool, outbound_tls, releases, runner_online,
 from .compute_pool import burst_key
 from .computers import mark_revoked
 from .store import H, Problem, digest, encode
-from . import bot_settings as BS
 from .api_contract import api_v2, error
 from . import api_routing
 from .deps import Injected
@@ -177,9 +176,6 @@ log = logging.getLogger(__name__)
 MODES = ("cloud", "computer")
 PLACEMENTS = ("shared", "own")
 SHARED = "_shared"  # the shared machine's row and HQ key: no bot id has an underscore
-OWN_TEMPLATES = ("video-owner", "builder")  # heavy work (renders, encodes, builds) whatever department the bot is in
-COPY_HOPS = 20  # how far back through copies of copies a template is looked for
-OWN_NAME = re.compile(r"builder(?: \(.*| \d+)?")  # a Builder by name: "Builder", "Builder 2", "Builder (Claude)"
 SIZES = ("small", "default", "large", "xlarge")  # the names before HQ has listed its own
 STATES = ("starting", "running", "stopping", "stopped", "deleted", "failed")
 ON = ("starting", "running")
@@ -198,11 +194,12 @@ DELETION_BATCH = 4  # old ids reconciled per look, even when HQ's list cannot be
 DELETION_WARN = 24 * 60 * 60  # an unsettled disk may still cost money even after its bot has a fresh machine
 HEARTBEAT = 60
 BURST_DRAIN_SECONDS = 60  # Leave time to stop and report before HQ takes the worker away.
-BURST_WAIT = 30
+BURST_WAIT = 15  # Base unable to take a turn this long before a pool computer takes its bot, or another is made
 BURST_SIZE = "large"
 BURST_NEXT = "burst-next-launch"
 BURST_FAILURES = "burst-launch-failures"
-BURST_FAILURE_WAIT = 60 * 60
+BURST_FAILURE_WAIT = 15 * 60  # failed launches back off this long, then try again on their own
+BURST_COOLDOWN_S = 60 * 60  # a pool computer with no guest and no turn this long is deleted
 # An own machine HQ still runs whose runner has been silent this long while claimable work waits is stopped, and the
 # work's wake starts it again (HQ's start leaves a live machine as it is). At most one per OFFLINE_RESTART_GAP, and none
 # again until its runner has checked in since the last. A restart its runner has not checked in from this long after the
@@ -774,31 +771,12 @@ def _status_moved(c, key):
     task_reads.status_moved(c, bots)
 
 
-def _config_of(c, bot):
-    found = BS.one(c, bot)
-    try:
-        config = json.loads(found["config"] or "{}") if found else {}
-    except ValueError:
-        config = {}
-    return config if isinstance(config, dict) else {}
-
-
 def default_placement(c, bot):
-    """Where a bot's cloud machine is when nobody has chosen: its own for a template in OWN_TEMPLATES (the Video Owner,
-    the Builder), for a copy of one of those (back through `copied_from`, a copy of a copy included), or for a bot
-    named as a Builder ("Builder", "Builder 2", "Builder (...)"); the shared one for every other bot, the rest of
-    Engineering included (leads, reviewers and QA run short turns). Read once, when its row is made: renaming it later moves no machine."""
-    seen, at = set(), bot
-    while at and at not in seen and len(seen) < COPY_HOPS:  # the bot, then the bot it was copied from, and so on
-        seen.add(at)
-        config = _config_of(c, at)
-        if config.get("template") in OWN_TEMPLATES:
-            return "own"
-        source = config.get("copied_from")
-        at = source.get("bot") if isinstance(source, dict) else None
-    named = c.execute("SELECT display_name FROM bots WHERE id=?", (bot,)).fetchone()
-    name = ((named["display_name"] if named else "") or "").strip().lower()
-    return "own" if OWN_NAME.fullmatch(name) else "shared"
+    """Where a bot's cloud machine is when nobody has chosen: the shared one (Base) for every bot, Builders and the
+    Video Owner included. Heavy turns spill onto the company's Large overflow computers (compute_pool) instead of each
+    bot keeping a machine of its own. A person may still give a bot its own; rows set to `own` keep it."""
+    del c, bot
+    return "shared"
 
 
 def adopt(c, bot, actor=H.TICO_ACTOR):
@@ -823,9 +801,12 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
 
 
 def ensure_shared(c):
+    """The shared machine's row, made once: Large and Always on, so Base never pauses and wakes between bursts of
+    work (out of credit still stops it)."""
     c.execute(
-        "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,changed_by,updated_at) VALUES(?,?,?,?,?)",
-        (SHARED, "cloud", "shared", H.TICO_ACTOR, H.now()),
+        "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at) "
+        "VALUES(?,?,?,?,1,?,?)",
+        (SHARED, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
     )
 
 
@@ -1026,11 +1007,6 @@ def listed_caps(c):
     except (ValueError, TypeError, AttributeError):
         caps = {}
     return caps if isinstance(caps, dict) else {}
-
-
-def burst_budget(c):
-    budget = listed_caps(c).get("daily_budget_usd")
-    return isinstance(budget, (int, float)) and not isinstance(budget, bool) and 0 <= budget <= 100_000
 
 
 def resizing(current):
@@ -1378,6 +1354,10 @@ def unplaced(c, bot):
     ):
         return True
     placed_on = c.execute(PLACED_ON, (bot,)).fetchone()
+    if placed_on and placed_on["return_pending"] == compute_pool.STICKY:
+        # A guest living on a pool computer is placed while its placement stays shared; choosing its own machine
+        # sends it home (`bind`).
+        return machine.get("bot") == bot
     if placed_on and placed_on["return_pending"]:
         return machine["state"] not in DEAD and bool(
             c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (target,)).fetchone()
@@ -1421,9 +1401,13 @@ def bind(c, execution, bot, lasting=False):
         target = None
     placed_on = c.execute(PLACED_ON, (bot,)).fetchone()
     if placed_on and placed_on["return_pending"] is not None:
-        from .compute_pool import resume_return
+        from .compute_pool import STICKY, resume_return, send_home
 
-        if target:
+        if placed_on["return_pending"] == STICKY and machine.get("bot") == bot:
+            # Its own machine was chosen while it lived on a pool computer: it goes back once its turns there end,
+            # and a later look moves it on to that machine once its computer is there.
+            send_home(c, placed_on["runner_id"], bot, "placement")
+        elif target:
             resume_return(c, execution, placed_on["runner_id"], placed_on["return_pending"])
         return False
     if not target:
@@ -2005,8 +1989,8 @@ def burst_lease(c, runner_id):
 
 
 def burst_start_fence(c, attempt):
-    if not compute_pool.borrowed(attempt):
-        return None
+    """Why a turn on a managed pool computer may not start now, or None: every turn there, a guest's sticky turns as
+    much as a borrowed one, needs a confirmed lease long enough to start and drain."""
     lease = burst_lease(c, attempt["runner_id"])
     if lease is None:
         return None
@@ -2023,6 +2007,9 @@ def drain_burst(c, machine, at):
     from . import events
 
     save(c, machine["bot"], drain_started_at=at, next_try_at=None)
+    if machine["runner_id"]:
+        # Its guests go back to Base once their turns end; it is deleted only after (`burst_work`).
+        compute_pool.recall(c, machine["runner_id"])
     events.tell_runners(c, "assignments", "SELECT ? AS rid", (machine["runner_id"],))
 
 

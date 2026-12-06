@@ -1230,13 +1230,15 @@ class Execution:
         # recheck refuses it) is dropped, and the claim takes the next candidate in this same call, passing over the
         # jobs it dropped. A claim drops at most CLAIM_PICKS, so it never loops; then it answers none, as before.
         passed = []
-        if compute_pool.burst_key(machine):
-            # Recheck guest eligibility and readiness together under the writer.
+        if isinstance(selected, dict) and selected.get("burst"):
+            # A bot to take off Base is chosen again under the writer, its readiness and Base's load with it.
             selected, prepared = None, False
         for _ in range(CLAIM_PICKS):
             if prepared:
+                # A pool computer's guests are rechecked like any computer's bots (`machine` leaves out those sent
+                # home); a bot it takes off Base is chosen and checked under this lock (compute_pool.offer).
                 row = (
-                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed)
+                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed, machine=machine)
                     if selected is not None
                     else None
                 )
@@ -1385,6 +1387,12 @@ class Execution:
         live_ref = turn_meeting(msg, row["bot_id"])
         if burst and live_ref:
             return {"attempt": None, "burst_wait": True}
+        # A guest living on a pool computer: a turn only Base runs (a task's, a call's, a routed personal plan's, or
+        # any once a placement rule forbids it there) sends the bot back to Base, where the same job is claimed. It is
+        # never canceled for where the bot happens to be.
+        if not burst and compute_pool.base_only(c, self.store.settings, runner, row):
+            compute_pool.send_home(c, who.runner_id, row["bot_id"], "ineligible")
+            return {"attempt": None, "dropped": True}
         voice_call = live_ref.get("voice_call") if live_ref else None
         caps = json.loads(runner["capabilities"] or "[]")
         if voice_call:

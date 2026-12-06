@@ -23,6 +23,7 @@ from backend.tests.helpers.cloud_machines import SIZES, FakeHQ
 from backend.tests.helpers.login_holds import events
 from backend.tests.helpers.model_subscriptions import add, on, pick
 
+REAL_BASE_BUSY = compute_pool.base_busy
 SWITCH = "settings/burst-rehome"
 AUTOSCALE = "settings/burst-autoscale"
 PREP = "runners/assignments?burst=true"
@@ -93,7 +94,9 @@ def machine(api, key):
 
 
 @pytest.fixture
-def fleet(api):
+def fleet(api, monkeypatch):
+    # Base is busy unless a test says otherwise: the gate itself is tested on its own (base_busy).
+    monkeypatch.setattr(compute_pool, "base_busy", lambda *_: True)
     store = api.app.state.store
     base, burst = machine(api, "_shared"), machine(api, "_burst:1")
     on(api, "ops", "codex", providers.recommended("openai", "codex"))
@@ -389,6 +392,381 @@ def test_silent_guest_returns_after_restore_window(api, fleet, monkeypatch, runn
         assert resumed and resumed["job_id"] == job
 
 
+def base_turns(store, base, limit):
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=? WHERE id=?", (limit, base["runner_id"]))
+
+
+def test_a_free_base_is_never_drained(api, fleet, monkeypatch):
+    store, base, burst = fleet
+    monkeypatch.setattr(compute_pool, "base_busy", REAL_BASE_BUSY)
+    clock = [cloud_machines.now()]
+    monkeypatch.setattr(cloud_machines, "now", lambda: clock[0])
+    queue_prepared(api, burst)
+    with store.transaction() as c:  # however long it has been queued
+        c.execute("UPDATE jobs SET created_at=? WHERE state='queued'", (H.shift(H.now(), seconds=-3600),))
+    assert claim(api, burst, "ops") is None  # Base could take it: it stays there
+    assert placement(store) == (base["runner_id"], 1)
+    saturate_base(api, store, base)
+    assert claim(api, burst, "ops") is None  # Base busy from now
+    clock[0] += cloud_machines.BURST_WAIT - 1
+    base_turns(store, base, 2)
+    assert claim(api, burst, "ops") is None  # Base has room again: its wait starts over
+    base_turns(store, base, 1)
+    assert claim(api, burst, "ops") is None
+    clock[0] += 1
+    assert claim(api, burst, "ops") is None  # BURST_WAIT since queued, but busy for only a second
+    clock[0] += cloud_machines.BURST_WAIT - 1
+    moved = claim(api, burst, "ops")
+    assert moved and moved["burst_repository"] == "acme/ops"
+    assert placement(store) == (burst["runner_id"], 2)
+
+
+def test_a_pool_computer_takes_a_second_bot_while_the_first_runs(api, fleet):
+    store, base, burst = fleet
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, base, "cpo")
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='acme/cpo' WHERE bot='cpo'")
+    report = heartbeat(api, base)["readiness"]["bots"]["ops"]
+    heartbeat(api, base, bots={"ops": report, "cpo": report})
+    put(api, SWITCH, {"enabled": True})
+    queue(api)
+    post(api, "chat/cpo", {"text": "Take the next turn"})
+    (first,) = get(api, PREP, token=burst["token"])
+    heartbeat(api, burst, first)
+    one = claim(api, burst, first["bot"])
+    assert one
+    post(api, f"attempts/{one['id']}/started", {"thread_id": "first"}, burst["token"])
+    (second,) = get(api, PREP, token=burst["token"])
+    assert second["bot"] != first["bot"]
+    prepared = {entry["bot"]: {**report, "burst_preparation": entry["burst_preparation"]} for entry in (first, second)}
+    heartbeat(api, burst, bots=prepared)
+    two = claim(api, burst, second["bot"])
+    assert two and two["burst_repository"] == f"acme/{second['bot']}"
+    with store.read() as c:
+        assert {row[0] for row in c.execute("SELECT runner_id FROM assignments WHERE bot IN ('ops','cpo')")} == {
+            burst["runner_id"]
+        }
+        assert (
+            c.execute("SELECT count(*) FROM burst_guests WHERE runner_id=?", (burst["runner_id"],)).fetchone()[0] == 2
+        )
+
+
+def make_sticky(api, store, burst):
+    entry = queue_prepared(api, burst)
+    attempt = claim(api, burst, "ops")
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "burst"}, burst["token"])
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+    with store.read() as c:
+        assert c.execute("SELECT return_pending FROM burst_guests WHERE bot='ops'").fetchone()[0] == "sticky"
+    return entry, attempt
+
+
+@pytest.mark.parametrize("reason", ["voice", "task", "browser_host"])
+def test_a_sticky_turn_it_cannot_run_there_sends_the_bot_home_without_canceling(api, fleet, monkeypatch, reason):
+    store, base, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    queue(api, "Join the call")
+    with store.transaction() as c:
+        if reason == "task":  # its worktree stays on Base
+            task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+            c.execute(
+                "UPDATE messages SET refs=json_set(refs,'$.task',?) "
+                "WHERE id IN (SELECT message_id FROM jobs WHERE bot_id='ops' AND state='queued')",
+                (task["id"],),
+            )
+        if reason == "voice":
+            c.execute(
+                "UPDATE messages SET refs=json_set(refs,'$.live_meeting',json(?)) "
+                "WHERE id IN (SELECT message_id FROM jobs WHERE bot_id='ops' AND state='queued')",
+                ('{"voice_call":"test"}',),
+            )
+    if reason == "browser_host":
+        from backend import browser_commands
+
+        monkeypatch.setattr(browser_commands, "host_id", lambda _c: burst["runner_id"])
+    assert claim(api, burst, "ops") is None
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM burst_guests").fetchone()
+        assert c.execute("SELECT state FROM jobs WHERE bot_id='ops' ORDER BY created_at DESC").fetchone()[0] == "queued"
+
+
+def test_a_sticky_guests_routed_plan_turn_sends_it_home_though_the_pool_computer_passes_it_over(api, fleet):
+    store, base, burst = fleet
+    entry, attempt = make_sticky(api, store, burst)
+    on(api, "ops", "claude", providers.recommended("anthropic", "claude"))
+    heartbeat(api, base, runtime="claude")
+    heartbeat(api, burst, entry, runtime="claude")
+    exit_runner = runner(api)
+    subscription = add(api)
+    pick(api, "ops", "claude", subscription["id"])
+    put(api, "model-subscriptions/plan-exits/ana", {"runner_id": exit_runner["runner_id"]})
+    with store.transaction() as c:
+        plan_exits.set_enabled(c, True, "human:ana")
+    queue(api, "Use the plan")
+    claim(api, burst, "ops")
+    api.app.state.cloud_machines.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM burst_guests").fetchone()
+        assert c.execute("SELECT state FROM jobs WHERE bot_id='ops' ORDER BY created_at DESC").fetchone()[0] == "queued"
+
+
+def test_choosing_its_own_machine_sends_a_sticky_guest_home(api, fleet):
+    store, base, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    with store.transaction() as c:
+        cloud_machines.bind(c, api.app.state.execution, "ops", lasting=True)  # still shared: it stays
+    assert placement(store)[0] == burst["runner_id"]
+    with store.transaction() as c:
+        c.execute("UPDATE cloud_machines SET placement='own' WHERE bot='ops'")
+        cloud_machines.bind(c, api.app.state.execution, "ops", lasting=True)
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+@pytest.mark.parametrize("rule", ["inbox-only", "browser-host"])
+def test_a_guest_due_back_counts_as_its_bases_bot_for_isolation(api, fleet, monkeypatch, rule):
+    store, base, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    body = {"enabled": True} if rule == "inbox-only" else {"on": True}
+    refused = post(api, f"computers/{base['runner_id']}/{rule}", body, expected=409)["error"]
+    assert "ops" in refused["detail"]
+    # Made so meanwhile all the same: the guest is not moved onto it, and waits where it is for a person.
+    from backend import browser_commands
+
+    monkeypatch.setattr(browser_commands, "host_id", lambda _c: base["runner_id"])
+    with store.transaction() as c:
+        compute_pool.send_home(c, burst["runner_id"], "ops", "idle")
+    assert placement(store) == (burst["runner_id"], attempt["generation"])
+    monkeypatch.undo()
+    with store.transaction() as c:
+        compute_pool.return_guests(c, burst["runner_id"])
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_only_a_sticky_guest_is_picked_on_its_pool_computer(api, fleet):
+    store, base, burst = fleet
+    make_sticky(api, store, burst)
+    queue(api, "One more")
+    selector = api.app.state.execution
+
+    def picked():
+        with store.read() as c:
+            runner_row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (burst["runner_id"],)).fetchone()
+            return selector._candidate(c, models.Claim(), runner_row, None, False, None, (), burst["runner_id"])
+
+    assert picked()["bot_id"] == "ops"
+    for pending in ("", "idle"):  # a borrowed turn out, or going home: the oldest-waiter pick reads this too
+        with store.transaction() as c:
+            c.execute("UPDATE burst_guests SET return_pending=? WHERE bot='ops'", (pending,))
+        assert picked() is None
+
+
+def test_a_pool_computer_short_of_disk_or_credit_takes_no_bot(api, fleet, monkeypatch):
+    store, base, burst = fleet
+    put(api, SWITCH, {"enabled": True})
+    queue(api)
+
+    def disk(free):
+        with store.transaction() as c:
+            c.execute(
+                "UPDATE runner_states SET readiness=json_set(readiness,'$.disk',json(?)) WHERE runner_id=?",
+                (json.dumps({"free_bytes": free, "total_bytes": 100 * 10**9}), burst["runner_id"]),
+            )
+
+    disk(0)
+    assert get(api, PREP, token=burst["token"]) == []
+    assert claim(api, burst, "ops") is None
+    disk(start_places.BUILD_DISK_BYTES)
+    monkeypatch.setattr(cloud_machines.cloud_access, "frozen", lambda *_: True)
+    assert get(api, PREP, token=burst["token"]) == []
+    assert claim(api, burst, "ops") is None
+    monkeypatch.undo()
+    monkeypatch.setattr(compute_pool, "base_busy", lambda *_: True)
+    prepare(api, burst)
+    disk(start_places.BUILD_DISK_BYTES)
+    assert claim(api, burst, "ops")
+    assert placement(store)[0] == burst["runner_id"]
+
+
+def test_an_unhealthy_pool_computer_recalls_every_guest_while_another_waits_to_go(api, fleet):
+    store, base, burst = fleet
+    entry, attempt = make_sticky(api, store, burst)
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, base, "cpo")
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='acme/cpo' WHERE bot='cpo'")
+    report = heartbeat(api, base)["readiness"]["bots"]["ops"]
+    heartbeat(api, base, bots={"ops": report, "cpo": report})
+    post(api, "chat/cpo", {"text": "Take the next turn"})
+    (second,) = get(api, PREP, token=burst["token"])
+    heartbeat(api, burst, bots={"ops": report, "cpo": {**report, "burst_preparation": second["burst_preparation"]}})
+    assert claim(api, burst, "cpo")
+    with store.transaction() as c:
+        # cpo is due back but its turn is still out there; ops lives there.
+        c.execute("UPDATE burst_guests SET return_pending='ineligible' WHERE bot='cpo'")
+        cloud_machines.save(c, "_burst:1", burst_managed=1, ttl_s=3600, heartbeat_at=cloud_machines.now())
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    api.app.state.cloud_machines.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_a_drained_pool_computer_holding_a_settled_guest_is_stopped_not_deleted(api, fleet, scaler):
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+            ("ops", burst["runner_id"], 1, base["runner_id"], "settled"),
+        )
+        cloud_machines.save(c, "_burst:1", drain_started_at=clock[0], active_at=clock[0] - 2 * 3600)
+    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
+
+
+def test_an_unenrolled_pool_computer_is_deleted_only_once_hq_confirms(api, fleet, scaler):
+    store, _, _ = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    worker = hq.create("_burst:2", "large", "synthetic", "https://acme.example")["id"]
+    hq._machine(worker, state="running")
+    with store.transaction() as c:
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES('_burst:2','large')")
+        cloud_machines._save_burst_launch(c, "_burst:2", managed=1)
+        cloud_machines.save(
+            c, "_burst:2", machine_id=worker, state="running", machine_size="large", drain_started_at=clock[0]
+        )
+    assert manager.step(hq, "_burst:2", clock[0]) == "delete"
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:2")["state"] == "running"  # HQ has not confirmed it
+    confirm_deletes(manager, hq, clock)
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:2")["state"] == "deleted"
+
+
+def test_spilling_off_an_unseeded_base_keeps_it_open_to_its_guest(api, fleet, monkeypatch):
+    store, base, burst = fleet
+    from backend import inbox_isolation, people, views
+
+    monkeypatch.setattr(people, "inbox_person", lambda slug, _roster: {"id": "riley"} if slug == "cpo" else None)
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, base, "cpo")
+    with store.transaction() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,))
+    _, attempt = make_sticky(api, store, burst)  # Base is left holding only the inbox bot
+    with store.transaction() as c:
+        assert base["runner_id"] not in inbox_isolation.inbox_only(c, views.roster(c), save=True)
+        compute_pool.send_home(c, burst["runner_id"], "ops", "idle")
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_a_sticky_guest_is_placed_until_its_own_machine_is_chosen(api, fleet):
+    store, _, burst = fleet
+    make_sticky(api, store, burst)
+    own = runner(api, label="Own machine")
+    with store.transaction() as c:
+        assert not cloud_machines.unplaced(c, "ops")  # still shared: no write, no bind on every look
+        c.execute("UPDATE cloud_machines SET placement='own',runner_id=? WHERE bot='ops'", (own["runner_id"],))
+        assert cloud_machines.unplaced(c, "ops")
+
+
+def test_a_recalled_guest_holds_every_lapsed_turn_of_its_generation_for_recovery(api, fleet):
+    store, _, burst = fleet
+    make_sticky(api, store, burst)
+    queue(api, "One more")
+    turn = claim(api, burst, "ops")
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "one"}, burst["token"])
+    queue(api, "And another")
+
+    def clone(c, table, row_id, **changes):
+        row = dict(c.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone())
+        row.update(changes)
+        c.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+
+    with store.transaction() as c:
+        # A second lane's turn on the same generation, out at the same time.
+        job, aid = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0], H.new_id()
+        clone(c, "attempts", turn["id"], id=aid, job_id=job, lane="second-lane", token_hash=aid)
+        c.execute("UPDATE jobs SET attempt_id=? WHERE id=?", (aid, job))
+        c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id IN (?,?)", (H.now(), turn["id"], aid))
+        c.execute("UPDATE jobs SET state='queued' WHERE id IN (?,?)", (turn["job_id"], job))
+        compute_pool.recall(c, burst["runner_id"])
+        states = [row[0] for row in c.execute("SELECT state FROM jobs WHERE id IN (?,?)", (turn["job_id"], job))]
+    assert states == ["uncertain", "uncertain"]
+
+
+def test_a_guest_sent_home_holds_a_lapsed_turn_for_recovery(api, fleet):
+    store, base, burst = fleet
+    make_sticky(api, store, burst)
+    queue(api, "One more")
+    turn = claim(api, burst, "ops")
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "one"}, burst["token"])
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id=?", (H.now(), turn["id"]))
+        c.execute("UPDATE jobs SET state='queued' WHERE id=?", (turn["job_id"],))
+        compute_pool.send_home(c, burst["runner_id"], "ops", "ineligible")
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "uncertain"
+    assert placement(store)[0] == base["runner_id"]
+
+
+def test_an_unmanaged_pool_computer_gone_offline_sends_its_sticky_guests_home(api, fleet):
+    store, base, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    manager = api.app.state.cloud_machines
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store)[0] == burst["runner_id"]  # online: it stays
+    with store.transaction() as c:
+        assert not cloud_machines.burst_managed(c, burst["runner_id"])
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_an_offline_pool_computer_sends_its_sticky_guests_home(api, fleet):
+    store, base, burst = fleet
+    entry, attempt = make_sticky(api, store, burst)
+    manager = api.app.state.cloud_machines
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", burst_managed=1, ttl_s=3600, heartbeat_at=cloud_machines.now())
+    heartbeat(api, burst, entry, lease=True)
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store)[0] == burst["runner_id"]  # healthy: it stays
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    manager.burst_guests(cloud_machines.now())
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_every_turn_on_a_managed_pool_computer_is_fenced_by_its_lease(api, fleet, scaler):
+    store, _, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    queue(api)
+    (entry,) = get(api, PREP, burst["token"])
+    heartbeat(api, burst, entry, lease=True)
+    attempt = claim(api, burst, "ops")
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "burst"}, burst["token"])
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+    queue(api, "Take one more turn")
+    sticky = claim(api, burst, "ops")
+    assert sticky and "burst_repository" not in sticky
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", drain_started_at=clock[0])
+    refused = post(api, f"attempts/{sticky['id']}/started", {"thread_id": "sticky"}, burst["token"], expected=409)
+    assert refused["error"]["code"] == "burst_draining"
+
+
 def test_routed_plan_cannot_claim_after_preparation(api, fleet):
     store, base, burst = fleet
     put(api, SWITCH, {"enabled": True})
@@ -648,7 +1026,6 @@ def scaler(api, fleet, monkeypatch):
     monkeypatch.setenv("TICO_GATEWAY_KEY", "synthetic-test-key")
     store, base, burst = fleet
     hq = FakeHQ()
-    hq.caps["daily_budget_usd"] = 1.25
     hq.sizes = [{**size, "cpu": 8} for size in SIZES if size["name"] == "large"]
     worker = hq.create("_burst:1", "large", "synthetic", "https://acme.example")
     hq._machine(worker["id"], state="running")
@@ -698,7 +1075,7 @@ def saturate_base(api, store, base):
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "base"}, base["token"])
 
 
-def test_autoscale_defaults_off_requires_admin_rehome_and_hq_budget(api, fleet, scaler):
+def test_autoscale_defaults_off_requires_admin_and_rehome_but_no_daily_budget(api, fleet, scaler):
     store, _, burst = fleet
     manager, hq, clock = scaler
     assert get(api, AUTOSCALE) == {"enabled": False}
@@ -706,7 +1083,8 @@ def test_autoscale_defaults_off_requires_admin_rehome_and_hq_budget(api, fleet, 
     put(api, AUTOSCALE, {"enabled": True}, "cara-test", expected=403)
     put(api, AUTOSCALE, {"enabled": True}, expected=409)
     put(api, SWITCH, {"enabled": True})
-    assert put(api, AUTOSCALE, {"enabled": True}, expected=409)["error"]["code"] == "daily_budget_required"
+    assert put(api, AUTOSCALE, {"enabled": True}) == {"enabled": True}
+    put(api, AUTOSCALE, {"enabled": False})
     manager.scale_burst(hq, clock[0])
     clock[0] += 3600
     manager.scale_burst(hq, clock[0])
@@ -833,10 +1211,11 @@ def test_autoscale_fences_an_in_flight_resume_through_opt_out(api, fleet, scaler
     manager.sync(hq, clock[0])
     with store.read() as c:
         assert cloud_machines.burst_lease(c, burst["runner_id"])["draining"]
-    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"  # it never ran a turn: nothing left to push
+    confirm_deletes(manager, hq, clock)
     with store.read() as c:
         current = cloud_machines.row(c, "_burst:1")
-        assert current["burst_managed"] and current["drain_started_at"] is None
+        assert current["burst_managed"] and current["state"] == "deleted"
 
 
 def test_autoscale_backs_off_company_after_never_enrolled_worker(api, fleet, scaler):
@@ -852,13 +1231,13 @@ def test_autoscale_backs_off_company_after_never_enrolled_worker(api, fleet, sca
             float(
                 c.execute("SELECT value FROM registry_metadata WHERE key=?", (cloud_machines.BURST_NEXT,)).fetchone()[0]
             )
-            == clock[0] + 3600
+            == clock[0] + cloud_machines.BURST_FAILURE_WAIT
         )
         assert c.execute("SELECT 1 FROM events WHERE action='cloud_machine.burst_launch_failed'").fetchone()
     saturate_base(api, store, base)
     queue(api)
     manager.scale_burst(hq, clock[0])
-    clock[0] += 3599
+    clock[0] += cloud_machines.BURST_FAILURE_WAIT - 1
     manager.scale_burst(hq, clock[0])
     assert hq.actions() == ["delete"]
     assert hq.machines[worker]["state"] == "deleted"
@@ -875,41 +1254,38 @@ def test_burst_backoff_keeps_the_later_deadline_exactly(company):
     assert float(value) == later
 
 
-def test_launch_failures_stop_scaling_across_keys_until_reenabled(api, fleet, scaler):
+def test_launch_failures_back_off_then_retry_on_their_own_reusing_dead_keys(api, fleet, scaler):
     store, base, _ = fleet
     manager, hq, clock = scaler
     enable_scaler(api, store)
     saturate_base(api, store, base)
     queue(api)
     old = next(iter(hq.machines))
-    hq._machine(old, state="failed")
+    hq._machine(old, state="failed")  # HQ keeps listing each failed machine: its key is free all the same
     manager.sync(hq, clock[0])
     manager.scale_burst(hq, clock[0])
     clock[0] += cloud_machines.BURST_WAIT
-    for count in range(1, 4):
+    keys = []
+    for count in range(1, 5):
         manager.sync(hq, clock[0])
         manager.scale_burst(hq, clock[0])
+        assert hq.actions() == ["create"] * count
         mid = next(reversed(hq.machines))
-        assert hq.machines[mid]["key"] == f"_burst:{count + 1}"
-        hq._machine(mid, state="stopped" if count == 2 else "failed")
-        manager.sync(hq, clock[0])
+        keys.append(hq.machines[mid]["key"])
+        hq._machine(mid, state="failed")
         manager.sync(hq, clock[0])
         with store.read() as c:
             assert cloud_machines.burst_failures(c) == count
-            assert c.execute(
-                "SELECT count(*) FROM messages WHERE kind='notice' AND json_extract(refs,'$.cloud_machine')=?",
-                (hq.machines[mid]["key"],),
-            ).fetchone()[0] == int(count == 3)
+            # One notice when the third launch in a row fails; launches carry on after each backoff regardless.
+            notices = c.execute(
+                "SELECT count(*) FROM messages WHERE kind='notice' AND json_extract(refs,'$.cloud_machine') IS NOT NULL"
+            ).fetchone()[0]
+            assert notices == int(count >= 3)
+        manager.scale_burst(hq, clock[0] + cloud_machines.BURST_FAILURE_WAIT - 1)
+        assert hq.actions() == ["create"] * count  # nothing during the backoff
         clock[0] += cloud_machines.BURST_FAILURE_WAIT
-    manager.sync(hq, clock[0])
-    manager.scale_burst(hq, clock[0])
-    put(api, AUTOSCALE, {"enabled": True})
-    manager.scale_burst(hq, clock[0])
-    assert hq.actions() == ["create"] * 3
-    put(api, AUTOSCALE, {"enabled": False})
-    put(api, AUTOSCALE, {"enabled": True})
-    manager.scale_burst(hq, clock[0])
-    assert hq.actions() == ["create"] * 4
+    # Failed keys are made again, never a new key per failure.
+    assert set(keys) == {"_burst:1"}
 
 
 def test_ready_worker_resets_launch_failures(api, fleet, scaler):
@@ -949,10 +1325,10 @@ def test_failed_parked_disk_is_replaced_without_adopting_a_pilot(api, fleet, sca
     clock[0] += cloud_machines.BURST_WAIT
     manager.scale_burst(hq, clock[0])
     assert hq.actions() == ["create"]
-    assert hq.calls[-1][1] == "_burst:3"
+    assert hq.calls[-1][1] == "_burst:2"  # its own failed machine, still listed, frees the key
 
 
-def test_autoscale_stops_a_worker_that_never_confirms_lease_support(api, fleet, scaler):
+def test_autoscale_deletes_a_worker_that_never_confirms_lease_support(api, fleet, scaler):
     store, _, burst = fleet
     manager, hq, clock = scaler
     enable_scaler(api, store)
@@ -966,30 +1342,53 @@ def test_autoscale_stops_a_worker_that_never_confirms_lease_support(api, fleet, 
             float(
                 c.execute("SELECT value FROM registry_metadata WHERE key=?", (cloud_machines.BURST_NEXT,)).fetchone()[0]
             )
-            == clock[0] + 3600
+            == clock[0] + cloud_machines.BURST_FAILURE_WAIT
         )
-    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
-    assert hq.actions() == ["stop"]
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    assert hq.actions() == ["delete"]
 
 
-def test_autoscale_parks_a_ready_worker_after_it_loses_lease_support(api, fleet, scaler):
+def confirm_deletes(manager, hq, clock):
+    """The deletion sweep asks HQ again, which now no longer knows the machine: the delete is confirmed."""
+    clock[0] += cloud_machines.SYNC
+    manager.cleanup_deletions(hq, clock[0])
+
+
+def test_autoscale_deletes_an_empty_worker_after_its_cooldown(api, fleet, scaler):
     store, _, burst = fleet
     manager, hq, clock = scaler
     enable_scaler(api, store)
     heartbeat(api, burst, runtime="pi", lease=False)
     with store.read() as c:
-        worker = cloud_machines.row(c, "_burst:1")
-        assert worker["burst_launch_at"] is None
-        clock[0] += cloud_machines.pause_after(worker)
+        assert cloud_machines.row(c, "_burst:1")["burst_launch_at"] is None
+    clock[0] += cloud_machines.BURST_COOLDOWN_S
     with store.transaction() as c:
         cloud_machines.save(c, "_burst:1", heartbeat_at=clock[0])
 
     manager.scale_burst(hq, clock[0])
-    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
-    assert hq.actions() == ["stop"]
+    # Deleted, never parked: no stopped disk to expire or resume on an old release.
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    assert hq.actions() == ["delete"]
+    worker = next(iter(hq.machines))
+    # HQ took the request but has not confirmed: the row stays and its computer is not revoked.
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:1")["state"] == "running"
+        assert not c.execute("SELECT revoked_at FROM runners WHERE id=?", (burst["runner_id"],)).fetchone()[0]
+    # HQ lists it running with no delete under way: the row comes back, and the next look deletes again.
+    hq._machine(worker, state="running", pending=None)
+    clock[0] += cloud_machines.SYNC
+    manager.sync(hq, clock[0])
+    with store.read() as c:
+        assert not cloud_machines.row(c, "_burst:1")["deleting"]
+    clock[0] += cloud_machines.STOP_HOLD
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    confirm_deletes(manager, hq, clock)
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:1")["state"] == "deleted"
+        assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (burst["runner_id"],)).fetchone()[0]
 
 
-def test_autoscale_parks_with_a_settled_guest_waiting_for_base(api, fleet, scaler):
+def test_a_sticky_guest_keeps_its_worker_past_the_cooldown_and_returns_when_idle(api, fleet, scaler):
     store, base, burst = fleet
     manager, hq, clock = scaler
     enable_scaler(api, store)
@@ -999,24 +1398,54 @@ def test_autoscale_parks_with_a_settled_guest_waiting_for_base(api, fleet, scale
     attempt = claim(api, burst, "ops")
     aid = attempt["id"]
     post(api, f"attempts/{aid}/started", {"thread_id": "burst"}, burst["token"])
-    with store.transaction() as c:
-        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), base["runner_id"]))
     post(api, f"attempts/{aid}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
-
     with store.read() as c:
-        guest = dict(c.execute("SELECT * FROM burst_guests WHERE bot='ops'").fetchone())
-        assert guest["return_pending"] == "settled"
-        worker = cloud_machines.row(c, "_burst:1")
-        finished = c.execute("SELECT finished_at FROM attempts WHERE id=?", (aid,)).fetchone()[0]
-        clock[0] = max(clock[0], cloud_machines.epoch(finished)) + cloud_machines.pause_after(worker)
+        assert c.execute("SELECT return_pending FROM burst_guests WHERE bot='ops'").fetchone()[0] == "sticky"
+    clock[0] += cloud_machines.BURST_COOLDOWN_S
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", heartbeat_at=clock[0])
     manager.scale_burst(hq, clock[0])
-    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
+    assert manager.step(hq, "_burst:1", clock[0]) != "delete"
     with store.read() as c:
-        assert dict(c.execute("SELECT * FROM burst_guests WHERE bot='ops'").fetchone()) == guest
+        assert cloud_machines.row(c, "_burst:1")["drain_started_at"] is None
     assert placement(store) == (burst["runner_id"], attempt["generation"])
 
+    # Its next turn runs on the pool computer as on any computer: no borrowed checkout, no move.
+    queue(api, "Take one more turn")
+    sticky = claim(api, burst, "ops")
+    assert sticky and sticky["generation"] == attempt["generation"] and "burst_repository" not in sticky
+    post(api, f"attempts/{sticky['id']}/started", {"thread_id": "sticky"}, burst["token"])
+    post(api, f"attempts/{sticky['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+    assert placement(store) == (burst["runner_id"], attempt["generation"])
 
-def test_autoscale_parks_after_idle_window_and_wakes_only_the_selected_runner(api, fleet, scaler):
+    # Its last turn ended 19 minutes ago, though it was placed there long before: under 20 minutes idle.
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE attempts SET finished_at=? WHERE bot_id='ops'",
+            (H.shift(H.now(), seconds=-(compute_pool.BURST_BOT_IDLE_S - 60)),),
+        )
+        c.execute(
+            "UPDATE assignments SET updated_at=? WHERE bot='ops'",
+            (H.shift(H.now(), seconds=-compute_pool.BURST_BOT_IDLE_S - 1),),
+        )
+        compute_pool.return_idle(c)
+    assert placement(store)[0] == burst["runner_id"]  # idle under 20 minutes: it stays
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE attempts SET finished_at=? WHERE bot_id='ops'",
+            (H.shift(H.now(), seconds=-compute_pool.BURST_BOT_IDLE_S - 1),),
+        )
+        c.execute(
+            "UPDATE assignments SET updated_at=? WHERE bot='ops'",
+            (H.shift(H.now(), seconds=-compute_pool.BURST_BOT_IDLE_S - 1),),
+        )
+    manager.burst_guests(clock[0])
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM burst_guests").fetchone()
+
+
+def test_autoscale_deletes_after_its_cooldown_and_wakes_only_the_selected_runner(api, fleet, scaler):
     store, _, burst = fleet
     manager, hq, clock = scaler
     enable_scaler(api, store)
@@ -1037,7 +1466,7 @@ def test_autoscale_parks_after_idle_window_and_wakes_only_the_selected_runner(ap
         assert cloud_machines.row(c, "_burst:2")["active_at"] == clock[0] - 100
     assert get(api, PREP, burst["token"])[0]["bot"] == "ops"
     # A preparation hint can stay outstanding when the checkout cannot take the turn.
-    clock[0] += 1799
+    clock[0] += cloud_machines.BURST_COOLDOWN_S - 1
     with store.transaction() as c:
         cloud_machines.save(c, "_burst:1", heartbeat_at=clock[0])
         cloud_machines.save(c, "_burst:2", heartbeat_at=clock[0])
@@ -1049,8 +1478,8 @@ def test_autoscale_parks_after_idle_window_and_wakes_only_the_selected_runner(ap
     with store.read() as c:
         assert cloud_machines.row(c, "_burst:1")["drain_started_at"] == clock[0]
     assert hq.calls == []
-    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
-    assert [call[0] for call in hq.calls] == ["stop"]
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    assert [call[0] for call in hq.calls] == ["delete"]
 
 
 @pytest.mark.parametrize("start_first", [False, True])
@@ -1089,6 +1518,7 @@ def test_autoscale_drain_serializes_with_started_and_guest_return(api, fleet, sc
         returned = claim(api, base, "ops")
         assert returned["generation"] == 3 and returned["job_id"] == attempt["job_id"]
         post(api, f"attempts/{returned['id']}/started", {"thread_id": "base"}, base["token"])
+    # Drained right after a turn its runner may still be pushing: stopped, its disk kept, never deleted.
     assert manager.step(hq, "_burst:1", clock[0]) == "stop"
     with store.read() as c:
         started = c.execute(

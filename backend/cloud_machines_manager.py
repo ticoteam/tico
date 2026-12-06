@@ -116,7 +116,11 @@ class Manager:
             (CM.SHARED,),
         ).fetchone()
 
-    def burst_base_slot(self, c: Any, base: Any, job: Any, at: Any):
+    @staticmethod
+    def base_slot(c: Any, execution: Any, base: Any, job: Any, at: Any) -> bool:
+        """Whether Base can take queued `job` now or shortly: it is starting, waking or parking, or running with a free
+        place for it. False means a pool computer may take the job's bot. A Base being deleted or out of credit has no
+        slot."""
         CM = _CM()
         from .models import Claim
 
@@ -138,12 +142,15 @@ class Manager:
         if current["state"] in CM.GOING:
             # The Base wake runs independently once the machine finishes parking.
             return current["problem"] not in ("stuck", "no_enroll")
-        people_only = CM.compute_pool.slot_admission(c, self.execution, base)
+        people_only = CM.compute_pool.slot_admission(c, execution, base)
         return (
             current["state"] == "running"
             and people_only is not None
-            and self.execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
+            and execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
         )
+
+    def burst_base_slot(self, c: Any, base: Any, job: Any, at: Any):
+        return self.base_slot(c, self.execution, base, job, at)
 
     def burst_demand(self, c: Any, workers: Any):
         CM = _CM()
@@ -151,6 +158,7 @@ class Manager:
 
         if (
             CM.cloud_access.locked(c)
+            or CM.cloud_access.frozen(c)
             or not c.execute("SELECT 1 FROM jobs WHERE state='queued' AND held=0 LIMIT 1").fetchone()
             or cast(Any, org_turns).admission(c)["at_stop"]
         ):
@@ -194,6 +202,7 @@ class Manager:
         CM = _CM()
         from . import events
 
+        self.burst_guests(at)
         with self.store.read_transaction() as c:
             if not CM.compute_pool.autoscale(c):
                 self.burst_waiting = self.burst_hint = None
@@ -213,7 +222,7 @@ class Manager:
         updates = [
             w["bot"]
             for w in running
-            if idle[w["bot"]] != w["active_at"] or (idle[w["bot"]] or at) + CM.pause_after(w) <= at
+            if idle[w["bot"]] != w["active_at"] or (idle[w["bot"]] or at) + CM.BURST_COOLDOWN_S <= at
         ]
         if updates or hint and hint != self.burst_hint:
             with self.store.transaction(notify=True) as c:
@@ -233,7 +242,7 @@ class Manager:
                     if not worker or worker["state"] != "running" or worker["drain_started_at"] is not None:
                         continue
                     since = None if CM.burst_work(c, worker["runner_id"]) else CM.burst_idle_since(c, worker, at)
-                    if since is not None and since + CM.pause_after(worker) <= at:
+                    if since is not None and since + CM.BURST_COOLDOWN_S <= at:
                         CM.drain_burst(c, worker, at)
                     elif since != worker["active_at"]:
                         CM.save(c, key, active_at=since)
@@ -256,6 +265,7 @@ class Manager:
             if (
                 not CM.compute_pool.autoscale(c)
                 or CM.cloud_access.locked(c)
+                or CM.cloud_access.frozen(c)
                 or cast(Any, org_turns).admission(c)["at_stop"]
             ):
                 return
@@ -286,12 +296,68 @@ class Manager:
             current, action, code = reserved
             self.act(hq, current, action, {}, at, reserved=True, code=code)
 
+    def burst_guests(self, at: Any):
+        """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), every guest on a
+        pool computer that is draining, offline, short of a confirmed lease or out of credit is recalled
+        (`compute_pool.recall`), and returns waiting on a turn that has since ended complete."""
+        CM = _CM()
+        with self.store.read() as c:
+            if not c.execute("SELECT 1 FROM burst_guests LIMIT 1").fetchone():
+                return
+        with self.store.transaction(notify=True) as c:
+            CM.compute_pool.return_idle(c)
+            CM.compute_pool.send_home_base_only(c, self.settings)
+            frozen = CM.cloud_access.frozen(c)
+            for runner_id, pending in c.execute(
+                "SELECT runner_id,min(return_pending IN ('',?)) FROM burst_guests GROUP BY runner_id",
+                (CM.compute_pool.STICKY,),
+            ).fetchall():
+                # A recall marks every guest still there, whatever another guest on the same computer awaits. Credit
+                # and leases are Tico's to watch on a managed computer only; any pool computer gone offline recalls.
+                if (
+                    frozen or self.burst_unhealthy(c, runner_id, at)
+                    if CM.burst_managed(c, runner_id)
+                    else self.burst_offline(c, runner_id)
+                ):
+                    CM.compute_pool.recall(c, runner_id)
+                if not pending:
+                    CM.compute_pool.return_guests(c, runner_id)
+
+    @staticmethod
+    def burst_offline(c: Any, runner_id: Any):
+        """A pool computer still enrolled that has stopped checking in."""
+        CM = _CM()
+        seen = c.execute(
+            "SELECT last_seen_at FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
+        ).fetchone()
+        return bool(seen and not CM.runner_online.is_online(seen[0]))
+
+    @staticmethod
+    def burst_unhealthy(c: Any, runner_id: Any, at: Any):
+        """A pool computer that should take no guest's next turn: it is held (draining, stopping, being deleted, no
+        confirmed renewal), offline, or its lease runs low."""
+        CM = _CM()
+        machine = c.execute(CM.MACHINE_SQL + " WHERE m.runner_id=? LIMIT 1", (runner_id,)).fetchone()
+        runner = c.execute(
+            "SELECT last_seen_at FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
+        ).fetchone()
+        return bool(
+            not machine
+            or not runner
+            or machine["drain_started_at"] is not None
+            or CM.held(c, runner_id)
+            or not CM.runner_online.is_online(runner[0])
+            or machine["ttl_s"] is not None
+            and CM.lease_low(machine, at)
+        )
+
     def burst_launchable(self, c: Any, workers: Any, job: Any, at: Any):
         CM = _CM()
         next_at = c.execute("SELECT value FROM registry_metadata WHERE key=?", (CM.BURST_NEXT,)).fetchone()
-        if CM.burst_failures(c) >= CM.ENROLL_TRIES or next_at and at < float(next_at[0]):
+        # Failed launches back off (`finish_burst_launch`) and are tried again after it, never stopped for good.
+        if next_at and at < float(next_at[0]):
             return False
-        if not CM.burst_budget(c) or not any(
+        if not any(
             s["name"] == CM.BURST_SIZE and s["cpu"] == 8 and s.get("available") is not False for s in CM.sizes(c)
         ):
             return False
@@ -348,12 +414,21 @@ class Manager:
                     if w["burst_managed"]
                     and not w["deleting"]
                     and (not w["machine_id"] or w["state"] in CM.DEAD)
-                    and w["bot"] not in inventory
+                    # HQ may still list a key's own dead machine for a while: that one, settled, frees the key too.
+                    and (
+                        (listed := inventory.get(w["bot"])) is None
+                        or listed["id"] == w["machine_id"]
+                        and listed["state"] in CM.DEAD
+                        and not listed.get("pending")
+                    )
                     and (w["next_try_at"] or 0) <= at
-                    and w["enroll_fails"] < CM.ENROLL_TRIES
                 ),
                 None,
             )
+            if current is not None and current["enroll_fails"]:
+                # A dead key is reused, so keys stay as few as the computers ever needed at once; the company-wide
+                # backoff, not the key's count, paces launches that keep failing.
+                CM.save(c, current["bot"], enroll_fails=0, problem="", problem_at=None)
         code = None
         if current and current["state"] == "stopped":
             key, action = current["bot"], "start"
@@ -780,8 +855,6 @@ class Manager:
         if machine["drain_started_at"] is not None or not CM.compute_pool.autoscale(c):
             return
         failures = CM.burst_failures(c)
-        if failures >= CM.ENROLL_TRIES:
-            return
         if not failed:
             c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.BURST_FAILURES,))
             return
@@ -795,8 +868,8 @@ class Manager:
                 CM.H.notice,
                 CM.H.TICO_ACTOR,
                 CM.H.human_actor(owner),
-                "Three consecutive Burst launches failed to enroll or confirm a lease. "
-                "Turn Burst autoscaling off and back on to allow new launches.",
+                "Three consecutive overflow computer launches failed to enroll or confirm a lease. "
+                "Tico tries again every 15 minutes on its own.",
                 refs={"cloud_machine": machine["bot"]},
             )
 
@@ -863,9 +936,24 @@ class Manager:
                         or CM.burst_work(c, live["runner_id"])
                     ):
                         return None
+                    # Its runner commits and pushes a finished turn's checkout after reporting it complete, so only a
+                    # computer empty for the whole cooldown, or one that never ran a turn, is deleted: a stopped disk
+                    # would expire in 14 days or resume on an old release. One drained sooner (turned off, out of
+                    # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
+                    # for the next bot it takes.
+                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds.
+                    ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
+                    action = (
+                        "delete"
+                        if not CM.burst_work(c, live["runner_id"], include_settled=True)
+                        and (not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at)
+                        else "stop"
+                    )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)
-                self.act(hq, live, "stop", {}, at, reserved=True)
-                return "stop"
+                    if action == "delete":
+                        CM.intend_delete(c, live, "burst_cooldown")
+                self.act(hq, live, action, {}, at, reserved=True)
+                return action
             if (
                 current["state"] == "running"
                 and (not managed or current["drain_started_at"] is None)
@@ -1088,6 +1176,12 @@ class Manager:
                 machine = hq.stop(current["machine_id"])
             elif action == "delete":
                 self.synced = None
+                with self.store.read() as c:
+                    intent = c.execute(
+                        "SELECT reason FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
+                    ).fetchone()
+                # A pool computer deleted after its cooldown, enrolled or not: its row waits for HQ's confirmation.
+                cooldown = managed and (current["runner_id"] or (intent and intent["reason"] == "burst_cooldown"))
                 try:
                     answer = hq.delete(current["machine_id"])
                 except CM.Refused as refused:
@@ -1103,16 +1197,32 @@ class Manager:
                             ):
                                 CM.save(c, key, problem="delete_unknown", problem_at=CM.H.now())
                         return
-                    with self.store.transaction() as c:
-                        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
+                    settled = True
                 else:
-                    with self.store.transaction() as c:
-                        if CM.deletion_settled(answer, current["machine_id"]):
-                            c.execute(
-                                "DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
+                    settled = CM.deletion_settled(answer, current["machine_id"])
+                with self.store.transaction() as c:
+                    if not settled:
+                        # HQ took the request but still has the machine: the intent's sweep asks again until HQ
+                        # confirms (`deletion_done`), and only then is a pool computer's row deleted and its computer
+                        # revoked. A list that shows it running with no delete pending gives the row back.
+                        CM.deletion_retry(c, current["machine_id"])
+                    else:
+                        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
+                        live = CM.row(c, key)
+                        if (
+                            cooldown
+                            and live
+                            and live["machine_id"] == current["machine_id"]
+                            and live["state"] != "deleted"
+                        ):
+                            # A pool computer empty past its cooldown: deleted for good and its computer revoked in
+                            # the transaction that drops its intent, so no interruption leaves a live-looking row
+                            # with no deletion left to finish.
+                            CM.deleted(
+                                c, live, CM.H.TICO_ACTOR, details={"reason": "burst_cooldown"}, execution=self.execution
                             )
-                        else:
-                            CM.deletion_retry(c, current["machine_id"])
+                if cooldown:
+                    return
                 self.never_enrolled(current)
                 return
             else:

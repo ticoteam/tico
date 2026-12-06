@@ -29,12 +29,13 @@ it again too.
 
 ## Shared or own
 
-A bot in cloud mode is either on the company's **shared** cloud machine or on its **own**. Light bots (marketing,
-ops, most roles) share one machine per company, so a company pays for one machine and its starts, not one per bot.
-Heavy bots get their own: a bot made from the `video-owner` template, or a Builder (made from the `builder` template, a copy of one, or named "Builder", "Builder 2" or "Builder (...)"), starts on its own machine; every other bot starts on the shared one, the rest of Engineering included
-(leads, reviewers and QA run short turns). That default is read once, when the
-bot first gets a cloud machine row; after that a person switches it in the bot editor ("Shared cloud machine" / "Own
-cloud machine" under Computer).
+A bot in cloud mode is either on the company's **shared** cloud machine (Base) or on its **own**. Every new bot starts
+on the shared one, Builders and the Video Owner included: Tico makes Base Large and Always on, and when it is busy, heavy
+turns spill onto the company's Large overflow computers (see [Overflow computers](#overflow-computers)) instead of each
+bot keeping a machine of its own. That default is read once, when the bot first gets a cloud machine row; after that a
+person switches it in the bot editor ("Shared cloud machine" / "Own cloud machine" under Computer), and a bot already
+set to its own machine keeps it. A bot on **Your Computer** (a laptop or a server of your own) is never moved by any of
+this.
 
 - A bot set to its own machine that has no computer yet when it goes live (a new company's Builder) goes on the shared
   machine first: its own is made for work, and it has none before it is live. It stays on the shared machine until a
@@ -413,35 +414,42 @@ HQ makes, check:
 - HQ creates the machines without the account's stored secrets (the API's equivalent of `--no-env`); otherwise every
   bot machine gets them.
 
-## Burst pilot
+## Overflow computers
 
-A company owner or admin can enable Burst re-home with `tico settings burst-rehome on`.
-The company setting starts off. It applies to enrolled cloud workers with a reserved `_burst:<n>` machine key.
-An idle worker can prepare one published checkout through the connected GitHub App, then claim
-a queued turn from the shared cloud machine. The bot's cloud placement still points to the shared machine.
-Pinned bots, resident voice work, bots with live or unresolved turns or live worktree homes, and turns that
-create a local worktree or use a routed plan stay on Base.
+A company owner or admin turns overflow on with `tico settings burst-rehome on` and `tico settings burst-autoscale on`
+(both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
+company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
-The assignment stays on Burst through the lease restore window so the runner can restore the turn or hand in its
-result. If the window expires without a report, the assignment returns to Base. Work that never started keeps its
-normal retry rules. Work that may have changed the checkout stays held for recovery.
-The runner publishes checkout changes before completing a turn. On a managed worker, a checkout mismatch before
-start returns the untouched turn to Base. That worker can borrow the bot again once its checkout readiness changes.
-Unpublished changes or work that needs a saved Burst session goes to recovery on Base. When the saved session is unavailable, the bot's operator
-can review the stopped run, recover any checkout changes, and run
-`tico run restart JOB --acknowledge-uncertain-effects`. The API equivalent is `POST /api/v2/jobs/{jid}/retry` with
-`"acknowledge_uncertain_effects": true` and `"fresh_session": true`.
-If Base is unavailable, the return stays pending until Base comes back.
-New claims need a confirmed HQ lease with at least three minutes to start and one minute to drain.
-`tico settings burst-autoscale on` lets the company owner or an admin enable automatic scaling after enabling
-Burst re-home and configuring a daily budget in HQ. The hub prefers a parked Large (8 vCPU) worker it created.
-It requests one worker after an eligible, company-paid Base turn with a checkout reported as published waits 30 seconds without a free
-slot. A sleeping or booting Base counts as a slot on its way. Each worker parks after 30 minutes without work for
-that worker, once its turn settles and its bot returns to Base. A launch that fails to enroll or confirm a lease
-pauses launches for one hour. After three consecutive failures, the hub alerts the company owner once and pauses
-launches until an admin turns autoscaling off and back on. A worker that becomes ready resets the count.
-The runner reserves the final minute of confirmed HQ lease time for publishing and settlement.
-`tico settings burst-autoscale off` drains and parks the managed workers.
+- **When a bot moves.** Only when Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
+  its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,
+  bots with a live or unresolved turn or any task worktree, a routed personal plan, or a checkout GitHub lacks stay on
+  Base.
+- **Packing.** One overflow computer takes several bots, up to its own turn, live, memory, CPU and build limits and
+  while it reports at least 15 GB of free disk. The busiest computer with room is filled first, so the last ones empty
+  out.
+- **Staying.** The bot's first turn there prepares and publishes its checkout. Once it settles cleanly the bot stays
+  and runs its ordinary turns there until it has been idle 20 minutes with its checkout published, then returns to
+  Base.
+- **Going home early.** A turn only Base runs (a task's, a call's, a routed personal plan's, or any once either computer
+  is the browser host or kept for inbox bots) sends the bot back to Base, where that same turn runs; nothing is
+  canceled. Choosing the bot's own machine sends it back too, and then on to that machine. A computer that drains, goes
+  offline, runs short of a confirmed HQ lease or is out of credit sends all its bots back once their turns end, before
+  it is stopped or deleted. Out of credit, no bot moves and no computer is launched. A computer cannot be made the
+  browser host or kept for inbox bots while bots it would not take are out on overflow and due back to it.
+  Turns that may have changed a lost computer's checkout are held for recovery on Base: review the stopped run, recover
+  any changes, and run `tico run restart JOB --acknowledge-uncertain-effects` (`POST /api/v2/jobs/{jid}/retry` with
+  `"acknowledge_uncertain_effects": true`, and `"fresh_session": true` when the saved session is gone).
+- **Leases.** Every turn on an overflow computer needs a confirmed HQ lease with at least three minutes to start and one
+  minute to drain; the runner keeps the final minute for publishing and settlement.
+- **Launches.** A new computer is requested once a turn has waited 15 seconds with no room on Base or on an overflow
+  computer. A launch that fails to enroll or confirm a lease backs off 15 minutes, then tries again on its own; after
+  three in a row the company owner is told once. No daily budget is needed (HQ may still refuse with `429
+  daily_budget`). A dead key is made again rather than a new one.
+- **Cooldown.** A computer with no bots and no turns for 60 minutes is deleted, once HQ confirms the deletion, so no
+  stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
+  unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
+  the turn, so its disk is kept and it is started again for the next bot that needs room.
 
-Stop new borrows with `tico settings burst-rehome off`. To pin a bot, include `"pinned": true` when setting its assignment through
+`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped.
+`tico settings burst-rehome off` also sends every bot home once its turns end. To pin a bot, include `"pinned": true` when setting its assignment through
 `POST /api/v2/bots/{bot}/assignment`. Send `"pinned": false` to clear the pin.

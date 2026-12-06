@@ -42,6 +42,7 @@ from backend.tests.helpers.cloud_machines import (
     facts,
     idle,
     machine_row,
+    pausing,
     shared_enrolled,
     stopped_when_idle,
     work,
@@ -636,6 +637,7 @@ def test_a_failed_machine_that_enrolled_does_not_use_the_replacements_retry_budg
 
 def test_heartbeat_not_running_relists_and_resumes_the_same_shared_machine(cloud, monkeypatch):
     runner_id = shared_enrolled(cloud, "ops")
+    pausing(cloud)
     machine_id = cloud.row(CM.SHARED)["machine_id"]
     idle(cloud)
     assert cloud.tick(CM.PAUSE_MINUTES * 60)[-1] == "stop"
@@ -1915,6 +1917,8 @@ def test_deletion_waits_for_an_inflight_manager_action_and_its_completion_write(
     cloud, monkeypatch, kind, action, refused
 ):
     target = deletion_target(cloud, "replace" if kind == "unused" else kind)
+    if target.key == CM.SHARED:
+        pausing(cloud)
     if kind == "unused":
         target.method, target.url = "DELETE", "/api/v2/bots/ops/cloud-machine"
     machine_id = cloud.row(target.key)["machine_id"]
@@ -2385,92 +2389,51 @@ def placed(cloud):
         return {r["bot"]: r["runner_id"] for r in c.execute("SELECT bot,runner_id FROM assignments")}
 
 
-def test_placement_defaults_by_role_and_a_person_switches_it(cloud):
+def test_every_new_bot_defaults_to_the_shared_machine_and_a_person_switches_it(cloud):
     execution = cloud.api.app.state.execution
     with cloud.store.transaction() as c:
-        # assistant is a Builder; ops is in Engineering on the team chart, which alone is no reason for its own machine;
-        # finance was made from the Video Owner's template.
-        c.execute(
-            "UPDATE registry_metadata SET value=json_set(value,'$.org_groups',json(?)) WHERE key='people'",
-            (json.dumps({"engineering": {"name": "Engineering", "parent": ""}}),),
-        )
-        BS.update(c, 'ops', {'team': 'engineering'})
+        # A Builder by name and a bot made from the Video Owner's template run on Base too: heavy turns spill onto
+        # the company's overflow computers (compute_pool), not a machine per bot.
         c.execute("UPDATE bots SET display_name='Builder (Claude)' WHERE id='assistant'")
         BS.update(c, 'finance', {'template': 'video-owner'})
-        for bot in ("ops", "assistant", "finance"):
+        # A row someone already set to its own machine keeps it.
+        c.execute(
+            "INSERT INTO cloud_machines(bot,placement,changed_by,updated_at) VALUES('cpo','own','human:ana',?)",
+            (H.now(),),
+        )
+        for bot in ("ops", "assistant", "finance", "cpo"):
             assert placement.auto_place(c, execution, bot) is None
-    assert [cloud.row(bot)["placement"] for bot in ("ops", "assistant", "finance")] == ["shared", "own", "own"]
-    assert employee(cloud.api, "ops")["cloud_machine"]["placement"] == "shared"
-    post(cloud.api, "bots/assistant/cloud-machine", {"placement": "shared"})
+    assert [cloud.row(bot)["placement"] for bot in ("ops", "assistant", "finance", "cpo")] == [
+        "shared",
+        "shared",
+        "shared",
+        "own",
+    ]
     post(cloud.api, "bots/ops/cloud-machine", {"placement": "own"})
-    assert cloud.row("assistant")["placement"] == "shared" and cloud.row("ops")["placement"] == "own"
+    assert cloud.row("ops")["placement"] == "own"
     post(cloud.api, "bots/ops/cloud-machine", {"placement": "big"}, expected=422)
     post(cloud.api, "bots/ops/cloud-machine", {"placement": "shared"}, token="cara-test", expected=403)
     with cloud.store.read() as c:
-        assert CM.members(c) == ["assistant"]
+        assert CM.members(c) == ["assistant", "finance"]
 
 
-def test_only_a_builder_by_name_gets_its_own_machine_by_default(cloud):
-    with cloud.store.transaction() as c:
-        for name, want in (
-            ("Builder", "own"),
-            ("builder (OpenAI)", "own"),
-            ("Builder (Claude)", "own"),
-            ("Builders guild", "shared"),
-            ("Reviewer 1", "shared"),
-            ("Engineering Manager", "shared"),
-            ("", "shared"),
-            (None, "shared"),
-        ):
-            c.execute("UPDATE bots SET display_name=? WHERE id='ops'", (name,))
-            assert CM.default_placement(c, "ops") == want, name
-
-
-def _config(c, bot, config):
-    assert c.execute("SELECT 1 FROM bot_config WHERE bot=?", (bot,)).fetchone(), bot
-    BS.write(c, bot, config)
-
-
-def test_a_builder_template_a_copy_of_one_or_a_numbered_builder_gets_its_own_machine(cloud):
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE bots SET display_name=? WHERE id='ops'", ("Ops",))
-        _config(c, "ops", {})
-        assert CM.default_placement(c, "ops") == "shared"
-        _config(c, "ops", {"template": "builder"})
-        assert CM.default_placement(c, "ops") == "own"
-        _config(c, "ops", {"template": "video-owner"})
-        assert CM.default_placement(c, "ops") == "own"
-        # A copy of a Builder is heavy whatever it is called.
-        _config(c, "assistant", {"template": "builder"})
-        _config(c, "ops", {"copied_from": {"bot": "assistant", "sha": "0" * 40}})
-        assert CM.default_placement(c, "ops") == "own"
-        _config(c, "assistant", {"template": "reviewer"})
-        assert CM.default_placement(c, "ops") == "shared"
-        # A copy of a copy follows the line back to the Builder it started from; a loop of copies ends.
-        _config(c, "finance", {"template": "builder"})
-        _config(c, "assistant", {"copied_from": {"bot": "finance", "sha": "0" * 40}})
-        assert CM.default_placement(c, "ops") == "own"
-        _config(c, "assistant", {"copied_from": {"bot": "ops", "sha": "0" * 40}})
-        assert CM.default_placement(c, "ops") == "shared"
-        for name, want in (
-            ("Builder 2", "own"),
-            ("builder (Claude)", "own"),
-            ("BUILDER", "own"),
-            ("Builder 2 Ops", "shared"),
-            ("Rebuilder", "shared"),
-        ):
-            c.execute("UPDATE bots SET display_name=? WHERE id='ops'", (name,))
-            assert CM.default_placement(c, "ops") == want, name
+def test_the_shared_machine_is_made_large_and_always_on(cloud):
+    adopt(cloud, "ops", "shared")
+    assert cloud.row(CM.SHARED)["always_on"] and cloud.row(CM.SHARED)["size"] == "large"
+    assert cloud.tick() == ["create"]  # no work yet: Base is up before the first turn, and stays up
+    _, key, size, _, _ = cloud.hq.calls[-1]
+    assert (key, size) == (CM.SHARED, "large")
 
 
 def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):
     adopt(cloud, "ops", "shared")
     adopt(cloud, "finance", "shared")
+    pausing(cloud)
     assert cloud.tick() == []  # no work, no machine
     work(cloud, "finance")
     assert cloud.tick() == ["create"]
     _, key, size, code, _ = cloud.hq.calls[-1]
-    assert (key, size) == (CM.SHARED, "default") and cloud.row(CM.SHARED)["state"] == "starting"
+    assert (key, size) == (CM.SHARED, "large") and cloud.row(CM.SHARED)["state"] == "starting"
     assert cloud.row("ops")["machine_id"] is None and cloud.row("finance")["machine_id"] is None
     # Its computer is the company's, open to members' bots, and every member is assigned to it.
     rid = post(cloud.api, "runners/enroll", {"code": code, "label": "boat-vm", "platform": "linux"})["runner_id"]
@@ -2486,7 +2449,7 @@ def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):
     assert {m["id"]: m for m in get(cloud.api, "operations")["computers"]}[rid]["cloud_machine"] == {
         "bot": None,
         "shared": True,
-        "size": "default",
+        "size": "large",
         "state": "running",
     }
     assert employee(cloud.api, "ops")["cloud_machine"] == {
@@ -2511,6 +2474,7 @@ def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):
 
 def test_the_shared_machine_idles_only_once_every_member_is_idle(cloud):
     rid = shared_enrolled(cloud, "ops", "finance")
+    pausing(cloud)
     idle(cloud)
     cloud.manager.synced = None
     cloud.tick()  # learns the sizes: the pause is 300 s here
@@ -2535,6 +2499,7 @@ def test_the_shared_machine_idles_only_once_every_member_is_idle(cloud):
 
 def test_the_shared_machine_pauses_after_the_companys_pause(cloud):
     shared_enrolled(cloud, "ops", "finance")
+    pausing(cloud)
     post(cloud.api, "cloud-machines/shared", {"pause_minutes": 45})
     idle(cloud)
     cloud.manager.synced = None
@@ -3384,6 +3349,7 @@ def test_a_claim_after_the_stop_is_reserved_gets_nothing_from_any_member_until_i
     answer. The claim is refused with a pause, so no turn is leased when the stop goes out; after the stop, HQ's
     stopped keeps refusing it; once started again its runner takes the work."""
     rid = shared_enrolled(cloud, "ops", "finance")
+    pausing(cloud)
     # The same code again is the same runner (a boot that lost the answer): here, its token.
     computer = post(
         cloud.api,
@@ -3742,6 +3708,7 @@ def test_a_shared_machine_behind_its_server_wakes_for_an_active_member_only(clou
     monkeypatch.setenv("TICO_VERSION", "0.5.21")
     for bot in ("ops", "finance"):
         adopt(cloud, bot, "shared")
+    pausing(cloud)
     work(cloud, "ops")
     assert cloud.tick() == ["create"]
     computer = post(

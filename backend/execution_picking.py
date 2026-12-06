@@ -46,11 +46,20 @@ def candidate(
     machine: Any = "",
 ):
     E = _E()
-    if E.compute_pool.burst_key(machine):
-        if job_id is None and body.start_places and not people_only and E.compute_pool.enabled(c):
-            return E.compute_pool.offer(c, self, runner, only=body.bot, skip=skip)
-        return None
-    return self._candidate(c, body, runner, job_id, people_only, failed, skip, who.runner_id)
+    # A pool computer is an ordinary computer for the bots that live on it (its sticky guests): their turns, a
+    # rechecked `job_id` included, are picked as on any computer (`_candidate` leaves out every other guest). With room
+    # left it then takes a bot off a busy Base (compute_pool.offer).
+    row = self._candidate(c, body, runner, job_id, people_only, failed, skip, who.runner_id)
+    if (
+        row is None
+        and E.compute_pool.burst_key(machine)
+        and job_id is None
+        and body.start_places
+        and not people_only
+        and E.compute_pool.enabled(c)
+    ):
+        return E.compute_pool.offer(c, self, runner, only=body.bot, skip=skip)
+    return row
 
 
 def _candidate(
@@ -116,8 +125,12 @@ def _candidate(
         f"SELECT a.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL} draining FROM assignments a "
         f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
         "WHERE a.runner_id=? AND b.state='active' AND (? IS NULL OR a.bot=?) "
+        # A guest on a pool computer takes turns there only once it lives there (sticky): not while its borrowed turn
+        # is out, nor once it is going home. Every picker reads this, the company's oldest waiter too.
+        "AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot AND g.runner_id=a.runner_id "
+        "AND g.return_pending<>?) "
         f"AND {queued}",
-        (assigned_runner, only, only, job_id if job_id is not None else E.H.now()),
+        (assigned_runner, only, only, E.compute_pool.STICKY, job_id if job_id is not None else E.H.now()),
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
