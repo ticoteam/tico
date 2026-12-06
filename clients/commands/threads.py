@@ -185,30 +185,6 @@ def chat_take_back(api, args):
 
 
 @tool(
-    "tico_thread_catchup",
-    "Catch up on a thread: what is new in it (and its sub-threads, with scope subtree) that you "
-    "may read, summarized and posted to your Assistant DM. The newest 40 messages at most. Nothing new posts nothing.",
-    {
-        "thread_id": _s("Thread id"),
-        "scope": {
-            "type": "string",
-            "enum": ["subtree", "thread"],
-            "default": "subtree",
-            "description": "subtree: the thread and its sub-threads; thread: this thread only",
-        },
-    },
-    required=("thread_id",),
-    writes=True,
-)
-def thread_catchup(api, args):
-    return api.post(
-        "threads/" + quote(args["thread_id"], safe="") + "/catch-up",
-        {"scope": args.get("scope") or "subtree"},
-        key=_key(args),
-    )
-
-
-@tool(
     "tico_note_create",
     "Leave a bot a deferred message (a note): it wakes nobody, asks nothing, and the bot's next "
     "run reads it in the same prompt as whatever woke it. With defer_for, a run starts by then if none came.",
@@ -674,8 +650,7 @@ def thread_unpin(api, args):
     "tico_thread_catch_up",
     "Catch up: each thread with something new for you, and each open mention, ask or unread DM, "
     "mentions first, with new messages in tree order (at most 20 an item; `more` counts the "
-    "rest). count is every item, at most 99. Mark one read with tico_thread_read all. For a "
-    "written summary of one thread, use tico_thread_catchup.",
+    "rest). count is every item, at most 99. Mark one read with tico_thread_read all.",
     {
         "cursor": THREAD_CURSOR,
         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Items in this page (default 20)"},
@@ -970,12 +945,6 @@ _REFS = Arg("refs", "--ref", metavar="KIND:ID")
 # `tico thread ...` (clients/cli_spec.py): each leaf's flags come from its tool's schema.
 CLI = (
     Group("thread", "threads: list yours, read one, post, reply in a sub-thread, follow, search, catch up"),
-    Command(
-        "thread catchup",
-        "summarize what is new in a thread into your Assistant DM",
-        args=(Arg("scope", "--thread-only", action="store_const", const="thread", default="subtree"),),
-        example="tico thread catchup th_1 --thread-only",
-    ),
     Command(
         "thread catch-up",
         "each thread with something new for you, mentions first, with its new messages",

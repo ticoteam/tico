@@ -1144,7 +1144,7 @@ def _sidebar_positions(cursor: Any) -> tuple[Any, ...]:
     return tuple(out)
 
 
-SIDEBAR_SORTS = ("important", "recent")
+SIDEBAR_SORTS = ("recent",)
 
 
 def _prefetch_members(c: Any, v: Any, ids: Any) -> dict[Any, Any]:
@@ -1257,14 +1257,12 @@ def sidebar(c: Any, v: Any, *, cursor: Any = None, limit: Any = 50, sort: Any = 
     the rest. `attention` is the page's rows with an open Needs attention item. `cursor` is the `next_cursor` of the
     page before, read with the same `sort`.
 
-    `sort` picks the order after Needs attention: "recent" is newest activity first; "important" is each root's level
-    (backend/thread_rank.py) highest first, then newest first, and leaves out noise (level 1 or lower, or a task's thread
-    noise by rule); without it, unread first, then the rest. Every row has its `importance`. The page's per-row reads
-    (membership, the viewer's follower row) are read once for all its rows. The first page also has `bot_dms`, the
-    unread in each one-bot DM (bot_dm_unread), which is not Needs attention."""
+    `sort` picks the order after Needs attention: "recent" is newest activity first; without it, unread first, then the
+    rest. The page's per-row reads (membership, the viewer's follower row) are read once for all its rows. The first
+    page also has `bot_dms`, the unread in each one-bot DM (bot_dm_unread), which is not Needs attention."""
     T = _T()
     if sort is not None and sort not in T.SIDEBAR_SORTS:
-        raise Problem("sort", "sort is important or recent", 422)
+        raise Problem("sort", "sort is recent", 422)
     v = T.viewer(None, v)
     v._members = {}
     try:
@@ -1355,15 +1353,10 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     )
     by_person, to_viewer = T.unread_terms(c, v)
     place = f"CASE WHEN {is_needing} THEN 0 WHEN NOT {is_history} AND ({by_person} OR {to_viewer}) THEN 1 ELSE 2 END"
-    from . import thread_rank
-
-    # Someone who reads only a migrated Home's old history gets the middle level for it: its level comes from all of it.
-    importance = f"(CASE WHEN {is_history} THEN {thread_rank.DEFAULT} ELSE {thread_rank.importance_sql('r')} END)"
     # The order a page is ranked and paged by, ascending: Needs attention (0) first, then by `sort`.
     rank = {
         None: "place",
         "recent": f"CASE WHEN {is_needing} THEN 0 ELSE 1 END",
-        "important": f"CASE WHEN {is_needing} THEN 0 ELSE {thread_rank.LEVELS + 1}-importance END",
     }[sort]
     # A task's thread lists only while it has unread for the viewer, or an open @ of them (read or not, until they reply:
     # Needs you lists no @, #4762): its parties (maker, requester, owner) and anyone who posted in it are no reason on
@@ -1382,8 +1375,6 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))",
         readable,
     ]
-    if sort == "important":
-        where.append(f"({is_needing} OR {importance}>{thread_rank.NOISE})")
     positions = T._sidebar_positions(cursor)
     is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
 
@@ -1399,8 +1390,8 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
                 "WHERE rank>:at_place OR (rank=:at_place AND (activity<:at_seq OR (activity=:at_seq AND id<:at_id))) "
             )
         sql = (
-            f"SELECT * FROM (SELECT r.*, {rank} AS rank FROM (SELECT r.*, {activity} AS activity, {place} AS place, "
-            f"{importance} AS importance FROM conversations r WHERE "
+            f"SELECT * FROM (SELECT r.*, {rank} AS rank FROM (SELECT r.*, {activity} AS activity, {place} AS place "
+            "FROM conversations r WHERE "
             + " AND ".join([*where, test])
             + f") r) {after}ORDER BY rank, activity DESC, id DESC LIMIT :fetch"
         )
@@ -1445,7 +1436,6 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
                 calls=calls,
             )
             item["activity_seq"] = r["activity"]
-            item["importance"] = r["importance"]
             if needing.get(r["id"], {}).get("new_at"):
                 item["new_at"] = needing[r["id"]]["new_at"]
             if r["id"] not in history and summary.get("last_message_at"):

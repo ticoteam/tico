@@ -149,16 +149,6 @@ class ChatGoalResult(TypedDict):
 
 
 @answer
-class CatchUpResult(TypedDict):
-    thread_id: str
-    scope: str
-    messages: int
-    left_out: int
-    posted: NotRequired[dict[str, Any]]
-    words: NotRequired[str]
-
-
-@answer
 class ExecutionPart(TypedDict):
     kind: Literal["progress", "reply", "tool"]
     text: str

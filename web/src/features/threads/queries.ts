@@ -485,15 +485,6 @@ export function changeThread(id: string, change: ThreadChange) {
   });
 }
 
-export interface Summary {
-  posted?: unknown;
-  words?: string;
-}
-
-/** Tico reads what is new here and posts a summary in the person's own chat with Tico. */
-export const summarizeThread = (id: string): Promise<Summary> =>
-  operation('POST /api/v2/threads/{thread_id}/catch-up', { path: { thread_id: id }, body: { scope: 'subtree' } });
-
 /** A bot's Home: open the messages from before it had its own room to the Home's readers. */
 export async function openEarlier(id: string) {
   const out = await operation('POST /api/v2/threads/{thread_id}/open-earlier', { path: { thread_id: id } }); // the spec takes no body

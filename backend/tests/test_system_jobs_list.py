@@ -24,20 +24,20 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 def test_nothing_is_made_while_nobody_owns_the_install(api, monkeypatch):
     sync(api)  # whatever the start left, settled
     with db(api).transaction() as c:
-        c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.thread_rank'")
+        c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.topic_fresh'")
     monkeypatch.setattr(automations, "top_person", lambda c: None)
     assert sync(api) == {"made": [], "retired": [], "renamed": []}
-    assert live(api, "tico.builtin.job.thread_rank") == []
+    assert live(api, "tico.builtin.job.topic_fresh") == []
     monkeypatch.undo()
     (made,) = sync(api)["made"]
-    assert live(api, "tico.builtin.job.thread_rank") == [made]
+    assert live(api, "tico.builtin.job.topic_fresh") == [made]
 
 
 def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api, monkeypatch, caplog):
     # the sync makes missing mirrors retires dead ones and a second pass changes nothing
     sync(api)  # whatever the start left, settled
     with db(api).transaction() as c:  # a job added after this install's mirrors were made
-        c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.thread_rank'")
+        c.execute("DELETE FROM automations WHERE json_extract(flow,'$.trigger.name')='tico.builtin.job.topic_fresh'")
     still_wanted = dead_mirror(
         api, "Still wanted", "job.still_wanted", {"kind": "system_job", "id": "job:still_wanted"}
     )
@@ -56,7 +56,7 @@ def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api,
     done = sync(api)
     assert set(done["retired"]) == {still_wanted, exceptions, health, twin}
     (made,) = done["made"]
-    assert live(api, "tico.builtin.job.thread_rank") == [made]
+    assert live(api, "tico.builtin.job.topic_fresh") == [made]
     rows = mirrors(api)
     for aid in (still_wanted, exceptions, health, twin):
         assert rows[aid][2] and rows[aid][3] == 0, "soft-deleted and off, as a delete retires an automation"

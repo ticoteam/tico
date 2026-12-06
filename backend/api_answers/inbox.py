@@ -55,7 +55,8 @@ class InboxItem(TypedDict):
     list_id: NotRequired[str]
     needs_owner: NotRequired[bool]
     sender: NotRequired[str]
-    """Tasks: who asked (an actor id); mail: the From header"""
+    """Tasks: who asked; threads: who wrote the newest message the person may read (each an actor id, absent when the
+    person may not be told who); mail: the From header"""
 
 
 @answer
@@ -89,12 +90,20 @@ class InboxCounts(TypedDict):
 class Inbox(TypedDict):
     items: list[InboxItem]
     next_cursor: str | None
+    reset: bool
+    """The cursor sent was made before Decide's answers moved the order: this is the list's first page again, and the
+    pages read before it are read again from here"""
     section: Section
     lane: Literal["all", "tasks", "threads", "mail"]
     counts: InboxCounts
     mail_status: MailStatus
     partial_coverage: bool
     """A lane stopped at a read cap and may hold more than it lists"""
+    ranked_by: Literal["rules", "rules_off", "default"]
+    """`rules`: your Inbox Rules ordered and hid items; `rules_off`: you have rules but Decide is off, unavailable or at
+    its monthly cap, so nothing is hidden; `default`: no rules, no model asked"""
+    scoring: bool
+    """Answers about some items are still being asked for: the Inbox reads again when they land"""
     rules: str
     previous_rules: str | None
     can_revert: bool

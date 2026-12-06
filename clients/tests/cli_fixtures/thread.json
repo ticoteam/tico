@@ -2,65 +2,6 @@
  {
   "argv": [
    "thread",
-   "catchup",
-   "thread-id-1"
-  ],
-  "tools": [
-   [
-    "tico_thread_catchup",
-    {
-     "operation_id": null,
-     "scope": "subtree",
-     "thread_id": "thread-id-1"
-    }
-   ]
-  ],
-  "http": [
-   [
-    "POST",
-    "threads/thread-id-1/catch-up",
-    {
-     "scope": "subtree"
-    }
-   ]
-  ],
-  "stdout": "{\n  \"ok\": true\n}\n",
-  "stderr": "",
-  "exit": 0
- },
- {
-  "argv": [
-   "thread",
-   "catchup",
-   "thread-id-1",
-   "--thread-only"
-  ],
-  "tools": [
-   [
-    "tico_thread_catchup",
-    {
-     "operation_id": null,
-     "scope": "thread",
-     "thread_id": "thread-id-1"
-    }
-   ]
-  ],
-  "http": [
-   [
-    "POST",
-    "threads/thread-id-1/catch-up",
-    {
-     "scope": "thread"
-    }
-   ]
-  ],
-  "stdout": "{\n  \"ok\": true\n}\n",
-  "stderr": "",
-  "exit": 0
- },
- {
-  "argv": [
-   "thread",
    "catch-up"
   ],
   "tools": [

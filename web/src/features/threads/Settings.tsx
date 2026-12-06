@@ -30,7 +30,7 @@ const special = (t: Thread) =>
 
 /**
  * One thread's settings beyond the ⋯ menu: how it notifies you, who can read it, pinned for everyone, how long it keeps
- * messages, and what can be done to it whole (summarize, mark read, open earlier messages, delete). A row shows only
+ * messages, and what can be done to it whole (mark read, open earlier messages, delete). A row shows only
  * where the server allows it (the old app's thread-settings sheet).
  */
 export function Settings({ thread: t, onClose }: { thread: Thread; onClose: () => void }) {
@@ -122,9 +122,6 @@ export function Settings({ thread: t, onClose }: { thread: Thread; onClose: () =
           )}
         </Facts>
         <div className="ts-acts">
-          <Button icon="spark" onClick={() => press('threads.summarize', { thread: t.id })}>
-            Summarize
-          </Button>
           <Button icon="check" onClick={() => press('threads.markRead', { threads: [t.id] })}>
             Mark read
           </Button>

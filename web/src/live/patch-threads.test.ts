@@ -1,6 +1,7 @@
 import { ApiError } from '@/api/client';
 import { keys, queryClient } from '@/data';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { threadLost } from '@/data/lostThreads';
 import { dispatch, installPatchers, resetPatchState } from './patch';
 
 // The `threads` topic only says what moved: the list, Catch up and a thread's view are the server's to answer (its
@@ -54,6 +55,22 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     expect(queryClient.getQueryData<typeof list>(keys.threads.list())?.pages[0]?.rows).toEqual([]);
     expect(queryClient.getQueryData(keys.threads.catchUp())).toEqual({ count: 0, ids: [], mentions: [], dms: [] });
     expect([read, caught]).toEqual([true, true]);
+  });
+
+  it("take a lost thread's card out of every Inbox page at once and read the Inbox again", () => {
+    const card = (id: string) => ({ item_ref: `thread:${id}`, lane: 'threads', title: `Thread ${id}` });
+    const inbox = (items: object[]) => ({ pages: [{ items, next_cursor: 'c1' }, { items: [card('c')], next_cursor: null }], pageParams: [null, 'c1'] });
+    const all = ['inbox', 'list', 'all', 'main'];
+    const threads = ['inbox', 'list', 'threads', 'main'];
+    queryClient.setQueryData(all, inbox([card('a'), card('b')]));
+    queryClient.setQueryData(threads, inbox([card('a')]));
+    expect(threadLost('a')).toBe(false);
+    stale({ kind: 'members', gone: true });
+    const refs = (key: string[]) => queryClient.getQueryData<ReturnType<typeof inbox>>(key)?.pages.map((p) => p.items.map((i) => (i as { item_ref: string }).item_ref));
+    expect(refs(all)).toEqual([['thread:b'], ['thread:c']]);
+    expect(refs(threads)).toEqual([[], ['thread:c']]);
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(true);
+    expect(threadLost('a')).toBe(true);
   });
 
   it('keep a refused list refused when a thread changes, until the list is read again', async () => {

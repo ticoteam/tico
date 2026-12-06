@@ -217,6 +217,10 @@ TABLE = [
 ]
 
 
+# The `setup` kinds only their person (`subject_id`) is sent: stage_order_moved, inbox_ranked.
+OWN_SETUP_KINDS = ("stage_order", "inbox_ranked")
+
+
 def needs_moved(c, people, kind):
     """A `needs` row for each person among `people`, from the write itself where no table's trigger sees it (an access
     request, key card or key proposal settled in a message's refs or its own table): their Needs-you list may have
@@ -242,6 +246,14 @@ def stage_order_moved(c, person, stage):
     c.execute(
         "INSERT INTO changes(topic,kind,subject_id,ref,created_at) VALUES('setup','stage_order',?,?,?)",
         (person, stage, H.now()),
+    )
+
+
+def inbox_ranked(c, person):
+    """A `setup` row (area `inbox`) for the person alone (`subject_id`, as stage orders are): answers about their Inbox
+    landed or failed (backend/inbox_cache.py), so their open Inbox reads again."""
+    c.execute(
+        "INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('setup','inbox_ranked',?,?)", (person, H.now())
     )
 
 
@@ -1439,11 +1451,6 @@ def _threads(view, rows, threads_scope=()):
             )
         elif kind == "attention":
             pass  # the reader's needs-you set moved: the client re-reads it, nothing else is sent
-        elif kind == "ranked":
-            # Its Important level moved (backend/thread_rank.py): the list is read again. Not to someone who reads only
-            # a migrated Home's old history, whose row nothing new may move.
-            if threads.legacy_reader_only(view.c, view.reader, found):
-                continue
         elif kind == "bot_status":
             # The root's status rows as this reader reads them (backend/thread_bot_status.py), read for this one root;
             # nothing to one who reads only a migrated Home's old history.
@@ -2096,7 +2103,7 @@ class _Snapshot:
                 or topic in ("needs", "screen")
                 and row["subject_id"] != who.actor
                 or topic == "setup"
-                and row["kind"] == "stage_order"
+                and row["kind"] in OWN_SETUP_KINDS
                 and row["subject_id"] != own
             ):
                 continue
@@ -2138,8 +2145,11 @@ class _Snapshot:
             if own in topics:
                 clauses.append(f"(topic!='{own}' OR subject_id=?)")
                 args.append(who.actor)
-        if "setup" in topics:  # a stage's new order is its person's alone (stage_order_moved)
-            clauses.append("(topic!='setup' OR kind IS NOT 'stage_order' OR subject_id=?)")
+        if "setup" in topics:  # a stage's new order and an Inbox's answers are their person's alone
+            clauses.append(
+                "(topic!='setup' OR kind IS NULL OR kind NOT IN (%s) OR subject_id=?)"
+                % ",".join(f"'{k}'" for k in OWN_SETUP_KINDS)
+            )
             args.append(_own(who))
         return _change_rows(self.c, clauses, args, limit)
 
@@ -2406,6 +2416,8 @@ def read_in(
         entry = (
             {"area": "stage_order", "stage": row["ref"]}
             if row["kind"] == "stage_order"
+            else {"area": "inbox"}
+            if row["kind"] == "inbox_ranked"
             else {"area": row["subject_id"]}
         )
         if row["subject_id"] == "availability":

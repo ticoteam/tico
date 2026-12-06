@@ -2954,7 +2954,6 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
         (
             ('DELETE', r"threads/[^/]+"),
             ('DELETE', r"threads/[^/]+/members/.+"),
-            ('POST', r"threads/[^/]+/catch-up"),
         ),
     ),
     *_domain_routes(

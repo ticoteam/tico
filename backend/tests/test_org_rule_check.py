@@ -1558,7 +1558,7 @@ def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled, monke
                 ("bot:ops", B.DECIDE_CALL),
                 (H.TICO_ACTOR, B.DECIDE_CALL),
                 ("bot:ops", B.DECIDE_SCREEN),
-                ("system:thread_rank", B.DECIDE_RANK),
+                ("inbox:human:ana", B.DECIDE_RANK),
             ],
         )
         for n in range(limits.CEILINGS["monitor.call"]["day"]):

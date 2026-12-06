@@ -207,7 +207,6 @@ ACTIONS = {
     "sync_meetings": ("bring in meeting notes from each person's Granola", ("meetings", "granola", "notes")),
     "sync_docs": ("refresh linked documents from their sources", ("documents", "docs")),
     "start_fresh": ("start a fresh session, like Clear", ("chat", "fresh", "clear", "session")),
-    "rank_threads": ("rank each thread with new messages from 1 to 10", ("threads", "rank", "important", "decide")),
     "mark_silent_runs": (
         "mark a silent run and end a run past this server's time limit",
         ("stall", "silent", "runs", "limit"),
@@ -622,17 +621,6 @@ JOBS = [
         "When it happens",
         when="topic_changed",
         then=("start_fresh",),
-    ),
-    Job(
-        "thread_rank",
-        "Thread ranking",
-        "Ranks threads with new messages from 1 to 10 for the Important view in Threads, each at most once an hour.",
-        CHAT,
-        "Every 5 minutes",
-        300,
-        ai=True,
-        labels=("thread-rank",),
-        then=("rank_threads",),
     ),
     # The scheduler's other timed work (backend/scheduler.py `tick`), each one row.
     Job(

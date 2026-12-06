@@ -988,7 +988,6 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "thread",
     "thread bot-status",
     "thread catch-up",
-    "thread catchup",
     "thread create",
     "thread delete",
     "thread dm",

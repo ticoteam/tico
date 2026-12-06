@@ -14,6 +14,7 @@ rows (DEMO_PREF, backend/modules/demo/demo_sections/inbox.py), shaped as Gmail's
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ TTL = 30 * 60  # seconds a mailbox's read is kept
 LIMIT = 50  # unread messages read per mailbox
 DEMO_PREF = "inbox.demo_mail"  # a demo person's mail rows (preferences), in gmail_live.inbox_unread's shape
 DEMO_MAILBOX = "demo"
+SYSTEM_LABEL = re.compile(r"[A-Z][A-Z_]{1,40}")
 
 _LOCK = threading.Lock()
 _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at, monotonic; its threads)
@@ -75,10 +77,15 @@ def _iso(internal_date):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
+def _system_labels(m):
+    """Gmail's own labels on a message (IMPORTANT, CATEGORY_PROMOTIONS, ...): a person's labels are opaque ids."""
+    return {str(x) for x in (m.get("label_ids") or []) if SYSTEM_LABEL.fullmatch(str(x))}
+
+
 def group(mailbox_id, address, messages, owner_label=""):
     """The messages (newest first) as one item per Gmail thread, newest thread first: its newest message's sender (`sender`),
-    subject and time, every unread message id in it (`msg_ids`, what Mark read and Archive change) and its version (the
-    newest message's id: a new message is a new version)."""
+    subject and time, every unread message id in it (`msg_ids`, what Mark read and Archive change), its version (the
+    newest message's id: a new message is a new version) and Gmail's own labels on any of them (`labels`)."""
     threads: dict[str, dict] = {}
     for m in messages:
         tid = str(m.get("thread_id") or "")
@@ -98,9 +105,11 @@ def group(mailbox_id, address, messages, owner_label=""):
                 "created_at": _iso(m.get("internal_date")),
                 "item_version": str(m["id"]),
                 "needs_owner": bool(owner_label) and owner_label in (m.get("label_ids") or []),
+                "labels": sorted(_system_labels(m)),
             }
         else:
             found["msg_ids"].append(str(m["id"]))
+            found["labels"] = sorted(set(found["labels"]) | _system_labels(m))
             if owner_label and owner_label in (m.get("label_ids") or []):
                 found["needs_owner"] = True
     return list(threads.values())
@@ -128,6 +137,11 @@ def _demo(c, who):
     return {"status": "ok", "mailbox": address, "threads": group(DEMO_MAILBOX, address, messages, "needs-owner")}
 
 
+def _copy(thread):
+    """A kept thread as a caller may change it: its lists its own."""
+    return dict(thread, msg_ids=list(thread["msg_ids"]), labels=list(thread.get("labels") or []))
+
+
 def lane(c, who, *, demo=False, refresh=False):
     """{status, mailbox, threads}: the person's own mailbox's unread INBOX threads, from the kept read when it is under
     TTL old. `refresh` reads Gmail again."""
@@ -143,7 +157,7 @@ def lane(c, who, *, demo=False, refresh=False):
         kept = _CACHE.get(address)
         gen = _GEN.get(address, 0)
     if kept is not None and time.monotonic() - kept[0] < TTL:
-        return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in kept[1]]}
+        return {"status": "ok", "mailbox": address, "threads": [_copy(t) for t in kept[1]]}
     try:
         messages = gmail_live.inbox_unread(c, address, LIMIT)
     except Problem as failed:
@@ -157,7 +171,7 @@ def lane(c, who, *, demo=False, refresh=False):
     with _LOCK:
         if _GEN.get(address, 0) == gen:
             _CACHE[address] = (time.monotonic(), threads)
-    return {"status": "ok", "mailbox": address, "threads": [dict(t, msg_ids=list(t["msg_ids"])) for t in threads]}
+    return {"status": "ok", "mailbox": address, "threads": [_copy(t) for t in threads]}
 
 
 def owns(c, who, mailbox_id):
