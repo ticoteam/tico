@@ -438,7 +438,7 @@ def test_coverage_guard_fails_on_unlisted_collection_and_allows_empty_candidates
         release_checks.check_shard_coverage({})
 
 
-def test_pr_guard_reuses_the_existing_default_collection(tmp_path, monkeypatch):
+def test_the_pr_test_collection_checks_shard_coverage_on_its_one_collection(tmp_path, monkeypatch):
     from scripts import pr_checks
 
     (tmp_path / 'test_listed.py').write_text('def test_one(): pass\n')
@@ -452,7 +452,7 @@ def test_pr_guard_reuses_the_existing_default_collection(tmp_path, monkeypatch):
     monkeypatch.setattr(pr_checks, 'subprocess', SimpleNamespace(Popen=collect, PIPE=-1))
     with pytest.raises(RuntimeError, match='absent.*custom.py'):
         pr_checks.collect(root=tmp_path)
-    assert len(commands) == 1  # the plan already pays for this collection; the guard never launches another
+    assert len(commands) == 1  # PR checks' test collection job pays for one collection; the guard launches no other
 
 
 def test_python_shards_balance_by_recorded_seconds_and_still_run_unrecorded_files(tmp_path, monkeypatch, shard_tree):
@@ -656,21 +656,26 @@ def test_three_default_shards_collect_exactly_the_single_default_run(monkeypatch
     assert len(sharded) == len(single) and sorted(sharded) == sorted(single)
 
 
-def test_native_test_files_take_the_first_two_shards_and_the_rest_balance_over_the_other_shards(
+def test_native_test_files_take_the_first_native_shards_and_the_rest_balance_over_the_other_shards(
     tmp_path, monkeypatch, shard_tree
 ):
-    shard_tree({'n1.py': 1, 'n2.py': 1, 'a.py': 3, 'b.py': 2, 'c.py': 1})
-    for name, text in (('n1.py', 'def test_native(rust_binary): ...'), ('n2.py', 'env = {"TICO_SCREEN_RELAY_BIN": x}')):
+    assert release_checks.NATIVE_SHARDS == 3
+    shard_tree({'n1.py': 1, 'n2.py': 1, 'n3.py': 1, 'a.py': 3, 'b.py': 2, 'c.py': 1})
+    for name, text in (
+        ('n1.py', 'def test_native(rust_binary): ...'),
+        ('n2.py', 'env = {"TICO_SCREEN_RELAY_BIN": x}'),
+        ('n3.py', 'def test_native(rust_binary): ...'),
+    ):
         (tmp_path / name).write_text(text)
     monkeypatch.setattr(release_checks, 'ROOT', tmp_path)
     monkeypatch.setattr(release_checks, 'TIMINGS', tmp_path / 'none.json')
-    shards = [release_checks.shard_files(index, 4, {}, native_first=True) for index in (1, 2, 3, 4)]
-    assert shards == [['n1.py'], ['n2.py'], ['a.py'], ['b.py', 'c.py']]
-    assert sorted(sum(shards, [])) == ['a.py', 'b.py', 'c.py', 'n1.py', 'n2.py']
+    shards = [release_checks.shard_files(index, 5, {}, native_first=True) for index in (1, 2, 3, 4, 5)]
+    assert shards == [['n1.py'], ['n2.py'], ['n3.py'], ['a.py'], ['b.py', 'c.py']]
+    assert sorted(sum(shards, [])) == ['a.py', 'b.py', 'c.py', 'n1.py', 'n2.py', 'n3.py']
     # Without native_first (PR checks), the same files balance over all shards as before.
-    assert sorted(sum((release_checks.shard_files(i, 4, {}) for i in (1, 2, 3, 4)), [])) == sorted(sum(shards, []))
-    with pytest.raises(RuntimeError, match='more than 2 shards'):
-        release_checks.shard_files(1, 2, {}, native_first=True)
+    assert sorted(sum((release_checks.shard_files(i, 5, {}) for i in (1, 2, 3, 4, 5)), [])) == sorted(sum(shards, []))
+    with pytest.raises(RuntimeError, match='more than 3 shards'):
+        release_checks.shard_files(1, 3, {}, native_first=True)
 
 
 def test_native_test_files_include_tests_that_borrow_a_native_test_modules_helpers(tmp_path, monkeypatch):
