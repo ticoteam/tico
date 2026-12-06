@@ -331,7 +331,7 @@ def view(
     out["name"] = T._name(c, v, root, out["title"])
     if out.get("assistant") and not out["main"] and not out["title"] and not row.get("parent_id"):
         # An untitled Assistant thread beside Main reads as what it was opened with, not as the Assistant's name again.
-        first = (firsts if firsts is not None else first_bodies(c, [row["id"]])).get(row["id"])
+        first = (firsts if firsts is not None else T.first_bodies(c, [row["id"]])).get(row["id"])
         out["name"] = (T.sub_thread_title(first) if first else "") or out["name"]
     if out["audience"] in T.HOME_AUDIENCES:
         out["home"] = {"actor": T.home_owner(root)}
