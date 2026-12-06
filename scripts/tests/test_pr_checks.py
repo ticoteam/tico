@@ -3692,16 +3692,20 @@ def test_a_contracts_lane_whose_measured_files_overrun_is_split_and_warned(tmp_p
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
     fake_collection(monkeypatch, Counter)
     timings = tmp_path / "durations.json"
-    timings.write_text(json.dumps({name: 500.0 for name in checks.CONTRACT_TESTS}))
+    budget = (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"]) * checks.WORKERS
+    fits = round(budget * 0.8, 1)  # one file fits a VM; three together need three VMs
+    timings.write_text(json.dumps({name: fits for name in checks.CONTRACT_TESTS}))
     plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", timings_path=timings)
     jobs = [job for job in plan["matrix"]["include"] if job["suite"].startswith("contracts")]
     assert [job["suite"] for job in jobs] == ["contracts-1", "contracts-2", "contracts-3"]
     assert sorted(sum((job["files"] for job in jobs), [])) == sorted(checks.CONTRACT_TESTS)
     assert "::warning::" not in capsys.readouterr().out
     assert set(plan["estimated_seconds"]) <= {0.0}  # the contracts VMs do not change the python loads
-    timings.write_text(json.dumps({name: 1000.0 for name in checks.CONTRACT_TESTS}))  # 400 s a VM: past the target
+    over = budget + 400.0  # 100 s past one VM's target
+    expected = int(over / checks.WORKERS + checks.SETUP_SECONDS["python"])
+    timings.write_text(json.dumps({name: over for name in checks.CONTRACT_TESTS}))
     checks.prepare("pull_request", "base", tmp_path / "plan.json", timings_path=timings)
-    assert "::warning::A contracts VM is planned for 400s" in capsys.readouterr().out
+    assert f"::warning::A contracts VM is planned for {expected}s" in capsys.readouterr().out
 
 
 def test_every_checkout_gives_up_in_three_minutes_and_is_tried_once_more():
