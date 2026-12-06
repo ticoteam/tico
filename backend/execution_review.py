@@ -646,7 +646,7 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
         "LEFT JOIN messages m ON m.id=j.message_id LEFT JOIN conversations cv ON cv.id=m.conversation_id "
         "WHERE j.state='uncertain' AND j.attempt_id IS NOT NULL "
         "AND (? IS NULL OR j.attempt_id=?) "
-        "AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=j.bot_id) "
+        "AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=j.bot_id AND g.return_pending<>'sticky') "
         "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.target=a.id AND e.action='job.held' "
         "AND json_extract(e.detail,'$.burst') IS NOT NULL) "
         "ORDER BY j.created_at",

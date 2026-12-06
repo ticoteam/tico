@@ -234,6 +234,13 @@ def shared_enrolled(cloud, *bots):
     ]
 
 
+def pausing(cloud):
+    """The shared machine with Always on turned off, as a person may: it pauses once its members are idle. Tico makes
+    it Always on (ensure_shared)."""
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE cloud_machines SET always_on=0 WHERE bot=?", (CM.SHARED,))
+
+
 def idle(cloud):
     with cloud.store.transaction() as c:
         c.execute("UPDATE jobs SET state='canceled'")

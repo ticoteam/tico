@@ -5,7 +5,7 @@ idle, through the real routes and the machine manager's own look; only HQ is a f
 from backend import cloud_machines as CM
 from backend.store import H
 from backend.tests.helpers.api import headers, post, ready, settled
-from backend.tests.helpers.cloud_machines import adopt, claim_on, cloud, idle, work  # noqa: F401
+from backend.tests.helpers.cloud_machines import adopt, claim_on, cloud, idle, pausing, work  # noqa: F401
 
 
 def asleep(cloud, *bots):
@@ -20,6 +20,7 @@ def asleep(cloud, *bots):
     )
     cloud.tick()  # every member is assigned to it
     ready(cloud.api, computer, bots)
+    pausing(cloud)
     idle(cloud)
     rest(cloud)
     with cloud.store.transaction() as c:

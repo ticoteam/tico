@@ -46,11 +46,30 @@ def candidate(
     machine: Any = "",
 ):
     E = _E()
+    # A pool computer is an ordinary computer for the bots assigned to it (its guests): their turns, a rechecked
+    # `job_id` included, are picked as on any computer, guests sent home excepted. With room left it then takes a
+    # bot off a busy Base (compute_pool.offer).
+    guests = None
     if E.compute_pool.burst_key(machine):
-        if job_id is None and body.start_places and not people_only and E.compute_pool.enabled(c):
-            return E.compute_pool.offer(c, self, runner, only=body.bot, skip=skip)
-        return None
-    return self._candidate(c, body, runner, job_id, people_only, failed, skip, who.runner_id)
+        guests = {
+            row[0]
+            for row in c.execute(
+                "SELECT a.bot FROM assignments a LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id "
+                "WHERE a.runner_id=? AND (g.bot IS NULL OR g.return_pending IN ('',?))",
+                (who.runner_id, E.compute_pool.STICKY),
+            )
+        }
+    row = self._candidate(c, body, runner, job_id, people_only, failed, skip, who.runner_id, guests=guests)
+    if (
+        row is None
+        and guests is not None
+        and job_id is None
+        and body.start_places
+        and not people_only
+        and E.compute_pool.enabled(c)
+    ):
+        return E.compute_pool.offer(c, self, runner, only=body.bot, skip=skip)
+    return row
 
 
 def _candidate(
@@ -65,6 +84,7 @@ def _candidate(
     assigned_runner: Any,
     *,
     eligible: Any = None,
+    guests: Any = None,
     accept: Any = None,
     preparing: Any = False,
     prepare_after: Any = None,
@@ -121,6 +141,8 @@ def _candidate(
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
+    if guests is not None:
+        assigned = [row for row in assigned if row["bot"] in guests]
     # What the per-bot checks read for every one of these bots, in fixed set queries, before the first check
     # (claim_loads). No queued bot, no reads. The recheck of one job (under the write lock) reads only its bot's
     # holds and this computer's grants, not every open hold and every computer's.

@@ -75,7 +75,7 @@ def test_an_unavailable_size_is_listed_with_its_reason_and_the_api_refuses_it_fo
     assert post(cloud.api, "bots/ops/cloud-machine", {"size": "large"})["cloud_machine"]["size"] == "large"
     shared = cloud.api.post("/api/v2/cloud-machines/shared", json={"size": "xlarge"}, headers=headers())
     assert shared.status_code == 422 and shared.json()["error"]["code"] == "size_unavailable"
-    assert cloud.row(CM.SHARED)["size"] == "default"
+    assert cloud.row(CM.SHARED)["size"] == "large"  # unchanged
 
 
 # ----------------------------------------------------------------------------- AC-4, AC-7: a create refused for the plan

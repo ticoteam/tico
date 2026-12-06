@@ -365,7 +365,8 @@ def assigned(self: Any, c: Any, who: Any):
     owner = self.auth.owner_id(c)
     rows = c.execute(
         f"SELECT a.*,b.state,b.slug,{E.BS.CONFIG} AS config,bc.owner_id,bc.onboarding_state,"
-        "g.bot IS NOT NULL AS burst_guest FROM assignments a "
+        # Only a borrowed turn's checkout is published by that turn: a sticky guest's runs like any bot's.
+        "g.bot IS NOT NULL AND g.return_pending<>'sticky' AS burst_guest FROM assignments a "
         f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
         "LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id "
         "WHERE a.runner_id=? ORDER BY a.bot",
@@ -492,7 +493,7 @@ def assign(self: Any, c: Any, who: Any, bot: Any, body: Any):
     generation = old["generation"] if old else 0
     if body.expected_generation != generation:
         raise E.Problem("version_conflict", "Assignment changed; refresh before transferring", 409)
-    if old and c.execute("SELECT 1 FROM burst_guests WHERE bot=?", (bot,)).fetchone():
+    if old and c.execute("SELECT 1 FROM burst_guests WHERE bot=? AND return_pending<>'sticky'", (bot,)).fetchone():
         raise E.Problem("busy", "This bot's Burst turn is waiting to return to Base", 409)
     active = c.execute(
         "SELECT * FROM attempts WHERE bot_id=? AND state IN ('leased','running') AND lease_until>?", (bot, E.H.now())

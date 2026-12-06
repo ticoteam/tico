@@ -1,5 +1,12 @@
 # pyright: strict
-"""One prepared Base turn at a time on an idle company Burst runner."""
+"""The company's overflow computers: ordinary Large cloud machines (`_burst:<n>`) that take bots off a busy Base.
+
+A bot moves only when Base has been unable to take its queued turn for BURST_WAIT seconds (`base_busy`). Its first
+turn there is borrowed (`wake.burst`): the computer prepares and publishes its checkout. Once that turn settles
+cleanly the bot stays (`STICKY`) and runs ordinary assigned turns on that computer, task worktrees included, until it
+has been idle BURST_BOT_IDLE_S with its checkout published (`return_idle`), a turn it cannot run there comes up
+(`send_home`), or its computer drains or turns unhealthy (`recall`). Several bots share one computer up to its own
+turn, live, memory, CPU and build limits (`slot_admission`)."""
 
 import hashlib
 from collections.abc import Callable, Iterable
@@ -59,6 +66,9 @@ PREPARATION = "burst_preparation_v1"
 LEASE = "burst_lease_v1"
 REVOKING = "burst-return:"
 MISMATCH = "burst-mismatch:"
+CALL_REFS = ("live_meeting", "call_prep", "voice_call", "voice_reply")  # a call's turns run on Base only
+STICKY = "sticky"  # a guest whose borrowed turn settled cleanly: it now lives on the pool computer
+BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout published, goes back to Base
 
 
 def enabled(c: Connection) -> bool:
@@ -90,30 +100,21 @@ def allowed_payment(c: Connection, payment: "Payment | None") -> bool:
     )
 
 
-def idle_slots(c: Connection, executor: "Execution", runner_owner: str, *, scaling: bool = True) -> Iterable[Any]:
-    from . import cloud_machines, execution
-
-    work: Any = execution
-    machines: Any = cloud_machines
+def open_slots(c: Connection, executor: "Execution", runner_owner: str) -> Iterable[Any]:
+    """Pool computers with room for one more bot, the busiest first (then by `_burst:<n>`): packing onto the computers
+    already in use lets the trailing ones empty and be deleted."""
     slots = c.execute(
-        "SELECT m.bot AS machine_key,r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
+        "SELECT m.bot AS machine_key,r.*,"
+        "(SELECT count(*) FROM burst_guests g WHERE g.runner_id=r.id)"
+        "+(SELECT count(*) FROM attempts a WHERE a.runner_id=r.id AND a.state IN ('leased','running')) AS load "
+        "FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
         "WHERE m.state='running' AND r.revoked_at IS NULL AND r.owner_id=? AND r.last_seen_at>? "
         "AND EXISTS (SELECT 1 FROM json_each(r.capabilities) WHERE value=?) "
-        "AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.runner_id=r.id AND a.state IN ('leased','running')) "
-        "AND (? OR NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.runner_id=r.id)) "
-        "ORDER BY CAST(substr(m.bot,8) AS INTEGER),m.bot",
-        (runner_owner, runner_online.cutoff(), PREPARATION, not scaling),
-    )
+        "ORDER BY load DESC,CAST(substr(m.bot,8) AS INTEGER),m.bot",
+        (runner_owner, runner_online.cutoff(), PREPARATION),
+    ).fetchall()
     for runner in slots:
-        if (
-            burst_key(runner["machine_key"])
-            and not any(work.claimed_busy(runner["id"]))
-            and (
-                slot_admission(c, executor, runner, burst=True) is not None
-                if scaling
-                else not machines.held(c, runner["id"])
-            )
-        ):
+        if burst_key(runner["machine_key"]) and slot_admission(c, executor, runner, burst=True) is not None:
             yield runner
 
 
@@ -136,6 +137,9 @@ def slot_admission(c: Connection, executor: "Execution", runner: Any, *, burst: 
         or (burst and people_only)
         or sum(places.held(c, rid).values()) >= places.turn_limit(runner)
         or sum(places.live(c, rid).values()) >= places.live_limit(runner)
+        # A moved bot may build: a pool computer short of disk for one more takes no new bot.
+        or burst
+        and places.builds_held(c, rid) >= places.build_limit(runner)
     ):
         return None
     return bool(people_only)
@@ -147,7 +151,7 @@ def preparation_slot(
     from . import cloud_machines
 
     machines: Any = cloud_machines
-    for runner in idle_slots(c, executor, owner):
+    for runner in open_slots(c, executor, owner):
         slot = runner["id"]
         if entry := candidate(
             c, executor, runner, job=job, demand=True, company_paid=machines.burst_managed(c, slot), check_mismatch=True
@@ -165,37 +169,42 @@ def offer(
     skip: Iterable[str] = (),
     prepare: bool = False,
 ) -> Row | None:
-    from . import cloud_machines, execution
+    """A Base bot's turn for pool computer `runner` to take, or with `prepare` the checkout it should prepare. A
+    computer already running other bots' turns takes more while its own limits leave room (`slot_admission`)."""
+    from . import cloud_machines
 
     machines: Any = cloud_machines
-    work: Any = execution
-    scaling = autoscale(c)
     if (
         (prepare and not target(c, runner))
         or PREPARATION not in _H._json(runner["capabilities"], [])  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - capabilities can already be decoded
         or not runner_online.is_online(runner["last_seen_at"])
-        or scaling
-        and slot_admission(c, executor, runner, burst=True) is None
+        or slot_admission(c, executor, runner, burst=True) is None
     ):
         return None
     rid = runner["id"]
-    if (
-        any(work.claimed_busy(rid))
-        or c.execute(
-            "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') LIMIT 1", (rid,)
-        ).fetchone()
-    ):
-        return None
-    # Preparing on one slot avoids cloning the same checkout across idle workers.
+    # Preparing on one slot avoids cloning the same checkout across open computers.
     if prepare:
-        if scaling:
-            slot, entry = preparation_slot(c, executor, runner["owner_id"])
-            return entry["burst"] if entry and slot == rid else None
-        if rid != next((r["id"] for r in idle_slots(c, executor, runner["owner_id"], scaling=False)), None):
-            return None
+        slot, entry = preparation_slot(c, executor, runner["owner_id"])
+        return entry["burst"] if entry and slot == rid else None
     return candidate(
         c, executor, runner, only=only, skip=skip, prepare=prepare, company_paid=machines.burst_managed(c, rid)
     )
+
+
+def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool:
+    """Whether Base has been unable to take queued `job` for BURST_WAIT seconds: only then does a pool computer take
+    its bot. A free Base is never drained."""
+    from . import cloud_machines
+    from .cloud_machines_manager import Manager
+
+    machines: Any = cloud_machines
+    at: float = machines.now()
+    queued = c.execute("SELECT created_at,hold_until FROM jobs WHERE id=?", (job["id"],)).fetchone()
+    if not queued:
+        return False
+    # Waiting since it was queued, or since a hold on it ended.
+    since = max(machines.epoch(queued["created_at"]) or 0, machines.epoch(queued["hold_until"]) or 0)
+    return at >= since + machines.BURST_WAIT and not Manager.base_slot(c, executor, base, job, at)
 
 
 def candidate(
@@ -213,7 +222,7 @@ def candidate(
 ) -> Row | None:
     from . import cloud_machines, relationship_runs
     from .models import Claim
-    from .worktrees import WORKTREE_OWNER
+    from .worktrees import PUBLISHED_WORKTREE, WORKTREE_OWNER
 
     base = c.execute(
         "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
@@ -243,7 +252,7 @@ def candidate(
           AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
                           JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
                           WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
-                          AND {WORKTREE_OWNER}='bot:'||a.bot)""",
+                          AND {WORKTREE_OWNER}='bot:'||a.bot AND NOT ({PUBLISHED_WORKTREE}))""",
             (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
         )
     }
@@ -273,6 +282,8 @@ def candidate(
         job: Row = dict(row)
         assignment: Row = dict(bots[row["bot_id"]])
         if company_paid and (check_mismatch or not prepare) and mismatch(c, runner, row["bot_id"]):
+            return None
+        if not prepare and not demand and not base_busy(c, executor, base, job):
             return None
         entry = _offer(c, executor_store.settings, runner, document, {**job, **assignment}, company_paid=company_paid)
         if entry and (prepare or ready(runner, entry)):
@@ -334,11 +345,8 @@ def _offer(
     room = H.conversation(c, message["conversation_id"]) if message else None
     if not room or not work.job_message_readable(c, bot, message):
         return None
-    if (
-        work.work_task_id(message, room)
-        or {"live_meeting", "call_prep", "voice_call", "voice_reply"} & message["refs"].keys()
-    ):
-        return None  # Task lanes can create a local worktree.
+    if set(CALL_REFS) & message["refs"].keys():
+        return None  # A call's turn needs Base's voice capability and its meeting session.
     followed = shares.follow(c, bot, work.assignment_name(declared, bot, job["slug"]))
     record = _provider_settings.load(c, settings)
     checkout = _provider_settings.fill(record, followed)
@@ -423,6 +431,11 @@ def move(c: Connection, entry: Row, generation: int) -> bool:
         "INSERT INTO burst_guests(bot,runner_id,generation,base_runner) VALUES(?,?,?,?)",
         (bot, runner, generation, base),
     )
+    from . import worktrees
+
+    trees: Any = worktrees
+    # Its published task checkouts on Base (`candidate` takes no bot with any other) are rebuilt here.
+    trees.follow_return(c, bot, base, runner)
     changed(c, bot, runner, generation)
     return True
 
@@ -511,8 +524,8 @@ def recovery_hold(c: Connection, attempt_id: str) -> Any:
 def check_recovery(c: Connection, attempt_id: str, *, fresh_session: bool = False) -> None:
     if c.execute(
         "SELECT 1 FROM attempts a JOIN burst_guests g ON g.bot=a.bot_id AND g.runner_id=a.runner_id "
-        "AND g.generation=a.generation WHERE a.id=?",
-        (attempt_id,),
+        "AND g.generation=a.generation AND g.return_pending<>? WHERE a.id=?",
+        (STICKY, attempt_id),
     ).fetchone():
         raise Problem("busy", "Wait for the Burst assignment to return to Base before retrying.", 409)
     hold = recovery_hold(c, attempt_id)
@@ -531,25 +544,114 @@ def fresh_recovery(job: Any) -> bool:
 def expire_guests(c: Connection, cutoff: str) -> None:
     # Match the borrowed generation and give its runner the full restore window.
     runners = c.execute(
-        "UPDATE burst_guests AS g SET return_pending='expired' WHERE return_pending='' AND EXISTS "
-        "(SELECT 1 FROM attempts a WHERE a.bot_id=g.bot AND a.runner_id=g.runner_id AND a.generation=g.generation "
-        "AND a.state IN ('expired','failed') AND a.finished_at<=?) "
+        "UPDATE burst_guests AS g SET return_pending='expired' WHERE return_pending NOT IN (?,'revoke','expired','settled') "
+        "AND EXISTS (SELECT 1 FROM attempts a WHERE a.bot_id=g.bot AND a.runner_id=g.runner_id "
+        "AND a.generation=g.generation AND a.state IN ('expired','failed') AND a.finished_at<=?) "
         "AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.bot_id=g.bot AND a.runner_id=g.runner_id "
         "AND a.state IN ('leased','running')) RETURNING runner_id",
-        (cutoff,),
+        (STICKY, cutoff),
     ).fetchall()
     for runner in {row[0] for row in runners}:
         return_guests(c, runner)
 
 
-def settle(c: Connection, attempt: Any) -> None:
+def settle(c: Connection, attempt: Any, *, stay: bool = False) -> None:
+    """A turn ended. A borrowed one that settled cleanly (`stay`: its checkout published, nothing held for recovery)
+    keeps its bot on the pool computer for its next turns; any other sends it back to Base. A guest already due back
+    (sent home, recalled) goes once this was its last turn out there."""
+    key = (attempt["bot_id"], attempt["runner_id"], attempt["generation"])
     if borrowed(attempt):
-        if c.execute(
-            "UPDATE burst_guests SET return_pending='settled' WHERE bot=? AND runner_id=? AND generation=? "
+        c.execute(
+            "UPDATE burst_guests SET return_pending=? WHERE bot=? AND runner_id=? AND generation=? "
             "AND return_pending=''",
-            (attempt["bot_id"], attempt["runner_id"], attempt["generation"]),
-        ).rowcount:
-            return_guests(c, attempt["runner_id"])
+            (STICKY if stay else "settled", *key),
+        )
+        # Its runner reported the borrowed turn's end: a return already due needs no restore window for it.
+        c.execute(
+            "UPDATE burst_guests SET return_pending='settled' WHERE bot=? AND runner_id=? AND generation=? "
+            "AND return_pending NOT IN ('',?,'revoke','expired','settled')",
+            (*key, STICKY),
+        )
+    if c.execute(
+        "SELECT 1 FROM burst_guests WHERE bot=? AND runner_id=? AND return_pending NOT IN ('',?)",
+        (attempt["bot_id"], attempt["runner_id"], STICKY),
+    ).fetchone():
+        return_guests(c, attempt["runner_id"])
+
+
+def guest_base(c: Connection, runner_id: str, bot: str) -> str | None:
+    """The Base computer `bot` came from when it is a guest on pool computer `runner_id` that has not been sent home."""
+    found = c.execute(
+        "SELECT base_runner FROM burst_guests WHERE bot=? AND runner_id=? AND return_pending IN ('',?)",
+        (bot, runner_id, STICKY),
+    ).fetchone()
+    return found[0] if found else None
+
+
+def placement_allowed(c: Connection, base: str, runner_id: str) -> bool:
+    """Whether a guest may run on pool computer `runner_id` at all: never while either computer is the browser host or
+    an inbox-only computer, which take no borrowed bots."""
+    from . import browser_commands, inbox_isolation, views
+
+    isolation: Any = inbox_isolation
+    people: Any = views
+    return browser_commands.host_id(c) not in (base, runner_id) and not (
+        {base, runner_id} & isolation.inbox_only(c, people.roster(c))
+    )
+
+
+def send_home(c: Connection, runner_id: str, bot: str, reason: str) -> None:
+    """A guest's next turn cannot run on its pool computer (a call, a routed personal plan, a placement rule), or it
+    has been idle long enough: the bot goes back to Base, now or once its turns out there end, and its queued work is
+    claimed there. Nothing is canceled."""
+    if c.execute(
+        "UPDATE burst_guests SET return_pending=? WHERE bot=? AND runner_id=? AND return_pending IN ('',?)",
+        (reason, bot, runner_id, STICKY),
+    ).rowcount:
+        return_guests(c, runner_id)
+
+
+def recall(c: Connection, runner_id: str, reason: str = "drain") -> None:
+    """Every guest on pool computer `runner_id` goes back to Base once its turns there end: the computer drains, is
+    unhealthy, or the company is out of credit. The computer is stopped or deleted only after (`burst_work`)."""
+    if c.execute(
+        "UPDATE burst_guests SET return_pending=? WHERE runner_id=? AND return_pending IN ('',?)",
+        (reason, runner_id, STICKY),
+    ).rowcount:
+        return_guests(c, runner_id)
+
+
+def return_idle(c: Connection) -> None:
+    """Sticky guests idle BURST_BOT_IDLE_S (no turn out, none queued, none finished there since) whose pool computer
+    reports their checkout published go back to Base. One with commits only that computer has stays until they are
+    published, so moving never strands them."""
+    from .worktrees import PUBLISHED_WORKTREE, WORKTREE_OWNER
+
+    cutoff = H.shift(H.now(), seconds=-BURST_BOT_IDLE_S)
+    rows = c.execute(
+        "SELECT g.bot,g.runner_id,r.readiness FROM burst_guests g JOIN runners_with_state r ON r.id=g.runner_id "
+        "JOIN assignments a ON a.bot=g.bot AND a.runner_id=g.runner_id "
+        "WHERE g.return_pending=? AND a.updated_at<=? "
+        "AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=g.bot AND x.state IN ('leased','running')) "
+        "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=g.bot AND j.state='queued' AND j.held=0) "
+        "AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=g.bot AND x.runner_id=g.runner_id "
+        "AND x.finished_at>?) "
+        "AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE l.kind='worktree' "
+        f"AND l.computer_id=g.runner_id AND coalesce(l.state,'unknown')<>'removed' AND {WORKTREE_OWNER}='bot:'||g.bot "
+        f"AND NOT ({PUBLISHED_WORKTREE}))",
+        (STICKY, cutoff, cutoff),
+    ).fetchall()
+    for row in rows:
+        if bot_readiness(readiness_document(row["readiness"]), row["bot"]).get("published") is not True:
+            continue
+        send_home(c, row["runner_id"], row["bot"], "idle")
+
+
+def _stall_max() -> int:
+    from . import execution
+
+    work: Any = execution
+    return work.STALL_MAX
 
 
 def return_guests(c: Connection, runner: str) -> bool:
@@ -572,15 +674,26 @@ def return_guests(c: Connection, runner: str) -> bool:
                                   -- replacement enrolls, and bind() resumes the return there.
                                   AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id=o.machine_id)
         LEFT JOIN runners own ON own.id=o.runner_id AND own.revoked_at IS NULL AND own.id<>g.runner_id
-        WHERE g.runner_id=? AND g.return_pending<>''
+        WHERE g.runner_id=? AND g.return_pending NOT IN ('',?)
           AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.bot_id=g.bot AND a.runner_id=g.runner_id
-                          AND a.state IN ('leased','running'))""",
-        (runner,),
+                          AND a.state IN ('leased','running'))
+          -- A borrowed turn that lapsed lately may still be running and publish its checkout: its runner keeps the
+          -- restore window (expire_guests), unless the computer is revoked.
+          AND (g.return_pending IN ('revoke','settled') OR NOT EXISTS (
+                SELECT 1 FROM attempts a JOIN jobs j ON j.attempt_id=a.id AND j.id=a.job_id
+                WHERE a.bot_id=g.bot AND a.runner_id=g.runner_id AND a.generation=g.generation
+                  AND a.state='expired' AND json_extract(a.wake,'$.burst')=1
+                  AND a.finished_at>?
+                  AND j.state IN ('queued','uncertain')))""",
+        (runner, STICKY, H.shift(H.now(), seconds=-_stall_max())),
     ).fetchall()
+    from . import worktrees
+
+    trees: Any = worktrees
     for bot, home, pending, generation in guests:
         if not home:
             continue
-        if pending in ("revoke", "expired"):
+        if pending in ("revoke", "expired", "drain"):
             lost = c.execute(
                 "SELECT a.id,a.job_id,json_extract(a.result,'$.source_continuation') IS NOT NULL "
                 "OR json_extract(a.result,'$.source_pending')=1 AS saved "
@@ -601,6 +714,8 @@ def return_guests(c: Connection, runner: str) -> bool:
         ).fetchone()
         if updated:
             changed(c, bot, home, updated[0])
+            # Its task checkouts there move with it, rebuilt on Base from the task branch or their wip/ copy.
+            trees.follow_return(c, bot, runner, home)
         c.execute("DELETE FROM burst_guests WHERE bot=?", (bot,))
     return not c.execute("SELECT 1 FROM burst_guests WHERE runner_id=?", (runner,)).fetchone()
 
@@ -650,8 +765,6 @@ def _put_setting(
             flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
             if flags.get(SETTING) != "true":
                 raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
-            if not machines.burst_budget(c):
-                raise Problem("daily_budget_required", "Configure a daily Burst budget in HQ first.", 409)
             if flags.get(AUTOSCALE) != "true":
                 c.execute(
                     "DELETE FROM registry_metadata WHERE key IN (?,?)",
@@ -669,6 +782,9 @@ def _put_setting(
                 c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
         if not body.enabled:
             machines.drain_managed_burst(c)
+            # Every guest goes back to Base once its turns end, a hand-made pool computer's too.
+            for (runner_id,) in c.execute("SELECT DISTINCT runner_id FROM burst_guests").fetchall():
+                recall(c, runner_id)
         events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
             c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
         )
@@ -725,7 +841,7 @@ def _register(
             plan_exits.ChangeRouting,
             responses={
                 **forbidden,
-                **({"409": error("Burst re-home or the HQ daily budget is missing")} if setting == AUTOSCALE else {}),
+                **({"409": error("Burst re-home is off")} if setting == AUTOSCALE else {}),
             },
         ),
         name="put_setting",

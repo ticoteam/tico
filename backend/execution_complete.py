@@ -10,7 +10,7 @@ imports execution at load.
 """
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -1730,7 +1730,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if not stopped and timeout_cut:
         self.auto_reconcile(c, attempt_id=aid)
-    E.compute_pool.settle(c, row)
+    # A borrowed turn that published its checkout and holds nothing for recovery keeps its bot on the pool computer.
+    E.compute_pool.settle(c, row, stay=not checkout and not recovery)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+    if burst and not checkout and not recovery:
+        from . import events
+
+        # Its runner publishes the bot's checkout in the background again, as for any bot it hosts.
+        cast(Any, events).tell_runners(c, "assignments", "SELECT ? AS rid", (row["runner_id"],))
     if voice_closed:
         return E.CH.CLOSED_COMPLETION.copy()
     return {  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt

@@ -1230,13 +1230,15 @@ class Execution:
         # recheck refuses it) is dropped, and the claim takes the next candidate in this same call, passing over the
         # jobs it dropped. A claim drops at most CLAIM_PICKS, so it never loops; then it answers none, as before.
         passed = []
-        if compute_pool.burst_key(machine):
-            # Recheck guest eligibility and readiness together under the writer.
+        if isinstance(selected, dict) and selected.get("burst"):
+            # A bot to take off Base is chosen again under the writer, its readiness and Base's load with it.
             selected, prepared = None, False
         for _ in range(CLAIM_PICKS):
             if prepared:
+                # A pool computer's guests are rechecked like any computer's bots (`machine` leaves out those sent
+                # home); a bot it takes off Base is chosen and checked under this lock (compute_pool.offer).
                 row = (
-                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed)
+                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed, machine=machine)
                     if selected is not None
                     else None
                 )
@@ -1385,6 +1387,17 @@ class Execution:
         live_ref = turn_meeting(msg, row["bot_id"])
         if burst and live_ref:
             return {"attempt": None, "burst_wait": True}
+        # A guest living on a pool computer: a turn it cannot run there (a call needs Base's voice capability and its
+        # meeting session; the browser host and inbox-only computers take no guests) sends the bot back to Base,
+        # where the same job is claimed. It is never canceled for where the bot happens to be.
+        guest = None if burst else compute_pool.guest_base(c, who.runner_id, row["bot_id"])
+        if guest and (
+            live_ref
+            or set(compute_pool.CALL_REFS) & (msg.get("refs") or {}).keys()
+            or not compute_pool.placement_allowed(c, guest, who.runner_id)
+        ):
+            compute_pool.send_home(c, who.runner_id, row["bot_id"], "ineligible")
+            return {"attempt": None, "dropped": True}
         voice_call = live_ref.get("voice_call") if live_ref else None
         caps = json.loads(runner["capabilities"] or "[]")
         if voice_call:
@@ -1437,6 +1450,10 @@ class Execution:
         )
         if burst and not compute_pool.allowed_payment(c, payment):
             return {"attempt": None, "burst_wait": True}
+        if guest and not compute_pool.allowed_payment(c, payment):
+            # A personal plan routed through its exit computer is bypassed on a pool computer.
+            compute_pool.send_home(c, who.runner_id, row["bot_id"], "ineligible")
+            return {"attempt": None, "dropped": True}
         subscribed = []
         if payment is not None:
             if not payment.subscription:
