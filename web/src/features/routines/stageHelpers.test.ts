@@ -5,7 +5,7 @@ import type { StageRule } from './types';
 describe('stageHelpers', () => {
   it('describes requirements in plain words and flags locked gates', () => {
     expect(leaveWords({ kind: 'item', condition: 'pr_open' })).toBe('PR open');
-    expect(leaveWords({ kind: 'ok', who_oks: 'people_only' })).toBe('Person OK');
+    expect(leaveWords({ kind: 'ok', who_oks: 'people_only' })).toBe('Human approval');
     expect(leaveWords({ kind: 'page', settings: { document: 'Spec' } })).toBe('Approve Spec');
     expect(leaveWords({ kind: 'item', condition: 'checks_pass' })).toBe('Checks pass');
     expect(lockedReq({ kind: 'item', condition: 'in_release' })).toBe(true);
@@ -28,7 +28,7 @@ describe('stageHelpers', () => {
       'Review has PR merged, which nobody moves a task past.',
     );
     expect(skipBlocked({ name: 'Review', first: false, on_enter: {}, requirements: [{ kind: 'ok', who_oks: 'people_only' }] })).toBe(
-      'Review has Person OK, which only a person OKs.',
+      'Review has Human approval, which only a person OKs.',
     );
     expect(skipBlocked({ name: 'Review', first: false, on_enter: {}, requirements: [{ kind: 'owner_done' }, { kind: 'ok' }] })).toBe('');
   });

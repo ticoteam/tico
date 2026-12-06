@@ -12,7 +12,8 @@ external|pipelines|agents|system`), plain preview, and plain save (including Own
   Facts-only rules (`ask == ""`) evaluate deterministically ($0 free) even when Decide is unconfigured. System Health
   is not previewable here (the Health page itself is the preview -> 422 `not_previewable`).
 - `POST /api/v2/monitors/{on}`: a person saves a plain sweep Rule (`ask` + `do` + `timer` + `cond`) where `on` says
-  (including `system:health`, where Owner/Admin may update Health's plain-English `ask`). Wake sweep rules are
+  (including `system:health`, where Owner/Admin may update Health's plain-English `ask`). A new Rule watches a stage
+  or a task: one on a whole pipeline or the company is a 422 (`ON_A_STAGE`); one already there may still be changed. Wake sweep rules are
   receipt-free; bots get 403.
 """
 
@@ -42,6 +43,8 @@ Row = dict[str, Any]
 KINDS = ("task", "stage", "pipeline", "company", "system", "bot")
 SYSTEM_TARGETS = ("health",)
 SCOPES = ("all", "internal", "external", "pipelines", "agents", "system")
+# A Rule watches a stage, or one task: a new one on a whole pipeline or the company is refused (stage_rules `On`).
+ON_A_STAGE = "A Rule watches a stage: add it on each stage it should watch"
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
 LISTED = 200  # rules one scoped listing returns, at most
 
@@ -1193,6 +1196,8 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
         if not _same_place(existing, data):
             raise Problem("forbidden", "This Rule watches another place: change it there.", 403)
         return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
+    if place["kind"] in ("pipeline", "company"):
+        raise Problem("validation", ON_A_STAGE, 422)
     return {"id": SR.add(c, who.actor, data)["id"]}
 
 

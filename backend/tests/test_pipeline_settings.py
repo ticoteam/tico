@@ -6,6 +6,7 @@ Cara is a member, and a few bots.
 """
 
 import copy
+import importlib
 
 import pytest
 
@@ -457,3 +458,47 @@ def test_the_manager_ok_preset_needs_a_manager_and_is_refused_without_one(c):
     record = _ops(manager_id=None)
     record["stages"][0]["requirements"].append(dict(copy.deepcopy(EDITOR_PRESETS["manager_ok"]), person_id=None))
     assert PS.check(c, record) != []
+
+
+def test_a_new_pipeline_given_no_prefix_takes_one_from_its_name_that_no_other_uses(c):
+    first, second, none = _ops(name="Operations"), _ops(name="Office"), _ops(name="Orders", prefix=None)
+    del first["prefix"], second["prefix"]
+    assert PS.save(c, ANA, first)["prefix"] == "O"
+    assert PS.save(c, ANA, second)["prefix"] == "OF"  # O is taken: its next letter
+    assert PS.save(c, ANA, none)["prefix"] is None  # a prefix of none, given, is kept
+    assert PS.default_prefix(c, "4 2") is None
+
+
+def _checks(*rubrics):
+    return [{"kind": "check", "settings": {"rubric": rubric}} for rubric in rubrics]
+
+
+def test_a_stage_has_one_move_on_text_and_the_upgrade_folds_further_checks_into_it(c):
+    record = _ops()
+    _stage(record, 1)["requirements"] = _checks("The spec is approved.", "Docs updated")
+    with pytest.raises(Exception, match="one Move on when"):
+        PS.save(c, ANA, record)
+    _stage(record, 1)["requirements"] = _checks("The spec is approved.")
+    saved = PS.save(c, ANA, record)
+    long = _ops(name="Long", prefix="LO")
+    _stage(long, 1)["requirements"] = _checks("x" * 990)
+    long = PS.save(c, ANA, long)
+    # As a release before this one saved them: a stage with further checks of its own.
+    stage, full = saved["stages"][1]["id"], long["stages"][1]["id"]
+    X.requirement(c, stage, "check", settings={"rubric": "Docs  updated\nfor users"}, position=1)
+    X.requirement(c, stage, "check", settings={"rubric": "Changelog written"}, position=2)
+    X.requirement(c, full, "check", settings={"rubric": "Changelog written"}, position=1)
+
+    migration = importlib.import_module("backend.migrations.20261206173929_one_move_on_text")
+    migration.up(c)
+    after = PS.read(c, saved["id"])
+    checks = [r for r in _stage(after, 1)["requirements"] if r["kind"] == "check"]
+    assert [r["settings"]["rubric"] for r in checks] == [
+        "The spec is approved.\n- Docs updated for users\n- Changelog written"
+    ]
+    assert after["settings_version"] == saved["settings_version"] + 1
+    # A text with no room for the lines keeps its checks as they were.
+    kept = [r for r in _stage(PS.read(c, long["id"]), 1)["requirements"] if r["kind"] == "check"]
+    assert len(kept) == 2
+    migration.up(c)
+    assert PS.read(c, saved["id"])["settings_version"] == after["settings_version"]

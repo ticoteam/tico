@@ -323,10 +323,11 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).queryByLabelText('Limit')).toBeNull();
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
 
-    // When stuck: the stage's rule and the inherited pipeline rule, one line each; a rule's question is in its edit view
+    // When stuck: the stage's own rules, one line each, its question in its edit view; a rule on the whole pipeline
+    // is not listed here
     const stuck = within(panel).getByRole('region', { name: 'When stuck' });
     expect(await within(stuck).findByText('After 4 h quiet')).toBeTruthy();
-    expect(within(stuck).getByText('After 2 h quiet')).toBeTruthy();
+    expect(within(stuck).queryByText('After 2 h quiet')).toBeNull();
     expect(within(stuck).queryByText('Is the PR waiting on a reviewer?')).toBeNull();
     expect(within(stuck).queryByText('Has it stalled?')).toBeNull();
     expect(within(panel).queryByText('Verify migrations are reversible')).toBeNull();
@@ -362,13 +363,66 @@ describe('Inline Edit stage SidePanel', () => {
       check_rubric: 'PR is approved',
       limit: 5,
     });
-    expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(2);
+    expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(1);
 
     // Always skip takes the stage off the main flow: helper line, no skip textarea, and the exit goes back
     await pickSkipping(panel, 'Always skip');
     expect(within(panel).getByText('Tasks only come here by hand and go back where they came from.')).toBeTruthy();
     expect(within(panel).queryByRole('textbox', { name: 'Skip when…' })).toBeNull();
     expect(headingTo(panel, 'Goes back when…')).toBeNull();
+  });
+
+  it('lists conditions under Add gate, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
+    const extra: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) =>
+        s.id === 'review'
+          ? {
+              ...s,
+              by_hand: true,
+              requirements: [
+                { id: 'req1', kind: 'check', settings: { rubric: 'PR is approved' } },
+                { id: 'req2', kind: 'check', settings: { rubric: 'Docs updated' } },
+              ],
+            }
+          : s,
+      ),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: extra } } : undefined));
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    expect(await within(panel).findByText('Moves on by hand')).toBeTruthy();
+    expect(within(panel).queryByText('OK from anyone')).toBeNull();
+    // A check that did not fit the one text is shown to fold in, with no box of its own
+    expect(within(panel).getByText(/One more check did not fit in this text: Docs updated/)).toBeTruthy();
+    expect(within(panel).queryByRole('textbox', { name: /Another check/ })).toBeNull();
+
+    // Add gate holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
+    fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
+    const approval = await screen.findByRole('menuitem', { name: /^Human approval/ });
+    expect(screen.getByRole('menuitem', { name: /^PR merged/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /^In a release/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Queue PRs|File into/ })).toBeNull();
+    expect(within(approval).getByText('Asks the person this task falls to')).toBeTruthy();
+    fireEvent.click(approval);
+    const chip = (await within(panel).findByText('Human approval')).closest('.sf-chip')!;
+    expect(chip.getAttribute('title')).toBe('Asks the person this task falls to');
+
+    // What a task gets on arrival is one action, from its own line above Move on when…
+    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
+    expect(await screen.findByRole('menuitem', { name: /^File into/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Queue PRs/ }));
+    expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
+    expect(panel.querySelector('[data-target="arrive:review:add"]')).toBeNull();
+  });
+
+  it('names the person a Human approval asks when the stage is a person’s', async () => {
+    serve();
+    showAt('/tasks/eng?panel=stage:release');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    fireEvent.click(panel.querySelector('[data-target="gate:release:add"]')!);
+    expect(await screen.findByText('Asks Maya Chen in Needs you')).toBeTruthy();
   });
 
   it('disables Skip when… on a stage a gate keeps from being skipped', async () => {
@@ -780,9 +834,16 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     expect(pipeGoal.value).toBe('Ship reviewed work');
     expect(within(panel).queryByText('Check billing twice')).toBeNull();
 
-    // No Max snoozes fields
+    // No Max snoozes fields, and no rules: a rule watches a stage, in its own panel
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
     expect(within(panel).queryByLabelText('Max snooze hours')).toBeNull();
+    expect(within(panel).queryByRole('region', { name: 'When stuck' })).toBeNull();
+
+    // The prefix is out of the way until Change prefix, in the pipeline's ⋯ menu
+    expect(within(panel).queryByRole('textbox', { name: 'Prefix' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'More, pipeline' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Change prefix/ }));
+    expect(((await within(panel).findByRole('textbox', { name: 'Prefix' })) as HTMLInputElement).value).toBe('E');
 
     // Clicking a stage row pushes history so Browser Back returns to Edit pipeline
     fireEvent.click(panel.querySelector('[data-target="stage-row:review"]')!);

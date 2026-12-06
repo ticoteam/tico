@@ -400,3 +400,90 @@ def test_the_upgrade_makes_no_stuck_check_where_the_company_had_retired_its_own(
     SR.retire(c, ANA, SR.STUCK_CHECK)
     migration.up(c)
     assert SR.get(c, f"sr_stall_{eng['stages']['Build']}") is None
+
+
+def _whole(c, rule_id, pipeline_id="", event="timer", status="active", then=SR.MONITOR):
+    """A rule on a whole pipeline (or the company, with no pipeline) as a release before this one saved it."""
+    rule = {
+        "id": rule_id,
+        "name": "Quiet a day",
+        "event": event,
+        "timer": {"kind": "quiet", "hours": 24} if event == "timer" else {},
+        "cond": {"label": "urgent"},
+        "jev": "",
+        "then": then,
+        "then_params": {"do": "tell_manager"} if then == SR.MONITOR else {},
+        "reason": "A day with no word",
+        "builtin": "",
+    }
+    SR._insert(c, rule, pipeline_id, [])
+    if status != "active":
+        c.execute("UPDATE stage_rules SET status=? WHERE id=?", (status, rule_id))
+    return rule_id
+
+
+def test_the_upgrade_moves_each_rule_on_a_whole_pipeline_or_the_company_onto_the_stages_it_watched(c):
+    """A rule on a whole pipeline becomes the same rule on each of its live work stages, and the company's on each
+    stage of every live pipeline; a timer rule skips the stages tasks leave by hand, which its timer never read. The
+    whole-pipeline rule is retired. A suggestion and a rule on a retired pipeline are left, and logged."""
+    migration = importlib.import_module("backend.migrations.20261206173930_stall_rules_on_stages")
+    eng = X.pipeline(
+        c,
+        "eng",
+        "Engineering",
+        stages=({"name": "Ideas", "owner": ANA, "by_hand": True}, {"name": "Build", "owner": "bot:ops"}),
+    )
+    X.pipeline(c, "old", "Old", stages=({"name": "Spec", "owner": "bot:ops"},))
+    c.execute("UPDATE pipelines SET retired_at=? WHERE id='old'", (H.now(),))
+    ideas, build = eng["stages"]["Ideas"], eng["stages"]["Build"]
+    _whole(c, "sr_quiet", "eng")
+    _whole(c, "sr_block", "eng", event="enters", then="block")
+    _whole(c, "sr_company")
+    _whole(c, "sr_pending", "eng", status="suggested")
+    _whole(c, "sr_gone", "old")
+
+    migration.up(c)
+    quiet = SR.get(c, f"sr_quiet_on_{build}")
+    assert (quiet["pipeline_id"], quiet["stages"], quiet["scope"], quiet["status"]) == (
+        "eng",
+        [build],
+        "stage",
+        "active",
+    )
+    assert (quiet["timer"], quiet["cond"], quiet["do"], quiet["name"]) == (
+        {"kind": "quiet", "hours": 24},
+        {"label": "urgent"},
+        "tell_manager",
+        "Quiet a day",
+    )
+    assert SR.get(c, f"sr_quiet_on_{ideas}") is None  # its timer never read a by-hand stage
+    assert SR.get(c, f"sr_company_on_{build}") and SR.get(c, f"sr_company_on_{ideas}") is None
+    # A rule on an event acted on every stage, by-hand ones too.
+    assert [SR.get(c, f"sr_block_on_{s}")["stages"] for s in (ideas, build)] == [[ideas], [build]]
+    for gone in ("sr_quiet", "sr_block", "sr_company"):
+        assert SR.get(c, gone)["retired_at"]
+    for left in ("sr_pending", "sr_gone"):
+        assert SR.get(c, left)["retired_at"] is None
+    assert not [r for r in SR.listed(c, "eng") if r["scope"] == "pipeline" and r["status"] == "active"]
+    # Again, nothing changes.
+    migration.up(c)
+    assert SR.get(c, f"sr_quiet_on_{build}")["revision"] == 1
+
+
+def test_supports_reply_time_rules_are_made_on_each_of_its_stages_once(c):
+    """A new company's Support gets its reply-time rules one per stage they watch, as an upgraded company has them, and
+    a later start makes none again, even once a person retired one."""
+    support = X.pipeline(
+        c,
+        "support",
+        "Support",
+        stages=({"name": "Open", "owner": "assignee"}, {"name": "Parked", "owner": ANA, "by_hand": True}),
+    )
+    c.execute("UPDATE pipelines SET preset='support' WHERE id='support'")
+    made = SR.ensure_defaults(c)
+    open_ = support["stages"]["Open"]
+    assert set(made) == {f"{SR.SUPPORT_WAITS}_on_{open_}", f"{SR.URGENT_SUPPORT}_on_{open_}"}
+    urgent = SR.get(c, f"{SR.URGENT_SUPPORT}_on_{open_}")
+    assert (urgent["stages"], urgent["builtin"]) == ([open_], SR.URGENT_SUPPORT)
+    SR.retire(c, ANA, urgent["id"])
+    assert SR.ensure_defaults(c) == []

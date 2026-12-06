@@ -41,6 +41,19 @@ The moves ([The moves](dev/pipelines-v3.md#the-moves)):
 A bot closes its own tasks, even one a person asked for; the person can reopen it. Another bot cannot close a task a
 person asked for: it asks that person instead.
 
+The stage panel says what a stage does, top to bottom:
+
+- **When a task arrives**: at most one action as a task enters, **Queue PRs** (the linked PRs go to the merge queue)
+  or **File into…** (a linked task is filed into another pipeline, and the stage waits on it).
+- **Move on when…** (**Done when…** on the last stage): one plain-English text the decision model judges before a task
+  leaves. A stage has one; a save with a second is refused. Stages that had extra checks were upgraded with each one
+  appended as a `- ` line of the first, unless that took the text past 1000 characters: then the stage keeps them
+  and its panel asks for them to be folded in by hand.
+- Its gates, from **Add gate**: **Human approval** (a person OKs each task: a card in Needs you of the person the task
+  falls to, who approves it or sends it back with notes; the panel names them when the stage's owner is a person),
+  **PR merged** and **In a release**. A stage tasks leave by hand shows **Moves on by hand**: nobody is woken there,
+  no stall rule fires, and a task waits until someone moves it.
+
 A side stage such as **Rejected** sits beside a main stage. Automatic moves skip it. Move a task there or back
 without giving a reason. In a side stage, **Send back** returns the task to the last main stage it visited.
 Reopening a task that ended in a side stage returns it there.
@@ -87,7 +100,8 @@ caller's rights; a task that can't change stays, and the board says how many and
 - The task keeps its label: D18450 stays D18450 on the Backlog board, and `D18450` still finds it. The prefix is the
   task's own, from the pipeline it was made in.
 - Numbers are one sequence for the whole team. A task gets the next one when it is made in a pipeline with a prefix
-  (General's is G). A pipeline that gets a prefix later numbers the tasks it already holds, open, done and closed,
+  (General's is G). A new pipeline takes its prefix from its name (its first letter, else that letter and another, so
+  no two live pipelines share one) unless its maker gives one; **Change prefix** in the pipeline's ⋯ menu changes it. A pipeline that gets a prefix later numbers the tasks it already holds, open, done and closed,
   oldest first, each with one history line ("Numbered when General got the prefix G"); a number never changes.
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
@@ -280,9 +294,13 @@ or tell me what to do?"), and Agent Ops asks for it when it cannot run; the ques
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
-rule's tag filter and question in its edit view. A new company or pipeline has none. A company upgraded from a release
-with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet, the decision model asks whether
-the task stalled, it wakes the owner and then the pipeline's manager), editable and removable there.
+rule's tag filter and question in its edit view. A rule watches stages, never a whole pipeline or the company: the
+panel adds one to its own stage, and a new one on a whole pipeline is refused (`POST /api/v2/monitors/{on}`). A new
+company or pipeline has none, but Support's reply-time alerts, made on each Support stage tasks don't leave by hand. A
+company upgraded from a release with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet,
+the decision model asks whether the task stalled, it wakes the owner and then the pipeline's manager), and each rule it
+had on a whole pipeline or the company onto each stage that rule watched (a timer rule onto the stages its timer read),
+editable and removable there. A stage added later gets none of them.
 
 A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/{id}/try-again`).
 
