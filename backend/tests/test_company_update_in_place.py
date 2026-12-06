@@ -240,7 +240,7 @@ def updated(before):
     it on purpose, named here with the code that makes it. Anything else the update changes still fails the tests."""
     after = copy.deepcopy(before)
     engineering = after["pipelines"].get("engineering")
-    # pipeline_settings._add_qa: Engineering gets a QA stage after Fixes 2, owned by Fixes 2's owner, with Checks pass
+    # migrations/20261206083042_pipeline_preset_wording_and_qa.py: Engineering gets a QA stage after Fixes 2, owned by Fixes 2's owner, with Checks pass
     # and the page a person OKs, moved from Fixes 2 as it was; Fixes 2 gets Owner says done first.
     names = [stage[0] for stage in engineering["stages"]] if engineering else []
     page = next(
