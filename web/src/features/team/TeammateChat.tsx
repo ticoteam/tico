@@ -30,7 +30,7 @@ export function TeammateChat({ who }: { who: string }) {
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
   const chat = agent && chatAddress(agent, 'agent');
   const approvals = useApprovalCards({ agent }, chat);
-  // its finished tasks as ✓ lines among its messages (its open ones are the head's dots)
+  // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line
   const done = useDoneLines(agent);
   if (!other) return null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
@@ -45,6 +45,7 @@ export function TeammateChat({ who }: { who: string }) {
       actor={actor.id}
       card={approvalCard}
       extra={done.length ? [...approvals, ...done] : approvals}
+      foldDone
       foot={
         agent && (
           <>

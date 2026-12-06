@@ -118,6 +118,52 @@ export function ownedStages(pipelines: readonly OwnershipPipeline[], actorId: st
   return out;
 }
 
+/** A pipeline's hue (0-360) in the avatar palette, from its id: the same id always gets the same colour, so a stage
+    wears its pipeline's. */
+export const pipelineHue = (id: string) => {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
+  return h;
+};
+
+/** One thing an agent owns, as its icon on the agent's card: a pipeline it manages, or a stage it owns. */
+export interface OwnedThing {
+  kind: 'pipeline' | 'stage';
+  key: string;
+  /** "Docs" for a pipeline, "Bot QA in Release" for a stage: its tooltip, accessible name and pill words. */
+  label: string;
+  /** The letter on its icon: the first of the pipeline's or the stage's name. */
+  glyph: string;
+  /** Its pipeline's hue. */
+  hue: number;
+  href: string;
+}
+
+const glyphOf = (name: string) => (name.trim()[0] ?? '?').toUpperCase();
+
+/** What an agent owns, as one list: the pipelines it manages first, then the stages it owns, each in pipeline order. A
+    pipeline it only owns stages in is not a pipeline of its own here. */
+export function ownedThings(pipelines: readonly OwnershipPipeline[], actorId: string, slug: string): OwnedThing[] {
+  const things: OwnedThing[] = managedPipelines(pipelines, actorId, slug).map((p) => ({
+    kind: 'pipeline',
+    key: `p:${p.id}`,
+    label: p.name,
+    glyph: glyphOf(p.name),
+    hue: pipelineHue(p.id),
+    href: `/tasks/${encodeURIComponent(p.id)}?panel=pipeline`,
+  }));
+  for (const s of ownedStages(pipelines, actorId, slug))
+    things.push({
+      kind: 'stage',
+      key: `s:${s.pipelineId}:${s.stageId}`,
+      label: `${s.stageName} in ${s.pipelineName}`,
+      glyph: glyphOf(s.stageName),
+      hue: pipelineHue(s.pipelineId),
+      href: `/tasks/${encodeURIComponent(s.pipelineId)}?panel=${encodeURIComponent(`stage:${s.stageId}`)}`,
+    });
+  return things;
+}
+
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CLAUDE = new Set(['opus', 'sonnet', 'haiku', 'fable']);
 /** The server names models in lower case ("opus 5.5", "gpt 6.2 sol"); on screen they read "Claude Opus 5.5" and

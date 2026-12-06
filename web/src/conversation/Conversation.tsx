@@ -17,9 +17,10 @@ import { usePageName } from '@/tico/pageName';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { AimContext, aimWords, NO_AIM, questionAsk, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
-import { BlockerLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
+import { BlockerLine, DoneRunLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
+import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
@@ -89,6 +90,9 @@ export interface ConversationProps {
       one quiet line in its day's place that never opens a day of its own. Typed here and nowhere read from a message,
       so no stored message's refs can draw one. */
   feed?: readonly FeedLine[];
+  /** An agent's page: a run of three or more finished tasks' ✓ lines, nothing else between them, folds into one line
+      that opens in place (doneRuns.ts). */
+  foldDone?: boolean;
   /** This thread as the shell's `?chat=` (a second chat's own address): a page a message links to opens beside it.
       Defaults to `thread:<id>`; Tico's sheet has none (it is always there). */
   chat?: string;
@@ -141,7 +145,8 @@ const names = (text: string, at: string) => new RegExp(`(^|\\s)${at.replace(/[.*
 
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
-  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean }
+  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; at?: string }
+  | DoneRun<Item>
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
   | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk; folded?: boolean }
@@ -270,7 +275,7 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       last = null;
     }
     const dids = didsOf(m);
-    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true });
+    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true, at: m.created_at });
     if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true, done: false });
     if (dids.length || m.refs?.fault) last = null;
     if (!saysSomething(m)) continue;
@@ -394,7 +399,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -447,7 +452,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // an older ask folded to "Asked again below" that the person opened (by its message's id, or its own row's key)
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const unfold = (key: string) => setUnfolded((was) => new Set(was).add(key));
-  const items = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, unfolded, log: variant === 'task' });
+  const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, unfolded, log: variant === 'task' });
+  const items: Item[] = foldDone ? foldDoneRuns(listed) : listed;
+  // the folded runs of finished tasks the person opened, by the run's key (its first row's)
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleRun = (key: string) =>
+    setOpenRuns((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   // the row each ask's answers are drawn in (what "Your turn" measures and a link lands on): their own row, under its
   // message or by itself; an ask with nothing to answer from, its message's
   const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
@@ -818,6 +832,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
             );
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
+          if (it.k === 'done-run')
+            return (
+              <DoneRunLine n={it.n} days={it.label} open={openRuns.has(it.key)} onToggle={() => toggleRun(it.key)}>
+                {it.rows.map((r) => (r.k === 'did' ? <DidLine key={r.key} text={r.text} fault={r.fault} done={r.done} /> : null))}
+              </DoneRunLine>
+            );
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;

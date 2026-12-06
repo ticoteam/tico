@@ -393,8 +393,8 @@ describe("An agent's column", () => {
     serve(tasksOf('open', [task('t2', 'Pick a font')]));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByText('Pick a font')).toBeTruthy();
-    expect(screen.getByText('Turns today')).toBeTruthy();
-    expect(screen.getByText('Spend this month')).toBeTruthy();
+    const figures = screen.getByRole('group', { name: 'Ana at a glance' });
+    expect([...figures.querySelectorAll('.widget-title')].map((t) => t.textContent)).toEqual(['Turns today', 'Spend this month']);
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pause' }));
     await waitFor(() => expect(posted('/api/v2/bots/ana/control')?.body).toMatchObject({ action: 'pause' }));
@@ -736,6 +736,14 @@ describe("An agent's rules @s616", () => {
     const trigSec = screen.getByRole('region', { name: /Triggers/ });
     expect(within(trigSec).getByText('Scripts that open or update tasks for Ana')).toBeTruthy();
     expect(await within(trigSec).findByText('pr-sync.sh')).toBeTruthy();
+
+    // The card's one Owns row: the pipeline it manages, then the stage it owns, each an icon that links
+    const owns = screen.getByRole('group', { name: 'Owns' });
+    expect(within(owns).getAllByRole('link').map((a) => [a.getAttribute('title'), a.getAttribute('href')])).toEqual([
+      ['Engineering', '/tasks/eng?panel=pipeline'],
+      ['Review in Engineering', '/tasks/eng?panel=stage%3Arev'],
+    ]);
+    expect(screen.queryByText(/^Owns: |^Manages: /)).toBeNull();
 
     // Clickable Owns and Manages links
     const ownsLinks = screen.getAllByRole('link', { name: /Review in Engineering/ });

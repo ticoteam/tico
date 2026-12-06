@@ -21,8 +21,9 @@ import { questionLine } from '@/features/task/exports';
 import { flowQuery, pipelinesQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
 import { ComputerPage } from './ComputerPage';
-import { bareId, historyOf, managedPipelines, modelLine, ownedStages, runFigures, startOfWeek, teamOf, type HistLine } from './model';
+import { bareId, historyOf, managedPipelines, modelLine, ownedStages, ownedThings, runFigures, startOfWeek, teamOf, type HistLine } from './model';
 import { ModelPicker } from './ModelPicker';
+import { OwnsRow } from './Owns';
 import { PaidBy } from './PaidBy';
 import { ReposSection } from './Repos';
 import { LIVE_PAGES, PinnedItem, pinsOf, pinShows, sidebarOf, Sized } from './Sidebar';
@@ -168,8 +169,7 @@ function AgentHead({
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
   const { data: pipelines } = useQuery(pipelinesQuery);
-  const owns = ownedStages(pipelines ?? [], actor.id, slug);
-  const manages = managedPipelines(pipelines ?? [], actor.id, slug);
+  const owned = ownedThings(pipelines ?? [], actor.id, slug);
   const head: Head = {
     title: actor.name,
     path,
@@ -177,7 +177,7 @@ function AgentHead({
     size: 'large',
     onRename: row?.can_manage === false ? undefined : (name) => void rename.run({ slug, name }),
     lead: <Avatar kind="agent" name={actor.name} hue={actor.hue} live={actor.working} size={36} />,
-    // The pick and the marks stand beside the name; the model is the one quiet line under it (t-bot).
+    // The pick and the marks stand beside the name; the model is the one quiet line under it (t-bot), then what it owns.
     after: (
       <>
         <span className="col-marks">
@@ -186,20 +186,7 @@ function AgentHead({
           <LastRun slug={slug} actor={actor} manage={row?.can_manage !== false} open={stopOpen} onOpenChange={setStopOpen} />
         </span>
         {sub && <p className="col-sub">{sub}</p>}
-        {(owns.length > 0 || manages.length > 0) && (
-          <div className="col-links">
-            {owns.map((o) => (
-              <Link key={`${o.pipelineId}:${o.stageId}`} className="col-link" href={`/tasks/${encodeURIComponent(o.pipelineId)}?panel=${encodeURIComponent(`stage:${o.stageId}`)}`}>
-                {`Owns: ${o.stageName} in ${o.pipelineName}`}
-              </Link>
-            ))}
-            {manages.map((p) => (
-              <Link key={p.id} className="col-link" href={`/tasks/${encodeURIComponent(p.id)}?panel=pipeline`}>
-                {`Manages: ${p.name}`}
-              </Link>
-            ))}
-          </div>
-        )}
+        <OwnsRow things={owned} />
       </>
     ),
     actions: (
@@ -390,8 +377,6 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
         <FiguresStrip
           label={`${actor.name} at a glance`}
           figures={[
-            { label: 'Open', value: tasks.length },
-            { label: 'Done this week', value: doneN },
             { label: 'Turns today', value: turns },
             { label: 'Spend this month', value: fmtMoney(spend, { cents: true }) },
           ]}

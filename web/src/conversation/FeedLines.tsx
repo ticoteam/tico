@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import './feedLines.css';
@@ -46,6 +46,28 @@ export function GroupLine({ group }: { group: FeedGroup }) {
           {group.more > 0 && <li className="feed-more">{group.more} more</li>}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** A run of finished tasks folded to one line (doneRuns.ts): "N tasks done · <days>", opening in place to its ✓
+    lines. Who holds it open is the chat's, so a row scrolled away and back keeps it. */
+export function DoneRunLine({ n, days, open, onToggle, children }: { n: number; days: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <div className="feed-group is-done is-run">
+      <button type="button" className="did feed-head" aria-expanded={open} onClick={onToggle}>
+        <span className="did-ico">
+          <Icon name="check" />
+        </span>
+        <span>
+          <b>{`${n} tasks done`}</b>
+          {` · ${days}`}
+        </span>
+        <span className="feed-chev" aria-hidden>
+          <Icon name="chevron" />
+        </span>
+      </button>
+      {open && <div className="feed-run">{children}</div>}
     </div>
   );
 }
