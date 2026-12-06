@@ -22,7 +22,6 @@ import {
   updateProduct,
   updateRisk,
 } from './queries';
-import { chatAddress } from '@/lib';
 
 /* Every change and every move a person makes on Company, Strategy, Products and Risk. Panels live in `?panel=`, so
    Back closes them; a change is shown first and taken back if the server refuses it. */
@@ -80,17 +79,6 @@ export const openTeammate = defineAction({
   run: ({ router }, { who }) => router.navigate({ to: `/team/${encodeURIComponent(who)}` }),
   did: () => 'Opened the teammate',
   target: ({ who }) => ({ kind: 'page', id: `/team/${who}` }),
-});
-
-/** A hall's manager's chat beside the Floor (company.js companyChat): who you talk to about that hall. */
-export const chatWith = defineAction({
-  id: 'company.chatWith',
-  title: "Open a hall manager's chat beside the Floor",
-  kind: 'view',
-  input: z.strictObject({ who: actor }),
-  run: ({ router }, { who }) => router.navigate({ to: '/company', search: { chat: chatAddress(who) } as never }),
-  did: () => 'Opened the chat',
-  target: ({ who }) => ({ kind: 'chat', id: chatAddress(who) }),
 });
 
 export const openGoal = defineAction({

@@ -2338,7 +2338,7 @@ A, B and C are approved. This page is the build spec in the repo, and the checks
 
 - **Builds:** the settings record and editor (S11). Stage owners, limits, by-hand stages. The page requirement with Jev,
   then a person, with versions and send back. Push-past switches. Links, "file a linked task", Linked work done.
-  Pipeline views, stage and pipeline states, the manager rail, factories (S7 to S10, S12).
+  Pipeline views, stage and pipeline states, the manager rail, Company's Floor (S7 to S10, S12).
 - **Done when:** the rig passes its page, limit, by-hand and handoff scenarios. One real idea goes from Ideas to Done on
   the new Tico Team, with In development filing a General task for the Builder.
 

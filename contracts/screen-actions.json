@@ -2169,27 +2169,6 @@
       }
     },
     {
-      "id": "company.chatWith",
-      "title": "Open a hall manager's chat beside the Floor",
-      "kind": "view",
-      "input": {
-        "type": "object",
-        "properties": {
-          "who": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200,
-            "pattern": "^(human|bot):\\S+$",
-            "description": "human:<id> or bot:<slug>"
-          }
-        },
-        "required": [
-          "who"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "company.closePanel",
       "title": "Close the panel",
       "kind": "view",
