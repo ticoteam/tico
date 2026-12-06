@@ -126,14 +126,17 @@ export function MenuItemBody({ label, icon, lead, meta, sub, on = false }: MenuI
 export type MenuItemProps = MenuItemBodyProps & {
   onSelect: () => void;
   disabled?: boolean;
+  /** The menu stays open after it (a "More" that reads the next page). */
+  keepOpen?: boolean;
 };
 
-export function MenuItem({ label, icon, lead, meta, sub, on = false, onSelect, disabled = false }: MenuItemProps) {
+export function MenuItem({ label, icon, lead, meta, sub, on = false, onSelect, disabled = false, keepOpen = false }: MenuItemProps) {
   return (
     <BaseMenu.Item
       render={<a />}
       label={label}
       disabled={disabled}
+      closeOnClick={!keepOpen}
       className={[on && 'is-on', sub && 'is-two', disabled && 'is-disabled'].filter(Boolean).join(' ') || undefined}
       onClick={() => onSelect()}
     >

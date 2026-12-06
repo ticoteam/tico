@@ -14,6 +14,7 @@ import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live';
 import { laser, motionLevel, play } from '@/motion';
 import { limitHref, ticoFeedQuery } from './feed';
+import { showChat } from './threads/queries';
 import { byWorker, followed, trackDots, trackRows, type TrackDot, type TrackRow } from './tracker';
 import { TrackSwipe, type TrackSide } from './TrackSwipe';
 import './askStrip.css';
@@ -32,9 +33,12 @@ import './askStrip.css';
 export const MAX_DOTS = 8;
 
 /** Pressing an ask's row (here, or its face on Tico's bar): beside its address, if any, a question waiting at a message
-    jumps to that message. */
+    jumps to that message; one in Tico's own chat shows that thread first (Main, while another is open). */
 export function openAsk(l: AskLine): void {
-  if (l.jump) jumpTo(l.jump.chat, l.jump.message);
+  if (!l.jump) return;
+  // the jump waits for its chat to be drawn (Outline.tsx jumpTo), however soon the thread shows
+  void showChat(l.jump.chat);
+  jumpTo(l.jump.chat, l.jump.message);
 }
 /** What the strip's follow keeps current (live/follow.ts): the person's task lists, and Tico's feed. */
 const FED = [['tasks', 'list'], ticoFeedQuery.queryKey];
