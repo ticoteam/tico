@@ -170,6 +170,8 @@ def task_version(c: Any, item: dict[str, Any]) -> str:
     wait: dict[str, Any] | None = item.get("_wait")
     if wait is None or wait["kind"] not in inbox_marks.SNOOZABLE:
         return f"{item['created_at']}|"
+    if isinstance(wait.get("item_version"), str):
+        return wait["item_version"]
     if wait["kind"] in inbox_marks.TASKLESS:
         asked, version = inbox_marks.occurrence(wait)
         return f"{asked}|{version}"

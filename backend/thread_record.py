@@ -690,13 +690,15 @@ def plan(
     replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     if replied:
         wanted.setdefault(replied, "reply")
-    if not system and str(author).startswith("human:"):
+    if not system and str(author).startswith("human:") and not any(a != author for a in wanted):
         from . import person_asks
 
-        # A person's post where a bot asked them (person_asks.mention) answers it, as a Reply to it would: a plain
-        # "Done" from the Inbox reaches the bot that asked.
-        for bot in person_asks.asking_bots(c, thread["id"], author, exclude):
-            wanted.setdefault(bot, "reply")
+        # A person's plain post (no Reply, @mention or `to` session) where one bot asked them
+        # (person_asks.mention) answers it, as a Reply to it would: a plain "Done" from the Inbox reaches that bot.
+        # When several bots asked, a plain comment stays addressed to none of them (Reply or @mention picks one).
+        askers = person_asks.asking_bots(c, thread["id"], author, exclude)
+        if len(askers) == 1:
+            wanted.setdefault(askers[0], "reply")
     # A task's comments are a log (decision 1): its followers are reached by nothing, only whom a comment addresses.
     if not system and not on_task:
         for actor, notify, reason in T._follower_rows(c, thread["id"]):  # pyright: ignore[reportPrivateUsage]

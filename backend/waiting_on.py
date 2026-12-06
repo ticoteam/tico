@@ -1500,6 +1500,26 @@ def inbox_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, s
     return {key: found for key, found in kept.items() if found[2] > now}
 
 
+def prime_file_versions(conn: "sqlite3.Connection", file_ids: Iterable[str]) -> None:
+    """Batch-read `bot_files.current_version` for unversioned `page:` refs into the snapshot's read cache, so
+    computing `ask_version` for every ask in a Needs-you build does one query instead of one per ask."""
+    ids = sorted({str(fid) for fid in file_ids if fid})
+    if not ids:
+        return
+    cached = read_cache.cache(conn)
+    if cached is None:
+        return
+    known: dict[str, int | None] = cached.setdefault(("ask_file_versions",), {})
+    missing = [fid for fid in ids if fid not in known]
+    if not missing:
+        return
+    marks = ",".join("?" * len(missing))
+    for fid in missing:
+        known[fid] = None
+    for row in conn.execute(f"SELECT id, current_version FROM bot_files WHERE id IN ({marks})", missing):
+        known[str(row[0])] = row[1]
+
+
 def _pinned(conn: "sqlite3.Connection", ask: Row) -> list[str] | None:
     """What the ask shows, its page first, with every page ref pinned to a version (`page:<file id>@<n>`): an
     unversioned one at the page's current version. None when a page ref names no page with a version."""
@@ -1507,6 +1527,8 @@ def _pinned(conn: "sqlite3.Connection", ask: Row) -> list[str] | None:
     page: Row = ask.get("page") or {}
     if page.get("ref") and str(page["ref"]) not in refs:
         refs.insert(0, str(page["ref"]))
+    cached = read_cache.cache(conn)
+    known: dict[str, int | None] | None = cached.get(("ask_file_versions",)) if cached is not None else None
     out: list[str] = []
     for ref in refs:
         if not ref.startswith("page:"):
@@ -1514,10 +1536,16 @@ def _pinned(conn: "sqlite3.Connection", ask: Row) -> list[str] | None:
             continue
         file_id, _, version = ref[len("page:") :].partition("@")
         if not version.isdigit():
-            found = conn.execute("SELECT current_version FROM bot_files WHERE id=?", (file_id,)).fetchone()
-            if not found or not found[0]:
-                return None
-            version = str(found[0])
+            if known is not None and file_id in known:
+                cur = known[file_id]
+                if not cur:
+                    return None
+                version = str(cur)
+            else:
+                found = conn.execute("SELECT current_version FROM bot_files WHERE id=?", (file_id,)).fetchone()
+                if not found or not found[0]:
+                    return None
+                version = str(found[0])
         out.append(f"page:{file_id}@{int(version)}")
     return out
 

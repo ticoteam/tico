@@ -336,13 +336,13 @@ def needs_items(
         for it in sorted(items + taskless, key=V.needs_key)
     ]
     if not count_only:
-        from . import inbox
-
         # The version a snooze of each row holds, as the page draws it: Snooze sends it, so a row that changed since is
-        # refused (409), never snoozed as what it asks now.
+        # refused (409), never snoozed as what it asks now. Task asks already carry theirs from `_needs_items` (from
+        # the primed views, with no extra per-item task/wait reads); taskless rows work theirs out in memory.
         for it in out:
-            if it["snoozable"]:
-                it["item_version"] = inbox.task_version(c, {"_wait": it, "created_at": str(it.get("since") or "")})
+            if it["snoozable"] and "item_version" not in it:
+                asked_at, ver = inbox_marks.occurrence(it)
+                it["item_version"] = f"{asked_at}|{ver}"
     if getattr(who, "direct_human", False) and out:
         from . import visibility
 
@@ -458,15 +458,43 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
     if not count_only:
         # An ask carries its requirement as the task's own read gives it (`to_leave`), with what this person may do:
         # that entry alone (task_calls.ask_entry), not the whole view of its task.
-        from . import task_asks, task_calls
+        from . import task_asks, task_calls, task_engine as E
         from .files import readable_earlier  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_earlier
 
         # Every ask's task read together: the list costs what one task's view does.
         task_calls.prime_views(c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor)
-        for item in items:
+        wait_lines: dict[int, str] = {}
+        unversioned_pages: list[str] = []
+        for idx, item in enumerate(items):
             if item["kind"] != "ask":
                 continue
+            wait_lines[idx] = str(item.get("line") or "")
             item["ask"] = task_calls.ask_entry(c, item["task_id"], item["requirement_id"], who.actor)
+            for ref in (item["ask"] or {}).get("shows") or []:
+                if isinstance(ref, str) and ref.startswith("page:"):
+                    fid, _, ver = ref[len("page:") :].partition("@")
+                    if fid and not ver.isdigit():
+                        unversioned_pages.append(fid)
+        waiting_on.prime_file_versions(c, unversioned_pages)
+        for idx, item in enumerate(items):
+            if item["kind"] != "ask":
+                continue
+            row = E.task(c, item["task_id"])
+            ask_ver = (
+                waiting_on.ask_version(
+                    c,
+                    row,
+                    waiting_on.Wait(
+                        state=waiting_on.PERSON,
+                        line=wait_lines[idx],
+                        requirement_id=item["requirement_id"],
+                        ask=True,
+                    ),
+                )
+                if row
+                else ""
+            )
+            item["item_version"] = f"{item.get('since') or ''}|{ask_ver}"
             # The page an OK shows from an earlier stage, only to a reader who may open it through the file's own read
             # check (the task's read takes it out the same way); without it the OK shows the task's text.
             readable_earlier(c, auth, who, item["ask"])
