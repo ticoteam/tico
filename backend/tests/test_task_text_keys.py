@@ -529,9 +529,10 @@ def test_a_needs_you_answer_to_an_item_named_by_number_is_refused_on_that_item_s
 
 
 def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refused():
-    # Only a word that reads as one, with its sentence punctuation, is prose after a spaced `pass`. A key with digits or
-    # symbols still refuses, one that ends in a file extension included (no escape hatch), random letters after `pass`
-    # too (`my pass is qzhvkrtwmxbn.`), and after the password word itself the value is a password whatever its shape.
+    # Only a word that reads as one, with its sentence punctuation, and no `is` before it, is prose after a spaced
+    # `pass`. A key with digits or symbols still refuses, one that ends in a file extension included (no escape hatch),
+    # and so does a word after `pass is` (`my pass is hunterrr.`) or random letters after `pass`. After the password
+    # word itself the value is a password whatever its shape.
     key = "9fK2xQ7mP4vL8nR3tW6y"
     for line in (
         "(pass " + key + ").",
@@ -540,5 +541,6 @@ def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refuse
         "api_key: " + "sk-" + "live-" + key,
         "(password four).",
         "my pass is " + "qzhvkrtwmxbn" + ".",
+        "my pass is " + "hunterrr" + ".",
     ):
         assert K.found(line), line

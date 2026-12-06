@@ -159,11 +159,13 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         named_word = _word(named) or {}
         # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. `pass` and
         # `pw` after a space are English (`spaced` false, as in _shapes), so `(pass four).` is prose too, but only when
-        # the word reads as a word: `my pass is qzhvkrtwmxbn.` is a password.
+        # the word reads as a word and no `is` joins it: `my pass is hunterrr.` assigns a password.
+        joined = text[m.end(int(rule["name_group"])) : m.start(group)] if named else ""
         plain_pass = (
             bool(rule.get("spaced"))
             and named_word.get("spaced") is False
             and bool(prose)
+            and joined.strip() != "is"
             and wordlike(_re("[^A-Za-z]+$").sub("", value))
         )
         if prose and (named_word.get("type") != "password" or plain_pass):
