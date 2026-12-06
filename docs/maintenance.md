@@ -7,6 +7,7 @@ Maintenance is Tico's upkeep run. A run starts when its schedule says it is due,
 - The run starts every hour by default. The other choices are every 2, 3, 6 or 12 hours, or once a day at 05:00 company time (Los Angeles).
 - At most one scheduled run starts per schedule bucket, and none starts beside a live run. A Run now for one step does not use up its bucket; the bucket's full run still starts.
 - Pause stops the schedule. Run now still works while the schedule is paused.
+- When the server stops, a live run starts no further step and ends as "Stopped: ServerStopping", also when its last step was the one in progress; the server waits for that step before it closes the database, up to its 120-second shutdown deadline. A step still running past that deadline is left running, but can no longer open the database, and its run is ended later by recovery. A run asked for while the server is stopping ends the same way without starting.
 
 ## Steps
 
