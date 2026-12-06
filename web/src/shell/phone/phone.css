@@ -63,8 +63,9 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tab-n{position:absolute;right:-2px;top:-3px;min-width:17px;height:17px;line-height:17px;padding:0 4px;border-radius:9px;background:var(--st-ask);color:var(--on-ask);
   font-size:11px;font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;box-shadow:0 0 0 2px var(--raised)}
 .phone .tab-n:empty{display:none}
-/* Tico's box while what is up has none of its own: a tap brings Tico up, typing */
-.phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--faint);text-align:left;padding:0 16px;
+/* Tico's box while what is up has none of its own: a tap brings Tico up, typing. Its words are muted, not faint: a
+   button's text keeps AA contrast (ui-health) */
+.phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);text-align:left;padding:0 16px;
   font:inherit;font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;-webkit-tap-highlight-color:transparent}
 /* Tico's card and a chat's reach down into the bar: their own box sits between the mark and ≡, the bar see-through */
 .phone>:is(.ly-tico,.ly-chat:not(.is-sheet)){grid-row:1/-1}
