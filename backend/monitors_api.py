@@ -61,17 +61,14 @@ class MonitorDraft(Contract):
 
 
 class MonitorPreview(Contract):
-    monitor_id: str | None = Field(
-        default=None, max_length=stage_rules_api.RULE_ID_MAX, description="A saved Rule to preview"
-    )
+    # A Rule id has no length of its own (stage_rules_api.StagePreviewWatchRule.id says why).
+    monitor_id: str | None = Field(default=None, description="A saved Rule to preview")
     draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
     limit: int = Field(default=5, ge=1, le=PREVIEW_TASKS, description="Open tasks to try it on, at most 5")
 
 
 class MonitorSave(MonitorDraft):
-    monitor_id: str | None = Field(
-        default=None, max_length=stage_rules_api.RULE_ID_MAX, description="The Rule to change; none adds one"
-    )
+    monitor_id: str | None = Field(default=None, description="The Rule to change; none adds one")
     revision: int | None = Field(default=None, ge=1, description="The Rule's revision as read, when changing one")
     remove: bool = Field(default=False, description="Remove a bot wake Rule at its revision")
     event: str | None = Field(default=None, max_length=60, description="Event for a new bot wake Rule")

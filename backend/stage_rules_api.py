@@ -48,9 +48,6 @@ Row = dict[str, Any]
 
 SCOPES = ("stage", "pipeline", "company")
 NAME_MAX = 200
-# A rule made from one on a whole pipeline is `<rule id>_on_<stage id>` (stage_rules.ensure_defaults and the
-# stall_rules_on_stages migration), and a stage id carries its pipeline id and its name, neither capped.
-RULE_ID_MAX = 1000
 TEXT_MAX = 1000
 STAGES_MAX = 50
 WAKES_PREFIX = "auto_wakes_"  # backend/redesign_migration.py WAKES_PREFIX: the "What wakes" automations
@@ -86,7 +83,9 @@ class StagePreviewSkip(Contract):
 class StagePreviewWatchRule(Contract):
     """A plain sweep Rule (saved or draft) evaluated on the stage's preview sample."""
 
-    id: str | None = Field(default=None, max_length=RULE_ID_MAX)
+    # No length of its own: a rule made from one on a whole pipeline is `<rule id>_on_<stage id>`, and a stage id carries
+    # its pipeline's id and its name, neither capped. The request's own byte cap bounds it (backend/app.py).
+    id: str | None = Field(default=None)
     name: str = Field(default="", max_length=NAME_MAX)
     ask: str = Field(default="", max_length=500)
     do: Literal["wake_owner", "tell_manager", "leave_alone"] = Field(default="wake_owner")
