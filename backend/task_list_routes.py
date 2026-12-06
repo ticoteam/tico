@@ -1132,7 +1132,7 @@ LIST_TAG_FIELDS = ("id", "key", "label", "kind", "owner", "metadata")
 
 # The task columns a list row never shows, each up to pages of text: `body` is a server column (SERVER_COLUMNS) and
 # `checkpoint` is the full task view's alone. A list page reads its rows without them.
-LIST_LEAVE_OUT = ("body", "checkpoint", "delegation_origin")
+LIST_LEAVE_OUT = ("body", "checkpoint", "delegation_origin", "origin_thread_id")
 
 
 def readers(auth):
@@ -1140,7 +1140,8 @@ def readers(auth):
     # The columns of a task's row that are the server's own, never in a view. `prefix` is read as the task's label
     # (hubdb.ticket_refs); a list of 500 rows carries no copy of it. `body` is the description tasks no longer have:
     # what was asked is the first message on the task's chat. `human_id` is the retired Human, frozen for a rolled-back
-    # server: its people are the assignee or the `human` role now.
+    # server: its people are the assignee or the `human` role now. `origin_thread_id` names a person's own Assistant
+    # thread: a list reads it only through its `thread` filter, which takes the caller's own threads alone.
     SERVER_COLUMNS = (
         "checkpoint_state",
         "work_revision",
@@ -1150,6 +1151,7 @@ def readers(auth):
         "body",
         "human_id",
         "delegation_origin",
+        "origin_thread_id",
     )
 
     def plain_view(row, c=None):
@@ -1169,8 +1171,6 @@ def readers(auth):
         value["readers"] = H.task_readers(row) if value["private"] else []
         if not value.get("occurrence"):
             value.pop("occurrence", None)  # only a due-date routine's task has one: a board of 500 carries none
-        if not value.get("origin_thread_id"):
-            value.pop("origin_thread_id", None)  # only a task made from an Assistant thread has one
         if value.get("routine"):
             value["routine"] = True
         else:

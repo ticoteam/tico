@@ -710,6 +710,16 @@ def test_a_spoken_hand_off_to_agent_ops_quotes_your_words_and_lends_your_rights(
     assert lent.status_code == 200 and lent.json()["actor"] == "human:ana", lent.text
 
 
+def test_a_spoken_hand_off_remembers_the_assistant_thread_the_call_is_in(meet):
+    call, session, worker = _private_call(meet)
+    _heard(meet, call, session, worker)
+    filed = {"owner": "ops", "title": "Find the ship date", "body": "Ana asked.", "request_id": "turn"}
+    made = post(meet, "tasks", filed, token=session["token"])
+    with meet.app.state.store.read() as c:
+        stamped = c.execute("SELECT origin_thread_id FROM tasks WHERE id=?", (made["id"],)).fetchone()[0]
+    assert stamped == room(meet)["room_id"]
+
+
 def test_a_spoken_no_turns_a_goal_suggestion_down_as_a_typed_one_does(meet, monkeypatch):
     strategy_bot(meet)
     g = goal(meet, "Get 100 companies to try Tico", owner="ops")

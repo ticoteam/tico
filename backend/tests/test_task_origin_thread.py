@@ -1,11 +1,11 @@
 """A task remembers the Assistant thread that made it (`tasks.origin_thread_id`): the Assistant's own turn there or a
 card the person confirmed there stamps it, a sub-task takes its parent's, and nothing else does. The task list's
 `thread` filter reads it (Main also keeps the tasks no thread made), and a report back goes to that thread while it is
-open, else to Main."""
+open, else to Main. It stays the server's: no view of the task carries it."""
 
 from backend import task_engine as E
 from backend.store import H
-from backend.tests.helpers.api import get, headers, post
+from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner
 from backend.tests.helpers.assistant import assistant_turn, turn_message
 
 
@@ -66,14 +66,20 @@ def report_room(api, task_id):
 def test_the_assistants_turn_stamps_its_thread_and_only_it(api):
     [made], room = handoff(api)
     assert stored(api, made["id"]) == room
-    # The task's own read and its list row; the live stream's task rows are built by the list's task_views.
-    assert get(api, f"tasks/{made['id']}", token="ben-test")["task"]["origin_thread_id"] == room
-    r = api.get("/api/v2/tasks", params={"ids": made["id"], "brief": "true"}, headers=headers("ben-test"))
-    assert [t.get("origin_thread_id") for t in r.json()["tasks"]] == [room], r.text
-    # A task the person files themselves, outside any turn, has none, and its view carries no key for it.
+    # No reader's view carries it: not the person whose thread it is, nor the bot it was handed to (the task's own
+    # read and its list row; the live stream's task rows are built by the list's task_views).
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    ops = claim(api, r, "ops")["token"]
+    for token in ("ben-test", ops):
+        assert "origin_thread_id" not in get(api, f"tasks/{made['id']}", token=token)["task"]
+        listed = api.get("/api/v2/tasks", params={"ids": made["id"], "brief": "true"}, headers=headers(token))
+        assert [sorted(t) for t in listed.json()["tasks"] if "origin_thread_id" in t] == [], listed.text
+        assert [t["id"] for t in listed.json()["tasks"]] == [made["id"]], listed.text
+    # A task the person files themselves, outside any turn, has none.
     plain = post(api, "tasks", {"owner": "ops", "title": "Book the venue"}, token="ben-test")
     assert stored(api, plain["id"]) is None
-    assert "origin_thread_id" not in get(api, f"tasks/{plain['id']}", token="ben-test")["task"]
     # A bot filing in its own run (not the Assistant's) stamps nothing either.
     with api.app.state.store.transaction() as c:
         token = H.RUN.set("not-an-assistant-run")

@@ -1601,7 +1601,8 @@ def human_roles(conn: Any, actor: Any, value: Any, roles: Any) -> Any:
 
 def _origin_thread(conn: Any, parent: Any) -> str | None:
     """The person's Assistant thread a new task comes from (`tasks.origin_thread_id`), or None: the open Assistant room
-    (or the root of a sub-thread of one) of the Assistant's own turn filing it, else of the card the person just
+    (or the root of a sub-thread of one) of the Assistant's own turn filing it, or of the call there whose spoken request
+    its voice session is answering (assistant.call_turn, the verified citation), else of the card the person just
     confirmed, else its parent's. A task another agent files later in its own run carries one only through its parent.
     """
     H = _H()
@@ -1616,6 +1617,16 @@ def _origin_thread(conn: Any, parent: Any) -> str | None:
         ).fetchone()
         if row and H.bot_actor(row["bot_id"]) == H.assistant_actor(conn):
             room = rooms.assistant_root(conn, row["conversation_id"])
+            person = rooms.pinned_person(conn, run) if not room else ""
+            if person:
+                from types import SimpleNamespace
+
+                from . import assistant
+
+                helper: Any = assistant
+                spoken = helper.call_turn(conn, SimpleNamespace(attempt_id=run, actor=person))
+                said = helper.cited_message(conn, spoken["cited"]) if spoken else None
+                room = rooms.assistant_root(conn, said["conversation_id"]) if said else None
             if room:
                 return room["id"]
     origin = H.DELEGATION_ORIGIN.get() or {}

@@ -152,8 +152,6 @@ class TaskFields(TypedDict):
     acceptance_criteria: NotRequired[list[str]]
     occurrence: NotRequired[str | None]
     """A due-date routine's occurrence, "<automation_id>:<due_on>", on the task it opened: the due is its deadline, not a wake date."""
-    origin_thread_id: NotRequired[str]
-    """The Assistant thread (a person's own Assistant chat) the task was made from: by the Assistant's turn there, a card confirmed there, or its parent's. Absent on the rest, which the person's Main thread lists (`thread=main`)"""
     owner_name: NotRequired[str]
     """Display name of owner (`owner_id` stays the actor id)"""
     routine: NotRequired[bool]
