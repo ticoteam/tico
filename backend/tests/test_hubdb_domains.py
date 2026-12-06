@@ -335,6 +335,7 @@ MOVED = {
         "RULES_OWNER",
         "DESIGN_OWNER",
         "TOOLS_OWNER",
+        "LOOP_AGENT",
         "RELATIONSHIP_WORKER",
         "new_bot_id",
         "bot_folder",
