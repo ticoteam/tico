@@ -5,7 +5,7 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { chatAddress } from '@/lib';
 import type { Ping } from '@/shell';
-import { chatOverTico } from '@/shell/phone';
+import { usePhoneCards } from '@/shell/phone';
 import { useThreadPings } from './TicoDock';
 
 /* The phone's faces under the thread's title (tico-chat-first-t1.html, "Tap a face"): the teammates the thread pings
@@ -26,10 +26,11 @@ export function ThreadFaces() {
 
 function Face({ id, ping }: { id: string; ping: Ping }) {
   const navigate = useNavigate();
+  const phone = usePhoneCards();
   const who = useActor(id);
   if (!who) return null;
   const open = () => {
-    chatOverTico();
+    phone?.overTico();
     void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, chat: chatAddress(who.id, who.kind) }) } as never);
   };
   return (

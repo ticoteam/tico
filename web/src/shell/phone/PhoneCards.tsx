@@ -29,15 +29,6 @@ const opensTask = (a: HTMLAnchorElement): boolean => {
 };
 
 export type PhoneCard = 'none' | 'tico' | 'menu' | 'chat';
-
-/* A face under Tico's thread title asked for its chat (tico/ThreadFaces): the chat its address names next comes up as a
-   sheet over Tico's card, whatever chat (the page owner's, another named one) was there before. Read while drawing;
-   cleared once the card has moved. */
-let overTico = false;
-/** The chat the address is about to name opens as a sheet over Tico's card (a face under its thread's title). */
-export function chatOverTico(): void {
-  overTico = true;
-}
 type Slot = Exclude<PhoneCard, 'none'>;
 
 export interface PhoneCardsProps {
@@ -77,6 +68,8 @@ export interface PhoneCardsControls {
   card: PhoneCard;
   raise: (card: Slot) => void;
   tuck: () => void;
+  /** A face under Tico's thread title: the chat it opens lies on Tico's card as a sheet. */
+  overTico: () => void;
 }
 
 const Ctx = createContext<PhoneCardsControls | null>(null);
@@ -126,8 +119,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
   const second = !!chat;
   const named = () => /[?&]chat=/.test(router ? router.state.location.searchStr : window.location.search);
-  // the chat the address names now (none outside a router): a face asks for a new one
-  const chatAt = second && router ? String((router.state.location.search as Record<string, unknown>).chat ?? '') : '';
   const comesUp = () => second && (!tucked || named());
   const [card, setCard] = useState<PhoneCard>(() => (comesUp() ? 'chat' : 'none'));
   // the card left in view under a sheet: Tico's (or a chat's) under the menu, Tico's under a chat opened over it
@@ -147,13 +138,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
   const [wasFront, setWasFront] = useState(front);
-  const [wasChatAt, setWasChatAt] = useState(chatAt);
-  if (wasChatAt !== chatAt && chatAt && overTico && (card === 'tico' || under === 'tico')) {
-    // a face's chat: a sheet over Tico, though another chat (the page owner's) was already behind it
-    setSeen(second);
-    setUnder('tico');
-    setCard('chat');
-  } else if (seen !== second) {
+  if (seen !== second) {
     setSeen(second);
     if (comesUp()) {
       // a chat opened from Tico's card (a face under its title) lies over it
@@ -168,12 +153,12 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     // an ask opened it on a narrow computer, the address names it), and one that waits again goes down
     if (comesUp()) {
       setCard('chat');
-      setUnder(null);
+      // a face's chat taking the place of the one in its sheet stays a sheet over Tico
+      setUnder(card === 'chat' && under === 'tico' ? 'tico' : null);
     } else if (card === 'chat') setCard('none');
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
-  if (wasChatAt !== chatAt) setWasChatAt(chatAt);
   if (wasFront !== front) {
     setWasFront(front);
     if (front && card !== 'none') {
@@ -204,14 +189,15 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     const el = root.current;
     if (!el) return;
     const up = card === 'none' ? null : el.querySelector<HTMLElement>(`:scope > .ly-${card}`);
+    // the control that raised it is for this putting down alone, whether or not the focus goes back to it
+    const invoker = up ? null : opener.current;
+    if (!up) opener.current = null;
     // a card that came up with the cursor already in it (Tico's box, from the bar) keeps it there
     if (up && !up.contains(document.activeElement)) up.focus({ preventScroll: true });
     else if (!up && prev !== 'none' && (back || el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))) {
       // the control that raised it, while it is still there to take it; else the tab of what is in view now, else the mark
-      const back = opener.current;
-      opener.current = null;
       const tab =
-        (back?.isConnected && !back.closest('[inert]') ? back : null) ??
+        (invoker?.isConnected && !invoker.closest('[inert]') ? invoker : null) ??
         el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]') ??
         el.querySelector<HTMLElement>(':scope > .tabbar > .tab-tico');
       if (!tab) return;
@@ -221,11 +207,15 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       tab.focus({ preventScroll: true });
     }
   }, [card, onCardChange]);
-  // a face's ask holds only for the move it asked for
-  useEffect(() => {
-    overTico = false;
-  }, [card, chatAt]);
 
+  /* A face's chat (tico/ThreadFaces) as a sheet over Tico's card: at once when a chat is drawn already (the page
+     owner's, one named before, this face's again; the address then names the face's), else as it arrives (a chat that
+     comes up over Tico's card lies on it). */
+  const overTico = () => {
+    if (!second) return;
+    setUnder('tico');
+    setCard('chat');
+  };
   const raise = (next: Slot) => {
     if (card === 'none') noteOpener();
     setUnder(next === 'menu' && (card === 'tico' || card === 'chat') ? card : null);
@@ -371,7 +361,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
 
   const ownChat = !!chat && chatKey !== undefined;
   return (
-    <Ctx value={{ card, raise, tuck }}>
+    <Ctx value={{ card, raise, tuck, overTico }}>
       <DockSlot value={dock}>
         <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} onKeyDown={onKeyDown}>
           <div className="pg" inert={card !== 'none'}>

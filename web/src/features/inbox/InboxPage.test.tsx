@@ -189,4 +189,21 @@ describe('the Inbox page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^All/ }).textContent).toContain('6'));
     expect(screen.getByRole('button', { name: /^Tasks/ }).textContent).toContain('4');
   });
+
+  it('counts read from every lane (Hidden, the other pills) say 99+ as that read is capped, though the lane read is not', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
+      const body =
+        lane === 'threads'
+          ? page([item(1, 0.5)], { lane: 'threads', counts: { main: 1, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 1, mail: 0 } } })
+          : page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 0, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    draw();
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Hidden/ }).textContent).toBe('Hidden 99+'));
+    expect(screen.getByRole('button', { name: /^Tasks/ }).querySelector('.count')?.getAttribute('aria-label')).toBe('99+');
+  });
 });

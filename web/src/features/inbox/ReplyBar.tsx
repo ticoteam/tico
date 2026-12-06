@@ -78,13 +78,14 @@ export function ReplyBar({ item }: { item: InboxItem | undefined }) {
     } catch {
       out = 'failed';
     }
-    settleReply(card, out === 'failed');
     if (out === 'failed') {
+      settleReply(card, true);
       toast({ text: 'Not sent. Try again.', kind: 'failed' });
       return false;
     }
-    // sent or held: the words leave the box, whichever box sent them
+    // sent or held: the words leave the draft first, so the box drawn again as it settles comes up empty
     if (readDraft(me, draft) === text) writeDraft(me, draft, '');
+    settleReply(card, false);
     if (out !== 'sent') toast({ text: `Held · ${out.held}` });
     return true;
   };

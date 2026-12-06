@@ -11,7 +11,7 @@ import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
 import { setThreadSheet } from '@/tico/threads/state';
-import { chatOverTico, PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
+import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
@@ -141,34 +141,73 @@ describe('the phone’s bar', () => {
     expect(window.history.length).toBe(before);
   });
 
-  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+  /** A face under Tico's thread title, as tico/ThreadFaces draws it: its chat as a sheet over Tico, by the address. */
+  function Face({ who }: { who: string }) {
+    const phone = usePhoneCards();
+    const r = useRouter();
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          phone?.overTico();
+          void r.navigate({ to: '/tasks/eng' as never, search: { chat: who } as never });
+        }}
+      >
+        {who}
+      </button>
+    );
+  }
+  /** Tico's card with two faces; the page owner's chat behind its row in ≡, or the chat the address names. */
+  function faceShell(close?: () => void) {
     window.history.replaceState(null, '', '/tasks/eng');
     function Shell() {
       const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
+      const tico = (
+        <>
+          <Face who="agent:builder" />
+          <Face who="agent:qa" />
+        </>
+      );
       return chat
-        ? cards({ chat: <p>{chat}</p>, labels: { chat: chat }, onCloseChat: () => undefined })
-        : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+        ? cards({ tico, chat: <p>{chat}</p>, labels: { chat }, ...(close && { onCloseChat: close }) })
+        : cards({ tico, chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
     }
     const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
     render(<RouterProvider router={router} />);
+    return router;
+  }
+  const isSheetOverTico = (name: string) => {
+    expect(screen.getByRole('dialog', { name }).classList.contains('is-sheet')).toBe(true);
+    expect(phone().getAttribute('data-under')).toBe('tico');
+  };
+
+  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+    faceShell(() => undefined);
     await screen.findByRole('navigation', { name: 'Bar' });
     // over the page owner's chat
     fireEvent.click(icon('Message Tico'));
-    chatOverTico();
-    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
-    let sheet = screen.getByRole('dialog', { name: 'agent:builder' });
-    expect(sheet.classList.contains('is-sheet')).toBe(true);
-    expect(phone().getAttribute('data-under')).toBe('tico');
-    // over another chat the address named: Tico in front, then a face
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
+    // over another chat the address named: Tico in front, then another face
     fireEvent.click(icon('Menu'));
     fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
     fireEvent.click(icon('Message Tico'));
     expect(up()).toBe('tico');
-    chatOverTico();
-    await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:qa' } as never }));
-    sheet = screen.getByRole('dialog', { name: 'agent:qa' });
-    expect(sheet.classList.contains('is-sheet')).toBe(true);
-    expect(phone().getAttribute('data-under')).toBe('tico');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:qa' })));
+    isSheetOverTico('agent:qa');
+  });
+
+  it('the same face again, its chat still in the address, opens its sheet again', async () => {
+    faceShell();
+    await screen.findByRole('navigation', { name: 'Bar' });
+    fireEvent.click(icon('Message Tico'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
+    // put away with no close of its own: back to Tico, the address still naming the chat
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'agent:builder' }), { key: 'Escape' });
+    expect(up()).toBe('tico');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
+    isSheetOverTico('agent:builder');
   });
 
   it('a chat the address names with no face’s ask comes up as before, the whole card', async () => {
@@ -182,6 +221,24 @@ describe('the phone’s bar', () => {
     await screen.findByRole('navigation', { name: 'Bar' });
     await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
     expect(screen.getByRole('dialog', { name: 'agent:builder' }).classList.contains('is-sheet')).toBe(false);
+  });
+
+  it('a card put down without the focus in it forgets what raised it: a later card goes back to the bar, not to that', () => {
+    const { rerender } = render(cards());
+    act(() => icon('Menu').focus());
+    fireEvent.click(icon('Menu'));
+    // the focus left for the page; the scrim puts ≡ away
+    act(() => (document.activeElement as HTMLElement).blur());
+    fireEvent.click(document.querySelector('.phone > .ph-scrim')!);
+    expect(up()).toBe('none');
+    // a chat the address names comes up by itself, and is put away from inside it
+    rerender(cards({ chat: <textarea aria-label="Message Finance Owner" /> }));
+    expect(up()).toBe('chat');
+    const box = screen.getByRole('textbox', { name: 'Message Finance Owner' });
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Tico'));
   });
 
   it('Escape gives the focus back to the control that raised the card (≡)', () => {

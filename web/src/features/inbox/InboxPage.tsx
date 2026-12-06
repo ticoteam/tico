@@ -204,6 +204,8 @@ export function InboxPage() {
 
   const counts = first?.counts;
   const capped = !!counts?.capped;
+  // the counts read from every lane (the other pills, Hidden) are capped as that read says
+  const allCapped = !!all?.capped;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const laneCount = (l: Lane) => (section !== 'main' ? undefined : l === lane ? left : l === 'all' ? all?.main : all?.lanes[l]);
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
@@ -232,14 +234,14 @@ export function InboxPage() {
             return (
               <button key={l.value} type="button" className={lane === l.value ? 'doc-tab is-on' : 'doc-tab'} aria-pressed={lane === l.value} onClick={() => pickLane(l.value)}>
                 <span data-t={l.label}>{l.label}</span>
-                {n ? <Count n={n} label={capped ? '99+' : String(n)} /> : null}
+                {n ? <Count n={n} label={countText(n, l.value === lane ? capped : allCapped)} /> : null}
               </button>
             );
           })}
         </div>
         <span className="grow" />
         <Button variant="quiet" onClick={() => setHiddenOpen(true)}>
-          {all?.hidden ? `Hidden ${countText(all.hidden, capped)}` : 'Hidden'}
+          {all?.hidden ? `Hidden ${countText(all.hidden, allCapped)}` : 'Hidden'}
         </Button>
         <Button variant="quiet" aria-pressed={section === 'snoozed'} className={section === 'snoozed' ? 'is-on' : undefined} onClick={() => show(section === 'snoozed' ? 'main' : 'snoozed')}>
           Snoozed

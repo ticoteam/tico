@@ -4,12 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InboxItem } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { forgetReplies } from './replies';
+import type * as Replies from './replies';
 
 /* The box under the Inbox's deck, with the real box (Composer): each lane's own route for free words, to whom it says
    it replies, no box where a card has no words to send (an approval); a reply still going is not sent twice from a box
    drawn again for its card; a failed one keeps its words and a Retry under the same request identity; a held one is
    said apart from a failure. Fictional people only. */
-const sent = vi.hoisted(() => ({ message: vi.fn(), failed: vi.fn(() => false), answer: vi.fn(), mail: vi.fn(), toast: vi.fn(), ask: null as unknown }));
+const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn(() => false), answer: vi.fn(), mail: vi.fn(), toast: vi.fn(), ask: null as unknown }));
 vi.mock('@/conversation', async (real) => ({ ...(await real<Record<string, unknown>>()), sendMessage: sent.message, sendFailed: sent.failed }));
 vi.mock('@/data', async (real) => ({ ...(await real<Record<string, unknown>>()), meQuery: { queryKey: ['me', 'test'], queryFn: async () => ({ id: 'human:dana' }) } }));
 vi.mock('@/data/directory', () => ({ useActorIdentity: (id: string | null | undefined) => (id ? { id, name: id === 'bot:rm' ? 'Release Manager' : 'Builder' } : undefined) }));
@@ -18,6 +19,12 @@ vi.mock('@/features/threads/routing', () => ({ replyMail: sent.mail, senderName:
 vi.mock('@/kit/Toast', () => ({ toast: sent.toast }));
 vi.mock('./ask', () => ({ useAsk: () => sent.ask }));
 vi.mock('./queries', () => ({ rereadInbox: vi.fn() }));
+// what the draft holds as each reply settles (the box is drawn again from it then)
+vi.mock('./replies', async (real) => {
+  const m = await real<typeof Replies>();
+  const { readDraft } = await import('@/conversation');
+  return { ...m, settleReply: (card: string, failed: boolean) => (sent.settled.push(readDraft('human:dana', `inbox:${card}`)), m.settleReply(card, failed)) };
+});
 
 const base = { created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, section: 'main', line: '', score: 1 } as const;
 const thread = (n: number): InboxItem => ({ ...base, item_ref: `thread:t${n}`, lane: 'threads', kind: 'thread', thread_id: `t${n}`, title: `Thread ${n}`, sender: 'bot:b' });
@@ -124,5 +131,25 @@ describe('the Inbox’s reply box', () => {
     expect(sent.toast).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'failed' }));
     await waitFor(async () => expect(((await box('Builder')) as HTMLTextAreaElement).value).toBe(''));
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('a reply that lands has left the draft before it settles, so the box drawn again comes up empty', async () => {
+    sent.settled.length = 0;
+    sent.message.mockResolvedValue({ id: 'm1' });
+    draw(thread(1));
+    await reply('Builder', 'Thursday works');
+    await waitFor(() => expect(sent.settled).toHaveLength(1));
+    expect(sent.settled[0]).toBe('');
+  });
+
+  it('a failure keeps the same box: its words, and the focus where it was', async () => {
+    sent.message.mockResolvedValueOnce(null);
+    sent.failed.mockReturnValueOnce(true);
+    draw(thread(1));
+    const before = await box('Builder');
+    await reply('Builder', 'Thursday works');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+    expect(await box('Builder')).toBe(before);
+    expect((before as HTMLTextAreaElement).value).toBe('Thursday works');
   });
 });

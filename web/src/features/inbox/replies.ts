@@ -10,7 +10,8 @@ export interface Reply {
   /** The request's identity and words (none while idle). */
   id: string;
   text: string;
-  /** How many replies on the card have settled: the box is drawn again from the draft after each. */
+  /** How many replies on the card were sent (or held): the box is drawn again from the (emptied) draft after each. A
+      failure keeps the box as it is, its words and focus with it. */
   n: number;
 }
 
@@ -44,7 +45,7 @@ export function startReply(card: string, text: string): Reply | undefined {
 export function settleReply(card: string, failed: boolean): void {
   const was = replies.get(card);
   if (!was) return;
-  replies.set(card, failed ? { ...was, state: 'failed', n: was.n + 1 } : { ...IDLE, n: was.n + 1 });
+  replies.set(card, failed ? { ...was, state: 'failed' } : { ...IDLE, n: was.n + 1 });
   tell();
 }
 
