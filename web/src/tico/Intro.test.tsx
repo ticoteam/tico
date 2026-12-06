@@ -285,6 +285,7 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   // old Flow links and the landing address only pass on to a page that has its own
   'flow.$task.tsx': ['/flow/t1', null],
   'flow.index.tsx': ['/flow', null],
+  'improve.tsx': ['/improve', 'improve'],
   'inbox.tsx': ['/inbox', 'inbox'],
   'index.tsx': ['/', null],
   'learned.tsx': ['/learned', 'learned'],
