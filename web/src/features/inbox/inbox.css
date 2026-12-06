@@ -2,25 +2,65 @@
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
+  min-height: 0;
 }
 .ibx-top {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3) 0;
 }
 .ibx-top h1 {
   margin: 0;
-  font-size: var(--t-title);
+  font-size: var(--t-md);
+  font-weight: var(--w-title);
 }
-.ibx-left {
+/* the lane pills, Hidden and Snoozed on their right */
+.ibx-lanes {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 0 var(--s-2);
+}
+.ibx-lanes button.doc-tab {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.ibx-lanes .btn.is-on {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+/* the deck and what is under it scroll; the box stays at the foot */
+.ibx-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-3) var(--s-2);
+}
+.ibx-foot {
+  flex: none;
+  padding: 0 var(--s-3) var(--s-3);
+}
+.ibx-foot.is-none {
+  padding: 0;
+}
+.ibx-under {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
   color: var(--muted);
   font-size: var(--t-sm);
   font-variant-numeric: tabular-nums;
-  margin-right: auto;
 }
-.ibx-scoring {
-  margin-left: var(--s-2);
+.ibx-under .ibx-back .ico {
+  transform: scaleX(-1);
 }
 .ibx-status {
   margin: 0;
@@ -95,7 +135,7 @@
   font-size: var(--t-sm);
 }
 .ibx-chat {
-  height: min(60vh, 560px);
+  height: min(52vh, 520px);
 }
 .ibx-letter {
   display: flex;
@@ -118,12 +158,6 @@
   gap: var(--s-2);
   color: var(--muted);
 }
-.ibx-reply {
-  display: flex;
-  gap: var(--s-2);
-  align-items: flex-end;
-}
-.ibx-reply textarea,
 .ibx-rules {
   flex: 1;
   width: 100%;
@@ -209,3 +243,23 @@
     display: none;
   }
 }
+/* a reply that failed: its words stay in the box, and Retry sends the same request */
+.ibx-unsent {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+/* on a phone (shell/phone/phone.css), here so the first load does not carry them: the mark is the Inbox's tray, amber;
+   the reply box is the bar's box, the page reaching down to it, the bar see-through over it; while typing it takes the
+   width the mark and ≡ kept */
+.phone[data-tray] .tab-tico{color:var(--st-ask);background:color-mix(in srgb,var(--st-ask) 16%,transparent)}
+.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
+.phone:has(>.pg .bar-box):is([data-card="none"],[data-card="menu"]:not([data-under]))>.tabbar>.tab-box{visibility:hidden}
+.phone:has(>.pg .bar-box)>.pg{grid-row:1/-1}
+.phone>.pg .bar-box{padding:var(--s-1) calc(var(--s-12) + var(--s-3h)) calc(var(--sab) + var(--s-1))}
+.phone>.pg .bar-box.is-none{min-height:calc(var(--sab) + 56px)}
+.phone[data-typing] .pg .bar-box{padding-left:var(--s-2h);padding-right:var(--s-2h)}

@@ -585,7 +585,8 @@ describe('the root', () => {
       expect(call).toBeTruthy();
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
-      expect(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Page' }).getAttribute('aria-current')).toBe('true');
+      expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
+      expect(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Tico' })).toBeTruthy();
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));
@@ -688,7 +689,6 @@ describe('the Agent bar @4857', () => {
     await act(async () => {});
     expect(document.documentElement.dataset.layout).toBe('cards');
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    expect(document.querySelector('.tabbar button[aria-label="QA Owner"]')?.getAttribute('aria-current')).toBeNull();
   });
 
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
@@ -698,14 +698,14 @@ describe('the Agent bar @4857', () => {
     owners.finance = { bot: 'bot:qa' };
     localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: true } }));
     const router = show('/tasks/eng');
-    const lip = () => document.querySelector('.tabbar button[aria-label="QA Owner"]')!;
-    await waitFor(() => expect(lip().getAttribute('aria-current')).toBe('true'));
+    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await waitFor(() => expect(card()).toBe('chat'));
     act(() => void router.navigate({ to: '/company/finance' as never }));
     await screen.findByRole('heading', { name: 'Finance' });
-    await waitFor(() => expect(lip().getAttribute('aria-current')).toBeNull());
+    await waitFor(() => expect(card()).toBe('none'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never }));
     await screen.findByRole('heading', { name: 'Board' });
-    await waitFor(() => expect(lip().getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(card()).toBe('chat'));
   });
 
   it("on a phone sets the card again moving from one pipeline's board to another's, one page in the fold @4857-S3", async () => {
@@ -715,15 +715,15 @@ describe('the Agent bar @4857', () => {
     localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
     const router = show('/tasks/eng');
     const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
-    // the menu up over the page, by way of Tico: the fold stays as it was
+    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await waitFor(() => expect(card()).toBe('chat'));
+    // ≡ up over Tico's card: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Page'));
     fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'ops' } as never }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(card()).toBe('chat'));
   });
 
   it('on a phone sets the card again when only the search of the address changes @4857-S3', async () => {
@@ -733,15 +733,15 @@ describe('the Agent bar @4857', () => {
     localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
     const router = show('/tasks/eng');
     const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
-    // the menu up over the page, by way of Tico: the fold stays as it was
+    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await waitFor(() => expect(card()).toBe('chat'));
+    // ≡ up over Tico's card: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Page'));
     fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never, search: { view: 'list' } as never }));
     await waitFor(() => expect(router.state.location.searchStr).toContain('view=list'));
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(card()).toBe('chat'));
   });
 
   it('on a phone sets the card again on every page change, when both pages keep the same fold @4857-S3', async () => {
@@ -752,15 +752,15 @@ describe('the Agent bar @4857', () => {
     localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: false } }));
     const router = show('/tasks/eng');
     const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
-    // the menu up over the page, by way of Tico: the fold stays as it was
+    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await waitFor(() => expect(card()).toBe('chat'));
+    // ≡ up over Tico's card: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Page'));
     fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/company/finance' as never }));
     await screen.findByRole('heading', { name: 'Finance' });
-    await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(card()).toBe('chat'));
   });
 
 });

@@ -15,6 +15,9 @@ export function deskSlot(path: string): DeskSlot {
   return WIDE.has(top) ? 'wide' : 'panel';
 }
 
+/** The Inbox as the desk's mode: its deck in Tico's place. */
+export const isInbox = (path: string): boolean => path.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean)[0] === 'inbox';
+
 /** A teammate the thread pings, by their tasks from it: one waits on you, one is open (being worked on), or all done. */
 export type Ping = 'ask' | 'work' | 'done';
 const RANK: Record<Ping, number> = { done: 0, work: 1, ask: 2 };

@@ -42,11 +42,12 @@ export interface FrameProps {
   pageKey?: string;
   /* a call's chat, transcript and people */
   side?: ReactNode;
-  /* the menu's mark (the company's, with its Needs you mark) on the phone's Company icon; the open chat's face on the
-     phone's Agent icon */
-  marks?: { menu?: ReactNode; chat?: ReactNode };
-  /* on the phone: search, from the bar */
+  /* on the phone: what waits in the Inbox, on Tico's mark; the open chat's face, at the top of ≡ */
+  marks?: { inbox?: ReactNode; chat?: ReactNode };
+  /* on the phone: search, from the top of ≡ */
   onSearch?: () => void;
+  /* the Inbox is the page: on the phone the mark is its tray and its reply box the bar's */
+  inbox?: boolean;
   /* on a desktop: under Tico's Dot on its bar, what waits on you (tico/YourTurn) */
   turns?: ReactNode;
   /* the trail (Trail.tsx): on the ground over the sheets; a page's head reads it too (on a phone, only that) */
@@ -430,7 +431,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     // own page: their page at the back, their chat the card over it. An agent's opens on its chat (`chatFirst`); any
     // other's chat waits behind the Agent icon, so the page shows, unless the address asks for the chat.
     const tucked = p.arr === 'agent';
-    const bar = { faces: { company: p.marks?.menu, chat: p.marks?.chat }, onSearch: p.onSearch } as const;
+    const bar = { faces: { count: p.marks?.inbox, chat: p.marks?.chat }, onSearch: p.onSearch, inbox: p.inbox, onCloseChat: p.onCloseChat } as const;
     if (p.arr === 'agent' && p.widgets)
       return (
         <CardsContext value={cards}>
@@ -465,6 +466,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           labels={owner ? { chat: owner.name } : undefined}
           faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
           onSearch={p.onSearch}
+          inbox={p.inbox}
+          onCloseChat={owner ? undefined : p.onCloseChat}
         />
       </CardsContext>
     );

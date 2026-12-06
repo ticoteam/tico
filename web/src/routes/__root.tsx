@@ -1,6 +1,6 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
@@ -392,8 +392,9 @@ function App() {
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}
-          marks={{ menu: <CompanyMark />, chat: <ChatFace id={chatWho} /> }}
+          marks={{ inbox: <InboxCount />, chat: <ChatFace id={chatWho} /> }}
           onSearch={() => openSearch()}
+          inbox={at.path === '/inbox'}
           turns={<YourTurn />}
           titleBar={<AppTitleBar />}
           onCloseChat={callChat ? hideCallChat : closeChat}
@@ -753,28 +754,14 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
   );
 }
 
-/* The company's mark, and the Flow mark when something waits on you (For you's count): on the phone's Menu icon. */
-function CompanyMark() {
-  const { data: config } = useQuery(configQuery);
-  const flow = useForYouCount();
-  return (
-    <>
-      <span className="co-mark" aria-hidden="true">
-        {(config?.company_name || config?.app_name || '').slice(0, 1).toUpperCase()}
-      </span>
-      {flow ? (
-        <span className="lip-end">
-          <span className="dot flow" style={{ '--d': '12px' } as CSSProperties} role="img" aria-label="Waits on you">
-            <i />
-            <b />
-          </span>
-        </span>
-      ) : null}
-    </>
-  );
+/* What waits in the Inbox's main list ("99+" past the cap), on the phone's Tico mark: a count alone. */
+function InboxCount() {
+  const { data: me } = useQuery(meQuery);
+  const { data } = useQuery({ ...inboxCountQuery, enabled: usePageOpened() && !!me, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) });
+  return data ?? null;
 }
 
-/* The open chat's face on the phone's Agent icon: the agent or person it is with, else a chat's mark (a thread). */
+/* The open chat's face at the top of the phone's ≡: the agent or person it is with, else a chat's mark (a thread). */
 function ChatFace({ id }: { id: string | null | undefined }) {
   const who = useActor(id);
   return who ? <Avatar decorative kind={who.kind} name={who.name} initials={short(who.name)} hue={who.hue ?? 0} size={28} live={who.working} /> : <Icon name="message" />;

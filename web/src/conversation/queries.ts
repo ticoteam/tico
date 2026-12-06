@@ -488,6 +488,10 @@ export function withUnsent(rows: ChatMessage[], failed: ChatMessage[]): ChatMess
 const pendingRow = (key: readonly unknown[], id: string): ChatMessage | undefined =>
   unsent.get(hashKey(key))?.get(id) ?? queryClient.getQueryData<Timeline>(key)?.pages.flatMap((p) => p.messages).find((m) => m.id === id);
 
+/** Whether the send `tmp` (its `retry` id) to the timeline `id` failed and waits for Retry: sendMessage resolves null
+    both for that and for a send a company rule held. */
+export const sendFailed = (id: string, tmp: string, view?: TimelineView | null): boolean => unsent.get(hashKey(timelineKey(id, view)))?.get(tmp)?.pending === 'failed';
+
 export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   // a file goes as a thread message, which carries no `to` (the task's comment route has no upload yet): a message to
   // an agent's session takes none, whatever its box held

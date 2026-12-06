@@ -115,7 +115,6 @@ b{font-weight:var(--w-strong)}
 .nav-kids{display:grid;gap:1px;padding:1px 0 4px}
 .nav-kid{height:var(--ctl-sm);display:flex;align-items:center;padding:0 10px 0 36px;border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
 .tree{margin:8px 8px 0;padding:8px 0 12px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:1px}
-.tree-head{height:var(--ctl-sm);display:flex;align-items:center;justify-content:space-between;padding:0 2px 0 8px;font-size:var(--t-sm);color:var(--muted)}
 .tree-row,.tree-team{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px 0 8px;border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
 .tree-team{color:var(--ink-2);font-size:var(--t-sm);font-weight:var(--w-strong)}
 .tree-chev{width:var(--av-sm);display:grid;place-items:center;color:var(--faint)}
@@ -313,16 +312,12 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
 /* the task sheet: where it stands, its title, its pages. Nothing else sits above a page. */
 .dock{display:none}
-.tv-head{flex:none;position:relative;display:flex;flex-direction:column;padding:20px 60px 0 var(--pad-task)}
 .tv-where{display:flex;align-items:center;gap:5px;height:22px;font-size:var(--t-sm);color:var(--muted)}
 .tv-where>.ico{width:12px;height:12px;stroke-width:2;color:var(--faint)}
 .tv-where .av{margin-left:9px}
 .tv-where .row-age{margin-left:2px}
 .tv-where .pill{margin-left:4px}
-.tv-title{margin-top:8px;font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-title);line-height:var(--lh-title);font-feature-settings:var(--feat-text);letter-spacing:var(--track-title);white-space:normal;text-wrap:balance;max-width:620px}
 .tv-more{position:absolute;right:12px;top:14px}
-.tv-tabs{flex:none;display:flex;align-items:center;gap:8px;margin-top:10px;padding:0 12px 0 var(--pad-task)}
-.tv-tabs .docs{flex:1}
 .tv-expand{color:var(--faint)}
 
 /* A page is HTML its agent wrote. One that keeps its own look is paper lying in a well; one that takes Tico's colours
@@ -336,7 +331,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 /* no pages yet: the task is its title, where it stands and its chat */
 .tv.is-bare{grid-column:2/-1}
 .tv-col{flex:1;min-height:0;width:100%;max-width:var(--bare-w);margin:0 auto;display:flex;flex-direction:column}
-.tv.is-bare .tv-head{padding-left:16px;padding-right:16px}
 .tv.is-bare .tv-more{position:fixed;right:20px;top:22px}
 /* a short chat starts under the title and reads down from it */
 .tv.is-bare .chat-body{padding-top:14px}
@@ -421,11 +415,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
   /* a task on a phone: one column. Back and the place in the run, the title, where it stands, then one row of tabs.
      The answer is one slim row docked above the bar. */
-  .tv-head{padding:0 16px}
   .tv-more{right:4px;top:2px}
-  .tv-title{order:1;margin-top:2px;font-size:20px;line-height:1.2;max-width:none}
   .tv-where{order:2;margin-top:8px}
-  .tv-tabs{margin-top:2px;padding:0 0 0 16px}
   .tv-expand{display:none}
   .doc-tab{height:44px}
   .frame,.frame.is-inset:not(.is-themed){padding:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
@@ -440,7 +431,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .dock .an-why{margin-right:0;padding-right:6px}
   .dock .composer,.tv.is-bare .chat-foot .composer{background:var(--dock-field)}
   .tv.is-bare .tv-more{position:absolute;right:4px;top:2px}
-  .tv.is-bare .tv-head{padding:0 16px}
   .tv.is-bare .chat-body{border-top:1px solid var(--line);margin-top:12px}
 
   .slot{height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:18px;color:var(--muted);font-size:var(--t-xs);line-height:1}
@@ -464,7 +454,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 /* ---------- states by class, so a sheet or a test can hold one still: is-hover is-pressed is-focus is-disabled ---------- */
 /* Focus has three shapes. Something you press: a ring 2px off its edge. A row in a list: the ring inside its edge.
    Something you type in: the edge itself turns to ink. */
-.ib:focus-visible,.btn:focus-visible,.scope-pick:focus-visible,.li-pick:focus-visible,.li-flow:focus-visible,.pill:focus-visible,.switch:focus-visible,.check:focus-visible .check-box,.radio:focus-visible .radio-box,.seg button:focus-visible,.send:focus-visible,.file:focus-visible,.starter:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.ib:focus-visible,.btn:focus-visible,.scope-pick:focus-visible,.li-pick:focus-visible,.pill:focus-visible,.switch:focus-visible,.check:focus-visible .check-box,.radio:focus-visible .radio-box,.seg button:focus-visible,.send:focus-visible,.file:focus-visible,.starter:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
@@ -547,7 +537,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .search>span{display:grid}
 .search .ib{width:20px;height:20px;margin-right:-4px;border-radius:5px}
 .search .ib .ico{width:12px;height:12px;stroke-width:2}
-.search-pop{--surface:var(--raised);position:absolute;z-index:var(--z-overlay);top:calc(100% + 6px);right:0;width:384px;padding:6px;border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
 .sr{height:var(--row);display:grid;grid-template-columns:var(--av-sm) minmax(0,1fr) auto;column-gap:10px;align-items:center;padding:0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2)}
 .sr>span:nth-child(2){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sr mark{background:none;color:var(--ink);font-weight:var(--w-strong)}

@@ -2,7 +2,7 @@
 import './conversation.css';
 
 export { Conversation, SideHead, TicoDot, type ConversationProps } from './Conversation';
-export { Composer, type ComposerProps } from './Composer';
+export { Composer, readDraft, writeDraft, type ComposerProps } from './Composer';
 export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
 export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
@@ -14,7 +14,7 @@ export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine
 export { clock, dayKey, dayLabel, stamp } from './dates';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';
-export { activityQuery, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
+export { activityQuery, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendFailed, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
 export { tasksIn } from './tasksIn';
 export { windowOf, type StreamWindow } from './window';
 export { PageCard } from './Rich';

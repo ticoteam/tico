@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { useInboxAsker } from './asker';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
 
@@ -10,7 +11,19 @@ import type { Inbox, InboxItem } from './queries';
    screen stays the one the person was reading, past the pages loaded too; a page read after the order moved starts
    the list again (`reset`) with no card twice; the page says when it is still sorting by their rules, and when their
    rules are paused. The card itself is its own tests' (InboxCard.test.tsx). Fictional people only. */
-vi.mock('./InboxCard', () => ({ InboxCard: ({ item }: { item: InboxItem }) => <div data-testid="card">{item.title}</div> }));
+const chose = vi.hoisted(() => vi.fn());
+vi.mock('./InboxCard', () => ({
+  InboxCard: ({ item }: { item: InboxItem }) => (
+    <article className="ibx-card">
+      <div data-testid="card">{item.title}</div>
+      {['Tuesday', 'Thursday'].map((c) => (
+        <button key={c} type="button" className="askcard-choice" onClick={() => chose(item.title, c)}>
+          {c}
+        </button>
+      ))}
+    </article>
+  ),
+}));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 vi.mock('./RulesSheet', () => ({ RulesSheet: () => null }));
 
@@ -110,5 +123,87 @@ describe('the Inbox page', () => {
     draw();
     expect(await screen.findByText(/Your Rules are paused/)).toBeTruthy();
     expect(screen.queryByText('Sorting by your rules')).toBeNull();
+  });
+
+  it('reads a lane from its pill, answers the card on screen with 1 and 2, and names its asker for the Team column', async () => {
+    answer = page([{ ...item(1, 0.5), sender: 'bot:builder' }, item(2, 0.4)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    expect(renderHook(() => useInboxAsker()).result.current).toBe('bot:builder');
+    fireEvent.keyDown(window, { key: '2' });
+    expect(chose).toHaveBeenCalledWith('Thread 1', 'Thursday');
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    const threads = screen.getByRole('button', { name: /^Threads/ });
+    expect(threads.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(threads);
+    expect(threads.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u instanceof Request ? u.url : u).includes('lane=threads'))).toBe(true));
+    cleanup();
+    expect(renderHook(() => useInboxAsker()).result.current).toBeNull();
+  });
+
+  it('opens as the deck; List is one click away, and a row opens the deck on it', async () => {
+    localStorage.clear();
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    expect(screen.queryByTestId('card')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Thread 2/ }));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    localStorage.clear();
+  });
+
+  it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {
+    chose.mockClear();
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    await screen.findByTestId('card');
+    const main = document.querySelector('main.ibx')!;
+    main.setAttribute('inert', '');
+    fireEvent.keyDown(window, { key: '1' });
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(chose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('card').textContent).toBe('Thread 1');
+    main.removeAttribute('inert');
+    fireEvent.keyDown(window, { key: '1' });
+    fireEvent.keyDown(window, { key: '1', repeat: true });
+    expect(chose).toHaveBeenCalledOnce();
+  });
+
+  it('the pills count every lane though one lane is read; the deck counts the lane read', async () => {
+    const lanes = { tasks: 4, threads: 2, mail: 0 };
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
+      const body =
+        lane === 'threads'
+          ? page([item(1, 0.5), item(2, 0.4)], { lane: 'threads', counts: { main: 2, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 2, mail: 0 } } })
+          : page([item(1, 0.5), item(2, 0.4)], { counts: { main: 6, hidden: 0, snoozed: 0, capped: false, lanes } });
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    draw();
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^All/ }).textContent).toContain('6'));
+    expect(screen.getByRole('button', { name: /^Tasks/ }).textContent).toContain('4');
+  });
+
+  it('counts read from every lane (Hidden, the other pills) say 99+ as that read is capped, though the lane read is not', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
+      const body =
+        lane === 'threads'
+          ? page([item(1, 0.5)], { lane: 'threads', counts: { main: 1, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 1, mail: 0 } } })
+          : page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 0, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    draw();
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Hidden/ }).textContent).toBe('Hidden 99+'));
+    expect(screen.getByRole('button', { name: /^Tasks/ }).querySelector('.count')?.getAttribute('aria-label')).toBe('99+');
   });
 });

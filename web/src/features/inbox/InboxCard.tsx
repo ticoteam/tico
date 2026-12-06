@@ -1,8 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
-import { letterQuery, replyMail, senderName } from '@/features/threads/routing';
+import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -54,18 +53,18 @@ function TaskBody({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Threads item: the thread itself, read and written in place. The Inbox marks it read only when the person says so
-    (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
+/** A Threads item: the thread itself, read in place; the box under the deck writes in it. The Inbox marks it read only
+    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
 function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
-      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads />
+      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} />
     </div>
   );
 }
 
-/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone), and a reply box. */
+/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone); the box under the deck replies. */
 function MailBody({ item }: { item: InboxItem }) {
   const box = item.mailbox ?? '';
   const id = item.mail_thread_id ?? '';
@@ -90,27 +89,7 @@ function MailBody({ item }: { item: InboxItem }) {
           </article>
         ))
       )}
-      {box && id && <MailReply box={box} thread={id} />}
     </div>
-  );
-}
-
-function MailReply({ box, thread }: { box: string; thread: string }) {
-  const [text, setText] = useState('');
-  return (
-    <form
-      className="ibx-reply"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!text.trim()) return;
-        void replyMail(box, thread, text.trim()).then(() => setText(''));
-      }}
-    >
-      <textarea aria-label="Reply" placeholder="Reply…" value={text} onChange={(e) => setText(e.target.value)} rows={2} />
-      <Button type="submit" variant="primary" disabled={!text.trim()}>
-        Send
-      </Button>
-    </form>
   );
 }
 
