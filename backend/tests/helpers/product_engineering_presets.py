@@ -1,6 +1,7 @@
 """The software presets' setup for tests: the setup answers, the role bots in their seats, and the Product and
 Engineering pair a company set up before 0.6 has (`legacy_pair`)."""
 
+import importlib
 import json
 
 from backend import bot_settings as BS
@@ -10,6 +11,8 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 
 ANA = X.ANA
+# The texts the presets shipped with before, kept by the migration that moves a company's unedited ones on.
+WORDING = importlib.import_module("backend.migrations.20261206083042_pipeline_preset_wording_and_qa")
 PPM, EPM = "product-manager", "engineering-manager"
 ROLE_BOTS = {
     PPM: "product-manager",
@@ -89,8 +92,8 @@ def legacy_review_stages(c, record):
     return record
 
 
-MERGE_PURPOSE = PS._MERGE_PURPOSE
-RELEASE_PURPOSE_BEFORE = PS.EARLIER["engineering-release/purpose"][-1]
+MERGE_PURPOSE = WORDING.MERGE_PURPOSE
+RELEASE_PURPOSE_BEFORE = WORDING.RELEASE_PURPOSE_BEFORE_MERGE_IN
 
 
 def _as_before(c, key, record):
@@ -99,7 +102,7 @@ def _as_before(c, key, record):
     stages = record["stages"]
     if key == "engineering":
         qa = next(s for s in stages if s["id"] == PS.QA_STAGE)
-        qa["purpose"] = PS._QA_PURPOSE_PERSON
+        qa["purpose"] = WORDING.QA_PURPOSE_PERSON
         page = next(r for r in qa["requirements"] if r["kind"] == "page")
         page.update(who_oks="people_only", person_id=S.ok_person(c, record["manager_id"]))
         release = next(s for s in stages if s["id"] == "engineering-release")
@@ -114,7 +117,7 @@ def _as_before(c, key, record):
         stages.insert(stages.index(release), merge)
         return legacy_review_stages(c, record)
     ideas = next(s for s in stages if s["id"] == PS.IDEAS_STAGE)
-    ideas.update(by_hand=False, purpose=PS._IDEAS_PURPOSE_ON_ROOM)
+    ideas.update(by_hand=False, purpose=WORDING.IDEAS_PURPOSE_ON_ROOM)
     approval = next(s for s in stages if s["id"] == PS.SPEC_OK_STAGE)
     spec = next(s for s in stages if s["id"] == "product-spec")
     spec["requirements"] = approval["requirements"]

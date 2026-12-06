@@ -27,6 +27,7 @@ from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.product_engineering_presets import (
     EPM,
     PPM,
+    WORDING,
     _answers,
     _role_bot,
     _seat,
@@ -144,7 +145,7 @@ def test_approval_is_the_only_stage_a_person_signs_and_qa_and_release_are_nobody
     stages = {s["name"]: s for s in (*product["stages"], *engineering["stages"])}
     spec = [(R.document_of(r), r["who_oks"]) for r in stages["Spec"]["requirements"]]
     assert spec == [("Spec", "none")], "the decision model checks it first, and no person signs it there"
-    qa = {PS.requirement_key(r): r for r in stages["QA"]["requirements"]}
+    qa = {WORDING.requirement_key(r): r for r in stages["QA"]["requirements"]}
     assert (qa["page"]["who_oks"], R.document_of(qa["page"]), qa["page"]["person_id"]) == ("none", "QA report", None)
     assert "item:github.checks_pass" in qa
     release = stages["Release"]
@@ -280,10 +281,11 @@ def test_a_company_with_the_old_pair_keeps_its_stages_and_requirements(c):
     assert (PS.read(c, "product"), PS.read(c, "engineering")) == before
 
 
-def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start_but_qas_unedited_lines(c):
+def test_tico_teams_own_product_and_engineering_change_in_nothing_but_qas_unedited_lines_on_the_upgrade(c):
     """Tico Team's Product (v21) and Engineering (v22) as they ran on Nov 26, its people and bots made synthetic: the
-    model this preset follows, never its target. Task #6060 changed QA's goal and bar (the reviews that ran, Dec 3):
-    those two unedited lines follow the preset, one version up, and nothing else changes."""
+    model this preset follows, never its target. A start changes nothing. Task #6060 changed QA's goal and bar (the
+    reviews that ran, Dec 3): the upgrade's migration moves those two unedited lines to the preset, one version up, and
+    nothing else changes."""
     _team(c)
     X.bot(c, "builder-2")
     _answers(c, software="yes")
@@ -295,6 +297,8 @@ def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start_but
     before = PS.read(c, "product"), PS.read(c, "engineering")
     assert (before[0]["settings_version"], before[1]["settings_version"]) == (21, 22)
     assert _made(c) == []
+    assert (PS.read(c, "product"), PS.read(c, "engineering")) == before
+    WORDING.up(c)
     after = PS.read(c, "product"), PS.read(c, "engineering")
     assert after[0] == before[0]
     qa = next(s for s in after[1]["stages"] if s["id"] == PS.QA_STAGE)

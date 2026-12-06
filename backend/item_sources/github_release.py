@@ -333,7 +333,7 @@ def _signed_where_it_was(conn: "sqlite3.Connection", task_id: str, earlier: list
     person's `ok` (or push past) on a people-only requirement since withdrawn from an earlier stage, in that stage's
     newest visit. An
     Engineering pipeline made before QA had a stage of its own had the page a person OKs on Fixes 2
-    (pipeline_settings._add_qa moves it), and a task past Fixes 2 when it moved keeps that OK for its release."""
+    (backend/migrations/20261206083042_pipeline_preset_wording_and_qa.py moves it), and a task past Fixes 2 when it moved keeps that OK for its release."""
     from .. import task_engine as E
     from .. import task_requirements as R
 
