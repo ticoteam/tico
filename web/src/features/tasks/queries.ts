@@ -335,7 +335,8 @@ export function useThreadTasks(thread: string | null, me: string | undefined, en
   const q = threadTasksQuery(thread ?? 'main', me);
   const read = useQuery({ ...q, enabled: enabled && !!thread && !!me });
   const on = enabled && !!thread && !!me;
-  useFollow(on && me ? { party: me } : null, [q.queryKey]);
+  // the feed: every thread's read (the follow outlives a switch of thread)
+  useFollow(on && me ? { party: me } : null, [['tasks', 'thread']]);
   useTaskChanges(on, (batch) => {
     const held = new Set((queryClient.getQueryData<TaskPage | null>(q.queryKey)?.tasks ?? []).map((t) => t.id));
     if (me && movesThread(batch, held, me)) void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true });

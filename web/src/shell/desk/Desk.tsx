@@ -80,7 +80,7 @@ export function Desk(p: DeskProps) {
 
   const home = () => {
     if (!parked) return;
-    if (center === 'agent' || center === 'wide') void navigate({ to: '/', search: center === 'wide' && p.chatKey ? { chat: p.chatKey } : {} } as never);
+    if (center === 'agent' || center === 'wide') void navigate({ to: '/' });
     else p.onCloseChat?.();
   };
   // a panel's ×: the chat beside it stays
@@ -166,7 +166,8 @@ export function Desk(p: DeskProps) {
                 </div>
                 {centerNode ? (
                   <div className="desk-card" key={center === 'chat' ? `chat:${p.chatKey ?? ''}` : center}>
-                    <SheetContext value={sheet(center === 'chat' || center === 'agent' ? 'chat' : 'page', home)}>{centerNode}</SheetContext>
+                    {/* a wide page's × puts it away keeping the chat it was opened from; a chat's, Tico back */}
+                    <SheetContext value={sheet(center === 'chat' || center === 'agent' ? 'chat' : 'page', center === 'wide' ? closePanel : home)}>{centerNode}</SheetContext>
                   </div>
                 ) : null}
               </div>
@@ -254,8 +255,7 @@ export function DeskStrip({ can = () => true, counts: c = {}, onHelp }: DeskStri
             onClick={(e) => {
               if (!on || !desk || e.metaKey || e.ctrlKey || e.shiftKey) return;
               e.preventDefault();
-              if (deskSlot(path) === 'wide') desk.home();
-              else desk.closePage();
+              desk.closePage();
             }}
           >
             <Icon name={r.icon} />

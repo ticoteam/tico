@@ -12,7 +12,7 @@ import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/rou
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
 import { passing, useReadFault } from '@/live';
-import { publishShownThread } from '@/prefs';
+import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
@@ -125,7 +125,8 @@ export function TicoSheet() {
   const list = threads.data ?? [];
   const pick = shownThread(threads.data, open);
   // Tasks' This thread and the Team column's lights follow the thread shown here (prefs/shown.ts)
-  useEffect(() => publishShownThread(pick), [pick]);
+  useEffect(() => publishShownThread(open, pick), [open, pick]);
+  useEffect(() => clearShownThread, []);
   const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
   const chatId = pick === NEW ? null : (pick ?? room.data);
   const onMain = pick === null;

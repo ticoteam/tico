@@ -479,11 +479,21 @@ describe('the root', () => {
     await screen.findByRole('navigation', { name: 'Main' });
     await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('wide'));
     expect(screen.queryByText('a teammate chat')).toBeNull();
-    // the page's way out (its ×, Cmd+J): back to the chat it came from, not past it
-    fireEvent.keyDown(document, { key: 'j', metaKey: true });
+    // the page put away (its ×, its icon in the strip again): back to the chat it came from, not past it
+    const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
+    expect(tasks.getAttribute('aria-current')).toBe('page');
+    fireEvent.click(tasks);
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
     expect(router.state.location.search).toEqual({ chat: 'bot:qa' });
     expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    // Cmd+J from the page is Tico's box, whatever the address kept
+    cleanup();
+    const again = show('/tasks/eng?chat=bot:qa');
+    await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('wide'));
+    fireEvent.keyDown(document, { key: 'j', metaKey: true });
+    await waitFor(() => expect(again.state.location.pathname).toBe('/'));
+    expect(again.state.location.search).toEqual({});
+    await waitFor(() => expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false));
   });
 
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the

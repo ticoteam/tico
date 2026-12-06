@@ -92,7 +92,8 @@ button.desk-mate.is-team{cursor:pointer}
   .desk-team-head>b,.desk-team-head>.grow,.desk-name{display:none}
   .desk-org{padding:0 var(--s-1) var(--s-3)}
   .desk-mate{justify-content:center;padding:0}
-  .desk-more{display:none}
+  /* over the face's corner, still in reach of the keys (shown on hover and focus, as above) */
+  .desk-more{width:var(--s-5);height:var(--s-5)}
   /* over the chat alone: the Team column (52px) stays in view and in reach, wherever it stands */
   .desk-panel{position:absolute;top:0;bottom:0;right:calc(var(--tuck-edge) + 2 * var(--gap-pane) + 52px);z-index:var(--z-stick);background:var(--ground);box-shadow:var(--lift-3);border-radius:var(--r-pane)}
   .desk-team-place[data-first]~.desk-panel{right:calc(var(--tuck-edge) + var(--gap-pane))}
