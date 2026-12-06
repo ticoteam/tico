@@ -975,7 +975,6 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
     ts = _h().now()
-    _settled(conn, rule_id, "accept", person)
     if rule["suggests"]:
         params = dict(rule["then_params"])
         if params.pop("retire", None) is not None:
@@ -983,9 +982,11 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
         else:
             out = edit(conn, person, rule["suggests"], {**_fields(rule), "then_params": params})
         conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, rule_id))
+        _settled(conn, rule_id, "accept", person)
         return out
     _skip_checked(conn, _check(_fields(rule)), rule_id)  # a suggestion goes live only if it would save today
     conn.execute("UPDATE stage_rules SET status='active', updated_at=? WHERE id=?", (ts, rule_id))
+    _settled(conn, rule_id, "accept", person)
     out = get(conn, rule_id) or {}
     _logged(conn, person, rule, out)
     return out

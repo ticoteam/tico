@@ -23,6 +23,7 @@ task's own route would show it to, and a bot the viewer may not See or Read is n
 import hashlib
 import json
 import re
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -52,6 +53,8 @@ EXCERPT_CHARS = 280
 DIFF_CHARS = 4000
 SHOWN_ITEMS = 200  # items the graph returns: pending first, then the newest decided
 DECIDED_DAYS = 30  # decided items the graph keeps showing
+# The item Improve's own decide is writing: settle_native leaves it to decide, which writes it and its one event.
+_DECIDING: ContextVar[str | None] = ContextVar("improve_deciding", default=None)
 FILED_KEY = "improve.filed"  # registry_metadata: each scope's last task, {scope: {task_id, day}}
 COMPANY = "company"
 PIPELINE = "pipeline"
@@ -381,7 +384,7 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
         "items": items,
         "pending": sum(1 for i in items if i["status"] == "pending"),
         "applied": sum(1 for i in items if i["status"] == "applied"),
-        "can_decide": who.role in ("owner", "human") and getattr(who, "support", None) != "app",
+        "can_decide": _is_person(who),
     }
 
 
@@ -629,16 +632,20 @@ def propose(c: Any, auth: Any, who: Any, body: Propose) -> dict[str, Any]:
 # ----------------------------------------------------------------------------- deciding
 
 
-def _person(who: Any) -> None:
+def _is_person(who: Any) -> bool:
     """A person acting as themselves: never a bot, the Assistant or Agent Ops acting for them (`via`, `task_actor`, a
     run's lease), nor support's app access."""
-    if (
+    return not (
         who.role not in ("owner", "human")
         or getattr(who, "support", None) == "app"
         or getattr(who, "via", "")
         or getattr(who, "task_actor", "")
         or getattr(who, "attempt_id", "")
-    ):
+    )
+
+
+def _person(who: Any) -> None:
+    if not _is_person(who):
         raise Problem("forbidden", "A person decides on Improve, signed in as themselves", 403)
 
 
@@ -688,7 +695,7 @@ def _changed(what: str) -> Problem:
 
 
 def _may(c: Any, auth: Any, who: Any, sa: Any, item: dict[str, Any]) -> None:
-    """Who may dismiss: whoever may accept it."""
+    """Who may dismiss or undo: whoever may accept it."""
     target = item["change"].get("target") or item["native_id"]
     if item["object"] == "org_rule":
         rule = org_rules._get(c, target) if target else None
@@ -779,7 +786,9 @@ def _apply(
 
 
 def _undo(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item: dict[str, Any]) -> None:
-    """The inverse write, only when the target is still at the version Accept left it: 409 otherwise."""
+    """The inverse write, only when the target is still at the version Accept left it: 409 otherwise. Only whoever may
+    accept it undoes it (`_may`), checked before anything about the target is read."""
+    _may(c, auth, who, sa, item)
     obj, op, change, undo = item["object"], item["op"], item["change"], item["undo"]
     native, after = item["native_id"], item["after_version"]
     if undo.get("native"):
@@ -872,10 +881,13 @@ def settle_native(c: Any, obj: str, native_id: str, action: str, by: str) -> Non
     else:
         ops = ("add", "update", "retire")
     marks = ",".join("?" * len(ops))
+    deciding = _DECIDING.get()
     for (item_id,) in c.execute(
         f"SELECT id FROM improve_items WHERE status='pending' AND object=? AND native_id=? AND op IN ({marks})",
         (obj, native_id, *ops),
     ).fetchall():
+        if item_id == deciding:
+            continue
         c.execute(
             "UPDATE improve_items SET status=?, undo=?, decided_by=?, decided_at=? WHERE id=?",
             (status, _json({"native": True}), by, H.now(), item_id),
@@ -884,6 +896,14 @@ def settle_native(c: Any, obj: str, native_id: str, action: str, by: str) -> Non
 
 
 def decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body: Decide) -> dict[str, Any]:
+    token = _DECIDING.set(item_id)
+    try:
+        return _decide(c, auth, who, sa, docs, item_id, body)
+    finally:
+        _DECIDING.reset(token)
+
+
+def _decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body: Decide) -> dict[str, Any]:
     _person(who)
     item = _get(c, item_id)
     if body.do == "accept":

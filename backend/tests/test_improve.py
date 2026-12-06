@@ -573,3 +573,59 @@ def test_the_count_is_small_and_a_long_doc_diff_is_cut(api):
     assert get(api, "improve/count") == {"pending": 1}
     diff = get(api, "improve")["items"][0]["diff"]
     assert len(diff["before"]) < improve.DIFF_CHARS + 40 and len(diff["after"]) < improve.DIFF_CHARS + 40
+
+
+def test_only_whoever_may_accept_undoes_a_doc_add_retire_or_consider(api):
+    """N1: Undo checks the same rights as Accept before it reads the target: a plain member gets 403."""
+    setup(api)
+    task(api, "Company follow-up")
+    with api.app.state.store.transaction() as c:
+        doc = api.app.state.docs.insert(c, "human:ana", "Old guide", "Outdated.")["id"]
+    run_step(api)
+    made = propose(
+        api,
+        scope_task(api, "company"),
+        [
+            {"object": "doc", "op": "add", "title": "Write a guide", "change": {"title": "Guide", "body": "How."}},
+            {"object": "doc", "op": "retire", "title": "Archive the old guide", "target": doc},
+            consider("Hire a closer"),
+        ],
+    )
+    for item in made:
+        decide(api, item["id"], "accept")
+    for item in made:
+        decide(api, item["id"], "undo", token="cara-test", expected=403)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT archived FROM docs WHERE id=?", (doc,)).fetchone()[0] == 1
+        assert {r[0] for r in c.execute("SELECT status FROM improve_items")} == {"applied"}
+
+
+def test_improves_own_decision_on_a_rule_writes_one_event(api):
+    """N2: Accept or Dismiss through Improve settles the item once: settle_native leaves the item being decided."""
+    setup(api)
+    task(api, "Company follow-up")
+    run_step(api)
+    company = scope_task(api, "company")
+    accepted, dismissed = (
+        i["id"]
+        for i in propose(
+            api,
+            company,
+            [
+                {"object": "org_rule", "op": "add", "title": "Cite", "change": {"text": "Cite every number."}},
+                {"object": "org_rule", "op": "add", "title": "Sign", "change": {"text": "Sign every letter."}},
+            ],
+        )
+    )
+    decide(api, accepted, "accept")
+    decide(api, dismissed, "dismiss")
+    with api.app.state.store.read() as c:
+        events = c.execute(
+            "SELECT target, action FROM events WHERE action IN ('improve.accepted','improve.dismissed') ORDER BY id"
+        ).fetchall()
+        undo = c.execute("SELECT undo FROM improve_items WHERE id=?", (accepted,)).fetchone()[0]
+    assert sorted(tuple(e) for e in events) == sorted(
+        [(accepted, "improve.accepted"), (dismissed, "improve.dismissed")]
+    )
+    assert "native" not in undo  # Improve's own Accept keeps what its Undo needs
+    assert decide(api, accepted, "undo")["item"]["status"] == "undone"

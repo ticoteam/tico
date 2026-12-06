@@ -20,9 +20,9 @@ Run `tico improve propose --task <this task's id> --file <path>` once, with a JS
 - `op`: `add`, `update` or `retire`. A `consider` item says which in `change.kind`: `add_bot`, `retire_bot` or
   `edit_wiring`.
 - `title`: one short line a person reads on the chart. `why`: one or two sentences that point at the digest.
-- `source_refs`: the task ids (`task:<id>`) or event ids (`event:<id>`) the why rests on, copied from the digest.
+- `source_refs`: the task ids (`task:<id>`) the why rests on, copied from the digest. Anything else is dropped.
 - `target`: the rule, doc or bot id for an update or a retire, copied from the digest.
-- `change`: what to write. An `org_rule` add has `text` and `kind` (internal or external). A `stage_rule` add has
+- `change`: what to write. An `org_rule` add has `text` (it is added as an internal rule, a suggestion a person accepts). A `stage_rule` add has
   `name`, `pipeline_id`, `stages`, `event` and `then_do`. A `doc` add has `title` and `body`; a doc update has `body`.
   A `setting` has `field` and `value`.
 
