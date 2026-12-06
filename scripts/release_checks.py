@@ -312,7 +312,7 @@ TIMINGS = ROOT / 'scripts' / 'test-timings.json'
 
 # The rule for which test files run the release's own native binaries lives in pr_checks.py (NATIVE_TEST,
 # native_test_files) so the incremental planner, which CI checks out with pr_checks.py alone beside it, applies the
-# same rule. The release gate gives those files python shards 1-2 (NATIVE_SHARDS), the only python VMs that wait for
+# same rule. The release gate gives those files python shards 1-3 (NATIVE_SHARDS), the only python VMs that wait for
 # the native-linux build; the rest start at once.
 if __package__:
     from .pr_checks import NATIVE_TEST, TEST_IMPORT, native_test_files as _native_test_files
@@ -328,7 +328,8 @@ def native_test_files(names, root=None):
 
 
 # Release python shards 1..NATIVE_SHARDS hold the native test files (ci.yml: only those python VMs wait for binaries).
-NATIVE_SHARDS = 2
+# Three: on two, the native files' tests took 378 s on v0.6.460's slowest shard after its wait for the binaries.
+NATIVE_SHARDS = 3
 
 
 def test_file_counts(selection=RELEASE_SELECTION, env=None, root=None):

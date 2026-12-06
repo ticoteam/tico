@@ -517,10 +517,14 @@ def plan_json(plan):
     return json.dumps(plan, separators=(",", ":"), sort_keys=True)
 
 
-# The full validation's python VMs (about 39,000 one-worker seconds of tests on v0.6.457, run 47447090976): shards 1-2
-# hold the native files (about 720 s each); the other 42 about 890 s each, about 4 minutes of tests with about a minute
-# of setup on top, so each ends about when the product part does. With 36, balanced, the slowest ran about 6.5 minutes.
-FULL_PYTHON_SHARDS = 44
+# The full validation's python VMs (about 37,700 one-worker seconds of tests on v0.6.460, run 47624597567). With 44
+# shards (2 native) the shards' tests took 185-378 s and the slowest VM ended 8 minutes in, 3 after the product part.
+# Shards 1-FULL_NATIVE_SHARDS hold the native files (about 480 s each), and the other 61 about 590 s each: about 2.5
+# minutes of tests with a minute and a half of setup, so the slowest ends about when the product part does.
+FULL_PYTHON_SHARDS = 64
+# The python shards that wait for the release's Linux binaries: release_checks.NATIVE_SHARDS, which a test keeps equal
+# (CI checks this module out with only pr_checks.py beside it, so it cannot import release_checks).
+FULL_NATIVE_SHARDS = 3
 # The full validation's product part runs the journey, the Docker smoke checks and the isolation tests side by side,
 # and is the validation's longest part: it gets 8 vCPUs (the same two pytest workers).
 PRODUCT_RUNNER = "8cpu-linux-x64"
@@ -536,7 +540,7 @@ def full_matrix():
             "shard": f"{k}/{FULL_PYTHON_SHARDS}",
             "workers": "4",
             "runner": RUNNER,
-            **({} if k <= 2 else {"binaries": "no"}),
+            **({} if k <= FULL_NATIVE_SHARDS else {"binaries": "no"}),
         }
         for k in range(1, FULL_PYTHON_SHARDS + 1)
     ]

@@ -52,7 +52,18 @@ def repo_map():
 def mapped(monkeypatch, repo_map):
     """Selections on this checkout reuse one measured map; temporary trees build their own."""
     build = checks.DependencyMap
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: repo_map if root == ROOT else build(root))
+    monkeypatch.setattr(
+        checks, "DependencyMap", lambda root, workers=1: repo_map if root == ROOT else build(root, workers=workers)
+    )
+
+
+def fake_collection(monkeypatch, collected):
+    """prepare's collections, from `collected()`: collect() (the whole suite, for main or a schedule) gives it all, and
+    collect_files() (a pull request's or queue group's selected files) gives its counts for the files it is asked."""
+    monkeypatch.setattr(checks, "collect", collected)
+    monkeypatch.setattr(
+        checks, "collect_files", lambda files: Counter({f: n for f, n in collected().items() if f in files})
+    )
 
 
 def test_diff_facts_change_selects_its_tests(repo_map):
@@ -121,7 +132,7 @@ def test_a_plan_packs_by_the_seconds_the_last_green_queue_groups_measured_averag
     monkeypatch.setattr(checks, "selection", lambda *args, **kwargs: dict(picked))
     monkeypatch.setattr(checks, "changed_files", lambda *args, **kwargs: [])
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
-    monkeypatch.setattr(checks, "collect", lambda: Counter({a: 1, b: 1}))
+    fake_collection(monkeypatch, lambda: Counter({a: 1, b: 1}))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     for run, seconds in (("101", {a: 100.0, b: 10.0}), ("102", {a: 300.0, b: "text"}), ("103", {})):
         (tmp_path / "previous" / run).mkdir(parents=True)
@@ -142,33 +153,18 @@ def test_a_plan_packs_by_the_seconds_the_last_green_queue_groups_measured_averag
     assert all(step.get("continue-on-error") for step in (saved["Per-file seconds for the next plans"], upload))
 
 
-def test_the_cli_plan_collects_tests_beside_the_dependency_map_and_stops_a_collection_it_does_not_need(
-    tmp_path, monkeypatch
-):
-    """On a hosted runner the collection and the map take about a minute each, so the CLI's plan starts the collection
-    first and reads it after the selection. A plan that selects no Python test stops it rather than waiting."""
-    from scripts import release_checks
-
+def test_a_light_plan_collects_only_the_files_it_selected_after_a_map_built_in_workers(tmp_path, monkeypatch):
+    """The whole suite's collection held every plan back by about a minute; the test collection job runs it beside the
+    tests now. A pull request's or queue group's plan builds its map in MAP_WORKERS processes, then collects only what
+    it selected, and nothing for a selection with no Python test."""
     order = []
 
-    class Collection:
-        returncode = 0
-        killed = False
+    def whole_suite():
+        raise AssertionError("a light plan never collects the whole suite")
 
-        def communicate(self):
-            order.append("read")
-            return "backend/tests/test_a.py::test_one\nbackend/tests/test_a.py::test_two\n", ""
-
-        def kill(self):
-            self.killed = True
-
-        def wait(self):
-            order.append("stopped")
-
-    started = Collection()
-    monkeypatch.setattr(checks, "start_collect", lambda root=None: order.append("start") or started)
-    monkeypatch.setattr(release_checks, "validate_shard_coverage", lambda counts, selection, root: None)
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: order.append("map") or "graph")
+    monkeypatch.setattr(checks, "collect", whole_suite)
+    monkeypatch.setattr(checks, "collect_files", lambda files: order.append(("collect", files)) or Counter(files))
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: order.append(("map", workers)) or "graph")
     monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else ["backend/x.py"])
     monkeypatch.setattr(checks, "script_changes", lambda base, head, changed, root=None: [])
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
@@ -176,19 +172,72 @@ def test_the_cli_plan_collects_tests_beside_the_dependency_map_and_stops_a_colle
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     picked = {"python": ["backend/tests/test_a.py"], "caddy": False, "conformance": False, "rust": []}
     monkeypatch.setattr(checks, "selection", lambda *args, **kwargs: {**picked, "contracts": False})
-    plan = checks.prepare("merge_group", "base", tmp_path / "plan.json", head="head", light=True, prefetch=True)
-    assert order == ["start", "map", "read"] and plan["python"] == ["backend/tests/test_a.py"]
-
+    for event in ("pull_request", "merge_group"):
+        order.clear()
+        monkeypatch.setattr(checks, "merge_parent", lambda base: base)
+        plan = checks.prepare(event, "base", tmp_path / "plan.json", head="head", light=True)
+        assert order == [("map", checks.MAP_WORKERS), ("collect", ["backend/tests/test_a.py"])]
+        assert plan["python"] == ["backend/tests/test_a.py"]
     order.clear()
     picked["python"] = []
-    checks.prepare("merge_group", "base", tmp_path / "plan.json", head="head", light=True, prefetch=True)
-    assert order == ["start", "map", "stopped"] and started.killed
-    # Without prefetch (and for a change that needs no map) nothing starts early.
-    order.clear()
-    monkeypatch.setattr(checks, "collect", lambda: Counter({"backend/tests/test_a.py": 1}))
-    picked["python"] = ["backend/tests/test_a.py"]
     checks.prepare("merge_group", "base", tmp_path / "plan.json", head="head", light=True)
-    assert order == ["map"]
+    assert order == [("map", checks.MAP_WORKERS)]
+
+
+def test_collect_files_collects_by_path_and_a_selection_of_slow_tests_alone_is_empty_not_an_error(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -m 'not slow'\nmarkers =\n    slow: slow\n")
+    (tmp_path / "test_fast.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
+    (tmp_path / "test_slow.py").write_text("import pytest\npytestmark = pytest.mark.slow\ndef test_one(): pass\n")
+    (tmp_path / "test_broken.py").write_text("import gone_module\ndef test_one(): pass\n")
+    assert checks.collect_files(["test_fast.py", "test_slow.py"], root=tmp_path) == Counter({"test_fast.py": 2})
+    assert checks.collect_files(["test_slow.py"], root=tmp_path) == Counter()
+    with pytest.raises(RuntimeError, match="gone_module"):
+        checks.collect_files(["test_fast.py", "test_broken.py"], root=tmp_path)
+
+
+def test_the_map_built_in_forked_workers_is_the_map_built_in_one_process(tmp_path):
+    """The plan's map is built in MAP_WORKERS processes, each scanning a share of the files; merged, it must be exactly
+    the one-process map (every edge, fixture, name and command), or a selection would differ by where it was planned."""
+    if "fork" not in __import__("multiprocessing").get_all_start_methods():
+        pytest.skip("no fork on this platform: the plan builds its map in one process here")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "conftest.py").write_text(
+        "import pytest\n@pytest.fixture\ndef engine():\n    from pkg import mod0\n    return mod0\n"
+    )
+    for i in range(60):
+        (tmp_path / "pkg" / f"mod{i}.py").write_text(f"from pkg import mod{(i + 1) % 60}\nDATA = 'docs/page{i}.md'\n")
+        (tmp_path / "tests" / f"test_mod{i}.py").write_text(
+            f"from pathlib import Path\nfrom pkg import mod{i}\n"
+            f"def test_x(engine): Path('docs/page{i}.md').read_text()\n"
+        )
+        (tmp_path / "docs").mkdir(exist_ok=True)
+        (tmp_path / "docs" / f"page{i}.md").write_text("text\n")
+    (tmp_path / "run.sh").write_text("#!/bin/sh\npython -m pkg.mod3 docs/page4.md\n")
+    (tmp_path / "broken.py").write_text("def (:\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    # In a process of its own: a test worker runs threads, and forking one is a warning, which this suite makes an error.
+    compare = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from scripts import pr_checks as checks\n"
+        "checks.MAP_MIN_FILES = 10\n"
+        "root = Path(sys.argv[1])\n"
+        "one, forked = checks.DependencyMap(root), checks.DependencyMap(root, workers=3)\n"
+        "scratch = {'values', 'consts'}  # one file's scan state, read only while that file is scanned\n"
+        "names = [n for n in vars(one) if not n.startswith('_') and n not in scratch]\n"
+        "assert [n for n in names if getattr(forked, n) != getattr(one, n)] == [], 'the maps differ'\n"
+        "assert forked.unparsed == {'broken.py'} and forked.runs['tests/test_mod7.py']\n"
+        "assert forked.affected(['pkg/mod5.py']) == one.affected(['pkg/mod5.py'])\n"
+        "print(len(names), 'attributes equal')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-W", "error", "-c", compare, str(tmp_path)], cwd=ROOT, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "attributes equal" in result.stdout
 
 
 def test_plan_keeps_full_collection_on_main_and_conftest_and_never_runs_bare_pytest(tmp_path, monkeypatch, mapped):
@@ -201,7 +250,7 @@ def test_plan_keeps_full_collection_on_main_and_conftest_and_never_runs_bare_pyt
         "backend/tests/test_system_routines.py": 1,
         "backend/tests/test_scheduler.py": 1,
     }
-    monkeypatch.setattr(checks, "collect", lambda: Counter(files))
+    fake_collection(monkeypatch, lambda: Counter(files))
     imaged = []
     monkeypatch.setattr(checks, "image_checks", lambda changed: imaged.append(changed))
     monkeypatch.setattr(
@@ -287,7 +336,7 @@ def test_contract_job_survives_default_deselection_and_runs_slow_tests_in_parall
     }
     monkeypatch.setattr(checks, "selection", lambda *a, **kw: dict(picked))
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
-    monkeypatch.setattr(checks, "collect", lambda: Counter({checks.CONTRACT_TESTS[0]: 1}))
+    fake_collection(monkeypatch, lambda: Counter({checks.CONTRACT_TESTS[0]: 1}))
     target = tmp_path / "plan.json"
     plan = checks.prepare("pull_request", "base", target)
     jobs = plan["matrix"]["include"]
@@ -298,7 +347,7 @@ def test_contract_job_survives_default_deselection_and_runs_slow_tests_in_parall
         {"suite": "contracts", "files": list(checks.CONTRACT_TESTS), "history": True},
     ]
     # Even a plan with no default tests must retain the contracts job.
-    monkeypatch.setattr(checks, "collect", Counter)
+    fake_collection(monkeypatch, Counter)
     assert checks.prepare("pull_request", "base", target)["matrix"]["include"] == [jobs[1]]
     for name in checks.CONTRACT_TESTS:
         source(tmp_path, name, "")
@@ -349,7 +398,7 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
             assert plan["rust"] == crates and plan["conformance"], (changed, event)
     for changed in (["backend/harness_actions.py"], ["backend/task_engine.py"], ["web/src/main.tsx"], []):
         assert checks.selection(changed)["rust"] == [] and checks.selection(changed, "push")["rust"] == []
-    monkeypatch.setattr(checks, "collect", lambda: Counter({"backend/tests/test_task_engine.py": 1}))
+    fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 1}))
     monkeypatch.setattr(
         checks,
         "changed_files",
@@ -567,7 +616,7 @@ def test_a_content_change_turns_on_the_slow_sweep_that_reads_it_on_a_pull_reques
 def test_the_contracts_job_carries_a_sweeps_environment_and_an_unswept_change_keeps_todays_job(tmp_path, monkeypatch):
     picked = {"python": [], "caddy": True, "conformance": False, "rust": [], "contracts": True}
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
-    monkeypatch.setattr(checks, "collect", Counter)
+    fake_collection(monkeypatch, Counter)
     target = tmp_path / "plan.json"
     for sweeps, job in (
         ([], {"suite": "contracts", "files": list(checks.CONTRACT_TESTS), "history": True}),
@@ -616,7 +665,7 @@ def test_docs_plan_has_an_explicit_no_test_job_and_never_calls_pytest(tmp_path, 
         "changed_files",
         lambda _, head="HEAD", only=None: [] if only else ["docs/images/removed.png", "README.md"],
     )
-    monkeypatch.setattr(checks, "collect", lambda: pytest.fail("docs must not collect tests"))
+    fake_collection(monkeypatch, lambda: pytest.fail("docs must not collect tests"))
     target = tmp_path / "plan.json"
     plan = checks.prepare("pull_request", "base", target)
     assert plan["python"] == [] and not plan["caddy"]
@@ -1004,17 +1053,18 @@ def test_groups_are_sized_to_the_job_target():
     assert checks.job_count(2 * per_python, "python") == 2
     assert checks.job_count(10**9, "python") == checks.MAX_JOBS
     # The recorded suite (Nov 9: about 25,800 one-worker seconds in 1,050 files) splits into VMs of about
-    # TICO_CI_JOB_SECONDS each, setup included: 36 of them, under MAX_JOBS.
+    # TICO_CI_JOB_SECONDS each, setup included: 72 of them, under MAX_JOBS.
     suite = Counter({f"backend/tests/test_{i}.py": 1 for i in range(936)})
     split, loads = checks.groups(suite, {name: 25800 / 936 for name in suite})
     # Files are whole, so a VM can run one file past its target (a file's worth of about 30 s on each worker).
-    assert len(split) == checks.job_count(25800, "python") == 36
+    assert len(split) == checks.job_count(25800, "python") == math.ceil(25800 / per_python) == 72
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
     # A small selection still takes one VM.
     assert len(checks.groups(Counter({"a.py": 3}), {"a.py": 200})[0]) == 1
+    # Files about the suite's average size (30 one-worker seconds) pack exactly: 30 of them fill three VMs.
     counts = Counter({f"t{i}.py": 1 for i in range(30)})
-    split, loads = checks.groups(counts, {name: 100 for name in counts})
-    assert len(split) == checks.job_count(3000, "python")
+    split, loads = checks.groups(counts, {name: 30 for name in counts})
+    assert len(split) == checks.job_count(900, "python") == 3
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS
     assert sorted(sum(split, [])) == sorted(counts)
 
@@ -1049,7 +1099,7 @@ def test_a_pr_merge_ref_is_checked_against_current_main_not_the_older_event_base
     monkeypatch.setattr(checks, "selection", partial(checks.selection, root=tmp_path))
     # image_checks needs the Dockerfile of a real checkout; this temporary repo has none.
     monkeypatch.setattr(checks, "image_checks", lambda changed, root=None: None)
-    monkeypatch.setattr(checks, "collect", lambda: Counter({"scripts/tests/test_pr_checks.py": 1}))
+    fake_collection(monkeypatch, lambda: Counter({"scripts/tests/test_pr_checks.py": 1}))
     assert checks.merge_parent(stale) == main_tip
     plan = checks.prepare("pull_request", stale, tmp_path / "plan.json")
     assert plan["changed"] == ["app.py"]
@@ -1180,8 +1230,8 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             assert len(setup) == 1 and steps[setup[0]].get("id") == "python" and setup[0] < at[0], name
             install = [i for i, step in enumerate(steps) if "scripts/ci_install.sh" in str(step.get("run", ""))]
             assert install and at[0] < install[0], name
-    # plan, tests, static, web, formal, merge, caddy-linux
-    assert sum(venv in str(job) for job in pr["jobs"].values()) == 7
+    # plan, collection, tests, static, web-build, web-lint, formal, merge, caddy-linux
+    assert sum(venv in str(job) for job in pr["jobs"].values()) == 9
     for ident, uses, args, runner, lookup in warmed:
         assert runner in ("ubuntu-24.04", "macos-latest"), ident
         assert any((uses, args) == (r[1], r[2]) and runner == r[3] for r in restored), ident
@@ -1283,7 +1333,7 @@ def test_a_queue_group_diffs_the_same_files_its_pull_request_run_did_plus_the_ch
 
 def test_a_merge_group_plans_its_own_selection_and_never_runs_the_pull_request_gates(tmp_path, monkeypatch, mapped):
     files = {"backend/tests/test_task_engine.py": 2, "backend/tests/test_auth.py": 10}
-    monkeypatch.setattr(checks, "collect", lambda: Counter(files))
+    fake_collection(monkeypatch, lambda: Counter(files))
 
     def refuse(*args, **kwargs):
         raise AssertionError("a merge queue group is checked from its own base, not from a pull request's merge parent")
@@ -1329,15 +1379,24 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
         "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     )
-    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories", "desktop"):
+    gated = ("web-build", "web-lint", "web-tests", "formal", "rust-lint", "caddy-linux", "advisories", "desktop")
+    for name in ("tests", *gated):
         assert ready in jobs[name]["if"], name
+    # Every job but the tests starts a VM only when the plan sees a change it reads.
     for name, output in (
+        ("web-build", "web"),
+        ("web-lint", "web"),
+        ("formal", "formal"),
         ("rust-lint", "rust_lint"),
         ("advisories", "advisories"),
         ("desktop", "desktop"),
         ("caddy-linux", "caddy"),
     ):
         assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
+    assert "needs.plan.outputs.web_tests != 'none'" in jobs["web-tests"]["if"]
+    assert all(jobs[name]["needs"] == "plan" for name in gated)
+    for output in ("web", "web_tests", "web_shards", "formal"):
+        assert jobs["plan"]["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
     # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
     # checks job runs the same list on its head) run in the merge queue alone.
     for name in ("timings", "merge-checks", "release-owner"):
@@ -1347,8 +1406,11 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     assert queue_only == {"timings", "merge-checks", "release-owner"}
     assert set(jobs) == {
         "plan",
+        "collection",
         "static",
-        "web",
+        "web-build",
+        "web-lint",
+        "web-tests",
         "formal",
         "merge-checks",
         "tests",
@@ -1392,14 +1454,17 @@ def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_r
             assert "!github.event.pull_request.draft" in condition, f"{path.name}:{name}"
 
 
-def test_a_failed_suite_leg_cancels_its_run_and_checks_still_reports():
+def test_a_failed_suite_leg_cancels_its_queue_group_run_and_checks_still_reports():
+    """A queue group stops at its first failed leg, so the queue drops it at once. A pull request's legs all finish:
+    one run reports every failing leg, rather than one failure per push."""
     jobs = workflow_jobs()["jobs"]
     job = jobs["tests"]
     assert job["permissions"] == {"contents": "read", "actions": "write"}
     cancel = job["steps"][-1]
     # It names what failed first (every leg then ends "cancelled"), and the cancel is its last line.
     lines = cancel["run"].strip().splitlines()
-    assert cancel["if"] == "failure()" and lines[-1] == 'gh run cancel "$GITHUB_RUN_ID"'
+    assert cancel["if"] == "failure() && github.event_name == 'merge_group'"
+    assert lines[-1] == 'gh run cancel "$GITHUB_RUN_ID"'
     assert any(line.startswith('echo "::error title=') for line in lines)
     env = {k: v for k, v in cancel["env"].items() if k != "SUITE"}
     assert env == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
@@ -1470,14 +1535,27 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "tests": "failure"}) == 1
     assert exit_code({**passing, "caddy-linux": "cancelled"}) == 1
     assert exit_code({**passing, "plan": "skipped"}) == 0
-    # When the plan selected desktop, a skipped desktop job fails checks on same-repo runs (cannot skip green),
-    # while a fork PR still skips it.
+    # When the plan selected a job, its skip fails checks on same-repo runs (cannot skip green), while a fork PR still
+    # skips it. A plan that selected none skips it green.
     assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
-    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="false") == 0
-    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="true") == 1
-    assert exit_code({**passing, "desktop": "success"}, NEED_DESKTOP="true", SAME_REPO="true") == 0
-    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="false") == 0
-    assert "desktop" in workflow_jobs()["jobs"]["timings"]["needs"]
+    assert env["NEED_FORMAL"] == "${{ needs.plan.outputs.formal }}"
+    assert env["NEED_WEB"] == "${{ needs.plan.outputs.web }}"
+    assert (
+        env["NEED_WEB_TESTS"] == "${{ needs.plan.outputs.web_tests != '' && needs.plan.outputs.web_tests != 'none' }}"
+    )
+    for job, need in (
+        ("desktop", "NEED_DESKTOP"),
+        ("formal", "NEED_FORMAL"),
+        ("web-build", "NEED_WEB"),
+        ("web-lint", "NEED_WEB"),
+        ("web-tests", "NEED_WEB_TESTS"),
+    ):
+        assert exit_code({**passing, job: "skipped"}, **{need: "false"}) == 0, job
+        assert exit_code({**passing, job: "skipped"}, **{need: "true", "SAME_REPO": "true"}) == 1, job
+        assert exit_code({**passing, job: "success"}, **{need: "true", "SAME_REPO": "true"}) == 0, job
+        assert exit_code({**passing, job: "failure"}, **{need: "false"}) == 1, job
+        assert exit_code({**passing, job: "skipped"}, **{need: "true", "SAME_REPO": "false"}) == 0, job
+        assert job in workflow_jobs()["jobs"]["timings"]["needs"], job
     cancelled = gate_run({**passing, "tests": "cancelled"})
     assert cancelled.returncode == 1 and "::error::Failed: python-6: Run selected tests." in cancelled.stdout
 
@@ -1758,19 +1836,21 @@ TOP_BASELINES = re.compile(r"(?<![\w./-])baselines/")
 
 @pytest.mark.parametrize("seconds", [1, 959, 5000])
 def test_no_planned_python_vm_runs_past_the_target_however_small_the_selection(seconds):
-    # 959 one-worker seconds once folded into one VM planned at 390 s; a VM holds WORKERS x (target - setup) = 720 of
-    # them, so the selection takes two VMs of about 270 s, and a selection under one VM's work takes one.
+    # A VM holds WORKERS x (target - setup) one-worker seconds (360 at 150 s with 60 s of setup), so 959 seconds take
+    # three VMs, and a selection under one VM's work takes one.
+    per_vm = checks.WORKERS * (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"])
     counts = Counter({f"t{i}.py": 1 for i in range(seconds)})  # one-second files: the packing is exact
     split, loads = checks.groups(counts, {name: 1.0 for name in counts})
-    assert len(split) == checks.job_count(seconds, "python") == max(1, math.ceil(seconds / 720))
+    assert len(split) == checks.job_count(seconds, "python") == max(1, math.ceil(seconds / per_vm))
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS
     assert checks.overrun_warnings(loads, checks.SETUP_SECONDS["python"], checks.JOB_SECONDS, "Python") == []
 
 
 def test_a_vm_planned_past_the_target_gets_a_warning():
-    assert checks.overrun_warnings([720.0], checks.SETUP_SECONDS["python"], checks.JOB_SECONDS, "Python") == []
+    per_vm = checks.WORKERS * (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"])
+    assert checks.overrun_warnings([per_vm], checks.SETUP_SECONDS["python"], checks.JOB_SECONDS, "Python") == []
     lines = checks.overrun_warnings([960.0], checks.SETUP_SECONDS["python"], checks.JOB_SECONDS, "Python")
-    assert len(lines) == 1 and lines[0].startswith("::warning::A Python VM is planned for 390s")
+    assert len(lines) == 1 and lines[0].startswith("::warning::A Python VM is planned for 300s")
 
 
 def test_size_groups_plans_at_the_target_and_only_stretches_toward_an_explicit_cap():
@@ -1793,9 +1873,9 @@ def test_size_groups_plans_at_the_target_and_only_stretches_toward_an_explicit_c
 
 
 def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_the_ceiling():
-    """Every VM is planned at the target (330 s, setup included), queue groups too. The recorded full suite (about 25,800
-    one-worker seconds) takes about 36 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
-    assert checks.CEILING["merge_group"] == 30 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
+    """Every VM is planned at the target (150 s, setup included), queue groups too. The recorded full suite (about 25,800
+    one-worker seconds) takes about 72 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
+    assert checks.CEILING["merge_group"] == 40 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
     counts = Counter({f"backend/tests/test_{i}.py": 1 for i in range(930)})
     timings = {name: 25800 / 930 for name in counts}
     queue = checks.size_groups(
@@ -1805,15 +1885,132 @@ def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_t
         ceiling=checks.CEILING["merge_group"],
         cap=checks.QUEUE_MAX_JOB_SECONDS,
     )
-    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 36
+    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 72
     assert max(queue["loads"]) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
-    assert queue["tests"] == 36 + 1
-    # A small group stays at the usual target in one VM: 20 files of 90 s is one VM.
-    small = Counter({f"t{i}.py": 1 for i in range(20)})
+    assert queue["tests"] == 72 + 1
+    # A small group stays at the usual target in one VM: 10 files of 30 s is one VM.
+    small = Counter({f"t{i}.py": 1 for i in range(10)})
     sized = checks.size_groups(
         small, {n: 30 for n in small}, ceiling=checks.CEILING["merge_group"], cap=checks.QUEUE_MAX_JOB_SECONDS
     )
     assert sized["target"] == checks.JOB_SECONDS and len(sized["split"]) == 1
+
+
+def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_the_related_tests(tmp_path):
+    """web build and web lint read web/ and the v2 API document's sources; vitest reads web/ alone. A pull request runs
+    the tests related to the web sources it changed; a config, package, test setup or gone file, a change to the checks
+    themselves, a queue group and an unreadable diff run the whole suite."""
+    source(tmp_path, "backend/x_routes.py", "x = 1\n")
+    source(tmp_path, "backend/models_y.py", "from pydantic import BaseModel\nclass Y(BaseModel):\n    a: int\n")
+    source(tmp_path, "backend/declares.py", "@app.get('/x', **api_v2('x', 'x', 'x', 'x'))\ndef x(): pass\n")
+    source(tmp_path, "backend/engine.py", "def run(): pass\n")
+    source(tmp_path, "backend/tests/test_engine.py", "from pydantic import BaseModel\n")
+    source(tmp_path, "web/src/kit/Button.tsx", "export const B = 1;\n")
+    source(tmp_path, "web/src/kit/Button.test.tsx", "test('b', () => {});\n")
+    source(tmp_path, "web/src/test/setup.ts", "\n")
+    source(tmp_path, "web/vite.config.ts", "\n")
+
+    def web(changed, event="pull_request"):
+        plan = checks.web_plan(changed, event, root=tmp_path)
+        assert plan["shards"] == [f"{k}/{checks.WEB_TEST_SHARDS}" for k in range(1, checks.WEB_TEST_SHARDS + 1)]
+        return plan["build"], plan["tests"], plan["related"]
+
+    # Backend code the API document is not made from, its tests and docs start no web VM.
+    for changed in (["backend/engine.py"], ["backend/tests/test_engine.py"], ["docs/api.md"], ["runner-rs/src/a.rs"]):
+        assert web(changed) == (False, "none", []), changed
+    # What the API types come from builds and lints the app, and runs no vitest test: the tests import no API type.
+    for name in (
+        "backend/x_routes.py",
+        "backend/models_y.py",
+        "backend/declares.py",
+        "backend/openapi_v2.py",
+        "backend/api_schemas/tasks.py",
+        "backend/route_policy.py",
+        "backend/requirements-dev.txt",
+        "backend/gone_routes_module.py",
+    ):
+        assert web([name]) == (True, "none", []), name
+    assert web(["web/src/kit/Button.tsx", "web/src/kit/Button.test.tsx"]) == (
+        True,
+        "related",
+        ["src/kit/Button.tsx", "src/kit/Button.test.tsx"],
+    )
+    for changed in (
+        ["web/src/kit/Button.tsx", "web/vite.config.ts"],
+        ["web/src/test/setup.ts"],
+        ["web/package-lock.json"],
+        ["web/src/kit/Gone.tsx"],
+        ["web/src/kit/Button.tsx", checks.PR_WORKFLOW],
+        [checks.PR_WORKFLOW],
+        ["scripts/pr_checks.py"],
+        [],
+    ):
+        assert web(changed) == (True, "full", []), changed
+    assert web(["web/src/kit/Button.tsx"], "merge_group") == (True, "full", [])
+
+
+def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_the_whole_suite(tmp_path):
+    job = workflow_jobs()["jobs"]["web-tests"]
+    assert job["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.web_shards) }}"
+    step = next(step for step in job["steps"] if step.get("name") == "Web tests (vitest)")
+    (tmp_path / "web").mkdir()
+    (tmp_path / "ci-plan.json").write_text(json.dumps({"web": {"related": ["src/a b.tsx", "src/c.ts"]}}))
+    (tmp_path / "npx").write_text('#!/bin/sh\nprintf "%s|" "$@" > ../npx-args\n')
+    (tmp_path / "npx").chmod(0o755)
+    for mode, expected in (
+        ("related", "--no-install|vitest|related|--run|--passWithNoTests|--shard=2/6|src/a b.tsx|src/c.ts|"),
+        ("full", "--no-install|vitest|run|--shard=2/6|"),
+    ):
+        env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "MODE": mode, "SHARD": "2/6"}
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, check=True, capture_output=True)
+        assert (tmp_path / "npx-args").read_text() == expected, mode
+
+
+def test_the_formal_gate_runs_for_its_inputs_a_selection_reaching_a_traced_harness_and_the_checks_themselves():
+    # The local gate's rule, kept equal: scripts/check.sh skips the formal models outside it.
+    check_sh = (ROOT / "scripts" / "check.sh").read_text()
+    assert re.search(r"^formal_inputs='([^']*)'$", check_sh, re.M).group(1) == checks.FORMAL_INPUTS
+    for name in (
+        "formal/HeldWrites.tla",
+        "scripts/check_formal.py",
+        "web/src/data/held.ts",
+        "web/src/live/stream.trace.test.ts",
+        "web/src/features/calls/queries.ts",
+        "web/src/api/client.ts",
+        "backend/execution_claims.py",
+        "backend/modules/channels/calls/calls.py",
+        "backend/tests/helpers/formal_trace.py",
+        "runner-rs/src/keeper.rs",
+        "runner-rs/src/updater.rs",
+        "runner-rs/Cargo.lock",
+        checks.PR_WORKFLOW,
+        "scripts/pr_checks.py",
+    ):
+        assert checks.formal_check([name], []), name
+    for name in ("backend/task_engine.py", "web/src/features/inbox/InboxCard.tsx", "docs/api.md", "relay-rs/src/a.rs"):
+        assert not checks.formal_check([name], ["backend/tests/test_task_engine.py"]), name
+    # A change whose whole selection reaches a traced backend harness runs it, whatever narrowing keeps.
+    assert checks.formal_check(["backend/store.py"], ["backend/tests/test_formal_execution_trace.py"])
+    # The full suite (main) and an unreadable diff run it.
+    assert checks.formal_check(["backend/task_engine.py"], None) and checks.formal_check([], [])
+
+
+def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkeypatch, mapped):
+    fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
+    monkeypatch.setattr(checks, "image_checks", lambda changed: None)
+    monkeypatch.setattr(checks, "merge_parent", lambda base: base)
+    monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else changed)
+    monkeypatch.setattr(checks, "script_changes", lambda base, head, changed, root=None: [])
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    changed = ["web/src/data/held.ts"]
+    plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", head="HEAD", light=True)
+    written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert plan["web"]["related"] == ["src/data/held.ts"] and plan["formal"] is True
+    assert written["web"] == "true" and written["web_tests"] == "related" and written["formal"] == "true"
+    assert json.loads(written["web_shards"]) == plan["web"]["shards"]
+    assert json.loads((tmp_path / "plan.json").read_text())["web"]["related"] == ["src/data/held.ts"]
 
 
 def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_an_unreadable_diff(mapped):
@@ -1854,7 +2051,7 @@ def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_a
 def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_merge_commit_without_a_static_vm(
     tmp_path, monkeypatch, mapped
 ):
-    monkeypatch.setattr(checks, "collect", lambda: Counter({"backend/tests/test_task_engine.py": 2}))
+    fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(
         checks,
@@ -2058,7 +2255,7 @@ def branch(tmp_path, monkeypatch):
         return seen["narrow"](picked) if "narrow" in seen else picked
 
     monkeypatch.setattr(checks, "narrow", narrow)
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: "graph")
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: "graph")
     monkeypatch.setattr(
         checks, "collected", lambda files, root=None: seen.get("counts", Counter(dict.fromkeys(files, 1)))
     )
@@ -3128,14 +3325,14 @@ def test_the_queue_reaches_a_third_hop_only_for_the_named_hub_and_input(tmp_path
 
 def test_a_light_pull_request_plan_runs_at_most_four_python_vms_and_lists_what_it_left(tmp_path, monkeypatch):
     files = {f"backend/tests/test_{i:02}.py": 1 for i in range(40)}
-    monkeypatch.setattr(checks, "collect", lambda: Counter(files))
+    fake_collection(monkeypatch, lambda: Counter(files))
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else ["backend/x.py"])
     far = "backend/tests/test_far.py"
     # Ten minutes each; the depth drop has a time of its own.
     monkeypatch.setattr(checks, "committed_timings", lambda: dict.fromkeys(files, 600.0) | {far: 12.0})
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: "graph")
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: "graph")
     # The tier ranks by link kind as well as distance (#4093), so it is not the level: odd files are two levels away.
     levels = {name: 0 if name.endswith("_00.py") else 1 + int(name[-5:-3]) % 2 for name in files}
 
@@ -3230,11 +3427,11 @@ def test_a_light_plan_adds_the_smoke_set_only_when_it_drops_a_test_and_packs_wit
     smoke_tests = checks.smoke(ROOT)
     direct = [f"backend/tests/test_direct_{i:02}.py" for i in range(14)]
     collected = Counter(dict.fromkeys([*direct, *smoke_tests], 1))
-    monkeypatch.setattr(checks, "collect", lambda: collected)
+    fake_collection(monkeypatch, lambda: collected)
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else ["backend/x.py"])
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: "graph")
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: "graph")
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     size = {"n": 14}
@@ -3296,11 +3493,11 @@ def test_a_light_plan_packs_untimed_files_with_the_cap_estimate_and_keeps_the_sm
     smoke_tests = checks.smoke(ROOT)
     changed = [f"backend/tests/test_changed_{i:02}.py" for i in range(12)]
     collected = Counter(dict.fromkeys([*changed, *smoke_tests], 10))
-    monkeypatch.setattr(checks, "collect", lambda: collected)
+    fake_collection(monkeypatch, lambda: collected)
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else changed)
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: "graph")
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: "graph")
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
@@ -3333,13 +3530,13 @@ def test_no_planned_test_job_runs_past_the_target_for_a_full_or_narrowed_selecti
     """Every Python VM of a plan finishes within the target (JOB_SECONDS, setup included, one file's margin), for the
     recorded full suite and for a narrowed plan (NARROW), in pull request and merge queue runs."""
     files = [f"backend/tests/test_{i:03}.py" for i in range(930)]
-    monkeypatch.setattr(checks, "collect", lambda: Counter(dict.fromkeys(files, 1)))
+    fake_collection(monkeypatch, lambda: Counter(dict.fromkeys(files, 1)))
     monkeypatch.setattr(checks, "committed_timings", lambda: {})
     monkeypatch.setattr(checks, "image_checks", lambda changed, root=None: None)
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     monkeypatch.setattr(checks, "script_changes", lambda base, head, changed, root=None: [])
     monkeypatch.setattr(checks, "changed_files", lambda base, head="HEAD", only=None: [] if only else ["backend/x.py"])
-    monkeypatch.setattr(checks, "DependencyMap", lambda root: "graph")
+    monkeypatch.setattr(checks, "DependencyMap", lambda root, workers=1: "graph")
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     timings = tmp_path / "durations.json"
@@ -3377,7 +3574,10 @@ def test_no_planned_test_job_runs_past_the_target_for_a_full_or_narrowed_selecti
     margin = 30  # a file's worth of one-worker time on each worker: files are whole
     assert max(python_loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + margin
     assert plan["job_target_seconds"] == checks.JOB_SECONDS
-    assert all(seconds <= checks.JOB_SECONDS + margin for seconds in [s / checks.WORKERS + 150 for s in python_loads])
+    assert all(
+        seconds <= checks.JOB_SECONDS + margin
+        for seconds in [s / checks.WORKERS + checks.SETUP_SECONDS["python"] for s in python_loads]
+    )
 
 
 def test_a_contracts_lane_whose_measured_files_overrun_is_split_and_warned(tmp_path, monkeypatch, capsys):
@@ -3386,7 +3586,7 @@ def test_a_contracts_lane_whose_measured_files_overrun_is_split_and_warned(tmp_p
     picked = {"python": [], "caddy": False, "conformance": False, "rust": [], "contracts": True}
     monkeypatch.setattr(checks, "selection", lambda *a, **kw: dict(picked))
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
-    monkeypatch.setattr(checks, "collect", Counter)
+    fake_collection(monkeypatch, Counter)
     timings = tmp_path / "durations.json"
     timings.write_text(json.dumps({name: 500.0 for name in checks.CONTRACT_TESTS}))
     plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", timings_path=timings)
@@ -3452,7 +3652,7 @@ def test_every_test_that_reads_this_checkouts_history_gets_a_full_checkout(tmp_p
     picked |= {"conformance": False, "rust": [], "contracts": False}
     monkeypatch.setattr(checks, "selection", lambda *a, **kw: dict(picked))
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
-    monkeypatch.setattr(checks, "collect", lambda: Counter({history: 1, "backend/tests/test_other.py": 1}))
+    fake_collection(monkeypatch, lambda: Counter({history: 1, "backend/tests/test_other.py": 1}))
     monkeypatch.setattr(checks, "CEILING", {"pull_request": 2, "merge_group": 2})
     monkeypatch.setattr(checks, "size_groups", lambda counts, *a, **kw: _two_groups(counts))
     jobs = checks.prepare("pull_request", "base", tmp_path / "plan.json")["matrix"]["include"]

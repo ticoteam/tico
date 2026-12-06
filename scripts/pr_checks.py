@@ -220,22 +220,23 @@ RUST_INPUTS = {
     ),
 }
 # Each check VM has 4 vCPUs (the largest size these checks use) and runs 4 test workers. Groups are sized so a VM
-# finishes in about TICO_CI_JOB_SECONDS (330 s), setup included: under 7 minutes with room for estimate error. Measured
-# on Nov 9 (queue run 42558912296): a Python VM's setup is 2.2-2.5 minutes (SETUP_SECONDS), and its tests ran about 1.3x
-# the recorded seconds the plan packs by. Short Spot jobs are rarely interrupted and lose little when one is.
+# finishes in about TICO_CI_JOB_SECONDS (150 s), setup included, so a pull request's or queue group's tests end about
+# three minutes after its plan. Measured on Dec 6 (pull request run 47683579592, GitHub-hosted): a Python VM reaches its
+# tests 38 s after it starts, and pytest's four workers start in about 15 s more (SETUP_SECONDS); its tests ran about
+# 1.1x the recorded seconds the plan packs by. (Queue run 42558912296 measured 150 s of setup on Nov 9.)
 # GitHub Enterprise allows 500 concurrent hosted jobs for the organisation (it was about 60), so a run spreads its tests
 # over more, shorter VMs rather than packing them into a few long ones. MAX_JOBS is a runaway guard, not a capacity limit.
 WORKERS = 4
-JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 330))
-SETUP_SECONDS = {"python": 150}  # measured boot, checkout, free disk and warm install
-MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 40))
+JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 150))
+SETUP_SECONDS = {"python": 60}  # measured boot, checkout, warm install and pytest's start
+MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 80))
 # The planner never stretches a plan past its target: MAX_JOB_SECONDS equals JOB_SECONDS, so every VM is planned at the
-# target and CEILING only reports the job count. A full queue group needs about 36 Python VMs at this target (the
-# recorded suite is about 25,800 one-worker seconds); CEILING and MAX_JOBS leave room for that.
+# target and CEILING only reports the job count. An unnarrowed plan of the whole recorded suite (about 25,800 one-worker
+# seconds) needs about 72 Python VMs at this target; MAX_JOBS leaves room for that.
 MAX_JOB_SECONDS = JOB_SECONDS
 QUEUE_MAX_JOB_SECONDS = JOB_SECONDS
 TARGET_STEP_SECONDS = 30
-CEILING = {"pull_request": 30, "merge_group": 30}
+CEILING = {"pull_request": 30, "merge_group": 40}
 # Python jobs pass the release gate's own flags: restore a worker-local schema snapshot instead of migrating a fresh
 # database for every API test (about half of each file's time), and hand out at most two tests at a time so expensive
 # tests spread across the workers.
@@ -383,6 +384,34 @@ def imported_roots(tree):
     return roots
 
 
+# The plan builds its map in this many forked processes (each scans a share of the files): this checkout's map took 23 s
+# in one process and 9 s in four, and on a 4-vCPU hosted runner the map is most of the plan's time. A computer bots
+# share builds it in one process.
+MAP_WORKERS = int(os.environ.get("TICO_MAP_WORKERS", 4 if os.environ.get("GITHUB_ACTIONS") == "true" else 1))
+MAP_CHUNKS = 64
+MAP_MIN_FILES = 200  # a smaller tree (a test's) builds faster in one process than a pool starts
+_BUILDING = None  # (map, scan) a forked worker scans with; set only while the pool runs
+
+
+def map_pool(workers, files):
+    """A pool of `workers` processes forked from this one, or None to build here (one worker, a small tree, or no
+    fork on this platform). Fork, not spawn: each worker starts with the map as built so far."""
+    if workers <= 1 or files < MAP_MIN_FILES:
+        return None
+    import multiprocessing
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        return None
+    return multiprocessing.get_context("fork").Pool(workers)
+
+
+def _scan_chunk(paths):
+    if _BUILDING is None:
+        raise RuntimeError("a map worker ran outside DependencyMap.spread")
+    graph, scan = _BUILDING
+    return scan(graph, paths)
+
+
 class DependencyMap:
     """What each tracked file runs and reads, measured statically, so a change selects every test that can reach it.
 
@@ -399,7 +428,7 @@ class DependencyMap:
     tests are not selected: the smoke set runs instead (rule 2).
     """
 
-    def __init__(self, root):
+    def __init__(self, root, workers=1):
         self.root = root
         self.files = git_files(root)
         self.tracked = set(self.files)
@@ -425,28 +454,92 @@ class DependencyMap:
         # Every scan needs `bare` (from all files' imports) first, so the Python files are parsed twice, one tree alive
         # at a time; the build takes no longer. Holding every tree at once peaked near 2.3 GB per map, and the
         # allocator kept it: a full merge queue VM whose four test workers each built one lost its runner (Nov 8).
+        python_files = [path for path in self.files if path.endswith(".py")]
+        texts = [p for p in self.files if Path(p).suffix in CODE - {".py"} or (not Path(p).suffix and self.shebang(p))]
         parsed, self.bare = [], set()
-        for path in self.files:
-            if path.endswith(".py") and (tree := self.parse(path)) is not None:
-                parsed.append(path)
-                self.bare.update(imported_roots(tree))
+        for paths, roots, failed in self.spread(workers, type(self).roots_of, python_files):
+            parsed += paths
+            self.bare |= roots
+            self.unparsed |= failed
+            self.everything |= failed
         self.bare = {
             name for name in self.bare - set(self.modules) if any(m.endswith("." + name) for m in self.modules)
         }
-        for path in parsed:
-            # One breadth-first pass per tree (ast.walk's order) feeds every scan: walking each tree once per scan was
-            # most of the map's build time, which every PR's plan pays and the selector's tests pay once per worker.
-            if (tree := self.parse(path)) is not None:
-                self.python(path, tree, self.walk(tree))
-        for path in self.files:
-            if Path(path).suffix in CODE - {".py"} or (not Path(path).suffix and self.shebang(path)):
-                self.text(path)
+        # One breadth-first pass per tree (ast.walk's order) feeds every scan: walking each tree once per scan was
+        # most of the map's build time, which every PR's plan pays and the selector's tests pay once per worker.
+        second = set(parsed) | set(texts)
+        for found in self.spread(workers, type(self).scan, [p for p in self.files if p in second]):
+            self.merge(found)
         self.command_links()
         self.run_by, self.read_by = defaultdict(set), defaultdict(set)
         for edges, reverse in ((self.runs, self.run_by), (self.reads, self.read_by)):
             for path, targets in edges.items():
                 for target in targets - {path}:
                     reverse[target].add(path)
+
+    # What a file's scan (python and text) writes: per-path entries and sets shared by every file, which a parallel
+    # build unions. The scan reads only what the constructor built before it (modules, bare, tracked, by_base, dirs).
+    SCANNED = ("runs", "reads", "globs", "listings", "fixtures", "names", "imports", "commands")
+    SCANNED_SETS = ("everything", "unparsed", "command_sweeps")
+
+    def spread(self, workers, scan, paths):
+        """`scan(self, chunk)` over `paths`: here, or in chunks across `workers` processes forked from this map as built
+        so far (map_pool). Results come in chunk order."""
+        global _BUILDING
+        _BUILDING = (self, scan)  # before the fork, which copies it into each worker
+        try:
+            pool = map_pool(workers, len(paths))
+            if pool is None:
+                return [scan(self, paths)]
+            with pool:
+                # Small interleaved chunks balance the workers: one huge file does not hold a whole slice back.
+                return pool.map(_scan_chunk, [paths[i::MAP_CHUNKS] for i in range(MAP_CHUNKS)], chunksize=1)
+        finally:
+            _BUILDING = None
+
+    def roots_of(self, paths):
+        """The first pass over `paths`: which parse, the bare module roots they import, and which do not parse."""
+        parsed, roots, failed = [], set(), set()
+        for path in paths:
+            try:
+                tree = ast.parse((self.root / path).read_bytes())
+            except (OSError, SyntaxError, ValueError):
+                failed.add(path)
+                continue
+            parsed.append(path)
+            roots.update(imported_roots(tree))
+        return parsed, roots, failed
+
+    def scan(self, paths):
+        """The second pass over `paths` (Python files parse again, one tree alive at a time; the rest are read as text),
+        as {attribute: what the pass wrote}, written into fresh collections so a worker's share merges by union."""
+        kept = {name: getattr(self, name) for name in (*self.SCANNED, *self.SCANNED_SETS)}
+        self.runs, self.reads, self.globs = defaultdict(set), defaultdict(set), defaultdict(set)
+        self.listings, self.commands, self.fixtures = defaultdict(set), defaultdict(set), defaultdict(dict)
+        self.names, self.imports = {}, {}
+        self.everything, self.unparsed, self.command_sweeps = set(), set(), set()
+        try:
+            for path in paths:
+                if path.endswith(".py"):
+                    if (tree := self.parse(path)) is not None:
+                        self.python(path, tree, self.walk(tree))
+                else:
+                    self.text(path)
+            return {name: getattr(self, name) for name in kept}
+        finally:
+            for name, value in kept.items():
+                setattr(self, name, value)
+
+    def merge(self, found):
+        """Adds one scan's results to this map."""
+        for name in ("runs", "reads", "globs", "listings", "commands"):
+            mine = getattr(self, name)
+            for key, values in found[name].items():
+                mine[key] |= values
+        for name in ("fixtures", "names", "imports"):
+            getattr(self, name).update(found[name])
+        for name in self.SCANNED_SETS:
+            getattr(self, name).update(found[name])
 
     def command_links(self):
         """A test naming a command uses its implementation, even through the CLI parser or MCP registry."""
@@ -1468,7 +1561,7 @@ def smoke_check(root=ROOT):
 
 
 # Test files that run the release's own native binaries (runner-rs, relay-rs), by what their source names: the release
-# gate gives them python shards 1-2 (release_checks.NATIVE_SHARDS), and the incremental plan its waiting VMs
+# gate gives them python shards 1-3 (release_checks.NATIVE_SHARDS), and the incremental plan its waiting VMs
 # (release_increment.build_jobs); every other python VM starts without the binaries.
 NATIVE_TEST = re.compile(
     r'rust_binary|TICO_RUNNER_BIN|TICO_SCREEN_RELAY_BIN|target/release|"target" / "release"|'
@@ -1520,31 +1613,50 @@ def native_test_files(names, root=ROOT):
     return {name for name in names if native(name)}
 
 
-def start_collect(root=ROOT):
-    """The default collection as a background process. On a hosted runner it takes about a minute, about as long as the
-    dependency map the plan builds meanwhile on another core, so a plan that builds the map starts this first."""
-    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0"]
-    return subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-
-def collect(root=ROOT, started=None):
-    # Reuse the plan's existing collection as the sharding coverage guard: no extra collection or CI job.
+def collect(root=ROOT):
+    """The whole default suite's tests per file (about a minute on a hosted runner), checked against the release gate's
+    filesystem shard list (validate_shard_coverage). The test collection job (pr-checks.yml `collection`) runs it on
+    every pull request and queue group beside the tests: a test file that no longer imports fails there even when no
+    plan selects it. A plan for main or a schedule (python None) still counts by it."""
     # Direct script execution puts scripts/ on sys.path; package imports (including tests) use the relative form.
     if __package__:
         from .release_checks import validate_shard_coverage
     else:
         from release_checks import validate_shard_coverage
-    process = started or start_collect(root)
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0"]
+    process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stdout, stderr = process.communicate()
     if process.returncode:
         raise RuntimeError("Default collection failed:\n" + stdout[-4000:] + stderr[-4000:])
-    counts = Counter(
-        line.split("::", 1)[0] for line in stdout.splitlines() if "::" in line and not line.startswith(" ")
-    )
+    counts = collected_counts(stdout)
     if not counts:
         raise RuntimeError("Default suite collected no tests")
     validate_shard_coverage(counts, selection=(), root=root)
     return counts
+
+
+def collected_counts(stdout):
+    """{test file: default tests} from `pytest --collect-only -q` output."""
+    return Counter(line.split("::", 1)[0] for line in stdout.splitlines() if "::" in line and not line.startswith(" "))
+
+
+def collect_files(files, root=ROOT):
+    """Default (not slow) tests per file among `files`, collected the way their legs run them (by path): a pull
+    request's or queue group's plan collects only what it selected, in seconds. A file with none drops out (a changed
+    test whose tests are all slow). A collection error fails the plan, as it would fail the leg."""
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0", *files],
+        cwd=root,
+        env={k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 5:  # no test collected: every selected test is slow, which the release gate runs
+        return Counter()
+    if result.returncode:
+        raise RuntimeError("Collection of the selected tests failed:\n" + result.stdout[-4000:] + result.stderr[-4000:])
+    return collected_counts(result.stdout)
 
 
 def weights(counts, timings, fallback=1.0):
@@ -1656,11 +1768,98 @@ def queue_jobs(changed):
     return {job: not changed or any(paths.match(name) for name in changed) for job, paths in QUEUE_JOB_PATHS.items()}
 
 
+# The web app's jobs (pr-checks.yml web-build, web-lint and web-tests) start a VM only when a change can break them.
+# web-build (its types, with the routes and API types it generates, its build and bundle budget) and web-lint (eslint
+# reads the generated types) run for a change under web/, for one to what makes the v2 API document its types come
+# from (WEB_API_INPUTS, shapes_the_api, or a backend module that declares a model: API_SHAPES), and for a change to the
+# checks themselves. web-tests (vitest) runs for a change under web/ only: the tests import no generated file at run time
+# (schema.d.ts is types; routeTree.gen.ts is generated in the job). A pull request runs the tests related to the files it
+# changed (`vitest related`) when each is a source file under web/src/ outside its test setup; anything else (a config,
+# a package, the setup, a gone file) and every queue group run the whole suite. Either way across WEB_TEST_SHARDS VMs.
+# A diff that could not be read runs everything.
+WEB_API_INPUTS = (
+    "backend/api_contract.py",
+    "backend/api_routing.py",
+    "backend/app.py",
+    "backend/legacy_spellings.py",
+    "backend/openapi_v2.py",
+    "backend/requirements.txt",
+    "backend/requirements-dev.txt",
+    "backend/route_policy.py",
+    "scripts/ci_install.sh",
+    "scripts/gen_ui_types.py",
+)
+API_SHAPES = re.compile(r"\*\*api_v2\(|\bBaseModel\b|\bpydantic\b|\bresponse_model\b|\bTypedDict\b")
+CHECKS_THEMSELVES = (PR_WORKFLOW, "scripts/pr_checks.py")
+WEB_TEST_SHARDS = 6
+WEB_SETUP = "web/src/test/"  # vitest's setupFiles: every test runs it
+
+
+def builds_the_web(name, root=ROOT):
+    """True for a file the web app's types, lint or build read: under web/, or one the API document is made from."""
+    if name.startswith("web/") or name in WEB_API_INPUTS or name in CHECKS_THEMSELVES:
+        return True
+    if name.startswith(("backend/api_answers/", "backend/api_schemas/")) or shapes_the_api(name, root):
+        return True
+    if not (name.startswith("backend/") and name.endswith(".py")) or "/tests/" in name:
+        return False
+    try:
+        return bool(API_SHAPES.search((root / name).read_text(errors="replace")))
+    except OSError:
+        return True  # gone: what declared a route or model may have gone with it
+
+
+def web_plan(changed, event, root=ROOT):
+    """{build: run web-build and web-lint, tests: "none" | "related" | "full", related: the files under web/ a related
+    run starts from, shards: web-tests' matrix}."""
+    shards = [f"{k}/{WEB_TEST_SHARDS}" for k in range(1, WEB_TEST_SHARDS + 1)]
+    if not changed:
+        return {"build": True, "tests": "full", "related": [], "shards": shards}
+    web = [name for name in changed if name.startswith("web/")]
+    themselves = bool(set(CHECKS_THEMSELVES) & set(changed))
+    if not web and not themselves:
+        build = any(builds_the_web(name, root) for name in changed)
+        return {"build": build, "tests": "none", "related": [], "shards": shards}
+    sources = [n for n in web if n.startswith("web/src/") and not n.startswith(WEB_SETUP) and (root / n).is_file()]
+    if event != "pull_request" or themselves or len(sources) != len(web):
+        return {"build": True, "tests": "full", "related": [], "shards": shards}
+    return {"build": True, "tests": "related", "related": [n.removeprefix("web/") for n in web], "shards": shards}
+
+
+# The formal gate (pr-checks.yml formal, scripts/check_formal.py) runs for what the local gate runs it for
+# (scripts/check.sh formal_inputs, kept equal to FORMAL_INPUTS by a test), and wider, since it is the only place the
+# models run: the folders the traced web modules import from, the runner's source, a selection that reaches a traced
+# backend harness (FORMAL_TRACE) through any chain, and the checks themselves. A diff that could not be read runs it.
+FORMAL_INPUTS = (
+    r"^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|"
+    r"^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|"
+    r"^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$|"
+    r"^runner-rs/src/(fv_trace|follow|keeper|hosts/codex)(\.rs$|/)"
+)
+FORMAL_WIDER = re.compile(
+    r"^web/src/(api|conversation|data|desktop|lib|live|features/calls)/|^web/package(-lock)?\.json$|"
+    r"^runner-rs/(src/|Cargo\.(toml|lock)$)"
+)
+FORMAL_TRACE = re.compile(r"^backend/tests/test_formal_[a-z_]+_trace\.py$")
+
+
+def formal_check(changed, selected):
+    """Whether a change runs the formal gate. `selected`: the Python tests its whole selection (before a light plan
+    narrows it) reaches, or None for the full suite."""
+    if not changed or selected is None or set(CHECKS_THEMSELVES) & set(changed):
+        return True
+    inputs = re.compile(FORMAL_INPUTS)
+    if any(inputs.search(name) or FORMAL_WIDER.search(name) for name in changed):
+        return True
+    return any(FORMAL_TRACE.match(name) for name in selected)
+
+
 # Light runs (`plan --light`). Pull request runs spent about 70% of the CI job-minutes (Nov 8: 418 pull request and 168
 # queue job-minutes per merged pull request; superseded pull request runs were 57% of theirs); throughput (20+ merged
-# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, ten VMs); a merge
-# queue group goes one level further (depth 2, nineteen VMs). The VM counts keep each run's one-worker test seconds about
-# what the four- and eight-VM caps of 480 s VMs held before the 330 s target (each VM now carries less work).
+# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, twenty VMs); a merge
+# queue group goes one level further (depth 2, thirty-eight VMs). At the 150 s target those caps hold the one-worker
+# test seconds the ten and nineteen 330 s VMs held before (7,200 and 13,680): each VM carries less, so the run ends
+# sooner.
 # For an event in NARROW, the plan keeps the Python tests of the selection above (unchanged, so release validation's
 # incremental runs, scripts/release_increment.py, still select with it) that a change reaches within `depth` levels:
 #   level 0: a changed test file;
@@ -1682,7 +1881,7 @@ def queue_jobs(changed):
 # What a queue group leaves out still runs before a release: release validation's incremental runs select with the full
 # rules above (the whole transitive closure) over every change since the last full validation, which runs once every 24
 # hours (scripts/release_increment.py), and a red one holds the release until a fix selects its failure.
-NARROW = {"pull_request": {"depth": 1, "shards": 10}, "merge_group": {"depth": 2, "shards": 19}}
+NARROW = {"pull_request": {"depth": 1, "shards": 20}, "merge_group": {"depth": 2, "shards": 38}}
 NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
 # The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
@@ -1982,11 +2181,12 @@ def narrow_summary(record):
     return "\n".join(lines) + "\n"
 
 
-def prepare(event, base, output, timings_path=None, head="HEAD", light=False, prefetch=False):
+def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
     """`head` is the commit under test: the checkout for a pull request, the queue group's merge commit for a
     merge_group. A group's base is its own base sha, so it needs no merge_parent. `light` narrows the
-    plan for an event in NARROW; any other event ignores it. `prefetch` (the CLI's plan) starts the test collection
-    before the dependency map, so the two run side by side."""
+    plan for an event in NARROW; any other event ignores it. A pull request or queue group collects only the files it
+    selected (collect_files): the whole suite's collection, which held every plan back by about a minute, is the
+    test collection job's (pr-checks.yml `collection`), beside the tests."""
     if event == "pull_request":
         base = merge_parent(base)
     changed = changed_files(base, head) if base else []
@@ -1996,19 +2196,19 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False, pr
     light = light and event in NARROW
     # One map for the selection and the narrowing; selection builds none for a change it answers without one.
     mapped = light and any(not unread(n) for n in changed)
-    started = start_collect() if prefetch and mapped else None
-    graph = DependencyMap(ROOT) if mapped else None
+    graph = DependencyMap(ROOT, workers=MAP_WORKERS) if mapped else None
     picked = selection(changed, event, base=base, added=added, graph=graph, head=head)
+    # The formal gate reads the whole selection: a change that reaches a traced backend harness through any chain.
+    formal = formal_check(changed, picked["python"])
     if light:
         picked = narrow(picked, changed, event, added=added, graph=graph)
     if picked["python"] is not None and not picked["caddy"]:
         image_checks(changed)
-    if picked["python"] != []:
-        counts = collect(started=started) if started else collect()
+    if picked["python"] is None:
+        counts = collect()
+    elif picked["python"]:
+        counts = collect_files(picked["python"])
     else:
-        if started:
-            started.kill()
-            started.wait()
         counts = Counter()
     if picked["python"] is not None:
         # A selected file with no default test (a changed test whose tests are all slow, which the release gate runs;
@@ -2088,6 +2288,8 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False, pr
         "changed": changed,
         "coverage": coverage,
         "queue_jobs": queue_jobs(changed),
+        "web": web_plan(changed, event),
+        "formal": formal,
         "matrix": {"include": jobs},
         "estimated_seconds": loads,
         "timed_files": len(set(counts) & timings.keys()),
@@ -2106,6 +2308,10 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False, pr
             stream.write("caddy=" + str(plan["caddy"]).lower() + "\n")
             for job, on in plan["queue_jobs"].items():
                 stream.write(f"{job}={str(on).lower()}\n")
+            web = plan["web"]
+            stream.write(f"web={str(web['build']).lower()}\nweb_tests={web['tests']}\n")
+            stream.write("web_shards=" + json.dumps(web["shards"]) + "\n")
+            stream.write(f"formal={str(plan['formal']).lower()}\n")
     if record is not None and os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
             stream.write(narrow_summary(record))
@@ -2642,16 +2848,23 @@ def main():
     sub.add_parser("flaky", allow_abbrev=False, help="combine the legs' successful retries into flaky.json")
     sub.add_parser("receipt", allow_abbrev=False)
     sub.add_parser("smoke-check", allow_abbrev=False)
+    sub.add_parser(
+        "collection",
+        allow_abbrev=False,
+        help="collect the whole default suite and check the release shard list covers it",
+    )
     cancel = sub.add_parser("cancel-superseded", allow_abbrev=False)
     cancel.add_argument("--head-ref", required=True)
     cancel.add_argument("--run-number", type=int, required=True)
     cancel.add_argument("pages", nargs="+", help="gh api --paginate --slurp output files of the runs to consider")
     args = parser.parse_args()
-    if args.action == "plan" and not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("TICO_PLAN_LOCAL"):
-        # plan collects every test with pytest: minutes of load, and on a Mac without the CI packages it fails.
+    heavy = args.action in ("plan", "collection")
+    if heavy and not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("TICO_PLAN_LOCAL"):
+        # plan collects the tests it selects with pytest, and collection every test: load a shared computer should
+        # not take, and on a Mac without the CI packages they fail.
         # To see what a change selects, call selection() with the changed files; it reads files and runs nothing.
         print(
-            "pr_checks.py plan runs in CI only (it collects every test). For a local answer use selection():\n"
+            f"pr_checks.py {args.action} runs in CI only (it collects tests). For a local answer use selection():\n"
             "  python3 -c 'import sys; sys.path.insert(0, \"scripts\"); import pr_checks; "
             "print(pr_checks.selection([\"path/changed.py\"]))'\n"
             "Set TICO_PLAN_LOCAL=1 to run it here anyway.",
@@ -2659,7 +2872,10 @@ def main():
         )
         return 2
     if args.action == "plan":
-        prepare(args.event, args.base, args.output, args.timings, args.head, light=args.light, prefetch=True)
+        prepare(args.event, args.base, args.output, args.timings, args.head, light=args.light)
+    elif args.action == "collection":
+        counts = collect()
+        print(f"Collected {sum(counts.values())} default tests in {len(counts)} files")
     elif args.action == "run":
         return run(args.plan, args.suite, Path(args.root), retry=args.retry)
     elif args.action == "junit-ran":
