@@ -277,7 +277,6 @@ def test_each_part_runs_only_its_own_slice_of_the_gate(tmp_path, monkeypatch):
     product = {'journey', 'build-server', 'build-runner', 'build-updater', 'smoke', 'side-jobs', 'isolation'}
     for part, shard, expected in (
         ('product', None, product),
-        ('browser', None, set()),  # the old web app's browser scripts went with ui/
         ('python', None, {'all-python'}),
         ('python', (2, 4), {'python-2-of-4'}),
     ):
@@ -540,13 +539,6 @@ def test_record_timings_writes_each_files_seconds_from_junit_reports(tmp_path, m
     }
     with pytest.raises(RuntimeError, match='xunit1'):
         release_checks.record_timings(report('xunit2.xml', [(None, 1)]), slow)
-    log = tmp_path / 'browser.log'
-    log.write_text(
-        'UI tests: jobs=3\nok    a.cjs (2.5s)\nFAIL  b.cjs (60.0s)\n      TimeoutError\nok    c.cjs (0.4s)\n'
-    )
-    assert release_checks.main(['--record-browser-timings', str(log)]) == 0
-    release_checks.record_timings(default, slow)  # the junit refresh keeps the browser record
-    assert json.loads(release_checks.TIMINGS.read_text())['browser'] == {'a': 2.5, 'c': 0.4}
 
 
 def test_record_shard_timings_refreshes_release_from_shard_junit_and_keeps_unrun_files_that_exist(
@@ -576,11 +568,11 @@ def test_record_shard_timings_refreshes_release_from_shard_junit_and_keeps_unrun
             + '</testsuite></testsuites>'
         )
     assert release_checks.main(['--record-shard-timings', str(reports)]) == 0
-    # a.py's fresh seconds replace its record; kept.py did not run but exists, so it keeps its 3 s; gone.py is dropped.
+    # a.py's fresh seconds replace its record; kept.py did not run but exists, so it keeps its 3 s; gone.py and the
+    # old browser record are dropped.
     assert json.loads(release_checks.TIMINGS.read_text()) == {
         'default': {'a.py': 1},
         'release': {'a.py': 3.5, 'b.py': 4.0, 'kept.py': 3},
-        'browser': {'x': 1.0},
     }
     with pytest.raises(RuntimeError, match='no junit reports'):
         release_checks.record_shard_timings(str(tmp_path / 'empty'))
@@ -611,7 +603,7 @@ def test_shard_alone_runs_a_file_group_of_the_default_suite_pr_checks_run(monkey
 
     for argv, message in (
         (['--part', 'python'], '--part needs --release'),
-        (['--release', '--shard', '1/3'], '--shard with --release needs --part python or browser'),
+        (['--release', '--shard', '1/3'], '--shard with --release needs --part python'),
         (['--shard', '4/3'], 'K/N'),
     ):
         with pytest.raises(SystemExit):

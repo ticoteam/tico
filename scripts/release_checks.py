@@ -15,22 +15,20 @@ hop). The journey starts installing the previous release while the images build.
 (EDGE, checked to be creatable side by side before any stack starts), so they run
 side by side; two release checks must not run at once, since the journey's candidate tags are fixed.
 
-`--part product|python|browser` runs one slice of the same gate so the hosted Release validation workflow can
-spread it over several VMs: `product` is the journey, image builds, smoke, side-jobs and Docker isolation; `python`
-is the Python tests (with `--shard K/N`, the Kth of N file groups balanced by recorded time); `browser` ran the old web
-app's browser scripts and now runs nothing. Without `--part` the whole gate runs on this machine, as before.
+`--part product|python` runs one slice of the same gate so the hosted Release validation workflow can spread it
+over several VMs: `product` is the journey, image builds, smoke, side-jobs and Docker isolation; `python` is the Python
+tests (with `--shard K/N`, the Kth of N file groups balanced by recorded time). Without `--part` the whole gate runs on
+this machine, as before.
 
 `--shard K/N` without `--release` runs the Kth of N file groups of the default Python suite (plain `pytest`, what PR
 checks run), balanced the same way, so the PR-check Python job can spread over several VMs. The N groups together run
 every file the single default run collects, each once. Groups balance by each file's recorded seconds in
 scripts/test-timings.json (a file with no record by its estimated test count); refresh it with `--record-timings DEFAULT_XML
-SLOW_XML` from junit reports of a full run. Browser shards balance by the 'browser' seconds there; refresh those with
-`--record-browser-timings LOG...` from the browser logs of a release validation, every shard's.
+SLOW_XML` from junit reports of a full run.
 
 Use the test environment's Python to invoke this script. The release gate defaults to half the CPU count in
-Python workers (at least one); the browser runner selects free-core concurrency and load-scaled timeouts.
-TICO_PYTHON_WORKERS, TICO_UI_JOBS and TICO_UI_SLOWDOWN override those defaults.
-Existing pytest and TICO_UI_JOBS settings still select concurrency for the default suites.
+Python workers (at least one); TICO_PYTHON_WORKERS overrides it. Existing pytest settings still select concurrency for
+the default suites.
 
 Run locally, it first takes one of the computer's heavy-job slots (scripts/heavy.sh): at most TICO_HEAVY_SLOTS heavy
 runs at once on a box, the others waiting their turn. Hosted CI goes straight on.
@@ -244,7 +242,7 @@ def edge_networks(ranges=EDGE):
 
 
 ISOLATION_FILE = 'runner_support/tests/test_isolation_docker.py'
-PARTS = ('product', 'python', 'browser')
+PARTS = ('product', 'python')
 
 
 def parse_shard(text):
@@ -576,8 +574,7 @@ def record_timings(default_report, slow_report):
         kind: {name: round(seconds, 2) for name, seconds in sorted(table.items())}
         for kind, table in (('default', default), ('release', release))
     }
-    browser = recorded_timings('browser')
-    TIMINGS.write_text(json.dumps({**timings, **({'browser': browser} if browser else {})}, indent=1) + '\n')
+    TIMINGS.write_text(json.dumps(timings, indent=1) + '\n')
     print(
         f'Recorded {len(default)} default and {len(release)} release test files in {TIMINGS.name}: '
         f'{sum(default.values()):.0f}s and {sum(release.values()):.0f}s',
@@ -590,8 +587,7 @@ def record_shard_timings(report_dir):
     """Refresh the 'release' seconds in TIMINGS from the per-shard junit reports of a release validation (every `*.xml`
     under `report_dir`, written with `-o junit_family=xunit1`). Each file's tests run in one shard; its seconds sum
     all cases across the parallel and alone suites. A file that did not run keeps its recorded seconds while it
-    still exists in the checkout; the 'default' record is only pruned, since these reports are the release selection's.
-    Browser seconds are kept."""
+    still exists in the checkout; the 'default' record is only pruned, since these reports are the release selection's."""
     reports = sorted(Path(report_dir).rglob('*.xml'))
     if not reports:
         raise RuntimeError(f'no junit reports under {report_dir}')
@@ -613,8 +609,6 @@ def record_shard_timings(report_dir):
         'default': dict(sorted(default.items())),
         'release': {name: round(seconds, 2) for name, seconds in sorted(release.items())},
     }
-    if recorded.get('browser'):
-        timings['browser'] = recorded['browser']
     TIMINGS.write_text(json.dumps(timings, indent=1) + '\n')
     print(
         f'Recorded {len(fresh)} files from {len(reports)} junit reports into {TIMINGS.name}; '
@@ -622,26 +616,6 @@ def record_shard_timings(report_dir):
         f'{sum(release.values()):.0f}s release',
         flush=True,
     )
-    return 0
-
-
-def record_browser_timings(*logs):
-    """Rewrite the 'browser' seconds in TIMINGS, by script name as `--list` prints it, from `ui-tests.cts` logs
-    (`ok    name.cjs (12.3s)` lines). A failed script's time is how long it took to fail, not to pass, so it is left
-    out and weighs like an unrecorded one."""
-    seconds = {}
-    for log in logs:
-        for name, value in re.findall(r'^ok +(\S+)\.cjs \(([\d.]+)s\)$', Path(log).read_text(), re.M):
-            seconds[name] = float(value)
-    if not seconds:
-        raise RuntimeError('no passed browser scripts in ' + ', '.join(logs))
-    try:
-        timings = json.loads(TIMINGS.read_text())
-    except FileNotFoundError:
-        timings = {}
-    timings['browser'] = dict(sorted(seconds.items()))
-    TIMINGS.write_text(json.dumps(timings, indent=1) + '\n')
-    print(f'Recorded {len(seconds)} browser scripts in {TIMINGS.name}: {sum(seconds.values()):.0f}s', flush=True)
     return 0
 
 
@@ -884,28 +858,20 @@ def main(argv=None):
         "(xunit1) of a release validation, a directory of python-K-of-N.xml files",
     )
     parser.add_argument(
-        '--record-browser-timings',
-        nargs='+',
-        metavar='LOG',
-        help="rewrite the 'browser' seconds in scripts/test-timings.json from browser-test logs",
-    )
-    parser.add_argument(
         '--shard',
         type=parse_shard,
         help='run file group K of N (K/N) of the Python tests: alone, of the default suite (PR checks); '
-        'with --release --part python, of the release set; with --part browser, of every script',
+        'with --release --part python, of the release set',
     )
     args = parser.parse_args(argv)
     if args.part and not args.release:
         parser.error('--part needs --release')
-    if args.shard and args.release and args.part not in ('python', 'browser'):
-        parser.error('--shard with --release needs --part python or browser')
+    if args.shard and args.release and args.part != 'python':
+        parser.error('--shard with --release needs --part python')
     if args.record_timings:
         return record_timings(*args.record_timings)
     if args.record_shard_timings:
         return record_shard_timings(args.record_shard_timings)
-    if args.record_browser_timings:
-        return record_browser_timings(*args.record_browser_timings)
     if args.python_tests:
         return python_tests(args.python_tests[0], args.python_tests[1:])
     if args.check_shard_coverage:
@@ -924,7 +890,6 @@ if __name__ == '__main__':
     if not in_slot() and not {
         '--record-timings',
         '--record-shard-timings',
-        '--record-browser-timings',
         '--check-shard-coverage',
     } & set(sys.argv):
         # A local run first takes one of the box's heavy-job slots, at low priority (scripts/heavy.sh).
