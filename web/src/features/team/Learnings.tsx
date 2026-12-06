@@ -4,50 +4,12 @@ import { useAction } from '@/actions';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
-import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Markdown } from '@/kit/Markdown';
 import { Section } from '@/pagekinds';
-import { decisionsOf, dreamCards, dreamReply, type Decision } from './model';
-import { Fold, Foot } from './parts';
-import { dreamAgain, dreamOpen, dreamQuery, memoryQuery, openTasksQuery, type Dream } from './queries';
-
-const DECISIONS = 'memory/decisions.md';
-const DECISION_ROWS = 20;
-
-/** Its decisions log (`memory/decisions.md`), newest first (ui bot-learnings: the Learnings panel's Decisions). */
-export function DecisionsSection({ slug }: { slug: string }) {
-  const memory = useQuery(memoryQuery(slug));
-  const rows = decisionsOf(memory.data?.documents?.[DECISIONS] ?? '');
-  if (!rows.length) return null;
-  return (
-    <Section name="Decisions" count={rows.length}>
-      {rows.slice(0, DECISION_ROWS).map((d) => (
-        <DecisionRow key={d.key} d={d} />
-      ))}
-      {rows.length > DECISION_ROWS && (
-        <Fold label="Earlier" text={`${rows.length - DECISION_ROWS} more`}>
-          {rows.slice(DECISION_ROWS).map((d) => (
-            <DecisionRow key={d.key} d={d} />
-          ))}
-        </Fold>
-      )}
-    </Section>
-  );
-}
-
-function DecisionRow({ d }: { d: Decision }) {
-  return (
-    <div className="row rule" title={d.text}>
-      <span className="rule-how">
-        <Icon name="check" />
-      </span>
-      <span className="row-title">{d.title}</span>
-      <span className="rule-marks">{d.on && <Ago at={d.on} className="row-age" />}</span>
-      <span />
-    </div>
-  );
-}
+import { dreamCards, dreamReply } from './model';
+import { Foot } from './parts';
+import { dreamAgain, dreamOpen, dreamQuery, openTasksQuery, type Dream } from './queries';
 
 const LINES: Record<Dream['state'], string> = { starting: 'Falling asleep', dreaming: 'Dreaming', asking: 'A few questions', done: 'Awake', stopped: 'Awake' };
 

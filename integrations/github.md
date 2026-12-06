@@ -97,8 +97,7 @@ The OK covers the head they saw. Merge only that head; after a new commit, ask a
 
 ## Learnings
 
-What bots and people learn about this integration is added with `tico tool learn github "…"` and
-shown under this page; a person folds it into the page over time. The page is the rule.
+A reusable lesson about this integration is folded into this page by a person. The page is the rule.
 
 ### Authorized reviewer identity
 

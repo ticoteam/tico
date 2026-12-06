@@ -473,6 +473,7 @@ def parser(off=frozenset()):
     from clients.commands import products as products_commands
     from clients.commands import permissions as permissions_commands
     from clients.commands import page_history as page_history_commands
+    from clients.commands import improve as improve_commands
     from clients.commands import computer_upkeep, computers, org as org_commands, pipelines as pipeline_commands
     from clients.commands import gateway as gateway_commands, goals as goal_commands
     from clients.commands import admin as admin_commands, content as content_commands, task_work as task_work_commands
@@ -1364,6 +1365,7 @@ def parser(off=frozenset()):
         sub, permissions_commands.CLI
     )  # tico permissions: clients/commands/permissions.py (backend/permissions_view.py)
     cli_spec.add(sub, page_history_commands.PAGE_HISTORY)  # tico page-history: clients/commands/page_history.py
+    cli_spec.add(sub, improve_commands.CLI)  # tico improve: clients/commands/improve.py (backend/improve.py)
     cli_spec.add(sub, contacts_commands.CONTACTS)  # tico contacts: clients/commands/contacts.py (not attribute add)
     attribute = (
         _group_subparsers(sub, "contacts")
@@ -1488,7 +1490,6 @@ RENAMED = [
     (("integrations",), ("tool", "list"), (), None),
     (("integration",), ("tool", "show"), (), None),
     (("queries",), ("tool", "query-search"), (), None),
-    (("learn",), ("tool", "learn"), (), None),
     (("status",), ("bot", "status"), (), None),
     (("recent",), ("bot", "recent"), (), None),
     (("turns",), ("run", "list"), (), None),

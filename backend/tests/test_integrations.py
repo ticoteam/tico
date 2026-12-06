@@ -1,9 +1,8 @@
-"""The integration pages, their query catalogs and the shared learnings.
+"""The integration pages and their query catalogs.
 
 The pages in `integrations/` are data the release ships and every bot reads, so every one of
 them is validated here against the frontmatter schema and the section order; the catalogs must
-parse with unique ids. The API serves them to anyone signed in, takes a learning from anyone,
-and lets only the owner delete one.
+parse with unique ids. The API serves them to anyone signed in.
 """
 
 import pytest

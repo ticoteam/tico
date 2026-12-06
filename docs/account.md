@@ -140,7 +140,7 @@ now nothing is queued or running, no computer is working on a job, nothing is be
 15 minutes (Slack posts, outgoing webhooks) and no routine, time-sensitive Maintenance step, daily system job or release
 hour is due in the next 15 minutes. Maintenance wakes the server only for a run where an enabled Update is
 due, following the run's schedule and each step's cadence. Pause stops those wakes; a run already going keeps the
-server up. Clean up, Check health, Learn, Suggest, Dream and other interval housekeeping catch up after a wake.
+server up. Clean up, Check health, Suggest, Improve and other interval housekeeping catch up after a wake.
 Tico then records "server.sleep" in History and asks to stop the
 server, passing the time of the next routine, Maintenance run, daily job, release hour or send retry as its wake-up time.
 

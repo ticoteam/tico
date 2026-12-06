@@ -400,8 +400,8 @@ Other ways in:
 ## Adding a template
 
 `templates/catalog/` holds the built-in bots' templates: the four built-ins (`assistant`, `agent-ops`,
-`strategy-owner`, `librarian`) and seven helpers (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`,
-`updates-owner`, `automations-owner`, `tools-owner`). It also keeps two retired templates (`support-owner`,
+`strategy-owner`, `librarian`) and eight helpers (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`,
+`updates-owner`, `automations-owner`, `tools-owner`, `loop-agent`, the stateless agent behind [Improve](improve.md)). It also keeps two retired templates (`support-owner`,
 `release-notes-writer`, `retired: true` on the card) that are offered nowhere: their software still runs for Tico's
 own support and release train, and a bot already built from one keeps its card. A bot whose template an older release
 shipped and this one does not keeps working: its stored template reads as no card, never as an error.

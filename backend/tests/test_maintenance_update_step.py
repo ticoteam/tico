@@ -1,5 +1,5 @@
 """The Update step (backend/maintenance_steps/update.py) and the update shape it asks for: every due author is asked,
-work or not, and the bot with learnings waiting gets them in its one update request; the taskless main-lane request,
+work or not, in one update request each; the taskless main-lane request,
 private tasks kept out of the request, deepest-first order among the due bots, the wake limiter (a refused bot stays
 queued), any plain update posting with only empty or huge ones refused, one kind every day, and what a turn reports
 back."""
@@ -187,43 +187,6 @@ def test_a_bot_that_did_no_work_since_its_last_update_is_still_asked(api):
         assert states(c)[idle] == "queued" and result["status"] == "pending" and result["details"]["built"] >= 1
         text = updates.request_text(c, idle, DAY)
     assert "one honest line" in text
-
-
-def test_a_bot_with_only_learnings_waiting_gets_them_in_its_update_request(api, monkeypatch):
-    store = api.app.state.store
-    bot(api, "reader", "Reader")
-    with store.transaction() as c:
-        reader = bid(c, "reader")
-        source = H.task_create(
-            c, "human:ana", "Friday cutoff", "Keep the Friday cut-off", H.bot_actor(reader), lint=False, private=False
-        )
-        c.execute(
-            "INSERT INTO learning_runs(id,night,status,started_at) VALUES('learn','2026-09-28','done',?)", (H.now(),)
-        )
-        c.execute(
-            "INSERT INTO learning_items(run_id,item_key,source,ref,label,text,created_at,scores) "
-            "VALUES('learn','rule','task',?,'Friday cutoff','Keep the Friday cut-off',?,?)",
-            (json.dumps({"task": source["id"]}), H.now(), json.dumps({reader: 0.9})),
-        )
-        c.execute(
-            "INSERT INTO learning_deliveries(run_id,recipient,item_keys,created_at) VALUES('learn',?,'[\"rule\"]',?)",
-            (reader, H.now()),
-        )
-    run_step(api)
-    with store.transaction() as c:
-        reader = bid(c, "reader")
-        row = c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (reader, DAY)).fetchone()
-        assert row["state"] == "queued" and row["kind"] == updates.KIND, "no work, but asked for its update"
-        c.execute(
-            "UPDATE update_queue SET state='skipped' WHERE day=? AND bot<>?", (DAY, reader)
-        )  # only this one goes out
-        assert updates.dispatch(c, TUESDAY, build=False) == reader
-        sent = c.execute(
-            "SELECT q.*, m.refs, m.body FROM update_queue q JOIN messages m ON m.id=q.message_id WHERE q.id=?",
-            (row["id"],),
-        ).fetchone()
-        assert "delivery_only" not in json.loads(sent["refs"]) and "Keep the Friday cut-off" in sent["body"]
-        assert "Post your update" in sent["body"]
 
 
 def test_an_ask_that_completes_without_an_update_is_asked_again(api):
@@ -493,13 +456,12 @@ def test_the_gateway_writer_caps_the_answer_at_the_output_limit():
     assert json.loads(seen[0].data)["max_completion_tokens"] == 4096
 
 
-def test_a_request_carries_the_quiet_tasks_learnings_and_suggestions(api, monkeypatch):
+def test_a_request_carries_the_quiet_tasks_and_suggestions(api, monkeypatch):
     slots = {
         "quiet_tasks": ["Quiet: Acme refund"],
-        "learnings": ["Keep the refund rule"],
         "suggestions": ["Trim the weekly report"],
     }
     monkeypatch.setattr(updates, "request_slots", lambda c, bot, suggestion_items=None, since=None: slots)
     with api.app.state.store.read() as c:
         text = updates.request_text(c, bid(c, "ops"), "2026-10-02")
-    assert "Quiet: Acme refund" in text and "Keep the refund rule" in text and "Trim the weekly report" in text
+    assert "Quiet: Acme refund" in text and "Trim the weekly report" in text

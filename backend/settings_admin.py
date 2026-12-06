@@ -964,7 +964,7 @@ class SettingsAdmin:
     def archive(self, c, who, bot, body):
         CA.gate(c, who.actor, "bots", f"remove {(H.bot(c, bot) or {}).get('slug', bot)}")
         # The assistant, Agent Ops, the Librarian, the Strategy Owner, the General Manager, the Finance Owner, the Design Owner, the Updates
-        # Owner, the Automations Owner and the Tools Owner are built in: nobody archives them, the owner included.
+        # Owner, the Automations Owner, the Tools Owner and the Loop Agent are built in: nobody archives them, the owner included.
         if bot in (
             self.settings.assistant_bot,
             "botops",
@@ -976,6 +976,7 @@ class SettingsAdmin:
             "updates-owner",
             "automations-owner",
             H.TOOLS_OWNER,
+            H.LOOP_AGENT,
         ):
             raise Problem(
                 "system_bot",
@@ -998,6 +999,8 @@ class SettingsAdmin:
                     if bot == "automations-owner"
                     else "The Tools Owner"
                     if bot == H.TOOLS_OWNER
+                    else "The Loop Agent"
+                    if bot == H.LOOP_AGENT
                     else "The " + strategy_bot.name(c)
                 )
                 + " is built in to every team and cannot be archived or deleted; you can pause or rename it",
@@ -1242,9 +1245,6 @@ class SettingsAdmin:
             from .repositories import note_chosen
 
             note_chosen(c, values["repo"], self.settings.github_owner)  # a person's choice: Tico uses it
-        from . import memory_history
-
-        was = bot in memory_history.guarded(c, self.settings.assistant_bot)
         BS.write(c, bot, declared)
         c.execute(
             "UPDATE bot_config SET description=?,reports_to=?,repo=?,thread_mode=?,"
@@ -1259,7 +1259,6 @@ class SettingsAdmin:
                 bot,
             ),
         )
-        memory_history.left_group(c, bot, self.settings.assistant_bot, was)
         entries = self._entries(c)
         roster = self._roster(c)
         for slug in entries:

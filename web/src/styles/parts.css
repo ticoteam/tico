@@ -109,6 +109,7 @@ b{font-weight:var(--w-strong)}
 .nav-item.is-active>.ico{color:var(--ink)}
 .nav-flow{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
 .nav-next{font-size:var(--t-xs);color:var(--muted)}
+.nav-pill{padding:0 6px;border-radius:var(--r-chip);background:var(--goal-yellow);color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:18px;font-variant-numeric:tabular-nums}
 .nav-chev{color:var(--faint)}
 .nav-chev .ico,.tree-chev .ico{width:14px;height:14px;transition:transform var(--dur) var(--spring)}
 .nav-chev.is-open .ico,.tree-team.is-open .tree-chev .ico{transform:rotate(90deg)}

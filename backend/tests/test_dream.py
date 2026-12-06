@@ -120,7 +120,7 @@ def test_asking_answering_and_the_dreams_own_commit(api):
         token=machine["token"],
     )
 
-    # The person replies on the dream's chat, as the Learnings panel does: the bot is woken on the dream.
+    # The person replies on the dream's chat, as the bot's page does: the bot is woken on the dream.
     asked = seen["questions"]
     post(
         api,
@@ -130,20 +130,7 @@ def test_asking_answering_and_the_dreams_own_commit(api):
     )
     assert current(api)["state"] == "dreaming"
     second = claim(api, machine, "ops")
-    assert second and second["id"] != first["id"]
-    commit = {
-        "sha": "d" * 40,
-        "subject": "Dream: merged report rules",
-        "author": "ops",
-        "committed": H.now(),
-        "files": ["memory/learnings.md"],
-        "attempt": second["id"],
-        "shared": True,
-    }
-    post(api, "bots/ops/memory/report", {"commits": [commit]}, machine["token"])
-    [update] = get(api, "bots/ops/memory", token="ben-test")["updates"]
-    assert update["source"]["task"] == tid, "the answer's run is the dream's"
-
+    assert second and second["id"] != first["id"], "the answer wakes the bot on the dream"
     with api.app.state.store.transaction() as c:
         version = H.task(c, tid)["version"]
         H.task_done(c, "bot:ops", tid, "Merged two report rules; dropped the old deploy rule.", seen_version=version)
@@ -158,14 +145,9 @@ def test_asking_answering_and_the_dreams_own_commit(api):
 
 
 def test_the_dream_asks_its_questions_in_one_message_and_a_reply_clears_it(api):
-    """A watched dream asks on its own chat with a ❓ and waits; an auto dream files each question to the person's Flow
-    (skills/add-to-flow), never on the dream, whose body is these instructions, and finishes without waiting."""
+    """A dream asks on its own chat with a ❓ and waits for the reply."""
     text = dream_module.instructions("Ben", "Oct 20")
     assert "tico_task_ask" in text and "At most 3 questions" in text and "wait for the reply" in text
-    # Nobody watches an auto dream: its questions are their own tasks in Ben's Flow (skills/add-to-flow), never on the
-    # dream, whose instructions these are; it finishes without waiting.
-    auto = dream_module.instructions("Ben", "Oct 20", auto=True)
-    assert "skills/add-to-flow/SKILL.md" in auto and "never on this task" in auto and "Do not wait for answers" in auto
     tid = dream(api)["dream"]["task"]
     with api.app.state.store.transaction() as c:
         Q.ask(c, "bot:ops", tid, "human:ben", QUESTIONS)

@@ -375,7 +375,6 @@ company's own), `commands`, `source` and `needs` (a built tool's repository and 
   (`url_env`), never a value; an agent with no level gets the exact `request` command (`tico access request
   tool:<id> --level read`). An API tool for Everyone you hold nothing on is listed by name, to ask for.
 - `used_by`: the agents you may read that list it (with their note) or used it in the last 30 days.
-- `learnings`: what agents learned using the vendor's tools (`tico tool learn`).
 
 Anyone signed in writes a guide (`PUT /api/v2/tool-guides/{slug}`, only the fields sent; the events log keeps who
 changed what). A new slug no vendor has is a built tool and needs a summary and instructions. Text that holds a key is
@@ -430,7 +429,6 @@ write route has no command, or a command calls another route.
 | Move a bot's file secret into the vault | `POST credential-imports` | `tico credential import` | `tico_credential_import` |
 | Propose where dropped keys go | `POST tools-chat/proposals` | `tico tool propose-grant` | `tico_tools_propose_grant` |
 | A bot's `bot.yaml` tool notes | `POST bots/{bot}/tools`, `…/update`, `…/delete` | `tico tool add`, `update`, `remove` | `tico_tool_add`, `tico_tool_update`, `tico_tool_remove` |
-| Learnings | `POST tools/{service}/learnings`, `…/{id}/delete` | `tico tool learn`, `tico tool forget` | `tico_tool_learn`, `tico_tool_forget` |
 | A tool's calls and last uses | `GET api-tools/{id}/activity` | `tico tool activity` | `tico_tool_activity` |
 | Find a tool in the registry | `GET tool-guides` | `tico tool find [words] [--category] [--built] [--mine]` | `tico_tool_find` |
 | One tool's guide, your access, who uses it | `GET tool-guides/{slug}` | `tico tool guide` | `tico_tool_guide` |

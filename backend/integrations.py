@@ -1,12 +1,11 @@
-"""The integration pages (`integrations/*.md`), their query catalogs and the shared learnings.
+"""The integration pages (`integrations/*.md`) and their query catalogs.
 
 A page is curated markdown with YAML frontmatter, shipped in the release and read once per
 process; the query catalog next to it (`integrations/queries/<service>.yaml`) the same. A company
 layers its own pages and catalogs over the release from a directory of its own
-(`<registry>/integrations`, or `TICO_INTEGRATIONS_DIR`); see docs/databases.md. What
-changes at run time is the learnings: one row per note a bot or a person adds under a page,
-kept in `learnings` in the hub database. Any signed-in person or bot may read everything here
-and add a learning; only the owner deletes one. Nothing secret is in these files.
+(`<registry>/integrations`, or `TICO_INTEGRATIONS_DIR`); see docs/databases.md. Any signed-in
+person or bot may read everything here. Nothing secret is in these files. What a bot learns using a tool goes in the
+page or the tool's guide, never in a separate notes table.
 """
 
 import logging
@@ -42,13 +41,7 @@ QUERY_KEYS = ("id", "title", "description", "category", "tags", "database", "sql
 # A MongoDB entry carries `mongo:` (op, collection, filter or pipeline) where a SQL one carries `sql:`.
 MONGO_OPS = ("find", "aggregate", "count", "distinct")
 MONGO_KEYS = ("op", "collection", "filter", "projection", "sort", "limit", "pipeline", "field")
-# One actor adds at most this many learnings a day; the page is the rule, not a chat log.
-LEARNINGS_PER_DAY = 20
 log = logging.getLogger("tico.integrations")
-
-
-class Learning(Contract):
-    text: str = Field(min_length=1, max_length=2000)
 
 
 def parse_page(text, name):
@@ -315,46 +308,6 @@ def custom_page(item):
     }  # who has it is Tools' Access card
 
 
-def learnings(c, service):
-    return [
-        dict(row)
-        for row in c.execute(
-            "SELECT id, integration, actor, text, created_at FROM learnings "
-            "WHERE integration=? AND deleted_at IS NULL ORDER BY created_at DESC, id",
-            (service,),
-        )
-    ]
-
-
-def learning_counts(c):
-    return {
-        row[0]: row[1]
-        for row in c.execute(
-            "SELECT integration, count(*) FROM learnings WHERE deleted_at IS NULL GROUP BY integration"
-        )
-    }
-
-
-def add_learning(c, who, service, text):
-    day = H.now()[:10]
-    n = c.execute(
-        "SELECT count(*) FROM learnings WHERE actor=? AND substr(created_at,1,10)=?", (who.actor, day)
-    ).fetchone()[0]
-    if n >= LEARNINGS_PER_DAY:
-        raise Problem(
-            "cap",
-            f"{n} learnings today; the cap is {LEARNINGS_PER_DAY} a day. Fold what you know into the page instead.",
-            429,
-        )
-    row = {"id": H.new_id(), "integration": service, "actor": who.actor, "text": text.strip(), "created_at": H.now()}
-    c.execute(
-        "INSERT INTO learnings(id, integration, actor, text, created_at) VALUES(:id, :integration, :actor, :text, :created_at)",
-        row,
-    )
-    H.event(c, who.actor, "learning.add", service, {"id": row["id"], "chars": len(row["text"])})
-    return row
-
-
 class DatabaseQuery(Contract):
     """One `tico db` query, as its runner reports it: the statement and its size, never a row."""
 
@@ -402,16 +355,6 @@ def _named(request: Request, c, page):
     return page | {"owner_id": (row and row["name"]) or store.settings.owner_email or "owner"}
 
 
-def _retained(service):
-    return {
-        **custom_page({"service": service, "title": service, "connections": [], "bots": []}),
-        "summary": "Tool removed",
-        "status": "removed",
-        "read_only": True,
-        "body": "This tool is no longer declared. Its learnings are kept here.",
-    }
-
-
 def _resolve(request: Request, service, who):
     store, auth, catalog = of(request).store, of(request).auth, _services(request).catalog
     try:
@@ -421,13 +364,6 @@ def _resolve(request: Request, service, who):
             raise
         with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
             item = inventory(c, store.settings, auth, who, catalog.loaded[1]).get(service)
-            if (
-                not item
-                and c.execute(
-                    "SELECT 1 FROM learnings WHERE integration=? AND deleted_at IS NULL LIMIT 1", (service,)
-                ).fetchone()
-            ):
-                return _retained(service)
         if item:
             return custom_page(item)
         raise
@@ -455,7 +391,6 @@ def integrations(request: Request, deps: Injected):
     auth = deps.auth
     catalog = _services(request).catalog
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        counts = learning_counts(c)
         connected = inventory(c, store.settings, auth, request.state.identity, catalog.loaded[1])
         # A page keeps its own title; the bots' entries add who uses it and how that is going.
         items = [
@@ -471,14 +406,12 @@ def integrations(request: Request, deps: Injected):
         ]
         known = {item["service"] for item in items}
         items += [_named(request, c, custom_page(item)) for service, item in connected.items() if service not in known]
-        present = {item["service"] for item in items}
-        items += [_named(request, c, _retained(service)) for service in counts if service not in present]
     for item in items:
         for connection in item["connections"]:
             connection["write"] = write_level(connection["can"], item["writes"])
     return {
         "label": "Available tools",
-        "integrations": [item | {"learning_count": counts.get(item["service"], 0)} for item in items],
+        "integrations": items,
     }
 
 
@@ -502,12 +435,11 @@ def integration(request: Request, service: str, deps: Injected):
         item = {"service": marks[0]["tool_id"], "title": marks[0]["tool"], "connections": [], "bots": []}
         page = custom_page(item) | {"kind": "mcp", "summary": "An MCP server kept in Tools"}
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        notes = learnings(c, page["service"])
         page = _named(request, c, page)
         marks = api_tools.only_reads_named(c, who, service, admins, auth)
         if not marks and page["service"] != service:
             marks = api_tools.only_reads_named(c, who, page["service"], admins, auth)
-    return {**page, "learnings": notes, "only_reads": marks}
+    return {**page, "only_reads": marks}
 
 
 @router.get("/api/v2/tools/{service}/queries")
@@ -522,42 +454,3 @@ def queries(request: Request, service: str, term: str = "", id: str | None = Non
                 return query
         raise Problem("not_found", f"No query {id} under {page['service']}", 404)
     return {"service": page["service"], "queries": query_search(page["queries"], term)}
-
-
-@router.post("/api/v2/tools/{service}/learnings")
-def learn(request: Request, service: str, body: Learning, deps: Injected):
-    auth = deps.auth
-    mutate = deps.mutate
-    who = request.state.identity
-    auth.domain(who)
-    page = _resolve(request, service, request.state.identity)
-
-    def work(c):
-        if page.get("read_only"):
-            raise Problem("removed", "This tool was removed; its existing learnings are still available", 409)
-        return add_learning(c, who, page["service"], body.text)
-
-    return mutate(request, body, work)
-
-
-@router.post("/api/v2/tools/{service}/learnings/{lid}/delete")
-def forget(request: Request, service: str, lid: str, deps: Injected):
-    store = deps.store
-    catalog = _services(request).catalog
-    who = request.state.identity
-    if who.role != "owner":
-        raise Problem("forbidden", "Only the owner deletes a learning", 403)
-    try:
-        service = catalog.resolve(service)["service"]
-    except Problem as exc:
-        if exc.code != "not_found":
-            raise
-    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-        row = c.execute(
-            "SELECT id FROM learnings WHERE id=? AND integration=? AND deleted_at IS NULL", (lid, service)
-        ).fetchone()
-        if not row:
-            raise Problem("not_found", "Learning not found", 404)
-        c.execute("UPDATE learnings SET deleted_at=? WHERE id=?", (H.now(), lid))
-        H.event(c, who.actor, "learning.delete", service, {"id": lid})
-    return {"ok": True}

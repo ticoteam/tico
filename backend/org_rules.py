@@ -1325,6 +1325,9 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False, decide=None):
     stored = _get(c, rule_id)
     _audit(c, who.actor, rule_id, before, _core(stored), who)
     _event(c, who.actor, event, rule_id, {})
+    from . import improve
+
+    improve.settle_native(c, "org_rule", rule_id, action, who.actor)  # the Improve item that proposed it stops waiting
     if action == "retire":
         H.hook(
             c,

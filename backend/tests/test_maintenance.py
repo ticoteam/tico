@@ -92,20 +92,19 @@ def test_run_now_runs_every_step_in_order_like_a_scheduled_run(api):
     assert [s["step"] for s in run["steps"]] == list(M.ORDER), "one log row per step, in order"
     steps = {s["step"]: s for s in run["steps"]}
     assert steps["clean_up"]["status"] == "ran"
-    assert steps["learn"]["status"] == "off", "learn is off by default"
     assert steps["check_health"]["status"] == "ran"
     assert steps["suggest"]["status"] == "skipped" and steps["suggest"]["reason"] in (
         "Needs Tico Gateway",
         "Privacy consent is off",
     )
-    assert steps["dream"]["status"] in ("ran", "skipped")
+    assert steps["improve"]["status"] == "ran" and steps["improve"]["woke"] == 0, "no shared activity: no task"
     assert run["finished_at"] and run["ok"] == 1, run
 
 
 def test_the_schedule_starts_one_run_per_bucket(api, monkeypatch):
     store, auth = stores(api)
     monkeypatch.setattr(M, "_start", inline)
-    monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
+    monkeypatch.setitem(M.LIVE, "improve", lambda c, ctx: result("skipped", "test"))
     now = datetime.now(timezone.utc)
     assert M.tick(store, auth, now) is not None
     assert M.tick(store, auth, now) is None, "the same bucket starts no second run"
@@ -173,7 +172,7 @@ def test_a_failing_step_is_recorded_and_the_run_goes_on(api, monkeypatch):
 
     monkeypatch.setitem(M.LIVE, "clean_up", boom)
     monkeypatch.setitem(M.LIVE, "check_health", lambda c, ctx: result("ran", "checked"))
-    monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
+    monkeypatch.setitem(M.LIVE, "improve", lambda c, ctx: result("skipped", "test"))
     run, _ = M.run_now(store, auth, "human:ana", wait=True)
     steps = {s["step"]: s for s in run["steps"]}
     assert steps["clean_up"]["status"] == "failed" and steps["clean_up"]["reason"] == "RuntimeError"
@@ -241,46 +240,47 @@ def test_the_api_saves_the_schedule_cap_and_steps_and_refuses_bad_ones(api, monk
             "schedule": "2h",
             "monthly_cap_usd": 25,
             "steps": [
-                {"key": "learn", "enabled": True, "frequency": "custom", "custom_every": 3, "custom_unit": "hours"},
-                {"key": "dream", "max_bots": 5},
+                {"key": "improve", "enabled": True, "frequency": "custom", "custom_every": 3, "custom_unit": "hours"},
             ],
         },
     )
     assert body["settings"]["schedule"] == "2h"
     assert body["settings"]["monthly_cap_usd_in_effect"] == 25.0
     steps = {s["key"]: s for s in body["steps"]}
-    assert steps["learn"]["enabled"] is True and steps["learn"]["frequency"] == "custom"
-    assert steps["learn"]["custom_every"] == 3 and steps["learn"]["custom_unit"] == "hours"
-    assert steps["dream"]["max_bots"] == 5
+    assert steps["improve"]["enabled"] is True and steps["improve"]["frequency"] == "custom"
+    assert steps["improve"]["custom_every"] == 3 and steps["improve"]["custom_unit"] == "hours"
+    assert "learn" not in steps and "dream" not in steps, "retired steps are not listed"
     patch(api, "maintenance", {"steps": [{"key": "clean_up", "frequency": "day"}]}, expected=422)
-    # suggest has no custom interval saved (learn kept the 3 hours above, so a frequency-only change to it is valid)
+    # suggest has no custom interval saved (improve kept the 3 hours above, so a frequency-only change to it is valid)
     patch(api, "maintenance", {"steps": [{"key": "suggest", "frequency": "custom"}]}, expected=422)
-    patch(api, "maintenance", {"steps": [{"key": "learn", "max_bots": 2}]}, expected=422)
-    patch(api, "maintenance", {"steps": [{"key": "dream", "max_bots": 0}]}, expected=422)
-    patch(api, "maintenance", {"steps": [{"key": "dream", "max_bots": 21}]}, expected=422)
+    patch(api, "maintenance", {"steps": [{"key": "improve", "max_bots": 2}]}, expected=422)
+    patch(api, "maintenance", {"steps": [{"key": "learn", "enabled": True}]}, expected=422)
     patch(api, "maintenance", {"schedule": "weekly"}, expected=422)
-    run = api.post("/api/v2/maintenance/run", json={"step": "learn"}, headers=headers("ana-test")).json()
-    assert run["started"] is True and run["run"]["step"] == "learn"
+    run = api.post("/api/v2/maintenance/run", json={"step": "improve"}, headers=headers("ana-test")).json()
+    assert run["started"] is True and run["run"]["step"] == "improve"
     listed = get(api, "maintenance/runs")
     assert "runs" in listed and "next" in listed
 
 
-def _dream_started_now(store):
-    """Dream ran a moment ago, so on its own clock it is not due."""
+def _improve_started_now(store):
+    """Improve ran a moment ago, so on its own clock it is not due."""
     with store.transaction() as c:
         c.execute(
-            "UPDATE maintenance_steps SET last_started_at=? WHERE key='dream'", (M._stamp(datetime.now(timezone.utc)),)
+            "UPDATE maintenance_steps SET last_started_at=? WHERE key='improve'",
+            (M._stamp(datetime.now(timezone.utc)),),
         )
 
 
 def test_a_step_only_run_now_runs_that_step_even_when_it_is_not_due(api, monkeypatch):
     store, auth = stores(api)
-    monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("ran", "stubbed"))
-    _dream_started_now(store)
-    run, started = M.run_now(store, auth, "human:ana", step="dream", wait=True)
-    assert started and [s["step"] for s in run["steps"]] == ["dream"]
+    monkeypatch.setitem(M.LIVE, "improve", lambda c, ctx: result("ran", "stubbed"))
+    _improve_started_now(store)
+    run, started = M.run_now(store, auth, "human:ana", step="improve", wait=True)
+    assert started and [s["step"] for s in run["steps"]] == ["improve"]
     assert run["steps"][0]["status"] == "ran" and run["steps"][0]["reason"] == "stubbed", "not due, but Run now runs it"
-    run, _ = M.run_now(store, auth, "human:ana", step="learn", wait=True)
+    with store.transaction() as c:
+        M.save_step(c, "human:ana", {"key": "suggest", "enabled": False})
+    run, _ = M.run_now(store, auth, "human:ana", step="suggest", wait=True)
     assert run["steps"][0]["status"] == "off", "a step switched off stays off"
 
 
@@ -289,7 +289,7 @@ def test_a_stale_run_is_ended_before_the_bucket_guard_so_the_day_still_runs(api,
     store, auth = stores(api)
     patch(api, "maintenance", {"schedule": "daily"})
     monkeypatch.setattr(M, "_start", inline)
-    monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
+    monkeypatch.setitem(M.LIVE, "improve", lambda c, ctx: result("skipped", "test"))
     now = datetime.now(timezone.utc)
     with store.transaction() as c:
         c.execute(
@@ -308,7 +308,7 @@ def test_a_step_only_run_now_does_not_hold_the_schedule_bucket(api, monkeypatch)
     patch(api, "maintenance", {"schedule": "daily"})
     monkeypatch.setattr(M, "_start", inline)
     monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("skipped", "nothing new"))
-    monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
+    monkeypatch.setitem(M.LIVE, "improve", lambda c, ctx: result("skipped", "test"))
     M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     run_id = M.tick(store, auth, datetime.now(timezone.utc))
     assert run_id is not None, "a step-only run does not claim the day's bucket"
@@ -396,7 +396,7 @@ def test_a_worker_whose_run_was_recovered_starts_no_further_step(api, monkeypatc
         return result("ran", "recovered mid-run")
 
     monkeypatch.setitem(M.LIVE, "clean_up", recovered_mid_step)
-    for key in ("check_health", "dream"):
+    for key in ("check_health", "improve"):
         monkeypatch.setitem(M.LIVE, key, lambda c, ctx, key=key: started.append(key) or result("skipped", "test"))
     run, _ = M.run_now(store, auth, "human:ana", wait=True)
     assert started == [], "the old worker starts no step once its run was recovered"

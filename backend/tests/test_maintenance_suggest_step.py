@@ -471,7 +471,7 @@ def test_redo_completion_cannot_settle_the_original_delivery(install, http, api,
     with install.transaction() as c:
         assert c.execute("SELECT state FROM jobs WHERE message_id=?", (original["id"],)).fetchone()[0] == "canceled"
         updates.settle_sent(c, sent)
-        updates.settle_learnings(c)
+        updates.settle_suggestions(c)
     assert receipt(install)["message_id"] == original["id"]
     assert receipt(install)["outcome"] is None
     with install.transaction() as c:
@@ -480,7 +480,7 @@ def test_redo_completion_cannot_settle_the_original_delivery(install, http, api,
     assert receipt(install)["outcome"] is None
     with install.transaction() as c:
         c.execute("UPDATE jobs SET state='completed' WHERE message_id=?", (original["id"],))
-        updates.settle_learnings(c)
+        updates.settle_suggestions(c)
     assert receipt(install)["outcome"] == "delivered"
 
 

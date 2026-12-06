@@ -14,6 +14,7 @@ from . import (
     finance,
     floor,
     growth,
+    improve,
     inbox,
     meeting_links,
     pages,
@@ -54,6 +55,7 @@ SECTIONS = (
     software,
     floor,
     inbox,
+    improve,
 )
 
 

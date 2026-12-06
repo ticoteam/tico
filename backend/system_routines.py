@@ -1495,25 +1495,17 @@ def system_routine_save(key: str, request: Request, body: M.SystemRoutineUpdate,
     **api_v2(
         "Health",
         "runSystemRoutine",
-        "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running. The retired task_roundup and learnings jobs run Maintenance Find stuck and Learn respectively and return {run, started}.",
+        "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running.",
         "SystemRoutineRun",
     ),
 )
 def system_routine_run(key: str, request: Request, body: M.Empty, deps: Injected):
     """Run one of the controlled jobs once, now, through the code and caps of its scheduled run; its result lands
     on its row. `running` while a job that asks Decide works on its own thread. 409 while it is off or already
-    running. The retired learnings job runs Maintenance Learn and returns {run, started}."""
+    running."""
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    if key == "learnings":
-        from . import maintenance
-
-        maintenance.may_change(auth, who)
-        run, started = maintenance.run_now(
-            store, auth, who.actor, step="learn", key=request.headers.get("idempotency-key")
-        )
-        return {"run": run, "started": started}
     may_change(auth, who, key)
     job = BY_KEY.get(key)
     if job is not None and not job.control:

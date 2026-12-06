@@ -62,7 +62,6 @@ def test_a_member_sees_the_list_with_nothing_to_change_and_the_server_refuses_th
     put(api, "system-routines/kpi_asks", {"on": True}, token="cara-test", expected=403)
     put(api, "system-routines/kpi_asks", {"preset": "4h"}, token="cara-test", expected=403)
     post(api, "system-routines/kpi_asks/run", {}, token="cara-test", expected=403)
-    post(api, "learnings/run", {}, token="cara-test", expected=403)  # the Learnings API's run is the same run
 
 
 def test_health_scan_is_replaced_by_the_maintenance_step(api):
@@ -160,7 +159,7 @@ def test_learnings_control_is_retired_and_only_maintenance_changes_its_switch(ap
     put(api, "system-routines/learnings", {"on": True}, token="ben-test", expected=404)
     put(api, "system-routines/learnings", {"at": "04:00"}, expected=404)
     steps = {row["key"]: row for row in get(api, "maintenance")["steps"]}
-    assert steps["learn"]["enabled"] is False
+    assert "learn" not in steps and steps["improve"]["enabled"] is True
 
 
 def test_run_now_on_a_plain_job_lands_its_result_on_the_row_and_is_refused_while_off(api):

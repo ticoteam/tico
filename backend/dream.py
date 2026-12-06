@@ -10,16 +10,15 @@ task, and the panel filters them by this task. Nothing is stored here beyond the
 What makes a task a dream is the `dream.start` event this route writes on it, with the person as its actor: labels
 are anyone's to edit, but only this route writes that event. A hand-labelled task is never a dream.
 
-An auto dream (backend/dream_auto.py) is the same task, queued by the Maintenance pass with its wake held on the release
-policy: it starts while the bot's cache is warm, on a fork of the bot's latest session. Its marker is a `dream.auto` event
-under the system actor, and its instructions open with the reason line the pass wrote. Its requester is Tico (it is
-routine upkeep, `tasks.routine`), while the person it is filed for (the bot's manager, else the owner) files and routes
-it and is the one its questions go to.
+Auto dreams are retired: the Maintenance pass no longer queues them, and Improve proposes the changes a bot's work
+suggests. An auto dream filed before then is still read as one (its `dream.auto` event under the system actor), and the
+never-stuck pass closes one left open with no turn (close_stale_auto).
 """
 
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Request
@@ -42,6 +41,15 @@ DOING_TEXT = 200  # the one line the bot keeps in the task note while it dreams
 ENDED = "('done','closed')"  # a finished dream's status, as SQL
 MARK = "dream.start"  # the event dream_start writes on the task; its actor is the task's requester
 AUTO_MARK = "dream.auto"  # the event an auto dream's start writes; its actor is the system (H.TICO_ACTOR)
+STALE_HOURS = 72  # an open auto dream with no turn this long (queued, reopened or last run) is closed
+STALE_NOTE = "Closed by Tico: this dream got no turn for three days, and auto dreams are retired. Nobody waits on it."
+# Open auto dreams with no turn since a time: queued and last changed before it (a reopen is a change), with no run
+# under way and none started since. Their `dream.auto` event names them (events_action_ts); attempts_task finds runs.
+_STALE_SQL = (
+    "SELECT t.id FROM events e JOIN tasks t ON t.id = e.target WHERE e.action = 'dream.auto' AND e.created_at < ?1 "
+    "AND t.status = 'open' AND t.updated_at < ?1 AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id "
+    "AND (a.state IN ('leased', 'running') OR a.created_at >= ?1))"
+)
 # The marker as SQL over `tasks`: an index probe on events_task_origin (actor, action, target) per candidate row.
 MARKED = (
     f"EXISTS(SELECT 1 FROM events e WHERE e.target=tasks.id AND ((e.actor=tasks.requester_id AND e.action='{MARK}') "
@@ -87,34 +95,20 @@ with `tico_task_show` first, and pass the version the last call on it printed wi
 
 If nothing needed changing, say so and finish."""
 
-# What an auto dream reads differently: the three lines of INSTRUCTIONS its slots name, for a person's start (False) and
-# the nightly run's (True). The rest of the text is the same for both.
-MODES = {
-    False: {
-        "waiting": "{requester} started this and is waiting for it.",
-        "settle": "Do not edit memory/ or knowledge/ yet: anything there is committed when your turn ends, before the "
-        "answers come. Keep the draft in this conversation.",
-        "ask": "If something only {requester} can settle, ask {requester} on this task with `tico_task_ask`, only "
-        "`to` and `line`: one message marked ❓, a short first line, then the questions. Their reply wakes you here.",
-        "wait": "Then stop and wait for the reply.",
-    },
-    True: {
-        "waiting": "Nobody is waiting: this dream started on its own, on a copy of your latest session, so what you "
-        "remember from it counts as read.",
-        "settle": "Apply it as you go.",
-        # Nobody watches an auto dream: its questions go to the person's Flow the usual way, each its own task with a
-        # plain title, never on this task, whose instructions these are.
-        "ask": "If something only {requester} can settle, follow Tico's skills/add-to-flow/SKILL.md (under HUB_DIR) "
-        "and ask {requester}: each question its own new task with a ❓ on it, never on this task (if Tico will not let "
-        "you reach them, ask your supervisor, as the skill says). The reply reaches you on that task.",
-        "wait": "Do not wait for answers: finish this dream after your commit. {requester} did not start this dream.",
-    },
+# The lines of INSTRUCTIONS its slots name: a person started the dream and waits on it.
+SLOTS = {
+    "waiting": "{requester} started this and is waiting for it.",
+    "settle": "Do not edit memory/ or knowledge/ yet: anything there is committed when your turn ends, before the "
+    "answers come. Keep the draft in this conversation.",
+    "ask": "If something only {requester} can settle, ask {requester} on this task with `tico_task_ask`, only "
+    "`to` and `line`: one message marked ❓, a short first line, then the questions. Their reply wakes you here.",
+    "wait": "Then stop and wait for the reply.",
 }
 
 
-def instructions(name, since, auto=False):
+def instructions(name, since):
     """The dream's instructions for the requester `name`; `since` is where its reading starts (since)."""
-    slots = {key: value.format(requester=name) for key, value in MODES[auto].items()}
+    slots = {key: value.format(requester=name) for key, value in SLOTS.items()}
     return INSTRUCTIONS.format(requester=name, since=since, **slots)
 
 
@@ -294,23 +288,11 @@ def view(c, who, row):
     }
 
 
-def creator(store):
-    """The app's task_create (its closure in backend/app.py), so the nightly run files a dream the same way a person's
-    POST does; install sets it. It lives on the store, not in a table here keyed by it: the closure holds the store, so
-    a weak key never let go and every app built in the process stayed alive."""
-    return getattr(store, "dream_create", None)
-
-
-def start(c, who, owner, task_create, reason=None, wake_refs=None):
-    """File a dream as POST /api/v2/tasks files one: `who` gives `owner` the task, and the marker goes on it. `reason` is
-    an auto dream's line (the Maintenance pass's), first in its instructions and kept on its `dream.auto` event; None is a
-    person's start. `wake_refs` go on the bot's wake: an auto dream's release policy, which holds it for a warm window
-    (backend/dream_auto.py). Returns (the task's row, None), or (None, what task_create answered) when an org rule held
-    it."""
+def start(c, who, owner, task_create):
+    """File a dream as POST /api/v2/tasks files one: `who` gives `owner` the task, and the marker goes on it. Returns
+    (the task's row, None), or (None, what task_create answered) when an org rule held it."""
     name = (H.human(c, H.actor_id(who.actor)) or {}).get("name") or H.actor_id(who.actor)
-    text = instructions(name, since(c, owner), auto=reason is not None)
-    if reason is not None:
-        text = f"{reason}\n\n{text}"
+    text = instructions(name, since(c, owner))
     from . import task_wakes
 
     # The steps are Tico's, not the person's: they reach the bot in its run (task_wakes), never as the chat's first
@@ -318,23 +300,12 @@ def start(c, who, owner, task_create, reason=None, wake_refs=None):
     bot = H.bot(c, H.actor_id(owner)) or {}
     title = TITLE.format(name=bot.get("display_name") or H.actor_id(owner))
     body = M.TaskCreate(title=title, owner=owner, labels=[LABEL])
-    # An auto dream is Tico's upkeep: `who` still files and routes it, and Tico is its requester (housekeeping).
-    made = task_create(
-        c,
-        who,
-        body,
-        lint=False,
-        wake_refs={**(wake_refs or {}), task_wakes.INSTRUCTIONS: text},
-        **({"housekeeping": True} if reason is not None else {}),
-    )
+    made = task_create(c, who, body, lint=False, wake_refs={task_wakes.INSTRUCTIONS: text})
     task = made.get("task") if isinstance(made, dict) else None
     if not task:
         return None, made  # held by an org rule: its answer, as POST /api/v2/tasks gives it
     row = H.task(c, task["id"])
-    if reason is None:
-        H.event(c, row["requester_id"], MARK, row["id"], {"bot": row["owner_id"]})
-    else:
-        H.event(c, H.TICO_ACTOR, AUTO_MARK, row["id"], {"bot": row["owner_id"], "reason": reason})
+    H.event(c, row["requester_id"], MARK, row["id"], {"bot": row["owner_id"]})
     return row, None
 
 
@@ -345,10 +316,7 @@ class Services:
 
 
 def wire(app: Any, task_create: Callable[..., Any], cap_before_preflight: Callable[..., Any]) -> None:
-    """Where the old install stood: the store's dream_create, and the task create and preflight cap the routes below
-    read from `app.state.dream_services`."""
-    store = app.state.deps.store
-    store.dream_create = task_create
+    """The task create and preflight cap the routes below read from `app.state.dream_services`."""
     app.state.dream_services = Services(task_create=task_create, cap_before_preflight=cap_before_preflight)
 
 
@@ -421,3 +389,15 @@ def dream_start(request: Request, deps: Injected, bot: str, body: M.Empty):
         return view(c, who, row) if row else held
 
     return mutate(request, body, work)
+
+
+def close_stale_auto(c: Any, at: datetime) -> list[str]:
+    """Close every open auto dream filed before auto dreams were retired that has had no turn for STALE_HOURS before
+    `at`. Nobody waits on it, so it never goes to a person or a manager; the never-stuck pass calls this. Returns the
+    tasks closed."""
+    cutoff = (at - timedelta(hours=STALE_HOURS)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    closed: list[str] = []
+    for (task_id,) in c.execute(_STALE_SQL, (cutoff,)).fetchall():
+        if H.attempt(c, H.task_close, H.TICO_ACTOR, task_id, STALE_NOTE) is not None:
+            closed.append(task_id)
+    return closed

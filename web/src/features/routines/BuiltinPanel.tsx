@@ -223,8 +223,8 @@ function SystemPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Daily is "Daily at" (Learnings: "Nightly at") with its time beside it (settings-recurring.ts systemRoutineScheduleHTML). */
-const presetLabel = (job: SystemJob, p: { key: JobPreset; label: string }) => (p.key === 'daily' ? (job.key === 'learnings' ? 'Nightly at' : 'Daily at') : agentWords(p.label));
+/** Daily is "Daily at" with its time beside it (settings-recurring.ts systemRoutineScheduleHTML). */
+const presetLabel = (p: { key: JobPreset; label: string }) => (p.key === 'daily' ? 'Daily at' : agentWords(p.label));
 
 /** When a job runs: its words, or for one with presets the person may change, a quiet preset pick and the daily time. */
 function JobWhen({ job }: { job: SystemJob }) {
@@ -239,12 +239,12 @@ function JobWhen({ job }: { job: SystemJob }) {
           label={`${name} schedule`}
           labelHidden
           look="quiet"
-          options={presets.map((p) => ({ value: p.key, label: presetLabel(job, p) }))}
+          options={presets.map((p) => ({ value: p.key, label: presetLabel(p) }))}
           value={job.preset ?? null}
           onValueChange={(preset) => void press('routines.setJobSchedule', { job: job.key, preset, ...(preset === 'daily' && !job.at ? { at: '09:00' } : {}) })}
         />
       ) : (
-        presets.map((p) => <span key={p.key}>{presetLabel(job, p)}</span>)
+        presets.map((p) => <span key={p.key}>{presetLabel(p)}</span>)
       )}
       {job.preset === 'daily' && (
         <Select

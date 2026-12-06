@@ -171,7 +171,7 @@ def _screen(b, pid, verdict, risk, summary, findings=(), patterns=()):
 
 
 def seed(b):
-    from backend import skill_suggestions, skill_usage
+    from backend import skill_usage
 
     b.at(days=31)
     for name, description, body, extra in SKILLS:
@@ -260,5 +260,4 @@ def seed(b):
 
     b.write(history)
     skill_usage.run(b.store, b.now)
-    skill_suggestions.run(b.store, b.now)  # the Suggest step's skills part: Remove for the unused two, Ask to submit
     b.at(hours=2)

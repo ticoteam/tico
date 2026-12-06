@@ -1,0 +1,40 @@
+/* Improve (features/improve): the org chart as a quiet blueprint, each node one row indented by depth (Alignment's
+   layout), the parts with a change waiting in amber, and a node's inspector open in place under it. */
+
+.imp .imp-chart{display:flex;flex-direction:column;container-type:inline-size}
+.imp .imp-row{border-top:1px solid var(--line)}
+.imp .imp-node{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:32px;padding:0 var(--s-1) 0 calc(var(--d, 0) * var(--s-4) + var(--s-1));border:0;background:none;color:var(--ink-2);text-align:left;cursor:pointer}
+.imp .imp-node:hover{background:var(--hover)}
+.imp .imp-node:focus-visible{outline:var(--focus-ring)}
+.imp .imp-row.is-open>.imp-node{background:var(--selected)}
+.imp .imp-kind{flex:none;width:64px;font-size:var(--t-xs);color:var(--muted)}
+.imp .imp-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.imp .imp-row.is-quiet .imp-name{color:var(--muted)}
+.imp .imp-row.is-pending>.imp-node .imp-name{color:var(--ink);font-weight:var(--w-strong)}
+.imp .imp-pill{flex:none;padding:0 var(--s-2);border-radius:var(--r-chip);background:var(--goal-yellow);color:var(--ink);font-size:var(--t-xs);line-height:20px}
+.imp .imp-applied{flex:none;font-size:var(--t-xs);color:var(--muted)}
+.imp .imp-queue b{font-weight:var(--w-strong);color:var(--ink)}
+.imp .imp-inspect{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-2) var(--s-1) var(--s-3) calc(var(--d, 0) * var(--s-4) + var(--s-6))}
+.imp .imp-none,.imp-drawer .imp-none{font-size:var(--t-sm);color:var(--muted)}
+
+/* one change: what it does, why, its sources, its diff, and the decision */
+.imp-item{display:flex;flex-direction:column;gap:var(--s-1);padding:var(--s-2) var(--s-3);border-radius:var(--r-card);background:var(--surface-card);box-shadow:inset 0 0 0 1px var(--line)}
+.imp-item.is-pending{box-shadow:inset 3px 0 0 var(--goal-yellow),inset 0 0 0 1px var(--line)}
+.imp-item header{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2)}
+.imp-item .imp-what{font-size:var(--t-xs);color:var(--muted)}
+.imp-item .imp-title{flex:1;min-width:0;font-weight:var(--w-strong)}
+.imp-item .imp-status{font-size:var(--t-xs);color:var(--muted)}
+.imp-item .imp-why{margin:0;font-size:var(--t-sm)}
+.imp-item .imp-sources{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3);margin:0;padding:0;list-style:none;font-size:var(--t-sm);color:var(--ink-2)}
+.imp-item .imp-hidden{color:var(--muted);font-style:italic}
+.imp-item .imp-diff{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-2)}
+.imp-item .imp-diff pre{margin:0;padding:var(--s-2);max-height:240px;overflow:auto;border-radius:var(--r-row);background:var(--well);font-size:var(--t-xs);white-space:pre-wrap;word-break:break-word}
+.imp-item .imp-before{color:var(--muted)}
+.imp-item footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}
+
+/* a narrow page or a phone: the diff stacks, and the inspector keeps a small indent */
+@container (max-width: 640px){
+  .imp .imp-inspect{padding-left:calc(var(--d, 0) * var(--s-2) + var(--s-2))}
+}
+:root[data-layout="cards"] .imp-item .imp-diff{grid-template-columns:minmax(0,1fr)}
+:root[data-layout="cards"] .imp .imp-kind{display:none}

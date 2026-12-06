@@ -156,8 +156,8 @@ database, any API), call `tico tool list` (MCP: `tico_tool_list`). It lists ever
 plus how you reach it, the credentials or env names you need, and how it is declared. Then
 read the page: `tico tool show <service>` (`tico tool query-search <service> <term>` finds a ready
 query). It says what you may do and what never to do.
-When you learn something reusable about it — a limit, a working command, a gotcha — add it with
-`tico tool learn <service> "<text>"`; a human folds learnings into the page over time.
+When you learn something reusable about it — a limit, a working command, a gotcha — keep it in your own
+`knowledge/` and say so in your task; a human folds it into the page.
 
 ## Software you write for yourself
 `software/` is yours: the small scripts and checks you write so a mistake does not repeat. Nobody

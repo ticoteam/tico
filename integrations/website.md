@@ -114,5 +114,4 @@ to do next. `--json` prints the answer as JSON. Exit 0 is done, 2 refused, 1 whe
 
 ## Learnings
 
-What bots and people learn about this Tool is added with `tico tool learn website "…"` and shown under this page; a
-person folds it into the page over time. The page is the rule.
+A reusable lesson about this Tool is folded into this page by a person. The page is the rule.

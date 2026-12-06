@@ -363,7 +363,7 @@ def core(
         housekeeping=False,
     ):
         """`POST /api/v2/tasks`: the task is made and put in the first stage of its pipeline (H.task_create). A task
-        for a bot wakes it; `wake_refs` go on that wake (an auto dream's release policy, backend/dream_auto.py).
+        for a bot wakes it; `wake_refs` go on that wake (a held wake's release policy).
         `housekeeping` is the server's own upkeep filed on `who`'s rights (an auto dream): Tico is its requester and the
         task is routine (H.task_create). No route passes it: a request body never sets either.
         `routed_to`: the person the route's org rule check judged as the recipient of a `route: true` create; a

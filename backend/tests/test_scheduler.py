@@ -87,13 +87,11 @@ def test_a_tick_that_raises_still_writes_its_health_row(api, monkeypatch):
     assert {"scheduler": "RuntimeError"} in failures
 
 
-def test_saved_nightly_learnings_never_runs_beside_maintenance(api, monkeypatch):
+def test_a_saved_nightly_learnings_routine_never_runs(api):
     import json
-    from backend import learnings, maintenance
+    from backend import maintenance
 
     store = api.app.state.store
-    started = []
-    monkeypatch.setattr(learnings, "nightly", lambda *args: started.append(args), raising=False)
     with store.transaction() as c:
         c.execute(
             "INSERT INTO registry_metadata VALUES('system_routines',?) ON CONFLICT(key) DO UPDATE SET "
@@ -104,9 +102,7 @@ def test_saved_nightly_learnings_never_runs_beside_maintenance(api, monkeypatch)
     scheduler = Scheduler(store, api.app.state.execution)
     for day in (3, 4):
         scheduler.tick(datetime(2026, 11, day, 4, tzinfo=maintenance.ZONE))
-    assert not started
     with store.read() as c:
-        assert c.execute("SELECT count(*) FROM learning_runs").fetchone()[0] == 0
         assert c.execute("SELECT count(*) FROM system_runs WHERE job='learnings'").fetchone()[0] == 0
         assert c.execute("SELECT count(*) FROM maintenance_runs").fetchone()[0] == 0
 

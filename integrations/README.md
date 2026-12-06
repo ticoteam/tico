@@ -65,7 +65,6 @@ its own next to its pages. A MongoDB entry has `mongo:` (op, collection, filter 
 
 ## Learnings
 
-Learnings are the log; the page is the rules (`policies/writing.md`, "Rules and the log"). A bot
-or a person who learns something reusable about an integration adds it with `tico tool learn <service>
-"<text>"` (or the box on the Integrations page); it is stored in the hub database, shown under
-the page, and folded into the page by a person over time. The page wins when they disagree.
+The page is the rule. A reusable lesson about an integration (a limit, a working command, a gotcha) is folded into
+its page by a person; a bot raises it in its task or through Improve, which proposes doc and rule changes for a person to
+accept.

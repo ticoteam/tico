@@ -33,8 +33,8 @@ def test_the_jobs_list_and_each_run_record(api):
         "bookkeeper_check",
     } - hidden
     assert {k for k, j in jobs.items() if j["ai"]} == {"skill_screening"} - hidden
-    assert "learnings" not in jobs, "Learn runs in Maintenance"
-    # Housekeeping has no switch; Task roundup and Learn run in Maintenance.
+    assert "learnings" not in jobs, "the nightly learnings job is gone"
+    # Housekeeping has no switch; Task roundup runs in Maintenance.
     assert all(j["needed"] == (j["group"] == "housekeeping" and not j["controllable"]) for j in jobs.values())
     assert "task_roundup" not in jobs and "stale_review" not in jobs
     assert jobs["never_stuck_reading"]["schedule"] == "Hourly"
@@ -169,24 +169,8 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
     assert jobs["goal_colours"]["last"]["result"] == "Failed: unexpected error (RuntimeError)"
 
 
-def test_learn_without_a_model_stays_in_maintenance_and_a_failed_directory_sync_shows_fixed_words(api, monkeypatch):
-    store = api.app.state.store
-    # learn with no decision model is recorded in maintenance
-    from backend import learnings, maintenance
-
-    monkeypatch.setattr(learnings, "engine_for", lambda *args: None)
-    with store.transaction() as c:
-        maintenance.save_step(c, "human:ana", {"key": "learn", "enabled": True})
-    run, started = maintenance.run_now(store, api.app.state.auth, "human:ana", step="learn", wait=True)
-    assert started
-    [step] = run["steps"]
-    assert step["status"] == "skipped" and step["reason"] == "no decision model"
-    jobs, _ = rows(api)
-    assert "learnings" not in jobs
-    with store.read() as c:
-        assert c.execute("SELECT status FROM learning_runs WHERE id=?", (run["id"],)).fetchone()[0] == "unconfigured"
-        assert c.execute("SELECT count(*) FROM system_runs WHERE job='learnings'").fetchone()[0] == 0
-    # a failed directory sync shows members fixed words never the vendors text
+def test_a_failed_directory_sync_shows_fixed_words(api, monkeypatch):
+    """A failed directory sync shows members fixed words, never the vendor's text."""
     from backend.store import Problem
 
     directory = api.app.state.directory
