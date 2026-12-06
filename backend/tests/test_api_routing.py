@@ -695,3 +695,17 @@ def test_what_a_handler_declares_for_the_guard_rides_include_and_stays_out_of_th
         api_routing.guarded(public_auth="everyone")  # type: ignore[arg-type]  # a value the type refuses, at run time too
     with pytest.raises(ValueError):
         api_routing.guarded()
+    limit = api_routing.BodyLimit(1024)
+    with pytest.raises(ValueError):
+        api_routing.guarded(public_auth="all", body_limit=limit)  # answered before the limit is read
+    made = api_routing.router()
+
+    @made.post("/api/v2/doors")
+    @api_routing.guarded(public_auth="sign_in", body_limit=limit)  # no sign-in, the write checks still read
+    def door():
+        return {}
+
+    app = FastAPI()
+    api_routing.include(app, made)
+    (route,) = [r for r in app.routes if isinstance(r, api_routing.TicoRoute)]
+    assert route.guard == api_routing.Guard(public_auth="sign_in", body_limit=limit)

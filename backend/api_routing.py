@@ -106,6 +106,9 @@ def guarded(
         raise ValueError(f"public_auth is 'all' or 'sign_in', not {public_auth!r}")
     if public_auth is None and body_limit is None:
         raise ValueError("guarded() declares a public_auth or a body_limit")
+    if public_auth == "all" and body_limit is not None:
+        # A route open to all answers before the write checks, so a limit on it would never be enforced.
+        raise ValueError("a route with public_auth='all' skips every write check: its body_limit would never apply")
 
     def mark(handler: Handler) -> Handler:
         setattr(handler, _GUARD, Guard(public_auth, body_limit))
