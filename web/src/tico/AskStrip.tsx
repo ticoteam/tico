@@ -36,7 +36,8 @@ export const MAX_DOTS = 8;
     jumps to that message; one in Tico's own chat shows that thread first (Main, while another is open). */
 export function openAsk(l: AskLine): void {
   if (!l.jump) return;
-  showChat(l.jump.chat);
+  // the jump waits for its chat to be drawn (Outline.tsx jumpTo), however soon the thread shows
+  void showChat(l.jump.chat);
   jumpTo(l.jump.chat, l.jump.message);
 }
 /** What the strip's follow keeps current (live/follow.ts): the person's task lists, and Tico's feed. */

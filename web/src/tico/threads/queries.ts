@@ -7,7 +7,6 @@ import { api } from '@/api/client';
 import { ticoRoomQuery } from '@/conversation/queries';
 import { queryClient, write } from '@/data';
 import { onRefetch } from '@/live';
-import { readPref, writePref } from '@/prefs';
 import { ticoPowerQuery } from '@/tico/queries';
 import type { AsstThread } from './model';
 import { setOpenNow } from './state';
@@ -26,24 +25,28 @@ type Archived = InfiniteData<ThreadsPage, string | null>;
 const page = (archived: boolean, cursor: string | null, signal?: AbortSignal) =>
   api.get<ThreadsPage>(`/api/v2/assistant/threads?archived=${archived ? 1 : 0}${cursor ? `&cursor=${enc(cursor)}` : ''}`, { signal });
 
-/* A thread is untitled until the server names it: this device names one it started after its first message
-   (createThread), and one started elsewhere is a new thread. */
-const NAMES = 'tico.names.v1';
-const named = (t: AsstThread): AsstThread => (t.title ? t : { ...t, title: readPref<Record<string, string>>(NAMES, {})[t.id] || 'New thread' });
+/* An untitled thread reads as the server names it: by its first message. */
+const named = (t: AsstThread): AsstThread => (t.title ? t : { ...t, title: t.name || 'New thread' });
+
+/** How many pages of open threads are read at most: a server that kept answering with more would stop here. */
+export const MAX_PAGES = 40;
 
 /** The caller's open Assistant threads, Main among them: every page, so a thread is found by its id however many
-    there are. */
+    there are. A thread that moved to a later page while they were read shows once; a cursor seen before ends it. */
 export const asstThreadsQuery = queryOptions({
   queryKey: asstThreadsKey(false),
   queryFn: async ({ signal }): Promise<AsstThread[]> => {
-    const out: AsstThread[] = [];
+    const out = new Map<string, AsstThread>();
+    const seen = new Set<string>();
     let cursor: string | null = null;
-    do {
+    for (let n = 0; n < MAX_PAGES; n++) {
       const p: ThreadsPage = await page(false, cursor, signal);
-      out.push(...p.threads);
-      cursor = p.next_cursor && p.next_cursor !== cursor ? p.next_cursor : null;
-    } while (cursor);
-    return out.map(named);
+      for (const t of p.threads) if (!out.has(t.id)) out.set(t.id, named(t));
+      cursor = p.next_cursor ?? null;
+      if (!cursor || seen.has(cursor)) break;
+      seen.add(cursor);
+    }
+    return [...out.values()];
   },
 });
 
@@ -72,31 +75,37 @@ export interface ThreadEvent {
   thread?: { parent_id?: string | null; dm_with?: { actor: string }[] };
 }
 
+/** Whether an event's thread, held by neither list, is the person's with Tico: a root DM with Tico alone (an
+    `activity` event says so; no other kind carries it). */
+function mine(e: ThreadEvent): boolean {
+  const bot = queryClient.getQueryData(ticoPowerQuery.queryKey)?.bot;
+  const dm = e.thread?.dm_with ?? [];
+  return !!e.thread && !e.thread.parent_id && !!bot && dm.length === 1 && dm[0]!.actor === `bot:${bot}`;
+}
+
 /** The lists a `threads` event reads again. Only the person's own threads with Tico, and only for what changes a row:
-    the list that holds the thread (both, as one moves between them). A thread neither holds is theirs once it is a DM
-    with Tico alone: one started on another device shows with its first message (its `activity`); one brought back
-    there reads the open list. Every other thread's events read nothing. */
+    the list that holds the thread (both, as one moves between them). A thread neither holds counts once it is shown
+    to be theirs (`mine`): one started on another device shows with its first message. Every other thread's events
+    read nothing. */
 export function keysFor(e: ThreadEvent): (readonly string[])[] {
   const id = e.thread_id;
   if (!id || !e.kind || !ROW_KINDS.has(e.kind)) return [];
   const at = held(id);
-  if (e.kind === 'archived' || e.kind === 'unarchived') return at.open || at.archived || e.kind === 'unarchived' ? [asstThreadsKey(false), asstThreadsKey(true)] : [];
-  if (at.open || at.archived) return [asstThreadsKey(at.archived && !at.open)];
-  if (e.kind !== 'activity' || !e.thread || e.thread.parent_id) return [];
-  const bot = queryClient.getQueryData(ticoPowerQuery.queryKey)?.bot;
-  const dm = e.thread.dm_with ?? [];
-  return bot && dm.length === 1 && dm[0]!.actor === `bot:${bot}` ? [asstThreadsKey(false)] : [];
+  const known = at.open || at.archived || mine(e);
+  if (!known) return [];
+  if (e.kind === 'archived' || e.kind === 'unarchived') return [asstThreadsKey(false), asstThreadsKey(true)];
+  return [asstThreadsKey(at.archived && !at.open)];
 }
 onRefetch<ThreadEvent>('threads', keysFor);
 
-/** Starts an untitled thread (`key`, its idempotency key: a retry of the same start makes one thread), named on this
-    device `name` until the server names it; resolves with it, already in the open list. */
+/** Starts an untitled thread (`key`, its idempotency key: a retry of the same start makes one thread); resolves with
+    it, already in the open list, shown as `name` (its first message's start) until the list reads again: the stream
+    reads it once that message is in, and the server names it by that message. */
 export async function createThread(key: string, name: string): Promise<AsstThread> {
   const made = await api.post<AsstThread>('/api/v2/assistant/threads', {}, { idempotencyKey: key });
-  if (!made.title && name) writePref(NAMES, { ...readPref<Record<string, string>>(NAMES, {}), [made.id]: name });
-  queryClient.setQueryData<AsstThread[]>(asstThreadsKey(false), (d) => [named(made), ...(d ?? []).filter((t) => t.id !== made.id)]);
-  void queryClient.invalidateQueries({ queryKey: asstThreadsKey(false) });
-  return made;
+  const shown = { ...made, title: made.title || name || 'New thread' };
+  queryClient.setQueryData<AsstThread[]>(asstThreadsKey(false), (d) => [shown, ...(d ?? []).filter((t) => t.id !== made.id)]);
+  return shown;
 }
 
 export function renameThread(id: string, title: string): Promise<unknown> {
@@ -125,9 +134,11 @@ export async function archiveThread(t: AsstThread, archived: boolean): Promise<v
   void queryClient.invalidateQueries({ queryKey: asstThreadsRoot });
 }
 
-/** Shows the person's own thread `chat` in Tico (a question waiting at one of its messages): Main is its room. Any
-    other chat is left alone. */
-export function showChat(chat: string): void {
-  if (chat === queryClient.getQueryData(ticoRoomQuery.queryKey)) setOpenNow(null);
-  else if (queryClient.getQueryData<AsstThread[]>(asstThreadsKey(false))?.some((t) => t.id === chat && !t.main)) setOpenNow(chat);
+/** Shows the person's own thread `chat` in Tico (a question waiting at one of its messages): Main is its room. The
+    list is read if it does not hold `chat` (Tico folded since, or the thread started elsewhere); any other chat is
+    left alone. */
+export async function showChat(chat: string): Promise<void> {
+  if (chat === queryClient.getQueryData(ticoRoomQuery.queryKey)) return setOpenNow(null);
+  const has = (l: AsstThread[] | undefined) => !!l?.some((t) => t.id === chat && !t.main);
+  if (has(queryClient.getQueryData<AsstThread[]>(asstThreadsKey(false))) || has(await queryClient.fetchQuery({ ...asstThreadsQuery, staleTime: 30_000 }).catch(() => undefined))) setOpenNow(chat);
 }

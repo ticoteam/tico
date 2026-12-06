@@ -25,6 +25,7 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
   const [order, setOrder] = useDockOrder();
   const [picks] = useIconPicks();
   const [drag, setDrag] = useState<{ id: string; before: string | null } | null>(null);
+  const [archivedUp, setArchivedUp] = useState(false);
   const inbox = useQuery({ ...inboxCountQuery, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) }).data;
   const base = dockRows(list, order);
   const ids = base.map((t) => t.id);
@@ -92,6 +93,8 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
       <span className="grow" />
       <div className="th-row is-archived">
         <Menu
+          open={archivedUp}
+          onOpenChange={setArchivedUp}
           side="right"
           align="end"
           trigger={
@@ -103,15 +106,16 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
             </button>
           }
         >
-          <ArchivedItems picks={picks} />
+          <ArchivedItems picks={picks} onBack={() => setArchivedUp(false)} />
         </Menu>
       </div>
     </nav>
   );
 }
 
-/** The archived threads, read as the menu opens, a page at a time. */
-function ArchivedItems({ picks }: { picks: IconPicks }) {
+/** The archived threads, read as the menu opens, a page at a time. One brings its thread back: it stays, busy, till
+    the server has, then the menu closes on the thread opened. */
+function ArchivedItems({ picks, onBack }: { picks: IconPicks; onBack: () => void }) {
   const q = useInfiniteQuery(asstArchivedQuery);
   const all = q.data?.pages.flatMap((p) => p.threads) ?? [];
   if (q.isPending) return <MenuItem label="Loading" disabled onSelect={() => {}} />;
@@ -119,13 +123,21 @@ function ArchivedItems({ picks }: { picks: IconPicks }) {
   return (
     <>
       {all.length ? (
-        all.map((t) => <MenuItem key={t.id} label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} onSelect={() => void restore(t)} />)
+        all.map((t) => <ArchivedItem key={t.id} t={t} picks={picks} onBack={onBack} />)
       ) : (
         <MenuItem label="Nothing archived" disabled onSelect={() => {}} />
       )}
       {q.hasNextPage && <MenuItem label="More" icon="chevdown" keepOpen disabled={q.isFetchingNextPage} onSelect={() => void q.fetchNextPage()} />}
     </>
   );
+}
+
+function ArchivedItem({ t, picks, onBack }: { t: AsstThread; picks: IconPicks; onBack: () => void }) {
+  const busy = useBusy(t.id);
+  const back = async () => {
+    if (await restore(t)) onBack();
+  };
+  return <MenuItem label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} keepOpen disabled={busy} onSelect={() => void back()} />;
 }
 
 /** A row's name: its first letters, fading, and over them the whole name, shown as the pointer comes near (the swell)
@@ -190,7 +202,8 @@ function ThreadRow({ t, tile, on, dragging, onOpen, onArchive, ...dnd }: ThreadR
 /* The swell (the mock's `mag`): rows near the pointer grow and show their whole names, more the nearer they are, and
    the effect fades out within REACH px right of the dock, so the pointer can come at it from the chat; further off,
    nothing is measured or written. Styles are written straight onto the rows (transform and opacity only), once a
-   frame, never through React. A mouse only; with Motion Off only the nearest row shows its name, with no growth. */
+   frame, never through React; a thread row scrolled out of view is left out, and a scroll puts every row back. A mouse
+   only; with Motion Off only the nearest row shows its name, the pointer over the dock, with no growth. */
 const REACH = 110;
 const NEAR = 78;
 const VARS = ['--s', '--ls', '--o'];
@@ -200,6 +213,7 @@ function useSwell(ref: RefObject<HTMLElement | null>) {
     const dock = ref.current;
     const area = dock?.closest<HTMLElement>('.pane') ?? dock?.parentElement;
     if (!dock || !area || typeof window.matchMedia !== 'function' || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const scroller = dock.querySelector<HTMLElement>('.th-scroll');
     let frame = 0;
     let live = false;
     const rows = () => [...dock.querySelectorAll<HTMLElement>('.th-row')];
@@ -213,14 +227,16 @@ function useSwell(ref: RefObject<HTMLElement | null>) {
       const still = motionLevel() === 'off';
       const out = x - dock.getBoundingClientRect().right;
       const near = out <= 0 ? 1 : Math.max(0, 1 - out / REACH);
+      const view = scroller?.getBoundingClientRect();
       const all = rows().map((r) => {
         const b = r.getBoundingClientRect();
-        return { r, d: Math.abs(b.top + b.height / 2 - y) };
+        const hid = !!view && scroller!.contains(r) && (b.bottom <= view.top || b.top >= view.bottom);
+        return { r, d: hid ? Infinity : Math.abs(b.top + b.height / 2 - y) };
       });
       const best = all.reduce((a, b) => (b.d < a.d ? b : a), all[0]!);
       live = true;
       for (const { r, d } of all) {
-        const f = still ? (r === best.r && d < NEAR / 2 ? 1 : 0) : Math.max(0, 1 - d / NEAR) * near;
+        const f = d === Infinity ? 0 : still ? (r === best.r && out <= 0 && d < NEAR / 2 ? 1 : 0) : Math.max(0, 1 - d / NEAR) * near;
         if (f === 0) {
           for (const v of VARS) r.style.removeProperty(v);
           continue;
@@ -240,10 +256,12 @@ function useSwell(ref: RefObject<HTMLElement | null>) {
     };
     area.addEventListener('pointermove', move);
     area.addEventListener('pointerleave', reset);
+    scroller?.addEventListener('scroll', reset, { passive: true });
     return () => {
       reset();
       area.removeEventListener('pointermove', move);
       area.removeEventListener('pointerleave', reset);
+      scroller?.removeEventListener('scroll', reset);
     };
   }, [ref]);
 }

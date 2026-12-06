@@ -2,19 +2,23 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { ticoPowerQuery } from '@/tico/queries';
 import { shownThread, type AsstThread } from './model';
-import { asstArchivedQuery, asstThreadsKey, asstThreadsQuery, keysFor } from './queries';
+import { asstArchivedQuery, asstThreadsKey, asstThreadsQuery, keysFor, MAX_PAGES, showChat } from './queries';
+import { openNow, setOpenNow } from './state';
+import { ticoRoomQuery } from '@/conversation/queries';
 
 // The open list reads every page, so a thread past the first is still found by its id; the archived one reads a page
 // at a time. Only the person's own threads with Tico, and only what changes a row, read a list again.
 
 const th = (id: string, over: Partial<AsstThread> = {}): AsstThread => ({ id, title: id, ...over });
 let asked: string[] = [];
+let pages: Record<string, unknown> = {};
 
 beforeEach(() => {
   asked = [];
-  const pages: Record<string, unknown> = {
+  pages = {
     'archived=0': { threads: [th('main', { main: true }), th('a')], next_cursor: 'c1' },
-    'archived=0&cursor=c1': { threads: [th('b', { title: '' })], next_cursor: 'c2' },
+    // `a` moved to this page while the first was read: it shows once
+    'archived=0&cursor=c1': { threads: [th('a'), th('b', { title: '', name: 'Book the dentist' }), th('c', { title: '' })], next_cursor: 'c2' },
     'archived=0&cursor=c2': { threads: [th('far')], next_cursor: null },
     'archived=1': { threads: [th('old1', { archived_at: 'x' })], next_cursor: 'k1' },
     'archived=1&cursor=k1': { threads: [th('old2', { archived_at: 'x' })] },
@@ -32,11 +36,26 @@ afterEach(() => {
 
 it('reads every page of the open threads; a thread past the first page stays open', async () => {
   const list = await queryClient.fetchQuery(asstThreadsQuery);
-  expect(list.map((t) => t.id)).toEqual(['main', 'a', 'b', 'far']);
+  expect(list.map((t) => t.id)).toEqual(['main', 'a', 'b', 'c', 'far']);
   expect(asked).toEqual(['archived=0', 'archived=0&cursor=c1', 'archived=0&cursor=c2']);
   expect(shownThread(list, 'far')).toBe('far');
-  // an untitled one started elsewhere is a new thread until it is named
-  expect(list.find((t) => t.id === 'b')?.title).toBe('New thread');
+  // an untitled one reads as the server names it (its first message), else as a new thread
+  expect(list.find((t) => t.id === 'b')?.title).toBe('Book the dentist');
+  expect(list.find((t) => t.id === 'c')?.title).toBe('New thread');
+});
+
+it('stops at a cursor seen before, and after at most MAX_PAGES pages', async () => {
+  pages['archived=0&cursor=c2'] = { threads: [th('far')], next_cursor: 'c1' };
+  expect((await queryClient.fetchQuery(asstThreadsQuery)).map((t) => t.id)).toEqual(['main', 'a', 'b', 'c', 'far']);
+  expect(asked).toHaveLength(3);
+  queryClient.clear();
+  asked = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    asked.push(String(url));
+    return new Response(JSON.stringify({ threads: [th(`t${asked.length}`)], next_cursor: `k${asked.length}` }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+  expect(await queryClient.fetchQuery(asstThreadsQuery)).toHaveLength(MAX_PAGES);
+  expect(asked).toHaveLength(MAX_PAGES);
 });
 
 it('reads the archived threads a page at a time', async () => {
@@ -65,5 +84,20 @@ it('reads a list again only for the person’s own threads with Tico, and only f
   expect(keysFor({ thread_id: 'dm', kind: 'activity', thread: { dm_with: [{ actor: 'human:ana' }] } })).toEqual([]);
   expect(keysFor({ thread_id: 'mine', kind: 'activity', thread: { dm_with: [{ actor: 'bot:assistant' }] } })).toEqual([OPEN]);
   expect(keysFor({ thread_id: 'sub', kind: 'activity', thread: { parent_id: 'mine', dm_with: [{ actor: 'bot:assistant' }] } })).toEqual([]);
+  // archived or brought back: both lists, for a thread of theirs alone
   expect(keysFor({ thread_id: 'team', kind: 'archived' })).toEqual([]);
+  expect(keysFor({ thread_id: 'team', kind: 'unarchived' })).toEqual([]);
+  expect(keysFor({ thread_id: 'a', kind: 'unarchived' })).toEqual(BOTH);
+});
+
+it('an ask in a thread Tico has not read yet: the list is read, then the thread shows; Main is the room; others stay', async () => {
+  queryClient.setQueryData(ticoRoomQuery.queryKey, 'main');
+  setOpenNow('a');
+  await showChat('main');
+  expect(openNow()).toBe(null);
+  await showChat('far');
+  expect(openNow()).toBe('far');
+  await showChat('somebody-elses');
+  expect(openNow()).toBe('far');
+  setOpenNow(null);
 });

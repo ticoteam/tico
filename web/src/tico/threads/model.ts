@@ -2,12 +2,14 @@
 import { iconFor, type ThreadIcon } from './rules';
 
 /** One of the caller's Assistant threads (GET /api/v2/assistant/threads): the thread view, `main` on Main. `title` is
-    the name shown: the server's title once it has one, else the start of its first message as sent from this device
-    (queries.ts `named`). */
+    the name shown: its title, else `name`, the server's name for it (an untitled one's first message; queries.ts
+    `named`). */
 export interface AsstThread {
   id: string;
   title: string;
+  name?: string;
   main?: boolean;
+  assistant?: boolean;
   visibility_label?: string | null;
   personal_tainted?: boolean;
   created_at?: string;

@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -34,8 +34,11 @@ export function ThreadSheet({ up, list, shown, onOpen, onPage }: { up: boolean; 
     setQuery('');
   }
   // the newest thread sits at the bottom: the list opens there
+  const toEnd = () => {
+    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  };
   useEffect(() => {
-    if (up && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    if (up) toEnd();
   }, [up, rows.length, archived]);
   const pick = (o: Open) => {
     setThreadSheet(false);
@@ -52,7 +55,7 @@ export function ThreadSheet({ up, list, shown, onOpen, onPage }: { up: boolean; 
         </div>
         <div className="th-list" ref={scroller}>
           <span className="grow" />
-          {archived ? <ArchivedLines query={query} picks={picks} /> : rows.map((t) => <Line key={t.id} t={t} picks={picks} onClick={() => pick(t.id)} />)}
+          {archived ? <ArchivedLines query={query} picks={picks} onFirst={toEnd} /> : rows.map((t) => <Line key={t.id} t={t} picks={picks} onClick={() => pick(t.id)} />)}
         </div>
         <div className="th-pins">
           <button
@@ -100,10 +103,15 @@ function Line({ t, picks, onClick }: { t: AsstThread; picks: IconPicks; onClick:
   );
 }
 
-/** The archived threads, the newest at the bottom; More, at the top, reads older ones. A row brings its thread back
-    and, once the server has, opens it (the row busy till then). */
-function ArchivedLines({ query, picks }: { query: string; picks: IconPicks }) {
+/** The archived threads, the newest at the bottom, where the list is once the first page is in (`onFirst`); More, at
+    the top, reads older ones and leaves the list where it is. A row brings its thread back and, once the server has,
+    opens it (the row busy till then). */
+function ArchivedLines({ query, picks, onFirst }: { query: string; picks: IconPicks; onFirst: () => void }) {
   const q = useInfiniteQuery(asstArchivedQuery);
+  const first = useEffectEvent(onFirst);
+  useEffect(() => {
+    if (!q.isPending) first();
+  }, [q.isPending]);
   const rows = archivedRows(q.data?.pages.flatMap((p) => p.threads) ?? [], query);
   const back = async (t: AsstThread) => {
     if (await restore(t)) setThreadSheet(false);
