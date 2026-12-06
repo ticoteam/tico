@@ -752,12 +752,14 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
         scope_team_members = None
 
     bot_revisions = _bot_revision_map(c)
-    raw_task_caps = list(
-        c.execute("SELECT sender, receiver, per_day FROM task_caps ORDER BY sender, receiver").fetchall()
-    )
+    raw_task_caps = [
+        (snd, rcv, per_day)
+        for snd, rcv, per_day in task_caps.all_pairs(c)
+        if not (snd.startswith("bot:") and H.actor_id(snd) not in visible_bots)
+        and not (rcv.startswith("bot:") and H.actor_id(rcv) not in visible_bots)
+    ]
     task_cap_counts: dict[str, int] = {}
-    for tc_row in raw_task_caps:
-        snd = str(tc_row["sender"])
+    for snd, _rcv, _per_day in raw_task_caps:
         task_cap_counts[snd] = task_cap_counts.get(snd, 0) + 1
 
     agent_choices: list[LimitAgentChoice] = []
@@ -1145,11 +1147,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     people_names = {f"human:{r['id']}": str(r["name"] or r["id"]) for r in c.execute("SELECT id, name FROM humans")}
     bot_names = {H.bot_actor(slug): str(row.get("display_name") or slug) for slug, row in visible_bots.items()}
     actor_names = {**people_names, **bot_names}
-    for row in raw_task_caps:
-        sender = str(row["sender"])
-        receiver = str(row["receiver"])
-        if sender.startswith("bot:") and H.actor_id(sender) not in visible_bots:
-            continue
+    for sender, receiver, per_day in raw_task_caps:
         if scope_kind == "bot" and sender != H.bot_actor(scope_id):
             continue
         if scope_kind == "team" and scope_team_members is not None:
@@ -1163,7 +1161,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "sender_name": actor_names.get(sender, sender),
                 "receiver": receiver,
                 "receiver_name": actor_names.get(receiver, receiver),
-                "per_day": int(row["per_day"]),
+                "per_day": per_day,
                 "used_today": used,
                 "can_edit": can_edit_pair,
             }

@@ -447,6 +447,10 @@ def test_clearing_bot_runaway_override_inherits_company_even_with_stale_bot_sett
     assert cleared["turns_per_hour"] == 120 and cleared["own"]["turns_per_hour"] is None
     with api.app.state.store.read() as c:
         assert turn_budgets.limits(c, "ops")["turns_per_hour"] == 120
+        # Clearing also scrubs legacy bot_settings so a rollback to pre-cutover code cannot revive stale 7.
+        assert (
+            c.execute("SELECT turns_per_hour FROM bot_settings WHERE bot_id='ops'").fetchone()["turns_per_hour"] is None
+        )
 
 
 def test_legacy_bot_settings_turn_budget_without_override_row_is_ignored_by_enforce(api, monkeypatch):

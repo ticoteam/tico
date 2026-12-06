@@ -181,6 +181,11 @@ describe('Loading Usage', () => {
 });
 
 describe('Usage › Tico lowers-only guards', () => {
+  beforeEach(async () => {
+    const router = show(null, '/company/usage');
+    await router.load();
+  });
+
   it('Tico may lower a limit but never raise or remove one @s313 @s1114', async () => {
     serve();
     seedLimits();

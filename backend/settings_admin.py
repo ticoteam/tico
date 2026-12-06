@@ -1269,6 +1269,10 @@ class SettingsAdmin:
         from . import groups
 
         groups.leads_follow(c, "bot:" + bot)  # a new manager can take a bot out of the group it leads
+        if values.get("reports_to") != before.get("reports_to"):
+            from . import task_caps
+
+            task_caps.prune_stale(c, "bot:" + bot)
         after = self.definition(c, bot)
         if report:
             self.record(c, who.actor, bot, "identity", self.identity_of(before), self.identity_of(after))

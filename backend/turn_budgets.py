@@ -48,6 +48,11 @@ DEFAULTS = {"turns_per_hour": 300, "turns_per_day": 2500}
 WINDOWS = (("hour", "turns_per_hour", 3600, "hour"), ("day", "turns_per_day", 86400, "day"))
 RUNAWAY_ACTION = "runaway"
 _KEY_TO_WINDOW = {"turns_per_hour": "hr", "turns_per_day": "day"}
+# On clear, scrub legacy bot_settings columns so a rollback to pre-cutover code cannot revive stale values.
+_CLEAR_LEGACY_SQL = {
+    "turns_per_hour": "UPDATE bot_settings SET turns_per_hour=NULL WHERE bot_id=? AND turns_per_hour IS NOT NULL",
+    "turns_per_day": "UPDATE bot_settings SET turns_per_day=NULL WHERE bot_id=? AND turns_per_day IS NOT NULL",
+}
 
 
 class BotBudget(Contract):
@@ -349,6 +354,7 @@ def set_bot(admin, c, who, bot, body, undo_change_id=None):
         win = _KEY_TO_WINDOW[key]
         if after[key] is None:
             RL.clear_override(c, scope(bot), RUNAWAY_ACTION, win, actor=who.actor)
+            c.execute(_CLEAR_LEGACY_SQL[key], (bot,))
         else:
             RL.set_override(c, scope(bot), RUNAWAY_ACTION, win, int(after[key]), who.actor)
     c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))

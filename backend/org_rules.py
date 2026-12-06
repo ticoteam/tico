@@ -902,7 +902,7 @@ def _join(words):
     return ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def settings_for(c, bot, ctx=None):
+def settings_for(c, bot, ctx=None, *, auth=None, who=None):
     """The bot's settings as sentences, read from the modules that hold them. Each is {text, source, edit}; `edit` names
     the page and anchor where the setting is changed, or is null when no one changes it in the product."""
     from . import hubdb as HD
@@ -996,11 +996,22 @@ def settings_for(c, bot, ctx=None):
             continue
         if own[key] is not None:
             text = f"Up to {shared[key]} turns per {word}"
+            tb_edit = bot_limits_edit
         else:
             text = f"Team default: {shared[key]} turns per {word}"
-        out.append({"text": text, "source": "turn_budgets", "edit": bot_limits_edit})
+            tb_edit = company_limits_edit
+        out.append({"text": text, "source": "turn_budgets", "edit": tb_edit})
 
-    all_caps = task_caps.for_sender(c, "bot:" + bot)
+    all_caps = [
+        (receiver, per_day)
+        for receiver, per_day in task_caps.for_sender(c, "bot:" + bot)
+        if not (
+            auth is not None
+            and who is not None
+            and receiver.startswith("bot:")
+            and not auth.visible_bot(c, who, receiver.partition(":")[2])
+        )
+    ]
     for receiver, per_day in all_caps[:SETTINGS_TASK_CAPS]:
         kind, _, ident = receiver.partition(":")
         who_name = _person_name(ctx, ident) if kind == "human" else ctx["bots"].get(ident, ident)
@@ -2083,7 +2094,7 @@ def _list_rules(c, auth, who, args):
     out = {"rules": page, "next_cursor": nxt}
     if args.get("mine"):
         out["bot"] = bot
-        out["settings"] = settings_for(c, bot, ctx)
+        out["settings"] = settings_for(c, bot, ctx, auth=auth, who=who)
     return out
 
 
@@ -2111,7 +2122,7 @@ def bot_rules(c, auth, who, bot, cursors=None, limit=BOT_LIST_MAX):
     ctx = _ctx(c)
     rows = applies_to(c, bot, _active(c), ctx)
     cursors = cursors or {}
-    out = {"bot": bot, "settings": settings_for(c, bot, ctx)}
+    out = {"bot": bot, "settings": settings_for(c, bot, ctx, auth=auth, who=who)}
     for kind in KINDS:
         part = [r for r in rows if r["kind"] == kind]
         page, nxt = _page(part, cursors.get(kind), limit, _renderer(c, auth, who, ctx))
