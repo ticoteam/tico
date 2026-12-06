@@ -4,8 +4,8 @@ had a stage of its own gets it, once: backend/migrations/20261206083042_pipeline
 PRESET_EARLIER, or a company still on that text would keep it.
 
 The texts every preset shipped with are recorded, hashed, in backend/tests/fixtures/shipped_preset_texts.json. After
-changing a preset line, add the text it had to the PRESET_EARLIER of a migration that calls that one's `follow`, then
-run `python -m backend.tests.test_preset_texts --write`.
+changing a preset line, add the text it had to the PRESET_EARLIER of a new migration that moves the companies still on
+it, then run `python -m backend.tests.test_preset_texts --write`.
 
 Synthetic rows only (backend/tests/helpers/engine.py): the fictional company, where Ana owns it, and its role bots.
 """
@@ -14,7 +14,9 @@ import copy
 import hashlib
 import importlib
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ from backend import task_requirements as R
 from backend.hubdb_core import TICO_ACTOR
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.migrations import at_floor
 from backend.tests.helpers.product_engineering_presets import WORDING, _answers, _team, legacy_pair
 
 SHIPPED = Path(__file__).parent / "fixtures" / "shipped_preset_texts.json"
@@ -37,10 +40,27 @@ REVIEW_RC3 = WORDING.REVIEW_RC3
 FIXES_2_RUBRIC_RC3 = EARLIER["engineering-qa/page/rubric"][-2]
 FIXES_2_PURPOSE_RC3 = EARLIER["engineering-fixes-2/purpose"][-2]
 MERGE_PURPOSE_RC3 = EARLIER["engineering-merge/purpose"][-1]
+MIGRATION = WORDING.__name__.rpartition(".")[2]
 
 
 def _hash(text):
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:16]
+
+
+def _texts(key):
+    """Every line of wording a preset ships now, by where it sits: `<pipeline>/goal`, `<stage>/purpose`,
+    `<stage>/<requirement>/line` and `<stage>/<requirement>/rubric`."""
+    record = PS.PRESETS[key]
+    out = {f"{record['id']}/goal": str(record["goal"])}
+    for stage in record["stages"]:
+        out[f"{stage['id']}/purpose"] = str(stage["purpose"])
+        for req in stage["requirements"]:
+            at = f"{stage['id']}/{WORDING.requirement_key(req)}"
+            if req.get("line"):
+                out[f"{at}/line"] = str(req["line"])
+            if isinstance((req.get("settings") or {}).get("rubric"), str):
+                out[f"{at}/rubric"] = req["settings"]["rubric"]
+    return out
 
 
 def _now():
@@ -49,7 +69,7 @@ def _now():
     return {
         f"{key}:{path}" if key == PS.FEATURES else path: text
         for key in PS.PRESETS
-        for path, text in WORDING.preset_texts(key).items()
+        for path, text in _texts(key).items()
     }
 
 
@@ -79,6 +99,16 @@ def _upgrade(c):
     """A start on this release of a company made before it: the migration, then the start's presets."""
     WORDING.up(c)
     PS.ensure_presets(c)
+
+
+def _apply(company):
+    """The upgrade's start as the server runs it: the migration runner on a plain connection (no row factory), with
+    this migration not yet recorded."""
+    with company.transaction() as c:
+        c.execute("DELETE FROM schema_migrations WHERE version=?", (MIGRATION,))
+    with closing(sqlite3.connect(company.settings.db_path, isolation_level=None)) as conn:
+        migrations.apply(conn)
+        assert conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (MIGRATION,)).fetchone()
 
 
 # ----------------------------------------------------------------------------- an upgrade
@@ -352,7 +382,7 @@ def test_the_migration_changes_nothing_where_every_line_is_current(one_review):
 def test_unedited_growth_experiments_lines_follow_and_an_edited_one_stays(one_review):
     """The lines pipeline_presets_more's presets shipped with before follow as the pair's do."""
     c = one_review
-    now = WORDING.preset_texts("growth-experiments")
+    now = _texts("growth-experiments")
     _purpose(c, "growth-experiments-ideas", WORDING.IDEAS_RC3)
     _rubric(c, "growth-experiments-building", WORDING.GO_LIVE_RC6)
     _purpose(c, "growth-experiments-running", "Our own: " + WORDING.RUNNING_RC3)
@@ -368,6 +398,127 @@ def test_unedited_growth_experiments_lines_follow_and_an_edited_one_stays(one_re
         "growth-experiments-building/page/rubric",
         "growth-experiments-ideas/purpose",
     ]
+
+
+def test_the_migration_runner_on_a_plain_connection_adds_qa_and_moves_the_wording(company):
+    """The runner hands a migration the connection it opened, which reads rows as tuples: the runtime readers this
+    migration calls read them by name all the same."""
+    with company.transaction() as c:
+        _team(c)
+        _answers(c, software="yes")
+        legacy_pair(c)
+        PS.ensure_presets(c)
+        _as_rc3(c)
+    _apply(company)
+    with company.transaction() as c:
+        new = PS.read(c, "engineering")
+        assert PS.QA_STAGE in [s["id"] for s in new["stages"]]
+        assert _page(new, PS.QA_STAGE)["settings"]["rubric"] == PS.QA_RUBRIC
+        assert _stage(new, "engineering-fixes-2")["purpose"] == WORDING.FIXES_2_PURPOSE
+
+
+def test_a_company_that_says_it_builds_no_software_at_the_upgrade_gets_qa_back_with_its_pair(company):
+    """A company that said no to software has its untouched pair retired at version 1 (`_retire_software`). The
+    migration catches them up where they are, still retired, so a later yes brings Engineering back with QA and Fixes
+    2's current purpose. A pipeline a person changed and retired is left as it was."""
+    with company.transaction() as c:
+        _team(c)
+        _answers(c, software="yes")
+        legacy_pair(c)
+        PS.ensure_presets(c)
+        _before_qa(c)
+        _answers(c, software="no")
+        PS.ensure_presets(c)
+        retired = c.execute("SELECT retired_at, settings_version FROM pipelines WHERE id='engineering'").fetchone()
+        assert retired[0] and retired[1] == 1
+    _apply(company)
+    with company.transaction() as c:
+        assert tuple(
+            c.execute("SELECT retired_at, settings_version FROM pipelines WHERE id='engineering'").fetchone()
+        ) == tuple(retired)
+        _answers(c, software="yes")
+        PS.ensure_presets(c)
+        back = PS.read(c, "engineering")
+        assert not c.execute("SELECT retired_at FROM pipelines WHERE id='engineering'").fetchone()[0]
+        assert PS.QA_STAGE in [s["id"] for s in back["stages"]]
+        assert _stage(back, "engineering-fixes-2")["purpose"] == WORDING.FIXES_2_PURPOSE
+        assert _page(back, PS.QA_STAGE)["settings"]["rubric"] == PS.QA_RUBRIC
+
+
+def test_a_person_retired_pipeline_is_left_as_it_was(c):
+    _before_qa(c)
+    PS.retire(c, ANA, "product")
+    PS.retire(c, ANA, "engineering")
+    before = PS.read(c, "engineering")
+    _upgrade(c)
+    assert PS.read(c, "engineering") == before
+
+
+def test_the_migration_reads_none_of_the_presets_a_later_release_ships(c, monkeypatch):
+    """What the migration compares with and writes is frozen in it: a later preset without QA, or with another QA check
+    line, changes nothing it does."""
+    _as_rc3(c)
+    later = copy.deepcopy(PS.PRESETS["engineering"])
+    later["stages"] = [s for s in later["stages"] if s["id"] != PS.QA_STAGE]
+    monkeypatch.setitem(PS.PRESETS, "engineering", later)
+    WORDING.up(c)
+    new = PS.read(c, "engineering")
+    assert PS.QA_STAGE in [s["id"] for s in new["stages"]]
+    assert _page(new, PS.QA_STAGE)["settings"]["rubric"] == WORDING.TARGETS["engineering"]["engineering-qa/page/rubric"]
+    assert (_page(new, PS.QA_STAGE)["line"], _stage(new, "engineering-merge")["purpose"]) == (
+        "QA report",
+        WORDING.MERGE_PURPOSE,
+    )
+
+
+def test_run_newest_first_on_a_company_at_the_floor_it_adds_qa(tmp_path):
+    """On a company at the compatibility floor, pending files may run in any order: run first, this migration has the
+    columns Pipeline Settings reads (`stages.side`, `requirements.person_ids`) made first (CUTOVER_PREREQUISITES)."""
+    at = "2026-11-18T06:38:28.430885Z"
+    with closing(at_floor(tmp_path / "floor.sqlite")) as conn:
+        conn.execute(
+            "INSERT INTO pipelines (id,name,goal,prefix,preset,settings_version,created_at,updated_at) "
+            "VALUES ('engineering','Engineering','From a task to a published release.','E','engineering',1,?,?)",
+            (at, at),
+        )
+        for i, (sid, kind, name) in enumerate(
+            [
+                ("engineering-review-2", "work", "Review 2"),
+                ("engineering-fixes-2", "work", "Fixes 2"),
+                ("engineering-done", "done", "Done"),
+                ("engineering-closed", "closed", "Closed"),
+            ]
+        ):
+            conn.execute(
+                "INSERT INTO stages (id,pipeline_id,position,kind,name,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                (sid, "engineering", i, kind, name, at, at),
+            )
+        conn.execute(
+            "INSERT INTO requirements (id,stage_id,kind,source,condition,created_at,position) "
+            "VALUES ('checks','engineering-fixes-2','item','github','checks_pass',?,0)",
+            (at,),
+        )
+        conn.execute(
+            "INSERT INTO requirements (id,stage_id,kind,settings,who_oks,line,created_at,position) "
+            "VALUES ('page','engineering-fixes-2','page','{\"rubric\": \"Our own check.\"}','people_only','Review page',?,1)",
+            (at,),
+        )
+        mine = next(m for m in migrations.files() if m.version == MIGRATION)
+        migrations._run(conn, mine)
+        stages = [r[0] for r in conn.execute("SELECT id FROM stages WHERE pipeline_id='engineering' ORDER BY position")]
+        assert stages == [
+            "engineering-review-2",
+            "engineering-fixes-2",
+            PS.QA_STAGE,
+            "engineering-done",
+            "engineering-closed",
+        ]
+        moved = conn.execute(
+            "SELECT who_oks, json_extract(settings, '$.rubric') FROM requirements "
+            "WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL",
+            (PS.QA_STAGE,),
+        ).fetchall()
+        assert [tuple(r) for r in moved] == [("people_only", "Our own check.")]
 
 
 # ----------------------------------------------------------------------------- QA, added to a company made before it

@@ -68,7 +68,7 @@ def legacy_review_stages(c, record):
     at = next(i for i, stage in enumerate(stages) if stage["id"] == f"{prefix}-review-1")
     review, fixes = stages[at : at + 2]
     page = review["requirements"][0]
-    page["settings"]["rubric"] = PS.LEGACY_REVIEW_RUBRIC
+    page["settings"]["rubric"] = WORDING.LEGACY_REVIEW_RUBRIC
     review.update(name="Review 1", purpose="Review the newest commit and attach a Review page.", requirements=[page])
     fixes["name"] = "Fixes 1"
     stages[at + 2 : at + 2] = [

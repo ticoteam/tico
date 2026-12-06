@@ -163,14 +163,6 @@ REVIEW_RUBRIC = (
     "file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline "
     "it breaks. Skip style nits and diff summaries. Say when there are no findings."
 )
-# The single-review line the presets shipped before the one Review stage, which a company's separate Review stages keep.
-# Judged from the page alone (Jev is shown the linked PRs' newest commits beside it), and true of a good review of a
-# correct change: one with nothing to fix says so. "What is wrong" alone made a clean review read as incomplete, and
-# "not a summary" read against the summary every review page opens with (Acme, Nov 11: two good Review pages unsure).
-LEGACY_REVIEW_RUBRIC = (
-    "A review of the newest commit of every linked PR, naming that commit: what was read and run, what blocks and what "
-    "to fix, or that nothing blocks. A summary of the change with nothing read, run or checked does not count."
-)
 # The QA page a person OKs before the change ships. Until QA had a stage of its own this was Fixes 2's Review page,
 # and the numbers below are of that line (evals/pipeline_judge). "A QA page a person approves" and "proof it works:
 # screenshots of the running app, or output" widen "output from how it was checked" so a page that proves a visible
