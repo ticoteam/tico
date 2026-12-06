@@ -142,6 +142,7 @@ describe('Tasks', () => {
       expect(await pills()).toEqual([
         ['For you', '2', '/tasks'],
         ['Snoozed', '1', '/tasks?pill=snoozed'],
+        ['This thread', '', '/tasks?pill=thread'],
         ['Engineering', '', '/tasks/eng'],
         ['Ops', '', '/tasks/ops'],
       ]),
@@ -218,12 +219,12 @@ describe('Tasks', () => {
     show('/tasks');
     await waitFor(() => expect(forYou()).toHaveLength(2));
     await waitFor(() => expect(reads).toContain('/api/v2/needs-you/snoozed'));
-    expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Engineering', 'Ops']);
+    expect((await pills()).map(([name]) => name)).toEqual(['For you', 'This thread', 'Engineering', 'Ops']);
     cleanup();
     snoozedAsks = [SNOOZED_ASK];
     queryClient.removeQueries({ queryKey: ['flow-snoozed'] });
     show('/tasks');
-    await waitFor(async () => expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Snoozed', 'Engineering', 'Ops']));
+    await waitFor(async () => expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Snoozed', 'This thread', 'Engineering', 'Ops']));
     expect((await pills()).some(([name]) => name === 'Done')).toBe(false);
   });
 

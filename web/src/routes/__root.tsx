@@ -55,8 +55,10 @@ import { PanelHost, usePagePanelOpen } from '@/pagekinds';
 import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
+  DeskStrip,
   Frame,
   MateLive,
+  TeamColumn,
   Menu,
   Sheet,
   SheetHead,
@@ -88,7 +90,7 @@ import {
 } from '@/shell';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
-import { PageIntro, TicoSheet, YourTurn, useTicoPower } from '@/tico';
+import { PageIntro, TicoDock, TicoSheet, YourTurn, useThreadPings, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, notePlace, openOf, pageSearch } from '@/lib';
@@ -352,6 +354,16 @@ function App() {
   const adding = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).add });
   const addTo = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const fileOpen = useFileOpen();
+  const { data: config } = useQuery(configQuery);
+  // the menu's foot on a phone, the Team column's on a desktop: the offline bar, or the newer desktop app
+  const note =
+    offline && !offSlot ? (
+      <div className="offbar-menu">
+        <OfflineBar held={held} />
+      </div>
+    ) : (
+      <UpdateNotice />
+    );
 
   return (
     <>
@@ -363,19 +375,15 @@ function App() {
         <Frame
           arrangement={callChat || barShown ? 'chat' : arrangement}
           tico={<TicoSheet />}
-          menu={
-            <AppMenu
-              note={
-                offline && !offSlot ? (
-                  <div className="offbar-menu">
-                    <OfflineBar held={held} />
-                  </div>
-                ) : (
-                  <UpdateNotice />
-                )
-              }
-            />
-          }
+          menu={<AppMenu note={note} />}
+          desk={{
+            dock: <TicoDock />,
+            team: <AppTeam note={note} />,
+            strip: <AppStrip />,
+            threads: <AppThreads />,
+            can: pageShown(modulesOff(config)),
+          }}
+          chatKey={at.chat ?? callChat ?? undefined}
           page={page}
           chat={chat}
           widgets={widgets}
@@ -628,6 +636,57 @@ function AppMenu({ note }: { note: ReactNode }) {
       </Later>
       <Later on={!!access}>{access ? <TeamAccess key={access.id} team={access.id} name={access.name} onClose={() => setAccess(null)} /> : null}</Later>
     </>
+  );
+}
+
+/* The desk's Team column (shell/desk/Team.tsx): the same tree as the menu's Team tab, every row drawn, lit by who the
+   thread open with Tico pings; its "+" starts a new chat (Message), and a team's row keeps its Add teammate, Rules and
+   Access on a right click. Calls start from a chat's own head. */
+function AppTeam({ note }: { note: ReactNode }) {
+  const { data: me } = useQuery(meQuery);
+  // the menu's Dots on a teammate who asks you something (Catch up's count), read once the first page has opened
+  const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: usePageOpened() && !!me });
+  const asking = useDirectory((d) => askingKey(d, asksOf(catchUp))) ?? '';
+  const shape = useDirectoryShape();
+  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id), new Set(asking.split('\n'))) : []), [shape, me?.id, asking]);
+  const pings = useThreadPings();
+  const [messaging, setMessaging] = useState(false);
+  const [access, setAccess] = useState<MenuTeam | null>(null);
+  return (
+    <MateLive.Provider value={useWorking}>
+      <TeamColumn org={org} pings={pings} onMessage={() => setMessaging(true)} teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />} note={note} />
+      <Later on={messaging}>
+        <MessagePick open={messaging} onOpenChange={setMessaging} />
+      </Later>
+      <Later on={!!access}>{access ? <TeamAccess key={access.id} team={access.id} name={access.name} onClose={() => setAccess(null)} /> : null}</Later>
+    </MateLive.Provider>
+  );
+}
+
+/* The desk's strip of pages, with the menu's counts: what waits on you on Tasks, Improve's changes, support's replies. */
+function AppStrip() {
+  const { data: me } = useQuery(meQuery);
+  const { data: config } = useQuery(configQuery);
+  const badgesEnabled = usePageOpened() && !!me;
+  const flow = useForYouCount();
+  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
+  const { data: improving } = useQuery({ ...improvePendingQuery, enabled: badgesEnabled });
+  return (
+    <DeskStrip
+      can={pageShown(modulesOff(config))}
+      counts={{ flow: some(flow), support: some(support), improve: some(improving) }}
+      onHelp={press('support.open')}
+    />
+  );
+}
+
+/* The desk's /threads: every conversation but your DMs, the menu's Threads tab as a page. */
+function AppThreads() {
+  const { data: catchUp } = useQuery(catchUpQuery);
+  return (
+    <Suspense fallback={null}>
+      <MenuThreads asks={asksOf(catchUp).threads} />
+    </Suspense>
   );
 }
 

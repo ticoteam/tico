@@ -1,0 +1,89 @@
+/* The chat-first desk (Desk.tsx; tico-chat-first-t1.html, pass four): the dock, Tico's chat (the one raised card), the
+   Team column, a page's panel and the strip of pages, in one row on the ground under the title bar. Columns keep their
+   order with `order`, so the Team column moves beside the dock without being drawn again. */
+.desk{--desk-ease:cubic-bezier(.23,1,.32,1)}
+.desk-row{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);left:0;right:var(--gap-pane);display:flex;gap:var(--gap-pane)}
+
+/* 1. the dock: on the ground, over the chat while its names swell open */
+.desk-dock{order:0;flex:none;display:flex;position:relative;z-index:var(--z-pop)}
+
+/* 2. Tico's chat, or what stands in its place: the largest column and the one raised card */
+.desk-main{order:2;flex:1;min-width:0;display:flex;position:relative}
+.desk-tico,.desk-card{flex:1;min-width:0;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
+.desk-tico[hidden]{display:none}
+.desk-tico>.pane,.desk-card>.pane{flex:1;min-width:0;box-shadow:var(--lift-2)}
+/* a call's side and a page's record beside what is in Tico's place */
+.desk-side{order:2;flex:none;width:384px;display:flex}
+.desk-record{order:2;flex:none;width:344px;display:flex}
+.desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
+
+/* 3. the Team column: the company's org chart, dark, only who the thread pings lit */
+.desk-team-place{order:3;flex:none;display:flex}
+.desk-team-place[data-first]{order:1}
+.desk-team{width:236px;display:flex;flex-direction:column;min-height:0;background:var(--ground);border:1px solid var(--line);border-radius:var(--r-pane);overflow:hidden}
+.desk-team-head{flex:none;display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-3);font-size:var(--t-sm);color:var(--ink-2)}
+.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-2) var(--s-3)}
+.desk-mate{display:flex;align-items:center;gap:var(--s-2);width:100%;height:30px;padding:0 var(--s-1) 0 calc(var(--depth,0) * 14px + var(--s-1));border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer;
+  opacity:.28;transition:opacity var(--dur) var(--desk-ease)}
+.desk-mate[data-light="lit"]{opacity:1}
+.desk-mate[data-light="boss"]{opacity:.62}
+.desk-mate.is-team{cursor:default;color:var(--muted)}
+.desk-mate.is-open{opacity:1;background:var(--nav-hover)}
+.desk-mate:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in);opacity:1}
+.desk-face{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
+.desk-face>.ico{width:16px;height:16px}
+.desk-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the ping's mark, on the face's corner: the amber mark (FlowMark), a spinner, a check */
+.desk-mate .desk-face>.desk-ping{position:absolute;right:calc(-1 * var(--s-1));bottom:calc(-1 * var(--s-1))}
+.desk-ping.dot.flow{box-shadow:0 0 0 2px var(--ground)}
+.desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);
+  animation:work 800ms linear infinite;animation-play-state:var(--loop,running)}
+.desk-done{width:12px;height:12px;border-radius:50%;display:grid;place-items:center;background:var(--st-done);color:var(--on-ask);box-shadow:0 0 0 2px var(--ground)}
+.desk-done>.ico{width:8px;height:8px;stroke-width:3}
+
+/* 4. a page's panel, left of the strip */
+.desk-panel{order:4;flex:none;width:400px;display:flex;flex-direction:column;gap:var(--s-1);min-height:0;animation:desk-in var(--dur) var(--desk-ease) both}
+.desk-panel>.pane,.desk-panel>main{flex:1;min-height:0;min-width:0}
+.desk-kids{flex:none;margin:0}
+.desk-threads{display:flex;flex-direction:column}
+.desk-threads-list{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-2) var(--s-3)}
+
+/* 5. the strip of pages */
+.desk-strip{order:5;flex:none;width:var(--tuck-edge);display:flex;flex-direction:column;align-items:center;gap:var(--s-1h);padding:var(--s-2) 0 var(--s-1)}
+.desk-strip>.grow{flex:1}
+.desk-page{position:relative;flex:none;width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);cursor:pointer;
+  transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
+.desk-page>.ico{width:18px;height:18px}
+.desk-page.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
+.desk-page:active{scale:var(--press)}
+.desk-page:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.desk-rule{flex:none;width:var(--s-5);height:0;margin:var(--s-1) 0;border:0;border-top:1px solid var(--line)}
+.desk-n{position:absolute;top:calc(-1 * var(--s-0));right:calc(-1 * var(--s-1));min-width:15px;height:15px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:15px;text-align:center;padding:0 var(--s-0);box-shadow:0 0 0 2px var(--ground)}
+.desk-n.is-quiet{background:var(--well-2);color:var(--muted)}
+@media (hover:hover) and (pointer:fine){
+  .desk-page:hover{color:var(--ink);background:var(--nav-hover)}
+  .desk-page.is-on:hover{background:var(--raised)}
+  .desk-mate:not(.is-team):hover{opacity:1;background:var(--nav-hover)}
+}
+
+/* the dock's thread shown while a page or a teammate's chat stands in Tico's place: a grey ring, parked */
+.th-row.is-parked .th-ic::after{content:"";position:absolute;inset:calc(-1 * var(--s-0));border-radius:var(--r-row);box-shadow:0 0 0 1.5px var(--faint)}
+.th-row.is-parked .th-go{color:var(--ink-2)}
+
+/* arriving: a short way in from the right and a fade (none of the way with motion off: --move is 0 there) */
+@keyframes desk-in{from{opacity:0;transform:translateX(var(--move))}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  .desk-tico,.desk-card,.desk-panel{animation-name:fade-in}
+}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+
+/* Under 1280: the Team column is faces alone (lit ones still lit, a face opens its chat), and a page's panel lies over
+   the chat instead of pushing it. */
+@media (max-width:1280px){
+  .desk-team{width:52px}
+  .desk-team-head{justify-content:center;padding:var(--s-2) 0 var(--s-1)}
+  .desk-team-head>b,.desk-team-head>.grow,.desk-name{display:none}
+  .desk-org{padding:0 var(--s-1) var(--s-3)}
+  .desk-mate{justify-content:center;padding:0}
+  .desk-panel{position:absolute;top:0;bottom:0;right:calc(var(--tuck-edge) + var(--gap-pane));z-index:var(--z-stick);background:var(--ground);box-shadow:var(--lift-3);border-radius:var(--r-pane)}
+}

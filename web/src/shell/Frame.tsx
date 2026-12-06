@@ -10,6 +10,7 @@ import { keepOne, useSheetMemory, withFold, withWidth, withoutWidth } from './me
 import { barFolded } from './pageOwner';
 import { OpenSheetsContext, SheetContext, type SheetControls } from './Sheet';
 import { Trail, TrailContext, type TrailPart } from './Trail';
+import { Desk, type DeskParts } from './desk/Desk';
 import './Frame.css';
 import './desktop.css';
 
@@ -60,6 +61,11 @@ export interface FrameProps {
      and name instead of closing. `fold`: the person's choice for this page; `ask`: an ask from the owner waits on them,
      which opens it on a computer; a phone keeps the page up. */
   bar?: AgentBar;
+  /* On a desktop, the chat-first layout (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's
+     chat the largest column, the Team column, the strip of pages. The page's Agent bar has no place there. */
+  desk?: DeskParts;
+  /* the second chat's address (`?chat=`): the desk's Team column marks whose chat it is */
+  chatKey?: string;
 }
 
 export interface AgentBar {
@@ -149,8 +155,32 @@ interface Placed {
   shut: boolean;
 }
 
+/* the desk's hold on the frame's fold (`shell.fold`, the first run opening Tico) */
+const holdFold = (fn: ((id: string, folded?: boolean) => void) | null) => {
+  foldHand = fn ? (id, folded) => fn(id, folded) : null;
+};
+
 function Sheets(p: FrameProps & { arr: Arrangement }) {
   const win = useWindowMode();
+  if (p.desk && win.mode === 'sheets')
+    return (
+      <Desk
+        arr={p.arr}
+        parts={p.desk}
+        tico={p.tico}
+        page={p.page}
+        chat={p.bar ? undefined : p.chat}
+        chatKey={p.bar ? undefined : p.chatKey}
+        widgets={p.widgets}
+        side={p.side}
+        panel={p.panel}
+        trail={p.trail}
+        titleBar={p.titleBar}
+        onCloseChat={p.onCloseChat}
+        onClosePanel={p.onClosePanel}
+        holdFold={holdFold}
+      />
+    );
   return <Drawn {...p} win={win} />;
 }
 

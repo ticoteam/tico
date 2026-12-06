@@ -301,6 +301,32 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
   return operation('GET /api/v2/tasks', { query }, { signal });
 }
 
+/** Whether the server lists a thread's tasks (`thread`): one from before answers 422 `filter`, and is not asked again in
+    this load. */
+let byThread = true;
+
+/** The tasks one of the person's Assistant threads made (GET /api/v2/tasks?thread=), newest first, done ones too. Main
+    also keeps every task no thread made, so Main's are only those the person asked for. null where the server has no
+    such list yet, or the thread is not theirs (422): nothing is lit, and This thread lists nothing. Under the list root,
+    so the stream's changes reach it. */
+export const threadTasksQuery = (thread: string, me: string | undefined) => {
+  // `thread` joins the spec with the server's filter (task-origin); until then the generated type does not name it
+  const params = { thread, status: 'all', limit: 100, brief: true, sort: 'newest', ...(thread === 'main' && me ? { requester: me } : {}) } as TaskListParams;
+  return queryOptions({
+    queryKey: keys.tasks.list(params),
+    queryFn: async ({ signal }): Promise<TaskPage | null> => {
+      if (!byThread) return null;
+      try {
+        return await operation('GET /api/v2/tasks', { query: params }, { signal });
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 422)) throw e;
+        if (e.code === 'filter') byThread = false;
+        return null;
+      }
+    },
+  });
+};
+
 /** Search's task hits (Cmd+K, and the list of a task opened from it, so the task picked is in it): any pipeline's, by
     title words or #N (the server's `search`, ranked), and by the id a board shows, that one first: the server knows a
     task by its number, not its pipeline's letters, so it is read by its exact number, snoozed, done or closed alike.
