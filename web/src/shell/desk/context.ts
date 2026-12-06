@@ -13,6 +13,8 @@ export interface DeskControls {
   chat?: string;
   /** a teammate's own page (`/team/<who>`) is open: a teammate's row opens their chat over the company's root */
   onPage: boolean;
+  /** a wide page (Tasks, a call) is in Tico's place: a teammate's row opens their chat over the root too */
+  wide: boolean;
 }
 
 export const DeskContext = createContext<DeskControls | null>(null);

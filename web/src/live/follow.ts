@@ -1,6 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 import type { QueryKey } from '@tanstack/react-query';
 import { queryClient } from '@/data/query-client';
+import { onTopic, type TaskEvent } from './patch';
+
+export type { TaskEvent };
 import { restartLive, setScopeSource, type StreamScope, type Topic } from './stream';
 
 // What is on screen tells the stream what to send (backend/events.py narrowing): every task's change on a board,
@@ -115,6 +118,12 @@ export function useFollow(scope: FollowScope | null | undefined, feeds?: QueryKe
     const [s, f] = JSON.parse(id) as [FollowScope, QueryKey[] | null];
     return follow(s, f ?? undefined);
   }, [id]);
+}
+
+/** Hear each frame of task changes while `on` (a view that keeps a read of its own fresh, out of the list root). */
+export function useTaskChanges(on: boolean, handler: (batch: TaskEvent[]) => void): void {
+  const hear = useEffectEvent(handler);
+  useEffect(() => (on ? onTopic<TaskEvent>('tasks', (batch) => hear(batch)) : undefined), [on]);
 }
 
 /** Tests: forget every follow. */

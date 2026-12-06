@@ -214,6 +214,12 @@ describe('Tasks', () => {
     await opens();
   });
 
+  it('has the Roadmap pill where the company has a Features pipeline, as the old menu had it', async () => {
+    pipes = [...PIPELINES, { id: 'product', name: 'Features', stages: [{ id: 's1', name: 'Inbox' }] }];
+    show('/tasks');
+    await waitFor(async () => expect((await pills()).at(-1)).toEqual(['Roadmap', '', '/roadmap']));
+  });
+
   it('never has a Done pill; Snoozed shows only while an ask is snoozed', async () => {
     snoozedAsks = [];
     show('/tasks');

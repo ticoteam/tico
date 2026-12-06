@@ -1,4 +1,5 @@
-import { createFileRoute, redirect } from '@tanstack/react-router';
+import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
+import { useEffect } from 'react';
 import { landing } from '@/features/start/routing';
 import { modeFor } from '@/shell';
 
@@ -14,5 +15,15 @@ export const Route = createFileRoute('/')({
     if (modeFor(window.innerWidth) === 'sheets' && !team && !add) return;
     throw redirect({ to: '/tasks', search: { ...(team ? { team } : {}), ...(add ? { add } : {}) }, replace: true } as never);
   },
-  component: () => null,
+  component: Landing,
 });
+
+/* The root already open on a computer, narrowed to a phone: the desk draws no page here, so this is drawn first as the
+   phone's cards take over, and lands on Tasks as a phone's first load does. */
+function Landing() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (modeFor(window.innerWidth) === 'cards') void navigate({ to: '/tasks', replace: true });
+  }, [navigate]);
+  return null;
+}

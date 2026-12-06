@@ -28,6 +28,13 @@
 .desk-mate[data-light="lit"]{opacity:1}
 .desk-mate[data-light="boss"]{opacity:.62}
 .desk-mate.is-team{cursor:default;color:var(--muted)}
+button.desk-mate.is-team{cursor:pointer}
+/* the team an old link names (`?team=`) */
+.desk-mate.is-hl{opacity:1;box-shadow:inset 2px 0 0 var(--focus)}
+/* a row and, for a teammate who heads a team, the team's More beside it: shown on hover and on the keys' focus */
+.desk-line{position:relative;display:flex;align-items:center}
+.desk-more{position:absolute;right:0;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.desk-line:hover>.desk-more,.desk-more:focus-visible,.desk-more[aria-expanded="true"]{opacity:1}
 .desk-mate.is-open{opacity:1;background:var(--nav-hover)}
 .desk-mate:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in);opacity:1}
 .desk-face{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
@@ -81,9 +88,16 @@
    the chat instead of pushing it. */
 @media (max-width:1280px){
   .desk-team{width:52px}
-  .desk-team-head{justify-content:center;padding:var(--s-2) 0 var(--s-1)}
+  .desk-team-head{flex-direction:column;justify-content:center;gap:var(--s-1);padding:var(--s-2) 0 var(--s-1)}
   .desk-team-head>b,.desk-team-head>.grow,.desk-name{display:none}
   .desk-org{padding:0 var(--s-1) var(--s-3)}
   .desk-mate{justify-content:center;padding:0}
-  .desk-panel{position:absolute;top:0;bottom:0;right:calc(var(--tuck-edge) + var(--gap-pane));z-index:var(--z-stick);background:var(--ground);box-shadow:var(--lift-3);border-radius:var(--r-pane)}
+  .desk-more{display:none}
+  /* over the chat alone: the Team column (52px) stays in view and in reach, wherever it stands */
+  .desk-panel{position:absolute;top:0;bottom:0;right:calc(var(--tuck-edge) + 2 * var(--gap-pane) + 52px);z-index:var(--z-stick);background:var(--ground);box-shadow:var(--lift-3);border-radius:var(--r-pane)}
+  .desk-team-place[data-first]~.desk-panel{right:calc(var(--tuck-edge) + var(--gap-pane))}
 }
+
+/* A list-and-item page in the panel shows its item alone: the item's head carries the panel's × (ListAndItem) */
+.conv-head>.item-close{display:none}
+.desk-panel .conv-head>.item-close{display:inline-grid}

@@ -68,8 +68,11 @@ export function Desk(p: DeskProps) {
   const navigate = useNavigate();
   const path = useLocation({ select: (l) => at(l.pathname) });
   const slot = deskSlot(path);
-  const center: Center = p.arr === 'agent' ? 'agent' : p.chat ? 'chat' : p.arr === 'call' || slot === 'wide' ? 'wide' : 'tico';
+  // a wide page wins over a chat the address keeps (`/tasks/eng?chat=…`, opened from it): closing the page shows it again
+  const center: Center = p.arr === 'agent' ? 'agent' : p.arr === 'call' || slot === 'wide' ? 'wide' : p.chat ? 'chat' : 'tico';
   const parked = center !== 'tico';
+  // a teammate's chat or page in Tico's place: the Team column moves beside the dock
+  const teamFirst = center === 'chat' || center === 'agent';
   const top = path.split('/')[1] ?? '';
   // the panel: a teammate's own page beside their chat; else the page the address names, unless it opens wide
   const threadsList = (path === '/threads' || path === '/threads/') && !!p.parts.threads;
@@ -77,18 +80,21 @@ export function Desk(p: DeskProps) {
 
   const home = () => {
     if (!parked) return;
-    if (p.arr === 'agent' || p.arr === 'call' || slot === 'wide') void navigate({ to: '/' });
+    if (center === 'agent' || center === 'wide') void navigate({ to: '/', search: center === 'wide' && p.chatKey ? { chat: p.chatKey } : {} } as never);
     else p.onCloseChat?.();
   };
   // a panel's ×: the chat beside it stays
   const closePanel = () => void navigate({ to: '/', search: (prev: Record<string, unknown>) => (typeof prev.chat === 'string' ? { chat: prev.chat } : {}) } as never);
-  const desk: DeskControls = { parked, home, closePage: closePanel, chat: p.chatKey, onPage: p.arr === 'agent' };
+  const desk: DeskControls = { parked, home, closePage: closePanel, chat: p.chatKey, onPage: center === 'agent', wide: center === 'wide' };
 
-  // Cmd/Ctrl+J: to Tico's box, bringing Tico back first, with no motion (a key done many times a day snaps)
+  // Cmd/Ctrl+J: to Tico's box, bringing Tico back first, with no motion (a key done many times a day snaps): the Team
+  // column does not slide, and the card arriving finishes at once
+  const snap = useRef(false);
   const onKey = useEffectEvent((e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'j') return;
     if (document.querySelector('.vw, [role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
+    snap.current = parked && teamFirst;
     home();
     requestAnimationFrame(() => {
       for (const el of document.querySelectorAll<HTMLElement>('.desk-tico, .desk-card')) for (const a of el.getAnimations?.() ?? []) a.finish();
@@ -117,14 +123,15 @@ export function Desk(p: DeskProps) {
   // The Team column moves beside the dock while a teammate's chat is in Tico's place: it slides there (FLIP).
   const teamRef = useRef<HTMLDivElement>(null);
   const teamX = useRef<number | null>(null);
-  const teamFirst = center === 'chat' || center === 'agent';
   useLayoutEffect(() => {
     const el = teamRef.current;
     if (!el) return;
     const x = el.getBoundingClientRect().left;
     const was = teamX.current;
     teamX.current = x;
-    if (was == null || was === x || motionLevel() === 'off' || typeof el.animate !== 'function') return;
+    const snapped = snap.current;
+    snap.current = false;
+    if (snapped || was == null || was === x || motionLevel() === 'off' || typeof el.animate !== 'function') return;
     el.animate([{ transform: `translateX(${was - x}px)` }, { transform: 'none' }], { duration: 220, easing: EASE_OUT });
   }, [teamFirst]);
 

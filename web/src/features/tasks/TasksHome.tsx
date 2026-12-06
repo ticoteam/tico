@@ -7,13 +7,14 @@ import { IconButton } from '@/kit/IconButton';
 import { TaskRow } from '@/kit/Row';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, type PageTab } from '@/pagekinds';
-import { OPEN_THREAD_KEY, usePref } from '@/prefs';
+import { usePref, useShownThread } from '@/prefs';
 import { AskSheet, useAskSheet } from './AskSheet';
 import { forYouCount, useNeedsYou } from './needs';
 import { ForYouList, SnoozedAsks } from './ForYou';
 import { NewTask } from './NewTask';
 import { Face, markOf, taskHref } from './parts';
-import { flowQuery, flowSnoozedAsksQuery, pipelinesQuery, threadTasksQuery } from './queries';
+import { flowQuery, flowSnoozedAsksQuery, pipelinesQuery, useThreadTasks } from './queries';
+import { roadmapPipeline } from './roadmap';
 import { LAST_PREF } from './search';
 import './tasks.css';
 
@@ -44,6 +45,8 @@ export function TasksHome() {
     ...(snoozed > 0 || pill === 'snoozed' ? [{ label: 'Snoozed', to: '/tasks', search: { pill: 'snoozed' }, count: snoozed || undefined, target: 'tasks:snoozed' }] : []),
     { label: 'This thread', to: '/tasks', search: { pill: 'thread' }, target: 'tasks:thread' },
     ...pipes.map((p) => ({ label: p.name, to: `/tasks/${encodeURIComponent(p.id)}`, target: `pipeline:${p.id}` })),
+    // the Features pipeline read as horizons, as the old menu had it: only a company that has one gets the pill
+    ...(roadmapPipeline(pipes) ? [{ label: 'Roadmap', to: '/roadmap', target: 'tasks:roadmap' }] : []),
   ];
   const [last] = usePref<string | null>(LAST_PREF, null);
   const into = pipes.find((p) => p.id === last) ?? pipes[0];
@@ -91,11 +94,13 @@ export function TasksHome() {
 /** This thread: the tasks the thread open with Tico made (Main's: those the person asked for there or before threads),
     open first, each with its owner and the amber mark when it waits on you. */
 function ThreadTasks() {
-  const [open] = usePref<string | null>(OPEN_THREAD_KEY, null);
+  // the thread Tico shows, as Tico resolved it; one not started yet has made nothing
+  const open = useShownThread();
   const me = useQuery(meQuery).data?.id;
-  const read = useQuery(threadTasksQuery(open && open !== 'new' ? open : 'main', me));
+  const read = useThreadTasks(open === 'new' ? null : (open ?? 'main'), me);
   const pipes = useSuspenseQuery(pipelinesQuery).data;
   const needs = useNeedsYou();
+  if (open === 'new') return <Empty title="Nothing from this thread" />;
   if (read.isError)
     return (
       <p className="flow-shelf-state">

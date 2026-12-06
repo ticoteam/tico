@@ -432,7 +432,7 @@ describe('the root', () => {
     expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('chat');
   });
 
-  it('builds the Team column from who reports to whom, every row drawn, and Add teammate onto a team from ?add=', async () => {
+  it('builds the Team column from who reports to whom, every row drawn, brings the team ?team= names (an old team link) into view, and Add teammate onto it from ?add=', async () => {
     localStorage.clear();
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', teamId: 'eng', reportsTo: 'human:maya' };
     const qa = { ...QA, teamId: 'eng', reportsTo: 'bot:em' };
@@ -443,15 +443,47 @@ describe('the root', () => {
       byId: Object.fromEntries(actors.map((a) => [a.id, a])),
       teams: [{ id: 'eng', name: 'Engineering', parent: '', order: 0, lead: '' }],
     });
-    show('/?team=eng&add=pick');
-    expect(await screen.findByText('add teammate onto eng')).toBeTruthy();
-    const team = within(await screen.findByRole('complementary', { name: 'Team' }));
-    // your direct report and theirs, each row opening their chat; you and the Assistant are no rows
-    fireEvent.click(await team.findByRole('button', { name: 'Engineering Manager' }));
-    expect(await team.findByRole('button', { name: 'QA Owner' })).toBeTruthy();
-    expect(team.queryByRole('button', { name: 'Assistant' })).toBeNull();
-    await waitFor(() => expect(team.getByRole('button', { name: 'Engineering Manager' }).getAttribute('aria-pressed')).toBe('true'));
-    localStorage.clear();
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      show('/?team=eng&add=pick');
+      expect(await screen.findByText('add teammate onto eng')).toBeTruthy();
+      const team = within(await screen.findByRole('complementary', { name: 'Team' }));
+      // the head: a new chat and a call
+      expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
+      expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();
+      // the team the address names: its first row (your direct report, who heads it) marked and brought into view
+      const lead = await team.findByRole('button', { name: 'Engineering Manager' });
+      expect(lead.classList.contains('is-hl')).toBe(true);
+      await waitFor(() => expect(scrolled).toContain(lead.closest('[data-row]')));
+      // its More, reached by the keys: Add teammate, Rules
+      fireEvent.click(team.getByRole('button', { name: 'More for Engineering' }));
+      expect(await screen.findByRole('menuitem', { name: 'Add teammate' })).toBeTruthy();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      // each row opens their chat; you and the Assistant are no rows
+      expect(await team.findByRole('button', { name: 'QA Owner' })).toBeTruthy();
+      expect(team.queryByRole('button', { name: 'Assistant' })).toBeNull();
+      fireEvent.click(lead);
+      await waitFor(() => expect(team.getByRole('button', { name: 'Engineering Manager' }).getAttribute('aria-pressed')).toBe('true'));
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      localStorage.clear();
+    }
+  });
+
+  it('a wide page wins over the chat the address keeps (a board opened from it), and putting it away brings that chat back', async () => {
+    people(MAYA, QA);
+    const router = show('/tasks/eng?chat=bot:qa');
+    await screen.findByRole('navigation', { name: 'Main' });
+    await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('wide'));
+    expect(screen.queryByText('a teammate chat')).toBeNull();
+    // the page's way out (its ×, Cmd+J): back to the chat it came from, not past it
+    fireEvent.keyDown(document, { key: 'j', metaKey: true });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(router.state.location.search).toEqual({ chat: 'bot:qa' });
+    expect(await screen.findByText('a teammate chat')).toBeTruthy();
   });
 
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
@@ -749,6 +781,15 @@ describe('the landing address', () => {
     expect(router.state.location.pathname).toBe('/');
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
     expect(document.querySelector('.desk-panel, .desk-card')).toBeNull();
+  });
+
+  it('narrowed to a phone with the root open, lands on Tasks as a phone does', async () => {
+    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);
+    const router = land('/');
+    await screen.findByRole('navigation', { name: 'Main' });
+    phone(390);
+    expect(await screen.findByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/tasks');
   });
 
   it('on a phone lands on Tasks (Needs you on top), with no Start page between', async () => {

@@ -640,8 +640,8 @@ function AppMenu({ note }: { note: ReactNode }) {
 }
 
 /* The desk's Team column (shell/desk/Team.tsx): the same tree as the menu's Team tab, every row drawn, lit by who the
-   thread open with Tico pings; its "+" starts a new chat (Message), and a team's row keeps its Add teammate, Rules and
-   Access on a right click. Calls start from a chat's own head. */
+   thread open with Tico pings; its "+" starts a new chat (Message), its phone a call (Call), and a team's row keeps its
+   Add teammate, Rules and Access (its More, and a right click). An old team link (`?team=`) scrolls to its team. */
 function AppTeam({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   // the menu's Dots on a teammate who asks you something (Catch up's count), read once the first page has opened
@@ -650,11 +650,24 @@ function AppTeam({ note }: { note: ReactNode }) {
   const shape = useDirectoryShape();
   const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id), new Set(asking.split('\n'))) : []), [shape, me?.id, asking]);
   const pings = useThreadPings();
+  const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [messaging, setMessaging] = useState(false);
+  const [calling, setCalling] = useState(false);
   const [access, setAccess] = useState<MenuTeam | null>(null);
   return (
     <MateLive.Provider value={useWorking}>
-      <TeamColumn org={org} pings={pings} onMessage={() => setMessaging(true)} teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />} note={note} />
+      <TeamColumn
+        org={org}
+        pings={pings}
+        reveal={reveal}
+        onMessage={() => setMessaging(true)}
+        onCall={() => setCalling(true)}
+        teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
+        note={note}
+      />
+      <Later on={calling}>
+        <StartCall open={calling} onOpenChange={setCalling} sheet />
+      </Later>
       <Later on={messaging}>
         <MessagePick open={messaging} onOpenChange={setMessaging} />
       </Later>

@@ -3,7 +3,8 @@ import { useMemo } from 'react';
 import { ticoRoomQuery } from '@/conversation/queries';
 import { meQuery, useDirectory } from '@/data';
 import { useSetupOwed } from '@/features/start/routing';
-import { threadTasksQuery, useNeedsYou } from '@/features/tasks/routing';
+import { useNeedsYou, useThreadTasks } from '@/features/tasks/routing';
+import { useShownThread } from '@/prefs';
 import { pingsOf, useDesk, type Ping } from '@/shell';
 import { useTicoPower } from './power';
 import { asstThreadsQuery, NEW, shownThread, ThreadDock, useOpenThread, type Open } from './threads';
@@ -33,16 +34,15 @@ export function TicoDock() {
 const NO_PINGS: ReadonlyMap<string, Ping> = new Map();
 
 /** Who the thread open with Tico pings: the owners of the tasks it made (GET /api/v2/tasks?thread=), by their actor id
-    as the directory names them, each with the strongest of their tasks (shell/desk/model.ts pingsOf). None while the
-    server has no such list, and none for a new thread. */
+    as the directory names them, each with the strongest of their tasks (shell/desk/model.ts pingsOf). None for a new
+    thread. */
 export function useThreadPings(): ReadonlyMap<string, Ping> {
   const chatting = useChatting();
   const me = useQuery(meQuery).data?.id;
-  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting });
-  const [open] = useOpenThread();
-  const pick = shownThread(threads.data, open);
+  // the thread Tico shows (its sheet resolves it): none for one not started yet
+  const pick = useShownThread();
   const thread = pick === NEW ? null : (pick ?? 'main');
-  const read = useQuery({ ...threadTasksQuery(thread ?? 'main', me), enabled: chatting && !!thread && !!me });
+  const read = useThreadTasks(thread, me, chatting);
   const needs = useNeedsYou();
   const tasks = thread ? read.data?.tasks : undefined;
   // one line per owner, by the id the directory knows them by (an agent's slug or its uuid), so the same pings are the
