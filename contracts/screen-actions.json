@@ -5251,29 +5251,6 @@
       }
     },
     {
-      "id": "org.newFactory",
-      "title": "Make a factory",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 60
-          },
-          "goal": {
-            "type": "string",
-            "maxLength": 200
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "page.filter",
       "title": "Filter the page",
       "kind": "view",
@@ -10701,19 +10678,6 @@
               }
             ]
           },
-          "factory_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "description": "a factory id"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "prefix": {
             "anyOf": [
               {
@@ -11192,19 +11156,6 @@
                 "minLength": 1,
                 "maxLength": 120,
                 "description": "an actor id: human:<id> or bot:<slug>"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "factory_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "description": "a factory id"
               },
               {
                 "type": "null"

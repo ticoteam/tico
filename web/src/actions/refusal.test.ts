@@ -4,15 +4,15 @@ import { reasonIn, refusal, refusalFor } from './refusal';
 
 describe('refusal', () => {
   it('puts the server reason second, after the short words', () => {
-    expect(refusal({ error: 'factory_name', why: 'There is already a factory called Mill' }, 'Not saved')).toEqual({
+    expect(refusal({ error: 'task_settings', why: 'There is already a pipeline called Mill' }, 'Not saved')).toEqual({
       text: 'Not saved',
-      name: 'There is already a factory called Mill',
+      name: 'There is already a pipeline called Mill',
       kind: 'failed',
     });
   });
 
   it('never turns a bare code into words', () => {
-    expect(refusal({ error: 'factory_name' }, 'Not saved')).toEqual({ text: 'Not saved', kind: 'failed' });
+    expect(refusal({ error: 'task_settings' }, 'Not saved')).toEqual({ text: 'Not saved', kind: 'failed' });
     expect(reasonIn({ error: 'still_locked' })).toBeUndefined();
   });
 

@@ -341,7 +341,6 @@ SUPPORT_RECORD: Row = {
     "prefix": None,
     "owner_id": None,
     "private": False,
-    "factory_id": None,
     "preset": SUPPORT,
     "stages": [
         {

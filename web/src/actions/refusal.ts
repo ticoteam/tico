@@ -13,7 +13,7 @@ export interface RefusalToast {
 const OWN = /^(failed|bad_input|unknown_action):/;
 
 /** Why a run was refused, in words: the server's reason, else the words an action gave ("code: reason", first line),
-    else nothing. A bare code (`factory_name`) is never turned into words. */
+    else nothing. A bare code (`task_settings`) is never turned into words. */
 export function reasonIn(r: Pick<Result, 'error' | 'why'>): string | undefined {
   if (r.why) return r.why;
   const error = r.error ?? '';

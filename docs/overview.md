@@ -5,7 +5,7 @@ It is where Tico opens. Strategy, Finance (for those who see it) and Growth sit 
 folds them, kept per browser. Company is one page (`#/home`), with no tabs: the company's figures across the top, then
 the [Floor](#floor). The addresses of the
 views it once had (`#/overview`, `#/overview/floor`, `#/overview/campus`, `#/overview/graph`, `#/overview/factories`)
-open it. The team chart and goals by teammate are on Alignment (`#/strategy/org` opens it) and rules by teammate on
+open it, as does an old `#/overview/floor/<id>`. The team chart and goals by teammate are on Alignment (`#/strategy/org` opens it) and rules by teammate on
 Rules › Company.
 
 ## Sidebar cards and pins
@@ -52,26 +52,17 @@ list|add|update|remove` and `tico pin add|update|remove`, the `tico_card_*` and 
 
 ## Floor
 
-The **Floor**, on Company, draws the work as it stands. Each factory you can see is a hall, with its name set large and faint and a dim
-org chart: its manager (the factory's own, else the one most of its pipelines have) over its reports on the
-org chart and the teammates holding its work. Each live pipeline is a line, and each work stage a small stack of boxes standing on it, as tall as the stage is
-full: relative, not one box a task, and never taller than eight (1, 3, 10 and 50 tasks stand at 1, 3, 6 and 8 boxes).
-A stage with nothing in it keeps its spot as an outline. Nothing is written on the floor but each line's two rates: tasks
-in at its start and tasks that reached Done at its end, as `3/day`; either flips every rate between a day and a week,
-and the browser keeps the choice. Flow's mark stands over a stack that holds something waiting on you, and opens Flow on
-that stage.
+The **Floor**, on Company, draws the work as it stands: every live pipeline you may see, one row each, in the order
+they were made, an empty one included. A row is the pipeline's name, the tasks that came in over the last day, its work
+stages on one line, and the tasks that reached Done over the last day, as `3/day`. Each stage stands a small stack per
+teammate holding its tasks (the twelve most loaded), one bar a task up to seven, fading at the top when there are more;
+a stage with nothing in it keeps its spot as an outline. Flow's mark stands over a stage that holds something waiting on you. A
+stage opens its tasks in a panel beside the Floor (`?panel=stage:<pipeline>:<stage>`), the ones that wait on you first;
+on a phone it opens as a page over the Floor, its back arrow closing it. **Open in Tasks** opens the pipeline there.
 
-Point at a stack for its card: who holds the work, the stage and how many are in it, how many wait on you, and its
-oldest tasks with how long each has been there (a row opens the task). A click or Enter pins the card and Escape closes
-it; on a phone a tap opens it as a sheet. Pointing at a teammate in a hall's org chart lights their stacks. A hall's
-name opens that factory on its own page (`#/overview/floor/<factory id>`, **Company ›** leads back): each stage there
-shows one deck per teammate holding tasks in
-it, their face on top, the twelve most loaded and then one deck for the rest; the stage's name is under the line with
-one Flow mark beside it, and the manager and teammates are listed by name.
-
-A factory or pipeline you may not see is not drawn: a private pipeline shows only to its manager, its owner, the
-company's person and whoever reads one of its tasks, and every count is of tasks you may read; a person you may not
-see is counted but not named. Pipelines in no factory are drawn last in a hall named Other, once one of them holds an
-open task you may read; it has no page and no org chart. Retired pipelines are left out. Data: `GET /api/v2/company/floor` (`backend/company_floor.py`), read again when a task moves or your Needs you
+A private pipeline shows only to its manager, its owner, the company's person and whoever reads one of its tasks, and
+every count is of tasks you may read; a person you may not see is counted but not named. Retired pipelines are left
+out. With no pipeline to show, the Floor says nothing is running yet and offers Set up. Data:
+`GET /api/v2/company/floor` (`backend/company_floor.py`), read again when a task moves or your Needs you
 changes; each changed line is redrawn in place. Tests: `backend/tests/test_company_floor.py`,
 `web/src/features/company/company.test.tsx`.

@@ -10,8 +10,7 @@
    "name": "Done",
    "side": false
   },
-  "factory_id": "product",
-  "goal": "From a task to a published release.",
+   "goal": "From a task to a published release.",
   "id": "engineering",
   "manager_id": "bot:engineering-manager",
   "name": "Engineering",
@@ -262,8 +261,7 @@
    "name": "Done",
    "side": false
   },
-  "factory_id": "product",
-  "goal": "Discerning, high-quality specs that ship",
+   "goal": "Discerning, high-quality specs that ship",
   "id": "product",
   "manager_id": "bot:product-manager",
   "name": "Product",

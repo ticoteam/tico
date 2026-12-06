@@ -124,9 +124,7 @@ def _as_before(c, key, record):
 
 def legacy_pair(c):
     """The Product and Engineering pair as a company set up before 0.6 has it: made the way ensure_presets made them
-    then, with the Product factory (`_as_before`). Its next start keeps them and their upkeep. Call it before
-    ensure_presets."""
-    PS._ensure_factory(c)
+    then (`_as_before`). Its next start keeps them and their upkeep. Call it before ensure_presets."""
     for key in PS.PAIR:
         if not PS._made_from(c, key):
             PS.save(c, PS.SYSTEM, _as_before(c, key, PS.preset(c, key)))
@@ -134,8 +132,6 @@ def legacy_pair(c):
 
 def features(c):
     """Features (pipeline_settings.LEGACY) as a company set up from 0.6 until Nov 26 has it: made the way
-    ensure_presets made it then, with the Product factory. Its next start keeps it and makes no pair beside it. Call it
-    before ensure_presets."""
-    PS._ensure_factory(c)
+    ensure_presets made it then. Its next start keeps it and makes no pair beside it. Call it before ensure_presets."""
     if not PS._made_from(c, PS.FEATURES):
         PS.save(c, PS.SYSTEM, PS.preset(c, PS.FEATURES))

@@ -303,11 +303,10 @@ const pipelineFacts = {
   manager_id: clearable(actor),
   // Who owns the pipeline: the server lets only the company's owner and Admins change it.
   owner_id: clearable(actor),
-  factory_id: clearable(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a factory id'))),
   prefix: clearable(z.string().check(z.regex(/^[A-Za-z]{1,2}$/), z.describe('one or two letters'))),
 };
 
-/** Saves a pipeline: its Name, Goal, Manager, Owner, Factory and Prefix, and its stages in order with each one's
+/** Saves a pipeline: its Name, Goal, Manager, Owner and Prefix, and its stages in order with each one's
     instructions, owner, requirements (hard gates and the decision model check), on-enter action and Skip this stage
     when, all in one save.
     `version` is the settings_version the person read: someone else's save in between is refused (task_changed). A

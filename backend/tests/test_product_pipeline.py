@@ -112,10 +112,7 @@ def test_a_new_company_that_builds_software_gets_product_and_engineering_and_no_
     assert PS._made_from(c, PS.FEATURES) is None
     assert [s["name"] for s in product["stages"]] == PRODUCT_STAGES
     assert [s["name"] for s in engineering["stages"]] == ENGINEERING_STAGES
-    assert [(p["preset"], p["prefix"], p["factory_id"]) for p in (product, engineering)] == [
-        ("product", "P", "product"),
-        ("engineering", "E", "product"),
-    ]
+    assert [(p["preset"], p["prefix"]) for p in (product, engineering)] == [("product", "P"), ("engineering", "E")]
     assert (product["manager_id"], engineering["manager_id"]) == ("bot:" + PPM, "bot:" + EPM)
     owners = {s["name"]: s["owner"] for s in product["stages"]}
     assert set(owners.values()) == {"bot:pm"}, "the Product Owner holds every Product stage"
@@ -290,7 +287,6 @@ def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start_but
     _team(c)
     X.bot(c, "builder-2")
     _answers(c, software="yes")
-    PS._ensure_factory(c)
     shipped = json.loads((Path(__file__).parent / "fixtures" / "tico_team_pipelines.json").read_text())
     for pid in ("engineering", "product"):
         record = copy.deepcopy(shipped[pid])
@@ -329,7 +325,7 @@ def test_a_person_adds_engineering_then_product_beside_features_and_features_can
     assert [s["name"] for s in product["stages"]] == PRODUCT_STAGES
     ids = [s["id"] for s in product["stages"]]
     assert ids == ["product-ideas", "product-spec-2", "product-spec-ok", "product-in-development", "product-validate-2"]
-    assert (product["preset"], product["factory_id"]) == ("product", "product")
+    assert product["preset"] == "product"
     assert product["stages"][3]["on_enter"] == {"file_into": "engineering"}
     assert PS.read(c, "product") == before, "Features is as it was"
     assert PS._made_from(c, "product") == "decide"
@@ -419,7 +415,6 @@ def test_features_has_its_stages_and_its_feature_owner_holds_them(c):
 def test_start_keeps_tasks_and_visits_in_the_separate_review_and_fixes_stages(c, preset, renamed_review):
     _team(c)
     _answers(c, software="yes")
-    PS._ensure_factory(c)
     record = legacy_review_stages(c, PS.preset(c, preset))
     if renamed_review:
         review = next(s for s in record["stages"] if s["name"] == "Review 1")
@@ -461,7 +456,6 @@ def test_legacy_stages_get_their_role_bots_when_they_appear(c, preset, manager, 
     _role_bot(c, "rev-a", "reviewer")
     _seat(c, "Reviewer 1", "reviewer", "rev-a")
     _answers(c, software="yes")
-    PS._ensure_factory(c)
     old = PS.save(c, PS.SYSTEM, legacy_review_stages(c, PS.preset(c, preset)))
     assert {s["id"]: s["owner"] for s in old["stages"] if s["id"] in staffing} == dict.fromkeys(
         staffing, f"bot:{manager}"

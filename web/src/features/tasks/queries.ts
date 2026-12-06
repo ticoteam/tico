@@ -779,7 +779,6 @@ export interface PipelineFacts {
   manager_id?: string | null;
   /** Who owns it: only the company's owner and Admins may change it. */
   owner_id?: string | null;
-  factory_id?: string | null;
   /** One or two letters its tasks are numbered with (E-12); null for none. */
   prefix?: string | null;
 }
@@ -807,7 +806,7 @@ export interface PipelineSave {
 }
 
 /**
- * Save a pipeline: its facts (Goal, Manager, Factory, Prefix) and its stages (names, order, side, goal, owner, limit,
+ * Save a pipeline: its facts (Goal, Manager, Prefix) and its stages (names, order, side, goal, owner, limit,
  * added and removed). The record goes back whole, with the version the person read it at: someone else's save in
  * between is refused (409 task_changed) and nothing is lost. The board shows the new stages at once. A removed stage that
  * holds tasks is refused (409 stage_has_tasks) until `moveTo` says where its tasks go.
@@ -885,7 +884,7 @@ export async function renameStage(pipeline: string, stage: string, from: string,
     peChanged). */
 export function pipelineChanged(a: PipelineSettingsRecord, b: PipelineSettingsRecord): string[] {
   const out: string[] = [];
-  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['factory_id', 'Factory'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner']];
+  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner']];
   for (const [key, label] of facts) if (JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null)) out.push(label);
   const own = ({ pick_next: _next, ...s }: Record<string, unknown>) => JSON.stringify(s);
   const before = new Map(a.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));
@@ -931,17 +930,6 @@ export async function createPipeline(facts: PipelineFacts & { name: string }, st
   return adaptPipeline(out.pipeline as PipelineRecord);
 }
 
-/** The live factories a pipeline can sit in (GET /api/v2/factories); null when the read fails (the field is left out). */
-export const factoryChoicesQuery = queryOptions({
-  queryKey: ['pipelines', 'factories'] as const,
-  queryFn: async ({ signal }) => {
-    try {
-      return (await operation('GET /api/v2/factories', { query: { period: '7d' } }, { signal })).factories.map((f) => ({ id: f.id, name: f.name }));
-    } catch {
-      return null;
-    }
-  },
-});
 
 /* ---------------------------------------------------------------- Flow: what waits on you */
 

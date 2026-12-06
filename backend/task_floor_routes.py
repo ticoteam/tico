@@ -1,26 +1,20 @@
 # pyright: strict
-"""The factories (S12, Strategy › Org) and a pipeline manager's Log (S10), read from the pipelines' own tables.
+"""A pipeline manager's Log (S10), its visits, and the Floor, read from the pipelines' own tables.
 
-GET /api/v2/factories?period=1d|7d|30d: each live factory with how many of its tasks reached Done in the period (Closed
-never counts), and each live pipeline with its factory, how many open tasks the reader may read, what it files into,
-and its mark. POST /api/v2/factories makes one (the company's owner and Admins). GET /api/v2/pipelines/{id}/log: each
-push past, each snooze a bot made with no end date, and each save of the pipeline (Tico's included), newest first.
-GET /api/v2/company/floor is the Floor, Company's first card (backend/company_floor.py).
+GET /api/v2/pipelines/{id}/log: each push past, each snooze a bot made with no end date, and each save of the pipeline
+(Tico's included), newest first. GET /api/v2/company/floor is the Floor, Company's first card (backend/company_floor.py).
 """
 
 import base64
 import json
 import sqlite3
 from contextlib import AbstractContextManager
-from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
 from fastapi import Request
 
-from . import access as _Access
 from . import api_routing
 from . import company_floor as _floor
-from . import models as M
 from . import pipeline_changes
 from .store import H as _H
 from .store import Problem
@@ -28,117 +22,10 @@ from .api_contract import api_v2, error
 from .deps import Injected
 
 H: Any = _H
-Access: Any = _Access
 
-PERIODS = {"1d": 1, "7d": 7, "30d": 30}
 LOG_LIMIT = 100
 VISITS_MAX = 500
 VISIT_FIELDS = ("id", "task_id", "number", "stage_id", "entered_at", "entered_how", "left_at", "how", "by_id")
-# A pipeline's mark (S9): red, a bot in it can't run; amber, it needs a person.
-CANT_RUN, NEEDS_PERSON = "cant_run", "needs_person"
-
-
-def _since(period: str) -> str:
-    if period not in PERIODS:
-        raise Problem("period", "period is 1d, 7d or 30d", 422)
-    at = datetime.now(timezone.utc) - timedelta(days=PERIODS[period])
-    return at.isoformat().replace("+00:00", "Z")
-
-
-def _marks(c: Any, pipeline_ids: list[Any], visible_sql: str) -> dict[Any, str | None]:
-    """Each pipeline's mark over the open tasks the reader may read: CANT_RUN when one in it waits on a bot that can't run, else NEEDS_PERSON when one
-    waits on a person, else None. Snoozed tasks are set aside and count for neither. Every task's waits are read the
-    one way every screen reads them (waiting_on.py)."""
-    from . import waiting_on as W
-
-    marks: dict[Any, str | None] = dict.fromkeys(pipeline_ids)
-    rows: list[Any] = c.execute(
-        "SELECT t.id, t.pipeline_id FROM tasks t WHERE t.status='open' AND t.pipeline_id IS NOT NULL "
-        "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id=t.id AND s.ended_at IS NULL) "
-        f"AND t.id IN (SELECT id FROM tasks WHERE {visible_sql})"
-    ).fetchall()
-    pipeline_of: dict[str, Any] = {r[0]: r[1] for r in rows if r[1] in marks}
-    for tid, waits in W.waiting_on_many(c, list(pipeline_of)).items():
-        states = {w.state for w in waits}
-        pid = pipeline_of[tid]
-        if W.PAUSED in states:
-            marks[pid] = CANT_RUN
-        elif W.PERSON in states and marks[pid] is None:
-            marks[pid] = NEEDS_PERSON
-    return marks
-
-
-def factories(c: Any, visible_sql: str, period: str) -> dict[str, Any]:
-    since = _since(period)
-    found: list[dict[str, Any]] = [
-        {"id": r[0], "name": r[1], "goal": r[2] or "", "manager_id": r[3], "done": 0}
-        for r in c.execute(
-            "SELECT id, name, goal, manager_id FROM factories WHERE retired_at IS NULL "
-            "ORDER BY position, created_at, id"
-        )
-    ]
-    done: dict[Any, Any] = dict(
-        c.execute(
-            "SELECT p.factory_id, count(*) FROM tasks t JOIN pipelines p ON p.id=t.pipeline_id "
-            "WHERE t.status='done' AND t.done_at>=? AND p.factory_id IS NOT NULL "
-            f"AND t.id IN (SELECT id FROM tasks WHERE {visible_sql}) "
-            "GROUP BY p.factory_id",
-            (since,),
-        ).fetchall()
-    )
-    for row in found:
-        row["done"] = done.get(row["id"], 0)
-    live = {row["id"] for row in found}
-    pipes: list[dict[str, Any]] = [
-        {"id": r[0], "name": r[1], "factory_id": r[2] if r[2] in live else None}
-        for r in c.execute(
-            "SELECT id, name, factory_id FROM pipelines WHERE retired_at IS NULL ORDER BY created_at, id"
-        )
-    ]
-    counts: dict[Any, Any] = dict(
-        c.execute(
-            "SELECT pipeline_id, count(*) FROM tasks WHERE status='open' AND pipeline_id IS NOT NULL "
-            f"AND ({visible_sql}) "
-            "GROUP BY pipeline_id"
-        ).fetchall()
-    )
-    files_into: dict[Any, list[str]] = {}
-    for pid, on_enter in c.execute(
-        "SELECT s.pipeline_id, s.on_enter FROM stages s WHERE s.retired_at IS NULL AND s.kind='work' "
-        "AND s.on_enter <> '{}' ORDER BY s.pipeline_id, s.position"
-    ):
-        settings: dict[str, Any] = H._json(on_enter, None) or {}
-        target = settings.get("file_into")
-        if isinstance(target, str) and target and target not in files_into.setdefault(pid, []):
-            files_into[pid].append(target)
-    marks = _marks(c, [p["id"] for p in pipes], visible_sql)
-    for pipe in pipes:
-        pipe["open"] = counts.get(pipe["id"], 0)
-        pipe["files_into"] = files_into.get(pipe["id"], [])
-        pipe["mark"] = marks[pipe["id"]]
-    return {"factories": found, "pipelines": pipes}
-
-
-def create(c: Any, who: Any, body: M.FactoryNew) -> dict[str, Any]:
-    """A new factory at the end of the list. Only the company's owner and Admins make one."""
-    found: dict[str, Any] = (H.human(c, H.actor_id(who.actor)) or {}) if H.is_human(who.actor) else {}
-    email = str(found.get("email") or "").strip().lower()
-    if not email or email not in set(Access.owner_and_admin_emails(c)):
-        raise Problem("forbidden", "Only the company's owner and Admins make a factory", 403)
-    name = body.name.strip()
-    if not name:
-        raise Problem("validation", "A factory has a name", 422)
-    if c.execute("SELECT 1 FROM factories WHERE retired_at IS NULL AND lower(name)=lower(?)", (name,)).fetchone():
-        raise Problem("factory_name", f"There is already a factory called {name}", 409)
-    stamp = H.now()
-    position = c.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM factories WHERE retired_at IS NULL").fetchone()[0]
-    ident = str(H.new_id())
-    c.execute(
-        "INSERT INTO factories (id, name, goal, position, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (ident, name, body.goal.strip() or None, int(position), stamp, stamp),
-    )
-    H.event(c, who.actor, "factory.create", ident, {"name": name})
-    return {"id": ident, "name": name, "goal": body.goal.strip(), "manager_id": None, "done": 0}
 
 
 def _and(words: list[str]) -> str:
@@ -276,37 +163,17 @@ router = api_routing.router()
 
 
 @router.get(
-    "/api/v2/factories",
-    **api_v2(
-        "Pipelines",
-        "listFactories",
-        "The factories: each factory's Done count for the period, each pipeline's open count, handoffs and mark",
-        "FactoryMap",
-    ),
-)
-def factory_list(request: Request, deps: Injected, period: str = "7d"):
-    """The factories: the live factories with their Done count for the period, and every live pipeline with
-    its open count, what it files into and its mark."""
-    store = deps.store
-    auth = deps.auth
-    who = request.state.identity
-    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        return factories(c, auth.task_sql(c, who), period)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
-
-
-@router.get(
     "/api/v2/company/floor",
     **api_v2(
         "Pipelines",
         "getCompanyFloor",
-        "The Floor (Company's first card): each factory you see, its pipelines' tasks in and out over a day and a week, and each work stage's open tasks by who holds them (the 12 most loaded, the rest summed) and how many are in your Needs you",
+        "The Floor (Company's first card): each live pipeline you see, its tasks in and out over a day and a week, and each work stage's open tasks by who holds them (the 12 most loaded, the rest summed) and how many are in your Needs you",
         "CompanyFloor",
     ),
 )
 def company_floor(request: Request, deps: Injected):
-    """The Floor: each factory the reader sees, its pipelines' in and out rates, and each work stage's open
-    tasks by who holds them (backend/company_floor.py)."""
+    """The Floor: each live pipeline the reader sees, its in and out rates, and each work stage's open tasks by
+    who holds them (backend/company_floor.py)."""
     store = deps.store
     auth = deps.auth
     who = request.state.identity
@@ -314,23 +181,6 @@ def company_floor(request: Request, deps: Injected):
     # A read snapshot, so its Needs-you count reads the open tasks in batches (waiting_on.prime, read_cache).
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return _floor.floor(c, auth, who)
-
-
-@router.post(
-    "/api/v2/factories",
-    **api_v2("Pipelines", "createFactory", "Make a factory (the company's owner and Admins)", "FactoryCreated"),
-)
-def factory_create(request: Request, body: M.FactoryNew, deps: Injected):
-    """Make a factory. The company's owner and Admins only."""
-    auth = deps.auth
-    mutate = deps.mutate
-    who = request.state.identity
-    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-
-    def write(c: Any) -> dict[str, Any]:
-        return {"factory": create(c, who, body)}
-
-    return mutate(request, body, write)
 
 
 @router.get(

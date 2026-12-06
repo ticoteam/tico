@@ -2,8 +2,6 @@ import { queryOptions } from '@tanstack/react-query';
 import { ApiError, api, operation } from '@/api/client';
 import type {
   CompanyFloor,
-  FactoryCreated,
-  FactoryMap,
   Goal,
   GoalCheckinView,
   GoalCreate,
@@ -58,7 +56,7 @@ const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
 
-export type Pipeline = CompanyFloor['factories'][number]['pipelines'][number];
+export type Pipeline = CompanyFloor['pipelines'][number];
 export type Stage = Pipeline['stages'][number];
 
 export const floorQuery = queryOptions({
@@ -331,21 +329,7 @@ export const listeningStatsQuery = queryOptions({
   },
 });
 
-// ---------------------------------------------------------------- Org: the factories and who may make one
-
-/** The live factories and the live pipelines with the factory each sits in; null when the read fails (the section is
-    then left out, as the old Org page did). */
-export const factoriesQuery = queryOptions({
-  queryKey: ['company', 'factories'],
-  queryFn: async ({ signal }) => {
-    try {
-      return await operation('GET /api/v2/factories', { query: { period: '7d' } }, { signal });
-    } catch (err) {
-      if (isExpectedMissing(err)) return null;
-      throw err;
-    }
-  },
-});
+// ---------------------------------------------------------------- Org: who may change it
 
 /** The reader's company role ('owner', 'admin') and the company owner's person id, as Access gives them; nulls for a
     member, whom Access refuses. */
@@ -361,19 +345,6 @@ export const accessQuery = queryOptions({
     }
   },
 });
-
-/** A new factory, shown at once at the end of the list. Only the company's owner and Admins (403 for anyone else; 409
-    when a live factory has the name). */
-export function createFactory(name: string, goal: string) {
-  const id = tmpId();
-  return write<FactoryCreated>({
-    key: factoriesQuery.queryKey,
-    optimistic: (m: FactoryMap | null | undefined) => m && { ...m, factories: [...m.factories, { id, name, goal, manager_id: null, done: 0 }] },
-    send: (idempotencyKey) => operation('POST /api/v2/factories', { body: goal ? { name, goal } : { name } }, { idempotencyKey }),
-    settle: (m: FactoryMap | null | undefined, r) => m && { ...m, factories: m.factories.map((f) => (f.id === id ? { ...f, id: r.factory.id } : f)) },
-    revert: (m: FactoryMap | null | undefined) => m && { ...m, factories: m.factories.filter((f) => f.id !== id) },
-  });
-}
 
 /** A group on the chart; its `lead` comes only to a caller who may read leads. */
 export type Team = Group;

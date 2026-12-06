@@ -35,7 +35,7 @@ touched by anything in this file.
 All in `backend/migrations/20261110010000_pipelines_v3.py`. Times are `H.now()` text. Ids are `H.new_id()` unless said.
 
 ```
-pipelines     id, name, goal, prefix, manager_id, owner_id, private (0|1), factory_id, preset,
+pipelines     id, name, goal, prefix, manager_id, owner_id, private (0|1), factory_id (unused), preset,
               settings_version, created_at, updated_at, retired_at
               unique name and unique prefix among rows not retired
 stages        id, pipeline_id, position, kind (work|done|closed), name, purpose, owner, by_hand (0|1),
@@ -502,7 +502,7 @@ The record `read` gives and `save` takes. Keys are the column names. `settings_v
 `closed` are read only. Only work stages are in `stages`, in order; Done and Closed are made and kept by `save`.
 
 ```
-{"id", "name", "goal", "prefix", "manager_id", "owner_id", "private", "factory_id", "preset", "settings_version",
+{"id", "name", "goal", "prefix", "manager_id", "owner_id", "private", "preset", "settings_version",
  "retired_at", "done": {"id", "name"}, "closed": {"id", "name"},
  "stages": [{"id", "name", "purpose", "owner", "by_hand", "task_limit",
              "on_enter", "requirements": [{"id", "kind", "settings", "can_push_past", "who_oks", "person_id",

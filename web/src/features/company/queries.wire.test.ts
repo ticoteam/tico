@@ -11,14 +11,12 @@ import {
   brandVersionQuery,
   changeMatterDate,
   closeGoal,
-  createFactory,
   createGoal,
   createProduct,
   createRisk,
   decideBrandProposal,
   decideNeed,
   decideProposal,
-  factoriesQuery,
   fileSearchQuery,
   floorQuery,
   goalNeedsQuery,
@@ -136,7 +134,7 @@ describe('company reads', () => {
     `);
   });
 
-  it('reads strategy, market, factories, access and the brand', async () => {
+  it('reads strategy, market, access and the brand', async () => {
     await queryClient.fetchQuery(strategyQuery);
     await queryClient.fetchQuery(strategyVersionsQuery);
     await queryClient.fetchQuery(strategyVersionQuery(3));
@@ -146,7 +144,6 @@ describe('company reads', () => {
     await queryClient.fetchQuery(marketNoteQuery('org/1'));
     await expect(queryClient.fetchQuery(marketSetupQuery)).resolves.toEqual({ step: 1 });
     await queryClient.fetchQuery(listeningStatsQuery);
-    await queryClient.fetchQuery(factoriesQuery);
     await expect(queryClient.fetchQuery(accessQuery)).resolves.toEqual({ you: 'owner', owner: 'human:ana' });
     await queryClient.fetchQuery(brandQuery);
     await queryClient.fetchQuery(brandVersionQuery(2));
@@ -162,7 +159,6 @@ describe('company reads', () => {
         "GET /api/v2/market/entities/org%2F1?names=true",
         "GET /api/v2/librarian/setup",
         "GET /api/v2/listening/stats?since=2026-11-15T12%3A00%3A00.000Z",
-        "GET /api/v2/factories?period=7d",
         "GET /api/v2/access",
         "GET /api/v2/brand",
         "GET /api/v2/brand/versions/2",
@@ -226,16 +222,12 @@ describe('company writes', () => {
     await sizeMarket('Payroll for shops');
     await acceptSize('s/1');
     await setSizeParam('s 1', 'price', 12);
-    await createFactory('Sales', '');
-    await createFactory('Ops', 'Run it');
     expect(writes()).toMatchInlineSnapshot(`
       [
         "POST /api/v2/librarian/setup/market {"answers":{"offering":"Payroll"},"step":2,"action":"save"} key",
         "POST /api/v2/market/spend/research {"description":"Payroll for shops"} key",
         "POST /api/v2/market/sizes/s%2F1/accept {} key",
         "POST /api/v2/market/sizes/s%201/params {"params":{"price":12}} key",
-        "POST /api/v2/factories {"name":"Sales"} key",
-        "POST /api/v2/factories {"name":"Ops","goal":"Run it"} key",
       ]
     `);
   });

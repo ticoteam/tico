@@ -104,55 +104,27 @@ SCHEMAS.update(
                 },
             }
         ),
-        "FactoryMap": obj(
+        "CompanyFloor": obj(
             {
-                "factories": items(obj({"id": "s", "name": "s", "goal": "s", "manager_id": "n", "done": "i"})),
                 "pipelines": items(
                     obj(
                         {
                             "id": "s",
                             "name": "s",
-                            "factory_id": "n",
-                            "open": "i",
-                            "files_into": items({"type": "string"}),
-                            "mark": {"enum": ["cant_run", "needs_person", None]},
-                        }
-                    )
-                ),
-            }
-        ),
-        "CompanyFloor": obj(
-            {
-                "factories": items(
-                    obj(
-                        {
-                            "id": "n",
-                            "name": "s",
                             "manager_id": "n",
-                            "pipelines": items(
+                            "in": obj({"day": "i", "week": "i"}),
+                            "out": obj({"day": "i", "week": "i"}),
+                            "moved_into": items({"type": "string"}),
+                            "stages": items(
                                 obj(
                                     {
                                         "id": "s",
                                         "name": "s",
-                                        "manager_id": "n",
-                                        "in": obj({"day": "i", "week": "i"}),
-                                        "out": obj({"day": "i", "week": "i"}),
-                                        "moved_into": items({"type": "string"}),
-                                        "stages": items(
-                                            obj(
-                                                {
-                                                    "id": "s",
-                                                    "name": "s",
-                                                    "count": "i",
-                                                    "needs_you": "i",
-                                                    "owners": items(
-                                                        obj({"actor": "s", "count": "i", "needs_you": "i"})
-                                                    ),
-                                                    "more": obj({"owners": "i", "count": "i"}),
-                                                    "into": "n",
-                                                }
-                                            )
-                                        ),
+                                        "count": "i",
+                                        "needs_you": "i",
+                                        "owners": items(obj({"actor": "s", "count": "i", "needs_you": "i"})),
+                                        "more": obj({"owners": "i", "count": "i"}),
+                                        "into": "n",
                                     }
                                 )
                             ),
@@ -161,7 +133,6 @@ SCHEMAS.update(
                 )
             }
         ),
-        "FactoryCreated": obj({"factory": obj({"id": "s", "name": "s", "goal": "s"}, required=["id", "name"])}),
         "ReleaseSchedule": obj(
             {
                 "on": "b",

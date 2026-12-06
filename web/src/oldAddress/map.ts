@@ -297,8 +297,8 @@ export const ROWS: readonly Row[] = [
   // Home was the Company page in the old app.
   { page: 'Home', path: /^#\/home$/, to: () => '/company' },
   { page: 'Overview (Dashboard, Floor, Campus, Graph, Factories)', path: /^#\/overview(?:\/(?:floor|campus|graph|factories))?$/, to: () => '/company' },
-  // One factory's floor has no page in the new design: Company.
-  { page: "A factory's floor", path: /^#\/overview\/floor\/(.+)$/, to: () => '/company' },
+  // The old app's per-group floor has no page now: Company.
+  { page: 'An old floor', path: /^#\/overview\/floor\/(.+)$/, to: () => '/company' },
   { page: 'Company page (Share, in Overview)', path: /^#\/overview\/company-page$/, to: () => '/company' },
   { page: 'Team', path: /^#\/team\/([^/]+)(?:\/.*)?$/, to: ([name]) => `/team/${seg(name)}` },
   { page: 'Welcome (first run)', path: /^#\/welcome$/, to: () => '/' },

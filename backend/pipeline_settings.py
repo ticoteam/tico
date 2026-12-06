@@ -51,7 +51,6 @@ PIPELINE_FIELDS = (
     "manager_id",
     "owner_id",
     "private",
-    "factory_id",
     "preset",
 )
 STAGE_FIELDS = (
@@ -95,7 +94,6 @@ PRESETS: dict[str, Row] = {
         "manager_id": None,  # the General Manager bot, when the org has one (ensure_presets)
         "owner_id": None,
         "private": False,
-        "factory_id": None,
         "preset": "general",
         "stages": [
             {
@@ -364,7 +362,6 @@ PRESETS["engineering"] = {
     "manager_id": None,
     "owner_id": None,
     "private": False,
-    "factory_id": "product",
     "preset": "engineering",
     "stages": [
         _stage("engineering-on-deck", "On deck", "Waits for room in Build, oldest first.", []),
@@ -416,7 +413,6 @@ PRESETS["product"] = {
     "manager_id": None,
     "owner_id": None,
     "private": False,
-    "factory_id": "product",
     "preset": "product",
     "stages": [
         _stage(
@@ -476,7 +472,6 @@ PRESETS[FEATURES] = {
     "manager_id": None,
     "owner_id": None,
     "private": False,
-    "factory_id": "product",
     "preset": FEATURES,
     "stages": [
         _stage(
@@ -705,7 +700,6 @@ EARLIER: dict[str, tuple[str, ...]] = {
 LEGACY = (FEATURES,)
 PAIR = ("engineering", "product")  # Engineering first: Product files into it
 SOFTWARE = (*PAIR, FEATURES)  # the presets only a company that builds software gets
-FACTORY = {"id": "product", "name": "Product", "goal": "From an idea to something checked in production."}
 # Who fills each preset's manager, its stage owners (including older stages), and which pages a person OKs (D5, D9).
 ROLES: dict[str, Row] = {
     "engineering": {
@@ -746,7 +740,7 @@ ROLES[FEATURES] = {
     },
     "ok": ("product-qa",),  # the QA report's person, as on Engineering; the Spec and Release report name nobody
 }
-# Growth Experiments, Lead, Opportunity, Customer and Success Experiments, with their Growth and Success factories.
+# Growth Experiments, Lead, Opportunity, Customer and Success Experiments.
 PRESETS.update(more.PRESETS)
 ROLES.update(more.ROLES)
 EARLIER.update(more.EARLIER)
@@ -1037,7 +1031,6 @@ def _parse(record: object) -> tuple[Row, list[str]]:
         "manager_id": _ref(item.get("manager_id"), "The manager", problems),
         "owner_id": _ref(item.get("owner_id"), "The owner", problems),
         "private": _flag(item.get("private"), "Private", problems),
-        "factory_id": _ref(item.get("factory_id"), "The factory", problems),
         "preset": _ref(item.get("preset"), "The preset", problems),
     }
     out["stages"] = [
@@ -1275,13 +1268,6 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
     for key, what in (("manager_id", "The manager"), ("owner_id", "The owner")):
         if record[key] and not _actor_exists(conn, record[key]):
             problems.append(f"{what} must be a bot or a person here, not {record[key]}.")
-    if (
-        record["factory_id"]
-        and not conn.execute(
-            "SELECT 1 FROM factories WHERE id=? AND retired_at IS NULL", (record["factory_id"],)
-        ).fetchone()
-    ):
-        problems.append(f"There is no factory {record['factory_id']}.")
     stages: list[Row] = record["stages"]
     if not stages:
         problems.append("A pipeline needs at least one stage.")
@@ -1519,14 +1505,13 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         record["manager_id"],
         record["owner_id"],
         1 if record["private"] else 0,
-        record["factory_id"],
     ]
     if existing:
         from . import paid_renders
 
         held = paid_renders.pipeline_holders(conn, str(existing["id"]))  # its owner or manager may be who they wait on
         conn.execute(
-            "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, owner_id=?, private=?, factory_id=?, "
+            "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, owner_id=?, private=?, "
             "settings_version = settings_version + 1, updated_at=? WHERE id=?",
             (*values, ts, existing["id"]),
         )
@@ -1535,8 +1520,8 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         return str(existing["id"])
     pid = record["id"] or H.new_id()
     conn.execute(
-        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, factory_id, preset, "
-        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, preset, "
+        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)",
         (pid, *values, record["preset"], ts, ts),
     )
     return pid
@@ -2399,18 +2384,6 @@ def _add_qa(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
     return True
 
 
-def _ensure_factory(conn: "sqlite3.Connection") -> None:
-    """The Product factory that holds Product and Engineering (S12), made when missing."""
-    if conn.execute("SELECT 1 FROM factories WHERE id=?", (FACTORY["id"],)).fetchone():
-        return
-    ts = _h().now()
-    position = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM factories WHERE retired_at IS NULL").fetchone()
-    conn.execute(
-        "INSERT INTO factories (id, name, goal, position, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (FACTORY["id"], FACTORY["name"], FACTORY["goal"], int(position[0]), ts, ts),
-    )
-
-
 def _held(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
     return bool(
         conn.execute(
@@ -2473,17 +2446,15 @@ def ensure_presets(conn: "sqlite3.Connection") -> list[str]:
 
     - General is made for every company, at the first start.
     - Engineering and Product (PAIR) are made for a company that builds software (`makes_software`: a blank answer is
-      yes), once its setup finished, so its roles find the bots setup made. With them comes the Product factory. A
-      company that says no gets its untouched ones retired; saying yes again brings them back. A company that has
-      Features (LEGACY, every new company's from 0.6) keeps it and its upkeep, and gets neither half of the pair made
-      beside it: Features holds the id `product`. A person adds the pair there (`add_preset`).
+      yes), once its setup finished, so its roles find the bots setup made. A company that says no gets its untouched
+      ones retired; saying yes again brings them back. A company that has Features (LEGACY, every new company's from
+      0.6) keeps it and its upkeep, and gets neither half of the pair made beside it: Features holds the id `product`.
+      A person adds the pair there (`add_preset`).
     - Growth Experiments, Lead, Opportunity, Customer and Success Experiments (pipeline_presets_more) are made for every
-      company once its setup finished, each with its Growth or Success factory. A company set up before they existed
-      gets them at its next start. Growth and Success Monitoring are made with them, only where their factory's
-      Experiments pipeline is (live).
-    - Legal and Finance, private, in the Corporate factory, likewise, but only once their owner bot exists (the Legal
-      Owner, the Finance Owner): never with the General Manager standing in. `ensure_private` makes them when that bot is
-      made.
+      company once its setup finished. A company set up before they existed gets them at its next start. Growth and
+      Success Monitoring are made with them, only where their Experiments pipeline is (live).
+    - Legal and Finance, private, likewise, but only once their owner bot exists (the Legal Owner, the Finance Owner):
+      never with the General Manager standing in. `ensure_private` makes them when that bot is made.
     - A preset the org has (`_made_from`) is never changed, nor one it retired, with two exceptions:
       while nobody has changed it (settings version 1), an empty manager, stage owner or person on a people OK is
       filled in once the bot or person for it exists (`_fill`); and a line of its wording nobody edited, one that still
@@ -2514,7 +2485,6 @@ def ensure_presets(conn: "sqlite3.Connection") -> list[str]:
         if key in SOFTWARE:
             if not _set_up(conn):
                 continue
-            _ensure_factory(conn)
         elif key in more.PRESETS:
             if not _set_up(conn):
                 continue
@@ -2525,10 +2495,9 @@ def ensure_presets(conn: "sqlite3.Connection") -> list[str]:
                     "SELECT 1 FROM pipelines WHERE (id=? OR preset=?) AND retired_at IS NULL", (paired, paired)
                 ).fetchone()
             ):
-                continue  # Monitoring goes with its factory's Experiments: not made where that one is not
+                continue  # Monitoring goes with its Experiments: not made where that one is not
             if key in more.PRIVATE and not preset(conn, key)["manager_id"]:
-                continue  # made once its owner bot exists (ensure_private), its factory with it
-            more.ensure_factory(conn, PRESETS[key]["factory_id"], _h().now())
+                continue  # made once its owner bot exists (ensure_private)
         record = preset(conn, key)
         if check(conn, record):
             continue
@@ -2554,7 +2523,7 @@ def add_preset(
     `ensure_presets` would make (`preset`: its roles' bots, its people OK's person), under `pipeline_id`, `name` and
     `prefix` when given (Features holds `product`, its name and P while it is in use). A stage id another pipeline has
     gets the first free one after it (`product-spec-2`). Product files into the company's Engineering, whatever its id.
-    Its factory is made when missing. Only the company's owner and Admins (a new pipeline's save). Refused
+    Only the company's owner and Admins (a new pipeline's save). Refused
     (`task_settings`) for General, Features (LEGACY), a preset the company has, an id in use, and anything a new
     pipeline's save refuses. Returns the record as `read` gives it."""
     if key not in PRESETS or key in LEGACY or key == "general":
@@ -2585,16 +2554,12 @@ def add_preset(
     for stage in record["stages"]:
         if engineering and stage["on_enter"].get("file_into") == "engineering":
             stage["on_enter"] = {**stage["on_enter"], "file_into": engineering}
-    if key in SOFTWARE:
-        _ensure_factory(conn)
-    elif record.get("factory_id"):
-        more.ensure_factory(conn, record["factory_id"], _h().now())
     return save(conn, by, record)
 
 
 def ensure_private(conn: "sqlite3.Connection") -> list[str]:
     """Legal and Finance (pipeline_presets_more.PRIVATE), made the moment their owner bot is: a bot made
     (settings_admin.create_bot) and the Finance Owner's ensure call this. It is the whole `ensure_presets` pass, the same
-    one every start runs, so the factories keep their order (Corporate after the others). Returns the private ids it
+    one every start runs. Returns the private ids it
     made."""
     return [pid for pid in ensure_presets(conn) if pid in more.PRIVATE]

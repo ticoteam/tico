@@ -843,20 +843,18 @@ are chat, not asks. The setup checklist is onboarding and is not touched.
 
 ## Default pipelines
 
-Twelve presets built from the same parts, in four factories. Customers and manager bots can change any of it.
+Twelve presets built from the same parts. Customers and manager bots can change any of it.
 
-| Factory | Pipelines |
-|---|---|
-| Product | Product, Engineering |
-| Growth | Growth Experiments, Growth Monitoring; Lead → Opportunity |
-| Success | Customer; Success Experiments, Success Monitoring |
-| Corporate | Legal; Finance (both private) |
-| none | General |
+- General
+- Product, Engineering
+- Growth Experiments, Growth Monitoring; Lead → Opportunity
+- Customer; Success Experiments, Success Monitoring
+- Legal; Finance (both private)
 
 A new org gets General at its first start, and the rest once its setup finishes (Product and Engineering only if it builds software). A company set up before a preset existed gets it at its next start. A preset the company retired or
 renamed is never made again. Legal and Finance are made only once their owner bot exists (the Legal Owner, the
 Finance Owner), the moment it is made; never with the General Manager standing in. Growth and Success
-Monitoring are made only where their factory's Experiments pipeline is.
+Monitoring are made only where their Experiments pipeline is.
 
 A preset the company has keeps its stages and requirements on an upgrade, but its wording nobody edited follows the
 preset: at each start, a goal, stage purpose, requirement line or check line that still reads a text the preset shipped
@@ -889,7 +887,7 @@ another id, name and prefix while Features holds `product`, P and its name:
     POST /api/v2/pipelines/engineering/from-preset   {"preset": "engineering"}
     POST /api/v2/pipelines/decide/from-preset        {"preset": "product", "name": "Decide", "prefix": "D"}
 
-Each is made as a new company's would be (its roles' bots, its people OK's person, the Product factory); a stage id
+Each is made as a new company's would be (its roles' bots, its people OK's person); a stage id
 Features holds gets a number (`product-spec-2`, `product-validate-2`), and Product's In development files into the
 company's Engineering, whatever its id. Adding Features is refused. Then retire Features once it holds no open task
 (`POST /api/v2/pipelines/{id}/retire`, refused while one is open), and rename the new Product. No code moves a task
@@ -1187,7 +1185,7 @@ refuses everything else.
   can a bot run.
 - Under the engine, a **database trigger** refuses any other write.
 - Out of the engine, **`waiting_on()`** is the only read of "whose turn". It is read by: task row, task page, Needs you,
-  pipeline view, factories map, hub and MCP, the wake text, the check itself, Health.
+  pipeline view, Company's Floor, hub and MCP, the wake text, the check itself, Health.
 
 ### The five rules
 
@@ -1400,7 +1398,7 @@ on. The end is computed at read: nothing rewrites the row.
 ### Data
 
 ```text
-pipelines     name, goal, manager, private, factory, settings_version
+pipelines     name, goal, manager, private, settings_version
 stages        pipeline, position, kind (work | done | closed), name, purpose,
               owner (a bot | a person | 'assignee'), by_hand, limit, on_enter
               (expected_minutes: unread since Nov 23, 2026, dropped the release after: the Late stage rule)
@@ -1605,7 +1603,7 @@ late. Nothing depends on the exact 10 seconds.
   task_check_backs, stale_review, stranded_resume, task_loops, task_allocator, auto_tasks, task_roundup,
   milestone_waits, question_tasks, ask_deadlines, approval_expiry, blocker_asks, ticket_notices, still_wanted,
   task_snooze (rewritten small).
-- **Not changed:** Jev, factories and their counts, pipeline stats, who may see what, quarantine, the runner.
+- **Not changed:** Jev, pipeline stats, who may see what, quarantine, the runner.
 
 Each of these is listed with where its behavior goes in the [tick list](#tick-list-every-task-and-pipeline-feature).
 
@@ -1906,9 +1904,8 @@ Examples, as drawn: "Ideas 12", "Spec 2/2", "Build 2/3", "Review 0".
 
 ### S9. A pipeline's state
 
-It is the pipeline's `mark` in `GET /api/v2/factories`: `cant_run` when a bot in it can't run, `needs_person` when it
-needs a person, otherwise none. No screen draws it: each task's row carries its own mark, and the pipeline's own header
-says nothing about it.
+A pipeline has no state of its own: each task's row carries its own mark, and the pipeline's own header says nothing
+about it.
 
 ### S10. The manager rail
 
@@ -1937,7 +1934,7 @@ Today: the pipeline editor.
 
 - **Heading:** "Product".
 - **Pipeline fields,** name then value: Goal "Discerning, high-quality specs that ship"; Manager "Product Owner ▾";
-  Factory "Product ▾"; Prefix "P". (No Private switch in 0.6.0-rc.3: a pipeline is private from its preset, or as it
+  Prefix "P". (No Private switch in 0.6.0-rc.3: a pipeline is private from its preset, or as it
   is made through the API. See "Private pipelines".)
 - **Stages,** one panel each, closed (▸) until clicked:
   - "▸ Ideas"
@@ -1961,20 +1958,10 @@ Rules:
 - Done and Closed are not listed. Every pipeline ends in them.
 - Going away from today's editor: Judge picker, Stuck after, Ask a person after, Questions expire, Then…, On ice.
 
-### S12. Factories on Strategy › Org
+### S12. Pipelines on Company
 
-Under the people chart, a **Factories** section: one locked box per factory, named on its tab. Its Factory Manager sits
-on top when it has two or more pipelines, then one Pipeline Manager card per pipeline, in the order work files from one
-pipeline into the next. A card's name opens its bot; its chip opens the pipeline on the Tasks page. Pipelines in no
-factory share one box, "Not in a factory", after them.
-
-Rules:
-
-- The cards come from the pipeline and factory setup: none moves, folds or opens an edit menu.
-- The company's owner and Admins have a quiet **+** beside the title: **New factory** asks a name and a goal
-  (`POST /api/v2/factories`). For them the section shows before the first factory; for anyone else it shows only once
-  there is one.
-- How full each stage is, and the rates in and out, are on Company's Floor card (docs/overview.md).
+There are no factories: Company's Floor draws every live pipeline the reader may see, one row each, and how full each
+stage is with the rates in and out (docs/overview.md).
 
 ### S13. Home
 
@@ -2193,7 +2180,7 @@ into a test in phase 1.
 - **F29. A crash right after a move.** Prevented. The on-enter action is written in the same transaction as the move,
   keyed by the visit. It happens once or not at all, and a retry does nothing.
 - **F30. A Builder pushes its own task past Review.** Visible. Allowed, by decision. It shows as "Pushed past" on the
-  task, on the manager's rail with the reason, and in the factory's count. The manager bot is told each time. There is no
+  task, on the manager's rail with the reason, and in the pipeline's Log. The manager bot is told each time. There is no
   automatic alarm for a pattern. A requirement can be switched to "can't be pushed past" or "People only" at any time.
 - **F31. The old owner moves the task after a reassign.** Tightened. Reassign raises the task's version. New: it also
   drops the old owner's queued wakes, and a bot's command must carry the version from its wake. The old owner's move is
@@ -2255,7 +2242,7 @@ Each feature that exists today, and where it goes.
 - **D8.** The General Manager bot. It becomes General's manager.
 - **D9.** Jev checking pages, with a "what to check" line on each requirement. Jev only, no model picker.
 - **D10.** GitHub check runs that mirror a task's requirements on its PR.
-- **D11.** Factories and their output counts.
+- **D11.** Each pipeline's output count (the Floor's tasks out).
 - **D12.** Waiting for a free worktree. It shows as Paused, with that reason.
 - **D13.** The daily release hour and Release now. A routine on the Release Owner.
 
@@ -2414,7 +2401,7 @@ Numbered in order so they can be cited (scenario 1 to 49).
     Ideas by hand, except a person's request in Product.
 20. Spec empties while Ideas holds tasks: a person's request goes in by itself; else the Product Owner is woken once.
 21. Close a Product task in Spec with the spec unmet: it closes at once with the reason.
-22. Close a Product task in a factory: the Done count doesn't change.
+22. Close a Product task: the pipeline's Done count (the Floor's tasks out) doesn't change.
 23. Close the Engineering task of a Product task in In development: Product shows it closed with the reason, and it is
     the Product Owner's turn.
 24. Close a Product task that has an open Engineering task: that task closes with a note. One whose PR merged stays open.

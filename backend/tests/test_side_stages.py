@@ -251,7 +251,6 @@ def _record(*stages):
         "manager_id": MANAGER,
         "owner_id": ANA,
         "private": False,
-        "factory_id": None,
         "preset": None,
         "stages": list(stages),
     }

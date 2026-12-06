@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import {
-  factoryChoicesQuery,
   flowCountQuery,
   flowListParams,
   flowListQuery,
@@ -78,15 +77,13 @@ describe('task reads by operation', () => {
     expect(urls()).toEqual(['GET /api/v2/tasks/t%201/requesters?limit=100', 'GET /api/v2/tasks/t%201/requesters?limit=100&offset=100']);
   });
 
-  it('reads tags, factories, a pipeline and an origin by their paths and queries', async () => {
-    answer = (url) => (url.startsWith('/api/v2/tags') ? { tags: [] } : url.startsWith('/api/v2/factories') ? { factories: [] } : { pipeline: { stages: [] } });
+  it('reads tags, a pipeline and an origin by their paths and queries', async () => {
+    answer = (url) => (url.startsWith('/api/v2/tags') ? { tags: [] } : { pipeline: { stages: [] } });
     await queryClient.fetchQuery(tagsQuery);
-    await queryClient.fetchQuery(factoryChoicesQuery);
     await queryClient.fetchQuery(pipelineSettingsQuery('p/1'));
     await queryClient.fetchQuery(flowOriginQuery('o:1'));
     expect(urls()).toEqual([
       'GET /api/v2/tags?is_template=false',
-      'GET /api/v2/factories?period=7d',
       'GET /api/v2/pipelines/p%2F1',
       'GET /api/v2/origins/o%3A1',
     ]);

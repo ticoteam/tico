@@ -1,15 +1,15 @@
 # pyright: strict
 """The default pipelines beyond General, Product and Engineering (docs/dev/pipelines-v3.md "Default pipelines"): Growth
-Experiments, Growth Monitoring, Lead and Opportunity in the Growth factory; Customer, Success Experiments and Success
-Monitoring in the Success factory; Legal and Finance, both private, in the Corporate factory.
+Experiments, Growth Monitoring, Lead and Opportunity; Customer, Success Experiments and Success Monitoring; Legal and
+Finance, both private.
 
 `pipeline_settings` takes PRESETS and ROLES into its own and makes these the way it makes Product and Engineering
 (`ensure_presets`): once, after setup finished, never again once the company has one under its id, and with the same
 ladder for a role no bot fills yet (a stage's owner goes to the pipeline's manager, a manager to the General Manager).
 
 - A pipeline's manager is its team's Manager, found by its template: the Growth Manager (`growth-manager`) for the
-  Growth factory's pipelines and the Success Manager (`success-manager`) for the Success factory's (MANAGERS). A
-  Monitoring pipeline is made only where its factory's Experiments pipeline is (WITH).
+  growth pipelines and the Success Manager (`success-manager`) for the success ones (MANAGERS). A Monitoring pipeline
+  is made only where its Experiments pipeline is (WITH).
 - A stage's owner is a role found by its template (`pipeline_seats`' way): Lead Generation Owner, Outbound Sales Owner,
   Inbound Sales Owner, Success Owner. The Experiments and Monitoring pipelines' stages belong to the task's assignee
   instead: the channel Owner who runs that experiment and then watches what it kept; a task with nobody assigned wakes
@@ -90,9 +90,7 @@ def _stage(sid: str, name: str, purpose: str, requirements: list[Row], **more: A
 DONE: list[Row] = [{"kind": "owner_done"}]
 
 
-def _pipeline(
-    pid: str, name: str, goal: str, prefix: str, factory: str, stages: list[Row], private: bool = False
-) -> Row:
+def _pipeline(pid: str, name: str, goal: str, prefix: str, stages: list[Row], private: bool = False) -> Row:
     return {
         "id": pid,
         "name": name,
@@ -101,7 +99,6 @@ def _pipeline(
         "manager_id": None,
         "owner_id": None,
         "private": private,
-        "factory_id": factory,
         "preset": pid,
         "stages": stages,
         "done": {"id": f"{pid}-done"},
@@ -145,7 +142,7 @@ def _people_only(requirement: Row) -> Row:
     return {**requirement, "who_oks": "people_only"}
 
 
-def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> Row:
+def _experiments(pid: str, name: str, goal: str, prefix: str) -> Row:
     """Ideas → Building → Running. Every stage is the assignee's: the channel Owner whose number the bet moves, start to
     finish. Ideas rest until someone starts one (no person's request moves on by itself). The one person gate is the
     Go-live page in Building, people only. Done is an experiment measured, its result tagged; Closed is one stopped
@@ -184,10 +181,10 @@ def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> R
     ]
     for stage in stages:
         stage["owner"] = ASSIGNEE
-    return _pipeline(pid, name, goal, prefix, factory, stages)
+    return _pipeline(pid, name, goal, prefix, stages)
 
 
-def _monitoring(pid: str, name: str, goal: str, prefix: str, factory: str) -> Row:
+def _monitoring(pid: str, name: str, goal: str, prefix: str) -> Row:
     """Watching → Slipping. One task per kept thing (a campaign, a page set, a flow), the channel Owner's in both
     stages. Watching is where it rests: by hand, nothing is late and nobody is woken. The Owner's Watch routine moves
     it to Slipping when its number leaves its range; fixed, the Owner moves it back. Closed is a kept thing retired,
@@ -211,7 +208,7 @@ def _monitoring(pid: str, name: str, goal: str, prefix: str, factory: str) -> Ro
     ]
     for stage in stages:
         stage["owner"] = ASSIGNEE
-    return _pipeline(pid, name, goal, prefix, factory, stages)
+    return _pipeline(pid, name, goal, prefix, stages)
 
 
 # The texts these lines shipped with before (pipeline_settings.EARLIER: add a line's old text when you change it). The
@@ -271,12 +268,6 @@ EARLIER: dict[str, tuple[str, ...]] = {
     )
 }
 
-FACTORIES: dict[str, Row] = {
-    "growth": {"id": "growth", "name": "Growth", "goal": "Find leads and turn them into customers."},
-    "success": {"id": "success", "name": "Success", "goal": "Customers reach their goals and refer others."},
-    "corporate": {"id": "corporate", "name": "Corporate", "goal": "Legal and money matters handled, privately."},
-}
-
 # In the order they are made: Opportunity before Lead, which files into it.
 PRESETS: dict[str, Row] = {
     "growth-experiments": _experiments(
@@ -284,14 +275,12 @@ PRESETS: dict[str, Row] = {
         "Growth Experiments",
         "Test growth ideas, keep what works, drop the rest.",
         "GX",
-        "growth",
     ),
     "opportunity": _pipeline(
         "opportunity",
         "Opportunity",
         "Turn leads into customers.",
         "O",
-        "growth",
         [
             _stage(
                 "opportunity-talking",
@@ -327,7 +316,6 @@ PRESETS: dict[str, Row] = {
         "Lead",
         "Find leads and bring the qualified ones to Opportunity.",
         "L",
-        "growth",
         [
             _stage(
                 "lead-targets",
@@ -356,7 +344,6 @@ PRESETS: dict[str, Row] = {
         "Customer",
         "Customers reach their goals; referrals are the main result.",
         "C",
-        "success",
         [
             _stage("customer-onboarding", "Onboarding", "Get them set up and to their first result.", list(DONE)),
             _stage(
@@ -378,20 +365,16 @@ PRESETS: dict[str, Row] = {
         "Success Experiments",
         "Test customer success playbooks, keep what works, drop the rest.",
         "SX",
-        "success",
     ),
-    "growth-monitoring": _monitoring(
-        "growth-monitoring", "Growth Monitoring", "Keep what worked working.", "GM", "growth"
-    ),
+    "growth-monitoring": _monitoring("growth-monitoring", "Growth Monitoring", "Keep what worked working.", "GM"),
     "success-monitoring": _monitoring(
-        "success-monitoring", "Success Monitoring", "Keep what worked for customers working.", "SM", "success"
+        "success-monitoring", "Success Monitoring", "Keep what worked for customers working.", "SM"
     ),
     "legal": _pipeline(
         "legal",
         "Legal",
         "Contracts and compliance questions answered before they hold up the business",
         "LG",
-        "corporate",
         [
             _stage(
                 "legal-intake",
@@ -419,7 +402,6 @@ PRESETS: dict[str, Row] = {
         "Finance",
         "Money in, money out, and the books that show both",
         "F",
-        "corporate",
         [
             _stage("finance-intake", "Intake", "Say what is needed, with the amounts and dates.", list(DONE)),
             _stage("finance-doing", "Doing", "Do it in Finance.", list(DONE)),
@@ -435,7 +417,7 @@ PRESETS: dict[str, Row] = {
 }
 # The private presets: made only once their owner bot exists, never handed to the General Manager.
 PRIVATE = ("legal", "finance")
-# Each Monitoring pipeline goes with its factory's Experiments: made only where that one is.
+# Each Monitoring pipeline goes with its Experiments: made only where that one is.
 WITH: dict[str, str] = {"growth-monitoring": "growth-experiments", "success-monitoring": "success-experiments"}
 
 
@@ -490,20 +472,3 @@ def resolve(conn: "sqlite3.Connection") -> dict[str, str | None]:
         bots: list[str] = seats._bots(conn, template, has_seats)
         found[template] = f"bot:{bots[0]}" if bots else None
     return found
-
-
-def ensure_factory(conn: "sqlite3.Connection", factory_id: str, now: str) -> None:
-    """A preset's factory, made when the company never had it: never one it retired, nor a second one under a name
-    another factory already uses (then the preset's pipeline is not made: its factory is missing)."""
-    spec = FACTORIES.get(factory_id)
-    if not spec or conn.execute("SELECT 1 FROM factories WHERE id=?", (factory_id,)).fetchone():
-        return
-    if conn.execute(
-        "SELECT 1 FROM factories WHERE retired_at IS NULL AND lower(name)=lower(?)", (spec["name"],)
-    ).fetchone():
-        return
-    position = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM factories WHERE retired_at IS NULL").fetchone()
-    conn.execute(
-        "INSERT INTO factories (id, name, goal, position, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (spec["id"], spec["name"], spec["goal"], int(position[0]), now, now),
-    )

@@ -1,13 +1,8 @@
 /* Company, Strategy, Products and Risk: the mock's rules (pages/3-company/company.css, pages/10-records/records.css)
    on the token scale. Page rules sit under `.co`; a panel is drawn in the shell's place, so its rules sit under `.pnl`. */
 
-/* ---------- the Floor: halls with their pipelines ---------- */
-.co .floor{display:grid}
-.co .hall{display:grid;grid-template-columns:168px minmax(0,1fr);column-gap:var(--s-3);padding:var(--s-2h) 0;border-top:1px solid var(--line)}
-.co .hall-head{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-2h);padding-top:var(--s-2)}
-.co .hall h2{font-family:var(--font-display);font-size:var(--t-hall);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-title)}
-.co .crew{display:flex;gap:var(--s-1)}
-.co .crew>:first-child{margin-right:var(--s-1)}
+/* ---------- the Floor: every live pipeline, one row each, under the figures' rule ---------- */
+.co .floor{display:grid;padding:var(--s-2h) 0;border-top:1px solid var(--line)}
 .co .pipes{display:flex;flex-direction:column}
 .co .pipe{height:88px;display:grid;grid-template-columns:80px 44px minmax(0,1fr) 44px;column-gap:var(--s-2h);align-items:end}
 .co .pipe-name,.co .rate{height:20px;line-height:20px;margin-bottom:var(--s-3h);font-size:var(--t-sm);white-space:nowrap}
@@ -258,14 +253,7 @@
 .co .rk-text p{max-width:var(--measure);font-size:var(--t-base);line-height:var(--lh-read);font-feature-settings:"ss09";color:var(--ink-2);text-wrap:pretty}
 
 /* ---------- a narrower sheet: a chat or a panel open beside it ---------- */
-@container page (max-width:760px){
-  .co .hall{grid-template-columns:minmax(0,1fr);padding:var(--s-3) 0 var(--s-2)}
-  .co .hall-head{flex-direction:row;justify-content:space-between;align-items:center;padding:0;margin-bottom:calc(-1 * var(--s-3h))}
-}
-
 :where(html[data-layout="cards"]){
-  .co .hall{grid-template-columns:minmax(0,1fr);padding:var(--s-3) 0 var(--s-1h)}
-  .co .hall-head{flex-direction:row;justify-content:space-between;align-items:center;padding:0 0 var(--s-2)}
   /* The name takes its own line over the row, so the stage line gets the width between the two rates. The line is a
      size container: the first and last stage names each keep to half of it and end in an ellipsis; a stage's stacks
      keep to that stage. */

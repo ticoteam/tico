@@ -19,10 +19,10 @@ def page(path, key=None, **query):
 # Nav page -> (list endpoint, key of the list in the body or None when the body is the list, query).
 PAGES = {
     # Company (#/home): the Floor.
-    "overview": page("company/floor", "factories"),
-    # Company's Floor card (ui/app/company-floor.ts): stacks in the Growth, Success and Product halls
+    "overview": page("company/floor", "pipelines"),
+    # Company's Floor card: stacks in the Lead, Opportunity, Customer and Engineering pipelines
     # (demo_sections/floor.py).
-    "floor": page("company/floor", "factories"),
+    "floor": page("company/floor", "pipelines"),
     "updates": page("updates", "updates"),
     "tasks": page("tasks", "tasks"),
     "docs": page("docs", "docs"),

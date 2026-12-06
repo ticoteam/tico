@@ -578,13 +578,6 @@ class ReleaseNow(Contract):
     note: str | None = Field(default=None, max_length=1000)
 
 
-class FactoryNew(Contract):
-    """A new factory (S12): a name, unique among the live ones, and what it is for."""
-
-    name: Annotated[StrictStr, Field(min_length=1, max_length=60)]
-    goal: Annotated[StrictStr, Field(max_length=200)] = ""
-
-
 class FileReview(Contract):
     """A verdict given directly on one file version (`tico file review`, backend/file_reviews.py): by file id, or by a
     path and the SHA-256 of its bytes."""

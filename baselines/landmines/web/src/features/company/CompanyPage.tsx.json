@@ -1,5 +1,0 @@
-{
-  "web/src/features/company/CompanyPage.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

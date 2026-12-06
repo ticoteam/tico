@@ -39,7 +39,6 @@ import {
 } from './MonitorList';
 import { PipelineNotes } from './PipelineNotes';
 import {
-  factoryChoicesQuery,
   pipelineChanged,
   pipelineSettingsNow,
   pipelineSettingsQuery,
@@ -229,7 +228,6 @@ interface PipeFacts {
   goal: string;
   manager: string;
   owner: string;
-  factory: string;
   prefix: string;
 }
 
@@ -239,7 +237,7 @@ interface PipeDraft {
 }
 
 const BLANK_PIPE: PipeDraft = {
-  facts: { name: '', goal: '', manager: '', owner: '', factory: '', prefix: '' },
+  facts: { name: '', goal: '', manager: '', owner: '', prefix: '' },
   rows: [],
 };
 
@@ -251,7 +249,6 @@ function pipeDraftOf(rec: PipelineSettingsRecord): PipeDraft {
       goal: txt(rec.goal),
       manager: txt(rec.manager_id),
       owner: txt(rec.owner_id),
-      factory: txt(rec.factory_id),
       prefix: txt(rec.prefix),
     },
     rows: rec.stages.map((s) => ({
@@ -280,7 +277,6 @@ function PipelineEditorPanel({
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
   const monitorsQ = useQuery({ ...monitorsQuery(`pipeline:${p?.id ?? ''}`), enabled: !!p && !fresh });
-  const factories = useQuery(factoryChoicesQuery).data;
   const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
@@ -372,7 +368,6 @@ function PipelineEditorPanel({
       goal: facts.goal.trim(),
       manager_id: facts.manager || null,
       owner_id: mayChoose ? facts.owner || null : ((stored ?? base ?? rec.data)?.owner_id ?? null),
-      factory_id: facts.factory || null,
       prefix: facts.prefix.trim() ? facts.prefix.trim().toUpperCase() : null,
     };
 
@@ -458,7 +453,6 @@ function PipelineEditorPanel({
       goal: shown.facts.goal !== baseFacts.goal ? shown.facts.goal : theirFacts.goal,
       manager: shown.facts.manager !== baseFacts.manager ? shown.facts.manager : theirFacts.manager,
       owner: shown.facts.owner !== baseFacts.owner ? shown.facts.owner : theirFacts.owner,
-      factory: shown.facts.factory !== baseFacts.factory ? shown.facts.factory : theirFacts.factory,
       prefix: shown.facts.prefix !== baseFacts.prefix ? shown.facts.prefix : theirFacts.prefix,
     };
     const next = { ...shown, facts: mergedFacts, rows: mine };
@@ -572,7 +566,7 @@ function PipelineEditorPanel({
                 disabled={locked}
               />
             </div>
-            <div className="sp-s2">
+            <div className="sp-s3">
               <Select
                 label="Manager"
                 options={choice(agents, 'Not set', shown.facts.manager)}
@@ -581,7 +575,7 @@ function PipelineEditorPanel({
                 disabled={locked}
               />
             </div>
-            <div className="sp-s2">
+            <div className="sp-s3">
               <Select
                 label="Owner"
                 options={choice([...people, ...agents], 'Not set', shown.facts.owner)}
@@ -590,17 +584,6 @@ function PipelineEditorPanel({
                 disabled={!mayChoose || locked}
               />
             </div>
-            {factories && (
-              <div className="sp-s2">
-                <Select
-                  label="Factory"
-                  options={choice(factories, 'None', shown.facts.factory)}
-                  value={shown.facts.factory}
-                  onValueChange={(factory) => fact({ factory })}
-                  disabled={locked}
-                />
-              </div>
-            )}
           </div>
         </section>
 

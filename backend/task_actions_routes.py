@@ -36,7 +36,7 @@ from . import (
     task_list_routes,
     task_bulk_routes,
     task_pipelines_routes,
-    task_factories_routes,
+    task_floor_routes,
     preferences_routes,
     release_schedule_routes,
     task_comments_routes,
@@ -1128,7 +1128,7 @@ def core(
 
     api_routing.include(app, model_router)
     api_routing.include(app, task_pipelines_routes.router)
-    api_routing.include(app, task_factories_routes.router)
+    api_routing.include(app, task_floor_routes.router)
     api_routing.include(app, preferences_routes.router)
     api_routing.include(app, release_schedule_routes.router)
 

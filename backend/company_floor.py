@@ -1,11 +1,10 @@
 # pyright: strict
-"""The Floor (Company's first card): every factory the reader may see, its live pipelines, and each work stage's open
-tasks by who holds them now (GET /api/v2/company/floor).
+"""The Floor (Company's first card): every live pipeline the reader may see and each work stage's open tasks by who
+holds them now (GET /api/v2/company/floor).
 
-A whole-company read in a fixed handful of grouped queries, whatever the number of factories, pipelines or stages:
-the factories, the pipelines, their work stages, the open tasks grouped by stage and holder, and the visits that
-entered a pipeline or reached Done in the last week. A stage lists at most OWNERS_MAX holders, the most loaded first;
-the rest are summed in `more`.
+A whole-company read in a fixed handful of grouped queries, whatever the number of pipelines or stages: the pipelines,
+their work stages, the open tasks grouped by stage and holder, and the visits that entered a pipeline or reached Done in
+the last week. A stage lists at most OWNERS_MAX holders, the most loaded first; the rest are summed in `more`.
 
 - `count`: open tasks in the stage the reader may read (the task access filter every count uses).
 - `owners`: those grouped by the task's holder (`owner_id`, the `owner` filter of GET /v2/tasks). A task nobody holds,
@@ -16,15 +15,14 @@ the rest are summed in `more`.
   that pipeline here; else null. The Floor joins a pipeline to the one it hands off to only where this is set.
 - `moved_into`: the pipelines the reader sees here that tasks the reader may read were moved into from this one (Move to
   another pipeline) in the last MOVES_DAYS days, the most moved first: a flow nobody configured but that happens.
-- `manager_id`: the pipeline's manager, which a factory with no manager of its own is drawn under.
+- `manager_id`: the pipeline's manager.
 - `in`, `out`: tasks that entered the pipeline (a first visit, `entered_how='new'`, or an open one moved in from another
   pipeline) and tasks that reached a Done stage (not one moved there already done), in the last 24 hours (`day`) and 7
   days (`week`), each task once per window.
 
-Retired factories and pipelines are left out. A private pipeline is left out unless the reader may read its tasks:
-its manager, its owner, the company's person (private_pipelines.readers), or a reader of one of its open tasks. A
-factory left with no pipeline the reader sees is left out, except one the reader manages. Pipelines in no factory are
-drawn last in one hall, "Other" (`id` and `manager_id` null), when one of them holds an open task the reader may read.
+Pipelines come in the order they were made. Retired ones are left out, and so is a private one unless the reader may
+read its tasks: its manager, its owner, the company's person (private_pipelines.readers), or a reader of one of its
+open tasks. Every other live pipeline is drawn, an empty one included.
 """
 
 import json
@@ -153,22 +151,11 @@ def _stage(row: Any, held: list[tuple[str | None, int, int]], unknown: set[str],
 def floor(c: Any, auth: Any, who: Any) -> dict[str, Any]:
     visible_sql: str = auth.task_sql(c, who)
     me = str(who.actor)
-    factories: list[dict[str, Any]] = [
-        {"id": r[0], "name": r[1], "manager_id": r[2], "pipelines": []}
-        for r in c.execute(
-            "SELECT id, name, manager_id FROM factories WHERE retired_at IS NULL ORDER BY position, created_at, id"
+    pipes: list[Any] = list(
+        c.execute(
+            "SELECT id, name, private, manager_id, owner_id FROM pipelines WHERE retired_at IS NULL ORDER BY created_at, id"
         )
-    ]
-    other: dict[str, Any] = {"id": None, "name": "Other", "manager_id": None, "pipelines": []}
-    by_factory = {f["id"]: f for f in factories}
-    pipes: list[Any] = [
-        r
-        for r in c.execute(
-            "SELECT id, name, factory_id, private, manager_id, owner_id FROM pipelines "
-            "WHERE retired_at IS NULL ORDER BY created_at, id"
-        )
-        if r[2] is None or r[2] in by_factory
-    ]
+    )
     stages: dict[str, list[Any]] = {}
     for r in c.execute(
         "SELECT id, pipeline_id, name, on_enter, side FROM stages WHERE retired_at IS NULL AND kind='work' "
@@ -177,28 +164,23 @@ def floor(c: Any, auth: Any, who: Any) -> dict[str, Any]:
         stages.setdefault(r[1], []).append(r)
     held = _holders(c, visible_sql, _needs_task_ids(c, auth, who))
     unknown = _unknown(c, auth, who, held)
-    person = _company_person(c) if any(p[3] for p in pipes) else None
-    shown: list[Any] = []
-    other_reads = False
-    for p in pipes:
-        reads_some = any(held.get(s[0]) for s in stages.get(p[0], []))
-        if p[3] and not reads_some and me not in (p[4], p[5], person):
-            continue
-        shown.append(p)
-        other_reads = other_reads or p[2] is None and reads_some
+    person = _company_person(c) if any(p[2] for p in pipes) else None
+    shown = [
+        p for p in pipes if not p[2] or me in (p[3], p[4], person) or any(held.get(s[0]) for s in stages.get(p[0], []))
+    ]
     rates = _rates(c, [p[0] for p in shown], visible_sql)
     seen = {str(p[0]) for p in shown}
     moves = _moves(c, visible_sql, seen)
-    for p in shown:
-        (other if p[2] is None else by_factory[p[2]])["pipelines"].append(
+    return {
+        "pipelines": [
             {
                 "id": p[0],
                 "name": p[1],
-                "manager_id": p[4],
+                "manager_id": p[3],
                 **rates[p[0]],
                 "moved_into": moves.get(str(p[0]), []),
                 "stages": [_stage(s, held.get(s[0], []), unknown, seen) for s in stages.get(p[0], []) if not s[4]],
             }
-        )
-    halls = [f for f in factories if f["pipelines"] or f["manager_id"] == me]
-    return {"factories": halls + [other] if other_reads else halls}
+            for p in shown
+        ]
+    }

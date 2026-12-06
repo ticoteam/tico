@@ -65,7 +65,10 @@ def _set_up(c, software="no"):
     for slug in ("channel-owner", "other-owner", "growth-manager"):
         X.bot(c, slug)
     made = PS.ensure_presets(c)
-    c.execute("UPDATE pipelines SET manager_id=? WHERE factory_id='growth'", (MANAGER,))
+    c.execute(
+        "UPDATE pipelines SET manager_id=? WHERE id IN ('growth-experiments','growth-monitoring','lead','opportunity')",
+        (MANAGER,),
+    )
     return made
 
 
@@ -101,8 +104,8 @@ def _go_live(c, row):
 def test_monitoring_is_made_only_where_its_experiments_pipeline_is(c):
     made = _set_up(c)
     assert {"growth-monitoring", "success-monitoring"} <= set(made)
-    rows = c.execute("SELECT id, factory_id, prefix FROM pipelines WHERE id LIKE '%-monitoring' ORDER BY id")
-    assert [tuple(r) for r in rows] == [("growth-monitoring", "growth", "GM"), ("success-monitoring", "success", "SM")]
+    rows = c.execute("SELECT id, prefix FROM pipelines WHERE id LIKE '%-monitoring' ORDER BY id")
+    assert [tuple(r) for r in rows] == [("growth-monitoring", "GM"), ("success-monitoring", "SM")]
     # A company that retired Success Experiments and never had Success Monitoring does not get it.
     c.execute("UPDATE pipelines SET retired_at=? WHERE id='success-experiments'", (H.now(),))
     c.execute(

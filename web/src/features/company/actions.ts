@@ -8,7 +8,6 @@ import {
   moveGoal,
   setGoalColour,
   createGoal,
-  createFactory,
   createProduct,
   createRisk,
   decideProposal,
@@ -435,19 +434,6 @@ export const orgLead = defineAction({
   run: (_ctx, { group, who }) => setTeamLead(group, who),
   did: ({ who }) => (who ? 'Made the lead' : 'Cleared the lead'),
   target: ({ who }) => (who ? { kind: 'mate', id: who } : null),
-});
-
-/** A factory: a name and what it is for (POST /api/v2/factories). The server has no way to remove one, so it is the
-    person's own press: Tico is refused. */
-export const orgNewFactory = defineAction({
-  id: 'org.newFactory',
-  title: 'Make a factory',
-  kind: 'change',
-  input: z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(60)), goal: z.optional(z.string().check(z.maxLength(200))) }),
-  can: (ctx) => ctx.via !== 'tico',
-  run: (_ctx, { name, goal }) => createFactory(name.trim(), (goal ?? '').trim()),
-  did: ({ name }) => `Made ${name}`,
-  target: (_input, out) => (out ? { kind: 'factory', id: out.factory.id } : null),
 });
 
 // ---------------------------------------------------------------- tier 2 gaps: Needs you, records, brand, market

@@ -1824,12 +1824,6 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
     *_domain_routes(
         'caller',
         'direct',
-        'Factories',
-        (('POST', r"factories"),),
-    ),
-    *_domain_routes(
-        'caller',
-        'direct',
         'Bot work feedback',
         (
             ('DELETE', r"feedback/[^/]+"),

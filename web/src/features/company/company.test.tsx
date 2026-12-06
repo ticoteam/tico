@@ -66,14 +66,7 @@ const href = (el: HTMLElement) => decodeURIComponent(el.closest('a')?.getAttribu
 
 const stage = (id: string, name: string, count: number, needs = 0) => ({ id, name, count, into: 0, needs_you: needs, more: { count: 0, owners: [] }, owners: count ? [{ actor: 'bot:builder', count, needs_you: needs }] : [] });
 const floor = {
-  factories: [
-    {
-      id: 'eng',
-      manager_id: null,
-      name: 'Engineering',
-      pipelines: [{ id: 'p1', name: 'Features', manager_id: null, moved_into: 0, in: { day: 3, week: 12 }, out: { day: 2, week: 9 }, stages: [stage('s1', 'Spec', 2), stage('s2', 'Review', 1, 1)] }],
-    },
-  ],
+  pipelines: [{ id: 'p1', name: 'Features', manager_id: null, moved_into: 0, in: { day: 3, week: 12 }, out: { day: 2, week: 9 }, stages: [stage('s1', 'Spec', 2), stage('s2', 'Review', 1, 1)] }],
 } as unknown as CompanyFloor;
 
 describe('Company @s248 @s250', () => {
@@ -124,7 +117,6 @@ describe('Company @s248 @s250', () => {
     expect(screen.getByRole('link', { name: 'Review: 1, waits on you' })).toBe(review);
     expect(href(review)).toBe('/company?panel=stage:p1:s2');
     expect(within(review).getByRole('img', { name: 'Waits on you' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Engineering' })).toBeTruthy();
     // a long pipeline name is clamped in its column; the full name stays in its title
     expect(screen.getByTitle('Features').textContent).toBe('Features');
   });
@@ -155,7 +147,7 @@ describe('Company @s248 @s250', () => {
   it('says so when nothing runs yet, and offers the owner Set up @s248', async () => {
     serve(nothing);
     queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
-    queryClient.setQueryData(floorQuery.queryKey, { factories: [] } as unknown as CompanyFloor);
+    queryClient.setQueryData(floorQuery.queryKey, { pipelines: [] } as unknown as CompanyFloor);
     show(<CompanyPage search={{}} />, '/company');
     expect(await screen.findByText('Nothing is running yet')).toBeTruthy();
     // drawn once the setup actions have loaded (the first button of an area asks for them)
@@ -190,18 +182,6 @@ describe('Company @s248 @s250', () => {
     show(<CompanyPage search={{}} />, '/company');
     expect(await screen.findByText("This page didn't load · server error")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-  });
-
-  it("opens a hall manager's chat beside the Floor, at the address @s291", async () => {
-    serve(nothing);
-    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager' };
-    queryClient.setQueryData(['directory'], { actors: [em], byId: { 'bot:em': em } });
-    queryClient.setQueryData(floorQuery.queryKey, { factories: [{ id: 'eng', manager_id: 'bot:em', name: 'Engineering', pipelines: [] }] } as unknown as CompanyFloor);
-    const router = show(<CompanyPage search={{}} />, '/company');
-    const face = await screen.findByRole('link', { name: 'Chat with Engineering Manager' });
-    expect(href(face)).toBe('/company?chat=agent:em');
-    fireEvent.click(face);
-    await waitFor(() => expect(router.state.location.search).toEqual({ chat: 'agent:em' }));
   });
 });
 

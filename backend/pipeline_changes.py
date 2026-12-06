@@ -21,7 +21,6 @@ TOP = (
     ("manager_id", "manager"),
     ("owner_id", "owner"),
     ("private", "private"),
-    ("factory_id", "factory"),
 )
 STAGE = (
     ("purpose", "goal"),
@@ -50,7 +49,7 @@ LONGEST = 60
 
 
 def _word(c: sqlite3.Connection, key: str, value: object) -> str:
-    """One value as a person reads it: a name for a teammate, a factory's name, "none" for nothing."""
+    """One value as a person reads it: a name for a teammate, "none" for nothing."""
     if value is None or value == "" or value == [] or value == {}:
         return "none"
     if isinstance(value, bool):
@@ -66,9 +65,6 @@ def _word(c: sqlite3.Connection, key: str, value: object) -> str:
         if text == "pick":
             return "one of several"
         return str(H.actor_name(c, text))
-    if key == "factory_id":
-        found = c.execute("SELECT name FROM factories WHERE id=?", (text,)).fetchone()
-        return str(found[0]) if found else "a retired factory"
     return text if len(text) <= LONGEST else text[: LONGEST - 1].rstrip() + "…"
 
 

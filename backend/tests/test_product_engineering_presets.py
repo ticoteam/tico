@@ -112,14 +112,8 @@ def test_the_pair_has_its_roles_and_a_start_keeps_it_with_no_product_made_beside
     assert "product" not in _pair(c) and "engineering" not in PS.ensure_presets(c)
     assert PS._made_from(c, PS.FEATURES) is None, "the pair's Product holds the id `product`: no Product beside it"
     product, engineering = PS.read(c, "product"), PS.read(c, "engineering")
-    assert (product["name"], product["prefix"], product["manager_id"], product["factory_id"]) == (
-        "Product",
-        "P",
-        "bot:" + PPM,
-        "product",
-    )
+    assert (product["name"], product["prefix"], product["manager_id"]) == ("Product", "P", "bot:" + PPM)
     assert (engineering["name"], engineering["prefix"], engineering["manager_id"]) == ("Engineering", "E", "bot:" + EPM)
-    assert c.execute("SELECT name FROM factories WHERE id='product'").fetchone()[0] == "Product"
     assert _owners(product) == {
         "product-ideas": "bot:pm",
         "product-spec": "bot:pm",
