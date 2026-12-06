@@ -1,11 +1,10 @@
 # pyright: strict
-"""Pipeline and stage notes over HTTP: read a pipeline's notes, a person's add, edit and retire, a bot's proposal, and
-the accept or decline of one. Every check is backend/pipeline_notes.py's; this module only reads the request.
+"""Pipeline and stage notes over HTTP: read a pipeline's notes, and a person's add (a line appended to the Goal),
+edit and retire. Every check is backend/pipeline_notes.py's; this module only reads the request.
 
-- Reading: every teammate reads every pipeline's notes, proposed and retired ones included (`state`).
-- Writing: a person who may change the pipeline adds, edits and retires notes; an edit or retire needs a `line` on
-  what changed and why. A bot proposes (`/propose`, with why and evidence); the pipeline's manager or such a person
-  accepts or declines it with a `reason`, never their own.
+- Reading: every teammate reads every pipeline's notes, retired ones and old proposals included (`state`).
+- Writing: only a person who may change the pipeline; an edit or retire needs a `line` on what changed and why. A bot
+  writes none.
 """
 
 from typing import Any, Literal
@@ -51,8 +50,8 @@ class NoteEdit(NoteText):
     )
 
 
-class NoteDecide(Contract):
-    reason: str = Field(default="", max_length=1000, description="Why, in one line: the proposer receives it")
+class NoteRetire(Contract):
+    reason: str = Field(default="", max_length=1000, description="Why, in one line, kept under the note")
 
 
 def fields(body: Contract) -> Row:
@@ -88,10 +87,10 @@ def notes_list(
 
 @router.post(
     "/api/v2/pipelines/{pipeline_id}/notes",
-    **api_v2("Pipelines", "addPipelineNote", "A person adds a note in force on a pipeline or one of its stages"),
+    **api_v2("Pipelines", "addPipelineNote", "A person adds a line to a pipeline's or a stage's Goal, kept as a note"),
 )
 def notes_add(request: Request, pipeline_id: str, body: NoteFields, deps: Injected) -> Row:
-    """A person who may change the pipeline adds a note in force. A bot is told to propose instead."""
+    """A person who may change the pipeline adds a line to its Goal or a stage's. A bot is refused."""
     who: Any = request.state.identity
     auth: Any = deps.auth
     auth.domain(who)
@@ -99,27 +98,6 @@ def notes_add(request: Request, pipeline_id: str, body: NoteFields, deps: Inject
 
     def work(c: Any) -> Row:
         return N.add(c, who.actor, pipeline_id, data.get("stage"), data)
-
-    return deps.mutate(request, body, work)
-
-
-@router.post(
-    "/api/v2/pipelines/{pipeline_id}/notes/propose",
-    **api_v2(
-        "Pipelines",
-        "proposePipelineNote",
-        "A bot proposes a note with its why and evidence; the pipeline's manager is woken to accept or decline it",
-    ),
-)
-def notes_propose(request: Request, pipeline_id: str, body: NoteFields, deps: Injected) -> Row:
-    """Propose a note: it needs why and evidence, reaches no turn until accepted, and wakes the manager."""
-    who: Any = request.state.identity
-    auth: Any = deps.auth
-    auth.domain(who)
-    data = fields(body)
-
-    def work(c: Any) -> Row:
-        return N.propose(c, who.actor, pipeline_id, data.get("stage"), data)
 
     return deps.mutate(request, body, work)
 
@@ -145,7 +123,7 @@ def notes_edit(request: Request, note_id: str, body: NoteEdit, deps: Injected) -
     "/api/v2/pipeline-notes/{note_id}/retire",
     **api_v2("Pipelines", "retirePipelineNote", "A person retires a note in force, saying why"),
 )
-def notes_retire(request: Request, note_id: str, body: NoteDecide, deps: Injected) -> Row:
+def notes_retire(request: Request, note_id: str, body: NoteRetire, deps: Injected) -> Row:
     """Retire a note: it reaches no turn and stays readable with its lines."""
     who: Any = request.state.identity
     auth: Any = deps.auth
@@ -153,35 +131,5 @@ def notes_retire(request: Request, note_id: str, body: NoteDecide, deps: Injecte
 
     def work(c: Any) -> Row:
         return N.retire(c, who.actor, note_id, body.reason)
-
-    return deps.mutate(request, body, work)
-
-
-@router.post(
-    "/api/v2/pipeline-notes/{note_id}/accept",
-    **api_v2("Pipelines", "acceptPipelineNote", "Accept a proposed note, with a reason the proposer receives"),
-)
-def notes_accept(request: Request, note_id: str, body: NoteDecide, deps: Injected) -> Row:
-    who: Any = request.state.identity
-    auth: Any = deps.auth
-    auth.domain(who)
-
-    def work(c: Any) -> Row:
-        return N.decide(c, who.actor, note_id, True, body.reason)
-
-    return deps.mutate(request, body, work)
-
-
-@router.post(
-    "/api/v2/pipeline-notes/{note_id}/decline",
-    **api_v2("Pipelines", "declinePipelineNote", "Decline a proposed note, with a reason the proposer receives"),
-)
-def notes_decline(request: Request, note_id: str, body: NoteDecide, deps: Injected) -> Row:
-    who: Any = request.state.identity
-    auth: Any = deps.auth
-    auth.domain(who)
-
-    def work(c: Any) -> Row:
-        return N.decide(c, who.actor, note_id, False, body.reason)
 
     return deps.mutate(request, body, work)

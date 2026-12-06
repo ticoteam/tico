@@ -1155,7 +1155,6 @@ NOTE_SINCE = _s("Since when: YYYY-MM-DD; today when left out")
 NOTE_EVIDENCE = _s("What showed it: a task, a pull request or a run (#4232)")
 NOTE_GUARD = _s("A guard this note names (approval_first); kept with the note")
 NOTE_LINE = _s("One line on what changed and why, kept under the note")
-NOTE_REASON = _s("Why, in one line; the proposer receives it")
 
 
 def _note_path(args):
@@ -1174,8 +1173,8 @@ def _pipeline_id(api, args):
 @tool(
     "tico_pipeline_note_list",
     "A pipeline's notes: what the team learned there, the pipeline's own and each stage's, each with why, since when, "
-    "its evidence and the lines on how it changed. `state` proposed lists proposals waiting on the manager. Anyone on "
-    "the team may read them. Example: tico pipeline note list engineering --state proposed",
+    "its evidence and the lines on how it changed; a merged one is retired, a line of its Goal. Anyone on the team may "
+    "read them. Example: tico pipeline note list engineering --state retired",
     {
         "pipeline": PIPELINE,
         "state": _s(
@@ -1194,7 +1193,7 @@ def pipeline_note_list(api, args):
     "tico_pipeline_note_add",
     "Add a line to a pipeline's or a stage's Goal: the note, why, since when and its evidence. It is appended to the "
     "Goal at once, which a bot's first turn there reads, and the note is kept, retired as merged into Goal. People who "
-    "may change the pipeline; a bot proposes instead (tico_pipeline_note_propose). "
+    "may change the pipeline only; a bot never changes a Goal. "
     'Example: tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers '
     'got two cards" --evidence "#4237"',
     {
@@ -1212,30 +1211,6 @@ def pipeline_note_list(api, args):
 def pipeline_note_add(api, args):
     body = _note_body(args, "stage", "note", "why", "since", "evidence", "guard")
     return api.post(f"pipelines/{_pipeline_id(api, args)}/notes", body, key=_key(args))
-
-
-@tool(
-    "tico_pipeline_note_propose",
-    "Propose a line for a pipeline's or a stage's Goal, when the team keeps repeating a mistake there: the note, why "
-    "and the evidence (a task, a pull request or a run), all required. It reaches no turn until the pipeline's manager "
-    "or a person accepts it, which appends it to the Goal; you receive their reason. Accepting only appends: to change "
-    "or remove a line already in the Goal, ask a person who may change the pipeline to edit the Goal. "
-    'Example: tico pipeline note propose engineering --note "Big test runs go to RunsOn" --why "A local run took the '
-    'shared machine offline" --evidence "#4232"',
-    {
-        "pipeline": PIPELINE,
-        "stage": NOTE_STAGE,
-        "note": NOTE_TEXT,
-        "why": NOTE_WHY,
-        "evidence": NOTE_EVIDENCE,
-        "since": NOTE_SINCE,
-    },
-    required=("pipeline", "note", "why", "evidence"),
-    writes=True,
-)
-def pipeline_note_propose(api, args):
-    body = _note_body(args, "stage", "note", "why", "since", "evidence")
-    return api.post(f"pipelines/{_pipeline_id(api, args)}/notes/propose", body, key=_key(args))
 
 
 @tool(
@@ -1277,32 +1252,6 @@ def pipeline_note_retire(api, args):
     return api.post(_note_path(args) + "/retire", {"reason": args.get("message", "")}, key=_key(args))
 
 
-@tool(
-    "tico_pipeline_note_accept",
-    "Accept a proposed note, with a reason the proposer receives: it is appended to its Goal, read from the next turn "
-    "there, and refused when the Goal has no room (4000 characters). The "
-    "pipeline's manager or a person who may change the pipeline, never the proposer. "
-    'Example: tico pipeline note accept n_1a2b3c4d -m "Two refusals this week back it"',
-    {"note_id": NOTE_ID, "message": NOTE_REASON},
-    required=("note_id", "message"),
-    writes=True,
-)
-def pipeline_note_accept(api, args):
-    return api.post(_note_path(args) + "/accept", {"reason": args.get("message", "")}, key=_key(args))
-
-
-@tool(
-    "tico_pipeline_note_decline",
-    "Decline a proposed note, with a reason the proposer receives. The pipeline's manager or a person who may change "
-    'the pipeline, never the proposer. Example: tico pipeline note decline n_1a2b3c4d -m "The guard already refuses it"',
-    {"note_id": NOTE_ID, "message": NOTE_REASON},
-    required=("note_id", "message"),
-    writes=True,
-)
-def pipeline_note_decline(api, args):
-    return api.post(_note_path(args) + "/decline", {"reason": args.get("message", "")}, key=_key(args))
-
-
 # ----------------------------------------------------------------------------- joining the table
 AUDIENCE = {
     name: PEOPLE  # what a person's agent runs; a bot reads its own task with tico_task_show
@@ -1327,7 +1276,7 @@ AUDIENCE = {
         "tico_requirement_add",
         "tico_requirement_update",
         "tico_requirement_remove",
-        # A person adds, edits and retires notes; a bot proposes, and a manager bot accepts or declines.
+        # Only a person adds, edits and retires notes: a bot never changes a Goal.
         "tico_pipeline_note_add",
         "tico_pipeline_note_edit",
         "tico_pipeline_note_retire",
@@ -1413,23 +1362,17 @@ CLI = (
         args=(_CONFIRM,),
         example="tico pipeline remove support --confirm Support",
     ),
-    Group("pipeline note", "what the team learned on a pipeline or a stage, served to a bot's first turn there"),
+    Group("pipeline note", "lines for a pipeline's or a stage's Goal, which a bot's first turn there reads"),
     Command(
         "pipeline note list",
         "a pipeline's notes and each stage's, with why and how each changed" + ANYONE,
-        example="tico pipeline note list engineering --state proposed",
+        example="tico pipeline note list engineering --state retired",
     ),
     Command(
         "pipeline note add",
-        "add a note in force on a pipeline or a stage: note, why, since, evidence" + " (people who may change it)",
+        "add a line to a pipeline's or a stage's Goal: note, why, since, evidence" + " (people who may change it)",
         args=_NOTE_FLAGS,
         example='tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers got two cards" --evidence "#4237"',
-    ),
-    Command(
-        "pipeline note propose",
-        "propose a note with its why and evidence; the pipeline's manager accepts or declines it" + ANYONE,
-        args=_NOTE_FLAGS,
-        example='tico pipeline note propose engineering --note "Big test runs go to RunsOn" --why "A local run took the shared machine offline" --evidence "#4232"',
     ),
     Command(
         "pipeline note edit",
@@ -1442,18 +1385,6 @@ CLI = (
         "retire a note in force, saying why (people who may change the pipeline)",
         args=_NOTE_MESSAGE,
         example='tico pipeline note retire n_1a2b3c4d -m "The guard covers it now"',
-    ),
-    Command(
-        "pipeline note accept",
-        "accept a proposed note with a reason the proposer receives (the manager or such a person, never the proposer)",
-        args=_NOTE_MESSAGE,
-        example='tico pipeline note accept n_1a2b3c4d -m "Two refusals this week back it"',
-    ),
-    Command(
-        "pipeline note decline",
-        "decline a proposed note with a reason the proposer receives (the manager or such a person, never the proposer)",
-        args=_NOTE_MESSAGE,
-        example='tico pipeline note decline n_1a2b3c4d -m "The guard already refuses it"',
     ),
     Group("stage", "one stage of a pipeline"),
     Command(

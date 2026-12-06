@@ -3,9 +3,12 @@
 Each live pipeline's and stage's notes in force are appended to its Goal, in their order, one `- ` line each (the
 note, and its why when that is short: backend/pipeline_notes.py `goal_line`), and each is retired with the line
 "merged into Goal". A Goal they would take past 4000 characters is left as it was, with its notes in force; the turn
-still reads them after the Goal. Proposed, declined and retired notes stay as they are, and no row is deleted.
+still reads them after the Goal.
 
-Running it again changes nothing: a merged note is no longer in force.
+A bot no longer proposes notes: only people change a Goal. Each note still proposed is retired with the line
+"proposals removed", never added to a Goal. Declined and retired notes stay as they are, and no row is deleted.
+
+Running it again changes nothing: a merged note is no longer in force, and a retired proposal no longer proposed.
 """
 
 import logging
@@ -16,6 +19,7 @@ log = logging.getLogger(__name__)
 GOAL_MAX = 4000
 GOAL_WHY_MAX = 120
 MERGED = "merged into Goal"
+PROPOSALS_REMOVED = "proposals removed"
 BY = "keeper"  # hubdb_core.TICO_ACTOR
 
 
@@ -74,3 +78,9 @@ def up(conn):
             )
     if kept:
         log.warning("Notes left in force, their Goal has no room for them: %s", ", ".join(kept))
+    for (nid,) in conn.execute("SELECT id FROM pipeline_notes WHERE state = 'proposed' ORDER BY id").fetchall():
+        conn.execute("UPDATE pipeline_notes SET state='retired', updated_at=? WHERE id=?", (ts, nid))
+        conn.execute(
+            "INSERT INTO pipeline_note_changes (note_id, by_id, kind, line, created_at) VALUES (?, ?, 'retired', ?, ?)",
+            (nid, BY, PROPOSALS_REMOVED, ts),
+        )

@@ -1,5 +1,6 @@
 """A pipeline's and a stage's Goal and the notes that add lines to it (backend/pipeline_notes.py): who adds, edits,
-retires, proposes and decides them; what a task's turn is handed; and the migration that merged notes into Goals.
+retires them (people only: a bot never changes a Goal); what a task's turn is handed; and the migration that merged
+notes into Goals and retired old proposals.
 
 The org (backend/tests/helpers/org_rules.py): Ana owns the company, Ben and Cara are plain members, Ops and Finance are
 bots. Engineering is managed by the bot Finance; Product by nobody."""
@@ -71,19 +72,20 @@ def blank(api, pipeline):
         c.execute("UPDATE stages SET purpose='' WHERE pipeline_id=?", (pipeline,))
 
 
-def in_force(api, fields, stage=None):
-    """A note still in force, as the merge left one whose Goal had no room for it."""
+def in_force(api, fields, stage=None, state="active", by="human:ana"):
+    """A note still in force, as the merge left one whose Goal had no room for it; or, with `state` proposed, a bot's
+    proposal from before proposals were removed."""
     with api.app.state.store.transaction() as c:
         data = N._fields(fields)
-        return N._insert(c, "human:ana", N._pipeline(c, "eng"), N._stage(c, "eng", stage), data, "active")
+        return N._insert(c, by, N._pipeline(c, "eng"), N._stage(c, "eng", stage), data, state)
 
 
 def test_a_person_who_may_change_the_pipeline_adds_a_line_to_its_goal_and_the_note_is_kept_merged(api):
     engineering(api)
-    # A plain member may not, and a bot is told to propose instead.
+    # A plain member may not, and a bot never changes a Goal: there is nothing for it to propose.
     post(api, "pipelines/eng/notes", HEAVY, token="cara-test", expected=403)
     refused = post(api, "pipelines/eng/notes", HEAVY, token="ops-test", expected=403)
-    assert "tico pipeline note propose" in refused["error"]["detail"]
+    assert "never changes a Goal" in refused["error"]["detail"]
     post(api, "pipelines/eng/notes", {**HEAVY, "why": " "}, expected=422)
     post(api, "pipelines/eng/notes", {**APPROVAL, "stage": "Spec"}, expected=422)
     with api.app.state.store.transaction() as c:
@@ -157,7 +159,7 @@ def test_a_task_is_handed_its_pipeline_and_stage_goals_and_nothing_when_they_are
     assert got["pipeline"].startswith(
         "Goal for Engineering (what it is for and what to know; follow it):\nShip reviewed work.\n- Heavy checks"
     )
-    assert "tico pipeline note propose eng" in got["pipeline"]
+    assert "propose" not in got["pipeline"]
     with api.app.state.store.transaction() as c:
         X.E.move(c, task["id"], QA, "human:ana", "Ready for QA")
     got = turn_notes(api, task["id"])
@@ -170,8 +172,7 @@ def test_a_task_is_handed_its_pipeline_and_stage_goals_and_nothing_when_they_are
     kept = "Why: Approvers got two cards for one decision. Since 2026-11-18 (#4237)."
     assert kept in turn_notes(api, task["id"])["stage"]
     post(api, "pipelines/eng/notes", {**APPROVAL, "guard": "no_such_guard"}, expected=422)
-    # Another pipeline's task gets none of them; a proposed line reaches no turn.
-    post(api, "pipelines/prod/notes/propose", {**HEAVY, "stage": "Spec"}, token="ops-test")
+    # Another pipeline's task gets none of them.
     assert turn_notes(api, other["id"]) == {}
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE pipelines SET goal='' WHERE id='eng'")
@@ -269,54 +270,7 @@ def test_a_command_turn_is_offered_no_notes_and_a_late_result_still_records_its_
         assert H.turn(c, typed["id"])["notes_sent"] == '{"pipeline": "held"}'
 
 
-def test_a_bot_proposes_with_why_and_evidence_and_the_manager_decides_never_its_own(api):
-    engineering(api)
-    proposal = {k: v for k, v in APPROVAL.items() if k != "evidence"}
-    refused = post(api, "pipelines/eng/notes/propose", proposal, token="ops-test", expected=422)
-    assert "evidence" in refused["error"]["detail"]
-    refused = post(api, "pipelines/eng/notes/propose", {**APPROVAL, "why": ""}, token="ops-test", expected=422)
-    assert "why" in refused["error"]["detail"]
-    made = post(api, "pipelines/eng/notes/propose", APPROVAL, token="ops-test")
-    assert made["state"] == "proposed" and made["created_by"] == "bot:ops"
-    assert [n["id"] for n in notes(api, state="proposed")["stages"][1]["notes"]] == [made["id"]]
-    # The manager is woken in its chat with the proposer: the message flags it as needing action.
-    with api.app.state.store.read() as c:
-        woke = c.execute(
-            "SELECT body, refs FROM messages WHERE sender_id='bot:ops' AND body LIKE 'Proposed note for%'"
-        ).fetchall()
-    assert len(woke) == 1 and made["id"] in woke[0]["body"] and "needs_action" in woke[0]["refs"]
-
-    # A bot never edits, retires or accepts its own; a plain member never decides; the reason is required.
-    path = f"pipeline-notes/{made['id']}"
-    post(api, f"{path}/accept", {"reason": "Mine."}, token="ops-test", expected=403)
-    post(api, f"{path}/accept", {"reason": "Fine."}, token="cara-test", expected=403)
-    post(api, f"{path}/accept", {"reason": ""}, token="finance-test", expected=422)
-    accepted = post(api, f"{path}/accept", {"reason": "Two refusals this week back it."}, token="finance-test")
-    # Accepted is a line of QA's Goal, and the note is kept, retired with where it went.
-    assert accepted["state"] == "retired" and goal(api, QA).endswith(N.goal_line(made))
-    with api.app.state.store.read() as c:
-        assert [(ch["kind"], ch["line"]) for ch in N.changes(c, made["id"])][1:] == [
-            ("accepted", "Two refusals this week back it."),
-            ("retired", N.MERGED),
-        ]
-    post(api, f"{path}/decline", {"reason": "late"}, token="finance-test", expected=409)
-    refused = post(api, path, {"note": "Looser", "line": "too strict"}, token="ops-test", expected=403)
-    assert "propose" in refused["error"]["detail"]
-    post(api, f"{path}/retire", {"reason": "done"}, token="finance-test", expected=403)
-    with api.app.state.store.read() as c:
-        told = c.execute(
-            "SELECT body FROM messages WHERE sender_id='bot:finance' AND body LIKE 'Accepted your note%'"
-        ).fetchall()
-    assert len(told) == 1 and "Two refusals this week back it." in told[0]["body"]
-
-    # A declined proposal reaches no turn, and a person may decide one too.
-    other = post(api, "pipelines/eng/notes/propose", HEAVY | {"note": "Merge at night."}, token="ops-test")
-    declined = post(api, f"pipeline-notes/{other['id']}/decline", {"reason": "No evidence it helps."})
-    assert declined["state"] == "declined"
-    assert [n["id"] for n in notes(api)["notes"]] == []
-
-
-def test_the_upgrade_merges_notes_in_force_into_their_goal_and_keeps_one_that_has_no_room(api):
+def test_the_upgrade_merges_notes_in_force_into_their_goal_keeps_one_that_has_no_room_and_retires_proposals(api):
     migration = importlib.import_module("backend.migrations.20261206070528_goal_takes_notes")
     engineering(api)
     with api.app.state.store.transaction() as c:
@@ -327,7 +281,7 @@ def test_the_upgrade_merges_notes_in_force_into_their_goal_and_keeps_one_that_ha
     first = in_force(api, APPROVAL, stage=QA)
     second = in_force(api, {**APPROVAL, "note": "Say which tests ran.", "why": "x" * (N.GOAL_WHY_MAX + 1)}, stage=QA)
     full = in_force(api, {**APPROVAL, "note": "Build it small."}, stage=BUILD)
-    proposed = post(api, "pipelines/eng/notes/propose", HEAVY | {"note": "Merge at night."}, token="ops-test")
+    proposed = in_force(api, HEAVY | {"note": "Merge at night."}, state="proposed", by="bot:ops")
 
     with api.app.state.store.transaction() as c:
         migration.up(c)
@@ -339,15 +293,18 @@ def test_the_upgrade_merges_notes_in_force_into_their_goal_and_keeps_one_that_ha
     with api.app.state.store.read() as c:
         got = {n["id"]: N.get(c, n["id"])["state"] for n in (heavy, first, second, full, proposed)}
         merged = [ch["line"] for ch in N.changes(c, first["id"])]
+        dropped = [ch["line"] for ch in N.changes(c, proposed["id"])]
         after = c.execute("SELECT settings_version FROM pipelines WHERE id='eng'").fetchone()[0]
     assert got == {
         heavy["id"]: "retired",
         first["id"]: "retired",
         second["id"]: "retired",
         full["id"]: "active",
-        proposed["id"]: "proposed",
+        proposed["id"]: "retired",
     }
     assert merged == [N.MERGED] and after > version
+    # An old proposal is kept, retired with its reason, and never reaches a Goal.
+    assert dropped == [migration.PROPOSALS_REMOVED] and "Merge at night." not in goal(api)
     # Again, nothing changes.
     with api.app.state.store.transaction() as c:
         migration.up(c)

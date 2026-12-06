@@ -60,13 +60,11 @@ already had it, `retracted`; held, then given back after a compaction during the
 or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not
 the prompt built around it.
 
-A note is a line for a Goal, with why, since when and its evidence (a task, a pull request or a run). A person who may
-change the pipeline adds one (`tico pipeline note add`) and it is appended to the Goal as a `- ` line at once. A bot
-proposes one with `tico pipeline note propose <pipeline> [--stage <stage>] --note ... --why ... --evidence ...`: the
-pipeline's manager or such a person accepts it, which appends it to the Goal, or declines it, and the proposer receives
-the reason either way. Nobody decides their own proposal. Each note is kept, retired with the line "merged into Goal".
-Notes from before Goals took them were merged the same way on upgrade; a Goal with no room for its notes kept them in
-force, read after the Goal, until someone edits or retires them.
+Only people change a Goal: a person who may change the pipeline edits it in the stage panel, or adds a line to it as a
+note, with why, since when and its evidence (`tico pipeline note add`), appended as a `- ` line at once and kept,
+retired with the line "merged into Goal". A bot never changes a Goal and has no way to propose a line. Notes from before
+Goals took them were merged the same way on upgrade; a Goal with no room for its notes kept them in force, read after
+the Goal, until someone edits or retires them. Notes a bot had proposed were retired with the line "proposals removed".
 
 ### Moving a task to another pipeline
 
