@@ -134,7 +134,8 @@ button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus
 .col-head{height:40px;display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding:0 var(--s-0) 0 calc(var(--s-2) + var(--s-0));position:sticky;top:0;z-index:var(--z-stick);background:var(--surface)}
 .col-head .sec-fold{height:auto;min-height:28px;gap:calc(var(--s-1) + 1px)}
 .col-head .sec-fold>span:first-child{display:block;white-space:normal}
-.col:not(.is-fold) .col-head .col-flow{margin-left:auto;gap:var(--s-1)}
+.col-gap{flex:1}
+.col:not(.is-fold) .col-head .col-flow{gap:var(--s-1)}
 .col-flow{display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));flex:none;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
 .col-more{height:var(--ctl-sm);display:flex;align-items:center;padding:0 var(--s-3);border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
 .col-more:hover{background:var(--hover);color:var(--ink)}

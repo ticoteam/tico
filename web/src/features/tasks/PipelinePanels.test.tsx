@@ -217,6 +217,18 @@ function showAt(initial: string) {
   return router;
 }
 
+async function pickSkipping(panel: HTMLElement, label: string) {
+  fireEvent.click(within(panel).getByRole('combobox', { name: /Skipping/ }));
+  const option = await screen.findByRole('option', { name: label });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  await waitFor(() => expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe(label));
+}
+
+/** The stage pill beside a block's heading, or null when it has none. */
+const headingTo = (panel: HTMLElement, heading: string) =>
+  within(panel).getByRole('heading', { name: heading }).parentElement!.querySelector('.sp-to')?.textContent ?? null;
+
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
 });
@@ -240,7 +252,7 @@ afterEach(() => {
 });
 
 describe('Inline Edit stage SidePanel', () => {
-  it('opens inline over TasksPage with v4.2 controls: Off main flow, Allow skipping, plain Instructions, Rules, and unified Preview', async () => {
+  it('opens inline over TasksPage with v4.2 controls: Skipping, plain Instructions, Rules, and unified Preview', async () => {
     serve((url, method) => {
       if (url === '/api/v2/pipelines/eng/stages/review/preview' && method === 'POST') {
         return {
@@ -316,13 +328,18 @@ describe('Inline Edit stage SidePanel', () => {
     expect(await within(panel).findByText('Is the PR waiting on a reviewer?')).toBeTruthy();
     expect(within(panel).getByText('Has it stalled?')).toBeTruthy();
 
-    // Allow skipping toggle expands required Skip to Release when… textarea
-    const skipToggle = within(panel).getByRole('switch', { name: 'Allow skipping' });
-    expect(within(panel).queryByRole('textbox', { name: 'Skip to Release when…' })).toBeNull();
-    fireEvent.click(skipToggle);
-    const skipBox = await within(panel).findByRole('textbox', { name: 'Skip to Release when…' });
-    // Save is disabled while Allow skipping is ON and Skip textarea is blank
+    // The exit block names where a task goes as a pill, not in the heading's sentence
+    expect(headingTo(panel, 'Move on when…')).toBe('Release');
+
+    // Skipping starts at Never skip; Skip when… opens its required textarea
+    expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
+    expect(within(panel).queryByRole('textbox', { name: 'Skip when…' })).toBeNull();
+    await pickSkipping(panel, 'Skip when…');
+    const skipBox = await within(panel).findByRole('textbox', { name: 'Skip when…' });
+    expect(headingTo(panel, 'Skip when…')).toBe('Release');
+    // Save is disabled while Skip when… is chosen and its textarea is blank
     expect((within(panel).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(panel).getByText('Say when a task can skip')).toBeTruthy();
     fireEvent.change(skipBox, { target: { value: 'Only docs changed' } });
     expect((within(panel).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
 
@@ -341,13 +358,29 @@ describe('Inline Edit stage SidePanel', () => {
     });
     expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(2);
 
-    // Off main flow shows helper text and hides Allow skipping
-    fireEvent.click(within(panel).getByRole('switch', { name: 'Off main flow' }));
-    expect(within(panel).getByText('Moved here by hand; returns to its previous stage when done.')).toBeTruthy();
-    expect(within(panel).queryByRole('switch', { name: 'Allow skipping' })).toBeNull();
+    // Always skip takes the stage off the main flow: helper line, no skip textarea, and the exit goes back
+    await pickSkipping(panel, 'Always skip');
+    expect(within(panel).getByText('Tasks only come here by hand and go back where they came from.')).toBeTruthy();
+    expect(within(panel).queryByRole('textbox', { name: 'Skip when…' })).toBeNull();
+    expect(headingTo(panel, 'Goes back when…')).toBeNull();
   });
 
-  it('hides Off main flow and Allow skipping on Stage 1, and preserves Skip rule on the last stage', async () => {
+  it('disables Skip when… on a stage a gate keeps from being skipped', async () => {
+    const queued: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { act: 'github.queue' } } : s)),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: queued } } : undefined));
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByText('Review queues PRs to merge when a task enters it: a skip would leave that undone.');
+    expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
+    fireEvent.click(within(panel).getByRole('combobox', { name: /Skipping/ }));
+    expect((await screen.findByRole('option', { name: 'Skip when…' })).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: 'Always skip' }).getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  it('hides Skipping on Stage 1, and preserves Skip rule on the last stage', async () => {
     serve((url, method) => {
       if (url.startsWith('/api/v2/stage-rules')) {
         return {
@@ -377,16 +410,16 @@ describe('Inline Edit stage SidePanel', () => {
     showAt('/tasks/eng?panel=stage:triage');
     const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
     await within(firstPanel).findByRole('textbox', { name: 'Instructions' });
-    expect(within(firstPanel).queryByRole('switch', { name: 'Off main flow' })).toBeNull();
-    expect(within(firstPanel).queryByRole('switch', { name: 'Allow skipping' })).toBeNull();
+    expect(within(firstPanel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
 
     cleanup();
     showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
-    const skipToggle = await within(lastPanel).findByRole('switch', { name: 'Allow skipping' });
-    expect(skipToggle.getAttribute('aria-disabled')).toBeNull();
-    const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip to Done when…' })) as HTMLTextAreaElement;
+    const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Hotfix already rolled out');
+    expect(within(lastPanel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Skip when…');
+    expect(headingTo(lastPanel, 'Skip when…')).toBe('Done');
+    expect(headingTo(lastPanel, 'Done when…')).toBeNull();
 
     // Editing an unrelated field on the last stage must NOT silently retire its Skip rule
     const instr = within(lastPanel).getByRole('textbox', { name: 'Instructions' });
@@ -493,7 +526,7 @@ describe('Inline Edit stage SidePanel', () => {
 
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip to Release when…' })) as HTMLTextAreaElement;
+    const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Old question');
 
     fireEvent.change(skipBox, { target: { value: 'My updated skip rule' } });
@@ -501,7 +534,7 @@ describe('Inline Edit stage SidePanel', () => {
 
     expect(await within(panel).findByText(/Someone changed Skip this stage when/i)).toBeTruthy();
     // User's skip draft is preserved
-    expect((within(panel).getByRole('textbox', { name: 'Skip to Release when…' }) as HTMLTextAreaElement).value).toBe('My updated skip rule');
+    expect((within(panel).getByRole('textbox', { name: 'Skip when…' }) as HTMLTextAreaElement).value).toBe('My updated skip rule');
 
     // Second Save sends updated revision 2
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));

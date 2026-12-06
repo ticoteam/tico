@@ -10,7 +10,7 @@ describe('Board', () => {
         title="Engineering"
         path="/tasks/engineering"
         columns={
-          <BoardColumn name="Build" count={1} target="stage:build">
+          <BoardColumn name="Build" count={1} target="stage:build" menu={<button type="button">More, Build</button>}>
             <a href="/t/1" className="card" data-target="task:1">
               Ship it
             </a>
@@ -23,6 +23,10 @@ describe('Board', () => {
     const stages = within(main).getByRole('region', { name: 'Stages' });
     const build = within(stages).getByRole('region', { name: 'Build' });
     expect(within(build).getByRole('link', { name: 'Ship it' }).getAttribute('data-target')).toBe('task:1');
+    // the "⋯" sits at the head's right edge, after a spacer, not against the name
+    const more = within(build).getByRole('button', { name: 'More, Build' });
+    expect(more.parentElement!.lastElementChild).toBe(more);
+    expect(more.previousElementSibling?.className).toBe('col-gap');
     const done = within(stages).getByRole('region', { name: 'Done' });
     expect(within(done).getByRole('button', { name: /Done/, expanded: false })).toBeTruthy();
   });
