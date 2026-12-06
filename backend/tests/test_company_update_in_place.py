@@ -588,6 +588,9 @@ def test_the_pending_migrations_apply_in_any_order(company, tmp_path, monkeypatc
                 except Exception as exc:
                     pytest.fail(f"Migration {migration.path.name} fails on a running company when run {name}: {exc!r}")
             assert c.execute("PRAGMA foreign_key_check").fetchall() == [], f"{name}: rows refer to missing rows"
+            assert [tuple(row) for row in c.execute("SELECT key, label FROM tags WHERE kind='builtin'")] == [
+                ("starred", "Starred")
+            ], name
             if plan_cutover:
                 assert [row[0] for row in c.execute("SELECT name FROM model_subscriptions WHERE id='old-plan'")] == [
                     f"{key_name} 2"
