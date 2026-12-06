@@ -157,6 +157,7 @@ def put(c, auth, who, body, mail_version=None):
         found = ask_snoozes._ask(c, auth, who, ask_snoozes.ask_id_of(ref))
         if found["kind"] not in ask_snoozes.SNOOZABLE:
             raise Problem("snooze", "This item clears only when its cause does", 422)
+        assert until is not None
         ask_snoozes.snooze(c, auth, who, ask_snoozes.ask_id_of(ref), until)
         row = _write(c, me, ref, by, pinned=body.pinned) if body.pinned is not None else marks(c, me, [ref]).get(ref)
     else:

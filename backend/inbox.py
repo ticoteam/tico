@@ -66,7 +66,7 @@ def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]
     from . import views
 
     rows = cast(list[dict[str, Any]], views.needs_shown(c, auth, who, count_only=count_only, snoozed="keep"))
-    return [w for row in rows for w in cast(list[dict[str, Any]], views.needs_waits(row))]
+    return [w for row in rows for w in views.needs_waits(row)]
 
 
 def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:

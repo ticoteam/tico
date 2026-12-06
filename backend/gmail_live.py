@@ -226,12 +226,13 @@ INBOX_QUERY = "in:inbox is:unread"
 def _header_map(raw):
     payload = raw.get("payload") if isinstance(raw, dict) else None
     headers = payload.get("headers") if isinstance(payload, dict) else None
-    wanted = {name.lower(): name for name in INBOX_HEADERS}
+    wanted: dict[str, str] = {name.lower(): name for name in INBOX_HEADERS}
     out = {}
     for h in headers if isinstance(headers, builtins.list) else []:
         name = str(h.get("name") or "").lower() if isinstance(h, dict) else ""
-        if name in wanted and wanted[name] not in out:
-            out[wanted[name]] = str(h.get("value") or "")[:300]
+        key = wanted.get(name)
+        if key is not None and key not in out:
+            out[key] = str(h.get("value") or "")[:300]
     return out
 
 
