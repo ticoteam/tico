@@ -15,8 +15,8 @@ are on it:
 - A bot's turn: nothing while the bot has a live run or a wake queued for the task. A wake that was lost is written
   again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
   it stopped (`_cut_off`). Nothing more: whether a stalled task needs its owner woken, its manager told or a person
-  asked is its Monitors' to judge (the default Stuck check, backend/stage_rule_timers.py). Under every Monitor is the
-  Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours is put to a person who
+  asked is its Monitors' to judge (its stage's When stuck rules, backend/stage_rule_timers.py). Under every Monitor is
+  the Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours is put to a person who
   reads it, once a week at most; with nobody who reads it, it is held for Health.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody

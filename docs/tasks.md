@@ -45,28 +45,28 @@ A side stage such as **Rejected** sits beside a main stage. Automatic moves skip
 without giving a reason. In a side stage, **Send back** returns the task to the last main stage it visited.
 Reopening a task that ended in a side stage returns it there.
 
-### Pipeline and stage notes
-A pipeline and each of its stages can carry notes: what the team learned there, each with why, since when and its
-evidence (a task, a pull request or a run). They sit in the pipeline editor next to each stage's rules, and
-`tico pipeline show` lists them. A bot's first turn after its task enters a pipeline reads that pipeline's notes, and its
-first turn after the task enters a stage reads the stage's, in the turn's own message (never its instructions, so a
-resumed session keeps its cached start). A later turn in the same session does not repeat them; a fresh session, an edit
-to a list, or a compaction during the turn sends them again. When a list the session was given becomes empty (its last
-note retired, or a stage with none), the next turn says so in one line; a session never given notes is told nothing.
-A fallback's side session keeps its own record of the lists it holds, as the primary session does. Side stages carry
-notes too, with no rules.
+### Pipeline and stage Goal
+A pipeline and each of its stages has a **Goal**: what it is for and what the agent should know there, up to 4000
+characters, edited in the pipeline editor. A bot's first turn after its task enters a pipeline reads that pipeline's
+Goal, and its first turn after the task enters a stage reads the stage's, in the turn's own message (never its
+instructions, so a resumed session keeps its cached start). A later turn in the same session does not repeat them; a
+fresh session, an edit to a Goal, or a compaction during the turn sends them again. When a Goal the session was given
+becomes empty (or the task moves to a stage with none), the next turn says so in one line; a session never given one is
+told nothing. A fallback's side session keeps its own record of what it holds, as the primary session does.
 
-To check that a turn got them, read its run (`tico run list <bot>`): `notes_offered` names the lists Tico handed the
-turn (`pipeline`, `stage`), and `notes_sent` what its prompt did with each (`given` in full, `held` because the session
-already had it, `retracted`; a list held, then given back after a compaction during the turn, reads `given`). A goal
-control or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not the
-prompt built around it. `notes_sent` is empty from a runner before this change.
+To check that a turn got them, read its run (`tico run list <bot>`): `notes_offered` names what Tico handed the turn
+(`pipeline`, `stage`), and `notes_sent` what its prompt did with each (`given` in full, `held` because the session
+already had it, `retracted`; held, then given back after a compaction during the turn, reads `given`). A goal control
+or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not
+the prompt built around it.
 
-People who may change the pipeline add, edit and retire notes; an edit or a retire says in one line what changed and
-why, shown under the note. A bot proposes one with `tico pipeline note propose <pipeline> [--stage <stage>] --note ...
---why ... --evidence ...`: it reaches no turn until the pipeline's manager or such a person accepts it, and the proposer
-receives the reason either way. Nobody decides their own proposal. A note may name a guard (`approval_first`), kept with
-the note; no write refuses on it.
+A note is a line for a Goal, with why, since when and its evidence (a task, a pull request or a run). A person who may
+change the pipeline adds one (`tico pipeline note add`) and it is appended to the Goal as a `- ` line at once. A bot
+proposes one with `tico pipeline note propose <pipeline> [--stage <stage>] --note ... --why ... --evidence ...`: the
+pipeline's manager or such a person accepts it, which appends it to the Goal, or declines it, and the proposer receives
+the reason either way. Nobody decides their own proposal. Each note is kept, retired with the line "merged into Goal".
+Notes from before Goals took them were merged the same way on upgrade; a Goal with no room for its notes kept them in
+force, read after the Goal, until someone edits or retires them.
 
 ### Moving a task to another pipeline
 
@@ -278,6 +278,11 @@ manager, the manager owns it or may not read it, it was Late already, a person o
 person cuts), the bot that stalled asks a person who reads it, in its own words, once ("I'm stuck on Build: ... Can you help
 or tell me what to do?"), and Agent Ops asks for it when it cannot run; the question goes when the task moves on. Any change to the task starts the count again. See
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
+
+Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
+rule's tag filter and question in its edit view. A new company or pipeline has none. A company upgraded from a release
+with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet, the decision model asks whether
+the task stalled, it wakes the owner and then the pipeline's manager), editable and removable there.
 
 A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/{id}/try-again`).
 

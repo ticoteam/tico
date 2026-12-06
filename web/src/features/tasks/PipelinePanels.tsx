@@ -36,7 +36,6 @@ import {
   type WatchDraft,
   type WatchEdits,
 } from './MonitorList';
-import { PipelineNotes } from './PipelineNotes';
 import {
   pipelineChanged,
   pipelineSettingsNow,
@@ -55,6 +54,8 @@ const CHANGED = 'task_changed';
 const RULE_CHANGED = 'rule_changed';
 const TOO_LONG = `${RULE_TEXT_MAX} characters at most`;
 const MAX_PREVIEW_WATCH_RULES = 20;
+// The longest Goal a pipeline or a stage keeps, and so the longest an accepted note may grow it to (backend/pipeline_notes.py).
+const GOAL_MAX = 4000;
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const settingsOf = (q: Req) => (q.settings ?? {}) as Req;
@@ -559,9 +560,11 @@ function PipelineEditorPanel({
             <div className="sp-full">
               <Field
                 label="Goal"
+                area
                 value={shown.facts.goal}
-                placeholder="What this pipeline is for"
-                onValueChange={(goal) => fact({ goal: goal.slice(0, 300) })}
+                maxLength={GOAL_MAX}
+                placeholder="What this pipeline is for and what the agent should know."
+                onValueChange={(goal) => fact({ goal: goal.slice(0, GOAL_MAX) })}
                 disabled={locked}
               />
             </div>
@@ -706,7 +709,6 @@ function PipelineEditorPanel({
                 setWatchEdits(next);
               }}
             />
-            <PipelineNotes pipeline={p.id} stage={null} mayChange={mayEdit} />
           </section>
         )}
       </>
@@ -1395,21 +1397,19 @@ function StageEditorPanel({
 
           <section className="sp-blk">
             <header className="sp-blk-h">
-              <h4>Instructions</h4>
+              <h4>Goal</h4>
             </header>
             <Field
-              label="Instructions"
+              label="Goal"
               labelHidden
               area
               value={shown.purpose}
-              maxLength={4000}
-              placeholder="What should be known here. Paragraphs or - bullets."
+              maxLength={GOAL_MAX}
+              placeholder="What this stage is for and what the agent should know."
               disabled={locked}
               onValueChange={(purpose) => change({ purpose })}
             />
           </section>
-
-          <PipelineNotes pipeline={pipeline} stage={stageId} mayChange={mayEdit} />
 
           <MonitorList
             saved={savedStageWatches}

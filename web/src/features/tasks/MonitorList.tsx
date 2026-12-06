@@ -65,9 +65,6 @@ const withTag = (cond: Record<string, unknown>, label: string): Record<string, u
   return next;
 };
 
-const hasExtraCond = (cond: Record<string, unknown>): boolean =>
-  Object.keys(cond).some((k) => k !== 'label' && cond[k] !== undefined && cond[k] !== null && cond[k] !== '');
-
 export function watchDraftFromRule(r: MonitorRule): WatchDraft {
   const timer = r.timer ?? { kind: 'quiet', hours: 2 };
   const cond = r.cond && typeof r.cond === 'object' ? { ...r.cond } : {};
@@ -288,16 +285,11 @@ export function MonitorList({
 
   const hasAny = inherited.length > 0 || rules.length > 0;
 
-  const renderCondition = (rule: WatchDraft) => {
-    if (rule.ask.trim()) return <span className="sp-mc-if">{rule.ask}</span>;
-    if (hasExtraCond(rule.cond)) return <span className="sp-mc-if is-free">Runs when conditions match (free)</span>;
-    return <span className="sp-mc-if is-free">Always runs (free)</span>;
-  };
-
+  // One line a rule ("After 2 h quiet → Wake owner"); its tag filter and question are in its edit view only.
   return (
-    <section className="sp-blk" aria-label="Rules">
+    <section className="sp-blk" aria-label="When stuck">
       <header className="sp-blk-h">
-        <h4>Rules</h4>
+        <h4>When stuck</h4>
         <span className="grow" />
         {canMutate && (
           <button type="button" className="sf-add" onClick={addRule} data-target="rules:add">
@@ -313,41 +305,36 @@ export function MonitorList({
           </p>
         )}
         {!loading && !hasAny && <p className="sf-none">None</p>}
-        {inherited.map(({ rule, source, onJump }) => {
-          const tag = tagOf(rule.cond);
-          return (
-            <div key={`inh:${rule.k}`} className="sp-mc">
-              <div className="sp-mc-main">
-                <div className="sp-mc-top">
-                  <span>{whenLabel(rule)}</span>
-                  {tag && <span className="sp-mc-tag">#{tag}</span>}
-                  <span className="sp-mc-arr" aria-hidden="true">
-                    →
-                  </span>
-                  <span>{doLabel(rule.do, labelOpts)}</span>
-                  {onJump ? (
-                    <button
-                      type="button"
-                      className="sp-mc-src"
-                      title={`Set on ${source}: edit or remove it there`}
-                      onClick={onJump}
-                    >
-                      {source}
-                    </button>
-                  ) : (
-                    <span className="sp-mc-src">{source}</span>
-                  )}
-                </div>
-                {renderCondition(rule)}
-              </div>
-              {onJump && (
-                <span className="sp-mc-tools">
-                  <IconButton icon="edit" label={`Edit in ${source}`} size="sm" quiet onClick={onJump} />
+        {inherited.map(({ rule, source, onJump }) => (
+          <div key={`inh:${rule.k}`} className="sp-mc">
+            <div className="sp-mc-main">
+              <div className="sp-mc-top">
+                <span>{whenLabel(rule)}</span>
+                <span className="sp-mc-arr" aria-hidden="true">
+                  →
                 </span>
-              )}
+                <span>{doLabel(rule.do, labelOpts)}</span>
+                {onJump ? (
+                  <button
+                    type="button"
+                    className="sp-mc-src"
+                    title={`Set on ${source}: edit or remove it there`}
+                    onClick={onJump}
+                  >
+                    {source}
+                  </button>
+                ) : (
+                  <span className="sp-mc-src">{source}</span>
+                )}
+              </div>
             </div>
-          );
-        })}
+            {onJump && (
+              <span className="sp-mc-tools">
+                <IconButton icon="edit" label={`Edit in ${source}`} size="sm" quiet onClick={onJump} />
+              </span>
+            )}
+          </div>
+        ))}
         {rules.map((rule) => {
           const tag = tagOf(rule.cond);
           const rowEditable = canMutate && rule.canEdit;
@@ -457,13 +444,11 @@ export function MonitorList({
               <div className="sp-mc-main">
                 <div className="sp-mc-top">
                   <span>{whenLabel(rule)}</span>
-                  {tag && <span className="sp-mc-tag">#{tag}</span>}
                   <span className="sp-mc-arr" aria-hidden="true">
                     →
                   </span>
                   <span>{doLabel(rule.do, labelOpts)}</span>
                 </div>
-                {renderCondition(rule)}
               </div>
               {rowEditable && (
                 <span className="sp-mc-tools">

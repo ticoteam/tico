@@ -1192,8 +1192,9 @@ def pipeline_note_list(api, args):
 
 @tool(
     "tico_pipeline_note_add",
-    "Add a note in force on a pipeline or one of its stages: the note, why, since when and its evidence. A bot's first "
-    "turn there reads it. People who may change the pipeline; a bot proposes instead (tico_pipeline_note_propose). "
+    "Add a line to a pipeline's or a stage's Goal: the note, why, since when and its evidence. It is appended to the "
+    "Goal at once, which a bot's first turn there reads, and the note is kept, retired as merged into Goal. People who "
+    "may change the pipeline; a bot proposes instead (tico_pipeline_note_propose). "
     'Example: tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers '
     'got two cards" --evidence "#4237"',
     {
@@ -1215,11 +1216,11 @@ def pipeline_note_add(api, args):
 
 @tool(
     "tico_pipeline_note_propose",
-    "Propose a note for a pipeline or one of its stages, when the team keeps repeating a mistake there: the note, why "
+    "Propose a line for a pipeline's or a stage's Goal, when the team keeps repeating a mistake there: the note, why "
     "and the evidence (a task, a pull request or a run), all required. It reaches no turn until the pipeline's manager "
-    "or a person accepts it; you receive their reason. To change or retire a note in force, propose its new wording "
-    'and say which it replaces in why. Example: tico pipeline note propose engineering --note "Big test runs go to '
-    'RunsOn" --why "A local run took the shared machine offline" --evidence "#4232"',
+    "or a person accepts it, which appends it to the Goal; you receive their reason. To change a line already in the "
+    'Goal, propose its new wording and say which it replaces in why. Example: tico pipeline note propose engineering '
+    '--note "Big test runs go to RunsOn" --why "A local run took the shared machine offline" --evidence "#4232"',
     {
         "pipeline": PIPELINE,
         "stage": NOTE_STAGE,
@@ -1277,7 +1278,8 @@ def pipeline_note_retire(api, args):
 
 @tool(
     "tico_pipeline_note_accept",
-    "Accept a proposed note, with a reason the proposer receives: it is in force from the next turn there. The "
+    "Accept a proposed note, with a reason the proposer receives: it is appended to its Goal, read from the next turn "
+    "there, and refused when the Goal has no room (4000 characters). The "
     "pipeline's manager or a person who may change the pipeline, never the proposer. "
     'Example: tico pipeline note accept n_1a2b3c4d -m "Two refusals this week back it"',
     {"note_id": NOTE_ID, "message": NOTE_REASON},

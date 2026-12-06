@@ -252,7 +252,7 @@ afterEach(() => {
 });
 
 describe('Inline Edit stage SidePanel', () => {
-  it('opens inline over TasksPage with v4.2 controls: Skipping, plain Instructions, Rules, and unified Preview', async () => {
+  it('opens inline over TasksPage with v4.2 controls: Skipping, Goal, When stuck, and unified Preview', async () => {
     serve((url, method) => {
       if (url === '/api/v2/pipelines/eng/stages/review/preview' && method === 'POST') {
         return {
@@ -314,19 +314,25 @@ describe('Inline Edit stage SidePanel', () => {
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
 
-    // Plain Instructions textarea with saved stage purpose + stage-level PipelineNotes
-    const instr = (await within(panel).findByRole('textbox', { name: 'Instructions' })) as HTMLTextAreaElement;
+    // The stage's purpose is its Goal; notes are lines of it now, with no section of their own
+    const instr = (await within(panel).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
     expect(instr.value).toBe('Check tests and security');
-    expect(await within(panel).findByText('Verify migrations are reversible')).toBeTruthy();
+    expect(instr.getAttribute('placeholder')).toBe('What this stage is for and what the agent should know.');
 
-    // No Limit or Max snoozes or Goal field on stage
+    // No Limit or Max snoozes on stage
     expect(within(panel).queryByLabelText('Limit')).toBeNull();
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
-    expect(within(panel).queryByLabelText('Goal')).toBeNull();
 
-    // Inherited pipeline rule + stage rule shown
-    expect(await within(panel).findByText('Is the PR waiting on a reviewer?')).toBeTruthy();
-    expect(within(panel).getByText('Has it stalled?')).toBeTruthy();
+    // When stuck: the stage's rule and the inherited pipeline rule, one line each; a rule's question is in its edit view
+    const stuck = within(panel).getByRole('region', { name: 'When stuck' });
+    expect(await within(stuck).findByText('After 4 h quiet')).toBeTruthy();
+    expect(within(stuck).getByText('After 2 h quiet')).toBeTruthy();
+    expect(within(stuck).queryByText('Is the PR waiting on a reviewer?')).toBeNull();
+    expect(within(stuck).queryByText('Has it stalled?')).toBeNull();
+    expect(within(panel).queryByText('Verify migrations are reversible')).toBeNull();
+    fireEvent.click(within(stuck).getByRole('button', { name: 'Edit rule' }));
+    expect((within(stuck).getByRole('textbox', { name: 'Only if' }) as HTMLTextAreaElement).value).toBe('Is the PR waiting on a reviewer?');
+    fireEvent.click(within(stuck).getByRole('button', { name: 'Done' }));
 
     // The exit block names where a task goes as a pill, not in the heading's sentence
     expect(headingTo(panel, 'Move on when…')).toBe('Release');
@@ -409,7 +415,7 @@ describe('Inline Edit stage SidePanel', () => {
     });
     showAt('/tasks/eng?panel=stage:triage');
     const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
-    await within(firstPanel).findByRole('textbox', { name: 'Instructions' });
+    await within(firstPanel).findByRole('textbox', { name: 'Goal' });
     expect(within(firstPanel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
 
     cleanup();
@@ -422,7 +428,7 @@ describe('Inline Edit stage SidePanel', () => {
     expect(headingTo(lastPanel, 'Done when…')).toBeNull();
 
     // Editing an unrelated field on the last stage must NOT silently retire its Skip rule
-    const instr = within(lastPanel).getByRole('textbox', { name: 'Instructions' });
+    const instr = within(lastPanel).getByRole('textbox', { name: 'Goal' });
     fireEvent.change(instr, { target: { value: 'Ship cleanly to users' } });
     fireEvent.click(within(lastPanel).getByRole('button', { name: 'Save' }));
     await waitFor(() => {
@@ -457,10 +463,10 @@ describe('Inline Edit stage SidePanel', () => {
 
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByRole('textbox', { name: 'Instructions' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
 
-    // Edit only Instructions while teammate concurrently added on_enter: { act: 'github.queue' }
-    fireEvent.change(within(panel).getByRole('textbox', { name: 'Instructions' }), { target: { value: 'Check tests thoroughly' } });
+    // Edit only the Goal while teammate concurrently added on_enter: { act: 'github.queue' }
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Goal' }), { target: { value: 'Check tests thoroughly' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
 
     expect(await within(panel).findByRole('button', { name: 'Save mine' })).toBeTruthy();
@@ -482,11 +488,11 @@ describe('Inline Edit stage SidePanel', () => {
     cleanup();
     showAt('/tasks/eng?panel=stage:review');
     const panel2 = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const instr2 = (await within(panel2).findByRole('textbox', { name: 'Instructions' })) as HTMLTextAreaElement;
+    const instr2 = (await within(panel2).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
     fireEvent.change(instr2, { target: { value: 'Will be discarded' } });
     fireEvent.click(within(panel2).getByRole('button', { name: 'Save' }));
     fireEvent.click(await within(panel2).findByRole('button', { name: 'Load theirs' }));
-    await waitFor(() => expect((within(panel2).getByRole('textbox', { name: 'Instructions' }) as HTMLTextAreaElement).value).toBe('Check tests and security'));
+    await waitFor(() => expect((within(panel2).getByRole('textbox', { name: 'Goal' }) as HTMLTextAreaElement).value).toBe('Check tests and security'));
   });
 
   it('recovers from 409 rule_changed by refetching stage rules and keeping the user’s skip draft', async () => {
@@ -563,7 +569,7 @@ describe('Inline Edit stage SidePanel', () => {
 
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByRole('textbox', { name: 'Instructions' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'More, stage' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete stage' }));
@@ -602,10 +608,10 @@ describe('Inline Edit stage SidePanel', () => {
 
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByText('Is the PR waiting on a reviewer?');
+    await within(panel).findByText('After 4 h quiet');
 
-    // Edit stage Instructions AND add 2 watch rules
-    fireEvent.change(within(panel).getByRole('textbox', { name: 'Instructions' }), { target: { value: 'Updated once' } });
+    // Edit the stage's Goal AND add 2 watch rules
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Goal' }), { target: { value: 'Updated once' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Add' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Rule one?' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
@@ -704,15 +710,18 @@ describe('Inline Edit stage SidePanel', () => {
 
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const instr = await within(panel).findByRole('textbox', { name: 'Instructions' });
+    const instr = await within(panel).findByRole('textbox', { name: 'Goal' });
 
-    // Edit Instructions BEFORE monitors finish loading
+    // Edit the Goal BEFORE monitors finish loading
     fireEvent.change(instr, { target: { value: 'Edited early' } });
     releaseMonitors();
 
-    // Once loaded, both rules show; m_ro has no Edit/Remove buttons
-    expect(await within(panel).findByText('Still stuck?')).toBeTruthy();
-    expect(within(panel).getByText('Check SLA')).toBeTruthy();
+    // Once loaded, both rules show as one line each, their questions and tag filter only in the edit view; m_ro has no
+    // Edit/Remove buttons
+    expect(await within(panel).findByText('After 6 h quiet')).toBeTruthy();
+    expect(within(panel).getByText('After 24 h in stage')).toBeTruthy();
+    expect(within(panel).queryByText('Still stuck?')).toBeNull();
+    expect(within(panel).queryByText('#urgent')).toBeNull();
     expect(within(panel).getAllByRole('button', { name: 'Edit rule' })).toHaveLength(1);
     expect(within(panel).getAllByRole('button', { name: 'Remove rule' })).toHaveLength(1);
 
@@ -763,16 +772,11 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     const router = showAt('/tasks/eng?panel=pipeline');
     const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
 
-    // PipelineNotes renders active + proposed notes with Accept / Decline
-    expect(await within(panel).findByText('Check billing twice')).toBeTruthy();
-    expect(within(panel).getByText('Flag PCI diffs')).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Accept' }));
-    const noteForm = panel.querySelector('[aria-label="Change note"]') as HTMLElement;
-    fireEvent.change(within(noteForm).getByRole('textbox', { name: /Reason/i }), { target: { value: 'Good catch' } });
-    fireEvent.click(within(noteForm).getByRole('button', { name: 'Save' }));
-    await waitFor(() => {
-      expect(sent.some((r) => r.url === '/api/v2/pipeline-notes/n2/accept' && r.method === 'POST')).toBe(true);
-    });
+    // The pipeline's Goal is a multi-line box; its notes are lines of it, with no Notes section
+    const pipeGoal = (await within(panel).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
+    expect(pipeGoal.tagName).toBe('TEXTAREA');
+    expect(pipeGoal.value).toBe('Ship reviewed work');
+    expect(within(panel).queryByText('Check billing twice')).toBeNull();
 
     // No Max snoozes fields
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
