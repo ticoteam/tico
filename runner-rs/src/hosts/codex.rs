@@ -37,6 +37,9 @@ use crate::turn_sweep::{self, MARK_ENV};
 use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
+/// Codex silently truncates an additionalContext value over 1,000 tokens, counted as UTF-8 bytes / 4 (T3 Code,
+/// CodexDeveloperInstructions.ts).
+pub(crate) const CONTEXT_VALUE_MAX_BYTES: usize = 4_000;
 const START_TIMEOUT: u64 = 60;
 /// The app server, unloading a thread as soon as it has no subscriber rather than after its default delay (T3 Code's
 /// codexLaunchArgs.ts): Tico runs one thread per process, so nothing else is ever waiting to resume it there.
@@ -400,6 +403,12 @@ struct Shared {
     /// Model output ends it; one still going `RETRY_BUDGET` after its first notice fails the turn (`retry_stalled`).
     retrying: Mutex<HashMap<String, Retrying>>,
     retry_runs: AtomicI64,
+    /// This app server keeps turn/start's additionalContext through a compaction (Codex 0.171 on, read from
+    /// `initialize`'s userAgent), so it is given the standing lines there (`instructions`).
+    keeps_context: AtomicBool,
+    /// Each thread's standing lines as additionalContext entries (`instructions`), sent with each of its turns: Codex
+    /// adds an entry again only when its value changed.
+    context: Mutex<HashMap<String, Map<String, Value>>>,
 }
 
 /// A run of retry notices on one turn: which run it is, its thread, and the last notice's error and text, read as
@@ -476,6 +485,8 @@ impl CodexHost {
             turn_fields: Mutex::default(),
             retrying: Mutex::new(HashMap::new()),
             retry_runs: AtomicI64::new(0),
+            keeps_context: AtomicBool::new(false),
+            context: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -1079,6 +1090,10 @@ impl CodexHost {
             let _ = self.stop_and_reap().await;
             return Err(failed(refused));
         }
+        self.0.keeps_context.store(
+            keeps_context(&text_of(&init["userAgent"])),
+            Ordering::SeqCst,
+        );
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
@@ -2359,6 +2374,23 @@ impl CodexHost {
             .to_string())
     }
 
+    /// Gives `thread_id`'s turns `lines`, the prompt's standing lines, in turn/start's additionalContext, as T3 Code
+    /// gives Codex its instructions: there Codex keeps them through a compaction, where the turn's text lives on only
+    /// in its summary. False, and the thread's earlier ones dropped, on a Codex that does not keep them (older than 0.171, or one that does
+    /// not say), or with no lines: the turn's text carries them then.
+    pub fn instructions(&self, thread_id: &str, lines: &[String]) -> bool {
+        if lines.is_empty() || !self.0.keeps_context.load(Ordering::SeqCst) {
+            self.0.context.lock().unwrap().remove(thread_id);
+            return false;
+        }
+        self.0
+            .context
+            .lock()
+            .unwrap()
+            .insert(thread_id.into(), additional_context(&lines.join("\n\n")));
+        true
+    }
+
     /// A thread this host started a turn on (`turn/started`); None before.
     pub fn confirmed(&self, thread_id: &str) -> Option<String> {
         self.0
@@ -2405,6 +2437,17 @@ impl CodexHost {
             }
             params["model"] = json!(model);
             params["collaborationMode"] = json!({"mode": "default", "settings": mode});
+        }
+        // Only while this app server keeps them: one started again may be an older Codex.
+        if let Some(context) = self
+            .0
+            .context
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .filter(|_| self.0.keeps_context.load(Ordering::SeqCst))
+        {
+            params["additionalContext"] = Value::Object(context.clone());
         }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
         let turn = res["turn"]["id"]
@@ -2822,6 +2865,57 @@ impl Drop for Kept {
             }
         }
     }
+}
+
+/// Whether the Codex an `initialize` userAgent names ("tico-keeper/0.172.0 (Ubuntu ...)") keeps additionalContext in
+/// a compacted history: 0.171 on, as T3 Code reads it (CodexAdapterV2.ts). One that names no version does not.
+fn keeps_context(user_agent: &str) -> bool {
+    let version = user_agent
+        .split_once('/')
+        .and_then(|(_, v)| v.split_whitespace().next())
+        .unwrap_or_default();
+    let mut parts = version.split(['.', '-']).map(|p| p.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => major > 0 || minor >= 171,
+        _ => false,
+    }
+}
+
+/// `text` as additionalContext entries of kind application, each at most CONTEXT_VALUE_MAX_BYTES, cut after a blank
+/// line where one fits, else after a line, else at a character; together they are `text` exactly. Keys are numbered,
+/// since Codex gives the entries in key order.
+fn additional_context(text: &str) -> Map<String, Value> {
+    let mut pieces = vec![];
+    let mut rest = text;
+    while rest.len() > CONTEXT_VALUE_MAX_BYTES {
+        let mut at = CONTEXT_VALUE_MAX_BYTES;
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        let window = &rest[..at];
+        let cut = window
+            .rfind("\n\n")
+            .map(|i| i + 2)
+            .or_else(|| window.rfind('\n').map(|i| i + 1))
+            .filter(|&i| i > 0)
+            .unwrap_or(at);
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    let width = pieces.len().to_string().len().max(2);
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            (
+                format!("tico_instructions_{:0width$}", i + 1),
+                json!({"kind": "application", "value": value}),
+            )
+        })
+        .collect()
 }
 
 const DECLINED: &str = "Tico runs this bot unattended, so no one can approve this request.";
@@ -4524,7 +4618,8 @@ for line in sys.stdin:
     /// turn ends at once. A turn's `ERR:` text goes to its stderr first; `CLOSE` closes its output and `DIE` ends it,
     /// with no answer. `BUSY<n>` and the n-1 turns after it end on a busy model, as Codex does when it will not retry,
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
-    /// `FAKE_CALLS`.
+    /// `FAKE_CALLS`; `initialize` answers with `FAKE_UA` as its userAgent when set
+    /// (`@<file>`: that file's text, read at each start).
     const FAKE_KEPT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
@@ -4547,7 +4642,11 @@ for line in sys.stdin:
         continue
     if method == "turn/start" and text == "DIE":
         os._exit(1)
-    if method == "thread/start":
+    if method == "initialize":
+        ua = os.environ.get("FAKE_UA", "")
+        ua = open(ua[1:]).read() if ua.startswith("@") else ua
+        say({"id": i, "result": {"userAgent": ua} if ua else {}})
+    elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-1"}}})
     elif method == "turn/start":
         n += 1
@@ -4980,6 +5079,103 @@ for line in sys.stdin:
         ended(&host, "turn-goal").await;
         keeper.prune_at(std::time::Instant::now(), true).await;
         drop(host);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The standing lines a Codex that keeps additionalContext through a compaction (0.171 on) is given go in turn/start's
+    /// additionalContext, as T3 Code sends its instructions: entries of kind application, in key order, each at most
+    /// 4,000 bytes (Codex silently cuts longer values), together the lines exactly. An older Codex, or one that does not
+    /// say its version, is given none there: its turn's text keeps them.
+    #[tokio::test]
+    async fn standing_lines_go_to_codex_as_additional_context_in_entries_it_does_not_cut() {
+        let long = "é".repeat(2500) + "\n" + &"rule ".repeat(1500);
+        let lines = vec!["You are ops, an AI teammate at Acme.".to_string(), long];
+        for (ua, takes) in [
+            (
+                "tico-keeper/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (tico-keeper; 0.1)",
+                true,
+            ),
+            ("tico-keeper/1.0.0", true),
+            ("tico-keeper/0.170.2 (Mac OS 15.1.0; arm64)", false),
+            ("", false),
+        ] {
+            let (dir, mut env) = kept_rig("codex-context");
+            env.insert("FAKE_UA".into(), ua.into());
+            let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+            host.start().await.unwrap();
+            let th = host
+                .start_thread("ops", &Settings::default())
+                .await
+                .unwrap();
+            assert_eq!(host.instructions(&th, &lines), takes, "{ua}");
+            let turn = host.start_turn(&th, "Question", None).await.unwrap();
+            ended(&host, &turn).await;
+            let start = calls(&dir)
+                .into_iter()
+                .find(|c| c["method"] == "turn/start")
+                .unwrap();
+            let params = &start["params"];
+            assert_eq!(params["input"][0]["text"], "Question");
+            if !takes {
+                assert!(params.get("additionalContext").is_none(), "{ua}: {params}");
+            } else {
+                let context = params["additionalContext"].as_object().unwrap();
+                let keys: Vec<&String> = context.keys().collect();
+                let mut sorted = keys.clone();
+                sorted.sort();
+                assert_eq!(keys, sorted);
+                assert!(context.len() >= 3, "{}", context.len());
+                assert!(
+                    keys.iter().all(|k| k.starts_with("tico_instructions_")),
+                    "{keys:?}"
+                );
+                assert!(context.values().all(|e| e["kind"] == "application"
+                    && e["value"].as_str().unwrap().len() <= CONTEXT_VALUE_MAX_BYTES));
+                let joined: String = context
+                    .values()
+                    .map(|e| e["value"].as_str().unwrap())
+                    .collect();
+                assert_eq!(joined, lines.join("\n\n"));
+            }
+            host.stop().await;
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// A host whose app server is started again and now reports a Codex that does not keep additionalContext sends
+    /// none, even for a thread it gave instructions before; so does a thread whose instructions a later turn declined.
+    #[tokio::test]
+    async fn cached_instructions_go_only_to_a_codex_that_takes_them_now() {
+        let (dir, mut env) = kept_rig("codex-context-again");
+        let ua = dir.join("ua");
+        std::fs::write(&ua, "tico-keeper/0.172.0 (Linux)").unwrap();
+        env.insert("FAKE_UA".into(), format!("@{}", ua.display()));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &Settings::default())
+            .await
+            .unwrap();
+        let lines = vec!["You are ops.".to_string()];
+        assert!(host.instructions(&th, &lines));
+        ended(&host, &host.start_turn(&th, "One", None).await.unwrap()).await;
+        assert!(
+            !host.instructions(&th, &[]),
+            "a turn with no standing lines declines"
+        );
+        ended(&host, &host.start_turn(&th, "Two", None).await.unwrap()).await;
+        assert!(host.instructions(&th, &lines));
+        host.stop().await;
+        std::fs::write(&ua, "tico-keeper/0.170.0 (Linux)").unwrap();
+        host.start().await.unwrap();
+        ended(&host, &host.start_turn(&th, "Three", None).await.unwrap()).await;
+        let sent: Vec<bool> = calls(&dir)
+            .iter()
+            .filter(|c| c["method"] == "turn/start")
+            .map(|c| c["params"].get("additionalContext").is_some())
+            .collect();
+        assert_eq!(sent, [true, false, false]);
+        host.stop().await;
         std::fs::remove_dir_all(dir).ok();
     }
 

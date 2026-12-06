@@ -4302,7 +4302,8 @@ async fn compact_first_compacts_the_resumed_pi_session_and_then_runs_the_turn_on
 }
 
 /// A Codex app server stand-in, controlled by `mode.json` in its directory (`resume`: ok | missing | refuse |
-/// refuse_once; `compact`: ok | fail; `turn`: ok | die | exit (once it has said the turn completed); `refresh`:
+/// refuse_once; `compact`: ok | fail; `turn`: ok | die | exit (once it has said the turn completed); `ua`: the
+/// userAgent `initialize` answers with; `refresh`:
 /// what a turn writes to its home's auth.json, as Codex does when it refreshes a ChatGPT login), logging each call
 /// to `calls.jsonl` with its pid, and with each turn the token its token file holds then (crate::warm).
 const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
@@ -4332,7 +4333,9 @@ for line in sys.stdin:
     with open(os.path.join(D, "calls.jsonl"), "a") as f:
         f.write(json.dumps({"method": method, "params": params, "pid": os.getpid(), "token": token()}) + "\n")
     i = msg["id"]
-    if method == "thread/start":
+    if method == "initialize":
+        say({"id": i, "result": {"userAgent": m["ua"]} if m.get("ua") else {}})
+    elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-%d" % count("threads")}}})
     elif method == "thread/resume":
         how = m.get("resume", "ok")
@@ -4563,6 +4566,49 @@ impl CodexRig {
     }
 }
 
+/// A Codex turn's standing lines (who the bot is, the team's strategy, how it works in Tico) go in turn/start's
+/// additionalContext, which Codex 0.171 on keeps through a compaction, so a long run that auto-compacts still holds
+/// them; the turn's text keeps the rest. A Codex older than that is sent them in the text, as before.
+#[tokio::test]
+async fn a_codex_turn_sends_its_standing_lines_as_additional_context() {
+    let rig = CodexRig::new().await;
+    let done = rig
+        .turn(
+            0,
+            json!({"ua": "tico-keeper/0.172.0 (Ubuntu 24.4.0; x86_64)"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    let start = &rig.turns()[0]["params"];
+    let context: String = start["additionalContext"]
+        .as_object()
+        .expect("additionalContext")
+        .values()
+        .map(|e| text_of(&e["value"]))
+        .collect();
+    assert!(context.contains("an AI teammate at"), "{context}");
+    let text = rig.prompt(0);
+    assert!(
+        !text.contains("an AI teammate at") && text.contains("Question 0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Watch the Acme release"),
+        "the task stays in the text: {text}"
+    );
+
+    let done = rig
+        .turn(
+            1,
+            json!({"ua": "tico-keeper/0.170.0 (Ubuntu 24.4.0; x86_64)"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    assert!(rig.turns()[1]["params"].get("additionalContext").is_none());
+    assert!(rig.prompt(1).contains("an AI teammate at"));
+}
 /// The thread's next message is the next turn in the app-server its last one left running: no new process and no
 /// thread/resume, each turn lent its own token, which is blank between them. Two idle minutes end it, and the turn
 /// after resumes the thread in a new one.
