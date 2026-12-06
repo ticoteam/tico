@@ -620,3 +620,76 @@ def test_a_stored_outside_editions_who_is_retired_alone_and_dropped_beside_teamm
     assert [v["after"]["version"] for v in seen] == [2, 1]
     assert (seen[0]["actor"], seen[0]["after"]["status"]) == (H.TICO_ACTOR, "retired")
     assert seen[0]["before"]["who"]["outside_editions"] is True and "outside_editions" not in seen[0]["after"]["who"]
+
+
+def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pairs(api):
+    from backend import task_caps
+
+    org(api)
+    budget = get(api, "bots/ops/budget")
+    post(api, "bots/ops/budget", {"turns_per_hour": 42, "expected_revision": budget["revision"]})
+    with api.app.state.store.transaction() as c:
+        # Confirm set_bot wrote only limit_overrides, not bot_settings.
+        row = c.execute("SELECT turns_per_hour FROM bot_settings WHERE bot_id='ops'").fetchone()
+        assert row is None or row["turns_per_hour"] is None
+        # Put ops under finance (which reports to ana) so both ana and finance are managers above ops.
+        c.execute("UPDATE bot_config SET reports_to='finance' WHERE bot='ops'")
+        # Task block (per_day=0) writes reach_lines.task_blocked=1 and removes any task_caps row.
+        task_caps.apply(c, "human:ana", "bot:ops", "human:ana", 0)
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 5)
+        assert c.execute("SELECT 1 FROM task_caps WHERE sender='bot:ops' AND receiver='human:ana'").fetchone() is None
+
+    body = get(api, "rules?mine=true&bot=ops", token="ops-test")
+    by_text = {item["text"]: item for item in body["settings"]}
+    assert "Up to 42 turns per hour" in by_text
+    assert by_text["Up to 42 turns per hour"]["source"] == "turn_budgets"
+    assert by_text["Up to 42 turns per hour"]["edit"]["href"] == "/limits?scope=bot:ops"
+    assert "Team default: 2500 turns per day" in by_text
+    assert by_text["Team default: 2500 turns per day"]["edit"]["href"] == "/limits"
+
+    blocked_sentences = [
+        item
+        for item in body["settings"]
+        if item["source"] == "task_caps" and item["text"].startswith("Can't send tasks to ")
+    ]
+    assert len(blocked_sentences) == 1 and "Ana" in blocked_sentences[0]["text"], body["settings"]
+    assert blocked_sentences[0]["edit"]["href"] == "/limits?scope=bot:ops"
+
+    positive_sentences = [
+        item
+        for item in body["settings"]
+        if item["source"] == "task_caps" and item["text"].startswith("Up to 5 tasks a day to ")
+    ]
+    assert len(positive_sentences) == 1
+    assert positive_sentences[0]["edit"]["href"] == "/limits?scope=bot:ops"
+
+    # The edit destination (/limits?scope=bot:ops) includes both the blocked pair (per_day=0) and positive cap.
+    cat = get(api, "limits?scope=bot:ops")
+    tc_row = next(r for r in cat["pace"]["rows"] if r["id"] == "task_caps")
+    pairs_by_rcv = {p["receiver"]: p for p in tc_row["pairs"]}
+    assert pairs_by_rcv["human:ana"]["per_day"] == 0 and pairs_by_rcv["human:ana"]["can_edit"] is True
+    assert pairs_by_rcv["bot:finance"]["per_day"] == 5
+
+    # Visibility & reparenting: hiding finance from cara prevents disclosing finance in Rules and /limits.
+    _access(api, "finance", False, ["ana"])
+    cara_rules = get(api, "bots/ops/rules", token="cara-test")
+    assert not any("finance" in s["text"].lower() for s in cara_rules["settings"]), cara_rules["settings"]
+    cara_cat = get(api, "limits?scope=bot:ops", token="cara-test")
+    cara_tc = next(r for r in cara_cat["pace"]["rows"] if r["id"] == "task_caps")
+    assert "bot:finance" not in {p["receiver"] for p in cara_tc["pairs"]}
+
+    # Reparenting ops directly to ana prunes stale caps/blocks targeting former manager finance.
+    with api.app.state.store.transaction() as c:
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 0)
+        assert c.execute(
+            "SELECT 1 FROM reach_lines WHERE sender_id='bot:ops' AND receiver_id='bot:finance' AND task_blocked=1"
+        ).fetchone()
+    ops_rev = get(api, "bots/ops/budget")["revision"]
+    post(api, "bots/ops/definition", {"reports_to": None, "expected_revision": ops_rev})
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute(
+                "SELECT 1 FROM reach_lines WHERE sender_id='bot:ops' AND receiver_id='bot:finance' AND task_blocked=1"
+            ).fetchone()
+            is None
+        )

@@ -1602,6 +1602,9 @@ class Store:
                     # A first import's agents are new agents: New agents get, unless the registry names their access.
                     declared.update(NEW_BOT_ACCESS[new_bot_default(c)])
                 BS.write(c, slug, declared)
+                from . import turn_budgets
+
+                turn_budgets.seed_declared(c, slug, declared)
             # A Librarian the roster brings gets its market routines now, not at the next start, when a goals file was
             # read, as before M-1 (initialize registered Market before any import).
             if self.seed_goals(c) is not None:

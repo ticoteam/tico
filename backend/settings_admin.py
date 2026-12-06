@@ -1269,6 +1269,10 @@ class SettingsAdmin:
         from . import groups
 
         groups.leads_follow(c, "bot:" + bot)  # a new manager can take a bot out of the group it leads
+        if (values.get("reports_to") or None) != (before.get("reports_to") or None):
+            from . import task_caps
+
+            task_caps.prune_stale(c)
         after = self.definition(c, bot)
         if report:
             self.record(c, who.actor, bot, "identity", self.identity_of(before), self.identity_of(after))
@@ -1351,7 +1355,7 @@ class SettingsAdmin:
         if field == "turn_budget":
             from . import turn_budgets
 
-            return turn_budgets.own_for_bot(c, bot, _json(config["config"], {}) or {})
+            return turn_budgets.own_for_bot(c, bot)
         raise ValueError(field)
 
     def record(self, c, actor, bot, field, before, after, transition_id=None):
@@ -2458,6 +2462,9 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     loaded = P.load(roster or {"people": H.humans(c)})
     for slug in entries:
         c.execute("UPDATE bot_config SET team=? WHERE bot=?", (P.team_of(slug, entries, loaded), slug))
+    from . import task_caps
+
+    task_caps.prune_stale(c)
     from . import org_hooks
 
     org_hooks.changed(c)  # an archived bot leaves the org chart and its reports move (spec 7.5)

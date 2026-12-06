@@ -41,9 +41,9 @@ export const Route = createFileRoute('/company/usage')({
       replace: true,
     });
   },
-  loaderDeps: ({ search }) => ({ view: search.view, range: search.range, by: search.by }),
+  loaderDeps: ({ search }) => ({ range: search.range, by: search.by }),
   loader: ({ deps, cause, context: { queryClient } }) => {
-    if (cause === 'stay' && deps.view !== 'limits') return;
+    if (cause === 'stay') return;
     return loadUsage(queryClient, deps);
   },
   component: UsageRoute,

@@ -51,7 +51,6 @@ from . import teammate_access as TA
 from .models import Contract
 from .entities import store as ES
 from .store import Problem
-from . import bot_settings as BS
 from .api_contract import api_v2
 from . import api_routing
 from .deps import Injected
@@ -903,7 +902,7 @@ def _join(words):
     return ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def settings_for(c, bot, ctx=None):
+def settings_for(c, bot, ctx=None, *, auth=None, who=None):
     """The bot's settings as sentences, read from the modules that hold them. Each is {text, source, edit}; `edit` names
     the page and anchor where the setting is changed, or is null when no one changes it in the product."""
     from . import hubdb as HD
@@ -946,6 +945,9 @@ def settings_for(c, bot, ctx=None):
         }
     )
 
+    bot_limits_edit = {"page": "limits", "href": f"/limits?scope=bot:{bot}", "path": "/api/v2/limits"}
+    company_limits_edit = {"page": "limits", "href": "/limits", "path": "/api/v2/limits"}
+
     default = usage_limits.company(c)
     limits, source = usage_limits.effective(c, bot, default)
     for key, value in limits.items():
@@ -957,7 +959,7 @@ def settings_for(c, bot, ctx=None):
                 {
                     "text": f"Spends up to ${value:g} a {PERIOD_WORDS[period]}",
                     "source": "usage_limits",
-                    "edit": {"page": "bot", "anchor": "spend", "path": f"/api/v2/usage/limits/{bot}"},
+                    "edit": bot_limits_edit,
                 }
             )
         elif source.get(period) == "company":
@@ -965,15 +967,17 @@ def settings_for(c, bot, ctx=None):
                 {
                     "text": f"Follows the company limit: up to ${value:g} a {PERIOD_WORDS[period]}",
                     "source": "usage_limits",
-                    "edit": {"page": "strategy", "anchor": "budget", "path": "/api/v2/usage/limits"},
+                    "edit": company_limits_edit,
                 }
             )
     found = usage_limits.pools(c, default)
     for scope in usage_limits.scopes_of(c, bot, default):
         caps = found[scope]
         label = usage_limits.label(c, scope, default)
-        path = "/api/v2/usage/pools/" + (
-            "company" if scope == usage_limits.COMPANY else "groups/" + scope.split(":", 1)[1]
+        pool_edit = (
+            company_limits_edit
+            if scope == usage_limits.COMPANY
+            else {"page": "limits", "href": f"/limits?scope=team:{scope.split(':', 1)[1]}", "path": "/api/v2/limits"}
         )
         for key in usage_limits.KEYS:
             if caps.get(key):
@@ -981,41 +985,41 @@ def settings_for(c, bot, ctx=None):
                     {
                         "text": f"Spends up to ${caps[key]:g} a {PERIOD_WORDS[key[:-4]]} across {label}",
                         "source": "usage_limits",
-                        "edit": {"page": "strategy", "anchor": "budget", "path": path},
+                        "edit": pool_edit,
                     }
                 )
 
-    config = BS.one(c, bot)
-    declared = turn_budgets._declared(config["config"] if config else None)
-    own = turn_budgets.own(declared)
-    shared = turn_budgets.limits(c, declared)
+    own = turn_budgets.own_for_bot(c, bot)
+    shared = turn_budgets.limits(c, bot)
     for key, word in WINDOW_WORDS:
         if not shared[key]:
             continue
         if own[key] is not None:
             text = f"Up to {shared[key]} turns per {word}"
+            tb_edit = bot_limits_edit
         else:
             text = f"Team default: {shared[key]} turns per {word}"
-        out.append({"text": text, "source": "turn_budgets", "edit": {"page": "bot", "anchor": "turns"}})
+            tb_edit = company_limits_edit
+        out.append({"text": text, "source": "turn_budgets", "edit": tb_edit})
 
-    caps = c.execute(
-        "SELECT receiver, per_day FROM task_caps WHERE sender=? ORDER BY receiver LIMIT ?",
-        ("bot:" + bot, SETTINGS_TASK_CAPS),
-    ).fetchall()
-    for cap in caps:
-        kind, _, ident = cap["receiver"].partition(":")
+    all_caps = [
+        (receiver, per_day)
+        for receiver, per_day in task_caps.for_sender(c, "bot:" + bot)
+        if not (
+            auth is not None
+            and who is not None
+            and receiver.startswith("bot:")
+            and not auth.visible_bot(c, who, receiver.partition(":")[2])
+        )
+    ]
+    for receiver, per_day in all_caps[:SETTINGS_TASK_CAPS]:
+        kind, _, ident = receiver.partition(":")
         who_name = _person_name(ctx, ident) if kind == "human" else ctx["bots"].get(ident, ident)
-        text = (
-            f"Can't send tasks to {who_name}"
-            if cap["per_day"] == 0
-            else f"Up to {cap['per_day']} tasks a day to {who_name}"
-        )
-        out.append({"text": text, "source": "task_caps", "edit": {"page": "bot", "anchor": "tasks"}})
-    more = c.execute("SELECT count(*) FROM task_caps WHERE sender=?", ("bot:" + bot,)).fetchone()[0] - len(caps)
+        text = f"Can't send tasks to {who_name}" if per_day == 0 else f"Up to {per_day} tasks a day to {who_name}"
+        out.append({"text": text, "source": "task_caps", "edit": bot_limits_edit})
+    more = len(all_caps) - SETTINGS_TASK_CAPS
     if more > 0:
-        out.append(
-            {"text": f"{more} more task limits", "source": "task_caps", "edit": {"page": "bot", "anchor": "tasks"}}
-        )
+        out.append({"text": f"{more} more task limits", "source": "task_caps", "edit": bot_limits_edit})
 
     from . import ci_runs
 
@@ -2090,7 +2094,7 @@ def _list_rules(c, auth, who, args):
     out = {"rules": page, "next_cursor": nxt}
     if args.get("mine"):
         out["bot"] = bot
-        out["settings"] = settings_for(c, bot, ctx)
+        out["settings"] = settings_for(c, bot, ctx, auth=auth, who=who)
     return out
 
 
@@ -2118,7 +2122,7 @@ def bot_rules(c, auth, who, bot, cursors=None, limit=BOT_LIST_MAX):
     ctx = _ctx(c)
     rows = applies_to(c, bot, _active(c), ctx)
     cursors = cursors or {}
-    out = {"bot": bot, "settings": settings_for(c, bot, ctx)}
+    out = {"bot": bot, "settings": settings_for(c, bot, ctx, auth=auth, who=who)}
     for kind in KINDS:
         part = [r for r in rows if r["kind"] == kind]
         page, nxt = _page(part, cursors.get(kind), limit, _renderer(c, auth, who, ctx))

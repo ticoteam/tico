@@ -234,6 +234,42 @@ def current(c, sender, receiver):
     return 0 if _blocked_line(c, sender, receiver) else None
 
 
+def for_sender(c, sender):
+    """Active task caps and task blocks for `sender`, sorted as `(receiver, per_day)` (matching `_listing`)."""
+    by_receiver = {
+        row["receiver"]: int(row["per_day"])
+        for row in c.execute("SELECT receiver, per_day FROM task_caps WHERE sender=?", (sender,))
+    }
+    managers = None
+    for row in c.execute("SELECT receiver_id FROM reach_lines WHERE sender_id=? AND task_blocked=1", (sender,)):
+        receiver = row["receiver_id"]
+        if receiver in by_receiver or not receiver.startswith(("bot:", "human:")):
+            continue
+        if managers is None:
+            managers = set(above(c, sender))
+        if receiver in managers:
+            by_receiver[receiver] = 0
+    return sorted(by_receiver.items())
+
+
+def all_pairs(c):
+    """All active task caps and task blocks, sorted as `(sender, receiver, per_day)` (matching `_listing`)."""
+    by_pair = {
+        (row["sender"], row["receiver"]): int(row["per_day"])
+        for row in c.execute("SELECT sender, receiver, per_day FROM task_caps")
+    }
+    above_cache = {}
+    for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1"):
+        snd, rcv = row["sender_id"], row["receiver_id"]
+        if (snd, rcv) in by_pair or not (snd.startswith(("bot:", "human:")) and rcv.startswith(("bot:", "human:"))):
+            continue
+        if snd not in above_cache:
+            above_cache[snd] = set(above(c, snd))
+        if rcv in above_cache[snd]:
+            by_pair[(snd, rcv)] = 0
+    return sorted((snd, rcv, per_day) for (snd, rcv), per_day in by_pair.items())
+
+
 def _cap(sender, receiver, per_day):
     return {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day}
 
@@ -330,6 +366,30 @@ def apply_approved(c, actor_, rid, change):
     if receiver not in above(c, sender):
         raise Problem("validation", "The receiver is no longer a manager above the sender", 422)
     apply(c, actor_, sender, receiver, change.per_day, via=f"approval:{rid}")
+
+
+def prune_stale(c):
+    """Drop caps, task blocks, and pending cap proposals whose receiver is no longer a manager above the sender."""
+    from . import proposals, task_asks
+
+    above_cache = {}
+
+    def _managers(sender):
+        if sender not in above_cache:
+            above_cache[sender] = set(above(c, sender))
+        return above_cache[sender]
+
+    for row in c.execute("SELECT sender, receiver FROM task_caps").fetchall():
+        if row["receiver"] not in _managers(row["sender"]):
+            apply(c, H.TICO_ACTOR, row["sender"], row["receiver"], None, via="reparent")
+    for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1").fetchall():
+        snd, rcv = row["sender_id"], row["receiver_id"]
+        if snd.startswith(("bot:", "human:")) and rcv.startswith(("bot:", "human:")) and rcv not in _managers(snd):
+            apply(c, H.TICO_ACTOR, snd, rcv, None, via="reparent")
+    for found, change in proposals.waiting(c, "task_cap"):
+        snd, rcv = actor(change.get("sender")), actor(change.get("receiver"))
+        if snd and rcv and rcv not in _managers(snd):
+            task_asks.withdraw(c, found["requirement_id"], "A teammate in it moved in the org chart.")
 
 
 def forget(c, teammate):

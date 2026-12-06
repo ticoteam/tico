@@ -103,6 +103,29 @@ function catalogFixture(overrides: Partial<LimitsCatalog> = {}): LimitsCatalog {
             { window: 'hr', label: 'Hour', ceiling: 8, default_ceiling: 8, origin: 'default', revision: 0 },
           ],
         },
+        {
+          id: 'task_caps',
+          enforcer_id: 'task_caps',
+          title: 'Tasks sent to a manager',
+          subtitle: 'Per sender-to-manager pair',
+          summary: '1 pair cap',
+          window_label: 'Team-local day',
+          behavior: 'says_no',
+          behavior_label: 'says no',
+          can_edit: true,
+          target: 'task_cap',
+          pairs: [
+            {
+              sender: 'bot:ada',
+              sender_name: 'Ada',
+              receiver: 'human:ana',
+              receiver_name: 'Ana',
+              per_day: 0,
+              used_today: 0,
+              can_edit: true,
+            },
+          ],
+        },
       ],
     },
     safety: {
@@ -188,6 +211,7 @@ describe('LimitsPage', () => {
     expect(screen.getByText('Ops paused by a Finance budget')).toBeTruthy();
     expect(screen.getByText('AI runs, each agent by default')).toBeTruthy();
     expect(screen.getByText('Automatic task runs')).toBeTruthy();
+    expect(screen.getByText(/— Blocked/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/limits/release') && s.method === 'POST')).toBe(true));

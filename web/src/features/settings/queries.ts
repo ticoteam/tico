@@ -1330,7 +1330,7 @@ interface UsageChoices {
 export type { UsagePool };
 
 /** An agent's or pool's spend this month, capped or not: `month_spent` is set only under a monthly limit. */
-export const monthSpent = (x: { spent?: Record<string, number> | null; month_spent: number | null }) => x.spent?.month ?? x.month_spent ?? 0;
+const monthSpent = (x: { spent?: Record<string, number> | null; month_spent: number | null }) => x.spent?.month ?? x.month_spent ?? 0;
 
 export type UsagePools = NonNullable<UsageLimits['pools']>;
 

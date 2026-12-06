@@ -309,7 +309,8 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                         {row.pairs.map((p) => (
                           <div key={`${p.sender}:${p.receiver}`} className="lim-pair-item">
                             <span>
-                              <strong>{p.sender_name}</strong> to <strong>{p.receiver_name}</strong> — {p.used_today} of {p.per_day} today
+                              <strong>{p.sender_name}</strong> to <strong>{p.receiver_name}</strong> —{' '}
+                              {p.per_day === 0 ? 'Blocked' : `${p.used_today} of ${p.per_day} today`}
                             </span>
                             {p.can_edit && (
                               <Button

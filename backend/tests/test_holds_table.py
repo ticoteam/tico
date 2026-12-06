@@ -134,11 +134,14 @@ def test_put_keeps_one_open_hold_and_release_keeps_it_as_history(api):
 
 
 def test_a_budget_raised_above_the_count_releases_the_hold_as_raised(api):
+    from backend import limits as RL
+
     with api.app.state.store.transaction() as c:
         holds.put(
             c, holds.RUNAWAY, "bot", "ops", actor=H.TICO_ACTOR, details={"window": "hour", "runs": 3, "budget": 3}
         )
-        assert turn_budgets._release_if_room(c, "human:ana", "ops", {"turns_per_hour": 50})
+        RL.set_override(c, turn_budgets.scope("ops"), turn_budgets.RUNAWAY_ACTION, "hr", 50, "human:ana")
+        assert turn_budgets._release_if_room(c, "human:ana", "ops")
         how = c.execute("SELECT released_how, released_by_id FROM holds WHERE holdable_id='ops'").fetchone()
         assert tuple(how) == ("raised", "human:ana")
         assert turn_budgets.release(c, "bot:ops", "ops") is False  # nothing open now
