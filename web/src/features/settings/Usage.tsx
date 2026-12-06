@@ -15,7 +15,6 @@ import { agentsQuery, modelName } from '@/features/team/routing';
 import { Meter, NO_ACCESS, Verb, dollars, isForbidden, useFaces, usd } from './parts';
 import {
   agentUsageWhereQuery,
-  limitsQuery,
   usageQuery,
   usageWhereQuery,
   USAGE_FILTERS,
@@ -24,13 +23,11 @@ import {
   type UsageWhere,
 } from './queries';
 import type { UsageSearch } from './routing';
-import { AddLimit, LimitPanel, Limits } from './UsageLimits';
 import './settings.css';
 
 /* Usage (kind: Dashboard; pages/8-settings/more.js). Spend: figures, a bar a day, then the money by agent or by model;
-   an agent's row opens its tasks and its tokens. Limits: the company's, each team's and each agent's monthly limit,
-   a row opening beside the list (UsageLimits.tsx). The view, the range, the grouping and the opened row are in the
-   address; the filter (a team or a model) is the page's own. */
+   an agent's row opens its tasks and its tokens. The range, the grouping and the opened row are in the address; the
+   filter (a team or a model) is the page's own. Limits moved to `/limits` (company.usage.tsx redirects `?view=limits`). */
 
 export type { UsageSearch };
 
@@ -314,91 +311,62 @@ function UsageFilter({
 
 export function UsagePage({ search }: { search: UsageSearch }) {
   const range = search.range ?? '7d';
-  const limits = search.view === 'limits';
   const group = search.by === 'model' ? 'model' : 'bot';
   const [filter, setFilter] = useState<Record<string, string>>({});
   const where: UsageWhere = { range, filter };
-  const main = useQuery({ ...usageWhereQuery(where, group), enabled: !limits });
-  const days = useQuery({ ...usageWhereQuery(where, 'day'), enabled: !limits });
-  const lim = useQuery({ ...limitsQuery, enabled: limits });
-  const q = limits ? lim : main;
+  const main = useQuery(usageWhereQuery(where, group));
+  const days = useQuery(usageWhereQuery(where, 'day'));
   const t = main.data?.totals;
   const spark = (days.data?.rows ?? []).map(spent);
-  const view = (
-    <Segmented
-      label="View"
-      options={[
-        { value: 'spend', label: 'Spend' },
-        { value: 'limits', label: 'Limits' },
-      ]}
-      value={limits ? 'limits' : 'spend'}
-      onValueChange={(v) => go({ ...search, view: v === 'limits' ? 'limits' : undefined, open: undefined })}
-    />
-  );
   return (
     <Dashboard
       title="Usage"
       path="/company/usage"
       className="set-page usage-page"
-      after={view}
-      actions={
+      state={main.isPending ? 'loading' : isForbidden(main.error) ? 'no-access' : main.isError ? 'fault' : undefined}
+      noAccess={NO_ACCESS}
+      reads={[main]}
+      figures={
         <>
-          {limits && !isForbidden(lim.error) && <AddLimit />}
+          <div className="u-tools">
+            <Segmented label="Range" options={RANGES} value={range} onValueChange={(r) => go({ ...search, range: r, open: undefined })} />
+            <span className="grow" />
+            <UsageFilter range={range} group={group} filter={filter} onChange={setFilter} />
+          </div>
+          {t && (
+            <FiguresStrip
+              label="Usage"
+              figures={[
+                { label: 'API-equivalent', value: usd(spent(t)), spark: spark.length > 1 ? <Sparkline points={spark} label="Spend by day" /> : undefined },
+                { label: 'Tokens', value: fmtTok(tokens(t)) },
+                { label: 'Runs', value: t.runs.toLocaleString('en-US') },
+              ]}
+            />
+          )}
         </>
       }
-      state={q.isPending ? 'loading' : isForbidden(q.error) ? 'no-access' : q.isError ? 'fault' : undefined}
-      noAccess={NO_ACCESS}
-      reads={[q]}
-      figures={
-        limits ? undefined : (
-          <>
-            <div className="u-tools">
-              <Segmented label="Range" options={RANGES} value={range} onValueChange={(r) => go({ ...search, range: r, open: undefined })} />
-              <span className="grow" />
-              <UsageFilter range={range} group={group} filter={filter} onChange={setFilter} />
-            </div>
-            {t && (
-              <FiguresStrip
-                label="Usage"
-                figures={[
-                  { label: 'API-equivalent', value: usd(spent(t)), spark: spark.length > 1 ? <Sparkline points={spark} label="Spend by day" /> : undefined },
-                  { label: 'Tokens', value: fmtTok(tokens(t)) },
-                  { label: 'Runs', value: t.runs.toLocaleString('en-US') },
-                ]}
-              />
-            )}
-          </>
-        )
-      }
       chart={
-        limits ? undefined : (
-          <Section name="By day" target="setting:usage-days">
-            <DayChart where={where} />
-          </Section>
-        )
+        <Section name="By day" target="setting:usage-days">
+          <DayChart where={where} />
+        </Section>
       }
-      panel={limits && search.open && !isForbidden(lim.error) ? <LimitPanel search={search} /> : undefined}
       widgets={
-        limits ? (
-          <Limits search={search} />
-        ) : (
-          <Section
-            name={search.by === 'model' ? 'By model' : 'By agent'}
-            actions={
-              <Segmented
-                label="Group by"
-                options={[
-                  { value: 'agent', label: 'Agent' },
-                  { value: 'model', label: 'Model' },
-                ]}
-                value={search.by === 'model' ? 'model' : 'agent'}
-                onValueChange={(b) => go({ ...search, by: b === 'model' ? 'model' : undefined, open: undefined })}
-              />
-            }
-          >
-            {search.by === 'model' ? <ByModel where={where} /> : <ByAgent search={search} where={where} />}
-          </Section>
-        )
+        <Section
+          name={search.by === 'model' ? 'By model' : 'By agent'}
+          actions={
+            <Segmented
+              label="Group by"
+              options={[
+                { value: 'agent', label: 'Agent' },
+                { value: 'model', label: 'Model' },
+              ]}
+              value={search.by === 'model' ? 'model' : 'agent'}
+              onValueChange={(b) => go({ ...search, by: b === 'model' ? 'model' : undefined, open: undefined })}
+            />
+          }
+        >
+          {search.by === 'model' ? <ByModel where={where} /> : <ByAgent search={search} where={where} />}
+        </Section>
       }
     />
   );

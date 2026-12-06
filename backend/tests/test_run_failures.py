@@ -426,3 +426,36 @@ def test_a_reset_hint_in_an_ordinary_error_holds_no_login_but_an_antigravity_quo
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
         assert hold and hold["until"].startswith("2026-10-24T12:01:30"), hold
+
+
+def test_clearing_bot_runaway_override_inherits_company_even_with_stale_bot_settings(api):
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_settings SET turns_per_hour=7 WHERE bot_id='ops'")
+        c.execute("DELETE FROM registry_metadata WHERE key='turn-budget-defaults'")
+    team_after = post(api, "settings/turn-budgets", {"turns_per_hour": 120})
+    assert team_after["turns_per_hour"] == 120
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT 1 FROM registry_metadata WHERE key='turn-budget-defaults'").fetchone() is None
+
+    rev = get(api, "bots/ops/budget")["revision"]
+    set_ = post(api, "bots/ops/budget", {"turns_per_hour": 25, "expected_revision": rev})
+    assert set_["turns_per_hour"] == 25 and set_["own"]["turns_per_hour"] == 25
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT turns_per_hour FROM bot_settings WHERE bot_id='ops'").fetchone()["turns_per_hour"] == 7
+
+    cleared = post(api, "bots/ops/budget", {"turns_per_hour": None, "expected_revision": set_["revision"]})
+    assert cleared["turns_per_hour"] == 120 and cleared["own"]["turns_per_hour"] is None
+    with api.app.state.store.read() as c:
+        assert turn_budgets.limits(c, "ops")["turns_per_hour"] == 120
+
+
+def test_legacy_bot_settings_turn_budget_without_override_row_is_ignored_by_enforce(api, monkeypatch):
+    machine = setup(api, monkeypatch, tasks=4)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_settings SET turns_per_hour=1 WHERE bot_id='ops'")
+        c.execute("DELETE FROM limit_overrides WHERE scope='bot:ops' AND action='runaway'")
+        assert turn_budgets.own_for_bot(c, "ops")["turns_per_hour"] is None
+        assert turn_budgets.limits(c, "ops")["turns_per_hour"] == turn_budgets.DEFAULTS["turns_per_hour"]
+    for _ in range(2):
+        complete(api, machine, claim(api, machine))
+    assert claim(api, machine) is not None and get(api, "bots/ops/budget")["held"] is None

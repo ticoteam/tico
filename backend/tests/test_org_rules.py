@@ -620,3 +620,41 @@ def test_a_stored_outside_editions_who_is_retired_alone_and_dropped_beside_teamm
     assert [v["after"]["version"] for v in seen] == [2, 1]
     assert (seen[0]["actor"], seen[0]["after"]["status"]) == (H.TICO_ACTOR, "retired")
     assert seen[0]["before"]["who"]["outside_editions"] is True and "outside_editions" not in seen[0]["after"]["who"]
+
+
+def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pairs(api):
+    from backend import task_caps
+
+    org(api)
+    budget = get(api, "bots/ops/budget")
+    post(api, "bots/ops/budget", {"turns_per_hour": 42, "expected_revision": budget["revision"]})
+    with api.app.state.store.transaction() as c:
+        # Confirm set_bot wrote only limit_overrides, not bot_settings.
+        row = c.execute("SELECT turns_per_hour FROM bot_settings WHERE bot_id='ops'").fetchone()
+        assert row is None or row["turns_per_hour"] is None
+        # Task block (per_day=0) writes reach_lines.task_blocked=1 and removes any task_caps row.
+        task_caps.apply(c, "human:ana", "bot:ops", "human:ana", 0)
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 5)
+        assert c.execute("SELECT 1 FROM task_caps WHERE sender='bot:ops' AND receiver='human:ana'").fetchone() is None
+
+    body = get(api, "rules?mine=true&bot=ops", token="ops-test")
+    by_text = {item["text"]: item for item in body["settings"]}
+    assert "Up to 42 turns per hour" in by_text
+    assert by_text["Up to 42 turns per hour"]["source"] == "turn_budgets"
+    assert by_text["Up to 42 turns per hour"]["edit"]["href"] == "/limits?scope=bot:ops"
+
+    blocked_sentences = [
+        item
+        for item in body["settings"]
+        if item["source"] == "task_caps" and item["text"].startswith("Can't send tasks to ")
+    ]
+    assert len(blocked_sentences) == 1 and "Ana" in blocked_sentences[0]["text"], body["settings"]
+    assert blocked_sentences[0]["edit"]["href"] == "/limits?scope=bot:ops"
+
+    positive_sentences = [
+        item
+        for item in body["settings"]
+        if item["source"] == "task_caps" and item["text"].startswith("Up to 5 tasks a day to ")
+    ]
+    assert len(positive_sentences) == 1
+    assert positive_sentences[0]["edit"]["href"] == "/limits?scope=bot:ops"

@@ -244,13 +244,11 @@ def _can_read_finance_budget(c: Any, actor: str, budget_id: str) -> bool:
         return False
 
 
-def _agent_own_count(
-    c: Any, slug: str, declared_tb: dict[str, Any], own_spend: dict[str, Any], task_cap_count: int
-) -> int:
+def _agent_own_count(c: Any, slug: str, own_spend: dict[str, Any], task_cap_count: int) -> int:
     count = 0
     if any(own_spend.get(k) is not None for k in usage_limits.KEYS):
         count += 1
-    tb_own = turn_budgets.own_for_bot(c, slug, declared_tb)
+    tb_own = turn_budgets.own_for_bot(c, slug)
     if tb_own.get("turns_per_hour") is not None or tb_own.get("turns_per_day") is not None:
         count += 1
     if limits_mod.get_overrides(c, f"bot:{slug}", "bot.run"):
@@ -309,19 +307,8 @@ def _pace_windows(c: Any, ov_scope: str, action: str) -> tuple[list[LimitPaceWin
     return windows, summary, row_origin
 
 
-def _bot_config_map(c: Any) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for row in c.execute(
-        "SELECT c.bot, c.revision, s.turns_per_hour, s.turns_per_day "
-        "FROM bot_config c LEFT JOIN bot_settings s ON s.bot_id = c.bot"
-    ):
-        cfg: dict[str, Any] = {}
-        if row["turns_per_hour"] is not None:
-            cfg["turns_per_hour"] = int(row["turns_per_hour"])
-        if row["turns_per_day"] is not None:
-            cfg["turns_per_day"] = int(row["turns_per_day"])
-        out[str(row["bot"])] = {"config": cfg, "revision": int(row["revision"])}
-    return out
+def _bot_revision_map(c: Any) -> dict[str, int]:
+    return {str(row["bot"]): int(row["revision"]) for row in c.execute("SELECT bot, revision FROM bot_config")}
 
 
 def _build_active(
@@ -764,7 +751,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
         scope_ref = {"kind": "company", "id": "", "label": "Company"}
         scope_team_members = None
 
-    bot_configs = _bot_config_map(c)
+    bot_revisions = _bot_revision_map(c)
     raw_task_caps = list(
         c.execute("SELECT sender, receiver, per_day FROM task_caps ORDER BY sender, receiver").fetchall()
     )
@@ -776,12 +763,11 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     agent_choices: list[LimitAgentChoice] = []
     for slug in sorted(visible_bots, key=lambda s: str(visible_bots[s].get("display_name") or s).lower()):
         own_sp = usage_limits.own(c, slug)
-        cfg = bot_configs.get(slug, {}).get("config", {})
         agent_choices.append(
             {
                 "slug": slug,
                 "name": str(visible_bots[slug].get("display_name") or slug),
-                "own_count": _agent_own_count(c, slug, cfg, own_sp, task_cap_counts.get(H.bot_actor(slug), 0)),
+                "own_count": _agent_own_count(c, slug, own_sp, task_cap_counts.get(H.bot_actor(slug), 0)),
             }
         )
 
@@ -1298,10 +1284,8 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     if scope_kind == "bot":
         is_bot_manager = is_admin or bool(auth.bot_manager(c, who, scope_id))
         if is_bot_manager:
-            cfg_entry = bot_configs.get(scope_id, {"config": {}, "revision": 1})
-            declared = cfg_entry["config"]
-            own_tb = turn_budgets.own_for_bot(c, scope_id, declared)
-            eff_tb = turn_budgets.limits(c, declared, bot=scope_id)
+            own_tb = turn_budgets.own_for_bot(c, scope_id)
+            eff_tb = turn_budgets.limits(c, scope_id)
             runs_tb = turn_budgets.counts(c, scope_id)
             held_tb = turn_budgets.get(c, scope_id)
             safety = {
@@ -1318,7 +1302,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "held": bool(held_tb.get("held_at")),
                 "held_sentence": str(held_tb.get("reason") or "") or None,
                 "hold_id": str(held_tb.get("hold_id") or "") or None,
-                "revision": int(cfg_entry["revision"]),
+                "revision": bot_revisions.get(scope_id, 1),
                 "can_edit": True,
                 "can_release": bool(held_tb.get("held_at")),
                 "routine_summary": "Routines stop on their own after 500 runs in 10 minutes, or 120 spread across 20 minutes.",

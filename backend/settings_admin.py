@@ -1351,7 +1351,7 @@ class SettingsAdmin:
         if field == "turn_budget":
             from . import turn_budgets
 
-            return turn_budgets.own_for_bot(c, bot, _json(config["config"], {}) or {})
+            return turn_budgets.own_for_bot(c, bot)
         raise ValueError(field)
 
     def record(self, c, actor, bot, field, before, after, transition_id=None):

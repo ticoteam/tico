@@ -234,6 +234,19 @@ def current(c, sender, receiver):
     return 0 if _blocked_line(c, sender, receiver) else None
 
 
+def for_sender(c, sender):
+    """Active task caps and task blocks for `sender`, sorted by receiver as `(receiver, per_day)` pairs (0 = blocked)."""
+    by_receiver = {
+        row["receiver"]: row["per_day"]
+        for row in c.execute("SELECT receiver, per_day FROM task_caps WHERE sender=?", (sender,))
+    }
+    for row in c.execute("SELECT receiver_id FROM reach_lines WHERE sender_id=? AND task_blocked=1", (sender,)):
+        receiver = row["receiver_id"]
+        if receiver.startswith(("bot:", "human:")):
+            by_receiver[receiver] = 0
+    return sorted(by_receiver.items())
+
+
 def _cap(sender, receiver, per_day):
     return {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day}
 
