@@ -1,4 +1,4 @@
-# Thread helper: Needs attention, earlier messages, catch up, update cards
+# Thread helper: Needs attention, earlier messages, update cards
 
 The thread helper is the person's Assistant, acting with that person's rights. It does three things with threads,
 and each one shows up where the person already looks.
@@ -47,33 +47,6 @@ Tico posts no nudge in a thread for an unanswered question.
 
 A bot's manager opens a Home's closed history from the Home's menu or its **Earlier messages** row.
 
-## Catch up
-
-Catch up summarizes what is new for the person in a thread, or in the thread and its sub-threads:
-
-- It reads only what the person may read, message by message. A message they cannot read is left out, not summarized.
-- It reads the newest 40 messages at most, within 12,000 bytes. The budget counts the lines the model reads: each
-  message cut to 400 characters. Older messages are named as left out.
-- Before the reply is written, every message it read is checked again. If one has become unreadable, nothing is
-  posted and the call answers 409 (catch up again), so no text from it reaches the Assistant DM.
-- It starts at the person's read point. Nothing from before they joined the thread is new, in any sub-thread, nor is
-  what the threads migration carried over or history written back (imports, replays).
-- A person they may not see is named only to someone in the same thread. The model reads "Someone" for anyone else.
-- It skips the person's own posts and system notices (update cards, earlier-messages notices).
-- The summary is written by the company's model when one is available. Without one, the reply is the last few lines.
-- The reply is posted in the person's **Assistant** DM, and only that person reads it. It names its source messages in
-  `refs.catch_up.sources`. Nothing new means nothing is posted. Messages too long for the budget are reported as
-  `left_out`, which is how that case differs from nothing new.
-
-```
-tico thread catchup <thread-id>                 the thread and its sub-threads (the default)
-tico thread catchup <thread-id> --thread-only   this thread only
-```
-
-REST: `POST /api/v2/threads/{thread_id}/catch-up` with `{"scope": "subtree"}` or `{"scope": "thread"}`. The response is
-`{"thread_id", "scope", "messages", "left_out", "posted", "words"}`. MCP: `tico_thread_catchup`, with the same arguments
-as `thread_id` and `scope`.
-
 ## Update cards
 
 Each update keeps its own page. It also posts one card in its author's Home: a single line (for example "Update,
@@ -89,7 +62,6 @@ The card is posted as the author, so a bot's card in its own Home does not wake 
 ## Who can do what
 
 - Needs attention: the person sees their own items only.
-- Catch up: a person, for their own threads. Bots and other callers get a 403.
 - Held writes: the reviewer and the person their bot reports to see the held item and its card. Only the reviewer
   sends one; the person may withdraw it.
 - Update cards: the author's Home audience decides who reads them.

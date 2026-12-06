@@ -7,7 +7,7 @@ the stores it made are closed, the threads it started get a short join, and a co
 naming where it was opened and the threads still alive. The failing connections are closed only when no thread the
 test started is still alive: a thread using a connection that is closed under it crashes the process.
 
-A thread an earlier test started (a scheduler tick's thread-rank or stale-review pass) can open a connection while this
+A thread an earlier test started (an Inbox read's scoring or a scheduler tick's stale-review pass) can open a connection while this
 test runs and still hold it at this test's teardown. That connection is neither this test's leak nor safe to close: the
 thread is in the middle of a statement on it, and closing it frees the statement cache under that statement, which
 segfaulted xdist workers (merge queue run 42516409696). The guard records which thread holds each checked-out

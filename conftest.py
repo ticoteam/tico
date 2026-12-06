@@ -182,16 +182,18 @@ def pytest_sessionfinish(session, exitstatus):
         )
 
 
-# The threads a scheduler tick starts for its passes (backend/scheduler.py): maintenance, thread ranking, stale review.
-TICK_PASS_THREADS = ("maintenance-run", "thread-rank", "stale-review")
+# The threads that outlive the request or tick that started them: a scheduler tick's maintenance and stale review
+# passes (backend/scheduler.py) and an Inbox read's background scoring (backend/inbox_cache.py).
+TICK_PASS_THREADS = ("maintenance-run", "inbox-rank", "stale-review")
 
 
 @pytest.fixture(autouse=True)
 def maintenance_runs_end(pooled_connections_closed, tmp_path):
-    """A scheduler tick starts its maintenance run, thread ranking and stale review passes on threads that outlive the
-    test. Join them here, before the test's tmp_path is removed at teardown: a pass still going would find its database
-    gone (tmp_path is the dependency that makes this teardown run first), or open a connection during a later test (a
-    thread-rank pass did, and that test's teardown closed it under the pass's statement: a segfaulted xdist worker). It
+    """A scheduler tick starts its maintenance run and stale review passes, and an Inbox read its scoring, on threads
+    that outlive the test. Join them here, before the test's tmp_path is removed at teardown: a pass still going would
+    find its database gone (tmp_path is the dependency that makes this teardown run first), or open a connection during
+    a later test (a ranking pass did, and that test's teardown closed it under the pass's statement: a segfaulted xdist
+    worker). It
     takes the pooled-connection guard as a parameter so the guard is set up first and tears down last: a pass this join
     waits for can still hold a connection the guard checks."""
     yield

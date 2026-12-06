@@ -46,9 +46,21 @@ export function InboxPage() {
   // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
   const [at, setAt] = useState<string | null>(null);
+  const [last, setLast] = useState(0);
   const loaded = useMemo(() => read.data?.pages.flatMap((p) => p.items) ?? [], [read.data]);
   const items = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
-  const current = items.find((i) => i.item_ref === at) ?? items[0];
+  // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
+  // `at` names it from its first draw; when it leaves the list, the card that took its place shows.
+  const found = items.findIndex((i) => i.item_ref === at);
+  const index = found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
+  const current = items[index];
+  if (current && current.item_ref !== at) setAt(current.item_ref);
+  if (index !== last) setLast(index);
+  const show = (s: Extract<Section, 'main' | 'snoozed'>) => {
+    setSection(s);
+    setAt(null);
+    setLast(0);
+  };
   const commits = useCommits();
   const triage: Triage = {
     commits,
@@ -114,12 +126,13 @@ export function InboxPage() {
         <h1 id="ibx-h">Inbox</h1>
         <span className="ibx-left" aria-live="polite">
           {countText(left, !!counts?.capped)} Left
+          {first?.scoring && <span className="ibx-scoring">Sorting by your rules</span>}
         </span>
         <Segmented label="Show as" options={MODES} value={mode} onValueChange={setMode} />
         <Button variant="quiet" onClick={() => setHiddenOpen(true)}>
           Hidden ({countText(counts?.hidden ?? 0, !!counts?.capped)})
         </Button>
-        <Button variant={section === 'snoozed' ? 'primary' : 'quiet'} aria-pressed={section === 'snoozed'} onClick={() => setSection(section === 'snoozed' ? 'main' : 'snoozed')}>
+        <Button variant={section === 'snoozed' ? 'primary' : 'quiet'} aria-pressed={section === 'snoozed'} onClick={() => show(section === 'snoozed' ? 'main' : 'snoozed')}>
           Snoozed
         </Button>
         <Button variant="quiet" icon="rules" onClick={() => setRulesOpen(true)}>
@@ -139,6 +152,11 @@ export function InboxPage() {
       {status && (
         <p className="ibx-status" role="status">
           {status}
+        </p>
+      )}
+      {first?.ranked_by === 'rules_off' && (
+        <p className="ibx-status" role="status">
+          Your Rules are paused: Decide is off or at its monthly limit, so nothing is hidden.
         </p>
       )}
       {first?.partial_coverage && (

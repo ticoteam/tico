@@ -3,7 +3,6 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { directoryQuery, queryClient } from '@/data';
 import { whoHref } from '@/features/team/routing';
-import { toast } from '@/kit/Toast';
 import {
   addPeople,
   archiveMail,
@@ -23,7 +22,6 @@ import {
   renameThread,
   replyMail,
   groupDm,
-  summarizeThread,
   teamThreadQuery,
   unarchiveThread,
 } from './queries';
@@ -181,22 +179,6 @@ export const whoCanReadAction = defineAction({
   run: (_ctx, { thread, audience, team }) => changeThread(thread, { audience, audience_group_id: audience === 'team' ? (team ?? null) : null }),
   did: ({ audience }) =>
     audience === 'company' ? 'Everyone in the company can read it' : audience === 'team' ? 'Its team can read it' : 'Only its members can read it',
-  target: ({ thread }) => ({ kind: 'thread', id: thread }),
-});
-
-export const summarizeAction = defineAction({
-  id: 'threads.summarize',
-  title: 'Summarize what is new in a thread',
-  kind: 'change',
-  input: z.strictObject({ thread }),
-  run: async ({ via }, { thread }) => {
-    const r = await summarizeThread(thread);
-    // The summary is posted in the person's chat with Tico; with nothing new, the server says so in words. Tico's own
-    // run says it in its did line instead.
-    if (via !== 'tico') toast({ text: r.posted ? 'Summary in your chat with Tico' : r.words || 'Nothing new' });
-    return r;
-  },
-  did: (_input, out) => (out?.posted ? 'Summary in your chat with Tico' : 'Nothing new to summarize'),
   target: ({ thread }) => ({ kind: 'thread', id: thread }),
 });
 

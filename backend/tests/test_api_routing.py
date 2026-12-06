@@ -426,7 +426,6 @@ MOVED += (
     "task_links_routes",
     "task_list_routes",
     "task_moves_routes",
-    "thread_catchup",
     "thread_tasks",
     "tico_notices",
     "tico_storage",

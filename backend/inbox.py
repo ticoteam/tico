@@ -8,8 +8,12 @@ Three lanes:
 - Mail: the unread INBOX threads of their own mailbox, read live as metadata and kept in memory for half an hour
   (channel_hooks.mail().inbox_mail). A Gmail that is not set up, refuses or is down is `mail_status`, never a failure.
 
-Each item gets a section and a score (backend/inbox_rank.py) from the item and the person's mark on it
-(backend/inbox_marks.py): `main`, `hidden` (a rule or a model hid it; none until a model scores items) or `snoozed`.
+Each item gets a section and a score (backend/inbox_rank.py) from the item, the person's mark on it
+(backend/inbox_marks.py) and, while they have Inbox Rules, Decide's answers about it against them
+(backend/inbox_cache.py): `main`, `hidden` (their rules hid it) or `snoozed`. A read asks about the first
+inbox_cache.TOP items of the main list and waits a moment for them (`scoring` while some are still asked; the
+person's open Inbox reads again when they land); `ranked_by` says whether the rules were applied: `rules`,
+`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked).
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
@@ -20,9 +24,11 @@ own Assistant: personal mail's senders and subjects taint an Assistant turn that
 """
 
 import base64
+import dataclasses
 import json
 import math
 from datetime import datetime, timezone
+from email.utils import parseaddr
 from typing import Any, cast
 
 from fastapi import Request
@@ -30,6 +36,7 @@ from pydantic import Field
 
 from . import api_routing
 from . import ask_snoozes
+from . import inbox_cache
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
 from .api_contract import api_v2, error
@@ -162,9 +169,14 @@ class Built:
 
     def __init__(self) -> None:
         self.ranked: list[tuple[dict[str, Any], rank_.Ranked]] = []
+        self.pairs: list[tuple[rank_.Item, rank_.Mark | None]] = []
+        self.by_ref: dict[str, dict[str, Any]] = {}
+        self.now = _now()
         self.mail_status = "unconfigured"
         self.mailbox: str | None = None
         self.partial = False
+        self.ranked_by = "default"
+        self.scoring = False
 
 
 def _now() -> datetime:
@@ -186,7 +198,7 @@ def build(
     me = str(who.actor)
     out = Built()
     held = inbox_marks.marks(c, me)
-    now = _now()
+    now = out.now
 
     def marked(root: str, version: str, mention: bool) -> str | None:
         """The section the person's mark puts a thread root in now, when it takes it out of the main list."""
@@ -208,9 +220,12 @@ def build(
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
         for t in mail.get("threads") or []:
+            t = dict(t)
+            labels = t.pop("labels", None) or []
             cards.append(
                 {
                     **t,
+                    "_labels": labels,
                     "lane": "mail",
                     "kind": "mail",
                     "mail_thread_id": t["thread_id"],
@@ -254,8 +269,68 @@ def build(
             open_mention=bool(cd.get("mention")),
         )
         pairs.append((item, mark))
+    out.pairs, out.by_ref = pairs, by_ref
     out.ranked = [(by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, now)]
     return out
+
+
+def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
+    """Order the Inbox again with Decide's answers (Stage 2) on the items that have one."""
+    built.ranked_by, built.scoring = ranking.ranked_by, ranking.scoring
+    if not ranking.verdicts:
+        return
+    pairs = []
+    for item, mark in built.pairs:
+        found = ranking.verdicts.get(item.item_ref)
+        if found is not None:
+            item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
+        pairs.append((item, mark))
+    built.ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now)]
+
+
+TEXT_CHARS = inbox_cache.TEXT_CHARS
+
+
+def _teammates(c: Any) -> set[str]:
+    return {
+        str(r[0]).strip().lower() for r in c.execute("SELECT email FROM humans WHERE email IS NOT NULL AND email<>''")
+    }
+
+
+def score_input(cd: dict[str, Any], teammates: set[str]) -> dict[str, Any]:
+    """What Decide reads of one item (inbox_cache): only what does not change with the clock, never a body. Mail: its
+    stored metadata alone."""
+    lane = cd["lane"]
+    if lane == "mail":
+        name, address = parseaddr(str(cd.get("sender") or ""))
+        address = address.strip().lower()
+        labels = list(cd.get("_labels") or []) + (["needs-owner"] if cd.get("needs_owner") else [])
+        return {
+            "lane": "mail",
+            "from_name": _clip(name, 200),
+            "from_addr": address[:200],
+            "subject": _clip(cd.get("subject") or cd.get("title"), 200),
+            "labels": sorted(set(labels)),
+            "list_id": _clip(cd.get("list_id"), 200),
+            "known_sender": bool(address) and address in teammates,
+        }
+    labels = [str(cd.get("kind") or "")]
+    if lane == "threads":
+        labels += [str(cd.get("audience") or "")] + [k for k in ("mention", "direct") if cd.get(k)]
+    return {
+        "lane": lane,
+        "from": str(cd.get("sender") or ""),
+        "title": _clip(cd.get("title"), 200),
+        "labels": [x for x in labels if x],
+        "text": _clip(cd.get("line"), TEXT_CHARS),
+    }
+
+
+def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
+    """The main list's first inbox_cache.TOP items in Stage-3 order, each with what Decide reads of it."""
+    top = [cd for cd, r in built.ranked if r.section == "main"][: inbox_cache.TOP]
+    teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
+    return [inbox_cache.Wanted(cd["item_ref"], cd["lane"] == "mail", score_input(cd, teammates)) for cd in top]
 
 
 def counts(built: Built) -> dict[str, Any]:
@@ -374,7 +449,9 @@ router = api_routing.router()
         "getInbox",
         "One page of your Inbox (`section` main, hidden or snoozed; `lane` all, tasks, threads or mail): each item with "
         "its lane, section, score and version, in the Inbox's order, paged by `cursor`, with every section's count, your Inbox "
-        "Rules and `mail_status`. `refresh` reads your mail from Gmail again. Only you, or your own Assistant",
+        "Rules, `mail_status`, `ranked_by` (rules, rules_off when Decide is off or at its cap and nothing is hidden, or "
+        "default with no rules) and `scoring` (answers about some items are still coming: the Inbox reads again when they "
+        "land). `refresh` reads your mail from Gmail again. Only you, or your own Assistant",
         answers.Inbox,
         responses={"400": error("cursor: not a cursor this list gave")},
     ),
@@ -399,9 +476,18 @@ def get_inbox(
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     with store.read_transaction() as c:
-        built = build(c, auth, who, store, lane=lane, refresh=refresh)
-        shown = page(c, built, me, section, cursor, size)
         rules = rules_of(c, me)
+        built = build(c, auth, who, store, lane=lane, refresh=refresh)
+        engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        asked = wanted(c, built) if engine is not None else []
+        if not asked:
+            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
+            shown = page(c, built, me, section, cursor, size)
+    if asked:
+        # Outside the read: the wait for Decide's answers holds no connection.
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine))
+        with store.read_transaction() as c:
+            shown = page(c, built, me, section, cursor, size)
     # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
     # by now.
     mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
@@ -414,6 +500,8 @@ def get_inbox(
         "counts": counts(built),
         "mail_status": built.mail_status,
         "partial_coverage": built.partial,
+        "ranked_by": built.ranked_by,
+        "scoring": built.scoring,
         **rules,
         "can_revert": rules["previous_rules"] is not None,
     }
@@ -432,9 +520,15 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
-    ask_snoozes.person(who)
+    me = ask_snoozes.person(who)
     with store.read_transaction() as c:
-        built = build(c, auth, who, store, count_only=True)
+        rules = rules_of(c, me)["rules"]
+        engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
+        # With rules, the whole build: the items and their order are the list's, so are their kept answers. A count
+        # only looks at what is kept and asks nothing.
+        built = build(c, auth, who, store, count_only=engine is None)
+        if engine is not None:
+            apply(built, inbox_cache.rank(store, me, rules, wanted(c, built), engine, ask=False))
     return {**counts(built), "mail_status": built.mail_status}
 
 

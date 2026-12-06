@@ -781,8 +781,8 @@ def sidebar(
     with_actor: str | None = Query(None, alias="with"),
     sort: str | None = None,
 ):
-    """Needs attention, the threads and the DMs the viewer may read, one page. `sort=recent` lists newest first,
-    `sort=important` by each thread's 1-10 level, then newest, without noise; neither, unread first. With
+    """Needs attention, the threads and the DMs the viewer may read, one page. `sort=recent` lists newest first;
+    without it, unread first. With
     `with=<actor>`, only the threads that teammate is a member of, in the same shape."""
     v = threads.viewer(deps.auth, request.state.identity)
     # One snapshot for the whole page: its reads are read_cache's (neutral rows, membership) only inside a

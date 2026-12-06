@@ -611,8 +611,12 @@ The **Inbox** (`/inbox`, `GET /api/v2/inbox`) reads the same asks as its Tasks l
 of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail as headers and never stored), as a deck
 of cards or a list. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
 version you saw, so a new message or a new ask brings the item back; a snooze there is the Needs-you snooze. Your Inbox
-Rules (your own words, kept with the text they replaced) are saved for the scoring that moves items into Hidden, which
-is not on yet; hiding never silences a push.
+Rules (your own words, kept with the text they replaced) are read by Decide against each of the first 150 items of the
+main list when you open the Inbox: how much it matters, whether it needs you, and whether your rules hide it (a pin
+keeps it in the main list). The answers are kept in the server's memory only, until the item or your rules change, so
+an Inbox you do not open costs nothing; the read never waits on Decide for more than a moment and the list reorders
+when the answers land. With no rules nothing is asked; with Decide off or at its monthly cap nothing is hidden. Hiding
+never silences a push.
 There is no priority; anyone may push a task past its stage or move it back
 ([Pipelines and stages](tasks.md#pipelines-and-stages)).
 

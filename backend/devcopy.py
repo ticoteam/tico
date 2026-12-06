@@ -483,7 +483,6 @@ KEEP = frozenset(
         # Threads: the search index (its triggers follow the messages kept), and the digest ledger, which stops the copy
         # emailing again what the source already did.
         "thread_digests",
-        "thread_rankings",
         "learning_deliveries",
         "learning_items",
         "learning_runs",

@@ -348,6 +348,18 @@ def engine_for(store, c):
     return server_engine(store, c, primary_engine(store.settings, store))
 
 
+# Which way a Decide call went, by the provider that answered it (system_routines counts calls per route).
+ROUTES = {
+    J.GATEWAY_PROVIDER: "gateway",
+    J.TYPESAFE_PROVIDER: "own_key",
+    **{name: "team_llm" for name in J.LLM_PROVIDERS.values()},
+}
+
+
+def route_of(result):
+    return ROUTES.get((result or {}).get("provider") or "", "other")
+
+
 class Tally:
     """An engine that adds up what its calls cost, for the run's one audit row. Calls run on several threads."""
 
@@ -367,8 +379,6 @@ class Tally:
         with self.lock:
             self.calls += 1
             self.fallbacks += bool(result.get("fallback"))
-            from .thread_rank import route_of
-
             self.routes[route_of(result)] += 1
             if result.get("fallback") and not self.fallback:
                 self.fallback = {

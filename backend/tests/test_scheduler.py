@@ -58,18 +58,18 @@ def _scheduler_health(store):
 
 def test_a_failure_late_in_the_tick_reaches_the_schedulers_health_row(api, monkeypatch):
     """The health row is written at the end of the pass: a job that fails after the 10-second writes is on it."""
-    from backend import thread_rank
+    from backend import release_hour
 
     def down(*args, **kwargs):  # double: forces one job to fail; each job tests its own failure
         raise RuntimeError("down")
 
-    monkeypatch.setattr(thread_rank, "tick", down)
+    monkeypatch.setattr(release_hour, "unfired", down)
     store = api.app.state.store
     result = Scheduler(store, api.app.state.execution).tick()
-    assert {"thread_rank": "RuntimeError"} in result["failures"]
+    assert {"release_hour": "RuntimeError"} in result["failures"]
     last_error, failures = _scheduler_health(store)
     assert last_error == "schedule errors"
-    assert {"thread_rank": "RuntimeError"} in failures
+    assert {"release_hour": "RuntimeError"} in failures
 
 
 def test_a_tick_that_raises_still_writes_its_health_row(api, monkeypatch):

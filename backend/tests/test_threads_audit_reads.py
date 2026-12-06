@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import events as E
-from backend import task_privacy, thread_attention, threads, updates, views
+from backend import task_privacy, thread_attention, threads, views
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.old_asks import old_ask
@@ -406,29 +406,3 @@ def test_needs_you_names_a_held_writes_author_only_to_someone_who_may_see_them(a
         fay_items = thread_attention.items(c, api.app.state.auth, who(api, "fay"))
     assert [(i["requester_id"], i["from_person"]) for i in eve_items] == [("human:cara", "human:cara")]
     assert [(i["requester_id"], i["from_person"]) for i in fay_items] == [("human:cara", "human:cara")]
-
-
-def test_catch_up_never_gives_the_model_a_hidden_persons_name(acme, monkeypatch):
-    """Wave 1a-3: active coworkers are always visible (`see=True`), so catch-up names them in company threads."""
-    api, _ = acme
-    set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
-    thread = create_thread(api, "cara-test", audience="company", members=["human:ben"])
-    say(api, "cara-test", thread["id"], "Lease renewal is due Friday.")
-    say(api, "fay-test", thread["id"], "Noted.")
-    prompts = []
-
-    def writer(system, user):
-        prompts.append(user)
-        return {"summary": "The lease renewal is due Friday."}
-
-    monkeypatch.setattr(updates, "writer_for", lambda *a, **k: writer)
-    ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "eve-test", {"scope": "thread"}))
-    assert len(prompts) == 1
-    assert "Cara: Lease renewal is due Friday." in prompts[0]
-    assert "Fay: Noted." in prompts[0]
-    ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "ben-test", {"scope": "thread"}))
-    assert "Cara: Lease renewal is due Friday." in prompts[1]
-
-    monkeypatch.setattr(updates, "writer_for", lambda *a, **k: None)
-    posted = ok(call(api, "POST", f"threads/{thread['id']}/catch-up", "eve-test", {"scope": "thread"}))["posted"]
-    assert "Cara: Lease renewal is due Friday." in posted["body"]

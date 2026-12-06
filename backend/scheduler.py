@@ -412,7 +412,6 @@ class Scheduler:
         self.renewals_swept = None
         self.billing_checked = None
         self.cloud_checked = None
-        self.threads_ranked = None
         self.hosted_checked = None
         self.invariants_checked = None
         self.marks = {}  # a controlled job's last start in this process, if its record could not be written
@@ -752,16 +751,6 @@ class Scheduler:
                     if due:
                         hosted_updates.tick_later(self.store)
                     run.did("Checked" if due else "Nothing scheduled", quiet=not due)
-        if self.threads_ranked is None or at - self.threads_ranked >= timedelta(seconds=300):
-            # Thread ranking (backend/thread_rank.py): the Important view's 1-10 levels, for roots with new messages;
-            # the Decide calls run on the pass's own thread, never under this lock.
-            self.threads_ranked = at
-            try:
-                from . import thread_rank
-
-                thread_rank.tick(self.store, stamp(at))
-            except Exception as exc:
-                failures.append({"thread_rank": type(exc).__name__})
         # The daily release hour (backend/release_hour.py): a routine on the Release Owner, once per slot. A read
         # on every pass; the write lock only when a slot is due and has not fired.
         with SR.recording(self.store, "release_hour", failures) as run:

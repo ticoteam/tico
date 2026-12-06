@@ -95,6 +95,11 @@ class Inbox(TypedDict):
     mail_status: MailStatus
     partial_coverage: bool
     """A lane stopped at a read cap and may hold more than it lists"""
+    ranked_by: Literal["rules", "rules_off", "default"]
+    """`rules`: your Inbox Rules ordered and hid items; `rules_off`: you have rules but Decide is off, unavailable or at
+    its monthly cap, so nothing is hidden; `default`: no rules, no model asked"""
+    scoring: bool
+    """Answers about some items are still being asked for: the Inbox reads again when they land"""
     rules: str
     previous_rules: str | None
     can_revert: bool

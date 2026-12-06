@@ -2551,9 +2551,6 @@ def _install_features(
 
     judge.wire(app)
     api_routing.include(app, judge.router)
-    from . import thread_catchup
-
-    api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
     api_routing.include(app, flow_opinions.router)

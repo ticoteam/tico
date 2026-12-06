@@ -590,7 +590,7 @@ def test_decide_actions_are_centralized_and_isolated_from_reserved_gates(c, monk
         ("rules:bots", "decide.rules"),
         ("bot:ops", "decide.draft"),
         ("bot:ops", "decide.screen"),
-        ("system:thread_rank", "decide.rank"),
+        ("inbox:human:ana", "decide.rank"),
     ):
         assert isinstance(limits.take(c, f"first:{action}", {scope: action}, now_ms=T0), limits.Admit)
         assert isinstance(limits.take(c, f"second:{action}", {scope: action}, now_ms=T0 + 1), limits.Limited)

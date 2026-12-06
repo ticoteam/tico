@@ -32,7 +32,7 @@ def test_the_jobs_list_and_each_run_record(api):
         "kpi_asks",
         "bookkeeper_check",
     } - hidden
-    assert {k for k, j in jobs.items() if j["ai"]} == {"thread_rank"}
+    assert {k for k, j in jobs.items() if j["ai"]} == {"skill_screening"} - hidden
     assert "learnings" not in jobs, "Learn runs in Maintenance"
     # Housekeeping has no switch; Task roundup and Learn run in Maintenance.
     assert all(j["needed"] == (j["group"] == "housekeeping" and not j["controllable"]) for j in jobs.values())

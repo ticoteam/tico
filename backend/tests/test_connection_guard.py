@@ -44,7 +44,7 @@ def test_a_test_that_leaves_a_pooled_connection_open_fails_at_its_teardown_and_n
     )
 
 
-# A scheduler tick's pass thread (thread-rank) outlived its test and opened a connection during a later one. The later
+# A background pass thread (then thread-rank) outlived its test and opened a connection during a later one. The later
 # test's teardown closed it under the thread's statement, which segfaulted the xdist worker (merge queue run
 # 42516409696, `worker 'gw3' crashed`), and blamed the later test for a leak that was not its own. Each case below starts
 # such a thread in one test, lets it reach a point with the connection in hand during the next test, runs that test's
@@ -94,7 +94,7 @@ def pass_thread():
 
 def test_a_tick_starts_a_pass_that_outlives_it(tmp_path):
     PLACE["db"] = tmp_path / "hub.sqlite"
-    threading.Thread(target=pass_thread, name="thread-rank", daemon=True).start()
+    threading.Thread(target=pass_thread, name="inbox-rank", daemon=True).start()
 
 
 def test_the_pass_has_a_connection_in_hand_during_a_later_test():
@@ -105,7 +105,7 @@ def test_the_pass_has_a_connection_in_hand_during_a_later_test():
 def test_the_pass_goes_on_with_an_open_connection():
     RELEASE.set()
     for thread in threading.enumerate():
-        if thread.name == "thread-rank":
+        if thread.name == "inbox-rank":
             thread.join(10)
     assert SEEN == {seen}
 """

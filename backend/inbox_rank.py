@@ -4,8 +4,12 @@
 A pure function of its inputs (no database, no clock but `now`), so one read of the items gives one order, and the
 same items give the same order on every page.
 
+This is Stage 3, which every read applies; Stage 2 is the model's answers about each item against the person's Inbox
+Rules (backend/inbox_cache.py), handed in on the item (`p_needs_me`, `priority`, `p_hide`). The model reads only what
+does not change with the clock; age, due dates and what an item holds up are counted here alone.
+
 The score is `base + boost`. `base` is 0.50 for an item no model has scored; a scored one (`p_needs_me`, `priority`
-0 to 3) is `0.50 * p_needs_me + 0.50 * priority / 3`. The boost adds 0.30 for an overdue item or 0.15 for one due
+0 to 3, possibly fractional) is `0.50 * p_needs_me + 0.50 * priority / 3`. The boost adds 0.30 for an overdue item or 0.15 for one due
 within DUE_SOON_HOURS, 0.10 for each open task it holds up (at most 0.20), 0.10 for a DM, a mention or a reply to the
 person, and 0.10 for mail an automation left for its owner (NEEDS_OWNER_LABEL); it takes off 0.05 * log2(1 + age in
 days), at most 0.20, so an old item sinks but never below a new one by more than that.
@@ -43,7 +47,7 @@ class Item:
     needs_owner: bool = False  # mail an automation left for its owner
     open_mention: bool = False  # a thread with an open @ of the person: only such a thread can be Done
     p_needs_me: float | None = None
-    priority: int | None = None
+    priority: float | None = None
     p_hide: float | None = None
 
 
@@ -83,7 +87,7 @@ def scored(item: Item) -> bool:
 def score(item: Item, now: datetime) -> float:
     """`base + boost` (see the module's docstring), rounded to four places so equal scores compare equal."""
     if scored(item):
-        base = 0.50 * float(item.p_needs_me or 0.0) + 0.50 * (max(0, min(3, int(item.priority or 0))) / 3.0)
+        base = 0.50 * float(item.p_needs_me or 0.0) + 0.50 * (max(0.0, min(3.0, float(item.priority or 0.0))) / 3.0)
     else:
         base = UNSCORED
     boost = 0.0
