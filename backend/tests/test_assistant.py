@@ -982,3 +982,27 @@ def test_the_assistant_threads_list_names_untitled_threads_from_one_read_of_thei
     assert {t["name"] for t in page["threads"] if not t["main"]} == {"Plan the offsite", "Draft the memo"}
     assert len([q for q in seen if "MIN(rowid)" in q]) == 1
     assert not [q for q in seen if "ORDER BY rowid LIMIT 1" in q]
+
+
+def test_with_main_deleted_the_default_room_is_a_new_main_never_an_archived_thread(api):
+    from backend import rooms
+
+    main = room(api, "ana-test")["room_id"]
+    side = post(api, "assistant/threads", {"title": "Hiring"}, token="ana-test")["id"]
+    assert api.patch(f"/api/v2/threads/{side}", json={"archived": True}, headers=headers()).status_code == 200
+    assert api.delete(f"/api/v2/threads/{main}", headers=headers()).status_code == 200
+    with api.app.state.store.transaction() as c:
+        fresh = rooms.personal_room(c, "human:ana")
+        archived = H.conversation(c, side)["archived_at"]
+        now_main = rooms.main_assistant_id(c, "human:ana")
+    assert fresh["id"] not in (main, side) and fresh["id"] == now_main and archived
+
+
+def test_a_made_up_assistant_threads_cursor_is_refused_not_a_crash(api):
+    import base64
+    import json
+
+    for position in (["null", "x"], [1.5, "x"], [True, "x"], [1, 2]):
+        cursor = base64.urlsafe_b64encode(json.dumps(position).encode()).decode().rstrip("=")
+        got = api.get(f"/api/v2/assistant/threads?cursor={cursor}", headers=headers("ana-test"))
+        assert got.status_code == 422, (position, got.status_code)

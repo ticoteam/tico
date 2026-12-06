@@ -533,13 +533,16 @@ def personal_room(c, human_actor, bot="assistant", subject="Private control room
         if row:
             return H.conversation(c, row["id"])
 
-    # Adopt an open legacy pair instead of splitting the same person's history.
+    # Adopt an open legacy pair instead of splitting the same person's history: never an archived or deleted one (an
+    # archived Assistant thread is not Main).
     pair = {human_actor, "bot:" + bot}
     for candidate in H.conversations_for(c, human_actor, limit=500):
         if (
             candidate["kind"] == "chat"
             and not candidate.get("task_id")
             and not candidate["closed_at"]
+            and not candidate.get("archived_at")
+            and not candidate.get("deleted_at")
             and set(candidate["participants"]) == pair
         ):
             c.execute(

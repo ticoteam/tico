@@ -598,8 +598,10 @@ def assistant_threads(c, v, *, archived=False, cursor=None, limit=None):
     after = _decode(cursor, 2)
     cond, at = "", {}
     if after:
+        if not isinstance(after[0], int) or isinstance(after[0], bool) or not isinstance(after[1], str):
+            raise Problem("cursor", "Unknown cursor", 422)
         cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
-        at = {"at_seq": int(after[0]), "at_id": str(after[1])}
+        at = {"at_seq": after[0], "at_id": after[1]}
     found = [
         T.thread_row(c, dict(r))
         for r in c.execute(
