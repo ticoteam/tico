@@ -11,7 +11,6 @@ from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 VOLATILE = ("checked", "routes", "since", "actor_name", "actors")  # a clock, timings, display names
 
 REMOVED = [
-    "/api/v2/inbox",
     "/api/v2/archive",
     "/api/v2/judge",
     "/api/v2/catalog",
