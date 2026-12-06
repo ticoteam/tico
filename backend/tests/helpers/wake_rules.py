@@ -60,7 +60,7 @@ def parked_task(c, title="Build 2/9", blocker_title="Build 1/9"):
 
 
 def as_cause(actor):
-    """Run the next writes as `actor`'s request, as backend/app.py request_guard does."""
+    """Run the next writes as `actor`'s request, as backend/request_guard.py does."""
 
     class Cause:
         def __enter__(self):

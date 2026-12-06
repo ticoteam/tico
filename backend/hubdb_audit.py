@@ -56,7 +56,7 @@ def _H() -> Any:
 
 
 # Who is really acting when a person's own identity is used by the Assistant ("assistant"): set for
-# the length of one request (backend/app.py request_guard), so every event and task-history row the
+# the length of one request (backend/request_guard.py), so every event and task-history row the
 # request writes says "via assistant" without each write knowing about it.
 VIA = contextvars.ContextVar("hub_via", default="")
 
@@ -101,7 +101,7 @@ def make_delegation_origin(
     }
 
 
-# A person's own identity used through a personal token for this request (backend/app.py request_guard): a message it
+# A person's own identity used through a personal token for this request (backend/request_guard.py): a message it
 # writes in their name says refs.via "token" (_write_message), so it is not theirs by hand (delegated).
 BY_TOKEN = contextvars.ContextVar("hub_by_token", default=False)
 
@@ -113,7 +113,7 @@ PRIVATE_WRITE = contextvars.ContextVar("hub_private_write", default=False)
 CLOSE_PROBE = contextvars.ContextVar("hub_close_probe", default=False)
 
 
-# The run (attempt id) whose token made this request (backend/app.py request_guard): each write it logs is counted on
+# The run (attempt id) whose token made this request (backend/request_guard.py): each write it logs is counted on
 # that run's `attempts.writes`, which says whether the run acted (backend/run_triggers.py).
 RUN = contextvars.ContextVar("hub_run", default="")
 

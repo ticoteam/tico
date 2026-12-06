@@ -1,14 +1,18 @@
 # pyright: strict
-"""Pipeline and stage notes: what the team learned on a pipeline or one of its stages, each with what we tried, when and
-why, served to the bot doing the work in its first turn there (runner-rs/src/prompt.rs, the Notes parts).
+"""A pipeline's and a stage's Goal as the bot doing the work reads it, and the notes that add lines to it.
 
-- Two levels: a pipeline's notes (`stage_id` NULL) and a stage's. No line cap: a list is as long as it needs to be.
-- Who changes them: a person who may change the pipeline (pipeline_settings.may_change) adds, edits and retires notes
-  at any time, and every edit or retire keeps a line on what changed and why (`pipeline_note_changes`). A bot only
-  proposes one, with its why and its evidence; the pipeline's manager (or such a person) accepts or declines it with a
-  reason the proposer receives, and nobody decides their own proposal. A proposed or retired note reaches no turn.
-- When: the claim hands the task's two lists (`for_task`) as text; the runner sends each once per session, again when
-  its text changes or the session is new, and never in the system prompt, so the cached prefix stays the same.
+- The Goal is the pipeline's `goal` and the stage's `purpose`: what it is for and what the agent should know. The claim
+  hands the task's two Goals (`for_task`) as text; the runner sends each once per session, again when its text changes
+  or the session is new, and never in the system prompt, so the cached prefix stays the same (runner-rs/src/prompt.rs,
+  the Notes parts).
+- Whoever may change the pipeline (pipeline_settings.may_change: the company's owner and Admins, the pipeline's owner
+  and its manager, a bot among them) changes its Goal, with no approval step: in the pipeline editor, or by adding a
+  note, a line with what we tried, when and why, appended to the Goal at once. The note is kept, retired with the line
+  "merged into Goal", and each change names who made it and why (`pipeline_note_changes`). Notes a bot proposed
+  before were retired with the line "proposals removed" (the migration 20261206070528_goal_takes_notes); the
+  `proposed`, `declined` and `accepted` states and change kinds stay only so those rows read back.
+- A note still in force is one the Goal had no room for (`GOAL_MAX`) when notes were merged into it (the migration
+  20261206070528_goal_takes_notes): it is read after the Goal's own text until someone edits or retires it.
 - Guards: a note may name a guard (`GUARDS`), kept with it; no write refuses on a guard now.
 """
 
@@ -34,7 +38,11 @@ LINE_MAX = 1000
 GUARDS = {
     "approval_first": "one card per person per task; approvers got two cards for one decision.",
 }
-PROPOSE_HINT = "tico pipeline note propose"
+# The longest Goal the editor saves (web PipelinePanels), and so the longest a note may grow it to.
+GOAL_MAX = 4000
+# A note's why is kept on its Goal line only when it is this short; the note keeps it in full either way.
+GOAL_WHY_MAX = 120
+MERGED = "merged into Goal"
 
 
 def _id() -> str:
@@ -77,25 +85,8 @@ def changes(c: Any, note_id: str) -> list[Row]:
 
 
 def may_change(c: Any, actor: str, pipeline: Row) -> bool:
-    """A person who may change the pipeline adds, edits and retires its notes. A bot never does: it proposes."""
-    return bool(H.is_human(actor)) and bool(pipeline_settings.may_change(c, actor, pipeline))
-
-
-def may_decide(c: Any, actor: str, pipeline: Row, note: Row) -> bool:
-    """Who accepts or declines a proposal: a person who may change the pipeline, or the pipeline's manager bot; never
-    whoever proposed it."""
-    if actor == note["created_by"]:
-        return False
-    if H.is_human(actor):
-        return may_change(c, actor, pipeline)
-    return bool(pipeline.get("manager_id")) and _same(c, actor, pipeline["manager_id"])
-
-
-def _same(c: Any, a: str, b: str) -> bool:
-    from . import pipeline_rights
-
-    one = pipeline_rights.canonical(c, a)
-    return bool(one) and one == pipeline_rights.canonical(c, b)
+    """Whoever may change the pipeline, a person or a bot, adds, edits and retires its notes."""
+    return bool(pipeline_settings.may_change(c, actor, pipeline))
 
 
 def _text(value: Any, name: str, limit: int, *, required: bool) -> str:
@@ -185,47 +176,55 @@ def _insert(c: Any, by: str, pipeline: Row, stage: Row | None, data: Row, state:
 
 
 def add(c: Any, by: str, pipeline_id: str, stage_id: str | None, fields: Row) -> Row:
-    """A note in force, written by a person who may change the pipeline. A bot is told to propose instead."""
+    """A line for a Goal, written by whoever may change the pipeline: appended at once, the note kept."""
     pipeline = _pipeline(c, pipeline_id)
     stage = _stage(c, pipeline["id"], stage_id)
     _refuse_writer(c, by, pipeline)
     data = _fields(fields)
     note = _insert(c, by, pipeline, stage, data, "active")
     _log(c, note["id"], by, "added", str(fields.get("line") or "").strip() or f"Added: {data['why']}")
-    return note
+    return _merge(c, by, note)
 
 
-def propose(c: Any, by: str, pipeline_id: str, stage_id: str | None, fields: Row) -> Row:
-    """A bot's proposed note: it needs its why and its evidence, reaches no turn, and wakes the pipeline's manager to
-    accept or decline it."""
-    pipeline = _pipeline(c, pipeline_id)
-    stage = _stage(c, pipeline["id"], stage_id)
-    missing = [name for name in ("why", "evidence") if not str(fields.get(name) or "").strip()]
-    if missing:
+def goal_line(note: Row) -> str:
+    """A note as one line of a Goal: its text, and its why when that is short."""
+    why = str(note.get("why") or "").strip().rstrip(".")
+    return f"- {note['note']}" + (f" (why: {why})" if why and len(why) <= GOAL_WHY_MAX else "")
+
+
+def _merge(c: Any, by: str, note: Row) -> Row:
+    """Append the note to its stage's or pipeline's Goal and retire it there, refused when the Goal has no room."""
+    line = goal_line(note)
+    if note["stage_id"]:
+        row = c.execute("SELECT purpose FROM stages WHERE id=?", (note["stage_id"],)).fetchone()
+        text = str(row["purpose"] or "") if row else ""
+    else:
+        row = c.execute("SELECT goal FROM pipelines WHERE id=?", (note["pipeline_id"],)).fetchone()
+        text = str(row["goal"] or "") if row else ""
+    merged = f"{text.rstrip()}\n{line}" if text.strip() else line
+    if len(merged) > GOAL_MAX:
         raise Problem(
-            "invalid",
-            f"A proposed note needs {' and '.join(missing)}: say why the rule should exist and what showed it "
-            "(a task, a pull request, a run).",
-            422,
+            "conflict", f"The Goal has no room for this line (at most {GOAL_MAX} characters): shorten it first.", 409
         )
-    data = _fields(fields)
-    note = _insert(c, by, pipeline, stage, data, "proposed")
-    _log(c, note["id"], by, "proposed", f"Proposed: {data['why']} Evidence: {data['evidence']}")
-    _tell_decider(c, by, pipeline, stage, note)
-    return note
+    ts = H.now()
+    if note["stage_id"]:
+        c.execute("UPDATE stages SET purpose=?, updated_at=? WHERE id=?", (merged, ts, note["stage_id"]))
+    else:
+        c.execute("UPDATE pipelines SET goal=?, updated_at=? WHERE id=?", (merged, ts, note["pipeline_id"]))
+    # An editor open on the pipeline saves against its version, so it reloads instead of writing the old Goal back.
+    c.execute(
+        "UPDATE pipelines SET settings_version = settings_version + 1, updated_at=? WHERE id=?",
+        (ts, note["pipeline_id"]),
+    )
+    c.execute("UPDATE pipeline_notes SET state='retired', updated_at=? WHERE id=?", (ts, note["id"]))
+    _log(c, note["id"], by, "retired", MERGED)
+    return get(c, note["id"])
 
 
 def _refuse_writer(c: Any, by: str, pipeline: Row) -> None:
-    if H.is_human(by) and may_change(c, by, pipeline):
+    if may_change(c, by, pipeline):
         return
-    if not H.is_human(by):
-        raise Problem(
-            "forbidden",
-            f"A bot proposes a note; a person or the pipeline's manager accepts it: {PROPOSE_HINT} "
-            f"{pipeline['id']} --note ... --why ... --evidence ...",
-            403,
-        )
-    raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its notes.", 403)
+    raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Goal and notes.", 403)
 
 
 def edit(c: Any, by: str, note_id: str, fields: Row, line: str, revision: int | None = None) -> Row:
@@ -261,72 +260,6 @@ def retire(c: Any, by: str, note_id: str, line: str) -> Row:
     c.execute("UPDATE pipeline_notes SET state='retired', updated_at=? WHERE id=?", (H.now(), note_id))
     _log(c, note_id, by, "retired", said)
     return get(c, note_id)
-
-
-def decide(c: Any, by: str, note_id: str, accept: bool, reason: str) -> Row:
-    """Accept or decline a proposed note, with a reason the proposer receives."""
-    note = get(c, note_id)
-    pipeline = _pipeline(c, note["pipeline_id"])
-    if note["state"] != "proposed":
-        raise Problem("conflict", f"Only a proposed note is accepted or declined; this one is {note['state']}.", 409)
-    if not may_decide(c, by, pipeline, note):
-        if by == note["created_by"]:
-            raise Problem(
-                "forbidden", "Nobody decides their own proposal: the pipeline's manager or a person does.", 403
-            )
-        raise Problem(
-            "forbidden",
-            "Only the pipeline's manager and the people who may change the pipeline accept or decline its notes; "
-            f"to change one, propose it ({PROPOSE_HINT}).",
-            403,
-        )
-    said = _line(reason, "the reason the proposer receives")
-    if accept:
-        c.execute(
-            "UPDATE pipeline_notes SET state='active', position=?, updated_at=? WHERE id=?",
-            (_next_position(c, note["pipeline_id"], note["stage_id"]), H.now(), note_id),
-        )
-    else:
-        c.execute("UPDATE pipeline_notes SET state='declined', updated_at=? WHERE id=?", (H.now(), note_id))
-    _log(c, note_id, by, "accepted" if accept else "declined", said)
-    _tell_proposer(c, by, pipeline, note, accept, said)
-    return get(c, note_id)
-
-
-def _where(c: Any, pipeline: Row, stage: Row | None) -> str:
-    return f"{pipeline['name']} / {stage['name']}" if stage else str(pipeline["name"])
-
-
-def _post(c: Any, sender: str, to: str, text: str, *, wake: bool) -> None:
-    from . import threads as _threads
-
-    threads: Any = _threads
-    room = threads.dm(c, sender, [to])
-    threads.post(c, sender, room["id"], text, refs={"needs_action": True} if wake and H.is_bot(sender) else None)
-
-
-def _tell_decider(c: Any, by: str, pipeline: Row, stage: Row | None, note: Row) -> None:
-    """Wake the pipeline's manager about a proposal, or its owner when the manager proposed it; neither: it waits in
-    the pipeline's editor."""
-    manager = str(pipeline.get("manager_id") or "")
-    to = manager if manager and not _same(c, by, manager) else str(pipeline.get("owner_id") or "")
-    if not to or _same(c, by, to):
-        return
-    text = (
-        f"Proposed note for {_where(c, pipeline, stage)} ({note['id']}): {note['note']}\n"
-        f"Why: {note['why']}\nEvidence: {note['evidence']}\n"
-        f"Accept or decline it with a reason: tico pipeline note accept {note['id']} -m \"<why>\" "
-        f"(or decline)."
-    )
-    _post(c, by, to, text, wake=True)
-
-
-def _tell_proposer(c: Any, by: str, pipeline: Row, note: Row, accept: bool, reason: str) -> None:
-    to = str(note["created_by"])
-    if not to or _same(c, by, to):
-        return
-    verb = "Accepted" if accept else "Declined"
-    _post(c, by, to, f"{verb} your note for {pipeline['name']} ({note['id']}): {note['note']}\n{reason}", wake=False)
 
 
 def listing(c: Any, pipeline_id: str, *, states: tuple[str, ...] = ("active",)) -> Row:
@@ -372,43 +305,36 @@ def _bullet(note: Row) -> str:
     return out
 
 
-def render(title: str, notes: list[Row], propose: str) -> str:
-    """One list as the turn reads it: a heading, a line per note with its why, since and evidence, and how to suggest
-    a change."""
-    if not notes:
+def render(title: str, goal: str, notes: list[Row]) -> str:
+    """One Goal as the turn reads it: a heading, the Goal's text, and any note still in force after it."""
+    goal = goal.strip()
+    if not goal and not notes:
         return ""
-    lines = [f"Notes for {title} (what we learned; follow them):", *(_bullet(n) for n in notes)]
-    lines.append(f"To suggest a change: {propose}")
+    lines = [f"Goal for {title} (what it is for and what to know; follow it):"]
+    if goal:
+        lines.append(goal)
+    lines.extend(_bullet(n) for n in notes)
     return "\n".join(lines)
 
 
 def for_task(c: Any, task: Row) -> Row:
-    """The task's two lists as the runner sends them: {"pipeline": text, "stage": text}, each left out when it has no
-    note in force. Empty when the task is in no pipeline or neither has notes, so the turn reads as before."""
+    """The task's two Goals as the runner sends them: {"pipeline": text, "stage": text}, each left out when it is
+    empty. Empty when the task is in no pipeline or neither has a Goal, so the turn reads as before."""
     pipeline_id = task.get("pipeline_id")
     if not pipeline_id:
         return {}
-    pipeline = c.execute("SELECT id, name FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
+    pipeline = c.execute("SELECT id, name, goal FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
     if not pipeline:
         return {}
     out: Row = {}
-    hint = f"{PROPOSE_HINT} {pipeline['id']}"
-    listed = render(
-        str(pipeline["name"]),
-        _active(c, pipeline_id, None),
-        f'{hint} --note "<note>" --why "<why>" --evidence "<task or PR>"',
-    )
+    listed = render(str(pipeline["name"]), str(pipeline["goal"] or ""), _active(c, pipeline_id, None))
     if listed:
         out["pipeline"] = listed
     stage_id = task.get("stage_id")
     if stage_id:
-        stage = c.execute("SELECT id, name FROM stages WHERE id=?", (stage_id,)).fetchone()
+        stage = c.execute("SELECT id, name, purpose FROM stages WHERE id=?", (stage_id,)).fetchone()
         if stage:
-            listed = render(
-                str(stage["name"]),
-                _active(c, pipeline_id, stage_id),
-                f'{hint} --stage "{stage["name"]}" --note "<note>" --why "<why>" --evidence "<task or PR>"',
-            )
+            listed = render(str(stage["name"]), str(stage["purpose"] or ""), _active(c, pipeline_id, stage_id))
             if listed:
                 out["stage"] = listed
     return out

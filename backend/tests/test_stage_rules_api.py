@@ -68,13 +68,12 @@ def test_the_stage_panel_lists_every_rule_that_applies_grouped_most_specific_fir
 
     got = get(api, "stage-rules?pipeline=eng&stage=" + BUILD, token="cara-test")
     ids = [r["id"] for r in got["items"]]
-    # The one default rule that is the company's is the Stuck check, a Monitor (Snooze only for a real wait and Quiet
-    # bot tasks are retired); the built-in Health Monitor watches the install, not a stage, and is not listed.
-    assert ids == [build["id"], whole["id"], STUCK_CHECK, company["id"]]
+    # No default rule is the company's (the Stuck check lives on each stage now); the built-in Health Monitor watches
+    # the install, not a stage, and is not listed.
+    assert ids == [build["id"], whole["id"], company["id"]] and STUCK_CHECK not in ids
     assert other_stage["id"] not in ids and other_pipeline["id"] not in ids
-    assert [r["scope"] for r in got["items"]] == ["stage", "pipeline", "company", "company"]
-    # Only the Monitor asks Decide; every other stage rule is free.
-    assert [r["cost"] for r in got["items"]] == ["free", "free", "decision_model", "free"]
+    assert [r["scope"] for r in got["items"]] == ["stage", "pipeline", "company"]
+    assert [r["cost"] for r in got["items"]] == ["free", "free", "free"]
     assert got["items"][0]["stage_names"] == ["Build"] and got["items"][0]["pipeline_name"] == "Engineering"
     # Built in is listed, and read-only: it has no id to edit.
     assert got["built_in"] and all("id" not in b for b in got["built_in"])

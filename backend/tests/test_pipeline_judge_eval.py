@@ -224,8 +224,10 @@ def test_the_eval_author_reaches_the_judge_only_through_the_pr_links_detail(monk
 def test_the_acme_review_pages_are_judged_as_the_page_step_asks_with_the_shipped_rubrics():
     """The three pages Jev was unsure of on Acme (Nov 11) and the two it passed are cases, built by the page step's own
     builder (page_verdicts.job_of): the page's text, the stage's shipped rubric, the PR and its newest commit."""
-    from backend.pipeline_settings import LEGACY_REVIEW_RUBRIC, QA_RUBRIC
+    from backend.pipeline_settings import QA_RUBRIC
+    from backend.tests.helpers.product_engineering_presets import WORDING
 
+    LEGACY_REVIEW_RUBRIC = WORDING.LEGACY_REVIEW_RUBRIC
     cases = {c["id"]: c for c in run.chosen(run.load(), "acme-*")}
     assert set(cases) == {"acme-review-1", "acme-review-2", "acme-fixes-2", "acme-spec", "acme-validate"}
     # The QA page met the four-part line; since task #389 a QA page also shows a verdict strip, how it works and risk
@@ -251,9 +253,10 @@ def test_the_rc4_pages_and_their_traps_are_judged_with_the_shipped_rubrics_and_t
     """The nineteen good pages Jev was too often unsure of on rc.4 (Nov 11) and the traps cut from them: each with the
     stage's shipped rubric, the page shown as made for the work as it is now, and a pre-release page with the PR's newest
     commit beside it (task_pages.judged_against)."""
-    from backend.pipeline_settings import LEGACY_REVIEW_RUBRIC, QA_RUBRIC, SPEC_RUBRIC, VALIDATE_RUBRIC
+    from backend.pipeline_settings import QA_RUBRIC, SPEC_RUBRIC, VALIDATE_RUBRIC
+    from backend.tests.helpers.product_engineering_presets import WORDING
 
-    shipped = {QA_RUBRIC, LEGACY_REVIEW_RUBRIC, SPEC_RUBRIC, VALIDATE_RUBRIC}
+    shipped = {QA_RUBRIC, WORDING.LEGACY_REVIEW_RUBRIC, SPEC_RUBRIC, VALIDATE_RUBRIC}
     live = run.chosen(run.load(), "live-*")
     traps = run.chosen(run.load(), "trap-*")
     qa = {c["id"] for c in live if c["requirement"]["rubric"] == QA_RUBRIC}

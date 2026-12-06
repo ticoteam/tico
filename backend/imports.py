@@ -394,6 +394,7 @@ router = api_routing.router()
         openapi_extra=upload_contract(MeetingImport),
     ),
 )
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def meeting_import(request: Request, deps: Injected):
     """File a meeting of the caller's (or of `owner_email`, from a machine), or update the one
     this source and id already made."""

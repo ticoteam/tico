@@ -1,29 +1,19 @@
 """Authenticated, deterministic API. No runtime launch or local-machine dependency."""
 
 import asyncio
-import logging
 import os
-import time
-from dataclasses import replace
 import re
-import sqlite3
 from contextlib import asynccontextmanager
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
-from fastapi.exceptions import RequestValidationError
-from starlette.requests import ClientDisconnect
 
 
-from . import agents, app_view, mcp_oauth, oidc, runner_online, views
+from . import app_view, mcp_oauth, oidc, runner_online, views
 from . import outcome_stats
 from . import pipeline_judges
 from . import why_here
-from . import tools_delegation
-from . import routine_principal
-from . import setup_failures
 from . import sources as SRC
 from . import owner_link, setup_handoff
 from . import account_routes, org_routes
@@ -38,43 +28,30 @@ from . import thread_api
 from . import turn_budgets, task_caps, reach
 from . import (
     profiles,
-    run_triggers,
-    team_rules,
     update_feeds,
     visuals,
-    wake_rules,
 )
 from . import task_privacy as privacy
-from . import task_text_keys
 from . import turns as turn_work
 from . import models as M
-from .auth import CURRENT_CONFIRMED_IDENTITY, LOCAL_SIGNIN_PATH, LOGOUT_PATH, Auth
+from .auth import Auth
 from .config import Settings
-from .observability import Observability, route as error_route
+from .observability import Observability
 from .execution import (
     Execution,
     flag_cut,
     reset_bot_sessions,
 )
 from .onboarding import AGENT_OPS, Onboarding
-from . import names as actor_names
-from . import api_routing, deps
+from . import api_routing, deps, request_guard
+from .request_guard import on_visual_host as _on_visual_host
 from . import settings_catalog
-from .files import raw_media
 from . import company_server
-from .downloads import PUBLIC_PATHS as DOWNLOAD_PATHS
 from . import hosted_updates, releases, runner_versions
 from .census import Census
 from .providers import MODEL_BY_ID
 from .settings_admin import SettingsAdmin
-from .readiness import absolute as absolute_link
 from . import credential_cards
-from .github import PATH as GITHUB_WEBHOOK_PATH
-from .github_app import CALLBACK_PATH as GITHUB_APP_CALLBACK_PATH
-from .triggers import PATH as TRIGGER_HOOK_PATH
-from .listening import PUSH_PATH as LISTENING_PUSH_PATH
-from .tool_proxy import PREFIX as TOOL_PROXY_PATH
-from .mcp_connect import CALLBACK_PATH as MCP_SIGN_IN_PATH
 from .store import H, Problem, Store
 from . import bot_settings as BS
 from . import bot_status_routes, computers_routes
@@ -172,19 +149,21 @@ def create_app(settings=None):
 def _configure_app(
     app, settings, store, auth, execution, settings_admin, onboarding, telemetry, census, recorder, flight
 ):
+    from .modules.support import support_access
+
     assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal = (
-        _install_request_guard(
-            lambda: MAX_REPORT_BYTES,
-            lambda *args, **kwargs: act_for_requester(*args, **kwargs),
+        request_guard.install(
             app,
-            auth,
-            lambda *args, **kwargs: agent_ops_owns_task(*args, **kwargs),
-            census,
-            lambda *args, **kwargs: confirm_for_carried(*args, **kwargs),
-            recorder,
-            settings,
-            store,
-            telemetry,
+            settings=settings,
+            store=store,
+            auth=auth,
+            census=census,
+            telemetry=telemetry,
+            recorder=recorder,
+            act_for_requester=lambda *args, **kwargs: act_for_requester(*args, **kwargs),
+            agent_ops_owns_task=lambda *args, **kwargs: agent_ops_owns_task(*args, **kwargs),
+            confirm_for_carried=lambda *args, **kwargs: confirm_for_carried(*args, **kwargs),
+            support_gate=support_access.gate,
         )
     )
 
@@ -431,7 +410,7 @@ def _configure_app(
     )
     api_routing.include(app, fleet_runner_routes.completion_router)
 
-    MAX_REPORT_BYTES, automations, screen_sessions = _install_features(
+    automations, screen_sessions = _install_features(
         app,
         auth,
         cap_before_preflight,
@@ -870,904 +849,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
     return lifespan
 
 
-def _install_request_guard(
-    get_report_limit,
-    act_for_requester,
-    app,
-    auth,
-    agent_ops_owns_task,
-    census,
-    confirm_for_carried,
-    recorder,
-    settings,
-    store,
-    telemetry,
-):
-    @app.exception_handler(RequestValidationError)
-    async def validation_error(request, exc):
-        # Field names and reasons are useful; invalid input can hold credentials and is never echoed.
-        detail = "; ".join(".".join(str(part) for part in error["loc"]) + ": " + error["msg"] for error in exc.errors())
-        return JSONResponse({"error": {"code": "validation", "detail": detail, "retryable": False}}, status_code=422)
-
-    app.state.observability = telemetry
-    app.state.census = census
-    from .fair_share import FairShare
-
-    app.state.fair_share = FairShare.from_settings(settings)
-
-    def raw_who_may(c, request, acting):
-        """The catalogue's who-may line for a setting's write its route refused this person (settings_catalog)."""
-        return settings_catalog.raw_refusal(
-            c,
-            auth,
-            acting,
-            request.method,
-            request.url.path,
-            agent_ops_act.parse_body(getattr(request, "_body", b"")),
-            settings.public_url,
-        )
-
-    @app.exception_handler(Problem)
-    async def problem_handler(request, exc):
-        if getattr(exc, "payload", None) is not None:
-            # A refusal whose body is its own flat payload (task_caps.Capped: CONTRACT §1), not the usual error envelope.
-            return JSONResponse(exc.payload, status_code=exc.status)
-        if exc.status >= 500:
-            telemetry.capture("request", exc, exc.status, route=error_route(request))
-            request.state.telemetry_captured = True
-        caller = getattr(request.state, "privacy_source", None)
-        if caller is not None and caller.actor == "bot:" + AGENT_OPS and exc.status == 403:
-            # A bot handed Agent Ops a person's request that lends nothing: the person gets a Confirm card, not a refusal.
-            card = await asyncio.get_running_loop().run_in_executor(None, confirm_for_carried, request, exc)
-            if card:
-                return JSONResponse(card)
-        if (
-            caller is not None
-            and caller.actor == "bot:" + AGENT_OPS
-            and not caller.view  # a read-only view's refusal is its own, not one to relay to a person
-            and exc.status in (403, 409)
-            and "fix" not in getattr(exc, "extra", {})
-        ):
-            # Agent Ops relays a refusal to a person: what to click, and where (agent_ops_act.fix).
-            acting = getattr(request.state, "identity", None) or caller
-
-            def hint():
-                parts = request.url.path.split("/")
-                with store.read() as c:
-                    names = actor_names.lookup(
-                        c,
-                        [acting.actor]
-                        + (
-                            ["bot:" + (H.resolve_bot(c, parts[4]) or {}).get("id", parts[4])]
-                            if parts[3:4] == ["bots"] and len(parts) > 4
-                            else []
-                        ),
-                    )
-                hint = agent_ops_act.fix(request.url.path, exc.code, exc.status, acting, names, settings.public_url)
-                if (
-                    hint
-                    and hint["fix"].startswith(agent_ops_act.ROLE_FIX)
-                    and exc.code == "forbidden"
-                    and H.is_human(acting.actor)
-                ):
-                    # A setting's own route said no to a person it isn't theirs to change: rather than "ask an owner
-                    # or admin", who may, as `tico settings` says it.
-                    with store.read() as c:
-                        hint = raw_who_may(c, request, acting) or hint
-                return hint
-
-            found = await asyncio.get_running_loop().run_in_executor(None, hint)
-            if found:
-                exc.extra = {**getattr(exc, "extra", {}), **found}
-        acting = getattr(request.state, "identity", None)
-        if (
-            exc.status == 403
-            and exc.code == "forbidden"
-            and getattr(acting, "via", None) == "assistant"
-            and H.is_human(acting.actor)
-            and "fix" not in getattr(exc, "extra", {})
-        ):
-            # The person's Assistant wrote for them and the setting's route said no: who may, as `tico settings` says.
-            def assistant_who_may():
-                with store.read() as c:
-                    return raw_who_may(c, request, acting)
-
-            said = await asyncio.get_running_loop().run_in_executor(None, assistant_who_may)
-            if said:
-                exc.extra = {**getattr(exc, "extra", {}), **said}
-        if getattr(exc, "extra", None) and str(exc.extra.get("link") or "").startswith("#/"):
-            exc.extra = absolute_link(exc.extra, settings.public_url)
-        if setup_failures.step(request.method, getattr(request.scope.get("route"), "path", "")):
-            # A refused setup step leaves its category, status and ids on the server, and the answer carries the
-            # row's reference (backend/setup_failures.py).
-            ref = await asyncio.get_running_loop().run_in_executor(
-                None, setup_failures.record, store, request, exc.code, exc.status, getattr(exc, "extra", None)
-            )
-            if ref:
-                exc.extra = {**getattr(exc, "extra", {}), "ref": ref}
-        if str(exc.code).startswith("task_"):
-            # The engine's refusal, flat (docs/dev/pipelines-v3-cutover.md, "HTTP"): the rule, one line, what is
-            # missing, the commands allowed next and the task's version.
-            return JSONResponse(
-                {"error": exc.code, "detail": exc.detail, "retryable": exc.retryable, **getattr(exc, "extra", {})},
-                status_code=exc.status,
-            )
-        extra = getattr(exc, "extra", None) or {}
-        headers = {"Retry-After": str(extra["retry_after"])} if exc.status == 429 and extra.get("retry_after") else None
-        return JSONResponse(
-            {
-                "error": {
-                    "code": exc.code,
-                    "detail": exc.detail,
-                    "retryable": exc.retryable,
-                    **extra,
-                }
-            },
-            status_code=exc.status,
-            headers=headers,
-        )
-
-    @app.exception_handler(sqlite3.OperationalError)
-    async def storage_handler(request, exc):
-        telemetry.capture("request", exc, 503, route=error_route(request))
-        request.state.telemetry_captured = True
-        # The write lock stayed taken past store.WRITE_WAIT: a load answer, not a fault. Clients retry with the same
-        # Idempotency-Key (runner, clients/tico.py, ui/app/api.ts), so the write lands once.
-        if "locked" in str(exc) or "busy" in str(exc):
-            return JSONResponse(
-                {"error": {"code": "busy", "detail": "Tico is busy; retry shortly", "retryable": True}},
-                status_code=503,
-                headers={"Retry-After": "2"},
-            )
-        # No SQL, database paths, or request bodies in client-facing diagnostics.
-        return JSONResponse(
-            {"error": {"code": "storage_unavailable", "detail": "Please retry shortly", "retryable": True}},
-            status_code=503,
-        )
-
-    # Bot text reaches the page as HTML; scripts run only from our own files (the web app's build), so a tag that slips
-    # through a renderer cannot run. The page carries no inline script, and any inline script is refused.
-    PAGE_POLICY = "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
-
-    from .flight import Timing
-
-    app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
-    app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
-    app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
-    app.state.maintenance = None  # the running lifespan's Maintenance runs (backend/maintenance.py `Runs`)
-    app.state.timing = Timing()
-    app.state.timing.recorder = recorder
-    app.state.flight = recorder
-
-    from .assistant import write_allowed as assistant_writes, create_proposal
-    from .assistant import valid_operation as assistant_valid
-    from .assistant import instruction as assistant_instruction
-    from . import goal_read_back
-    from . import assistant as assistant_mod
-    from . import agent_ops_act
-
-    def assistant_owns(task_id, actor, shared=False):
-        """The task is the person's alone: theirs, no bot on it and none delegated. With `shared`, bots may be on it
-        (a comment on it still goes to no other person)."""
-        with store.read() as c:
-            row = H.task(c, task_id)
-            if not row:
-                return False
-            people = (row["owner_id"], row["requester_id"], H.task_origin(c, row))
-            if shared:
-                return all(a == actor or not str(a).startswith("human:") for a in people)
-            if row["owner_id"] != actor:
-                return False
-            # Alone: no bot and no other person on it (a human requester is another person, who would see the comment).
-            if any(str(a).startswith("bot:") or (str(a).startswith("human:") and a != actor) for a in people):
-                return False
-            return not c.execute(
-                "SELECT 1 FROM task_delegations WHERE task_id=? AND expires_at>?", (task_id, H.now())
-            ).fetchone()
-
-    def assistant_to_bot(name):
-        with store.read() as c:
-            return str(H.resolve_actor(c, name) or "").startswith("bot:")
-
-    def assistant_direct():
-        with store.read() as c:
-            return team_rules.load(c)["delegated_bots_direct"]
-
-    def assistant_confirm_hint():
-        """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
-        return (
-            "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
-            "spends money, or the owner turned off \u201cAssistant acts without asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
-            "confirms a card in " + settings.app_name + "."
-        )
-
-    @app.middleware("http")
-    async def request_guard(request, call_next):
-        via_reset = delegation_reset = origin_reset = confirmed_reset = run_reset = cause_reset = token_reset = (
-            share
-        ) = None
-        try:
-            # The sign-in exemptions below match on prefixes; a dot segment would carry one of
-            # them onto the static files ("/download/../index.html").
-            if any(part in (".", "..") for part in request.url.path.split("/")):
-                raise Problem("not_found", "Not found", 404)
-            # An author's page runs on the visual address with same-origin (visuals.PAGE_SANDBOX), so that host answers
-            # its visuals and health alone: no sign-in, API, files or web app a page there could reach as its own.
-            if _on_visual_host(settings, request) and not (
-                request.method in ("GET", "HEAD")
-                and (request.url.path.startswith("/visuals/") or request.url.path == "/healthz")
-            ):
-                raise Problem("not_found", "Not found", 404)
-            if request.url.path == "/healthz":
-                return await call_next(request)
-            # An outside requester's withdrawal link (backend/roadmaps.py withdraw): its token is the credential.
-            if request.method == "DELETE" and cors.WITHDRAW_PATH.fullmatch(request.url.path):
-                return await call_next(request)
-            # A visual in a reply (backend/visuals.py): its signed token is the credential, and the app's cookies are
-            # never read there. Its own headers stand: nothing below adds the app's framing or caching rules.
-            if request.url.path.startswith("/visuals/") and request.method in ("GET", "HEAD"):
-                return await call_next(request)
-            # The diagram frame's page and scripts (backend/web_routes.py): the frame has no origin and sends no cookies,
-            # and they are the build's own static files. Their route sets their headers.
-            if request.method in ("GET", "HEAD") and web_routes.sandboxed(settings, request.url.path):
-                return await call_next(request)
-            if request.url.path == "/_tico/screen/v1/authorize":
-                from .screen_relay import private_request
-
-                if not private_request(request, settings):
-                    raise Problem("forbidden", "Private relay key required", 403)
-                chunks, total = [], 0
-                async for chunk in request.stream():
-                    total += len(chunk)
-                    if total > 16384:
-                        raise Problem("too_large", "Relay authorization exceeds its limit", 413)
-                    chunks.append(chunk)
-                request._body = b"".join(chunks)
-                return await call_next(request)
-            # Minting a loopback session is the one unauthenticated read: it carries its own
-            # secret and is refused outright unless local sign-in is configured.
-            if request.url.path in (LOCAL_SIGNIN_PATH, LOGOUT_PATH, *oidc.AUTH_PATHS) and request.method == "GET":
-                return await call_next(request)
-            # The hosted owner's sign-in link: the page with its button, and the press that spends it (backend/owner_link.py).
-            if request.url.path == owner_link.LINK_PATH and request.method in ("GET", "POST"):
-                return await call_next(request)
-            if request.url.path == owner_link.SCRIPT_PATH and request.method == "GET":
-                return await call_next(request)
-            # The setup handoff's one trade: the owner's agent holds a one-time secret and no token yet (backend/setup_handoff.py).
-            if request.url.path == setup_handoff.PATH and request.method == "POST":
-                return await call_next(request)
-            # A frontend's one-time sign-in code, exchanged with its PKCE verifier (backend/oidc.py).
-            if request.url.path == oidc.TOKEN_PATH and request.method == "POST":
-                return await call_next(request)
-            # The iPhone app's one-time code, spent for its web view's session cookie: the route checks its own
-            # sign-in header and origin, and reads a bounded body (backend/oidc.py native_session).
-            if request.url.path == oidc.SESSION_PATH and request.method == "POST":
-                return await call_next(request)
-            # The desktop app's installer for each system (backend/downloads.py): a link a visitor follows before
-            # they have a session, and an installer is nothing to protect.
-            if request.url.path in DOWNLOAD_PATHS and request.method == "GET":
-                return await call_next(request)
-            if request.url.path == "/api/v2/team/icon" and request.method == "GET":
-                return await call_next(request)
-            # The server's icons (backend/brand_icons.py): the two root icons and the brand files a page links, and nothing
-            # else under /assets/.
-            if request.method in ("GET", "HEAD") and brand_icons.public(request.url.path):
-                return brand_icons.harden(await call_next(request))
-            # Tico HQ's check that a self-run server is the one at its address (backend/company_server.py): only a
-            # digest, and only while an owner's connect is pending.
-            if request.url.path == company_server.PROOF_PATH and request.method == "GET":
-                return await call_next(request)
-            # The repository webhook (backend/github.py) carries its own HMAC signature.
-            if request.url.path == GITHUB_WEBHOOK_PATH and request.method == "POST":
-                return await call_next(request)
-            # A webhook trigger's address carries its own secret (backend/triggers.py).
-            if request.url.path.startswith(TRIGGER_HOOK_PATH) and request.method == "POST":
-                return await call_next(request)
-            # A file source's signed address (backend/modules/growth/growth.py): its HMAC signature is the right to post.
-            if request.url.path.startswith("/api/v2/growth/in/") and request.method == "POST":
-                return await call_next(request)
-            # A listening's push address carries its own token (backend/listening.py).
-            if request.url.path.startswith(LISTENING_PUSH_PATH) and request.method == "POST":
-                return await call_next(request)
-            # A proxied tool call (backend/tool_proxy.py) carries its own signed token where the vendor's key goes, and
-            # no Tico identity: the route refuses anything not signed for that tool and a live run.
-            if request.url.path.startswith(TOOL_PROXY_PATH):
-                return await call_next(request)
-            # An agent signing in to the MCP server over OAuth (backend/mcp_oauth.py): the metadata it reads first, and
-            # the registration, token and revocation endpoints, which carry their own codes and secrets.
-            if request.url.path.startswith(
-                ("/api/v2/oauth/", "/.well-known/oauth-", "/.well-known/openid-configuration/")
-            ) and (request.method == "GET" or request.url.path.endswith(("/register", "/token", "/revoke"))):
-                return await call_next(request)
-            # SCIM carries its own bearer token, which an identity provider holds (backend/scim.py).
-            if request.url.path.startswith("/scim/v2/"):
-                return await call_next(request)
-            # A Hermes profile with no credential pairs itself (backend/agents.py): it asks for a code, polls with its own
-            # secret, and fetches the source-available connector it runs. The person's approval is the authenticated step.
-            # Tools > Settings > Email's setup command (backend/google_workspace.py): the script, and the key upload and its keep
-            # check when they carry the command's code. Nothing else passes without a session. The body is read here,
-            # bounded, the way the relay's is, and the route reads it again from the buffer.
-            from . import google_workspace as workspace_setup
-
-            if workspace_setup.exempt(request):
-                chunks, total = [], 0
-                async for chunk in request.stream():
-                    total += len(chunk)
-                    if total > workspace_setup.KEY_BYTES:
-                        raise Problem("too_large", "The setup upload exceeds its limit", 413)
-                    chunks.append(chunk)
-                request._body = b"".join(chunks)
-                return await call_next(request)
-            # A person's skills helper with no token yet (backend/skill_devices.py): it asks for a code and polls for its
-            # token with its own secret, and its source is served to anyone. The person's approval is the signed-in step.
-            from . import skill_devices
-
-            if (
-                skill_devices.public(request)
-                or request.url.path == "/api/v2/skills/helper.mjs"
-                and request.method == "GET"
-            ):
-                return await call_next(request)
-            agent_door = (
-                request.url.path == "/api/v2/agents/pairings"
-                and request.method == "POST"
-                or request.url.path.startswith("/api/v2/agents/pairings/")
-                and request.method == "GET"
-                or request.url.path in ("/api/v2/agents/setup-script", "/api/v2/agents/sync-skill")
-                and request.method == "GET"
-            )
-            if request.url.path != "/api/v2/runners/enroll" and not agent_door:
-                began = time.perf_counter()
-                try:
-                    who = await asyncio.get_running_loop().run_in_executor(
-                        app.state.auth_pool, auth.authenticate, request.headers, request.url.path, request.method
-                    )
-                except Problem as exc:
-                    # GitHub's return for the App's setup (backend/github_app.py) comes in the browser, which may hold no owner
-                    # session: only the missing identity passes, and the route parks the code. Any other refusal stands.
-                    # So does an MCP tool's sign-in return (backend/mcp_connect.py): its one-time state is its only right.
-                    if (
-                        exc.code != "identity"
-                        or request.url.path not in (GITHUB_APP_CALLBACK_PATH, MCP_SIGN_IN_PATH)
-                        or request.method != "GET"
-                    ):
-                        raise
-                    return await call_next(request)
-                if who.support:
-                    # Again on the path as sent, still percent-encoded: the gate then reads the address the router
-                    # will, not a decoded one that could differ from it.
-                    from .modules.support import support_access
-
-                    raw = request.scope.get("raw_path") or b""
-                    support_access.gate(who, raw.decode("latin-1") if raw else request.url.path, request.method)
-                if who.view:
-                    # A bot's read-only view (backend/app_view.py), on the path as sent as well.
-                    raw = request.scope.get("raw_path") or b""
-                    app_view.gate(raw.decode("latin-1") if raw else request.url.path, request.method)
-                if who.via == "assistant" and not who.confirmed and not who.task_actor and not who.attempt_id:
-                    who = replace(who, task_actor="bot:" + settings.assistant_bot)
-                request.state.auth_ms = (time.perf_counter() - began) * 1000
-                request.state.identity = who
-                # One API client's burst waits its turn, not the company's (backend/fair_share.py): refused before it
-                # reads anything else.
-                share = app.state.fair_share.admit(who, request.url.path)
-                app.state.sleep_idle.seen(who, request.url.path)
-                # A locked Tico Cloud company (backend/cloud_access.py): people reach only billing and the download.
-                cloud_access.gate(store, who, request.url.path)
-                # The Rules Owner sends nothing outside Tico (backend/counsel.py OUTWARD): refused on the server, not only in its tools.
-                if counsel.is_counsel(who) and await asyncio.get_running_loop().run_in_executor(
-                    None, counsel.refused, store, who, request.url.path, request.method
-                ):
-                    raise Problem("forbidden", counsel.REFUSED, 403)
-                # The Rules Owner calls only its own routes (backend/counsel.py COUNSEL_ROUTES), and a Rules Owner run reads on them
-                # only its own task, its read's document version and its own run (read_refused).
-                if counsel.is_counsel(who) and (
-                    reason := await asyncio.get_running_loop().run_in_executor(
-                        None,
-                        counsel.read_refused,
-                        store,
-                        auth,
-                        who,
-                        request.method,
-                        request.url.path,
-                        dict(request.query_params),
-                    )
-                ):
-                    raise Problem("privacy", reason, 403)
-                if census.person_due(who):
-                    await asyncio.get_running_loop().run_in_executor(None, census.note_person, who)
-                if who.via:
-                    # The Assistant acting for a person (backend/assistant.py): what it writes is
-                    # recorded via assistant, and unless the person just confirmed a proposal it may
-                    # write only what is low-risk.
-                    via_reset = H.VIA.set(who.via)
-                    if who.confirmed and who.action_id:
-                        confirmed_reset = CURRENT_CONFIRMED_IDENTITY.set(who)
-                        origin_reset = H.DELEGATION_ORIGIN.set(
-                            H.make_delegation_origin(
-                                principal=who.actor,
-                                delegate=who.task_actor or "",
-                                via=who.via,
-                                kind="confirm_card",
-                                cited=who.action_id,
-                                attempt_id=who.attempt_id or "",
-                                confirmed=True,
-                            )
-                        )
-                elif who.via_token:
-                    # A personal token: what it writes in the person's name is not by their hand (H.delegated).
-                    token_reset = H.BY_TOKEN.set(True)
-                if (
-                    who.attempt_id
-                    and who.role != "runner"
-                    and not request.url.path.startswith(run_triggers.RUNNER_PATHS)
-                ):
-                    # A run's own tool call: what it writes counts toward whether the run acted.
-                    run_reset = H.RUN.set(who.attempt_id)
-                if who.role != "runner":
-                    # Whose request this is: a bot's own writes never wake that bot (backend/wake_rules.py).
-                    cause_reset = wake_rules.CAUSE.set(who.actor)
-            if request.method not in ("GET", "HEAD", "OPTIONS"):
-                origin = request.headers.get("origin")
-                if origin and not settings.allows_origin(origin):
-                    raise Problem("origin", "Cross-site writes are not allowed", 403)
-                size = request.headers.get("content-length", "0")
-                if not size.isdigit():
-                    raise Problem("content_length", "Invalid Content-Length", 400)
-                upload = request.url.path in (
-                    "/api/notes",
-                    "/api/send",
-                    "/api/v2/uploads/tasks",
-                    "/api/v2/uploads/assistant/messages",
-                    "/api/v2/meetings/import",
-                    "/api/v2/growth/customers",  # customer facts as CSV: 100,000 customers is about 7 MB
-                ) or re.fullmatch(
-                    r"/api/(?:meetings/[^/]+/send|v2/uploads/chat/[^/]+|v2/uploads/threads/[^/]+/messages)",
-                    request.url.path,
-                )
-                docs_import = request.url.path in (
-                    "/api/v2/docs/import",
-                    "/api/v2/market/import",
-                ) and request.state.identity.role in ("human", "owner", "bot")
-                # A bot's computer publishes files up to 25 MB as raw bytes (backend/files.py).
-                published = request.url.path in (
-                    "/api/v2/files/uploads",
-                    "/api/v2/files/imports",
-                ) and request.state.identity.role in ("bot", "runner")
-                # A run's raw provider stream: up to 5 MB of frames, escaped once more as a JSON string.
-                captured = (
-                    request.url.path.startswith("/api/v2/attempts/")
-                    and request.url.path.endswith("/capture")
-                    and request.state.identity.role == "runner"
-                )
-                memory_report = (
-                    bool(re.fullmatch(r"/api/v2/bots/[^/]+/memory/report", request.url.path))
-                    and request.state.identity.role == "runner"
-                )
-                # A bot's video or audio file streams to disk up to the server's upload limit (backend/files.py).
-                media_raw = published and raw_media(request, imported=request.url.path == "/api/v2/files/imports")
-                streamed = media_raw or bool(
-                    re.fullmatch(r"/api/v2/tasks/[^/]+/files", request.url.path)
-                    and request.headers.get("content-type", "").lower().startswith("multipart/form-data")
-                )
-                limit = (
-                    1024 * 1024
-                    if request.url.path == "/api/v2/team/icon"
-                    else settings.upload_max_bytes
-                    if media_raw
-                    else settings.upload_max_bytes + 11_000_000
-                    if streamed
-                    else 14_500_000
-                    if re.fullmatch(r"/api/v2/tasks/[^/]+/files", request.url.path)
-                    else get_report_limit()
-                    if memory_report
-                    else 27_000_000
-                    if published
-                    else 12_000_000
-                    if captured
-                    else 20_000_000
-                    if docs_import or upload and request.state.identity.role in ("human", "owner")
-                    else 14_200_000  # a website tool's upload, 10 MB in base64 (backend/browser_commands.py)
-                    if request.url.path == "/api/v2/browser/commands"
-                    else 20_100_000  # a website tool's download, from the computer
-                    if re.fullmatch(r"/api/v2/runner-browser-commands/[^/]+/file", request.url.path)
-                    else 2_000_000
-                )
-                if int(size) > limit:
-                    raise Problem(
-                        "too_large",
-                        f"Upload exceeds the file limit of {settings.upload_max_bytes} bytes"
-                        if streamed
-                        else "Request exceeds the upload limit",
-                        413,
-                    )
-                # Streaming/chunked requests also have a hard limit. Starlette caches body()
-                # for downstream parsing; collect only a bounded amount before assigning it.
-                if streamed:
-                    receive = request._receive
-                    total = 0
-
-                    async def bounded_receive():
-                        nonlocal total
-                        message = await receive()
-                        total += len(message.get("body", b""))
-                        if total > limit:
-                            raise Problem(
-                                "too_large", f"Upload exceeds the file limit of {settings.upload_max_bytes} bytes", 413
-                            )
-                        return message
-
-                    request._receive = bounded_receive
-                else:
-                    chunks, total = [], 0
-                    async for chunk in request.stream():
-                        total += len(chunk)
-                        if total > limit:
-                            raise Problem("too_large", "Request exceeds the upload limit", 413)
-                        chunks.append(chunk)
-                    request._body = b"".join(chunks)
-                    # The pieces are a second copy of the body, kept for as long as the route runs below this frame.
-                    del chunks
-                    # A key in task text is refused before any route reads the body (backend/task_text_keys.py).
-                    if task_text_keys.scope(request.method, request.url.path):
-                        await asyncio.to_thread(
-                            task_text_keys.refusal,
-                            store,
-                            str(getattr(getattr(request.state, "identity", None), "actor", "") or ""),
-                            request.method,
-                            request.url.path,
-                            request._body,
-                            request.headers.get("content-type", ""),
-                        )
-                    # Bind confirmed Confirm-card dispatches strictly to the normalized body & step index stored on the card.
-                    confirmed_who = getattr(request.state, "identity", None)
-                    if confirmed_who and confirmed_who.confirmed and confirmed_who.action_id:
-
-                        def _check_confirmed_body():
-                            with store.read() as c:
-                                return assistant_mod.matches_confirmed_body(
-                                    c,
-                                    confirmed_who.action_id,
-                                    confirmed_who.action_step,
-                                    request.method,
-                                    request.url.path,
-                                    request._body,
-                                )
-
-                        if not await asyncio.to_thread(_check_confirmed_body):
-                            raise Problem(
-                                "assistant_action",
-                                "Confirmed request body does not match the Confirm card",
-                                403,
-                            )
-                # assistant_owns reads the database: off the event loop.
-                if (
-                    getattr(request.state, "identity", None)
-                    and request.state.identity.via
-                    and not request.state.identity.confirmed
-                    # A routine turn's write is one of its few mail routes (backend/routine_principal.py), already
-                    # checked against its person's own mailbox; it cites no chat message, having none.
-                    and not (
-                        request.state.identity.via == routine_principal.VIA
-                        and routine_principal.allowed(request.method, request.url.path)
-                    )
-                    and not await asyncio.to_thread(
-                        lambda: assistant_writes(
-                            request.method,
-                            request.url.path,
-                            settings,
-                            getattr(request, "_body", b""),
-                            request.state.identity.actor,
-                            lambda tid, shared: assistant_owns(tid, request.state.identity.actor, shared),
-                            assistant_direct(),
-                            assistant_to_bot,
-                        )
-                    )
-                ):
-                    # A write the person's own Assistant run makes (backend/assistant.py): the run cites the message that
-                    # started it (its turn), unless the request names another (`X-Tico-On-Behalf-Of`), and the write runs as
-                    # the person, recorded via assistant for that message. Their rights are the ceiling: the route checks them.
-                    header = request.headers.get(agent_ops_act.HEADER)
-                    asked = header or "turn"
-                    raw = getattr(request, "_body", b"")
-                    # A setting from the catalogue is refused here only when only the person may change it (class `person`,
-                    # `require_direct_setting`).
-                    setting = request.state.identity.via == "assistant" and assistant_mod.catalogue_setting(
-                        request.method, request.url.path, raw
-                    )
-                    # A goal change the owner's Assistant makes is saved only by their tap on its read-back's Confirm
-                    # card (backend/goal_read_back.py): no unconfirmed turn of it (a cited chat turn, a Make Page turn,
-                    # direct actions on or off) writes a goal or settles a suggestion, and a colour, done, dropped or
-                    # reopened stays the owner's own click.
-                    if goal_read_back.assistant_turn(request.state.identity):
-                        if goal_read_back.saving(request.method, request.url.path):
-                            raise goal_read_back.not_agreed(
-                                "A goal change is saved only by the owner's tap on its read-back's Confirm card"
-                            )
-                        if goal_read_back.click_only(request.method, request.url.path):
-                            raise Problem("stays_a_click", goal_read_back.NOT_READ_BACK, 403)
-                    # The owner's "no" to a suggestion in their chat (backend/goal_read_back.py `turns_down`): admitted on
-                    # their cited turn, and not on the autonomous-action setting, which only gates the other writes.
-                    goal_no = (
-                        asked
-                        and request.state.identity.via == "assistant"
-                        and goal_read_back.turns_down(request.method, request.url.path)
-                    )
-                    # Every write the turn makes runs on its cited words as the person, except a send or a spend (a
-                    # Confirm card) and what only the person signed in does (backend/assistant.py `allowed`).
-                    verdict = (
-                        await asyncio.to_thread(assistant_mod.allowed, request.method, request.url.path, raw, store)
-                        if request.state.identity.via == "assistant"
-                        else assistant_mod.CARD_VERDICT
-                    )
-                    if not goal_no and verdict == assistant_mod.PERSON_VERDICT:
-                        raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
-                    # The switch "Assistant acts without asking" holds back writes. The HTTP MCP envelope makes no product
-                    # change itself (only its usage event), and each tool call in it meets this guard as its own request.
-                    if not goal_no and (
-                        verdict != assistant_mod.RUN
-                        or not (assistant_direct() or assistant_mod.relays_calls(request.method, request.url.path))
-                    ):
-                        raise Problem("confirm_required", assistant_confirm_hint(), 403)
-
-                    def cited():
-                        with store.read() as c:
-                            try:
-                                record = assistant_instruction(c, request.state.identity, asked)
-                            except Problem:
-                                if header:
-                                    raise
-                                # No message of the person's own is behind this run, so it is a card, as it always was.
-                                raise Problem("confirm_required", assistant_confirm_hint(), 403) from None
-                            assistant_mod.require_on_task(c, auth, request.state.identity, request.url.path)
-                            if setting:
-
-                                def trial(e, target, body):
-                                    # The route's own rule (repositories.needs_card), tried and rolled back.
-                                    from . import repositories
-
-                                    with store.transaction() as tc:
-                                        return repositories.card_words(
-                                            tc, settings, auth, request.state.identity, target["bot"], body
-                                        )[0]
-
-                                assistant_mod.require_direct_setting(
-                                    c, request.method, request.url.path, raw, trial, settings.public_url
-                                )
-                            return record
-
-                    record = await asyncio.to_thread(cited)
-                    delegation_reset = H.DELEGATION.set(record)
-                    if isinstance(record, dict) and origin_reset is None:
-                        origin_reset = H.DELEGATION_ORIGIN.set(
-                            H.make_delegation_origin(
-                                principal=str(record.get("for") or request.state.identity.actor),
-                                delegate=request.state.identity.task_actor or ("bot:" + settings.assistant_bot),
-                                via="assistant",
-                                kind=str(record.get("run") or "asked"),
-                                cited=str(record.get("cited") or ""),
-                                attempt_id=request.state.identity.attempt_id or "",
-                                confirmed=False,
-                            )
-                        )
-            early = None
-            caller = getattr(request.state, "identity", None)
-            if caller:
-                request.state.privacy_source = caller
-            if caller and request.method not in ("GET", "HEAD", "OPTIONS"):
-                # A bot caller walks its run's provenance here: in a thread, so the event loop keeps serving.
-                def guard():
-                    with store.read() as c:
-                        privacy.guard_write(c, caller, request.url.path, auth)
-
-                await asyncio.to_thread(guard)
-            # The Assistant's citation was checked above; only Agent Ops borrows a requester's identity here.
-            on_behalf = None if getattr(caller, "via", "") == "assistant" else request.headers.get(agent_ops_act.HEADER)
-            if (
-                not on_behalf
-                and getattr(request.state, "identity", None) is not None
-                and request.state.identity.actor == "bot:" + AGENT_OPS
-                and request.url.path.startswith("/api/v2/")
-                and request.url.path not in ("/api/v2/me", "/api/v2/mcp")
-            ):
-                body = agent_ops_act.parse_body(getattr(request, "_body", b""))
-                on_behalf = (body.get("on_behalf_of") if isinstance(body, dict) else None) or request.query_params.get(
-                    "on_behalf_of"
-                )
-
-                # The default applies only to what Agent Ops does for a person (the delegable routes). Its own run's
-                # plumbing (credentials, attempts, jobs, its status) and its own messages stay Agent Ops': a run's
-                # credential fetch as the person was refused, and every human-requested turn failed to start.
-                # A bot's route is read by the bot's id (agent_ops_act.by_id), looked up off the event loop and only
-                # for a bot's route.
-                route = agent_ops_act.BOT_ROUTE.fullmatch(agent_ops_act.normalize(request.url.path) or "")
-                named = {}
-                if route and not on_behalf:
-
-                    def bot_id(ref):
-                        with store.read() as c:
-                            return (H.resolve_bot(c, ref) or {}).get("id")
-
-                    named[route.group(1)] = await asyncio.to_thread(bot_id, route.group(1))
-                if not on_behalf and agent_ops_act.default_delegable(
-                    request.method, request.url.path, body, request.query_params, resolve=named.get
-                ):
-                    on_behalf = "default"
-            elif (
-                not on_behalf
-                and getattr(request.state, "identity", None) is not None
-                and request.state.identity.role == "bot"
-                and not request.state.identity.via
-                and tools_delegation.route(request.method, request.url.path)
-            ):
-                # A Tools change by a bot: the Tools Owner makes it with the rights of the person who asked it
-                # (backend/tools_delegation.py); any other bot keeps its own (`act_for_requester`).
-                body = agent_ops_act.parse_body(getattr(request, "_body", b""))
-                on_behalf = (
-                    (body.get("on_behalf_of") if isinstance(body, dict) else None)
-                    or request.query_params.get("on_behalf_of")
-                    or "default"
-                )
-            if (
-                on_behalf
-                and getattr(request.state, "identity", None) is not None
-                and request.state.identity.actor == "bot:" + AGENT_OPS
-                and agent_ops_owns_task(request.url.path, agent_ops_act.parse_body(getattr(request, "_body", b"")))
-            ):
-                on_behalf = None  # Agent Ops' own task: its own words, with its own rights
-            if getattr(caller, "view", None):
-                on_behalf = None  # a bot's read-only view (backend/app_view.py) reads as that bot, never for a person
-            if on_behalf and getattr(request.state, "identity", None) is not None:
-                # Agent Ops doing what the person who asked it could do in the app (backend/agent_ops_act.py).
-                early, acted = await asyncio.get_running_loop().run_in_executor(
-                    None, act_for_requester, request, on_behalf
-                )
-                if acted is not None:
-                    request.state.identity = replace(acted, task_actor=caller.task_actor or caller.actor)
-                    if via_reset is None:
-                        via_reset = H.VIA.set(acted.via if acted.via in tools_delegation.DELEGATE_VIAS else "botops")
-                    if getattr(request.state, "delegation", None):
-                        delegation_reset = H.DELEGATION.set(request.state.delegation)
-                    if getattr(request.state, "delegation_origin", None) and origin_reset is None:
-                        origin_reset = H.DELEGATION_ORIGIN.set(request.state.delegation_origin)
-                    lent = (getattr(request.state, "delegation", None) or {}).get("for")
-                    if H.is_human(lent) and cause_reset is not None:
-                        # What Agent Ops does with a person's rights is that person's act: its notices wake as the same
-                        # act from the app would (backend/wake_rules.py ALWAYS_WAKE "person", wake presets).
-                        wake_rules.CAUSE.set(lent)
-            response = early or await call_next(request)
-            if response.status_code >= 500:
-                from .diagnostics import request_failure
-
-                request_failure(request, response.status_code)
-            if response.status_code >= 500 and not getattr(request.state, "telemetry_captured", False):
-                telemetry.capture("request", status=response.status_code, route=error_route(request))
-            # The page and its files (each sent with an ETag) may be kept by the browser and
-            # revalidated: an unchanged file comes back as a 304, not in
-            # full on every load (slow loads on a phone). A deploy writes new files, so the
-            # ETag changes and the new page arrives at once. Icons and images under /assets/ are
-            # fresh for an hour. Everything else, the API above all, is never stored. Nothing
-            # is kept by the CDN.
-            # A route may say its answer keeps (a person's photo, a week): that stands, for the
-            # browser only. The org tree asked for 26 photos on every load, 813 KB in all.
-            route_keeps = (
-                request.url.path.startswith("/api/")
-                and request.method == "GET"
-                and response.status_code in (200, 302)
-                and str(response.headers.get("cache-control", "")).startswith("private, max-age=")
-            )
-            file_bytes = (
-                request.method in ("GET", "HEAD")
-                and re.fullmatch(r"/api/v2/files/[^/]+(?:/(?:poster|thumb|versions/[0-9]+))?", request.url.path)
-                and response.status_code in (200, 206, 302, 304, 416)
-                and "cache-control" in response.headers
-            )
-            # A route's no-transform (file_delivery.serve, visuals._headers) survives the rewrite below.
-            transform_off = "no-transform" in str(response.headers.get("cache-control", ""))
-            if route_keeps or file_bytes:
-                pass  # the route's own "private, max-age=…" stands
-            elif (
-                request.url.path.startswith(web_routes.ASSETS_PREFIX)
-                and response.status_code in (200, 304)
-                and response.headers.get("cache-control") == web_routes.IMMUTABLE
-            ):
-                pass  # a file of the web app's build is named by its content: kept for a year
-            elif not request.url.path.startswith("/api") and "etag" in response.headers:
-                response.headers["Cache-Control"] = (
-                    "private, max-age=3600" if request.url.path.startswith("/assets/") else "private, no-cache"
-                )
-            else:
-                response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-                response.headers["Pragma"] = "no-cache"
-            if transform_off and "no-transform" not in response.headers["Cache-Control"]:
-                response.headers["Cache-Control"] += ", no-transform"
-            response.headers["CDN-Cache-Control"] = "no-store"
-            response.headers["X-Content-Type-Options"] = "nosniff"
-            response.headers["Referrer-Policy"] = "same-origin"
-            # The page frames its own PDF previews, and nothing else frames it.
-            response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-            if "content-security-policy" not in response.headers:
-                page = not request.url.path.startswith("/api") and response.headers.get("content-type", "").startswith(
-                    "text/html"
-                )
-                response.headers["Content-Security-Policy"] = PAGE_POLICY if page else "frame-ancestors 'self'"
-            if settings.public_url.startswith("https://"):
-                response.headers["Strict-Transport-Security"] = "max-age=31536000"
-            return response
-        except Problem as exc:
-            if exc.code == "bot_archived" and exc.extra.get("bot"):
-                # The archived bot's agent is still using its credential: Health says so (views.operation_issues).
-                await asyncio.get_running_loop().run_in_executor(None, agents.note_archived, store, exc.extra["bot"])
-            # A browser opening a page goes to the login screen; API calls keep their 401.
-            path = request.url.path
-            if (
-                exc.status == 401
-                and auth.proxy
-                and auth.proxy.name == "oidc"
-                and request.method in ("GET", "HEAD")
-                and not hasattr(request.state, "identity")
-                and not path.startswith(("/api", "/mcp"))
-                and "authorization" not in request.headers
-                and "text/html" in request.headers.get("accept", "")
-            ):
-                back = path + ("?" + request.url.query if request.url.query else "")
-                return RedirectResponse(
-                    auth.proxy.sign_in_path + "?" + urlencode({"next": oidc.safe_next(back)}), status_code=302
-                )
-            if (
-                exc.status == 401
-                and auth.proxy
-                and auth.proxy.name == owner_link.KIND
-                and request.method in ("GET", "HEAD")
-                and not hasattr(request.state, "identity")
-                and not path.startswith(("/api", "/mcp"))
-                and "authorization" not in request.headers
-                and "text/html" in request.headers.get("accept", "")
-            ):
-                return RedirectResponse(owner_link.LINK_PATH, status_code=302)
-            response = await problem_handler(request, exc)
-            if exc.status == 401 and path == mcp_oauth.MCP_PATH:
-                # Where an agent with no token can sign in (backend/mcp_oauth.py, RFC 9728).
-                response.headers["WWW-Authenticate"] = mcp_oauth.challenge_header(settings)
-            return response
-        except ClientDisconnect:
-            # The caller hung up while its request body was read (a closed tab, a canceled call): nothing failed here.
-            # It ends as 499, client closed request, which the flight recorder and Sentry don't count as a server error.
-            # The method only: some addresses carry their own secret (a webhook trigger's).
-            logging.getLogger("tico.request").info(
-                "%s request: the client disconnected before its body was read", request.method
-            )
-            return Response(status_code=499)
-        except Exception as exc:
-            from .diagnostics import request_failure
-
-            request_failure(request, 500, exc)
-            telemetry.capture("request", exc, 500, route=error_route(request))
-            if setup_failures.step(request.method, getattr(request.scope.get("route"), "path", "")):
-                await asyncio.get_running_loop().run_in_executor(
-                    None, setup_failures.record, store, request, "server_error", 500, None, exc
-                )
-            raise
-        finally:
-            app.state.fair_share.done(share)
-            if via_reset is not None:
-                H.VIA.reset(via_reset)
-            if token_reset is not None:
-                H.BY_TOKEN.reset(token_reset)
-            if delegation_reset is not None:
-                H.DELEGATION.reset(delegation_reset)
-            if origin_reset is not None:
-                H.DELEGATION_ORIGIN.reset(origin_reset)
-            if confirmed_reset is not None:
-                CURRENT_CONFIRMED_IDENTITY.reset(confirmed_reset)
-            if run_reset is not None:
-                H.RUN.reset(run_reset)
-            if cause_reset is not None:
-                wake_rules.CAUSE.reset(cause_reset)
-
-    return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal
-
-
 def _routine_permissions(auth, delegated_identity):
     def may_edit_routines(c, who, bot):
         """The bot itself, or a person who manages it (its owners, its operator, an Admin, whoever it reports up
@@ -1867,13 +948,6 @@ def _mutation(auth, store):
         return result
 
     return mutate
-
-
-def _on_visual_host(settings, request):
-    """Whether the request came to the visual address: its hostname in any port, a trailing dot dropped (check_origin
-    keeps that hostname apart from the app's)."""
-    host = visuals.hostname("//" + request.headers.get("host", "")).rstrip(".")
-    return bool(settings.visual_origin) and host == visuals.hostname(settings.visual_origin)
 
 
 def _on_app_host(settings, request):
@@ -2682,7 +1756,6 @@ def _install_features(
     integrations.wire(app, store)
     api_routing.include(app, integrations.router)
     from . import memory_report
-    from .memory_report import MAX_REPORT_BYTES
 
     api_routing.include(app, memory_report.router)  # a no-op kept for v0.6.0 runners
     from . import template_refresh
@@ -2915,8 +1988,7 @@ def _install_features(
 
         demo.install(app, auth, settings)
     api_routing.include(app, web_routes.page_router)  # last: every address nothing above answered is the web app's page
-    from . import cors
 
     cors.install(app, settings)  # last, so it is outermost: a preflight is answered before sign-in
     org_rule_check.seal(app)  # every write registered above can be sent from a hold, whatever installed when
-    return MAX_REPORT_BYTES, automations, screen_sessions
+    return automations, screen_sessions

@@ -2670,6 +2670,7 @@ router = api_routing.router()
 
 
 @router.post(PATH)
+@api_routing.guarded(public_auth="all")
 async def webhook(request: Request, deps: Injected):
     # The secret read (sealed, maybe KMS) and the write transaction wait on the database: off the event loop.
     return await asyncio.to_thread(

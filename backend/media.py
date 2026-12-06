@@ -795,6 +795,7 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/uploads/chat/{bot}", openapi_extra=upload_contract(M.ChatCreate))
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def chat_upload(request: Request, bot: str, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -817,6 +818,7 @@ async def chat_upload(request: Request, bot: str, deps: Injected):
 
 
 @router.post("/api/v2/uploads/tasks", openapi_extra=upload_contract(M.TaskCreate))
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def task_upload(request: Request, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -862,6 +864,18 @@ def task_files(
         )
 
 
+def _multipart(request):
+    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
+
+
+# A file attached as a form streams to disk up to the server's upload limit (backend/request_guard.py), its parts'
+# framing besides; one sent as base64 JSON is read whole, up to 14.5 MB.
+TASK_FILES = api_routing.BodyLimit(
+    lambda request, settings: settings.upload_max_bytes + 11_000_000 if _multipart(request) else 14_500_000,
+    streamed=_multipart,
+)
+
+
 @router.post(
     "/api/v2/tasks/{tid}/files",
     **api_v2(
@@ -872,6 +886,7 @@ def task_files(
         openapi_extra=task_file_contract(),
     ),
 )
+@api_routing.guarded(body_limit=TASK_FILES)
 async def task_attach(request: Request, tid: str, deps: Injected):
     store, auth = deps.store, deps.auth
     services = _services(request)
@@ -1175,6 +1190,7 @@ def versions(request: Request, rid: str, deps: Injected):
 
 @router.post("/api/notes")
 @router.post("/api/send")
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def note(request: Request, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)
@@ -1243,6 +1259,7 @@ def edit(request: Request, rid: str, body: Edit, deps: Injected):
 
 
 @router.post("/api/meetings/{rid}/send")
+@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
 async def send(request: Request, rid: str, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)

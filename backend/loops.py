@@ -58,7 +58,7 @@ from . import hubdb_audit, wake_rules
 
 log = logging.getLogger("tico.loops")
 
-# What backend/app.py's request_guard sets for a request, each with its default: a pass never inherits them.
+# What backend/request_guard.py sets for a request, each with its default: a pass never inherits them.
 REQUEST_SCOPED: tuple[tuple[contextvars.ContextVar[Any], Any], ...] = (
     (hubdb_audit.VIA, ""),
     (hubdb_audit.BY_TOKEN, False),

@@ -19,6 +19,7 @@ from backend.tests.helpers import ticket_journey as J
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.fresh_install import booted, environment, queue_task  # noqa: F401 - fixtures
 from backend.tests.helpers.product_engineering_presets import features, legacy_review_stages
+from backend.tests.helpers.stuck import stuck_check
 from backend.tests.live import live  # noqa: F401
 from evals.never_stuck.fake_jev import FakeJev
 
@@ -320,8 +321,8 @@ def test_the_person_sends_the_spec_back_and_the_owner_writes_it_again(co):
 
 
 class Stalled:
-    """Decide as a double for the Stuck check (stage_rules.STUCK_CHECK): every task it is asked about waits on nothing
-    outside and has stalled."""
+    """Decide as a double for the Stuck check (backend/tests/helpers/stuck.py): every task it is asked about waits on
+    nothing outside and has stalled."""
 
     WORDS = {"holds": "yes"}
 
@@ -346,6 +347,10 @@ def test_an_owner_that_keeps_stopping_goes_to_the_manager_who_can_settle_it(co):
     theirs or its owner's to close."""
     before = co.needs_you()
     task = to_build(co)
+    # No company has a Stuck check by default: Build has its own, as the upgrade gave every stage a bot works.
+    with co.api.app.state.store.transaction() as c:
+        row = c.execute("SELECT pipeline_id, stage_id FROM tasks WHERE id=?", (task,)).fetchone()
+        stuck_check(c, row["pipeline_id"], [row["stage_id"]], rule_id=f"sr_stall_{row['stage_id']}")
     co.handoff(task, "Build", co.owner).end("I could not do it.")
     decide = Stalled()
 

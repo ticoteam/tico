@@ -857,13 +857,19 @@ Finance Owner), the moment it is made; never with the General Manager standing i
 Monitoring are made only where their Experiments pipeline is.
 
 A preset the company has keeps its stages and requirements on an upgrade, but its wording nobody edited follows the
-preset: at each start, a goal, stage purpose, requirement line or check line that still reads a text the preset shipped
-with before moves to the current text. Anything else was edited and stays. A purpose follows only where the stage keeps
-the preset's requirements, each as people only as the preset's (a purpose says who signs off), and every stage of the
-preset is there. The move is logged as Tico's save of the pipeline
-(the pipeline's Log shows it), and raises its settings version unless nobody has changed it yet. **When you change a preset line, add the text it had
-to `EARLIER`** (`backend/pipeline_settings.py`, or `backend/pipeline_presets_more.py` for the presets there), then run
-`python -m backend.tests.test_preset_texts --write`; `backend/tests/test_preset_texts.py` fails until both are done.
+preset, once, in a migration (`backend/migrations/20261206083042_pipeline_preset_wording_and_qa.py`; a start never
+rewrites wording): a goal, stage purpose, requirement line or check line that still reads a text the preset shipped
+with before (its `PRESET_EARLIER`) moves to the text that release shipped; anything else was edited and stays. A
+preset retired while nobody had changed it (a company that said it builds no software) is caught up too and stays
+retired. A purpose follows only where the stage keeps the preset's requirements, each as people only as the
+preset's (a purpose says who signs off), and every stage of the preset is there. The move is logged as Tico's save of
+the pipeline (the pipeline's Log shows it), and raises its settings version unless nobody has changed it yet. **When
+you change a preset line that companies should follow, add a migration of its own whose `PRESET_EARLIER` holds the
+text it had** and that moves the companies still on it, then run `python -m backend.tests.test_preset_texts --write`.
+`backend/tests/test_preset_texts.py` checks only that a shipped text no preset has any more is in some migration's
+`PRESET_EARLIER` and that its record of the shipped texts is current; it cannot tell whether a migration moves the
+companies still on the old text. A migration freezes the texts it compares with and writes: it never reads
+`pipeline_settings.PRESETS`, which later releases change.
 
 Product decides, Engineering builds: from Nov 26 a new company that builds software gets the pair (`pipeline_settings.PAIR`),
 in the shape Tico Team has run since Nov 18. Between 0.6 (Nov 14) and then, a new company got Features instead: one
@@ -874,8 +880,8 @@ In that shape Product's In development sat after Release, so every shipped ticke
 No company's pipelines change shape on an upgrade, so there is nothing to roll back:
 
 - **A company with Features** (preset `features`, `pipeline_settings.LEGACY`) keeps it. Its open tasks finish where
-  they are, and its upkeep (empty roles filled, unedited wording following) goes on. A start never makes Engineering or
-  the pair's Product beside it, retired or not: Features holds the id `product`.
+  they are, and its upkeep (empty roles filled; its unedited wording follows in the migration above) goes on. A start
+  never makes Engineering or the pair's Product beside it, retired or not: Features holds the id `product`.
 - **A company with the pair from before 0.6** keeps its stages and requirements: Approval is not added and Merge is not
   removed. Only wording nobody edited follows the preset, and a purpose only where the stage's requirements match
   (QA's still asks a person, so its purpose stays; Release after a Merge stage has only In a release, so its stays).
@@ -903,7 +909,7 @@ The task moves on when the checks pass.
 Existing pipelines keep their Review and Fixes stages on startup, including Review 2 and Fixes 2 where present.
 Single-review pages keep their rubric.
 
-One stage is added on an upgrade, once (`pipeline_settings._add_qa`): an Engineering pipeline made before QA had a stage
+One stage is added on an upgrade, once (the same migration's `_add_qa`): an Engineering pipeline made before QA had a stage
 of its own gets QA after Fixes 2, owned by Fixes 2's owner, with Checks pass and the page a person OKs moved there from
 Fixes 2 as it was set (its person, its switches, its line and check). Fixes 2 gets Owner says done. When the pipeline
 still has its second review stage and Fixes 2 is left with only Checks pass and Owner says done, its old shipped

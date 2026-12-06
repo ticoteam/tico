@@ -1,5 +1,5 @@
 """The person's own Assistant acts as them on any write they could make, citing the message that started its turn
-(backend/assistant.py `admits_on_turn`, backend/app.py request_guard). The NEVER list, the member's
+(backend/assistant.py `admits_on_turn`, backend/request_guard.py). The NEVER list, the member's
 ceiling, the owner's switch, and approvals that only the person decides stay as they were."""
 
 import json
@@ -90,7 +90,6 @@ def test_the_never_list_stays_the_persons_own_tap(api):
         ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
         ("DELETE", "/api/v2/humans/ben", None),
         ("DELETE", "/api/v2/company/server-connection", None),
-        ("PUT", "/api/v2/assistant/settings", {"enabled": False}),
     ]
     for method, path, body in never:
         res = api.request(method, path, json=body, headers=headers(token))

@@ -12,8 +12,8 @@ writer of `pipelines`, `stages` and of the requirements set on a stage (`require
   history and answers stay readable. Each save raises `settings_version` by one and logs who changed what.
 - `retire` takes a pipeline out of use once it holds no open task.
 - `ensure_presets` makes each preset an org does not have yet. Of one the org has, it changes only what nobody set: an
-  empty role, and wording that still reads a text the preset shipped with before (EARLIER); and it adds Engineering's
-  QA stage once to a pipeline made before QA had one (`_add_qa`).
+  empty role. Wording a company never edited reaches a newer preset text through a migration, once
+  (backend/migrations/20261206083042_pipeline_preset_wording_and_qa.py), never at a start.
 
 Every function takes the caller's open write transaction and never commits. Names and signatures are in
 docs/dev/pipelines-v3-build.md.
@@ -163,42 +163,6 @@ REVIEW_RUBRIC = (
     "file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline "
     "it breaks. Skip style nits and diff summaries. Say when there are no findings."
 )
-# The combined Review rubric before the builder rule: the two reviews' models differ (EARLIER, `_follow`).
-_REVIEW_RUBRIC_BEFORE_BUILDER = (
-    "Two reviews of the newest commit of every linked PR, each naming that commit and its model: use different models "
-    "and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; "
-    "a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff "
-    "summaries. Say when there are no findings: a page with no blocking findings meets this when each review names "
-    "the commit and says what it read, and its non-blocking notes need no file:line."
-)
-# The combined Review rubric before a page with no blocking findings was said to meet it (EARLIER, `_follow`).
-_REVIEW_RUBRIC_BEFORE_NO_BLOCKERS = (
-    "Two reviews of the newest commit of every linked PR, each naming that commit and its model: use different models "
-    "and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; "
-    "a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff "
-    "summaries. Say when there are no findings."
-)
-# The combined Review rubric before a PR-description finding could cite its guideline line (EARLIER, `_follow`).
-_REVIEW_RUBRIC_BEFORE_DESCRIPTION = (
-    "Two reviews of the newest commit of every linked PR, each naming that commit and its model: use different models "
-    "and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters. "
-    "Skip style nits and diff summaries. Say when there are no findings."
-)
-# Every text the combined Review rubric has shipped with.
-COMBINED_REVIEW_RUBRICS = (
-    REVIEW_RUBRIC,
-    _REVIEW_RUBRIC_BEFORE_BUILDER,
-    _REVIEW_RUBRIC_BEFORE_NO_BLOCKERS,
-    _REVIEW_RUBRIC_BEFORE_DESCRIPTION,
-)
-# The single-review line the presets shipped before the one Review stage (still recognised, EARLIER).
-# Judged from the page alone (Jev is shown the linked PRs' newest commits beside it), and true of a good review of a
-# correct change: one with nothing to fix says so. "What is wrong" alone made a clean review read as incomplete, and
-# "not a summary" read against the summary every review page opens with (Acme, Nov 11: two good Review pages unsure).
-LEGACY_REVIEW_RUBRIC = (
-    "A review of the newest commit of every linked PR, naming that commit: what was read and run, what blocks and what "
-    "to fix, or that nothing blocks. A summary of the change with nothing read, run or checked does not count."
-)
 # The QA page a person OKs before the change ships. Until QA had a stage of its own this was Fixes 2's Review page,
 # and the numbers below are of that line (evals/pipeline_judge). "A QA page a person approves" and "proof it works:
 # screenshots of the running app, or output" widen "output from how it was checked" so a page that proves a visible
@@ -220,40 +184,10 @@ LEGACY_REVIEW_RUBRIC = (
 # a good page with CI running fell to 0.55 to 0.75. Said twice, red pages 0.03 to 0.13, good pages 0.73 to 0.93.
 # Task #389 added three things to the four: a verdict to read first, how the change works, and risk and rollback (Nov 14:
 # five QA pages had none of them; Chris, Nov 13: "should look really, really clear", with architecture diagrams). The
-# four calibrated parts read as they did; the three are CHECKS["qa"] strip, how and rollback. The line before it is
-# _QA_RUBRIC_FOUR, in EARLIER, so a company's unedited line follows this one and is asked the same parts meanwhile.
-_QA_RUBRIC_FOUR = (
-    "A QA page a person approves before the change ships. Shows four things: what changed (the work's title and spec "
-    "say what was asked, so naming the work or its PR is enough); proof it works: screenshots of the running app, or "
-    "output from how it was checked (test counts, command output, a log line, numbers before and after; a line that "
-    "only says it passed is not proof); the checks at the newest commit: passing, or still running or re-running when "
-    "the page was written (fine, Tico waits for them), but not failed; and what Reviewer 1 and Reviewer 2 each found on "
-    "the commit they reviewed, or that they found nothing to fix. Only these four count. A page that leaves any of them "
-    "out, such as one reviewer's findings, or that reports a check failed at the newest commit, does not meet it. A "
-    "page with all four meets it even when it reports a target missed, asks the person to decide something (whether "
-    "to keep the change, a spec question), lists what was not checked, or says commits were made after the reviews "
-    "and a reviewer has not read them yet: the person and Tico handle those. A page may tell only what changed since "
-    "the reviews when it names the work or its PR."
-)
-_QA_RUBRIC_SEVEN = (
-    "A QA page a person approves before the change ships. Shows seven things: a verdict to read first (criteria passed, "
-    "the checks, open findings, the risk); what changed (the work's title and spec say what was asked, so naming the "
-    "work or its PR is enough); proof it works: screenshots of the running app, or output from how it was checked (test "
-    "counts, command output, a log line, numbers before and after; a line that only says it passed is not proof); how "
-    "it works: a diagram of the parts it touches with the changed ones marked, and the files changed (one file may be "
-    "named instead); the risk and the rollback: how to undo it and whether stored data changes; the checks at the newest "
-    "commit: passing, or still running or re-running when the page was written (fine, Tico waits for them), but not "
-    "failed; and what Reviewer 1 and Reviewer 2 each found on the commit they reviewed, or that they found nothing to "
-    "fix. Only these seven count. A page that leaves any of them out, such as one reviewer's findings or the rollback, "
-    "or that reports a check failed at the newest commit, does not meet it. A page with all seven meets it even when it "
-    "reports a target missed, asks the person to decide something (whether to keep the change, a spec question), lists "
-    "what was not checked, or says commits were made after the reviews and a reviewer has not read them yet: the person "
-    "and Tico handle those. A page may tell only what changed since the reviews when it names the work or its PR."
-)
+# four calibrated parts read as they did; the three are CHECKS["qa"] strip, how and rollback.
 # Task #6060 (the decision on General #4686): the reviews are the ones that ran. The primary review is by the reviewer the Review
 # stage was assigned to, whatever that reviewer is called, and the second is the recorded independent review; each
-# review's findings come with what became of them. The line before is _QA_RUBRIC_SEVEN, in EARLIER, so the live line
-# is still asked the calibrated parts while `_follow` moves it.
+# review's findings come with what became of them.
 QA_RUBRIC = (
     "A QA page a person approves before the change ships. Shows seven things: a verdict to read first (criteria passed, "
     "the checks, open findings, the risk); what changed (the work's title and spec say what was asked, so naming the "
@@ -290,17 +224,10 @@ RELEASE_RUBRIC = (
     "Says what is shipping: the change in a few plain lines, the PRs it merges at their newest commits, and anything a "
     "person should know before it merges (a migration, a setting, what is left out)."
 )
-QA_STAGE = "engineering-qa"  # the QA report before the change ships (`_add_qa` brings it to a company)
+QA_STAGE = "engineering-qa"  # the QA report before the change ships
 
 
-_QA_PURPOSE_BOTH_REVIEWERS = (
-    "Write the QA report: what changed, before and after screenshots of the running app (or the output that proves a "
-    "change with nothing to see), the checks at the newest commit and what both reviewers found. When it meets the bar "
-    "the task goes to Release; no person signs it (the person's sign-off was the spec's Approval). To change it, write "
-    "the next version."
-)
-# Task #6060: the live Engineering QA goal since settings v28 (Dec 3), which this preset now ships. The text before is
-# _QA_PURPOSE_BOTH_REVIEWERS, in EARLIER.
+# Task #6060: the live Engineering QA goal since settings v28 (Dec 3), which this preset now ships.
 QA_PURPOSE = (
     "Write the QA report: what changed, before and after screenshots of the running app (or the output that proves a "
     "change with nothing to see), and the checks at the newest commit. Use the recorded review by the assigned reviewer "
@@ -309,26 +236,6 @@ QA_PURPOSE = (
     "the bar the task goes to Release; no person signs it (the person's sign-off was the spec's Approval). To change "
     "it, write the next version."
 )
-# QA's purpose while a person approved the QA report: what `_add_qa` gives a QA whose page is still people only.
-_QA_PURPOSE_PERSON = (
-    "Write the QA report: what changed, before and after screenshots of the running app (or the output that proves a "
-    "change with nothing to see), the checks at the newest commit and what both reviewers found. Writing it here "
-    "submits it; a person approves it to ship. To change it, write the next version; Tico asks the person again when "
-    "there are new commits."
-)
-# The texts of stages a company of the pair before Nov 26 keeps but the preset no longer has in that shape: Merge, and a
-# QA a person still signs. `_follow` moves their unedited lines to these, where the stage's requirements (and which of
-# them are people only) are these and every stage the text names is there (Merge's sends a task back to QA).
-_MERGE_PURPOSE = (
-    "The PRs are in the merge queue. If GitHub takes one out, queue it again, fix it on its branch, or send the task "
-    "back to QA."
-)
-KEPT_TEXTS: dict[str, dict[str, tuple[str, list[tuple[str, bool]], tuple[str, ...]]]] = {
-    "engineering": {
-        "engineering-merge/purpose": (_MERGE_PURPOSE, [("item:github.pr_merged", False)], (QA_STAGE,)),
-        "engineering-qa/purpose": (_QA_PURPOSE_PERSON, [("item:github.checks_pass", False), ("page", True)], ()),
-    },
-}
 RELEASE_PURPOSE = (
     "Entering Release queues the PRs to merge. If GitHub takes one out, queue it again, fix it on its branch, or send "
     "the task back to QA. The task leaves when a published release holds the merge."
@@ -396,10 +303,6 @@ PRESETS["engineering"] = {
     "closed": {"id": "engineering-closed"},
 }
 IDEAS_PURPOSE = "One line: what and why. Ideas rest here; the owner moves one to Spec when they pick it up."
-_IDEAS_PURPOSE_ON_ROOM = (
-    "Ideas move on to Spec by themselves when Spec has room, oldest first. Snooze one to park it; a bot's own idea "
-    "starts snoozed."
-)
 SPEC_OK_STAGE = "product-spec-ok"  # the Spec's Approval: the one person sign-off of the pair
 PRESETS["product"] = {
     "id": "product",
@@ -545,152 +448,8 @@ PRESETS[FEATURES] = {
     "done": {"id": "product-done"},
     "closed": {"id": "product-closed"},
 }
-# Every text a preset line shipped with before its current one, by where it sits (`preset_texts`). A company's line
-# that still reads one of these was never edited, so `ensure_presets` moves it to the current text (`_follow`). When you
-# change a preset line, add the text it had to its list here: backend/tests/test_preset_texts.py fails until you do.
-_REVIEW_RC3 = (
-    "A real review of the newest commit of every linked PR: what was read and run, what is wrong, and what to fix. Not a "
-    "summary of the change."
-)
-# What Fixes 2 said and checked while the page a person OKs was on it, before QA had a stage of its own.
-_FIXES_2_PURPOSE_QA = (
-    "Fix what the second review found and attach a Review page that shows what was built, the checks at the newest "
-    "commit and what both reviewers found. A person OKs that page: to change it, attach the new version; Tico asks the "
-    "person. Never ask your own OK of it."
-)
-_FIXES_2_PURPOSE = (
-    "Fix what the second review found, push, and say done once the checks are green. When it found nothing, "
-    "say done at once."
-)
-_FIXES_2_RUBRIC_QA = (
-    "Shows four things: what was built (the work's title and spec say what was asked, so naming the work or its PR "
-    "is enough); output from how it was checked (test counts or command output; a line that only says it passed is "
-    "not output); the checks at the newest commit: passing, or still running or re-running when the page was written "
-    "(fine, Tico waits for them), but not failed; and what Reviewer 1 and Reviewer 2 each found on the commit they "
-    "reviewed, or that they found nothing to fix. Only these four count. A page that leaves any of them out, such as "
-    "one reviewer's findings, or that reports a check failed at the newest commit, does not meet it. A page with all "
-    "four meets it even when it reports a target missed, asks the person to decide something (whether to keep the "
-    "change, a spec question), lists what was not checked, or says commits were made after the reviews and a "
-    "reviewer has not read them yet: the person and Tico handle those. A page may tell only what changed since the "
-    "reviews when it names the work or its PR."
-)
-_FIXES_2_RUBRICS = (
-    "Shows what was built, with screenshots or output, and how it was checked. Enough for a person to OK it "
-    "without opening the code.",
-    "Shows what was built, with screenshots or output, and how it was checked; that the checks pass at the newest "
-    "commit; and what Reviewer 1 and Reviewer 2 found. Enough for a person to OK it without opening the code.",
-    "Shows what was built, with output from how it was checked; that the checks pass at the newest commit; and what "
-    "Reviewer 1 and Reviewer 2 found, or that they found nothing to fix. Enough for a person to OK it without opening "
-    "the code.",
-    "Shows what was built, with output from how it was checked; that the checks pass at the newest commit; and what "
-    "Reviewer 1 and Reviewer 2 found on the commit they reviewed, or that they found nothing to fix. Enough for a person "
-    "to OK it without opening the code.",
-    _FIXES_2_RUBRIC_QA,
-)
-# The Review stage's purpose before the builder rule (task #3970): a second review by any different model.
-_REVIEW_PURPOSE_BEFORE_BUILDER = (
-    "Review the newest commit of every linked PR. File a subtask here with tico task child <id> --check-model "
-    "<runtime>:<model> --role review --title \"Review: second opinion\", with the PRs and commits in --body. "
-    "Choose a different model and attach both reviews in one Review page."
-)
-_REVIEW_PURPOSE_BEFORE_BODY = (
-    "Review the newest commit of every linked PR. File a subtask here with tico task child <id> --check-model "
-    "<runtime>:<model> --role review --title \"Review: second opinion\", with the PRs and commits in its message. "
-    "Choose a different model and attach both reviews in one Review page."
-)
-EARLIER: dict[str, tuple[str, ...]] = {
-    "product-ideas/purpose": (
-        "Ideas wait here. Move one to Spec when it is worth a spec. Snooze one to park it.",
-        _IDEAS_PURPOSE_ON_ROOM,
-    ),
-    "engineering-review-1/page/rubric": (
-        LEGACY_REVIEW_RUBRIC,
-        _REVIEW_RC3,
-        _REVIEW_RUBRIC_BEFORE_DESCRIPTION,
-        _REVIEW_RUBRIC_BEFORE_NO_BLOCKERS,
-        _REVIEW_RUBRIC_BEFORE_BUILDER,
-    ),
-    "product-review-1/page/rubric": (
-        LEGACY_REVIEW_RUBRIC,
-        _REVIEW_RUBRIC_BEFORE_DESCRIPTION,
-        _REVIEW_RUBRIC_BEFORE_NO_BLOCKERS,
-        _REVIEW_RUBRIC_BEFORE_BUILDER,
-    ),
-    "engineering-review-1/purpose": (
-        "Review the newest commit and attach a Review page.",
-        _REVIEW_PURPOSE_BEFORE_BODY,
-        _REVIEW_PURPOSE_BEFORE_BUILDER,
-    ),
-    "product-review-1/purpose": (
-        "Review the newest commit and attach a Review page.",
-        _REVIEW_PURPOSE_BEFORE_BODY,
-        _REVIEW_PURPOSE_BEFORE_BUILDER,
-    ),
-    "engineering-fixes-2/purpose": (
-        "Fix what the second review found and attach a Review page that shows what was built.",
-        "Fix what the second review found and attach a Review page that shows what was built, the checks at the "
-        "newest commit and what both reviewers found.",
-        _FIXES_2_PURPOSE_QA,
-    ),
-    # The page a person OKs was Fixes 2's until QA had a stage of its own: `_add_qa` moves it there as it was, and
-    # `_follow` then moves an unedited line and check to QA's.
-    "engineering-qa/purpose": (
-        "Build the QA page: what changed, before and after screenshots of the running app (or the output that proves a "
-        "change with nothing to see), the checks at the newest commit and what both reviewers found. A person approves "
-        "it to ship. To change it, attach the new version; Tico asks the person. Never ask your own OK of it.",
-        "Build the QA page: what changed, before and after screenshots of the running app (or the output that proves a "
-        "change with nothing to see), the checks at the newest commit and what both reviewers found. A person approves "
-        "it to ship. To change it, attach the new version; Tico asks the person again when there are new commits or it "
-        "is another page. Never ask your own OK of it.",
-        _QA_PURPOSE_PERSON,
-        _QA_PURPOSE_BOTH_REVIEWERS,
-    ),
-    # Nov 26: QA is the decision model's and Release queues the merge (Merge folded in). Neither follows onto a stage
-    # whose requirements are not the preset's (`_follow`): a QA a person still signs keeps its line, as does a Release
-    # after Merge.
-    "engineering-release/purpose": ("Waits for a published release that holds the merge.",),
-    # Nov 16: stage approvals name a document; Product has no pitch (a feature starts as a chat).
-    "product/goal": ("From a pitch to something checked in production",),
-    # Nov 18: the Spec skill is write-the-spec; write-a-spec never existed.
-    "product-spec/purpose": (
-        "Write the spec page with the person who OK'd the pitch (skill write-a-spec).",
-        "A feature starts as a chat. Write the Spec from it (skill write-a-spec): tico task attach <id> spec.html "
-        "--doc Spec. The decision model checks it.",
-    ),
-    "product-spec/page/line": ("Spec page",),
-    "product-ok-spec/purpose": (
-        "Attach the spec page with what the comments changed (skill write-a-spec). Any person OKs it.",
-        "Write the next version of the Spec with what the comments changed (skill write-a-spec): writing it here "
-        "submits it. Any person approves it.",
-    ),
-    "product-ok-spec/page/line": ("Spec page",),
-    "product-qa/purpose": (
-        "Build the QA page (skill make-the-qa-page): what changed, before and after screenshots of the running app (or "
-        "the output that proves a change with nothing to see), the checks at the newest commit and what both reviewers "
-        "found. A person approves it. To change it, attach the new version; Tico asks the person again when there are "
-        "new commits or it is another page. Never ask your own OK of it.",
-    ),
-    "product-qa/page/line": ("QA page",),
-    "product-ok-release/purpose": ("Any person OKs the release. Then it merges.",),
-    "engineering-qa/page/line": ("Review page", "QA page"),
-    "engineering-qa/page/rubric": (*_FIXES_2_RUBRICS, _QA_RUBRIC_FOUR, _QA_RUBRIC_SEVEN),
-    "product-qa/page/rubric": (_QA_RUBRIC_FOUR, _QA_RUBRIC_SEVEN),
-    "engineering-merge/purpose": (
-        "The PRs are in the merge queue. If GitHub takes one out, queue it again, fix it on its branch, or send the "
-        "task back to Fixes 2.",
-    ),
-    "product-spec/page/rubric": (
-        "Covers goal, scope, what done looks like",
-        "States the goal, the scope (what is in and what is out), and what done looks like as acceptance criteria "
-        "someone can check.",
-    ),
-    "product-validate/page/rubric": (
-        "Names the version production runs and shows the change working there. If that version is older than the "
-        "release that holds this work, it is not yet.",
-    ),
-}
 # Features, every new company's from 0.6 until the pair came back. Kept for the companies that have it, so their open
-# tasks finish where they are and its upkeep (`_fill`, `_follow`) goes on; never made again, nor the pair beside it. A
+# tasks finish where they are and its upkeep (`_fill`) goes on; never made again, nor the pair beside it. A
 # person adds Engineering and Product beside it (`add_preset`) and retires it once it holds no open task.
 LEGACY = (FEATURES,)
 PAIR = ("engineering", "product")  # Engineering first: Product files into it
@@ -738,7 +497,6 @@ ROLES[FEATURES] = {
 # Growth Experiments, Lead, Opportunity, Customer and Success Experiments.
 PRESETS.update(more.PRESETS)
 ROLES.update(more.ROLES)
-EARLIER.update(more.EARLIER)
 
 
 def _h() -> Any:
@@ -2181,186 +1939,6 @@ def _fill(conn: "sqlite3.Connection", key: str, pipeline_id: str) -> None:
                 )
 
 
-TEXT_SETTINGS = ("rubric",)  # a requirement's settings that are wording; the rest are choices a person makes
-
-
-def requirement_key(req: Row) -> str:
-    """Which requirement of its stage this is, the same in every company: its kind, and an item's source and
-    condition."""
-    kind = str(req.get("kind") or "")
-    if kind == "item":
-        return f"item:{req.get('source')}.{req.get('condition')}"
-    return kind
-
-
-def preset_texts(key: str) -> dict[str, str]:
-    """Every line of wording in a preset, by where it sits: `<pipeline>/goal`, `<stage>/purpose`,
-    `<stage>/<requirement>/line` and `<stage>/<requirement>/<setting>` (TEXT_SETTINGS)."""
-    record = PRESETS[key]
-    out = {f"{record['id']}/goal": str(record["goal"])}
-    for stage in record["stages"]:
-        out[f"{stage['id']}/purpose"] = str(stage["purpose"])
-        for req in stage["requirements"]:
-            at = f"{stage['id']}/{requirement_key(req)}"
-            if req.get("line"):
-                out[f"{at}/line"] = str(req["line"])
-            settings: Row = req.get("settings") or {}
-            out.update(
-                {f"{at}/{name}": settings[name] for name in TEXT_SETTINGS if isinstance(settings.get(name), str)}
-            )
-    return out
-
-
-def _same(a: object, b: object) -> bool:
-    return isinstance(a, str) and isinstance(b, str) and a.split() == b.split()
-
-
-def _behind(path: str, text: object, now: str) -> bool:
-    """Whether a company's line still reads a text its preset shipped with before (EARLIER), so nobody edited it."""
-    return not _same(text, now) and any(_same(text, old) for old in EARLIER.get(path, ()))
-
-
-def _follow(conn: "sqlite3.Connection", key: str, pipeline_id: str) -> list[str]:
-    """A preset's lines a company never edited move to the preset's current text: its goal, its stages' purposes, its
-    requirements' lines and wording (`preset_texts`). A line that reads anything but an earlier shipped text (EARLIER)
-    was edited and stays. Stages and requirements are found by their preset ids and keys, never by position: one the
-    company removed is passed over, as is a requirement that is not the only one of its key on both sides, and a
-    purpose follows only where the stage keeps the preset's requirements and every stage the preset has is there (a
-    purpose names the stages around it). Nothing is made, removed or moved, and no setting changes. Returns the paths
-    that moved, logged once as Tico's save. The settings version goes up as a save's does, except on a preset still at
-    version 1: it reads as the preset still, so it stays untouched (`_untouched`)."""
-    texts = preset_texts(key)
-    if not any(path in EARLIER for path in texts):
-        return []
-    row = task_engine.pipeline(conn, pipeline_id)
-    if not row or row.get("retired_at"):
-        return []
-    record = PRESETS[key]
-    work = {str(s["id"]): s for s in task_engine.stages(conn, pipeline_id) if s["kind"] == "work"}
-    second_review = {"engineering-review-1": "engineering-review-2", "product-review-1": "product-review-2"}
-    whole = all(s["id"] in work for s in record["stages"])
-    ts = _h().now()
-    paths: list[str] = []
-    writes: list[tuple[str, tuple[object, ...]]] = []
-    goal = f"{record['id']}/goal"
-    if _behind(goal, row.get("goal"), texts[goal]):
-        paths.append(goal)
-        writes.append(("UPDATE pipelines SET goal=? WHERE id=?", (texts[goal], pipeline_id)))
-    for stage in record["stages"]:
-        have = work.get(stage["id"])
-        if not have:
-            continue
-        reqs = R.on_stage(conn, stage["id"])
-        keys = [requirement_key(r) for r in reqs]
-        wanted = [requirement_key(r) for r in stage["requirements"]]
-        # A purpose says who signs off: it follows only where the same requirements are people only.
-        signed = sorted((requirement_key(r), R.people_only(r)) for r in reqs)
-        signs = sorted((requirement_key(r), r.get("who_oks") == "people_only") for r in stage["requirements"])
-        # The combined Review rubric goes with the subtask gate in a pipeline with one review stage.
-        if stage["id"] in second_review and (
-            second_review[stage["id"]] in work or have["name"] != stage["name"] or "linked_done" not in keys
-        ):
-            continue
-        purpose = f"{stage['id']}/purpose"
-        if whole and signed == signs and _behind(purpose, have.get("purpose"), texts[purpose]):
-            paths.append(purpose)
-            writes.append(("UPDATE stages SET purpose=?, updated_at=? WHERE id=?", (texts[purpose], ts, stage["id"])))
-        for k in wanted:
-            if wanted.count(k) != 1 or keys.count(k) != 1:
-                continue
-            mine, at = reqs[keys.index(k)], f"{stage['id']}/{k}"
-            if f"{at}/line" in texts and _behind(f"{at}/line", mine.get("line"), texts[f"{at}/line"]):
-                paths.append(f"{at}/line")
-                writes.append(("UPDATE requirements SET line=? WHERE id=?", (texts[f"{at}/line"], mine["id"])))
-            settings: Row = dict(mine.get("settings") or {})
-            moved = [n for n in TEXT_SETTINGS if f"{at}/{n}" in texts]
-            moved = [n for n in moved if _behind(f"{at}/{n}", settings.get(n), texts[f"{at}/{n}"])]
-            if moved:
-                settings.update({n: texts[f"{at}/{n}"] for n in moved})
-                paths.extend(f"{at}/{n}" for n in moved)
-                writes.append(("UPDATE requirements SET settings=? WHERE id=?", (_h()._dump(settings), mine["id"])))
-    for path, (text, wanted_signs, named) in KEPT_TEXTS.get(key, {}).items():
-        sid = path.partition("/")[0]
-        have = work.get(sid)
-        if not have or path in paths or any(n not in work for n in named):
-            continue
-        signed = sorted((requirement_key(r), R.people_only(r)) for r in R.on_stage(conn, sid))
-        if signed == sorted(wanted_signs) and _behind(path, have.get("purpose"), text):
-            paths.append(path)
-            writes.append(("UPDATE stages SET purpose=?, updated_at=? WHERE id=?", (text, ts, sid)))
-    if not paths:
-        return []
-    before = read(conn, pipeline_id)
-    for sql, args in writes:
-        conn.execute(sql, args)
-    bump = 1 if int(row.get("settings_version") or 1) > 1 else 0
-    conn.execute(
-        "UPDATE pipelines SET settings_version = settings_version + ?, updated_at=? WHERE id=?", (bump, ts, pipeline_id)
-    )
-    after = read(conn, pipeline_id)
-    assert after is not None
-    detail = {"version": after["settings_version"], "made": False, "changes": _changes(before, after)}
-    _h().event(conn, SYSTEM, "pipeline.save", pipeline_id, {**detail, "newer_preset_text": paths})
-    return paths
-
-
-def _add_qa(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
-    """An Engineering pipeline made before QA had a stage of its own gets it, once: QA goes in after Fixes 2, owned by
-    Fixes 2's owner, with Checks pass and the page a person OKs, which leaves Fixes 2 as it was set (its person, its
-    switches, its line and check: `_follow` then moves an unedited line and check to QA's). Fixes 2 gets Owner says done,
-    as Fixes 1 has, and its shipped purpose stops asking for the page that moved. A task in Fixes 2 now waits on its
-    owner's done, so the never-stuck check wakes the Builder, which says done and the task moves on to QA.
-    Passed over when the company ever had a QA stage (one it removed stays
-    removed), has no Fixes 2 or no page a person OKs on it, or already has a live stage named QA. The settings version
-    goes up as a save's does, except on a preset still at version 1 (`_follow`). Returns whether it added QA."""
-    row = task_engine.pipeline(conn, pipeline_id)
-    if not row or row.get("retired_at") or conn.execute("SELECT 1 FROM stages WHERE id=?", (QA_STAGE,)).fetchone():
-        return False
-    record = read(conn, pipeline_id)
-    assert record is not None
-    stages: list[Row] = record["stages"]
-    at = next((i for i, s in enumerate(stages) if s["id"] == "engineering-fixes-2"), None)
-    if at is None or any(str(s["name"]).strip().lower() == "qa" for s in stages):
-        return False
-    fixes = stages[at]
-    page = next((r for r in fixes["requirements"] if r["kind"] == "page" and R.people_only(r)), None)
-    if page is None:
-        return False
-    fixes["requirements"] = [r for r in fixes["requirements"] if r is not page]
-    if not any(r["kind"] == "owner_done" for r in fixes["requirements"]):
-        fixes["requirements"].insert(0, _requirement_in({"kind": "owner_done"}, "Fixes 2", []))
-    if (
-        any(s["id"] == "engineering-review-2" for s in stages)
-        and sorted(requirement_key(r) for r in fixes["requirements"]) == ["item:github.checks_pass", "owner_done"]
-        and _behind("engineering-fixes-2/purpose", fixes["purpose"], _FIXES_2_PURPOSE)
-    ):
-        fixes["purpose"] = _FIXES_2_PURPOSE
-    shipped = next(s for s in PRESETS["engineering"]["stages"] if s["id"] == QA_STAGE)
-    stages.insert(
-        at + 1,
-        {
-            **{key: shipped.get(key) for key in STAGE_FIELDS},
-            "purpose": _QA_PURPOSE_PERSON,  # the page that moves is still a person's to approve
-            "id": QA_STAGE,
-            "owner": fixes["owner"],
-            "pick": None,  # Fixes 2's owner, as one bot; a person can make it One of several afterwards
-            "requirements": [_requirement_in(github("checks_pass"), "QA", []), {**page, "id": None}],
-        },
-    )
-    before = read(conn, pipeline_id)
-    ts = _h().now()
-    _write_stages(conn, SYSTEM, pipeline_id, record, ts)
-    bump = 1 if int(row.get("settings_version") or 1) > 1 else 0
-    conn.execute(
-        "UPDATE pipelines SET settings_version = settings_version + ?, updated_at=? WHERE id=?", (bump, ts, pipeline_id)
-    )
-    after = read(conn, pipeline_id)
-    assert after is not None
-    detail = {"version": after["settings_version"], "made": False, "changes": _changes(before, after)}
-    _h().event(conn, SYSTEM, "pipeline.save", pipeline_id, {**detail, "added_stage": QA_STAGE})
-    return True
-
-
 def _held(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
     return bool(
         conn.execute(
@@ -2432,11 +2010,11 @@ def ensure_presets(conn: "sqlite3.Connection") -> list[str]:
       Success Monitoring are made with them, only where their Experiments pipeline is (live).
     - Legal and Finance, private, likewise, but only once their owner bot exists (the Legal Owner, the Finance Owner):
       never with the General Manager standing in. `ensure_private` makes them when that bot is made.
-    - A preset the org has (`_made_from`) is never changed, nor one it retired, with two exceptions:
+    - A preset the org has (`_made_from`) is never changed, nor one it retired, with one exception:
       while nobody has changed it (settings version 1), an empty manager, stage owner or person on a people OK is
-      filled in once the bot or person for it exists (`_fill`); and a line of its wording nobody edited, one that still
-      reads a text the preset shipped with before, moves to the preset's current text (`_follow`). An Engineering
-      pipeline made before QA had a stage of its own gets it once, edited or not (`_add_qa`).
+      filled in once the bot or person for it exists (`_fill`). Its wording is never rewritten here: a preset text
+      that should reach the companies still on an older one does so once, in a migration
+      (backend/migrations/20261206083042_pipeline_preset_wording_and_qa.py).
     - A preset whose id, name or prefix another pipeline already uses is left out, so a start never fails on it."""
     made: list[str] = []
     software = makes_software(conn)
@@ -2449,11 +2027,8 @@ def ensure_presets(conn: "sqlite3.Connection") -> list[str]:
         if have:
             if key in SOFTWARE:
                 _bring_back(conn, have)
-            if key == "engineering":
-                _add_qa(conn, have)
             if _untouched(conn, have):
                 _fill(conn, key, have)
-            _follow(conn, key, have)
             continue
         if key in LEGACY or conn.execute("SELECT 1 FROM pipelines WHERE id=?", (PRESETS[key]["id"],)).fetchone():
             continue  # never made again; or its id is another pipeline's (Features' `product`)

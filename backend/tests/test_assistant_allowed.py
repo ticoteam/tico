@@ -52,7 +52,6 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin, an OK.
         ("POST", "/api/v2/credentials/c1/reveal", {}, "person"),
-        ("POST", "/api/v2/website-tools/w1/accounts/a1/code", {}, "person"),
         ("POST", "/api/v2/me/tokens", {"name": "Chat token"}, "person"),
         ("POST", "/api/v2/service-keys", {"name": "Key"}, "person"),
         ("POST", "/api/v2/access/humans/ben/password", {}, "person"),
@@ -67,7 +66,6 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "person"),
         ("POST", "/api/v2/access/people/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
-        ("PUT", "/api/v2/assistant/settings", {"enabled": False}, "person"),
         ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
         ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),
         ("DELETE", "/api/v2/letters/outboxes/o1/grants/bot/ops", None, "person"),

@@ -188,9 +188,9 @@ def test_route_and_runner_failures_each_send_one_tagged_event(reporting_api, rec
         assert event["release"] == "0.3.99" and event["tags"]["instance"] == "acme-co"
     assert route["tags"]["route"] == "GET /api/v2/tasks/{tid}/explode" and route["tags"]["status"] == "500"
     assert route["exception"]["values"][0]["type"] == "ValueError"
-    assert {"filename": "backend/app.py", "function": "request_guard"}.items() <= route["exception"]["values"][0][
-        "stacktrace"
-    ]["frames"][0].items()
+    assert {"filename": "backend/request_guard.py", "function": "request_guard"}.items() <= route["exception"][
+        "values"
+    ][0]["stacktrace"]["frames"][0].items()
     assert panic["tags"]["source"] == "runner" and panic["tags"]["runner"] == "0.5.4"
     assert panic["exception"]["values"][0] == {
         "type": "RunnerPanic",

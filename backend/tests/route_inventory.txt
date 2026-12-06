@@ -527,13 +527,10 @@ POST /api/v2/pages/{fid}/request-access
 POST /api/v2/pages/{fid}/share
 POST /api/v2/pins
 POST /api/v2/pipeline-notes/{note_id}
-POST /api/v2/pipeline-notes/{note_id}/accept
-POST /api/v2/pipeline-notes/{note_id}/decline
 POST /api/v2/pipeline-notes/{note_id}/retire
 POST /api/v2/pipelines/{pipeline_id}
 POST /api/v2/pipelines/{pipeline_id}/from-preset
 POST /api/v2/pipelines/{pipeline_id}/notes
-POST /api/v2/pipelines/{pipeline_id}/notes/propose
 POST /api/v2/pipelines/{pipeline_id}/retire
 POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview
 POST /api/v2/places/{place}/order

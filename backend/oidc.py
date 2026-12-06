@@ -940,6 +940,7 @@ def _canonical_entry(settings, request, path, query):
         },
     ),
 )
+@api_routing.guarded(public_auth="all")
 def login(
     request: Request, deps: Injected, next: str = "/", fresh: str = "", code_challenge: str = "", prompt: str = ""
 ):
@@ -997,6 +998,7 @@ def login(
 
 
 @router.get(SIGN_IN_PATH)
+@api_routing.guarded(public_auth="all")
 def sign_in_page(request: Request, deps: Injected, next: str = "/"):
     """One button, "Sign in with <TICO_OIDC_LABEL>", to the provider; without a label, straight to it."""
     auth = deps.auth
@@ -1021,6 +1023,7 @@ def sign_in_page(request: Request, deps: Injected, next: str = "/"):
 
 
 @router.get(CALLBACK_PATH)
+@api_routing.guarded(public_auth="all")
 def callback(request: Request, deps: Injected):
     from .auth import cookies
 
@@ -1112,6 +1115,7 @@ def callback(request: Request, deps: Injected):
         responses={"400": error("invalid_grant, or the request is malformed")},
     ),
 )
+@api_routing.guarded(public_auth="all")
 async def token(request: Request, deps: Injected):
     """Exchange the one-time code a frontend got in its URL for a bearer session."""
     auth = deps.auth
@@ -1196,6 +1200,7 @@ def _native_request(request, settings):
 
 
 @router.post(SESSION_PATH)
+@api_routing.guarded(public_auth="all")
 async def native_session(request: Request, deps: Injected):
     """Spend the iPhone app's one-time code (from `/auth/login?next=tico://signin`) for this web view's session cookie,
     then go to `next`. A session the web view already held is replaced, never kept beside the new one."""
@@ -1230,6 +1235,7 @@ def revoke(request: Request, deps: Injected):
 
 
 @router.get(SIGNED_OUT_PATH)
+@api_routing.guarded(public_auth="all")
 def signed_out(deps: Injected):
     auth = deps.auth
     settings = auth.settings

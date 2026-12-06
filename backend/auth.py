@@ -149,7 +149,7 @@ class Identity:
     direct_human: bool = False
 
 
-# Active confirmed Confirm-card Identity for the current HTTP request (set/reset in `app.py:request_guard`).
+# Active confirmed Confirm-card Identity for the current HTTP request (set/reset in backend/request_guard.py).
 # Checked inside `Store.transaction()` so EVERY confirmed write — including routes using raw `store.transaction()`
 # rather than `Store.mutate()` — is atomically fenced under the SQLite write lock.
 CURRENT_CONFIRMED_IDENTITY: ContextVar[Identity | None] = ContextVar("tico_confirmed_identity", default=None)

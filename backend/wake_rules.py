@@ -32,7 +32,7 @@ import contextvars
 import hashlib
 import json
 
-# Who made the request whose writes are being made (backend/app.py request_guard): the person, or the bot, or the
+# Who made the request whose writes are being made (backend/request_guard.py): the person, or the bot, or the
 # person a bot or the Assistant acts for. Empty for Tico's own sweeps and the runner's calls, which no rule
 # reads as anyone's own write.
 CAUSE = contextvars.ContextVar("wake_cause", default="")

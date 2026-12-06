@@ -209,63 +209,6 @@ def _monitoring(pid: str, name: str, goal: str, prefix: str) -> Row:
     return _pipeline(pid, name, goal, prefix, stages)
 
 
-# The texts these lines shipped with before (pipeline_settings.EARLIER: add a line's old text when you change it). The
-# 0.6.0-rc.3 Experiments had On deck and Measuring and no Building, so a company still on that shape keeps these: a
-# purpose follows only where every stage the preset has is there.
-_IDEAS_RC3 = "Ideas wait here. Move one to On deck when it is worth trying. Snooze one to park it."
-_RUNNING_RC3 = "Run it as planned. Say done once it has run long enough to measure."
-_GO_LIVE_RC6 = (
-    "Shows the thing as it will look when it goes live (the email, the page change, the ad), and names the metric it "
-    "moves, the prediction as a number, the cost, how long it runs and when to stop it early. Says the brand check "
-    "passed."
-)
-_GO_LIVE_NOV11 = (
-    "Shows the thing that goes live, its copy or a picture of it (the email, the page change, the ad), and names the "
-    "metric it moves, the prediction as a number, the cost, how long it runs and when to stop it early. Says the brand "
-    "check passed."
-)
-_RESULTS_RC6 = (
-    "Gives the number before and after, each with its dates and its source, and the result, tagged result:failed, "
-    "result:worked-once or result:watching. Worked means the baseline was beaten and at least 60% of the predicted "
-    "change was reached. On result:watching it links the Monitoring task filed as this task's follow-up."
-)
-_RUNNING_ATTACH_RESULTS_PAGE = (
-    "Put it live and snooze this task to its end date. When it wakes, measure it, tag the result and attach a Results "
-    "page. If it is kept and watched, file a Monitoring task as its follow-up first."
-)
-_RESULTS_NO_LIVE_DATE = (
-    "It worked when the baseline was beaten and at least 60% of the predicted change was reached. Gives the number "
-    "before and after, each with its dates and its source, and the result, tagged result:failed when it did not work, "
-    "or, when it worked, result:watching (what was kept needs watching) or result:worked-once (nothing to watch). On "
-    "result:watching it names the Monitoring task filed as this task's follow-up."
-)
-_GO_LIVE_BEFORE_BOUNDS = (
-    "Shows the thing that goes live, its copy or a picture of it (the email, the page change, the ad), and names the "
-    "metric it moves, the prediction as a number, the cost, how long it runs and when to stop it early. Says how it "
-    "fits the brand card and that the brand check passed, or says plainly that no brand card is published yet."
-)
-EARLIER: dict[str, tuple[str, ...]] = {
-    f"{pid}-{stage}": texts
-    for pid in ("growth-experiments", "success-experiments")
-    for stage, texts in (
-        ("ideas/purpose", (_IDEAS_RC3,)),
-        ("running/purpose", (_RUNNING_RC3, _RUNNING_ATTACH_RESULTS_PAGE, SUCCESS_RUNNING)),
-        ("building/page/rubric", (_GO_LIVE_RC6, _GO_LIVE_NOV11, _GO_LIVE_BEFORE_BOUNDS)),
-        # Nov 16: the stage approves the Release report, a task document, not a page attached by hand.
-        ("building/page/line", ("Go-live page",)),
-        # Nov 18: Results is a document; its line read "Results page" before.
-        ("running/page/line", ("Results page",)),
-        (
-            "building/purpose",
-            (
-                "Make the real thing, not yet live: the email, the page change, the ad. Attach a Go-live page. A "
-                "person OKs it before it goes live.",
-            ),
-        ),
-        ("running/page/rubric", (_RESULTS_RC6, _RESULTS_NO_LIVE_DATE)),
-    )
-}
-
 # In the order they are made: Opportunity before Lead, which files into it.
 PRESETS: dict[str, Row] = {
     "growth-experiments": _experiments(
