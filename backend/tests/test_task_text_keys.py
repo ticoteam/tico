@@ -61,6 +61,9 @@ ORDINARY = [
     "Mockup: tico-chat-first-t1.html (pass four).",
     "Mockup: tico-chat-first-t2.html (pass five).",
     "Mockup: tico-board-v3.png (pw reset).",
+    "(pass four).",
+    "(pass five).",
+    "(pw reset).",
 ]
 LETTERS_12 = "qzhvkrtw" + "mxbn"  # 12 synthetic random letters (Review 1 on 8968b9f)
 ALTERNATING = "qZ" * 6  # alternating case splits into tiny camelCase humps (Review 1 on 38262e8)
@@ -529,10 +532,10 @@ def test_a_needs_you_answer_to_an_item_named_by_number_is_refused_on_that_item_s
 
 
 def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refused():
-    # Only a word that reads as one, with its sentence punctuation, and no `is` before it, is prose after a spaced
-    # `pass`. A key with digits or symbols still refuses, one that ends in a file extension included (no escape hatch),
-    # and so does a word after `pass is` (`my pass is hunterrr.`) or random letters after `pass`. After the password
-    # word itself the value is a password whatever its shape.
+    # Only a word that reads as English, with its sentence punctuation, is prose after a spaced `pass` or `pw`: not when
+    # `is` joins them (in any case or a folded spelling), not when the word is part of a name (`db-pass`), and not for a
+    # stem that does not spell like English. A key with digits or symbols still refuses, one that ends in a file
+    # extension included (no escape hatch). After the password word itself the value is a password whatever its shape.
     key = "9fK2xQ7mP4vL8nR3tW6y"
     for line in (
         "(pass " + key + ").",
@@ -542,5 +545,11 @@ def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refuse
         "(password four).",
         "my pass is " + "qzhvkrtwmxbn" + ".",
         "my pass is " + "hunterrr" + ".",
+        "my pass IS " + "hunterrr" + ".",
+        # Dotless i and long s: NFKC folds the long s to s, and the pattern's i matches the dotless i in any case.
+        "my pass " + "\u0131\u017f" + " hunterrr.",
+        "pass " + "qzxjk" + "!?!?!",
+        "db-" + "pass hunterrr!",
+        "db." + "pw hunterrr!",
     ):
         assert K.found(line), line
