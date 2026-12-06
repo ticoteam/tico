@@ -94,6 +94,12 @@ def built(tmp_path_factory, dialed):
         return first, rows, stored(second.db_path)
 
 
+def test_a_demo_build_dials_and_looks_up_no_remote_host(dialed):
+    # Tests and rehearsal scripts call demo.build directly, not through `tico demo`: an org rule check that asked the
+    # Tico Gateway stored "auth" on one build and "unavailable" on the next whenever the network blipped.
+    assert dialed == [], f"the demo builds tried {dialed}"
+
+
 @pytest.fixture(scope="module")
 def ana(built):
     settings, _rows, _again = built
