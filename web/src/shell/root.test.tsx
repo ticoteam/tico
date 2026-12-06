@@ -17,7 +17,6 @@ import { forgetPlaces, holdRow } from '@/lib';
 import { openSearch } from '@/search';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
-import { foldSheet } from './Frame';
 import { PageFault } from './PageFault';
 import { tabTitle, useTabTitle } from './title';
 
@@ -63,6 +62,9 @@ vi.mock('@/tico/power', () => ({ useTicoPower: () => power.now }));
 vi.mock('@/tico', async (orig) => ({
   ...(await orig<object>()),
    TicoSheet: () => <aside aria-label="Tico">Tico</aside>,
+   // the desk's dock and who the open thread pings (tico/TicoDock.tsx; shell/desk tests the lights)
+   TicoDock: () => <nav aria-label="Threads">threads</nav>,
+   useThreadPings: () => new Map(),
    // tico/Intro.test.tsx tests the intros
    PageIntro: () => null }));
 vi.mock('@/conversation', async (orig) => ({
@@ -400,7 +402,7 @@ describe('the root', () => {
     await waitFor(() => expect(catchUpRead).toHaveBeenCalledTimes(1));
   });
 
-  it('draws Tico support as the second chat for ?chat=support, and the menu shows its unread count', async () => {
+  it('draws Tico support as the chat in Tico’s place for ?chat=support, and the strip’s Help shows its unread count', async () => {
     show('/?chat=support');
     const sheet = await screen.findByRole('complementary', { name: 'Tico support' });
     expect(await within(sheet).findByText('support chat')).toBeTruthy();
@@ -423,11 +425,14 @@ describe('the root', () => {
     show('/?chat=bot:qa');
     const sheet = await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
     expect(await within(sheet).findByText('a teammate chat')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy();
+    // in Tico's place on the desk, Tico's chat kept drawn but parked; the root names no page beside it
+    expect(sheet.closest('.desk-card')).toBeTruthy();
+    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
+    expect(document.querySelector('.desk-panel')).toBeNull();
     expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('chat');
   });
 
-  it('builds the Team tab from who reports to whom, opens it to the team ?team= names, and Add teammate onto it from ?add=', async () => {
+  it('builds the Team column from who reports to whom, every row drawn, brings the team ?team= names (an old team link) into view, and Add teammate onto it from ?add=', async () => {
     localStorage.clear();
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', teamId: 'eng', reportsTo: 'human:maya' };
     const qa = { ...QA, teamId: 'eng', reportsTo: 'bot:em' };
@@ -438,14 +443,57 @@ describe('the root', () => {
       byId: Object.fromEntries(actors.map((a) => [a.id, a])),
       teams: [{ id: 'eng', name: 'Engineering', parent: '', order: 0, lead: '' }],
     });
-    show('/?team=eng&add=pick');
-    expect(await screen.findByText('add teammate onto eng')).toBeTruthy();
-    const nav = within(await screen.findByRole('navigation', { name: 'Main' }));
-    // your direct report, opened down to the team the address names; you and the Assistant are no rows
-    expect(nav.getByRole('link', { name: 'Engineering Manager' }).getAttribute('href')).toBe('/');
-    expect(await nav.findByRole('link', { name: 'QA Owner' })).toBeTruthy();
-    expect(nav.queryByRole('link', { name: 'Assistant' })).toBeNull();
-    localStorage.clear();
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      show('/?team=eng&add=pick');
+      expect(await screen.findByText('add teammate onto eng')).toBeTruthy();
+      const team = within(await screen.findByRole('complementary', { name: 'Team' }));
+      // the head: a new chat and a call
+      expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
+      expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();
+      // the team the address names: its first row (your direct report, who heads it) marked and brought into view
+      const lead = await team.findByRole('button', { name: 'Engineering Manager' });
+      expect(lead.classList.contains('is-hl')).toBe(true);
+      await waitFor(() => expect(scrolled).toContain(lead.closest('[data-row]')));
+      // its More, reached by the keys: Add teammate, Rules
+      fireEvent.click(team.getByRole('button', { name: 'More for Engineering' }));
+      expect(await screen.findByRole('menuitem', { name: 'Add teammate' })).toBeTruthy();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      // each row opens their chat; you and the Assistant are no rows
+      expect(await team.findByRole('button', { name: 'QA Owner' })).toBeTruthy();
+      expect(team.queryByRole('button', { name: 'Assistant' })).toBeNull();
+      fireEvent.click(lead);
+      await waitFor(() => expect(team.getByRole('button', { name: 'Engineering Manager' }).getAttribute('aria-pressed')).toBe('true'));
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      localStorage.clear();
+    }
+  });
+
+  it('a wide page wins over the chat the address keeps (a board opened from it), and putting it away brings that chat back', async () => {
+    people(MAYA, QA);
+    const router = show('/tasks/eng?chat=bot:qa');
+    await screen.findByRole('navigation', { name: 'Main' });
+    await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('wide'));
+    expect(screen.queryByText('a teammate chat')).toBeNull();
+    // the page put away (its ×, its icon in the strip again): back to the chat it came from, not past it
+    const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
+    expect(tasks.getAttribute('aria-current')).toBe('page');
+    fireEvent.click(tasks);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(router.state.location.search).toEqual({ chat: 'bot:qa' });
+    expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    // Cmd+J from the page is Tico's box, whatever the address kept
+    cleanup();
+    const again = show('/tasks/eng?chat=bot:qa');
+    await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('wide'));
+    fireEvent.keyDown(document, { key: 'j', metaKey: true });
+    await waitFor(() => expect(again.state.location.pathname).toBe('/'));
+    expect(again.state.location.search).toEqual({});
+    await waitFor(() => expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false));
   });
 
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
@@ -454,13 +502,10 @@ describe('the root', () => {
     people(MAYA, QA);
     const router = show('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' });
-    // the menu's head: no pick, no foot; the "?" and the fold stay
+    // the desk's strip of pages: no company pick, no Settings; the "?" at its foot
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
-    expect(nav.querySelector('.co-pick')).toBeNull();
-    expect(document.querySelector('.nav-foot, .m-foot')).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: /^Tico support/ }).closest('.nav-head')).toBeTruthy();
-    expect(within(nav).getByRole('button', { name: 'Fold the menu' }).closest('.nav-head')).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
     // the title bar: the trail, search, the company with its wheel, then you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
@@ -505,36 +550,27 @@ describe('the root', () => {
     show('/call/abc');
     expect(await screen.findByText('call page')).toBeTruthy();
     expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('call');
-    // the menu is on the row, at its edge, and the trail leads back up: the company, the calendar, the call's own title
-    expect(document.querySelector('.shell-place[data-sheet="menu"]')).toBeTruthy();
+    // in Tico's place on the desk, the strip at its edge, and the trail leads back up: the company, the calendar, the call
+    expect(document.querySelector('.desk-card')?.textContent).toContain('call page');
+    expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
     const trail = screen.getByRole('navigation', { name: 'Breadcrumb' });
     await vi.waitFor(() => expect(trail.textContent).toContain('Pricing review'));
     expect(within(trail).getByRole('link', { name: 'Calendar' }).getAttribute('href')).toBe('/calendar');
     expect(within(trail).getAllByRole('link')[0]?.getAttribute('href')).toBe('/');
   });
 
-  it('tells the call’s side when Tico’s chat shows beside it: Tico open and on, not folded, not off', async () => {
-    // wide enough for Tico, the call and its side side by side
+  it('on the desk a call stands in Tico’s place, its side beside it alone; Cmd+J brings Tico back', async () => {
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
     window.dispatchEvent(new Event('resize'));
-    localStorage.clear();
-    const open = async () => {
-      show('/call/abc');
-      expect(await screen.findByText('the call alone')).toBeTruthy(); // Tico folds by default on a call
-      fireEvent.keyDown(document, { key: 'j', metaKey: true });
-      await waitFor(() => expect(document.querySelector('.shell-place[data-sheet="tico"]')?.hasAttribute('data-shut')).toBe(false));
-    };
     try {
-      await open();
-      expect(await screen.findByText('Tico beside the call')).toBeTruthy();
-      cleanup();
-      localStorage.clear();
-      power.now = { available: false };
-      await open(); // open, but off: the sheet says so, not the chat
-      expect(screen.getByText('the call alone')).toBeTruthy();
+      const router = show('/call/abc');
+      expect(await screen.findByText('the call alone')).toBeTruthy();
+      expect(document.querySelector('.desk-side')?.textContent).toBe('the call alone');
+      expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
+      fireEvent.keyDown(document, { key: 'j', metaKey: true });
+      await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+      expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
     } finally {
-      power.now = undefined;
-      localStorage.clear();
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));
     }
@@ -558,12 +594,12 @@ describe('the root', () => {
 });
 
 describe('the offline bar', () => {
-  it('is one bar: in the menu foot on a wide window, right above the bar of icons on a phone', async () => {
+  it('is one bar: at the Team column’s foot on a wide window, right above the bar of icons on a phone', async () => {
     liveNow.status = 'offline';
     show('/');
-    await screen.findByRole('heading', { name: 'Home' });
+    await screen.findByRole('navigation', { name: 'Main' });
     await waitFor(() => expect(document.querySelectorAll('.offbar')).toHaveLength(1));
-    expect(document.querySelector('.offbar')?.closest('.offbar-menu')).toBeTruthy();
+    expect(document.querySelector('.offbar')?.closest('.desk-team')).toBeTruthy();
     cleanup();
     Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
     window.dispatchEvent(new Event('resize'));
@@ -585,165 +621,19 @@ describe('the Agent bar @4857', () => {
       Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
       window.dispatchEvent(new Event('resize'));
     });
-  const bar = () => document.querySelector<HTMLElement>('.shell-place[data-sheet="chat"]');
-  const edge = () => screen.queryByRole('button', { name: 'Open QA Owner' });
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  it("is the page owner's chat, open on a wide window, and a fold kept for that page and that person", async () => {
+  /* The chat-first desk (shell/desk) has no Agent bar: a page's owner is a row of the Team column, whose chat opens in
+     Tico's place from there. The bar stays a phone's (below). */
+  it('is not drawn on a computer: the desk has no place for it', async () => {
     at(1440);
     people(MAYA, QA);
     owners.tasks = { bot: 'qa' };
     show('/tasks/eng');
-    const sheet = await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    expect(within(sheet).getByText('a teammate chat')).toBeTruthy();
-    expect(bar()?.dataset.shut).toBeUndefined();
-    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('chat');
-    // its head's fold control, as the chat draws it (stood in here): the shell's fold
-    act(() => foldSheet('chat', true));
-    expect(await screen.findByRole('button', { name: 'Open QA Owner' })).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } });
-  });
-
-  it('reads no Needs you list for its questions while nothing waits on you, and reads it once something does', async () => {
-    at(1440);
-    people(MAYA, QA);
-    owners.finance = { bot: 'qa' };
-    queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
-    show('/company/finance');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    const listRead = () => queryClient.getQueryState(['flow'])?.dataUpdatedAt ?? 0;
-    expect(listRead()).toBe(0);
-    act(() => void queryClient.setQueryData(['flow', 'count'], { count: 1, wakeAt: null }));
-    await waitFor(() => expect(listRead()).toBeGreaterThan(0));
-  });
-
-  it('is folded to its named edge under 1200 with no chat drawn in it, and opens from it @4857-S8', async () => {
-    at(1100);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner', hidden: true });
-    await waitFor(() => expect(edge()).toBeTruthy());
-    expect(bar()?.dataset.shut).toBe('true');
-    // folded, it opens no chat: no DM is made and nothing is marked read
-    expect(screen.queryByText('a teammate chat', { ignore: false })).toBeNull();
-    fireEvent.click(edge()!);
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
-  });
-
-  it('opens by itself when a question from the owner waits on you, until you fold it again @4857-S9', async () => {
-    at(1100);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa', own: true };
-    asks.push({ id: 'n1', by: 'bot:other', pipeline: null, href: '/threads/other' }, { id: 'n2', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' });
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    act(() => foldSheet('chat', true));
-    await waitFor(() => expect(edge()).toBeTruthy());
-    // folded away, it does not open by itself again @4857-S9
-    await act(async () => {});
-    expect(bar()?.dataset.shut).toBe('true');
-  });
-
-  it('opens by itself again for a new question after one was folded away, as each is its own Needs you item @4857-S9', async () => {
-    at(1100);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa', own: true };
-    asks.push({ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' });
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    act(() => foldSheet('chat', true));
-    await waitFor(() => expect(edge()).toBeTruthy());
-    act(() => {
-      queryClient.setQueryData(['flow'], { count: 4, items: [], asks: [{ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' }] });
-    });
-    expect(edge()).toBeTruthy();
-    act(() => {
-      queryClient.setQueryData(['flow'], {
-        count: 4,
-        items: [],
-        asks: [
-          { id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
-          { id: 'q2', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
-        ],
-      });
-    });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-  });
-
-  it("counts a pipeline's own agent as its page's for a question with no task @4857-S26", async () => {
-    at(1100);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:gm', own: false };
-    asks.push({ id: 'n3', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' });
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa', owner: null }]);
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-  });
-
-  it("opens only for an ask on this page: not where its agent stands in, and a task's ask on its pipeline's page @4857-N1", async () => {
-    at(1100);
-    people(MAYA, QA);
-    // the agent only stands in for this page's owner: its question in its own chat does not open the bar here
-    owners.tasks = { bot: 'bot:qa', own: false };
-    asks.push({ id: 'n4', by: 'bot:qa', pipeline: null, href: null });
-    show('/tasks/eng');
-    await waitFor(() => expect(edge()).toBeTruthy());
-    expect(bar()?.dataset.shut).toBe('true');
-    cleanup();
-    queryClient.clear();
-    // something waits (the menu's count, as each test starts with it): the bar reads what
-    queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: null });
-    people(MAYA, QA);
-    // an ask on a task in Engineering opens Engineering's page, the pipeline's agent being QA
-    asks.length = 0;
-    asks.push({ id: 'n5', kind: 'ask', by: 'bot:qa', pipeline: 'eng', href: '/task/t1' });
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa', owner: null }]);
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-  });
-
-  it('under 1200 follows only the saved fold: opened where the page would go under its floor, it is a card over the page, and stays open on reload @4857-S4', async () => {
-    at(820);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    show('/tasks/eng');
-    await waitFor(() => expect(edge()).toBeTruthy());
-    expect(document.documentElement.dataset.layout).toBe('sheets');
-    fireEvent.click(edge()!);
-    const lip = () => document.querySelector('.tabbar button[aria-label="QA Owner"]');
-    await waitFor(() => expect(lip()?.getAttribute('aria-current')).toBe('true'));
-    expect(document.documentElement.dataset.layout).toBe('cards');
-    expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: false } });
-    // a reload: the card is up from the saved fold, with nothing pressed
-    cleanup();
-    queryClient.clear();
-    people(MAYA, QA);
-    show('/tasks/eng');
-    await waitFor(() => expect(lip()?.getAttribute('aria-current')).toBe('true'));
-  });
-
-  it("is the pipeline's first agent that is set up and on the team, never a planned or gone one, before the page's owner @4857-S7", async () => {
-    at(1440);
-    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', lifecycle: 'planned' };
-    const ops = { id: 'bot:ops', kind: 'agent', name: 'Ops', slug: 'ops', lifecycle: 'active' };
-    people(MAYA, QA, em, ops);
-    owners.tasks = { bot: 'bot:qa' };
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:em', owner: 'bot:gone' }]);
-    show('/tasks/eng');
-    expect(await screen.findByRole('complementary', { name: 'Chat with QA Owner' })).toBeTruthy();
-    cleanup();
-    queryClient.clear();
-    people(MAYA, QA, em, ops);
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:em', owner: 'bot:ops' }]);
-    show('/tasks/eng');
-    expect(await screen.findByRole('complementary', { name: 'Chat with Ops' })).toBeTruthy();
+    await screen.findByRole('navigation', { name: 'Main' });
+    expect(document.querySelector('.desk')).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: 'Chat with QA Owner' })).toBeNull();
   });
 
   it("on a phone is the Agent icon, with the page's fold: raising it and putting it down are kept @4857-S3", async () => {
@@ -799,19 +689,6 @@ describe('the Agent bar @4857', () => {
     expect(document.documentElement.dataset.layout).toBe('cards');
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
     expect(document.querySelector('.tabbar button[aria-label="QA Owner"]')?.getAttribute('aria-current')).toBeNull();
-  });
-
-  it('at 820, a computer, an OK from the owner still brings the bar up, as a card over the page', async () => {
-    at(820);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    await askRead();
-    const lip = () => document.querySelector('.tabbar button[aria-label="QA Owner"]');
-    await waitFor(() => expect(lip()?.getAttribute('aria-current')).toBe('true'));
-    expect(document.documentElement.dataset.layout).toBe('cards');
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
   });
 
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
@@ -886,15 +763,6 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
   });
 
-  it('is not drawn on a personal page, whose chat is Tico, nor where no owner is set', async () => {
-    at(1440);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    show('/needs-you');
-    expect(await screen.findByRole('heading', { name: 'Needs you page' })).toBeTruthy();
-    expect(screen.queryByRole('complementary', { name: 'Chat with QA Owner' })).toBeNull();
-    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('page');
-  });
 });
 
 describe('the landing address', () => {
@@ -910,7 +778,32 @@ describe('the landing address', () => {
     return router;
   }
 
-  it('lands on Tasks (Needs you on top), with no Start page between', async () => {
+  const phone = (w: number) =>
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+  afterEach(() => phone(1024));
+
+  it('on a computer lands on Tico’s chat alone, with no page beside it', async () => {
+    const router = land('/');
+    await screen.findByRole('navigation', { name: 'Main' });
+    expect(router.state.location.pathname).toBe('/');
+    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
+    expect(document.querySelector('.desk-panel, .desk-card')).toBeNull();
+  });
+
+  it('narrowed to a phone with the root open, lands on Tasks as a phone does', async () => {
+    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);
+    const router = land('/');
+    await screen.findByRole('navigation', { name: 'Main' });
+    phone(390);
+    expect(await screen.findByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/tasks');
+  });
+
+  it('on a phone lands on Tasks (Needs you on top), with no Start page between', async () => {
+    phone(390);
     queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);
     const router = land('/');
     expect(await screen.findByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
@@ -918,7 +811,8 @@ describe('the landing address', () => {
     expect(router.state.location.search).toEqual({});
   });
 
-  it('while setup is owed, lands on Tasks with the first run in Tico’s sheet, not the address @s1154', async () => {
+  it('on a phone, while setup is owed, lands on Tasks with the first run in Tico’s sheet, not the address @s1154', async () => {
+    phone(390);
     queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);
     gate.setup = true;
     const router = land('/?setup=path');
@@ -1013,32 +907,8 @@ describe('Needs you’s read, from the menu', () => {
       cleanup();
     }
   });
-
-  it('Tico folded with nothing waiting: its bar reads the count alone and draws no faces', async () => {
-    wide(1024);
-    queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
-    show('/calendar');
-    await screen.findByRole('heading', { name: 'Calendar page' });
-    expect(screen.getByRole('button', { name: 'Open Tico' }).closest('.shell-bar')).toBeTruthy();
-    await waitFor(() => expect(queryClient.getQueryState(['flow', 'count'])?.status).toBe('success'));
-    expect(reads()).toBe(0);
-    expect(screen.queryByRole('list', { name: 'Your turn' })).toBeNull();
-  });
-
-  it('Tico folded with something waiting: its bar shows who asks under the Dot, each face opening its own thing (J1c)', async () => {
-    wide(1024);
-    people(MAYA, QA);
-    queryClient.setQueryData(['flow'], {
-      count: 1,
-      items: [],
-      requests: [{ id: 'r1', kind: 'access', line: 'Give QA Owner the CRM', about: 'CRM access', from_id: 'bot:qa', since: '' }],
-    });
-    show('/calendar');
-    const turn = await screen.findByRole('link', { name: 'CRM access' });
-    expect(turn.closest('.shell-bar[data-bar="tico"] .shell-bar-tico')).toBeTruthy();
-    expect(turn.getAttribute('href')).toBe('/tasks?ask=r1');
-    expect(within(turn).getByRole('img', { name: 'Your turn' })).toBeTruthy();
-  });
+  // Tico is never folded on the desk (the chat-first desktop): what waits on you is Tasks' count in the strip, and an
+  // asking teammate's mark in the Team column; the folded bar (J1c) is gone with the sheets
 });
 
 describe('the desktop app', () => {
@@ -1059,7 +929,7 @@ describe('the desktop app', () => {
     expect(t.companies.reportSelf).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshes the Dock badge and the menu’s Needs you count at snooze expiry', async () => {
+  it('refreshes the Dock badge and the strip’s Needs you count at snooze expiry', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const t = fakeDesktop();
     queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: 60_000 });
@@ -1070,10 +940,10 @@ describe('the desktop app', () => {
     try {
       show('/');
       await vi.waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(4));
-      expect(document.querySelector('.nav-flow')?.textContent).toBe('4');
+      expect(document.querySelector('.desk-strip .desk-n')?.textContent).toBe('4');
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       await vi.waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(5));
-      expect(document.querySelector('.nav-flow')?.textContent).toBe('5');
+      expect(document.querySelector('.desk-strip .desk-n')?.textContent).toBe('5');
       expect(read).toHaveBeenCalledWith('/api/v2/needs-you?count=true', expect.anything());
     } finally {
       cleanup();
@@ -1146,7 +1016,7 @@ describe('the desktop app', () => {
 
   it('in a browser, nothing is reported and nothing breaks', async () => {
     show('/');
-    expect(await screen.findByRole('heading', { name: 'Home' })).toBeTruthy();
+    expect(await screen.findByRole('navigation', { name: 'Main' })).toBeTruthy();
   });
 });
 

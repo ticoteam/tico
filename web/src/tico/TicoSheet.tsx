@@ -12,6 +12,7 @@ import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/rou
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
 import { passing, useReadFault } from '@/live';
+import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
@@ -19,7 +20,7 @@ import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
-import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadDock, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
+import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
 
@@ -40,8 +41,8 @@ let loadedChatModule: TicoChatModule | null = null;
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
    life.
-   Beside Main, the person's other threads with Tico (./threads): on a computer a dock at the sheet's left edge picks
-   which one shows; on a phone a sheet of them comes up from the head's title or Tico's mark on the bar. */
+   Beside Main, the person's other threads with Tico (./threads): on a computer the desk's dock picks which one shows
+   (TicoDock); on a phone a sheet of them comes up from the head's title or Tico's mark on the bar. */
 export function TicoSheet() {
   const power = useTicoPower();
   const room = useQuery(ticoRoomQuery);
@@ -123,10 +124,12 @@ export function TicoSheet() {
   }, [shown]);
   const list = threads.data ?? [];
   const pick = shownThread(threads.data, open);
+  // Tasks' This thread and the Team column's lights follow the thread shown here (prefs/shown.ts)
+  useEffect(() => publishShownThread(open, pick), [open, pick]);
+  useEffect(() => clearShownThread, []);
   const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
   const chatId = pick === NEW ? null : (pick ?? room.data);
   const onMain = pick === null;
-  const docked = !phone && shown && chatting;
   const title = pick === NEW ? 'New thread' : (thread?.title ?? 'Tico');
   const titleEl =
     phone && chatting ? (
@@ -156,8 +159,7 @@ export function TicoSheet() {
         ? { label: thread.visibility_label ?? (thread.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!thread.personal_tainted }
         : { label: power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!power?.personal_tainted };
   return (
-    <Sheet kind="tico" label="Tico" className={docked ? 'has-dock' : undefined}>
-      {docked && <ThreadDock list={list} shown={pick} onOpen={setOpen} />}
+    <Sheet kind="tico" label="Tico">
       <div className="th-col">
         <SheetHead
           kind="tico"

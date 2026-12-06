@@ -1,10 +1,7 @@
-/* Tico's threads (tico-chat-first-t1.html): the desktop's dock at the left of Tico's sheet, the phone's sheet of them,
-   a thread's tile and the Change icon picks. */
+/* Tico's threads (tico-chat-first-t1.html): the desktop's dock (the desk's first column, shell/desk), the phone's
+   sheet of them, a thread's tile and the Change icon picks. */
 
-/* ---- Tico's sheet with the dock: the dock, then the head and chat as one column ---- */
-.pane.tico.has-dock{flex-direction:row}
 .th-col{display:contents}
-.has-dock>.th-col{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
 .th-title{border:0;background:none;padding:0;color:inherit;font:inherit;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
 button.th-title{cursor:pointer}
 /* a thread's long name and Tico's visibility chip give way to the head's controls */

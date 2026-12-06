@@ -5,6 +5,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { EditableTitle, headFills, PageHead, PageTabs, SkRows, StateBody } from '@/pagekinds/_parts';
 import type { PageBaseProps, PageTab } from '@/pagekinds/types';
+import { useSheet } from '@/shell';
 
 export interface ListAndItemProps extends PageBaseProps {
   /** At the top of the list column, under the head: the search field (`label.search.search-wide`). */
@@ -135,6 +136,7 @@ export interface ItemHeadProps {
 
 /** The open item's head, one bar tall, its title in one line. */
 export function ItemHead({ title, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
+  const sheet = useSheet();
   const itemKey = target ?? title;
   const [ownFor, setOwnFor] = useState<string | null>(null);
   const [synced, setSynced] = useState({ key: itemKey, stale: false });
@@ -182,6 +184,8 @@ export function ItemHead({ title, target, back, lead, status, actions, more, onR
       <span className="grow" />
       {actions}
       {typeof more === 'function' ? <IconButton icon="more" label="More" onClick={more} /> : more}
+      {/* the desk's panel, which shows the item alone: its × puts the page away (shown there only, shell/desk) */}
+      {sheet.close && <IconButton icon="close" label="Close" quiet className="item-close" onClick={sheet.close} />}
     </header>
   );
 }

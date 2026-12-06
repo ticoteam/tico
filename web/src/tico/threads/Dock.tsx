@@ -15,11 +15,13 @@ import { ThreadMenu } from './ThreadMenu';
 import { ThreadTile } from './ThreadTile';
 import './threads.css';
 
-/* The desktop's dock of threads at Tico's left edge (tico-chat-first-t1.html): Inbox with what waits on you, Main,
+/* The desktop's dock of threads, the desk's first column (tico-chat-first-t1.html): Inbox with what waits on you, Main,
    Search, then the person's threads as small tiles with the start of their names, New thread, and Archived at the foot.
    The pointer near it swells the tiles under it and shows their names (`useSwell`); the keys' focus shows a row's name
-   too. Drag a tile to move it; × or ⌘⇧S archives (the open one, for the keys), a toast's Undo brings it back. */
-export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown: Open; onOpen: (o: Open) => void }) {
+   too. Drag a tile to move it; × or ⌘⇧S archives (the open one, for the keys), a toast's Undo brings it back.
+   While a page or a teammate's chat stands in Tico's place (`parked`), the thread shown there keeps a grey ring;
+   picking it brings Tico back. */
+export function ThreadDock({ list, shown, onOpen, parked = false }: { list: AsstThread[]; shown: Open; onOpen: (o: Open) => void; parked?: boolean }) {
   const navigate = useNavigate();
   const ref = useRef<HTMLElement>(null);
   const [order, setOrder] = useDockOrder();
@@ -65,7 +67,7 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
   return (
     <nav ref={ref} className="th-dock" aria-label="Threads">
       <Row cls="is-inbox" label="Inbox" icon={<Icon name="inbox" />} count={inbox} onClick={() => void navigate({ to: '/inbox' })} />
-      <Row cls="is-main" label="Main" on={shown === null} icon={<Dot size={22} still />} onClick={() => onOpen(null)} />
+      <Row cls="is-main" label="Main" on={shown === null} parked={parked} icon={<Dot size={22} still />} onClick={() => onOpen(null)} />
       <Row cls="is-search" label="Search" icon={<Icon name="search" />} onClick={() => openSearch()} />
       <hr className="th-div" />
       <div className="th-scroll">
@@ -75,6 +77,7 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
             t={t}
             tile={<ThreadTile icon={iconOf(t, picks)} />}
             on={t.id === shown}
+            parked={parked}
             dragging={drag?.id === t.id}
             onOpen={() => onOpen(t.id)}
             onArchive={() => void archive(t)}
@@ -89,7 +92,7 @@ export function ThreadDock({ list, shown, onOpen }: { list: AsstThread[]; shown:
           />
         ))}
       </div>
-      <Row cls="is-add" label="New thread" on={shown === NEW} icon={<Icon name="plus" />} onClick={() => onOpen(NEW)} />
+      <Row cls="is-add" label="New thread" on={shown === NEW} parked={parked} icon={<Icon name="plus" />} onClick={() => onOpen(NEW)} />
       <span className="grow" />
       <div className="th-row is-archived">
         <Menu
@@ -153,9 +156,9 @@ function Label({ text }: { text: string }) {
   );
 }
 
-function Row({ cls, label, icon, on = false, count, onClick }: { cls: string; label: string; icon: ReactNode; on?: boolean; count?: string; onClick: () => void }) {
+function Row({ cls, label, icon, on = false, parked = false, count, onClick }: { cls: string; label: string; icon: ReactNode; on?: boolean; parked?: boolean; count?: string; onClick: () => void }) {
   return (
-    <div className={`th-row ${cls}${on ? ' is-on' : ''}`}>
+    <div className={`th-row ${cls}${on ? (parked ? ' is-parked' : ' is-on') : ''}`}>
       <button type="button" className="th-go" aria-label={count ? `${label}, ${count}` : label} aria-current={on || undefined} onClick={onClick}>
         <span className="th-ic">
           {icon}
@@ -171,6 +174,7 @@ interface ThreadRowProps {
   t: AsstThread;
   tile: ReactNode;
   on: boolean;
+  parked: boolean;
   dragging: boolean;
   onOpen: () => void;
   onArchive: () => void;
@@ -180,12 +184,12 @@ interface ThreadRowProps {
   onDragEnd: () => void;
 }
 
-function ThreadRow({ t, tile, on, dragging, onOpen, onArchive, ...dnd }: ThreadRowProps) {
+function ThreadRow({ t, tile, on, parked, dragging, onOpen, onArchive, ...dnd }: ThreadRowProps) {
   const busy = useBusy(t.id);
   const unseen = !on && (t.me?.unread ?? 0) > 0;
   return (
     <ThreadMenu t={t}>
-      <div className={`th-row${on ? ' is-on' : ''}${unseen ? ' is-unseen' : ''}${dragging ? ' is-dragging' : ''}`} aria-busy={busy || undefined} draggable={!busy} {...dnd}>
+      <div className={`th-row${on ? (parked ? ' is-parked' : ' is-on') : ''}${unseen ? ' is-unseen' : ''}${dragging ? ' is-dragging' : ''}`} aria-busy={busy || undefined} draggable={!busy} {...dnd}>
         <button type="button" className="th-go" aria-label={t.title} aria-current={on || undefined} onClick={onOpen}>
           <span className="th-ic">{tile}</span>
           <Label text={t.title} />
@@ -211,7 +215,8 @@ const VARS = ['--s', '--ls', '--o'];
 function useSwell(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const dock = ref.current;
-    const area = dock?.closest<HTMLElement>('.pane') ?? dock?.parentElement;
+    // the desk's row (the pointer may come at the dock from the chat), else the sheet it sits in
+    const area = dock?.closest<HTMLElement>('.desk-row, .pane') ?? dock?.parentElement;
     if (!dock || !area || typeof window.matchMedia !== 'function' || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     const scroller = dock.querySelector<HTMLElement>('.th-scroll');
     let frame = 0;
