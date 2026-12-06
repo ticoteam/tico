@@ -119,7 +119,7 @@ beforeEach(() => {
       return reply({});
     }
     if (u.pathname === '/api/v2/needs-you' && u.searchParams.has('limit')) return reply({ actor: ME, items: needs, next: null });
-    if (u.pathname === '/api/v2/needs-you/snoozed') return reply({ items: [] });
+    if (u.pathname === '/api/v2/inbox') return reply({ items: [], next_cursor: null, counts: { main: 0, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 } } });
     if (u.pathname === '/api/v2/pipelines') return reply({ pipelines: [{ id: 'eng', name: 'Engineering', stages: [{ id: 's1', name: 'Inbox' }] }] });
     if (u.pathname === '/api/v2/bots/rev1/pause-state') return reply({ state: pauseState, revision: 3, can_control: true });
     if (u.pathname === '/api/v2/company/pause') return reply(company);

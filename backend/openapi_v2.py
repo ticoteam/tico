@@ -40,7 +40,7 @@ TAGS = {
     "Pipelines": "The stages a task goes through and what it takes to leave each one.",
     "Updates": "The updates bots post on their own cadence: static Alignment snapshots.",
     "Changelog": "Product announcements and the signed-in person's read state (docs/updates.md).",
-    "Needs you": "What is waiting on the signed-in person: questions, tasks, approvals.",
+    "Needs you": "What is waiting on the signed-in person: approvals, tasks and what holds them up.",
     "Inbox": "Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with "
     "something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules.",
     "Meetings": "Recorded meetings.",

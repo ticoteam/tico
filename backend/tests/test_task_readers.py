@@ -28,24 +28,38 @@ def readers(api, tid):
     }
 
 
-def asked(api, task, token="ben-test"):
-    """The ❓ on `task` in the person's Needs you (backend/question_marks.py)."""
-    return [i for i in get(api, "needs-you", token)["items"] if i["kind"] == "question" and i["task_id"] == task["id"]]
+def asked(api, task, person="human:ben"):
+    """The comments on `task` that ask the person and wait for their reply (backend/person_asks.py `mention`)."""
+    from backend import person_asks
+
+    with api.app.state.store.read() as c:
+        rows = c.execute(
+            "SELECT m.id FROM messages m JOIN tasks t ON t.conversation_id = m.conversation_id WHERE t.id=? "
+            "AND json_valid(m.refs) AND json_extract(m.refs, '$.asks')=? ORDER BY m.rowid",
+            (task["id"], person),
+        ).fetchall()
+        return [r[0] for r in rows if person_asks.open_mention(c, r[0])]
 
 
 def answer_ask(api, task, words, token="ben-test"):
-    """Ben answers the question the bot's subtask asks him (a ❓, backend/person_asks.py): his reply on the task's chat
-    clears it."""
-    [mark] = asked(api, task, token)
-    post(api, f"tasks/{task['id']}/comments", {"text": words, "ask": mark["id"]}, token)
-    assert asked(api, task, token) == []
+    """Ben answers the question the bot's subtask asks him (backend/person_asks.py): his Reply on the task's chat
+    answers it."""
+    [said] = asked(api, task)
+    post(api, f"tasks/{task['id']}/comments", {"text": words, "in_reply_to": said}, token)
+    assert asked(api, task) == []
 
 
-def question(api, row, to, text, attempt):
-    """The run's bot asks `to` on the task: a ❓ on its chat (POST /questions)."""
-    return api.post(
-        f"/api/v2/tasks/{row['id']}/questions", json={"to": to, "text": text}, headers=headers(attempt["token"])
-    )
+def question(api, row, to, text):
+    """The owning bot asks `to` on the task: its comment there that @mentions them (backend/person_asks.py `mention`).
+    The refusal's words, or "" when it is asked."""
+    from backend import person_asks
+
+    try:
+        with api.app.state.store.transaction() as c:
+            person_asks.mention(c, "bot:ops", row["id"], "human:" + to, text)
+    except Exception as refused:  # noqa: BLE001 - the refusal is what the test reads
+        return str(refused)
+    return ""
 
 
 def sql_sees(api, token, words):
@@ -141,24 +155,22 @@ def test_only_the_owning_bot_brings_a_person_in(api):
 
 
 def test_an_ask_reaches_only_a_reader_and_reassignment_keeps_the_readers(api):
-    """A question (a ❓) on a private task makes nobody a reader (task_engine.not_shared): the owning bot's sub-task
-    brings the one person in (Dev 172), a question then reaches them, and one to anyone else is refused with the fix."""
+    """A question (a comment that @mentions them) on a private task makes nobody a reader (task_engine.not_shared): the
+    owning bot's sub-task brings the one person in (Dev 172), a question then reaches them, and one to anyone else is refused with the fix."""
     row = task(api, "bot:cpo", "bot:ops", "Zip triage")
     attempt = run_on(api)
 
     def ask(to):
-        return question(api, row, to, "Approve the plan? It decides what ships next.", attempt)
+        return question(api, row, to, "Approve the plan? It decides what ships next.")
 
-    r = ask("ben")
-    assert r.status_code == 422 and r.json()["error"]["code"] == "private" and "Ben can't see" in r.text, r.text
-    assert "Ask " in r.text and "Who can see" not in r.text and readers(api, row["id"]) == set()
+    refused = ask("ben")
+    assert "Ben can't see" in refused and "Ask " in refused and "Who can see" not in refused, refused
+    assert readers(api, row["id"]) == set()
     card = post(api, "tasks", subtask(row["id"], "ben"), attempt["token"])
     assert card["private"] and card["requester_id"] == "bot:ops"
     assert readers(api, row["id"]) == {"ben"} and readers(api, card["id"]) == {"ben"}
-    r = ask("ben")
-    assert r.status_code == 200, r.text
-    r = ask("cara")
-    assert r.status_code == 422 and r.json()["error"]["code"] == "private" and "Cara can't see" in r.text, r.text
+    assert ask("ben") == ""
+    assert "Cara can't see" in ask("cara")
     assert readers(api, row["id"]) == {"ben"}
     with api.app.state.store.transaction() as c:
         H.task_reassign(c, "bot:cpo", row["id"], "bot:cpo", "Cpo takes it back", H.task(c, row["id"])["version"])
@@ -223,28 +235,24 @@ def test_a_run_carrying_work_the_person_cannot_read_reaches_them_on_its_own_task
     assert child["private"] and readers(api, child["id"]) == {"ben"}
     assert readers(api, own["id"]) == {"ben"} and readers(api, theirs["id"]) == {"cara"}
     assert not sql_sees(api, "ben-test", "Confidential: Cara's vendor dispute.")
-    r = question(api, own, "ben", "Send the reply? It decides what ships next.", attempt)
-    assert r.status_code == 200, r.text
+    assert question(api, own, "ben", "Send the reply? It decides what ships next.") == ""
 
 
 def test_a_question_reaches_one_reader(api):
-    """A question is a ❓ on the task's chat: it goes only to someone who can read it already, and makes nobody a
-    reader."""
+    """A question is a comment that @mentions the person: it goes only to someone who can read it already, and makes
+    nobody a reader."""
     row = task(api, "bot:cpo", "bot:ops", "Zip triage")
     attempt = run_on(api)
 
     def ask(to):
-        return question(api, row, to, "Ship the zip fix in the next release? It decides what ships next.", attempt)
+        return question(api, row, to, "Ship the zip fix in the next release? It decides what ships next.")
 
-    r = ask("ben")
-    assert r.status_code == 422 and r.json()["error"]["code"] == "private" and "Ben can't see" in r.text, r.text
+    assert "Ben can't see" in ask("ben")
     assert readers(api, row["id"]) == set() and not get(api, "tasks", "ben-test")["tasks"]
     assert change(api, row["id"], {"add": ["ben"]}, attempt["token"]).status_code == 200
-    asked = ask("ben")
-    assert asked.status_code == 200, asked.text
+    assert ask("ben") == ""
     assert readers(api, row["id"]) == {"ben"}
-    r = ask("cara")
-    assert r.status_code == 422 and r.json()["error"]["code"] == "private" and "Cara can't see" in r.text, r.text
+    assert "Cara can't see" in ask("cara")
     assert readers(api, row["id"]) == {"ben"}
 
 

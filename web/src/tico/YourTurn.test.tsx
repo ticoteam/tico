@@ -86,12 +86,12 @@ describe('YourTurn', () => {
     expect(foldSheet).toHaveBeenCalledWith('tico', false, expect.objectContaining({ detail: 0 }));
   });
 
-  it('opens Tico on a question waiting in its own chat, at its message', async () => {
+  it('opens Tico on a Confirm card waiting in its own chat, at its message', async () => {
     read.count = 1;
     read.flow.mockResolvedValue({
       count: 1,
       items: [],
-      taskless: [{ id: 'q1', kind: 'question', line: 'Which plan?', from_id: 'bot:qa', since: '', conversation_id: 'room', message_id: 'm1' }],
+      taskless: [{ id: 'tico_ok:q1', kind: 'tico_ok', line: 'Which plan?', from_id: 'bot:qa', since: '', conversation_id: 'room', message_id: 'm1' }],
     });
     await show();
     fireEvent.click(await screen.findByRole('button', { name: 'Which plan?' }), { detail: 1 });
@@ -99,13 +99,13 @@ describe('YourTurn', () => {
     expect(jumpTo).toHaveBeenCalledWith('room', 'm1');
   });
 
-  it("reaches a question waiting in another chat as the strip's row does: its chat's address, then its message", async () => {
+  it("reaches a Confirm card waiting in another chat as the strip's row does: its chat's address, then its message", async () => {
     vi.mocked(jumpTo).mockClear();
     read.count = 1;
     read.flow.mockResolvedValue({
       count: 1,
       items: [],
-      taskless: [{ id: 'q2', kind: 'question', line: 'Which vendor?', from_id: 'bot:qa', since: '', conversation_id: 'ops', message_id: 'm7' }],
+      taskless: [{ id: 'tico_ok:q2', kind: 'tico_ok', line: 'Which vendor?', from_id: 'bot:qa', since: '', conversation_id: 'ops', message_id: 'm7' }],
     });
     await show();
     const face = await screen.findByRole('link', { name: 'Which vendor?' });

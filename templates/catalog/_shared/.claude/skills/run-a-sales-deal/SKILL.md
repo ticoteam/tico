@@ -41,7 +41,7 @@ The buyer ends up better informed about their own problem than before they spoke
 
 Read `knowledge/sales.md`. If it has a "Setup answers" section, skip this part.
 
-If not, send the owner these questions once, in one numbered message (`tico chat ask --to <owner> "..."`), and start
+If not, send the owner these questions once, in one numbered message (`tico message send <owner> "..."`), and start
 on the defaults at once. Save the answers, dated, under "Setup answers" in `knowledge/sales.md`.
 
 1. **Who is a good fit and who is not?** Default: the "Who we serve" and "What we won't do" sections of the Strategy.
@@ -191,7 +191,7 @@ Needs an OK (`tico task ask <id> --to <person> --kind ok "<one line>" --show pag
 - A paid pilot, or a free one that needs engineering time.
 
 A question, not an OK: whether the product can do something. Ask the sales-engineer role or engineering
-(`tico task ask <id> --to <person> "<question>" --version N`), tell the buyer when you will have the answer, and carry on.
+(`tico task comment <id> "@<person> <question>"`), tell the buyer when you will have the answer, and carry on.
 
 ## Output
 

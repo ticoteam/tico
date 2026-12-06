@@ -38,23 +38,20 @@ export interface AskCardProps {
   slim?: boolean;
   /** What it is about is open beside it (a computer's preview): drawn flat in place, its `end` saying so. */
   current?: boolean;
-  /** Under a row whose title already asks it (a ❓ in For you): no head line, so neither the ask nor who asks shows
-      twice; the frame, body and buttons stay. `note`, if any, goes in the buttons' row. */
-  headless?: boolean;
   children?: ReactNode;
 }
 
-export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, headless, children }: AskCardProps) {
+export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, children }: AskCardProps) {
   const row = !!slim && !!actions;
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current', headless && 'is-headless'].filter(Boolean).join(' ');
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current'].filter(Boolean).join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
-  const where = !note || (asking && !cards) ? null : headless || (!cards && !asked && actions && !error) ? 'row' : 'top';
+  const where = !note || (asking && !cards) ? null : !cards && !asked && actions && !error ? 'row' : 'top';
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      {!row && !headless && (
+      {!row && (
         <div className="askcard-top">
           {asked ? <i className="hollow" /> : <FlowMark />}
           <b className="an-name">{name}</b>

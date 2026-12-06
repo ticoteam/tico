@@ -737,31 +737,6 @@ def test_a_persons_own_draft_is_theirs_to_approve_and_is_filed_as_them(environme
     assert len(riley) == 2 and api.get("/api/v2/support/tickets", headers=signed_in()).json()["tickets"] == []
 
 
-def test_a_persons_token_cannot_say_yes_to_a_report_through_the_needs_you_list(environment, hq):  # noqa: F811  (the fixture)
-    api = environment()
-    drafts_only(api)
-    from backend import task_asks
-
-    approval = draft(api, as_bot(api)).json()
-    with api.app.state.store.read() as c:
-        approver = task_asks.grant(c, approval["id"])["asked_of_id"]
-    me = api.get("/api/me", headers=signed_in()).json()
-    api.app.state.store.settings.test_identities["approver-token"] = Identity(
-        approver, me.get("role") or "owner", email=me.get("email") or "", via_token=True
-    )
-    token = signed_in("approver-token")
-    b = api.post("/api/v2/batch", json={}, headers=token).json()
-    with api.app.state.store.read() as c:
-        assert b.get("item", {}).get("key") == X.ask_key(c, approval["id"]), b
-    # A report's OK is bound to its preview: walking the list, an OK is refused as it is said.
-    r = api.post(f"/api/v2/batch/{b['id']}/respond", json={"kind": "decide", "decision": "ok"}, headers=token)
-    assert r.status_code == 422 and task_asks.FROM_PREVIEW in r.text, r.text
-    with api.app.state.store.read() as c:
-        assert task_asks.standing(c, approval["id"]) == task_asks.WAITING
-    assert send(api, as_bot(api), approval["id"]).status_code != 200
-    assert hq.seen == [] and not consumed(api, approval["id"])
-
-
 def test_a_setup_request_starts_from_a_snapshot_and_keeps_its_kind_even_at_an_older_hq(environment, hq):  # noqa: F811
     from backend.store import H
 

@@ -386,21 +386,6 @@ def test_the_spend_view_carries_the_open_sizing_task_and_the_ok_it_asks_the_read
     assert get(api, "market/spend")["sizing"] is None
 
 
-def test_the_librarians_question_mark_shows_on_the_spend_view_and_a_comment_answers_it(api):
-    from backend import question_marks as Q
-
-    _librarian(api)
-    task_id = post(api, "market/spend/research", {"description": "Software for small landlords"})["task_id"]
-    with api.app.state.store.transaction() as c:
-        mark = Q.ask(c, "bot:librarian", task_id, "human:ana", "Which country should we size first?", checked=False)
-    shown = get(api, "market/spend")["sizing"]
-    assert shown["turn"] == "person" and shown["ask"]["kind"] == "question" and shown["ask"]["mark_id"] == mark["id"]
-    assert shown["ask"]["line"] == "Which country should we size first?" and shown["ask"]["requirement_id"] is None
-    post(api, f"tasks/{task_id}/comments", {"text": "The US", "ask": Q.wait_id(mark)})  # her answer to it by name
-    after = get(api, "market/spend")["sizing"]
-    assert after["ask"] is None and after["turn"] == "working"
-
-
 def test_asking_for_the_market_names_the_places_the_company_serves(api):
     _librarian(api)
     put(

@@ -288,12 +288,11 @@ function Steps({ run }: { run: ChatMessage['run'] }) {
   );
 }
 
-/** The live browsers a message's open ❓ to `me` shows (`refs.shows`, `browser:<tool>/<account>`): an agent that needs
-    the person to sign in or finish a step by hand asks with one (backend/browser_commands.py). None once the question is
-    answered or given to someone else (`refs.question`, mirrored while it is open, backend/question_marks.py). */
+/** The live browsers a message that asks `me` shows (`refs.shows`, `browser:<tool>/<account>`, on a comment whose
+    `refs.asks` names them): an agent that needs the person to sign in or finish a step by hand asks with one
+    (backend/browser_commands.py). The server opens it only while that ask still waits on them. */
 export function browsersOf(m: Pick<ChatMessage, 'refs' | 'deleted'>, me: string | undefined): { tool: string; account: string }[] {
-  const asked = m.refs?.question as { to?: string } | undefined;
-  const shows = m.deleted || !me || asked?.to !== me ? [] : m.refs?.shows;
+  const shows = m.deleted || !me || m.refs?.asks !== me ? [] : m.refs?.shows;
   if (!Array.isArray(shows)) return [];
   return shows.flatMap((s) => {
     const [tool, account] = typeof s === 'string' && s.startsWith('browser:') ? s.slice(8).split('/') : [];

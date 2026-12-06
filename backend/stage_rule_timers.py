@@ -204,16 +204,6 @@ def last_answers(conn: Any, visits: Sequence[tuple[str, str, str]]) -> dict[str,
         (rows,),
     ).fetchall():
         out[str(visit_id)] = str(at)
-    for visit_id, at in conn.execute(
-        "SELECT json_extract(v.value, '$[0]'), MAX(q.cleared_at) FROM json_each(?) v "
-        "JOIN question_marks q ON q.task_id = json_extract(v.value, '$[1]') "
-        "WHERE q.cleared_at IS NOT NULL AND q.cleared_at >= json_extract(v.value, '$[2]') "
-        "AND q.cleared_reason IN ('replied', 'no_longer_reachable') GROUP BY json_extract(v.value, '$[0]')",
-        (rows,),
-    ).fetchall():
-        vid = str(visit_id)
-        if at and str(at) > out.get(vid, ""):
-            out[vid] = str(at)
     return out
 
 

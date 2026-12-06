@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -8,13 +8,12 @@ import { StatusDots } from '@/conversation';
 import { queryClient } from '@/data';
 import { TasksPage } from '@/features/tasks/exports';
 import { flowCountQuery, flowQuery, pipelineTasksQuery, useForYouCount, type TaskItem } from '@/features/tasks/routing';
-import { Menu } from '@/shell';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-/* One dot, one meaning: the menu's count, a board's Dots and Tico's status dots say the same tasks wait on the person,
-   the ones Needs you names. Made-up rows: four tasks Maya asked for on one board, two of them in Needs you. */
+/* One dot, one meaning: a board's Dots and Tico's status dots say the same tasks wait on the person, the ones Needs
+   you names. Made-up rows: four tasks Maya asked for on one board, two of them in Needs you. */
 
 const ME = 'human:maya';
 const turn = (who: string, state: 'person' | 'bot') => ({ state, who, line: 'Ship it?', requirement_id: null, since: null, until: null, ask: false }) as TaskItem['turn'];
@@ -38,7 +37,7 @@ const TASKS = [
   task('a1', 1, 'Approve the export', 'review', { turn: turn(ME, 'person'), status_line: 'needs_you' }),
   // her turn, nothing asked of her (she holds it): no Dot
   task('a2', 2, 'Write the brief', 'review', { owner_id: ME, turn: turn(ME, 'person'), status_line: 'needs_you' }),
-  // the agent works on, while an OK and a ❓ further down its waits are hers: one Needs you row
+  // the agent works on, while two OKs further down its waits are hers: one Needs you row
   task('a3', 3, 'Price the bundle', 'qa', { turn: turn('bot:qa', 'bot'), status_line: 'working' }),
   // nothing for her
   task('a4', 4, 'Tag the photos', 'qa', { turn: turn('bot:qa', 'bot'), status_line: 'up_next' }),
@@ -48,7 +47,7 @@ const brief = (t: (typeof TASKS)[number]) => ({ id: t.id, number: t.number, titl
 const NEEDS = [
   { id: 'v1:r1', kind: 'ask', task_id: 'a1', requirement_id: 'r1', line: 'Ship it?', since: '2026-11-20T09:00:00Z', task: brief(TASKS[0]!) },
   { id: 'v1:r3', kind: 'ask', task_id: 'a3', requirement_id: 'r3', line: 'Price OK?', since: '2026-11-20T09:01:00Z', task: brief(TASKS[2]!) },
-  { id: 'q1', kind: 'question', task_id: 'a3', from_id: 'bot:qa', line: 'Which bundle?', since: '2026-11-20T09:02:00Z', task: brief(TASKS[2]!) },
+  { id: 'v1:r4', kind: 'ask', task_id: 'a3', requirement_id: 'r4', line: 'Bundle OK?', since: '2026-11-20T09:02:00Z', task: brief(TASKS[2]!) },
   { id: 'access:x1', kind: 'access', from_id: 'bot:qa', line: 'Read TIDYAPP/web', since: '2026-11-20T09:03:00Z' },
 ];
 // GET /needs-you?count=true: `count` is the rows, one per task with each wait in it, as For you draws them (these items
@@ -67,12 +66,6 @@ const ENG = {
   closed: null,
   mayChange: false,
 };
-
-function Sidebar() {
-  const flow = useForYouCount();
-  const maya = { id: ME, name: 'Maya', short: 'MA', hue: 0, kind: 'person' as const, to: '/team/maya' };
-  return <Menu company={{ mark: 'F', name: 'Fernhill' }} me={maya} org={[]} counts={{ flow }} folded={false} />;
-}
 
 beforeEach(() => {
   queryClient.clear();
@@ -97,12 +90,11 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('the menu’s count, the board’s Dots and Tico’s status dots agree on what waits on the person: what Needs you names', async () => {
+it('the board’s Dots and Tico’s status dots agree on what waits on the person: what Needs you names', async () => {
   const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({
     component: () => (
       <>
         <ActionsRoot dot={() => null} fold={() => undefined} />
-        <Sidebar />
         <TasksPage pipeline="eng" search={{ view: 'board' }} />
         <StatusDots who={ME} />
       </>
@@ -121,10 +113,6 @@ it('the menu’s count, the board’s Dots and Tico’s status dots agree on wha
   await waitFor(() => expect(dotted()).toEqual(['a1', 'a3']), { timeout: 5_000 });
   const columns = [...document.querySelectorAll('.col-flow b')].map((b) => Number(b.textContent));
   expect(columns.reduce((a, b) => a + b, 0)).toBe(2);
-
-  // the menu: For you's rows, one per task (a3's OK and its ❓ are one), plus the request, which is no task
-  const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
-  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length - 1)));
 
   // Tico's dots: of the tasks she asked for that someone else holds, only the same two, amber
   expect(await screen.findByRole('button', { name: '2 tasks wait on you' })).toBeTruthy();

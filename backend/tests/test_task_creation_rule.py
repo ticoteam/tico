@@ -1,6 +1,6 @@
 """Server-owned Task Creation Rule (`backend/task_creation_rule.py`) + `task.for_person` limit (`backend/limits.py`):
 - Pre-seeded editable/removable Internal Task Creation Rule (`kind:task_for_person`).
-- Refuses FYI / bot's-own-work tasks for a person with `422 ask_refused` BEFORE any task, ❓, or hold card is written.
+- Refuses FYI / bot's-own-work tasks for a person with `422 ask_refused` BEFORE any task, question, or hold card is written.
 - Explicit Decide-outage pass-through while still enforcing `task.for_person` sliding-window limit and normal Block rules.
 - Covers bot API creates including subtasks; bypasses people, Assistant/Agent Ops for a person, routed work, bot-to-bot.
 - Revalidates actor, recipient, and rule version inside commit transaction; replays idempotency answers without charging.
@@ -15,7 +15,7 @@ from backend import limits
 from backend import org_rule_check as ORC
 from backend import org_rules as OR
 from backend import person_asks
-from backend import question_marks
+from backend import person_asks
 from backend import task_creation_rule as TCR
 from backend.store import H
 from backend.tests.helpers.task_creation_rule import PlainDecide
@@ -32,7 +32,6 @@ def _snapshot(api):
                 "messages",
                 "jobs",
                 "visits",
-                "question_marks",
                 "refusals",
                 "holds",
                 "org_rule_holds",
@@ -97,7 +96,7 @@ def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(
     api.app.state.judge = model
     token = bot_token(api, "ops")
 
-    # 3 tasks in an hour pass and land on Ben's Needs you (❓).
+    # 3 tasks in an hour pass, each with the bot's comment asking Ben.
     for i in range(3):
         r = api.post(
             "/api/v2/tasks",
@@ -107,7 +106,7 @@ def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(
         assert r.status_code == 200, r.text
         tid = r.json()["task"]["id"]
         with api.app.state.store.read() as c:
-            assert any(m["person_id"] == "human:ben" for m in question_marks.on_task(c, tid))
+            assert person_asks.open_on_task(c, tid)
 
     # 4th task within the hour hits task.for_person (hr: 3) -> 422 ask_refused with zero rows written!
     before = _snapshot(api)
@@ -159,7 +158,7 @@ def test_decide_outage_passes_through_while_limit_and_normal_block_rules_still_e
         assert r.status_code == 200, r.text
         tid = r.json()["task"]["id"]
         with api.app.state.store.read() as c:
-            assert any(m["person_id"] == "human:ben" for m in question_marks.on_task(c, tid))
+            assert person_asks.open_on_task(c, tid)
             assert limits.count(c, "person:ben", TCR.ACTION, 3600) == 1
     finally:
         if how == "busy":

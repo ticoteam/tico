@@ -8,10 +8,7 @@ export { loadTask, taskRefQuery, taskDetailQuery, taskAddress } from './routing'
 export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCards';
 export { AskCard } from './AskCard';
 export { ChatApprovals } from './ChatApprovals';
-export { ChatQuestions } from './ChatQuestions';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard, requestFrom, requestTitle } from './Requests';
-export { QuestionCard } from './QuestionCard';
 export { questionLine } from './waits';
 export { CardFix, lineFor, StatusLine } from './StatusLine';
-export { answerQuestion } from './queries';

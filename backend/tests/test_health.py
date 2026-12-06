@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from backend import health, models_preset, question_marks, releases, replication, runner_online
+from backend import health, models_preset, releases, replication, runner_online
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.getting_started import SIGNED_IN, add_bot, enrolled, heartbeat  # noqa: F401
@@ -2038,11 +2038,10 @@ def test_batched_computer_load_and_overload_reads_answer_what_each_computer_read
 
 
 def _asks(api, owner, askers, start=0):
-    """One open ❓ to `owner` per entry of `askers`, each on its own task of that bot's, titled apart."""
+    """One task for `owner` per entry of `askers`, each filed by that bot, titled apart: its row in their Needs you."""
     with api.app.state.store.transaction() as c:
         for i, asker in enumerate(askers, start=start):
-            made = H.task_create(c, asker, f"Item {i} for {owner}", "x", asker, private=False)
-            question_marks.ask(c, asker, made["id"], owner, f"Question {i}?")
+            H.task_create(c, asker, f"Item {i} for {owner}", "x", owner, private=False, lint=False)
 
 
 def test_a_long_needs_you_is_no_health_finding(environment):

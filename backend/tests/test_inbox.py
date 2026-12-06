@@ -1,7 +1,7 @@
 """The derived Inbox (backend/inbox.py): one list of a person's Tasks, Threads and Mail, read from where each lives.
 
 Guards: a write held for the person's review is one item, in Tasks, never also a Threads item; an open @ on a task's own
-thread is in Threads; a snooze made in the Inbox is the Needs-you snooze (one store, either door undoes it); a state is
+thread is in Threads; a snooze made in the Inbox is the Needs-you snooze (one store); a state is
 set only on the version the person saw; Done is refused off Threads; a pin outlives the snooze; counts stop at 99+; the
 Inbox Rules keep the text they replaced. Fictional people only: ana, ben, cara."""
 
@@ -88,7 +88,7 @@ def test_a_held_write_is_one_item_in_tasks_and_a_task_threads_mention_is_in_thre
     assert inbox(api, "ana-test", lane="threads")["counts"]["lanes"] == {"tasks": 0, "threads": 1, "mail": 0}
 
 
-def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_either_door_brings_it_back(api):
+def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_clearing_it_brings_it_back(api):
     item = ask_ben(api)
     ref, needs_id = item["item_ref"], item["needs_id"]
     body = {"item_ref": ref, "state": "snoozed", "until": at(hours=2), "expected_version": item["item_version"] + "x"}
@@ -98,13 +98,27 @@ def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_either_door_brings_it
     assert ref not in refs(api) and ref in refs(api, section="snoozed")
     assert needs_id not in [i["id"] for i in get(api, "needs-you", token="ben-test")["items"]], "one store"
     assert inbox(api)["counts"]["snoozed"] == 1
-    post(api, "needs-you/unsnooze", {"id": needs_id}, token="ben-test")
-    assert ref in refs(api) and ref not in refs(api, section="snoozed")
-    # Snoozed from Needs you, it is snoozed in the Inbox; brought back from the Inbox, it is back in Needs you.
-    post(api, "needs-you/snooze", {"id": needs_id, "until": at(hours=1)}, token="ben-test")
-    assert ref in refs(api, section="snoozed")
     put(api, "inbox/marks", {"item_ref": ref, "clear_state": True}, token="ben-test")
+    assert ref in refs(api) and ref not in refs(api, section="snoozed")
     assert needs_id in [i["id"] for i in get(api, "needs-you", token="ben-test")["items"]]
+
+
+def test_a_needs_you_row_carries_the_version_its_snooze_holds(api):
+    item = ask_ben(api)
+    [row] = [i for i in get(api, "needs-you", token="ben-test")["items"] if i["id"] == item["needs_id"]]
+    assert row["item_version"] == item["item_version"], "Snooze from For you sends the version the row was drawn at"
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": item["item_ref"],
+            "state": "snoozed",
+            "until": at(hours=2),
+            "expected_version": row["item_version"],
+        },
+        token="ben-test",
+    )
+    assert item["item_ref"] in refs(api, section="snoozed")
 
 
 def test_a_pin_outlives_the_snooze_and_done_is_refused_off_threads(api):

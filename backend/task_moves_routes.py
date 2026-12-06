@@ -36,7 +36,7 @@ from . import thread_api as _thread_api
 from .store import H as _H
 from .store import Problem
 from . import store as _store_module
-from .api_contract import ASK_REFUSED, QUESTION_REFUSED, api_v2, error
+from .api_contract import ASK_REFUSED, ASK_RULE_REFUSED, api_v2, error
 from .auth import delegated_unconfirmed
 from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoved, TaskMoveResult, TaskResult
 from .deps import Deps, Injected
@@ -92,29 +92,9 @@ def parse_until(value: object) -> str | None:
 
 # An OK approves what it shows: the choices an older client's question carried are not an OK's.
 OK_NO_CHOICES = (
-    'An OK approves what it shows and has no choices. To ask a question, ask it: tico task ask <id> --to <person> "<line>", '
-    "with the options in its words."
+    'An OK approves what it shows and has no choices. To ask a question, @mention the person in a comment: tico task '
+    'comment <id> "@<person> <question>", with the options in its words.'
 )
-
-
-def question_words(body: M.TaskAsk) -> str:
-    """An older client's question (`answer`) as a ❓'s words: its line first, then why it matters, each choice with
-    what happens on it, and the one it recommends. Its title is the line's heading only, so it is left out."""
-    parts = [body.line.strip()]
-    if body.why and body.why.strip():
-        parts.append(body.why.strip())
-    details = list(body.details or [])
-    picks = [
-        f"- {choice.strip()}: {details[n].strip()}"
-        if n < len(details) and details[n].strip()
-        else f"- {choice.strip()}"
-        for n, choice in enumerate(body.choices or [])
-    ]
-    if body.recommend and body.recommend.strip():
-        picks.append(f"I'd pick {body.recommend.strip()}.")
-    if picks:
-        parts.append("\n".join(picks))
-    return "\n\n".join(parts)
 
 
 # The routes, in three parts: `many_router`'s go before `POST /api/v2/tasks/{tid}` once included (`place_many`).
@@ -1163,20 +1143,22 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
     **api_v2(
         "Tasks",
         "askOnTask",
-        "Ask a person on the task for an OK of what it shows, in one sentence. The task stays in its stage until they answer; carries requirement_id. A question is a message marked ❓ (POST /api/v2/tasks/{tid}/questions)",
+        "Ask a person on the task for an OK of what it shows, in one sentence. The task stays in its stage until they "
+        "answer; carries requirement_id. A question to a person is a comment that @mentions them "
+        "(POST /api/v2/tasks/{tid}/comments)",
         TaskResult,
-        responses={"409": QUESTION_REFUSED},
+        responses={"409": ASK_RULE_REFUSED},
     ),
 )
 def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
     """Ask a person on the task for an OK of what it shows, in one sentence (C19). A bot's ask a company rule covers
     is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). A bot's ask to a
-    person carries nothing only the bot can read (hubdb_text.plain_ask_refusal): refused before any check otherwise. A question (`answer`) is a message marked ❓: it is
-    asked as one (POST /api/v2/tasks/{tid}/questions, backend/question_marks.py), with the parts an older client
-    sends as words in it (`question_words`), so a computer's `tico` from before ❓ marks still asks."""
+    person carries nothing only the bot can read (hubdb_text.plain_ask_refusal): refused before any check otherwise. A
+    question (`answer`, what an older client sends) is refused with how to ask it: a comment that @mentions them."""
     if body.kind == "answer":
-        text = question_words(body)
-        return request.app.state.task_question(request, tid, M.Question(to=body.to, text=text))
+        from .task_engine import QUESTION_INSTEAD
+
+        raise Problem("validation", QUESTION_INSTEAD, 422)
     if body.choices or body.details or body.recommend:
         raise Problem("validation", OK_NO_CHOICES, 422)
     m = _moves(request, deps)

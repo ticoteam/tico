@@ -1,5 +1,6 @@
 """What a wake rule's `ask` and `action` outcomes do to the message's task (backend/rules.py `carry_out`): each is one
-task call as Tico, with the rule's words as its why; an ask is the Rules Owner's ❓ on the task's chat (`_rule_ask`).
+task call as Tico, with the rule's words as its why; an ask is the Rules Owner's comment on the task's chat that
+@mentions the person (`_rule_ask`).
 A refused call is undone and the message wakes the bot instead (`fail_open`). The decision is handed in as the engine
 would make it; the message path itself is test_rules."""
 
@@ -7,7 +8,7 @@ import json
 
 import pytest
 
-from backend import hubdb as H, question_marks as Q, rules as R
+from backend import hubdb as H, person_asks, rules as R
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import unrelated_task_managers
 
@@ -17,7 +18,7 @@ ANA, BEN = "human:ana", "human:ben"
 @pytest.fixture
 def c(company):
     with company.transaction() as conn:
-        X.bot(conn, H.RULES_OWNER)  # only a bot writes a question: a rule's ❓ is the Rules Owner's
+        X.bot(conn, H.RULES_OWNER)  # only a bot writes a question: a rule's is the Rules Owner's
         yield conn
 
 
@@ -31,22 +32,25 @@ def carry(c, row, outcome, params=None, by=ANA, body="Step news"):
 
 
 def asks(c, tid):
-    return [w for w in H.task_waits(c, [tid])[tid] if w.ask]
+    """The open comments on the task that ask a person (person_asks.mention): each as a row with its `asks` and body."""
+    rows = c.execute(
+        "SELECT m.id, m.sender_id, m.body, json_extract(m.refs, '$.asks') AS who FROM messages m JOIN tasks t "
+        "ON t.conversation_id = m.conversation_id WHERE t.id=? AND json_valid(m.refs) "
+        "AND json_extract(m.refs, '$.asks') IS NOT NULL ORDER BY m.rowid",
+        (tid,),
+    ).fetchall()
+    return [dict(r) for r in rows if person_asks.open_mention(c, r["id"])]
 
 
 def test_an_ask_puts_one_ask_on_the_task_for_its_person_until_it_is_answered(c):
     row = task(c)
     assert carry(c, row, R.ASK, body="Is the date still right?").outcome == R.NOTE
-    [wait] = asks(c, row["id"])
-    assert (wait.state, wait.who) == ("person", ANA)
-    [mark] = Q.on_task(c, row["id"])
-    assert (mark["bot_id"], mark["person_id"], wait.requirement_id) == (f"bot:{H.RULES_OWNER}", ANA, Q.wait_id(mark))
-    said = H.message(c, mark["message_id"])["body"]
-    assert "rule_x" in said and "Is the date still right?" in said
+    [asked] = asks(c, row["id"])
+    assert (asked["sender_id"], asked["who"]) == (f"bot:{H.RULES_OWNER}", ANA)
+    assert "rule_x" in asked["body"] and "Is the date still right?" in asked["body"]
     carry(c, row, R.ASK)  # still waiting: no second ask
     assert len(asks(c, row["id"])) == 1
-    with Q.answering(mark["id"]):  # her answer to the ❓ by name, from its card, clears it
-        H.task_comment(c, ANA, row["id"], "Yes, the 12th")
+    H.task_comment(c, ANA, row["id"], "Yes, the 12th", in_reply_to=asked["id"])  # her reply answers it
     assert not asks(c, row["id"])
     carry(c, row, R.ASK)  # answered: the rule may ask again
     assert len(asks(c, row["id"])) == 1
@@ -59,7 +63,7 @@ def test_a_bots_request_asks_the_owner_bots_operator_and_with_none_wakes_the_bot
     assert not asks(c, row["id"])
     c.execute("UPDATE bot_config SET owner_id='ben' WHERE bot='cpo'")
     assert carry(c, row, R.ASK).outcome == R.NOTE
-    assert [w.who for w in asks(c, row["id"])] == [BEN]
+    assert [a["who"] for a in asks(c, row["id"])] == [BEN]
 
 
 def test_a_refused_move_is_undone_and_the_message_wakes_the_bot(c):
@@ -75,8 +79,8 @@ def test_a_refused_move_is_undone_and_the_message_wakes_the_bot(c):
 def test_an_action_rule_asks_a_named_person(c):
     row = task(c)
     carry(c, row, R.ACTION, {"action": "ask", "person": BEN, "line": "Can Ben review the plan?"})
-    [wait] = asks(c, row["id"])
-    assert (wait.who, wait.line) == (BEN, "Can Ben review the plan?")
+    [asked] = asks(c, row["id"])
+    assert asked["who"] == BEN and "Can Ben review the plan?" in asked["body"]
 
 
 def no_task(c, decision_by=ANA, room="room-1", body="Can someone check the Acme invoice?"):

@@ -24,7 +24,7 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, loops, onboarding, providers, question_marks, routines, updates
+from backend import docs, goals as G, hubdb, loops, onboarding, person_asks, providers, routines, updates
 from backend.modules.market import market
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
@@ -595,14 +595,13 @@ class Builder:
                     )
                     self.tasks[key] = made["id"]
                 elif kind == "ask":
-                    # The bot's own task, with its question to the person: Needs you holds what is asked of a person,
-                    # never a task only handed to them (backend/waiting_on.py needs).
+                    # The bot's own task, with its question to the person, an @mention of them on its chat.
                     key, title, owner, target, body, _created, _status = row
                     due = stamp(self.now + timedelta(days=D.ASK_DUE[key])) if key in D.ASK_DUE else None
                     made = hubdb.task_create(c, owner, title, body, owner, due=due, allow_planned=True)
                     self.tasks[key] = made["id"]
                     question = body.split("?", 1)[0] + "?"
-                    question_marks.ask(c, owner, made["id"], target, question, checked=False)
+                    person_asks.mention(c, owner, made["id"], target, question, let_in=True)
                 else:
                     self.work_task(c, row)
 
@@ -645,7 +644,7 @@ class Builder:
             hubdb.task_update(c, owner, tid, note=note, seen_version=version(c, tid))
         if key in D.TASK_ASKS:
             person, line = D.TASK_ASKS[key]
-            question_marks.ask(c, owner, tid, person, line, checked=False)
+            person_asks.mention(c, owner, tid, person, line, let_in=True)
         if key in D.TASK_SNOOZES:
             why, days = D.TASK_SNOOZES[key]
             hubdb.task_snooze(c, owner, tid, why, stamp(self.now + timedelta(days=days)), version(c, tid))

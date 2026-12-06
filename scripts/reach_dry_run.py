@@ -120,6 +120,9 @@ def chat_writes(c, since):
         "group_concat(DISTINCT d.recipient) AS receivers FROM messages m "
         "JOIN message_deliveries d ON d.message_id=m.id LEFT JOIN conversations v ON v.id=m.conversation_id "
         f"WHERE m.sender_id LIKE 'bot:%' AND m.created_at>=? AND d.reason IN ({marks}) "
+        # Tico's own ask of a person in a bot's name (backend/person_asks.py `mention`, refs.asks): enforcement never
+        # checks it, as it never checks a routine posting as the bot.
+        "AND NOT (json_valid(m.refs) AND json_extract(m.refs, '$.asks') IS NOT NULL) "
         "AND d.recipient<>m.sender_id AND (d.recipient LIKE 'bot:%' OR d.recipient LIKE 'human:%') "
         "GROUP BY m.id ORDER BY m.created_at",
         (since, *CHECKED),

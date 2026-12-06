@@ -196,9 +196,9 @@ class SoftwareSim:
                 "SELECT 1 FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL", (stage,)
             ).fetchone()
         )
-        from backend import question_marks as Q
+        from backend import person_asks
 
-        if r.w.read(lambda c: bool(Q.on_task(c, task))):  # a ❓ asks them what to do: they say try again
+        if r.w.read(lambda c: person_asks.open_on_task(c, task)):  # a comment asks them what to do: they say try again
             self._act(who, "person says try again", lambda c: E.try_again(c, task, who))
         elif has_page:
             self._act(who, "person OKs the page", lambda c: _ok(r, c, task, who))

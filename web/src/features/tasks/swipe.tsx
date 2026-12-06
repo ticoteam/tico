@@ -170,10 +170,11 @@ function MoveAnyway({ held, onClose }: { held: Held; onClose: () => void }) {
 
 /* ---------------------------------------------------------------- For you and Snoozed */
 
-/** For you's left: snooze this row until tomorrow, for the person alone (an ask or ❓, or a row the server says may be
+/** For you's left: snooze this row until tomorrow, for the person alone (an ask, or a row the server says may be
     snoozed). None for a row that may not be. Its run answers true once saved (Tico's tracker drops the row then). */
 export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
   const id = row.request ? row.request.id : row.entry.id;
+  const version = row.request ? row.request.item_version : row.entry.version;
   if (!snoozableRow(row)) return undefined;
   return {
     label: 'Snooze',
@@ -181,7 +182,7 @@ export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
     icon: 'arrow',
     run: async () => {
       try {
-        await snoozeForYou(id, tomorrowMorning());
+        await snoozeForYou(id, tomorrowMorning(), version);
       } catch (e) {
         return said(e, "Couldn't snooze it");
       }
@@ -193,8 +194,9 @@ export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
   };
 }
 
-/** Tasks' Snoozed pill's right: this ask back in For you now; its Undo snoozes it again until it would have ended. */
-export function unsnoozeAskSide(id: string, until: string): SwipeSide {
+/** Tasks' Snoozed pill's right: this ask back in For you now; its Undo snoozes it again until it would have ended, at
+    the version it was snoozed at (`version`). */
+export function unsnoozeAskSide(id: string, until: string, version?: string): SwipeSide {
   return {
     label: 'Unsnooze',
     name: 'Unsnooze',
@@ -206,7 +208,7 @@ export function unsnoozeAskSide(id: string, until: string): SwipeSide {
         return said(e, "Couldn't unsnooze it");
       }
       undoBar('Unsnoozed', async () => {
-        await snoozeForYou(id, until);
+        await snoozeForYou(id, until, version);
         settleNeedsYou();
       });
     },

@@ -3,8 +3,8 @@
 A dream is an ordinary task: the bot owns it, the person who started it is its requester, it carries the label
 `dream`, and INSTRUCTIONS reach the bot through its run as the task's instructions (task_wakes), never as a chat
 message: they are Tico's words, not the person's. It runs as a task turn on the bot's computer with the bot's own model, and its
-session resumes across the one ❓ it may put to its requester on the task's chat (`tico_task_ask` with only `to` and
-`line`, backend/question_marks.py): their reply wakes it in the same context. The commits it makes are memory updates like any other: the Learnings history names their run's
+session resumes across the one comment it may @mention its requester in on the task's chat: their reply wakes it in
+the same context. The commits it makes are memory updates like any other: the Learnings history names their run's
 task, and the panel filters them by this task. Nothing is stored here beyond the task.
 
 What makes a task a dream is the `dream.start` event this route writes on it, with the person as its actor: labels
@@ -100,8 +100,8 @@ SLOTS = {
     "waiting": "{requester} started this and is waiting for it.",
     "settle": "Do not edit memory/ or knowledge/ yet: anything there is committed when your turn ends, before the "
     "answers come. Keep the draft in this conversation.",
-    "ask": "If something only {requester} can settle, ask {requester} on this task with `tico_task_ask`, only "
-    "`to` and `line`: one message marked ❓, a short first line, then the questions. Their reply wakes you here.",
+    "ask": "If something only {requester} can settle, ask {requester} in one comment on this task that @mentions "
+    "them: a short first line, then the questions. Their reply wakes you here.",
     "wait": "Then stop and wait for the reply.",
 }
 
@@ -217,18 +217,17 @@ def _started(c, row):
 
 
 def _ask(c, row):
-    """The dream's open ❓ to its requester: a wait that names them (`qmark:<id>`), or None."""
-    waits = H.task_waits(c, [row["id"]]).get(row["id"]) or []
-    return next((w for w in waits if w.state == "person" and w.ask and w.who == row["requester_id"]), None)
-
-
-def _asked(c, ask):
-    """What the ❓ asks: its whole message, the numbered questions (INSTRUCTIONS), not only its first line."""
-    from . import question_marks
-
-    mark = question_marks.get(c, ask.requirement_id.removeprefix(question_marks.PREFIX))
-    said = mark and c.execute("SELECT body FROM messages WHERE id=?", (mark["message_id"],)).fetchone()
-    return (said["body"] if said else "") or ask.line
+    """The dream's open question to its requester: the newest comment of its bot on the task's chat that @mentions
+    them, while they have posted nothing there since; None without one."""
+    if not row["conversation_id"] or not row["requester_id"]:
+        return None
+    return c.execute(
+        "SELECT m.id, m.body FROM messages m JOIN message_mentions n ON n.message_id = m.id AND n.actor = ? "
+        "WHERE m.conversation_id = ? AND m.sender_id = ? AND m.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM "
+        "messages r WHERE r.conversation_id = m.conversation_id AND r.sender_id = ? AND r.created_at > m.created_at "
+        "AND r.deleted_at IS NULL) ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1",
+        (row["requester_id"], row["conversation_id"], row["owner_id"], row["requester_id"]),
+    ).fetchone()
 
 
 def view(c, who, row):
@@ -259,13 +258,13 @@ def view(c, who, row):
     else:
         ask = _ask(c, row)
         if ask:
-            # Its ❓ to the requester (`tico_task_ask` on the dream), answered with a reply on the Learnings panel.
+            # Its question to the requester, answered with a reply on the Learnings panel.
             state = "asking"
             questions = {
                 "task_id": row["id"],
-                "requirement_id": ask.requirement_id,
-                "text": _asked(c, ask)[:MAX_TEXT],
-                "mine": ask.who == who.actor,
+                "message_id": ask["id"],
+                "text": (ask["body"] or "")[:MAX_TEXT],
+                "mine": row["requester_id"] == who.actor,
             }
         elif row["status"] == "open" and not _started(c, row):
             state = "starting"

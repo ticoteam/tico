@@ -17,7 +17,7 @@ sensitive so it can take a while."
   `daily` or `weekly` as their kind and are read, never rewritten.
 - A manager's request carries each readable direct report's latest update with its date, whatever that report's own
   cadence: an hourly manager never wakes a weekly report, it reads what the report last wrote.
-- The update turn is bounded: a short cleanup of the bot's own stale tasks and ❓ (`quiet_tasks`), a check-in per
+- The update turn is bounded: a short cleanup of the bot's own stale tasks (`quiet_tasks`), a check-in per
   goal, at most one task moved to the top or filed, and the update. The work itself runs later on normal budgets.
 - An owner can ask every bot to redo a past day (`redo`), and a redone request is sent like a new one.
 - People write no updates: an update is a bot's. Rows people's drafts left behind (`human:<id>`) are no reader's, and
@@ -44,7 +44,7 @@ ALREADY_POSTED = "it had posted since it was due"
 # the bot can run; the rest of the queue goes on without it.
 WAIT_PREFIX = "waiting: "
 PAYER_WAITS = ("payer_wait", "cooling_off")
-CLEANUP_MAX = 8  # stale tasks and ❓ the update turn's cleanup lists
+CLEANUP_MAX = 8  # stale tasks the update turn's cleanup lists
 TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
 # An update's shape (three bullets of work, plus any `Blocked:` and `Suggestion:` bullets) is asked for in the request
 # the writer reads (`_post_step`), never checked at the door: rewriting for a linter cost bots whole runs. A post is
@@ -532,7 +532,7 @@ def settle_suggestions(c):
 
 
 def request_slots(c, bot, suggestion_items=None, since=None):
-    """What later steps put in a bot's request, each a list of one-line strings: its stale tasks and ❓ to clean up
+    """What later steps put in a bot's request, each a list of one-line strings: its stale tasks to clean up
     (`quiet_tasks`, untouched since `since`) and suggestions (Suggest)."""
     from . import suggestions
 
@@ -546,22 +546,17 @@ def request_slots(c, bot, suggestion_items=None, since=None):
 
 def quiet_tasks(c, bot, since):
     """The update turn's cleanup list, oldest first, at most CLEANUP_MAX: the bot's own open shared tasks nobody touched
-    since `since`, and its own uncleared ❓ on a shared task older than two days; a snoozed task is in neither. A ❓
-    asked in a chat (no task) never goes in: its line is private chat text. Each is `#<number> <title>`, a ❓ marked so."""
+    since `since`, a snoozed one left out. Each is `#<number> <title>`."""
     actor = H.bot_actor(bot)
     shared = shared_tasks_sql(_hidden_for(c, bot), "t.")
     rows = c.execute(
-        "SELECT number, title, k FROM ("
-        "SELECT t.number, t.title, 'task' AS k, t.updated_at AS at FROM tasks t WHERE t.owner_id=? "
+        "SELECT t.number, t.title FROM tasks t WHERE t.owner_id=? "
         f"AND t.status='open' AND {shared} AND t.updated_at<? "
         "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id=t.id AND s.ended_at IS NULL) "
-        "UNION ALL SELECT t.number, t.title, 'ask' AS k, q.created_at AS at FROM question_marks q "
-        "JOIN tasks t ON t.id=q.task_id WHERE q.bot_id=? AND q.cleared_at IS NULL AND q.created_at<? "
-        f"AND q.task_id<>'' AND {shared} "
-        "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id=t.id AND s.ended_at IS NULL)) ORDER BY at LIMIT ?",
-        (actor, since, actor, H.shift(H.now(), days=-2), CLEANUP_MAX),
+        "ORDER BY t.updated_at LIMIT ?",
+        (actor, since, CLEANUP_MAX),
     ).fetchall()
-    return [f"#{r['number']} {'❓ ' if r['k'] == 'ask' else ''}{r['title']}" for r in rows]
+    return [f"#{r['number']} {r['title']}" for r in rows]
 
 
 def suggestion_line(item):
@@ -605,7 +600,7 @@ def _post_step(post_day):
 
 def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, retry=False):
     """What the bot is asked, with its facts: done since its last update (never more than its cadence ago), open
-    work, what waits on a person, its goals with their ids, its stale tasks and ❓ to clean up, suggestions, and for a manager its reports' latest updates and a count-only line each to steer by. It writes from
+    work, what waits on a person, its goals with their ids, its stale tasks to clean up, suggestions, and for a manager its reports' latest updates and a count-only line each to steer by. It writes from
     these, so the turn is short: a bounded cleanup, a check-in per goal, at most one task moved up or filed, and the
     update. A redo takes that day's window (`request_window`, both ends) and the bot's old update to rewrite. A
     `retry` (an earlier try ended without a post) asks only for the post and the receipts the earlier try owes, never
@@ -655,8 +650,8 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
             f"Time for your update ({day}). Keep this turn short: do these steps in order, then carry on.",
             "",
             "1. Clean up: for each item under Clean up, take one quick action and no deep research: close it if it is "
-            "done or no longer needed, snooze it if it waits on something, or answer or clear a stale ❓. Never open a "
-            "new ❓; if closing a task is refused, snooze it instead. Only your own tasks.",
+            "done or no longer needed, or snooze it if it waits on something. If closing a task is refused, snooze it "
+            "instead. Only your own tasks.",
             "2. Check in on each of your goals below, one check-in each with a signal: tico_goal_checkin (or "
             '`tico goal checkin <id> "<one line>" --signal on_track|at_risk|off_track`). You may link up to three of '
             "your open tasks that serve a goal to it (tico_task_update with goal_id).",

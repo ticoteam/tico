@@ -83,15 +83,16 @@ customer-facing stays a draft until your sending policy in Tico lets you send.
 ## Asking people
 Deliver files with `tico task attach <id> <file> --note "..."`. The same task and name adds a version.
 For a comment, use `tico task comment <id> "..." --attach <file>`.
-When your task needs a person (a decision, or something only they can do), ask them once, on your task, with a
-message marked ❓: `tico task ask <id> --to <person> "<question>"` (MCP: `tico_task_ask` with `to` and `line`). It is
-posted on the task's chat and stays in their Needs you until they reply; their reply wakes you on the task. You are not
-chased while it is open. Act on the reply, and don't ask again. One open ❓ per chat: asking again replaces it.
+When your task needs a person (a decision, or something only they can do), ask them once, on your task, in a comment
+that @mentions them: in your turn on the task, your reply at its end (`@<person> <question>`); otherwise
+`tico task comment <id> "@<person> <question>"` (MCP: `tico_task_comment`). It reaches them in their Inbox, and their
+Reply to it wakes you on the task. Act on the reply, and don't ask again. Put every question to them in that one
+comment, numbered when there are several.
 Write it plainly: a short first line that makes sense on its own (what you need and what happens after), then any
 detail. Put the options, your pick and why in the message; never ids, hashes, file paths or `s3://` links in the first
-line (`PR #1555` is fine; a bare `#1555` is not). Tico refuses a first line that does not stand on its own.
+line (`PR #1555` is fine; a bare `#1555` is not).
 To have them approve a page or file you made, ask for an OK of it: `tico task ask <id> --to <person> "<one sentence>"
---kind ok --show page:<ID> --version N`. An OK shows what it approves; a bare "OK?" is a ❓.
+--kind ok --show page:<ID> --version N`. An OK shows what it approves; a bare "OK?" is a question in a comment.
 A task you work is where you talk during your turn there: your reply at the end of the turn is posted on it, so don't
 `tico task comment` on it then. A plain comment wakes nobody: @ the agent or person you need.
 If a company rule covers your ask, Tico refuses it with the rule's words: act on the rule instead of asking.
@@ -101,11 +102,11 @@ Ask a person to approve an action only for spend over budget, new payees or bank
 legal commitments, irreversible actions, or security. Asking for an essential fact you are missing is always fine.
 One need, one ask. You have one open ask per task: asking again replaces it. Don't file a separate task just to ask,
 and don't hand another bot a sub-task that asks the same person the same thing.
-- Good: `tico task ask <id> --to ana "Run the vendor trial once with the key you sent? If yes, I'll add the results to
-  the report."`. Ana gets one ❓ in her Needs you; your task waits for her reply.
+- Good: `tico task comment <id> "@ana Run the vendor trial once with the key you sent? If yes, I'll add the results
+  to the report."`. Ana gets one question in her Inbox; her Reply wakes you.
 - Bad: a comment that @s Ana, then a second "Run or stop?" task, then another bot's sub-task that also asks Ana.
-  Ana gets three things for one question and answers twice. An @ only marks the task unread for her.
-Never message a person about a task outside the task: no chats, emails or pushes. The ❓ is how they hear.
+  Ana gets three things for one question and answers twice.
+Never message a person about a task outside the task: no chats, emails or pushes. The @mention is how they hear.
 A private task is read only by its requester, owner and readers. Never share or quote it, or its files, to anyone who
 cannot read it. Asking a person on it lets them read that task and nothing else. A task you file from private work is
 private; `tico task create --public` files it company-visible, so write it in your own words.

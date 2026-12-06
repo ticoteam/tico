@@ -1,9 +1,10 @@
 """The team's vision is the Strategy Owner's question to the owner, not a to-do (Tasks spec "Bots ask people a question
-with choices", AC-10): a task the Strategy Owner holds with its ❓ to the owner on the task's chat. A vision they send is
-saved by the Strategy Owner in their words, said on the task, and the task closes; anything else leaves it open."""
+with choices", AC-10): a task the Strategy Owner holds with its question to the owner on the task's chat, a comment
+that @mentions them. A vision they send is saved by the Strategy Owner in their words, said on the task, and the task
+closes; anything else leaves it open."""
 
 from backend import goal_asks as GA
-from backend import question_marks as Q
+from backend import person_asks
 from backend import strategy as S
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -21,18 +22,21 @@ def vision_row(api):
 
 
 def open_asks(api, task_id):
-    """The open ❓ on the task (backend/question_marks.py)."""
+    """The comments on the task that ask a person and wait for their reply (backend/person_asks.py `mention`)."""
     with api.app.state.store.read() as c:
-        return [
-            dict(r)
-            for r in c.execute("SELECT * FROM question_marks WHERE task_id=? AND cleared_at IS NULL", (task_id,))
-        ]
+        rows = c.execute(
+            "SELECT m.id, m.sender_id, m.body, json_extract(m.refs, '$.asks') AS asks FROM messages m "
+            "JOIN tasks t ON t.conversation_id = m.conversation_id WHERE t.id=? AND json_valid(m.refs) "
+            "AND json_extract(m.refs, '$.asks') IS NOT NULL ORDER BY m.rowid",
+            (task_id,),
+        ).fetchall()
+        return [dict(r) for r in rows if person_asks.open_mention(c, r["id"])]
 
 
-def say(api, task_id, text, who="human:ana", answering=""):
-    """`who`'s comment on the task; `answering`: the ❓ it answers by name, as the ❓'s card sends it."""
-    with api.app.state.store.transaction() as c, Q.answering(answering):
-        H.task_comment(c, who, task_id, text)
+def say(api, task_id, text, who="human:ana", answering=None):
+    """`who`'s comment on the task; `answering`: the question it replies to."""
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, who, task_id, text, in_reply_to=answering)
 
 
 def test_the_owner_gets_the_vision_as_the_strategy_owners_question_not_a_to_do(api):
@@ -42,9 +46,8 @@ def test_the_owner_gets_the_vision_as_the_strategy_owners_question_not_a_to_do(a
     # The Strategy Owner holds it and asks it: the owner's list has the question, and no to-do of theirs.
     assert (task["owner_id"], task["requester_id"], task["title"]) == (MANAGER, MANAGER, GA.VISION_QUESTION)
     [ask] = open_asks(api, task["id"])
-    assert (ask["person_id"], ask["bot_id"], ask["line"]) == ("human:ana", MANAGER, GA.VISION_LINE)
-    mine = [i for i in get(api, "needs-you")["items"] if i.get("task_id") == task["id"]]
-    assert [i["kind"] for i in mine] == ["question"]
+    assert (ask["asks"], ask["sender_id"]) == ("human:ana", MANAGER) and GA.VISION_LINE in ask["body"]
+    assert not [i for i in get(api, "needs-you")["items"] if i.get("task_id") == task["id"]]
     assert not [i for i in get(api, "needs-you")["items"] if "what this team is for" in str(i.get("title"))]
     # Its why goes with it, as a bot's question carries one.
     detail = get(api, f"tasks/{task['id']}")
@@ -98,7 +101,7 @@ def test_a_question_back_leaves_the_task_open_and_nothing_is_saved(api):
     as_bot(api, "strategy-owner")
     [ask] = open_asks(api, task["id"])
     say(api, task["id"], "What do you mean by a vision?", answering=ask["id"])
-    # Her answer to the ❓ clears it and reaches the Strategy Owner; the task stays open for its answer back.
+    # Her reply answers the question and reaches the Strategy Owner; the task stays open for its answer back.
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "open" and not S.vision(c, editor=True)
     assert not open_asks(api, task["id"])

@@ -47,7 +47,8 @@ BOT_SNOOZE_DEFAULT_DAYS = 7
 # What a bot whose snooze is refused is told: a wait that another task ends is a dependency, and a wait on a person is
 # an ask (the spec "A blocked task shows as Blocked, never Snoozed"). A snooze is only "look again on a date".
 BLOCKED = (
-    "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a decision? Ask them with a ❓ on the task."
+    "Blocked? tico task relate <id> depends_on #N, or file a sub-task. Waiting on a person or a decision? @mention "
+    "them in the task's chat, or ask for an OK with tico task ask."
 )
 CUSTOMER_WAIT_DAYS = 30
 # Seconds after a run was cut off (a crash, a limit) before the never-stuck check starts it again (never_stuck._cut_off).
@@ -1391,10 +1392,8 @@ def _human_protected(row: Row, by: str | None = None) -> bool:
 
 def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
     """Whether a close cascading from what filed `task_id` leaves it open: the close is a bot's and the task waits on a
-    person (`_human_protected`). A person's close, and Tico's own moot-ask close, takes everything under it."""
-    from . import question_marks
-
-    if not is_bot(by) or question_marks.is_settled():
+    person (`_human_protected`). A person's close takes everything under it."""
+    if not is_bot(by):
         return False
     row = task(conn, task_id)
     return row is not None and _human_protected(row)
@@ -1404,11 +1403,8 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
     tasks (the person can reopen them), what a bot asked for and what a task filed. No bot closes a task while it waits
-    on a person: in a person-owned stage or assigned to a person (unless the bot itself filed it in General). Tico's
-    own feature closing a moot system ask (`question_marks.settled`) closes as Tico itself."""
-    from . import question_marks
-
-    if not is_bot(by) or question_marks.is_settled():
+    on a person: in a person-owned stage or assigned to a person (unless the bot itself filed it in General)."""
+    if not is_bot(by):
         return
     if _human_protected(row, by):
         _refuse(
@@ -1488,12 +1484,6 @@ def move(
         if kind in ("forward", "done") and not side and (to == NEXT or engine)
         else []
     )
-    if kind in ("forward", "done", "closed") and not cascade and not side:
-        from . import question_marks
-
-        question_marks.refuse_ending(
-            conn, by, task_id, closing=kind == "closed"
-        )  # a bot's own open ❓ waits for its reply
     undoes_done = kind == "reopen" and undo_close and row["status"] == "done"
     restored: Row | None = None
     done_was: Row = {}
@@ -1951,13 +1941,8 @@ def refile(
 def _owned(conn: "sqlite3.Connection", before: Row, after: Row, by: str) -> None:
     """Who has the task now comes first, before anyone is woken or anything hears of the move: what follows a new
     owner, its private default among it (task_effects.owner_moved). Nobody is made a reader: a move that would need
-    one is held first (`shut_out`). The caller reads the task again after. A new assignee (a pick that owns the task,
-    a refile, a restore) may leave a person assignee unable to read it: their open ❓ on it clear and its agent hears."""
+    one is held first (`shut_out`). The caller reads the task again after."""
     task_effects.owner_moved(conn, before, after, by)
-    if before.get("assignee_id") != after.get("assignee_id") and before.get("owner_id") == after.get("owner_id"):
-        from . import question_marks  # a new owner's (task_effects._follow_owner) clears them already
-
-        question_marks.clear_gone(conn, after["id"])
 
 
 def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -> None:
@@ -2448,7 +2433,7 @@ def progress_mark(conn: "sqlite3.Connection", visit_id: str, standings: Sequence
     finished is a change). A comment is not a change (a person's that wakes the owner bot marks one itself:
     `person_spoke`). Nor is a snooze or its end. Nor is the task's version: it says the row changed since someone
     looked, and a field edit (a new title, a label) raises it. A move and a reassign mark a change themselves. `standings` saves reading them again when the caller has them."""
-    from . import question_marks, read_cache
+    from . import read_cache
 
     found = cast("Any", read_cache).one(conn, PROGRESS_SQL, (visit_id,))  # a pass reads them for many (never_stuck)
     if not found:
@@ -2457,11 +2442,7 @@ def progress_mark(conn: "sqlite3.Connection", visit_id: str, standings: Sequence
         row = task(conn, found[0])
         standings = R.standings(conn, row) if row and _part(row, "visit").get("id") == visit_id else ()
     stand = ",".join(f"{s.requirement['id']}={s.state}:{s.on or ''}" for s in standings)
-    mark = ".".join(str(part or 0) for part in found[1:]) + "." + hashlib.sha256(stand.encode()).hexdigest()[:12]
-    # A person's reply to a ❓ on it is progress too (backend/question_marks.py). Only a task that has one says so,
-    # so every other task keeps the mark it had.
-    replies = question_marks.replies(conn, found[0])
-    return f"{mark}.q{replies}" if replies else mark
+    return ".".join(str(part or 0) for part in found[1:]) + "." + hashlib.sha256(stand.encode()).hexdigest()[:12]
 
 
 def _mark_change(conn: "sqlite3.Connection", visit: Row, ts: str, by: str) -> None:
@@ -2593,10 +2574,6 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     conn.execute(f"DELETE FROM task_verdicts WHERE task_id IN ({marks})", ids)  # and the decision model's verdicts
     conn.execute(f"DELETE FROM task_verdict_wakes WHERE task_id IN ({marks})", ids)
     conn.execute(f"DELETE FROM stage_skips WHERE task_id IN ({marks})", ids)  # and its skips: a restore starts clean
-    conn.execute(f"DELETE FROM ask_opinions WHERE task_id IN ({marks})", ids)  # and Flow's opinion on each ask
-    from . import question_marks
-
-    question_marks.end_tasks(conn, ids, "deleted", by)  # and each ❓ on its chat
     return conn.execute(f"DELETE FROM visits WHERE task_id IN ({marks}) AND NOT {acted}", ids).rowcount
 
 
@@ -3071,8 +3048,8 @@ def add_requirement(
     for_action: bool = False,
     ends_with_task: bool = False,
 ) -> Row:
-    """Add an OK from a named person to this task, for this visit (C30). A question is refused: it is a message marked
-    ❓ (backend/question_marks.py); a bot's OK not bound to an action shows what it approves (a page, a file or a web
+    """Add an OK from a named person to this task, for this visit (C30). A question is refused: it is a comment that
+    @mentions the person; a bot's OK not bound to an action shows what it approves (a page, a file or a web
     address). `ends_with_task`: an OK a feature asks
     about the task's own work (backend/person_asks.py), taken back once nothing else holds the task (`advance`), so it
     never holds it alone. The task does not leave the stage until it is answered, withdrawn or pushed past. A bot has
@@ -3085,7 +3062,7 @@ def add_requirement(
     if row["status"] != "open":
         _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
     if kind == "answer":
-        # A question is a message marked ❓ now (backend/question_marks.py), not an ask the task waits on.
+        # A question is a comment that @mentions the person, not an ask the task waits on.
         _refuse(conn, by, "task_requirement", QUESTION_INSTEAD, task_id)
     if kind != "ok":
         _refuse(conn, by, "task_requirement", "Only an OK can be added to one task", task_id)
@@ -3195,14 +3172,14 @@ def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | No
     return None
 
 
-# What a question is now (backend/question_marks.py), and what a bot's unbound OK needs (`add_requirement`).
+# What a question is now, and what a bot's unbound OK needs (`add_requirement`).
 QUESTION_INSTEAD = (
-    'A question is a message: tico task ask <id> --to <person> "<question>" posts it on the task marked ❓, and '
-    "their reply clears it. No choices or --why: say them in the message."
+    'A question is a comment: tico task comment <id> "@<person> <question>" reaches them in their Inbox, and their '
+    "reply reaches you. File a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"."
 )
 OK_SHOWS = (
     "An OK approves what it shows: add --show page:<id> or file:<id>@<version>. "
-    'For anything else, mark a ❓ instead: tico task ask <id> --to <person> "<question>".'
+    'For anything else, ask in a comment: tico task comment <id> "@<person> <question>".'
 )
 
 

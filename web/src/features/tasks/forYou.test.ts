@@ -12,32 +12,32 @@ describe('For you: one row per task', () => {
     items: [
       task('t1', [
         { id: 'v1:r1', wait: 'r1', line: 'OK the page?' },
-        { id: 'qmark:m1', wait: 'qmark:m1', line: 'Which host?' },
+        { id: 'v1:r3', wait: 'r3', line: 'OK the host?' },
       ]),
       task('t2', [{ id: 'v2:r2', wait: 'r2', line: 'Ship it?' }]),
     ],
     requests: [],
-    itemOrder: ['v1:r1', 'v2:r2', 'qmark:m1'],
+    itemOrder: ['v1:r1', 'v2:r2', 'v1:r3'],
   };
 
-  it('draws a task with an approval and a question as one row holding both, each by its own id', () => {
+  it('draws a task with two approvals as one row holding both, each by its own id', () => {
     const rows = forYouRows(flow);
     expect(rows.map((r) => r.id)).toEqual(['t1', 't2']);
-    expect(rows[0]!.entries?.map((e) => e.id)).toEqual(['v1:r1', 'qmark:m1']);
-    expect(rows[0]!.entries?.map((e) => e.wait)).toEqual(['r1', 'qmark:m1']);
+    expect(rows[0]!.entries?.map((e) => e.id)).toEqual(['v1:r1', 'v1:r3']);
+    expect(rows[0]!.entries?.map((e) => e.wait)).toEqual(['r1', 'r3']);
     expect(forYouCount(flow)).toBe(2);
   });
 
   it("keys a task's row by its task, so answering the item that leads it draws the same row", () => {
     const before = forYouRows(flow)[0]!;
-    const after = forYouRows({ ...flow, items: [task('t1', [{ id: 'qmark:m1', wait: 'qmark:m1', line: 'Which host?' }])], itemOrder: ['qmark:m1'] })[0]!;
+    const after = forYouRows({ ...flow, items: [task('t1', [{ id: 'v1:r3', wait: 'r3', line: 'OK the host?' }])], itemOrder: ['v1:r3'] })[0]!;
     expect(after.key).not.toBe(before.key);
     expect(rowKeyOf(after)).toBe(rowKeyOf(before));
     expect(rowKeyOf(before)).toBe('task:t1');
   });
 
   it('lists each item on its own for the Agent bar', () => {
-    expect(forYouItems(forYouRows(flow)).map((r) => r.key)).toEqual(['v1:r1', 'qmark:m1', 'v2:r2']);
+    expect(forYouItems(forYouRows(flow)).map((r) => r.key)).toEqual(['v1:r1', 'v1:r3', 'v2:r2']);
   });
 });
 
@@ -48,11 +48,11 @@ describe('needsWaits', () => {
       id: 'v1:r1', kind: 'ask', line: 'OK the page?', since: '1', snoozable: true, task: brief,
       children: [
         { id: 'v1:r1', kind: 'ask', line: 'OK the page?', since: '1', snoozable: true, requirement_id: 'r1' },
-        { id: 'qmark:m1', kind: 'question', line: 'Which host?', since: '2', snoozable: true, mark_id: 'm1' },
+        { id: 'v1:r3', kind: 'ask', line: 'OK the host?', since: '2', snoozable: true, requirement_id: 'r3' },
       ],
     } as unknown as NeedsYouItem;
     const waits = needsWaits(row);
-    expect(waits.map((w) => [w.id, w.task?.id])).toEqual([['v1:r1', 't1'], ['qmark:m1', 't1']]);
+    expect(waits.map((w) => [w.id, w.task?.id])).toEqual([['v1:r1', 't1'], ['v1:r3', 't1']]);
     const alone = { id: 'access:a1', kind: 'access', line: 'Ana asks', since: '1', snoozable: true } as unknown as NeedsYouItem;
     expect(needsWaits(alone)).toEqual([alone]);
   });

@@ -77,8 +77,8 @@ export interface ChatMessage {
   pending?: 'sending' | 'failed' | 'held';
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
-  /** Local only: the request a pending send was sent as, its Idempotency-Key, and whether it went on as the plain one
-      (its ❓ answered meanwhile): Retry sends exactly that again. Gone with the row. */
+  /** Local only: the request a pending send was sent as, and its Idempotency-Key: Retry sends exactly that again. Gone
+      with the row. */
   resend?: Resend;
   /** Each Warn rule this bot's message broke, as its reader reads it (backend/rule_breaks.py view): the question
       "Yes, block" or "Don't block" on the message, or its answer. */
@@ -198,20 +198,16 @@ export interface StreamLine {
 }
 
 /** Something that waits on the person, drawn where it was asked (R2): under the message that asks it (`message`), with
-    the amber dot before the asker's name; else a row of its own, by `who` at `at`. `again`: an older ask with the same
-    question as a newer one still open, folded to "Asked again below". */
+    the amber dot before the asker's name; else a row of its own, by `who` at `at`. */
 export interface StreamAsk {
   key: string;
   message?: string;
   who?: string | null;
   at?: string | null;
-  /** What answering takes: its buttons, or its Review ›. Nothing for a free-text question (the box answers it). */
+  /** What answering takes: its buttons, or its Review ›. */
   node?: ReactNode;
-  /** A row of its own: the question's words, under who asked. */
+  /** A row of its own: what it asks, under who asked. */
   text?: string;
   /** A row of its own that is its card alone (an approval, a rule's hold, a stopped agent): its card names who asks. */
   bare?: boolean;
-  again?: boolean;
-  /** A ❓ to the person: a reply to its message (↩) answers it by name, its key the `ask`. */
-  answers?: boolean;
 }

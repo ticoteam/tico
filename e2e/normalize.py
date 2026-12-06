@@ -14,9 +14,9 @@ DIGEST = re.compile(r"\b[0-9a-f]{64}\b")
 # Keys whose values change on every run: opaque tokens and cursors, a calendar day the run fell on (Tico's feed), and
 # measured durations (a timer's reading, an age, how long something took). Their presence still matters; only the value is replaced.
 VOLATILE = frozenset({"cursor", "next_cursor", "next_before", "etag", "token", "day"})
-# A string `version` is an opaque digest of the answer (Needs you holds a version to ask "changed?"); an integer
-# version is a row's counter and stays.
-OPAQUE_WHEN_TEXT = frozenset({"version"})
+# A string `version` or `item_version` is an opaque digest of the answer (Needs you / Inbox holds one to ask "changed?");
+# an integer version is a row's counter and stays.
+OPAQUE_WHEN_TEXT = frozenset({"version", "item_version"})
 VOLATILE_DURATION = re.compile(r"(^|_)(seconds|secs|ms|s|duration|elapsed|latency|took|age|ago)$")
 
 

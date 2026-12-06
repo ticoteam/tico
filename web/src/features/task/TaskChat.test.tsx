@@ -17,7 +17,7 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 // The conversation itself is tested in its own folder: here, only which one the task's chat opens.
 vi.mock('@/conversation', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
-  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges, extra }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean>; extra?: { id: string }[] }) => (
+  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, sendChanges, extra }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; sendChanges?: (c: AimChanges, note: string) => Promise<boolean>; extra?: { id: string }[] }) => (
     <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)} data-extra={JSON.stringify((extra ?? []).map((m) => m.id))}
       data-send={JSON.stringify(task ?? null)} data-compose={compose ?? ''} data-can-send={String(canSend ?? true)}
       data-aim={JSON.stringify(aim === undefined ? 'none' : aim && { ...aim, replyTo: aim.replyTo?.id })}
@@ -29,12 +29,7 @@ vi.mock('@/conversation', async (actual) => ({
         </div>
       ))}
       {foot}
-      {/* the box's sends, as the real one makes them: an answer to the ❓ it names, and a restored Request changes note */}
-      {answering && (
-        <button type="button" onClick={() => (answering.start('qmark:m1'), answering.taken('qmark:m1'))}>
-          Answered in the box
-        </button>
-      )}
+      {/* the box's send of a restored Request changes note, as the real one makes it */}
       {sendChanges && (
         <button type="button" onClick={() => void sendChanges({ requirement: 'r1', pin: 'v1' }, 'Shorter')}>
           Note from the box
@@ -70,7 +65,6 @@ let detail: Record<string, unknown> = task;
 /** What the detail adds beside the task: whether the person may message its agents, its sessions. */
 let top: Record<string, unknown> = {};
 let needs: unknown[] = [];
-let snoozed: unknown[] = [];
 /** The task thread's messages. */
 let said: unknown[] = [];
 /** What the person sent, each body in order. */
@@ -108,7 +102,6 @@ beforeEach(() => {
   detail = task;
   top = {};
   needs = [];
-  snoozed = [];
   said = [];
   posted = [];
   roomFails = 0;
@@ -139,8 +132,6 @@ function serveRoom(room: Record<string, unknown>) {
       ? { task: others[other], runs: [], children: [] }
       : u.includes('/api/v2/tasks/')
       ? { task: detail, runs: [], children: [], comments: [], events: [], messages: [], has_more: false, ...top }
-      : u.includes('/api/v2/needs-you/snoozed')
-        ? { items: snoozed }
         : u.includes('/api/v2/needs-you')
         ? { items: needs, version: 'v1', count: needs.length }
         : u.includes('/api/v2/threads/c7/timeline')
@@ -191,85 +182,10 @@ describe('a task’s chat', () => {
   });
 });
 
-/** A ❓ on the task waiting on `who` (backend/waiting_on.py: a person's wait, `qmark:<mark id>`). */
-const asked = (mark: string, who: string, line: string) => ({ state: 'person', who, line, requirement_id: `qmark:${mark}`, since: null, until: null, ask: true });
+describe('what waits on the person, drawn in Comments', () => {
+  const asksOf = (el: HTMLElement) => JSON.parse(el.getAttribute('data-asks') ?? '[]') as { key: string; who?: string }[];
 
-describe('a question for the person, drawn in Comments where it was asked', () => {
-  const asksOf = (el: HTMLElement) => JSON.parse(el.getAttribute('data-asks') ?? '[]') as { key: string; who?: string; message?: string; text?: string; again?: boolean }[];
-
-  it('draws each ❓ to the person, none to someone else, by who asked it, with its words where no message is loaded', async () => {
-    detail = {
-      ...task,
-      waits: [asked('m1', 'human:me', '❓ Ship the fix on Friday?'), asked('m2', 'human:pat', 'Can Pat check the copy?'), asked('m3', 'human:me', 'Keep the old page?')],
-    };
-    // m1 a reviewer asked, as Needs you has it (the server's own record of the ❓); m3 it does not list: the owner's.
-    needs = [{ kind: 'question', id: 'qmark:m1', mark_id: 'm1', message_id: 'msg1', conversation_id: 'c7', task_id: 't1', from_id: 'bot:r2', line: 'Ship the fix on Friday?', since: null }];
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat).find((a) => a.key === 'qmark:m1')?.who).toBe('bot:r2'));
-    expect(asksOf(chat)).toEqual([
-      { key: 'qmark:m1', who: 'bot:r2', at: null, text: 'Ship the fix on Friday?', answers: true },
-      { key: 'qmark:m3', who: 'bot:a1', at: null, text: 'Keep the old page?', answers: true },
-    ]);
-    // it says it needs them where it was asked: the status line does not say so again
-    expect(within(chat).queryByText('Up next')).toBeNull();
-  });
-
-  it('sits under the loaded message that asks it, its answers as label-only buttons that send the label', async () => {
-    detail = { ...task, waits: [{ ...asked('m1', 'human:me', 'Ship the fix on Friday?'), choices: ['Yes|ships at 16:00', 'No'] }] };
-    said = [{ id: 'msg1', seq: 4, sender_id: 'bot:r2', body: 'Ship the fix on Friday?', created_at: '2026-11-30T12:00:00Z', refs: { question: { id: 'm1', to: 'human:me' } } }];
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat)[0]?.message).toBe('msg1'));
-    expect(asksOf(chat)[0]?.who).toBe('bot:r2');
-    expect(within(chat).queryByRole('button', { name: 'Yes|ships at 16:00' })).toBeNull();
-    act(() => within(chat).getByRole('button', { name: 'Yes' }).click());
-    await waitFor(() => expect(posted).toEqual([{ text: 'Yes', ask: 'qmark:m1' }]));
-  });
-
-  it('folds an older ❓ asking exactly what a newer one asks to "Asked again below", only when both messages are loaded', async () => {
-    const q = 'Which DSN should production use?\n\nThe TIDY web project, or a new one.';
-    const said1 = (id: string, mark: string, body: string, at: string) => ({ id, seq: Number(id.slice(3)), sender_id: 'bot:r2', body, created_at: at, refs: { question: { id: mark, to: 'human:me' } } });
-    detail = {
-      ...task,
-      waits: [
-        { ...asked('m1', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T10:00:00Z' },
-        { ...asked('m2', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T11:00:00Z' },
-        { ...asked('m3', 'human:me', 'Which DSN should production use?'), since: '2026-11-30T12:00:00Z' },
-      ],
-    };
-    // m1 and m2 ask the same, word for word; m3's first line is the same but the rest is not; none is not loaded
-    said = [said1('msg1', 'm1', q, '2026-11-30T10:00:00Z'), said1('msg2', 'm2', q, '2026-11-30T11:00:00Z'), said1('msg3', 'm3', 'Which DSN should production use?\n\nOnly staging.', '2026-11-30T12:00:00Z')];
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat).filter((a) => a.message)).toHaveLength(3));
-    expect(asksOf(chat).map((a) => [a.key, !!a.again])).toEqual([
-      ['qmark:m1', true],
-      ['qmark:m2', false],
-      ['qmark:m3', false],
-    ]);
-  });
-
-  it('never folds a ❓ whose message is not loaded, whatever its first line says', async () => {
-    detail = { ...task, waits: [{ ...asked('m1', 'human:me', 'Which DSN?'), since: '2026-11-30T10:00:00Z' }, { ...asked('m2', 'human:me', 'Which DSN?'), since: '2026-11-30T11:00:00Z' }] };
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat)).toHaveLength(2));
-    expect(asksOf(chat).some((a) => a.again)).toBe(false);
-  });
-
-  it('holds a free-text ❓ in the box, a ↩ chip answering it as a Reply to its message, with no reply box of its own', async () => {
-    detail = { ...task, waits: [asked('m1', 'human:me', 'Which DSN should production use?')] };
-    said = [{ id: 'msg1', seq: 4, sender_id: 'bot:r2', body: 'Which DSN should production use?', created_at: '2026-11-30T12:00:00Z', refs: { question: { id: 'm1', to: 'human:me' } } }];
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-aim')!)).toEqual({ key: 'ask:qmark:m1', who: 'bot:r2', words: 'Which DSN should…', ask: 'qmark:m1', replyTo: 'msg1' }));
-    expect(within(chat).queryByRole('textbox', { name: 'Reply' })).toBeNull();
-    // the box sends a plain comment of its own: the chip names the ❓
-    expect(JSON.parse(chat.getAttribute('data-send')!)).toEqual({ id: 't1' });
-  });
-
-  it('aims the box at the newest free-text ❓ to the person, else @ the owner, else @ the assignee, never at the person', async () => {
+  it('aims the box at a Reply to the newest comment asking the person they have not answered, else @ the owner, else @ the assignee', async () => {
     const aimOf = async () => {
       const chat = await screen.findByRole('region', { name: /^Chat with / });
       await waitFor(() => expect(chat.getAttribute('data-aim')).not.toBe('"none"'));
@@ -285,21 +201,14 @@ describe('a question for the person, drawn in Comments where it was asked', () =
       detail = next;
       show(<TaskChat task="12" />, '/tasks/p1?task=12');
     };
-    // the newest of two free-text ❓s; one with answers to tap, another's, or an OK never sets it
-    detail = {
-      ...task,
-      waits: [
-        { ...asked('m1', 'human:me', 'Keep the old page?'), since: '2026-11-30T09:00:00Z' },
-        { ...asked('m2', 'human:me', 'Ship it on Friday morning?'), since: '2026-11-30T10:00:00Z' },
-        { ...asked('m3', 'human:me', 'Which carrier?'), since: '2026-11-30T11:00:00Z', choices: ['UPS', 'DHL'] },
-        { ...asked('m4', 'human:pat', 'Can Pat check?'), since: '2026-11-30T12:00:00Z' },
-      ],
-    };
+    const asking = (id: string, seq: number, sender: string, body: string, asks: string) => ({ id, seq, sender_id: sender, body, created_at: `2026-11-30T1${seq}:00:00Z`, refs: { asks } });
+    // the newest of two asking them; one asking someone else never sets it
+    said = [asking('msg1', 1, 'bot:r2', 'Keep the old page?', 'human:me'), asking('msg2', 2, 'bot:r2', 'Ship it on Friday morning?', 'human:me'), asking('msg3', 3, 'bot:a1', 'Can Pat check?', 'human:pat')];
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    await waitFor(async () => expect((await aimOf())?.ask).toBe('qmark:m2'));
-    // who asked is not known (Needs you lists none of them): named by nothing, never a stand-in
-    expect(await aimOf()).toEqual({ key: 'ask:qmark:m2', who: '', words: 'Ship it on…', ask: 'qmark:m2' });
-    // nothing asked of them: @ the owner, as its @ list writes it
+    await waitFor(async () => expect((await aimOf())?.key).toBe('reply:msg2'));
+    expect(await aimOf()).toEqual({ key: 'reply:msg2', who: 'bot:r2', words: 'Ship it on…', replyTo: 'msg2' });
+    // once they post after it, nothing asks them: @ the owner, as its @ list writes it
+    said = [...said, { id: 'msg4', seq: 4, sender_id: 'human:me', body: 'Yes, Friday.', created_at: '2026-11-30T14:00:00Z', refs: {} }];
     again({ ...task, assignee_id: 'bot:r2' });
     expect(await aimOf()).toEqual({ key: 'at:bot:a1', who: 'bot:a1', at: '@Birch Builder' });
     // their own task: @ the assignee
@@ -308,24 +217,17 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     // their own, and theirs to do: no one
     again({ ...task, owner_id: 'human:me', assignee_id: 'human:me' });
     expect(await aimOf()).toBeNull();
-    // their own task, a ❓ to them whose asker is still being read: the ❓, never the assignee in its place
-    again({ ...task, owner_id: 'human:me', assignee_id: 'bot:r2', waits: [asked('m5', 'human:me', 'Which DSN should production use?')] });
-    await waitFor(async () => expect((await aimOf())?.ask).toBe('qmark:m5'));
-    expect(await aimOf()).toEqual({ key: 'ask:qmark:m5', who: '', words: 'Which DSN should…', ask: 'qmark:m5' });
   });
 
-  it('goes on as after any answer once the box’s answer to a ❓ is taken, and sends a restored note as Request changes', async () => {
-    detail = { ...task, waits: [asked('m1', 'human:me', 'Which DSN should production use?')] };
+  it('sends a note restored with its draft as Request changes, and goes on as after any answer', async () => {
     const heard: (Answered | null)[] = [];
     const stop = onAnswered((a) => heard.push(a));
     try {
       show(<TaskChat task="12" />, '/tasks/p1?task=12');
       const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-      act(() => within(chat).getByRole('button', { name: 'Answered in the box' }).click());
-      expect(heard).toEqual([{ task: 't1', more: false }]);
       act(() => within(chat).getByRole('button', { name: 'Note from the box' }).click());
       await waitFor(() => expect(posted.at(-1)).toEqual({ value: 'no', note: 'Shorter' }));
-      await waitFor(() => expect(heard).toHaveLength(2));
+      await waitFor(() => expect(heard).toHaveLength(1));
     } finally {
       stop();
     }
@@ -493,30 +395,6 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     await waitFor(() => expect(chat.getAttribute('data-focus')).toBe('m43'));
   });
 
-  it('lands a link to an ask on it', async () => {
-    detail = { ...task, waits: [asked('m1', 'human:me', 'Ship the fix on Friday?')] };
-    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.ask=qmark%3Am1');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    expect(chat.getAttribute('data-focus')).toBe('qmark:m1');
-  });
-
-  it('lands a link to an ask answered since where any task link does, not on a row that is gone', async () => {
-    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.ask=qmark%3Am1');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    expect(chat.getAttribute('data-focus')).toBe('');
-  });
-
-  it('goes when the server clears the question (the person replied) and the stream says so', async () => {
-    detail = { ...task, waits: [asked('m1', 'human:me', 'Ship the fix on Friday?')] };
-    show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    await waitFor(() => expect(asksOf(chat)).toHaveLength(1));
-    // The reply cleared it (backend/question_marks.py replied): the task's change says `question`, and it is read again.
-    detail = { ...task, version: 2, waits: [] };
-    act(() => dispatch('tasks', [{ seq: 3, id: 't1', kind: 'question', kinds: ['question'] }]));
-    await waitFor(() => expect(asksOf(chat)).toHaveLength(0));
-    expect(within(chat).getByText('Up next')).toBeTruthy();
-  });
 });
 
 describe("a task's comments and its agents' sessions", () => {
@@ -533,14 +411,6 @@ describe("a task's comments and its agents' sessions", () => {
     expect(c.getAttribute('data-compose')).toBe('Comment');
   });
 
-
-  it('keeps the ❓s for the person over an agent’s session box too', async () => {
-    detail = { ...task, waits: [asked('m1', 'human:me', 'Ship the fix on Friday?')] };
-    top = { can_direct: true, sessions: [{ agent: 'bot:r2', last_seq: 9 }] };
-    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.session=bot%3Ar2');
-    const c = await screen.findByRole('region', { name: 'Chat with Rowan Reviewer' });
-    expect(within(await within(c).findByRole('region', { name: 'Question' })).getByText('Ship the fix on Friday?')).toBeTruthy();
-  });
 
   it("opens the agent's session the address names: its name heads it, the box writes to it, ✕ goes back to the comments", async () => {
     top = { can_direct: true, sessions: [{ agent: 'bot:a1', last_seq: 4 }, { agent: 'bot:r2', last_seq: 9 }] };

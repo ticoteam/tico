@@ -48,7 +48,7 @@ from .models import Contract
 
 Row = dict[str, Any]
 Writer = Callable[[str, str], Any]
-# Untyped helpers, as Any so this strict module checks its own code (as backend/flow_opinions.py does).
+# Untyped helpers, as Any so this strict module checks its own code.
 H: Any = H_
 inbox_marks: Any = inbox_marks_
 events: Any = events_

@@ -10,7 +10,6 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from backend import bot_settings as BS
-from backend import question_marks
 from backend import reach
 from backend.auth import Identity
 from backend.store import H, encode
@@ -19,6 +18,13 @@ from backend.tests.helpers.counsel import store_file
 from backend.tests.helpers.reach_nearby import chart, nearby_default  # noqa: F401  (the shipped reach default)
 from backend.tests.helpers.task_caps import as_bot
 import pytest
+
+
+def question(c, sender, task_id, person, line):
+    """`sender`'s question to `person` on its task: its comment there that @mentions them, checked against its reach as
+    the comments route checks a bot's own write (`reach`: a post to a person on a task's thread is an ask of them)."""
+    who = Identity(sender, "bot", agent="test")
+    return H.task_comment(c, sender, task_id, f"@{H.actor_id(person)} {line}", wake=False, reach=who)
 
 
 def ctx(api):
@@ -594,13 +600,13 @@ def test_a_bot_asks_the_person_who_pinged_it_for_a_day(api):
     two_levels_down(api)
     mine = task(api, "ops-test", "bot:ops", title="A question for Ben")
 
-    def ask():  # a ❓ on its task's chat, checked against its reach as any ask to a person is
+    def ask():  # a comment on its task's chat that @mentions Ben, checked against its reach
         with api.app.state.store.transaction() as c:
-            question_marks.ask(c, "bot:ops", mine["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", mine["id"], "human:ben", "Which launch date do you want?")
 
     with pytest.raises(reach.Refused):
         ask()
-    with api.app.state.store.transaction() as c:  # the ping route's message (backend/flow_ping.py)
+    with api.app.state.store.transaction() as c:  # a ping for questions (setup_live's ask of a new bot's owner)
         H.say(c, "human:ben", "bot:ops", "Any questions for me?", refs={"add_to_flow": True})
     ask()
     with api.app.state.store.read() as c:
@@ -703,7 +709,7 @@ def test_a_task_filed_for_the_person_from_their_message_lets_the_bot_ask_them_un
 
     def ask():
         with api.app.state.store.transaction() as c:
-            question_marks.ask(c, "bot:ops", filed["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", filed["id"], "human:ben", "Which launch date do you want?")
 
     ask()
     with api.app.state.store.read() as c:
@@ -725,12 +731,12 @@ def test_the_refusal_for_a_person_who_wrote_lately_says_to_file_for_them_and_nam
     own = task(api, "ops-test", "bot:ops", title="A question for Ben")
     with api.app.state.store.transaction() as c:  # the bot never heard from Ben: today's refusal
         with pytest.raises(reach.Refused) as before:
-            question_marks.ask(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
     assert before.value.extra["via"] == "bot:product-design" and "who can pass it on" in before.value.detail
     said = message(api, "ben-test", "ops", "Can you draft the launch note?")
     with api.app.state.store.transaction() as c:
         with pytest.raises(reach.Refused) as after:
-            question_marks.ask(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
     detail = after.value.detail
     assert after.value.code == "reach_closed" and after.value.extra["via"] is None, detail
     assert f"--for human:ben --from-message {said['id']}" in detail, detail
@@ -750,7 +756,7 @@ def test_a_mention_in_a_thread_the_bot_cannot_read_is_not_named_in_its_refusal(a
     own = task(api, "ops-test", "bot:ops", title="A question for Ben")
     with api.app.state.store.transaction() as c:
         with pytest.raises(reach.Refused) as refused:
-            question_marks.ask(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
     detail = refused.value.detail
     assert refused.value.extra["via"] == "bot:product-design" and "who can pass it on" in detail, detail
     assert posted.json()["id"] not in detail and "--from-message" not in detail, detail
@@ -793,7 +799,7 @@ def refusal_for_ben(api, title="A question for Ben"):
     own = task(api, "ops-test", "bot:ops", title=title)
     with api.app.state.store.transaction() as c:
         with pytest.raises(reach.Refused) as refused:
-            question_marks.ask(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
+            question(c, "bot:ops", own["id"], "human:ben", "Which launch date do you want?")
     return refused.value
 
 
@@ -861,13 +867,13 @@ def _humaned(api, set_by="human:ana", chart_too=True):
 
 def _ask(api, sender, task_id, person="human:ben"):
     with api.app.state.store.transaction() as c:
-        return question_marks.ask(c, sender, task_id, person, "Which launch date do you want?")
+        return question(c, sender, task_id, person, "Which launch date do you want?")
 
 
 def _refused_ask(api, sender, task_id):
     with api.app.state.store.transaction() as c:
         with pytest.raises(reach.Refused) as refused:
-            question_marks.ask(c, sender, task_id, "human:ben", "Which launch date do you want?")
+            question(c, sender, task_id, "human:ben", "Which launch date do you want?")
     assert refused.value.code == "reach_closed"
     return refused.value.detail
 
@@ -879,8 +885,8 @@ def _needs(api, token, kind):
     return [i for i in (view["items"] if isinstance(view, dict) else view) if i["kind"] == kind]
 
 
-def test_the_owning_bot_asks_its_tasks_assignee_on_it_once_in_needs_you_and_with_no_ping(api):
-    """AC-1, AC-3: a ❓ from the owner to the assignee a person named is posted, is one Needs you item, and sends Ben
+def test_the_owning_bot_asks_its_tasks_assignee_on_it_and_nowhere_else(api):
+    """AC-1, AC-3: a comment from the owner that asks the assignee a person named is posted on the task, and sends Ben
     nothing anywhere else."""
     own = _humaned(api)
     with api.app.state.store.read() as c:
@@ -889,9 +895,9 @@ def test_the_owning_bot_asks_its_tasks_assignee_on_it_once_in_needs_you_and_with
             "sender_id='bot:ops')",
             (H.task(c, own["id"])["conversation_id"],),
         ).fetchone()[0]
-    mark = _ask(api, "bot:ops", own["id"])
-    [item] = _needs(api, "ben-test", "question")
-    assert item["id"] == "qmark:" + mark["id"], item
+    said = _ask(api, "bot:ops", own["id"])
+    with api.app.state.store.read() as c:
+        assert H.message(c, said["id"])["conversation_id"] == H.task(c, own["id"])["conversation_id"]
     with api.app.state.store.read() as c:  # no DM, no chat line, nothing but the task's own thread
         assert (
             c.execute(
@@ -927,7 +933,7 @@ def test_the_owning_bot_sends_a_stage_ask_to_its_tasks_assignee_once_in_needs_yo
 
 
 def test_a_tasks_assignee_opens_only_an_ask_never_a_chat_a_new_task_or_a_hand_off(api):
-    """AC-8 and the spec's 'no chat ping': being the assignee opens the ❓ and the stage ask on the task, nothing else
+    """AC-8 and the spec's 'no chat ping': being the assignee opens the question and the stage ask on the task, nothing else
     through the shared gate: a message naming the task, a sub-task filed for him and handing him the task stay
     refused."""
     own = _humaned(api)
@@ -991,7 +997,7 @@ def test_an_assignee_an_agent_filed_for_opens_nothing(api):
 
 
 def test_an_actions_approval_keeps_the_plain_reach_and_an_ended_task_says_so_first(api):
-    """Only a ❓ and a stage ask open the assignee: an OK for an action (POST /oks, a grant the bot then uses) is
+    """Only a question and a stage ask open the assignee: an OK for an action (POST /oks, a grant the bot then uses) is
     refused as before. A stage ask on an ended task is refused for that, in one sentence, before reach is read."""
     own = _humaned(api)
     with api.app.state.store.read() as c:
@@ -1043,22 +1049,3 @@ def test_a_tasks_assignee_is_not_asked_once_it_ends_or_by_another_bot(api):
     with api.app.state.store.read() as c:
         with pytest.raises(reach.Refused):
             reach.check(c, Identity("bot:ops", "bot", agent="test"), "human:ben", "task", task_id=own["id"], ask=True)
-
-
-def test_a_question_in_the_dm_a_person_wrote_in_is_asked_on_its_private_task(api):
-    """Ben wrote to product-design in their DM, so a reply there reaches him though he is out of its reach: its ❓ there
-    is asked as in that chat, and its private task only holds the wait."""
-    chart(api)
-    message(api, "pd-test", "human:ben", "Status?", expected=409)
-    dm = api.get("/api/v2/threads/dm", params={"with": "bot:product-design"}, headers=headers("ben-test")).json()["id"]
-    r = api.post(
-        f"/api/v2/threads/{dm}/messages", json={"text": "How is the launch note going?"}, headers=headers("ben-test")
-    )
-    assert r.status_code == 200, r.text
-    r = api.post(
-        "/api/v2/questions", json={"to": "human:ben", "text": "Should it go out Friday?"}, headers=headers("pd-test")
-    )
-    assert r.status_code == 200, r.text
-    asked = r.json()
-    assert asked["conversation_id"] == dm
-    assert asked["task_id"] and asked["question"]["task_id"] == asked["task_id"]

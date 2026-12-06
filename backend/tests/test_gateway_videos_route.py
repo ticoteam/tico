@@ -166,9 +166,13 @@ def named(refused):
 
 
 def posted(api):
-    """What a person could be shown: tasks and questions, counted."""
+    """What a person could be shown: tasks, and comments that ask a person (person_asks.mention), counted."""
     with api.app.state.store.read() as c:
-        return [c.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("tasks", "question_marks")]
+        tasks = c.execute("SELECT count(*) FROM tasks").fetchone()[0]
+        asks = c.execute(
+            "SELECT count(*) FROM messages WHERE json_valid(refs) AND json_extract(refs, '$.asks') IS NOT NULL"
+        ).fetchone()[0]
+        return [tasks, asks]
 
 
 def video(api, token, body, key=None):

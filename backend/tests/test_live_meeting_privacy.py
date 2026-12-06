@@ -295,7 +295,7 @@ def publication_responses(api, token):
         {"owner": "ops", "title": "Review synthetic team plan", "body": "Check the synthetic plan.", "private": False},
     )
     writes = {
-        "human": (f"tasks/{team_task['id']}/questions", {"to": "ana", "text": "Synthetic meeting summary?"}),
+        "human": (f"tasks/{team_task['id']}/comments", {"text": "@ana Synthetic meeting summary?"}),
         "bot": ("messages", {"to": "finance", "text": "Review this synthetic meeting summary."}),
         "task": (
             "tasks",

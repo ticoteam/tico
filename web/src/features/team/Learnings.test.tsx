@@ -99,15 +99,15 @@ describe('Dream @s623', () => {
   });
 
   it('asks one question with one answer box', async () => {
-    serve((url) => (url.includes('/bots/ana/dream') ? { status: 200, body: { dream: dreaming({ state: 'asking', questions: { mine: true, requirement_id: 'r1', task_id: 't9', text: '1. Keep the old notes?' } }) } } : undefined));
+    serve((url) => (url.includes('/bots/ana/dream') ? { status: 200, body: { dream: dreaming({ state: 'asking', questions: { mine: true, message_id: 'm1', task_id: 't9', text: '1. Keep the old notes?' } }) } } : undefined));
     show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Dream' });
     expect(await within(section).findByText('A few questions')).toBeTruthy();
     expect(within(section).getByLabelText('Your answer')).toBeTruthy();
   });
 
-  it('answers its questions as one numbered reply to its ❓ on the dream task, by name', async () => {
-    let state = dreaming({ state: 'asking', questions: { mine: true, requirement_id: 'r1', task_id: 't9', text: '1. Keep the old notes?\n2. Merge the duplicates?' } });
+  it('answers its questions as one numbered reply to its question on the dream task, by name', async () => {
+    let state = dreaming({ state: 'asking', questions: { mine: true, message_id: 'm1', task_id: 't9', text: '1. Keep the old notes?\n2. Merge the duplicates?' } });
     serve((url, method) => {
       if (url.includes('/bots/ana/dream')) return { status: 200, body: { dream: state } };
       if (method === 'POST' && url.includes('/tasks/t9/comments')) {
@@ -119,7 +119,7 @@ describe('Dream @s623', () => {
     show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.change(await screen.findByLabelText('Answer 1'), { target: { value: 'Yes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/tasks/t9/comments'))?.body).toEqual({ text: '1. Yes\n2. No answer', ask: 'r1' }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/api/v2/tasks/t9/comments'))?.body).toEqual({ text: '1. Yes\n2. No answer', in_reply_to: 'm1' }));
     expect(screen.queryByLabelText('Answer 1')).toBeNull();
   });
 

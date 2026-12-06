@@ -1,19 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
-import { QuestionCard } from '@/features/task/exports';
 import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
-import { useAsk } from './ask';
 import type { InboxItem } from './queries';
 import { nativeHref } from './triage';
-
-/** How many of a ❓'s answers the card offers as chips; the rest are on the task. */
-export const CHOICES_SHOWN = 3;
 
 const LANE: Record<InboxItem['lane'], string> = { tasks: 'Tasks', threads: 'Threads', mail: 'Mail' };
 
@@ -41,27 +36,14 @@ export function CardHead({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Tasks item: the ask, at most CHOICES_SHOWN answers when it is a ❓ (chips; typed words go from the box under the
-    deck), and the task it is on. It is answered (or approved) there or here, never marked Done: it leaves when its
-    cause clears. */
+/** A Tasks item: the ask and the task it is on. It is answered (or approved) there, never marked Done: it leaves when
+    its cause clears. */
 function TaskBody({ item }: { item: InboxItem }) {
-  const ask = useAsk(item);
   const href = nativeHref(item);
   return (
     <div className="ibx-body">
       <h2 className="ibx-title">{item.title}</h2>
       {item.line && item.line !== item.title && <p className="ibx-ask">{item.line}</p>}
-      {ask?.question.detail && <p className="ibx-ask">{ask.question.detail}</p>}
-      {ask && (
-        <QuestionCard
-          id={ask.question.id}
-          task={ask.task}
-          line={ask.question.line}
-          choices={ask.question.choices.slice(0, CHOICES_SHOWN)}
-          who={ask.question.by}
-          bare
-        />
-      )}
       {href && (
         <Link className="ibx-context" href={href}>
           Open the task

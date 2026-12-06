@@ -397,19 +397,17 @@ def test_every_reader_reads_every_task_by_one_rule(world):
 
 
 def test_a_question_on_a_company_task_its_person_may_not_read_writes_no_reader(world):
-    """The never-stuck ladder asks a person on a stalled task (question_marks.ask, checked=False). On a company task
+    """The never-stuck ladder asks a person on a stalled task (person_asks.mention, let_in=False). On a company task
     behind the bot-activity fence they are not let in: no reader is written, so the task going private later opens
     nothing to them."""
-    from backend import question_marks
+    from backend import person_asks
 
     api, _, _, tasks = world
     with api.app.state.store.transaction() as c:
         # The ask may go through (the shared rule does not fence a public task, KNOWN above), or be refused only as
         # the chat not being hers to read; any other refusal fails here.
         try:
-            question_marks.ask(
-                c, "bot:ops", tasks["public_inbox"], "human:cara", "Can you look at this?", checked=False
-            )
+            person_asks.mention(c, "bot:ops", tasks["public_inbox"], "human:cara", "Can you look at this?")
         except H.Refused as refused:
             assert refused.rule == "private", refused
         # Outside the refusal's check: a reader written before a refusal is caught too.

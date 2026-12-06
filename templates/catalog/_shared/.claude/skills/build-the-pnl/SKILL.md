@@ -44,7 +44,7 @@ in step 10 is a mapping for outsiders who need it.
 ## First time at a company
 
 Read `knowledge/pnl-design.md`. If it has answers, skip this. If not, ask the owner these in one numbered message
-(`tico task ask <id> --to <owner> "<questions>" --version N`), save the answers there with the date, and build on the defaults until
+(`tico task comment <id> "@<owner> <questions>"`), save the answers there with the date, and build on the defaults until
 they reply.
 
 1. **How do you want the business cut?** Default: by product or revenue stream, using the tags the book already has

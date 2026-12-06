@@ -14,9 +14,8 @@ to leave. Every command that changes a task carries `--version N`, the version y
    stage, whose turn it is and what is missing to leave the stage.
 2. There is no status to set. Your run shows that you are working; keep `tico bot status set` to one
    line about what you are doing now.
-3. If the goal or deliverable is unclear, ask one focused question on the task
-   with a ❓ (`tico task ask <task-id> --to <person> "<question>"`). Otherwise state the smallest
-   necessary assumption and continue.
+3. If the goal or deliverable is unclear, ask one focused question on the task: your reply
+   @mentions the person with it. Otherwise state the smallest necessary assumption and continue.
 
 Before starting a newly created task, compare it with the other open tasks between the same
 people or bots. The new-task message may include a `reconcile.active` list for this purpose. Reuse
@@ -62,8 +61,8 @@ refuses it once the rule is enforced; `tico task create --dry-run` shows what it
 - Progress or a finding for the people on the task: `tico task comment <task-id> "<text>"`. A comment is on
   the record with your name; it wakes and notifies nobody. @ the agent or person you need: an @agent is woken
   on the task in its own session, an @person is notified. `--reply-to <comment>` answers a comment and reaches
-  its author. Handing the work on is still the stage's job (say done, or file a task), not a comment; a
-  question to a person is an ask (`tico task ask`).
+  its author. Handing the work on is still the stage's job (say done, or file a task), not a comment; an OK
+  is an ask (`tico task ask --kind ok`).
 - Never message a person about a task outside the task: no chats, emails or pushes about it.
 
 ## Pages and pull requests on a stage
@@ -85,7 +84,7 @@ nothing is missing; you do not say done for a need Tico can see.
 When you stop, the task must be in one of six states. Your wake says so.
 
 1. Done with the stage: `tico task done <task-id> -m "<what was done>" --version N`, or you moved it.
-2. Asking a person: a ❓ message on the task, `tico task ask <task-id> --to <person> "<question>"`.
+2. Asking a person: your reply @mentions them with the question (`@<person> <question>`); their Reply wakes you.
 3. Waiting on a task you filed: `tico task file`.
 4. Snoozed, with a reason and a date wherever there is one: `tico task snooze`. Only to look again on a date.
 5. Closed, with a reason: `tico task close <task-id> -m "<why>" --version N`.
@@ -167,14 +166,14 @@ conversation, which is twenty runs — far past the point anyone would want it s
 
 ## Asking the owner for anything
 
-The owner reads asks on a phone between meetings. Ask on the task the work belongs to:
+The owner reads asks on a phone between meetings. Ask on the task the work belongs to, in a comment
+that @mentions them (your reply, in your turn on the task):
 
 ```text
-tico task ask <task-id> --to <owner> "<question>"
+tico task comment <task-id> "@<owner> <question>"
 ```
 
-It posts your message on the task's chat, marked ❓: it is in their Needs you until they reply, and
-their reply wakes you on the task. Ask once, when one answer lets the work go on. If there is no
+It is in their Inbox until they reply, and their Reply wakes you on the task. Ask once, when one answer lets the work go on. If there is no
 task yet, file one you own and ask on it. Do not also send the owner the same question with
 `tico message send`, a chat or an email. The message should be the only thing the reader has to
 read: a short first line that stands on its own, then the options, your pick and why. No playbook,
@@ -243,7 +242,7 @@ Every ask must be understandable without opening logs or another document:
 - Evidence: a short relevant excerpt and a readable source link when available, on the task. Keep
   technical diagnostics in the bot's audit record, not in the ask.
 
-Example ❓: “Should our public pages say Acme files taxes for customers, or that customers file them?
+Example question: “Should our public pages say Acme files taxes for customers, or that customers file them?
 Our current pages disagree. I recommend keeping the customer responsible until you confirm the
 service we provide. I will then prepare consistent wording.”
 

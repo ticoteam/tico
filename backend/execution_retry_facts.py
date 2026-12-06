@@ -1111,16 +1111,15 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
 
 
 def turn_wrote(c: Any, aid: Any, conversation_id: Any, actor: Any, reached: Any = False, done_note: Any = True):
-    """Whether the bot wrote in this room during the turn (a comment, a ❓): its end-of-turn text is not posted too.
-    `reached`: only a post that reached someone counts (it was delivered: written `to` an agent, a Reply, a mention,
-    a ❓); a plain comment on a task reaches nobody, so it answers nobody either. `done_note=False`: the bot's done
+    """Whether the bot wrote in this room during the turn (a comment): its end-of-turn text is not posted too.
+    `reached`: only a post that reached someone counts (it was delivered: written `to` an agent, a Reply, a mention); a
+    plain comment on a task reaches nobody, so it answers nobody either. `done_note=False`: the bot's done
     note (task_calls.done_note, keyed `<task>:<visit>:done:<bot>`) does not count."""
     started = c.execute("SELECT coalesce(started_at, created_at) FROM attempts WHERE id=?", (aid,)).fetchone()
     if not started or not started[0]:
         return False
     delivered = (
-        " AND (EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id=m.id AND d.recipient<>m.sender_id)"
-        " OR EXISTS (SELECT 1 FROM question_marks q WHERE q.message_id=m.id))"
+        " AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id=m.id AND d.recipient<>m.sender_id)"
         if reached
         else ""
     )

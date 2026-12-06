@@ -212,6 +212,32 @@ def setup_brief(company: str, files: list[str], pipelines: list[str]) -> str:
     return "\n".join(lines)
 
 
+ADD_TO_FLOW = "skills/add-to-flow/SKILL.md"
+
+
+def _ask_owner(c: sqlite3.Connection, person: str, bot: str) -> str:
+    """The one automatic ping, for a bot setup made: the person's message pointing it at the add-to-flow skill, recorded
+    quiet with no run of its own (`refs.add_to_flow`, which lets the bot ask them for a day: reach.pinged), because the
+    bot's own setup task asks it to run the skill last, once its files exist. Returns the line that task ends with. Only
+    a bot whose manager is `person` (a default company's team managers), so the owner is not asked by every bot at once;
+    "" for any other."""
+    from . import reach
+
+    managers = cast("dict[str, str]", cast("Any", reach)._managers(cast("Any", reach).context(c)))
+    if managers.get("bot:" + bot) != person:
+        return ""
+    name = str(cast("Any", H).actor_name(c, person) or "the owner")
+    text = (
+        f"Any questions for me? Read Tico's {ADD_TO_FLOW} (under HUB_DIR) and follow it. Ask me, {name}, not your "
+        "manager: @mention me in a task's chat, or file a subtask for what blocks you. If nothing clears the bar, say "
+        "so in one line."
+    )
+    cast("Any", H).say(c, person, "bot:" + bot, text, refs={"add_to_flow": True, "quiet": True})
+    return (
+        f"- Last, follow Tico's `{ADD_TO_FLOW}` once, for {name}, who set the company up: ask them, not your manager."
+    )
+
+
 def start_setup(c: sqlite3.Connection, onboarding: Any, bot: str) -> str | None:
     """Give a seat bot that just went live its own setup task, once, first in its queue (see the module note). The
     requester is Agent Ops, which set it up, so no person is asked or told. Returns the task id, or None when there is
@@ -230,9 +256,7 @@ def start_setup(c: sqlite3.Connection, onboarding: Any, bot: str) -> str | None:
     body = setup_brief(company, setup_files(catalog, template), _stages(c, bot))
     owner = "human:" + str(onboarding.auth.owner_id(c))
     if onboarding.auth.owner_id(c):
-        from . import flow_ping
-
-        line = flow_ping.on_setup(c, owner, bot)  # the setup's one automatic ping, for the owner's reports only
+        line = _ask_owner(c, owner, bot)  # the setup's one automatic ping, for the owner's reports only
         body += "\n\n" + line if line else ""
     by = "bot:botops" if cast("Any", H).bot(c, "botops") else owner
     # The brief is the bot's working instructions: they reach it through its run, never the task's chat.

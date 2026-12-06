@@ -22,7 +22,7 @@ yours to guess: ask the person it falls to on the task (`tico task ask`), once.
 - Relating duplicates and closing the redundant copy once its useful information is kept
   (`tico task close <id> -m "Duplicate of <task>" --version N`), and a comment where someone should look.
 - Asking the person a task falls to, on the task, when only they can decide:
-  `tico task ask <id> --to <person> "<one sentence>"`.
+  `tico task comment <id> "@<person> <one sentence>"`.
 - Filing a sub-task for Agent Ops when the fix is in the setup: `tico task file --parent <id> "<the fix>"`.
 
 ## Never

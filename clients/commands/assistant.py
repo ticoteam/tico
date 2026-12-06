@@ -401,15 +401,13 @@ def assistant_learned(api, args):
     return api.get("assistant/learned")
 
 
-# ----------------------------------------------------------------------------- a person's batch
-# What needs a person, frozen, walked one item at a time; responses collected and applied together
-# on commit (backend/batch.py). These are a person's tools: a bot calling them is refused.
+# ----------------------------------------------------------------------------- a person on the go
+# A person's own reads for an outside assistant they talk to (backend/live_routes.py): a bot calling them is refused.
 @tool(
     "tico_brief",
     "Catch the person up in one call, for talking on the go: bots that are down (`alerts`), who "
-    "is waiting on them and how many items (`lineup`), how many bots replied to something they "
-    "said (`replies_waiting`), the latest things bots said to them (`said`, since `since`, "
-    "default 12 hours), and how many bot tasks are stuck (`stuck`). Call it first in a voice "
+    "is waiting on them and how many items (`lineup`), the latest things bots said to them (`said`, "
+    "since `since`, default 12 hours), and how many bot tasks are stuck (`stuck`). Call it first in a voice "
     "session, and again when they ask what's new, passing the previous reply's `now` as `since`.",
     {"since": _s("ISO date-time with timezone; only what bots said after it")},
 )
@@ -417,138 +415,31 @@ def live_brief(api, args):
     return spoken(api.get("live/brief" + (f"?since={args['since']}" if args.get("since") else "")))
 
 
-# What a voice assistant reads aloud: every token it reads is a delay before it speaks (so answers stay small). The full text stays one tico_task_show away.
-SPOKEN_CLIP = {"answer": 1200, "question": 700, "body": 500, "payload": 500, "note": 200}
-
-
+# What a voice assistant reads aloud: every token it reads is a delay before it speaks (so answers stay small).
 def _clip(text, n):
     text = str(text or "")
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
 def spoken(view):
-    if not isinstance(view, dict):
-        return view
-    item = view.get("item")
-    if isinstance(item, dict):
-        item = {k: v for k, v in item.items() if k not in ("rank", "created_at")}
-        clipped = False
-        for field, n in SPOKEN_CLIP.items():
-            if isinstance(item.get(field), str) and len(item[field]) > n:
-                item[field], clipped = _clip(item[field], n), True
-        if clipped and str(item.get("key", "")).startswith("task:"):
-            item["more"] = "Clipped for speaking; tico_task_show has the full text."
-        view = {**view, "item": item}
-    if isinstance(view.get("lineup"), list):
+    if isinstance(view, dict) and isinstance(view.get("lineup"), list):
         view = {**view, "lineup": [{**g, "top": _clip(g.get("top"), 90)} for g in view["lineup"]]}
     return view
 
 
 @tool(
-    "tico_needs_you_start",
-    "Who needs the person, one bot at a time. Call it when they ask who needs them, "
-    "what is next, or to go through their list. Starts the batch of the bot that most needs them "
-    "(or resumes the batch in progress) and returns `lineup` (every bot waiting on them, most "
-    "important first), the count and the first item. Walk it with tico_needs_you_next and "
-    "tico_needs_you_respond, read the summary back, tico_needs_you_commit on a clear yes, then offer "
-    "the commit's `up_next`. Everything the person says about a bot's items goes to that bot.",
-    {
-        "bot": _s(
-            "Only this bot's items (a slug); omit for the bot that most needs them. The "
-            "person's own tasks are not in a batch: tico_task_list lists them"
-        ),
-        "all": {"type": "boolean", "description": "Every item from every bot in one batch instead."},
-        "fresh": {"type": "boolean", "description": "Drop the batch in progress and build a new list."},
-    },
-    writes=True,
-)
-def batch_start(api, args):
-    if args.get("fresh"):
-        open_ = (api.get("batch") or {}).get("batch")
-        if open_:
-            api.post("batch/" + open_["id"] + "/abandon", {}, key=_key({**args, "operation_id": None}))
-    body = {} if args.get("all") else {"bot": args.get("bot") or "next"}
-    return spoken(api.post("batch", body, key=_key(args)))
-
-
-@tool(
-    "tico_needs_you_next",
-    "The next item of the batch; at the end, the summary to read back before committing.",
-    {"batch": _s("The batch id")},
-    required=("batch",),
-    writes=True,
-)
-def batch_next(api, args):
-    return spoken(api.post("batch/" + args["batch"] + "/next", {}, key=_key(args)))
-
-
-# The decisions the server takes (backend/batch.py DECISIONS; the request model is backend/models.py BatchRespond).
-# backend/tests/test_batch.py asserts that this tuple, the server's list and the model stay equal.
-NEEDS_YOU_DECISIONS = ("ok", "send_back", "done", "close")
-
-
-@tool(
-    "tico_needs_you_respond",
-    "Record the person's response to the current item (or another, by number). Nothing is applied until commit.",
-    {
-        "batch": _s("The batch id"),
-        "kind": _s(
-            "decide | needs_info | instruct | rule | skip | later",
-            enum=["decide", "needs_info", "instruct", "rule", "skip", "later"],
-        ),
-        "text": _s("The person's own words"),
-        "decision": _s(
-            "With decide: ok or send_back on an OK, done or close on a task. send_back needs text.",
-            enum=list(NEEDS_YOU_DECISIONS),
-        ),
-        "item": {"type": "integer", "description": "Another item's number"},
-        "until": _s("With later: an ISO date-time"),
-    },
-    required=("batch", "kind"),
-    writes=True,
-)
-def batch_respond(api, args):
-    body = {k: args[k] for k in ("kind", "text", "decision", "item", "until") if args.get(k) not in (None, "")}
-    return api.post("batch/" + args["batch"] + "/respond", body, key=_key(args))
-
-
-@tool(
-    "tico_needs_you_commit",
-    "Apply every recorded response of the batch. Only after the person confirmed the summary. "
-    "Decisions apply as the person; questions, instructions and rules go to the bot each item "
-    "came from, whose reply comes back on those items. Returns `up_next`: the next bot to offer.",
-    {"batch": _s("The batch id")},
-    required=("batch",),
-    writes=True,
-)
-def batch_commit(api, args):
-    return api.post("batch/" + args["batch"] + "/commit", {}, key=_key(args))
-
-
-@tool(
-    "tico_needs_you_abandon",
-    "Drop the batch in progress without applying anything. Its responses are lost; "
-    "the items come back in the next batch.",
-    {"batch": _s("The batch id")},
-    required=("batch",),
-    writes=True,
-)
-def batch_abandon(api, args):
-    return api.post("batch/" + args["batch"] + "/abandon", {}, key=_key(args))
-
-
-@tool(
     "tico_needs_you_show",
     "What is on the person's Needs you: the total, the number per kind (task: a private task they "
-    "must let someone see; ask: an OK or question with their name; paused: a bot that cannot run "
-    "until they fix it; question: a bot's ❓ for them; access: an access request they can grant; "
+    "must let someone see; ask: an OK asked of them; paused: a bot that cannot run "
+    "until they fix it; access: an access request they can grant; "
     "key: a key card they can fill; key_drop: the Tools owner's key proposal they can grant), and "
     "the items, in Tico's order (its last saved sort), each with its task or its card. Use it to see the pile before closing "
     "or stopping anything.",
     {
         "kind": {
             "type": "string",
-            # `mention` is an old kind (Needs you lists no @ now): still accepted, it matches nothing.
+            # `question` and `mention` are old kinds (a question is an @mention, in the Inbox's Threads): still
+            # accepted, they match nothing.
             "enum": ["task", "ask", "paused", "question", "access", "key", "key_drop", "mention"],
             "description": "Only this kind",
         },
@@ -657,36 +548,9 @@ INBOX = (
 )
 
 
-# `tico needs-you ...` (clients/cli_spec.py): the walk through what needs the person, one bot's batch at a time. The
-# respond leaf's --decision choices are the tool's enum, so they are the server's list (NEEDS_YOU_DECISIONS).
+# `tico needs-you ...` (clients/cli_spec.py): what needs the person, read.
 NEEDS_YOU = (
-    Group("needs-you", "a person's walk through what needs them: respond, commit (backend/batch.py)"),
-    Command(
-        "needs-you start",
-        "start the batch of the bot that most needs you, or resume the one in progress",
-        example="tico needs-you start --bot ana",
-    ),
-    Command(
-        "needs-you next",
-        "the next item; at the end, the summary to read back",
-        example="tico needs-you next b1",
-    ),
-    Command(
-        "needs-you respond",
-        "record a response to the current item; nothing applies until commit",
-        args=(Arg("text", default=""),),
-        example="tico needs-you respond b1 decide --decision ok",
-    ),
-    Command(
-        "needs-you commit",
-        "apply every recorded response",
-        example="tico needs-you commit b1",
-    ),
-    Command(
-        "needs-you abandon",
-        "drop the batch without applying anything",
-        example="tico needs-you abandon b1",
-    ),
+    Group("needs-you", "what needs a person: the count per kind and the items, in Tico's order"),
     Command(
         "needs-you show",
         "what needs you: the count per kind and the items, in Tico's order",

@@ -10,9 +10,7 @@
 - A thread Dana opened with Omar.
 
 seed() returns the ids a journey needs. It also adds test routes on the server: POST /_e2e/drain (one pass of the
-email queue, as the server's own sender runs it), GET /_e2e/sent (what reached the fake Gmail) and POST /_e2e/ask (a
-Launch task on which the Engineering Lead asks Dana a ❓, two numbered questions under it, with three suggested answers; only the journey that answers one
-calls it, so the others' Needs you holds the two emails alone) and POST /_e2e/made (a task on which the Engineering Lead
+email queue, as the server's own sender runs it), GET /_e2e/sent (what reached the fake Gmail) and POST /_e2e/made (a task on which the Engineering Lead
 made a video, two pictures and a page; only the journey that looks at them calls it) and POST /_e2e/turn (an agent's
 next run, as the fake runner runs it: `step=start` claims and starts it and writes the first words of its reply,
 `step=done` completes it with the whole reply, or with none when `text` is empty) and POST /_e2e/listening (a
@@ -169,32 +167,6 @@ def board(world):
     return {"pipeline": "launch", "tasks": made}
 
 
-QUESTION = "Ship the launch note on Friday?\n1. Is the pricing line final?\n2. Should the beta list get it too?"
-ANSWERS = [
-    "Yes, ship it on Friday morning as planned",
-    "Not yet, wait for the pricing page update",
-    "Ship it now and skip the Friday review",
-]
-
-
-def asks(world):
-    """POST /_e2e/ask?title=...: a Launch task on which the Engineering Lead asks Dana a ❓ (a line, then two numbered
-    questions), offering three answers."""
-    from backend import hubdb as H, question_marks
-
-    def ask(title: str):
-        made = world.api("post", "/api/v2/tasks", {"title": title, "owner": DANA_ID, "pipeline": "launch"}, who=DANA)
-        task = _ok(made, title)
-        task = task.get("task", task)
-        lead = "bot:" + LEAD_ID
-        with world.store.transaction() as c:
-            said = H.task_comment(c, lead, task["id"], QUESTION, wake=False, checked=False)
-            mark = question_marks.mark(c, lead, said["id"], "human:" + DANA_ID, checked=False, choices=ANSWERS)
-        return JSONResponse({"id": task["id"], "number": task["number"], "title": title, "mark": mark["id"]})
-
-    _route(world, "/_e2e/ask", ask, ["POST"])
-
-
 # A video's first bytes (an MP4 box), so the upload is taken as one; the journey looks at its poster, never plays it.
 CLIP = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + bytes(2048)
 
@@ -346,7 +318,6 @@ def thread(world):
 
 def seed(world):
     providers(world)
-    asks(world)
     made(world)
     turns(world)
     listening(world)

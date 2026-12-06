@@ -156,15 +156,7 @@ def task(c, title, **changes):
     return c.execute("SELECT * FROM tasks WHERE id=?", (made["id"],)).fetchone()
 
 
-def ask_mark(c, task_id, at):
-    c.execute(
-        "INSERT INTO question_marks(id,message_id,conversation_id,room_id,task_id,bot_id,person_id,line,created_at) "
-        "VALUES(?,?,?,?,?,'bot:ops','ana','Synthetic ask',?)",
-        (H.new_id(), H.new_id(), H.new_id(), H.new_id(), task_id, at),
-    )
-
-
-def test_the_cleanup_list_is_own_stale_shared_work_and_old_asks_at_most_eight(api):
+def test_the_cleanup_list_is_own_stale_shared_work_at_most_eight(api):
     old, since = H.shift(H.now(), days=-10), H.shift(H.now(), days=-1)
     with api.app.state.store.transaction() as c:
         stale = task(c, "Synthetic stale task", updated_at=old)
@@ -175,14 +167,8 @@ def test_the_cleanup_list_is_own_stale_shared_work_and_old_asks_at_most_eight(ap
         )
         task(c, "Synthetic private task", updated_at=old, private=1)
         task(c, "Synthetic fresh task")
-        asked_on = task(c, "Synthetic asked task")
-        ask_mark(c, asked_on["id"], old)
-        ask_mark(c, "", old)  # a ❓ in a chat: private chat text
         lines = updates.quiet_tasks(c, "ops", since)
-        assert f"#{stale['number']} Synthetic stale task" in lines
-        assert f"#{asked_on['number']} ❓ Synthetic asked task" in lines
-        assert not any("snoozed" in x or "private" in x or "fresh" in x for x in lines), lines
-        assert len(lines) == 2
+        assert lines == [f"#{stale['number']} Synthetic stale task"], lines
         for n in range(10):
             task(c, f"Synthetic extra {n}", updated_at=old)
         assert len(updates.quiet_tasks(c, "ops", since)) == updates.CLEANUP_MAX
@@ -199,7 +185,7 @@ def test_the_request_lists_goal_ids_with_a_persons_colour_and_asks_for_signals(a
         text = updates.request_text(c, "ops", DAY)
     assert "g_1 Synthetic goal [red, set by" in text and '"Synthetic note"' in text
     assert "--signal on_track|at_risk|off_track" in text
-    assert "Never open a new ❓; if closing a task is refused, snooze it instead." in text
+    assert "If closing a task is refused, snooze it instead." in text
     assert "at most one open task" in text and "Do not start the work in this turn" in text
 
 
@@ -333,18 +319,6 @@ def test_a_redo_of_a_past_day_is_asked_like_any_request_and_leaves_a_fresh_bot_f
         row = c.execute("SELECT redo, sent_at, state FROM update_queue WHERE bot='ops' AND day=?", (friday,)).fetchone()
         assert tuple(row) == (1, None, "queued"), "the redo is asked like any request"
         assert not updates.is_due(c, "ops"), "its latest update is still fresh"
-
-
-def test_a_snoozed_tasks_old_ask_stays_out_of_the_cleanup_list(api):
-    old = H.shift(H.now(), days=-10)
-    with api.app.state.store.transaction() as c:
-        snoozed = task(c, "Synthetic snoozed ask")
-        ask_mark(c, snoozed["id"], old)
-        c.execute(
-            "INSERT INTO snoozes(id,task_id,by_id,created_at) VALUES(?,?,'bot:ops',?)",
-            (H.new_id(), snoozed["id"], H.now()),
-        )
-        assert updates.quiet_tasks(c, "ops", H.now()) == []
 
 
 def test_a_retry_asks_only_for_the_post_and_never_the_cleanup_again(api):

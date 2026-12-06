@@ -24,9 +24,6 @@ vi.mock('@/conversation', async (actual) => ({
   },
 }));
 
-// a ❓'s answer card is the task feature's own (its tests are its); the deck only places it
-vi.mock('@/features/task/exports', () => ({ QuestionCard: () => null }));
-
 interface Sent {
   method: string;
   url: string;

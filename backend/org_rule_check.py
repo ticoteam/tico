@@ -226,12 +226,53 @@ def in_force(c, ask=False):
     return bool(R.any_active(c, ask)) and on(c)
 
 
-def asking(place):
+def asking(place, c=None):
     """Whether a write's place (a dict, or the function that reads it) is a bot's question to a person: marked by
-    task_rule_gate.TaskRules.place, read before anything else so no other write pays for a `kind:ask` rule."""
+    task_rule_gate.TaskRules.place, read before anything else so no other write pays for a `kind:ask` rule. A
+    `PersonAsk` is read only when a rule met by asks alone is all that is in force: with another rule in force the check
+    goes ahead anyway and its place says whether it asks, and with none nothing more is read."""
     if isinstance(place, dict):
         return bool(place.get("ask"))
-    return bool(getattr(place, "asks_person", False))
+    ask = getattr(place, "asks_person", False)
+    if callable(ask):
+        return c is not None and not R.any_active(c) and R.any_active(c, True) and bool(ask(c))
+    return bool(ask)
+
+
+class PersonAsk:
+    """A bot's write that may ask a person, for the check: its place, marked `ask` when `asks(c)` finds a person its
+    words @mention (how a bot asks one: person_asks), so a `kind:ask` rule ("Asks to a person") meets it.
+    `asks_person(c)` lets `asking` read that before the place, once."""
+
+    def __init__(self, place, asks):
+        self.place, self.asks, self.found = place, asks, None
+
+    def asks_person(self, c):
+        if self.found is None:
+            self.found = bool(self.asks(c))
+        return self.found
+
+    def __call__(self, c, author, recipients):
+        found = self.place(c, author, recipients) if callable(self.place) else self.place
+        out = dict(found or {})
+        if self.asks_person(c):
+            out["ask"] = True
+        return out
+
+
+def bot_asks(who, place, asks):
+    """`place` as a bot's write that may ask a person (`PersonAsk`); anyone else's as it is."""
+    return PersonAsk(place, asks) if getattr(who, "role", None) == "bot" and H.is_bot(who.actor) else place
+
+
+def addresses_person(c, author, thread_id, text):
+    """Whether a write in thread `thread_id` (none: a direct message) @mentions a person in its words: a bot's question
+    to them. A plain message in their direct chat, or a reply, asks nothing: the built-in Asks-to-a-person rule would
+    otherwise judge every message a bot sends a person."""
+    if "@" not in str(text or ""):
+        return False
+    row = T.thread_row(c, thread_id) if thread_id else None
+    return any(H.is_human(a) for a, _ in T.mentions(c, row, text, author=author))
 
 
 def _can_hold_reply(rule):
@@ -659,7 +700,7 @@ def check_as(
         recipients = sorted({r for r in recipients or () if r and r != author})
         is_person = H.is_human(author)
         with store.read() as c:
-            if not in_force(c, asking(place)):
+            if not in_force(c, asking(place, c)):
                 return None  # no rule in force: nothing more is read, and the output is never serialized
             where = _place_now(c, place, author, recipients)
             rules = _rule_rows(R.matching(c, author, recipients, where))
@@ -955,32 +996,7 @@ def _structured_apply(c, verdict, payload, replay, tell, judged_text=None, priva
         c, verdict["author"], verdict.get("targets") or [], verdict["operation"], contacts=verdict.get("contacts") or []
     )
     judged = verdict.get("judged")
-    judged_broken = (
-        [r for r in judged["rules"] if r["id"] in judged["broken"] and r["if_broken"] != "warn"]
-        if holds(judged)
-        else []
-    )
     judged_held = holding_rules(judged) if holds(judged) else []
-    from . import task_rule_gate
-
-    if task_rule_gate.asks_person(verdict):
-        # A bot's ❓ is refused, never held (task_rule_gate.refuse_question), and only by the judged rules still in force
-        # as checked (`apply`'s same check): a Directory rule found broken or a judged one first, then a check that
-        # could not run (the Directory's, a rule of it, or the judged one), then a text too long to check.
-        stale = bool(judged) and not _same_rules(c, judged)
-        found_broken = [r for r in now["held"] if r.get("id") and not r.get("reason")]
-        judged_long = not stale and bool(judged_broken) and judged.get("outcome") == "too_large"
-        sure = [] if stale or judged_long else sorted(judged_broken, key=lambda r: -STRICT[r["if_broken"]])
-        task_rule_gate.refuse_question(
-            c,
-            verdict,
-            broken=[*sure, *found_broken],
-            unchecked=len(found_broken) < len(now["held"])
-            or bool(verdict.get("judged_failed"))
-            or (not stale and task_rule_gate.unchecked_holding(judged)),
-            too_large=judged_long,
-        )
-        judged_held = []  # not refused: nothing holds it
     if now["outcome"] != "held" and not judged_held:
         return _warn_structured(c, verdict, now["warned"], tell, payload) if now["outcome"] == "warn" else None
     found: dict[str, dict] = {}
@@ -1168,35 +1184,21 @@ def preflight(
                 attempt_id=attempt_id,
                 draft=draft,
             )
-    try:
-        verdict = check_as(
-            store,
-            primary,
-            *found,
-            operation,
-            output,
-            recipients,
-            context=context,
-            obj=obj,
-            draft=draft,
-            skip=skip,
-            place=place,
-            attempt_id=attempt_id,
-            most_calls=most_calls,
-        )
-    except Problem as exc:
-        from . import task_rule_gate
-
-        if (
-            structured is None
-            or structured["outcome"] != "held"
-            or exc.code != "rule_check"
-            or not task_rule_gate.asks_person({"operation": operation, "author": found[0]})
-        ):
-            raise
-        # A bot's ❓ the Directory holds: a Directory rule found broken still names itself, inside the write; with none,
-        # the text check's fault refuses it to try again (task_rule_gate.refuse_question).
-        return {**structured, "judged_failed": True}
+    verdict = check_as(
+        store,
+        primary,
+        *found,
+        operation,
+        output,
+        recipients,
+        context=context,
+        obj=obj,
+        draft=draft,
+        skip=skip,
+        place=place,
+        attempt_id=attempt_id,
+        most_calls=most_calls,
+    )
     if structured is None:
         return verdict
     if structured["outcome"] == "held":
@@ -1580,19 +1582,6 @@ def apply(
                 **({"call": verdict["call"]} if verdict.get("call") else {}),
             },
         )
-    from . import task_rule_gate
-
-    if task_rule_gate.asks_person(verdict):
-        # A bot's ❓ is refused, never held (task_rule_gate.refuse_question): a Block or Escalate rule found broken
-        # first, then one a failed call left unchecked, then a text too long to check against one. Else it goes on.
-        holding = [r for r in verdict["rules"] if r["id"] in (verdict.get("broken") or []) and r["if_broken"] != "warn"]
-        task_rule_gate.refuse_question(
-            c,
-            verdict,
-            broken=[] if verdict["outcome"] != "broken" else sorted(holding, key=lambda r: -STRICT[r["if_broken"]]),
-            unchecked=task_rule_gate.unchecked_holding(verdict),
-            too_large=verdict["outcome"] == "too_large" and bool(holding),
-        )
     verdict = _fail_closed(c, verdict)
     if verdict["outcome"] not in ("broken", "too_large"):
         return (
@@ -1786,8 +1775,7 @@ def _write_hold(
     """The hold a write is held in, written and told. `broken` are the rules that hold it, `strictest` the one the hold
     is on and `mode` its outcome (`block` or `escalate`; an escalation with no reviewer is a block). `check` is the check
     that held it: `judged`, or `structured` with `error`, the class of a check that could not complete. Returns apply's
-    answer: {"held": view, "rule", "hold_id"}. A bot's ❓ to a person never gets here: its caller refuses it back to
-    the bot (task_rule_gate.refuse_question)."""
+    answer: {"held": view, "rule", "hold_id"}."""
     author, operation = verdict["author"], verdict["operation"]
     target = "org_rule:" + strictest["id"] if strictest["id"] else "org_rule_check"
     reviewer = reviewer_for(c, author, broken)
@@ -2536,7 +2524,7 @@ def current_people(c, hold, audience=None, auth=None):
 def place_now(c, hold, people, replay=None):
     """The place the held write has now, read again on the people it reaches now (teams, outside members, the thread's
     participants). A write that starts its thread (`start`, with no thread yet) has the place it would start. A bot's
-    question to a person (`ask`, a ❓: backend/question_marks.py) is one still: that is what the write is, not where."""
+    ask of a person (`ask`) is one still: that is what the write is, not where."""
     stored = hold_provenance(hold).get("place")
     if not stored:
         return None
@@ -2754,21 +2742,6 @@ def send(c, who, hold_id, nonce, prepared=None, table=None, check=None, auth=Non
 
             # The reviewer reads what was sent: each page it names only as they may read it (a thread post or edit).
             result = {**result, "refs": readable_page_refs(c, auth, who, result["refs"])}
-        if hold["operation"] == "chat_question":
-            from . import task_privacy
-
-            # A direct-chat ❓ creates a private DM message + task of the bot and recipient; never leak them (or abort
-            # Send anyway in require_payload) when the rule reviewer cannot read that private task or message.
-            principal = task_privacy.actor(who)
-            tid = result.get("task_id") or (
-                result["question"].get("task_id") if isinstance(result.get("question"), dict) else None
-            )
-            task_ok = not tid or task_privacy.readable(c, principal, {tid}, who=who)
-            msg_ok = not (result.get("conversation_id") and result.get("id")) or task_privacy.message_readable(
-                c, principal, result
-            )
-            if not (task_ok and msg_ok):
-                result = {"sent": True}
     return {"hold": view_hold(c, who, _hold(c, hold_id), "reviewer", auth=auth), "result": result}
 
 
@@ -3043,7 +3016,7 @@ def _replay_letter(c, bot, hold, replay, prepared, gate=None):
     return {"approved": True}
 
 
-THREAD_REPLAY = ("kind", "refs", "parent_message_id", "via", "origin", "attachments", "in_reply_to", "start", "ask")
+THREAD_REPLAY = ("kind", "refs", "parent_message_id", "via", "origin", "attachments", "in_reply_to", "start")
 
 
 def _audience_people(c, audience, group_id):

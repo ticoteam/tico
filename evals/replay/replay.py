@@ -30,7 +30,7 @@ import score  # (the Agent Ops scorers)
 # A task is finished in one of these. A replayed task has also settled when its turn is a person's (the bot asked
 # someone and stopped), once its bot is not running.
 SETTLED = ("done", "closed")
-# What a person answers through an ask: an OK (a bot's, or the stage's own). A bot's question is a ❓ message instead.
+# What a person answers through an ask: an OK (a bot's, or the stage's own). A bot's question is a comment instead.
 ASKS = ("ok",)
 # Lower is better for each; minutes are reported but too noisy to decide a verdict.
 NUMBERS = ("person_steps", "jargon", "duplicates", "sent_elsewhere", "runs")
@@ -92,8 +92,9 @@ def _person(actor):
 def questions(detail, bot):
     """What waits on a person on one task, in the task's order: each OK of its stage that a person answers (the bot's
     asks and the stage's own OKs), read from the task's `to_leave` (docs/dev/pipelines-v3.md: requirements and asks),
-    then each ❓ message still open (refs.question {id, to}: the message's text is the question, the person's reply in
-    the task's chat answers it). A cleared ❓ leaves no mark on its message, so only open ones are seen."""
+    then each question still open: a comment that asks a person (`refs.asks`, Tico's own) or a bot's comment addressed
+    to one (`recipient_id`, its first @mention), open until that person writes on the task after it. Its text is the
+    question, and the person's Reply to it answers it."""
     task = detail.get("task") or {}
     # An answered ask names who answered it; an open one, who it waits on.
     who = lambda r: r.get("who") or (r.get("answer") or {}).get("by")
@@ -109,20 +110,23 @@ def questions(detail, bot):
         for r in task.get("to_leave") or []
         if r.get("kind") in ASKS and _person(who(r))
     ]
-    for m in sorted((detail.get("messages") or []) + (detail.get("comments") or []), key=lambda m: m["created_at"]):
+    said = sorted((detail.get("messages") or []) + (detail.get("comments") or []), key=lambda m: m["created_at"])
+    for i, m in enumerate(said):
         refs = m.get("refs")
         refs = json.loads(refs) if isinstance(refs, str) and refs else refs
-        mark = (refs or {}).get("question") if isinstance(refs, dict) else None
-        if mark and _person(mark.get("to")) and not m.get("deleted_at"):
+        asks = (refs or {}).get("asks") if isinstance(refs, dict) else None
+        if not asks and str(m.get("sender_id") or "").startswith("bot:"):
+            asks = m.get("recipient_id")
+        if _person(asks) and not m.get("deleted_at"):
             found.append(
                 {
-                    "id": mark.get("id"),
+                    "id": m.get("id"),
                     "task": task.get("id"),
-                    "to": mark["to"],
+                    "to": asks,
                     "kind": "question",
                     "text": m.get("body") or "",
                     "by_bot": m.get("sender_id") == "bot:" + bot,
-                    "open": True,
+                    "open": not any(later.get("sender_id") == asks for later in said[i + 1 :]),
                 }
             )
     return found

@@ -655,7 +655,7 @@ class Mailbox:
         with self.lock:
             facts = self.sessions.get(account_id)
             ask = facts.ask if facts is not None and facts.state == "needs_you" else None
-        if c is not None and ask and not open_ask(c, requirement_id=ask):
+        if c is not None and ask and not open_ask(c, ask):
             self.clear_needs_you(account_id, ask)  # answered (Done), withdrawn, or its task moved on
         held = self.holder(account_id)
         with self.lock:
@@ -810,38 +810,38 @@ def session_view(account_id: str, c: sqlite3.Connection | None = None) -> Sessio
     return MAILBOX.view(account_id, c)
 
 
-# An ask still waiting: not withdrawn, on its task's current visit, with no standing answer (backend/task_privacy.py
-# _ASKERS reads the same). Asks made before ❓ marks; a browser ask now is a ❓ (`_OPEN_MARK`).
+# An ask made before browser asks were @mentions, still waiting: not withdrawn, on its task's current visit, with no
+# standing answer (backend/task_privacy.py _ASKERS reads the same).
 _OPEN_ASK = (
     "SELECT 1 FROM requirements r JOIN visits v ON v.id=r.visit_id "
     "WHERE r.withdrawn_at IS NULL AND v.left_at IS NULL AND NOT EXISTS (SELECT 1 FROM answers a "
     "WHERE a.requirement_id=r.id AND a.visit_id=v.id AND a.undone_at IS NULL AND a.answer NOT IN ('give','again'))"
 )
-# An open ❓ whose message shows a browser (refs.shows).
-_OPEN_MARK = (
-    "SELECT 1 FROM question_marks q JOIN messages m ON m.id=q.message_id WHERE q.cleared_at IS NULL "
-    "AND q.person_id=? AND EXISTS (SELECT 1 FROM json_each(m.refs, '$.shows') s WHERE s.value=?) LIMIT 1"
-)
-# What a browser ❓ says after the bot's own line.
+# What a browser ask says after the bot's own line.
 BROWSER_HELP = "Open the browser below, finish there, then reply Done."
 
 
-def open_ask(
-    c: sqlite3.Connection, show: str | None = None, *, person: str | None = None, requirement_id: str | None = None
-) -> bool:
-    """Whether a "needs you" ask is still open: the one named by `requirement_id` (a ❓'s `qmark:<id>`, or an older
-    ask's requirement), or any that shows `show` (`browser:<tool>/<account>`) and is addressed to `person`."""
-    if requirement_id is not None:
-        from . import question_marks
+def open_ask(c: sqlite3.Connection, ask: str) -> bool:
+    """Whether a "needs you" ask is still open: the bot's comment that @mentions the person (person_asks.open_mention:
+    until they post in its chat), or an older ask's requirement."""
+    from . import person_asks
 
-        mark = question_marks.mark_id(requirement_id)
-        if mark:
-            found = question_marks.get(c, mark)
-            return bool(found) and not found.get("cleared_at")
-        return c.execute(_OPEN_ASK + " AND r.id=? LIMIT 1", (requirement_id,)).fetchone() is not None
-    if not show or not person:
-        return False
-    if c.execute(_OPEN_MARK, (person, show)).fetchone():
+    if person_asks.open_mention(c, ask):
+        return True
+    return c.execute(_OPEN_ASK + " AND r.id=? LIMIT 1", (ask,)).fetchone() is not None
+
+
+def asks_person(c: sqlite3.Connection, show: str, person: str) -> bool:
+    """Whether an open "needs you" ask that shows `show` (`browser:<tool>/<account>`) waits on `person`: the bot's
+    comment that @mentions them (`open_ask`), or an older ask's requirement."""
+    from . import person_asks
+
+    asked = c.execute(
+        "SELECT id FROM messages WHERE json_extract(refs, '$.asks')=? AND deleted_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM json_each(refs, '$.shows') s WHERE s.value=?)",
+        (person, show),
+    )
+    if any(person_asks.open_mention(c, str(r[0])) for r in asked):
         return True
     return (
         c.execute(
@@ -1375,8 +1375,8 @@ async def _run_command(
 @router.post("/api/v2/browser/needs-you")
 def browser_needs_you(request: Request, body: BrowserNeedsYou, deps: Injected) -> Any:
     """A bot stuck on a website's text code, captcha or new-device check asks a person, on its task, to take over the
-    browser: a ❓ on its message (backend/question_marks.py) that shows the live view (`browser:<tool>/<account>`,
-    the message's refs.shows); their reply ("Done") clears it."""
+    browser: its comment that @mentions them (person_asks.mention) and shows the live view (`browser:<tool>/<account>`,
+    the comment's refs.shows); their reply ("Done") ends it. `requirement_id` is the comment's id."""
     store, auth, mutate = deps.store, deps.auth, deps.mutate
     who = request.state.identity
     if who.role != "bot" or not who.attempt_id or who.agent:
@@ -1406,23 +1406,22 @@ def browser_needs_you(request: Request, body: BrowserNeedsYou, deps: Injected) -
                 "Nobody who can read this task can take over the browser; ask an admin to assign a person to help.",
                 409,
             )
-        from . import question_marks
+        from . import person_asks
 
-        # The bot's own line, checked as any ❓'s words are; the rest of the message is Tico's.
+        # The bot's own line, checked as any question's words are; the rest of the comment is Tico's.
         plain = H.plain_ask_refusal(body.line)
         if plain:
             H.refuse(c, who.actor, "lint", plain)
-        marked = question_marks.ask(
+        said = person_asks.mention(
             c,
             who.actor,
             task["id"],
             person,
             f"{body.line.strip()}\n\n{BROWSER_HELP}",
-            checked=False,
             let_in=False,  # who holds the browser is not let into a private task they may not read
             refs={"shows": [f"browser:{picked['tool_id']}/{picked['account_id']}"]},
         )
-        wait = question_marks.wait_id(marked)
+        wait = str(said["id"])
         facts = MAILBOX.facts(str(picked["account_id"]))
         MAILBOX.needs_you(str(picked["account_id"]), wait, who_of(c, who.actor))
         wt.log(c, picked, who, "needs_you", page_of(facts.url), facts.where or "central")

@@ -4,6 +4,7 @@ and person, in Tasks and Decide, closed by itself once resolved. An out-of-date 
 import pytest
 
 from backend import goal_asks as GA
+from backend import person_asks
 from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
 from backend.tests.helpers.goal_cards import filed_earlier
@@ -41,8 +42,6 @@ def test_a_stale_kpi_is_listed_on_the_goals_page_and_files_no_task(api):
 
 def filed_by_an_older_release(api, kind, ref):
     """An ask of `kind` as an older release filed it: the Strategy Owner's task with its question to Ana."""
-    from backend import person_asks
-
     with api.app.state.store.transaction() as c:
         made = person_asks.ask(
             c,
@@ -80,7 +79,8 @@ def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_o
     goal_manager(api)
     post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
     task = filed_by_an_older_release(api, kind, ref)
-    assert task in needs_tasks(api, "ana-test")
+    with api.app.state.store.read() as c:
+        assert person_asks.open_on_task(c, task), "its question waits on Ana"
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bots SET state=? WHERE id=?", (state, MANAGER.removeprefix("bot:")))
     out = sync(api)
@@ -88,27 +88,7 @@ def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_o
     with api.app.state.store.read() as c:
         assert H.task(c, task)["status"] == "closed"
         assert not c.execute("SELECT 1 FROM goal_asks WHERE task_id=?", (task,)).fetchone()
-        assert not c.execute("SELECT 1 FROM question_marks WHERE task_id=? AND cleared_at IS NULL", (task,)).fetchone()
         assert "nothing is waiting on you here any more" in close_note(c, task)
-    assert task not in needs_tasks(api, "ana-test")
-
-
-@pytest.mark.parametrize(("kind", "ref"), [("kpi_stale", GA.KPIS_REF), ("why", GA.WHY_REF)])
-def test_a_retired_asks_question_leaves_needs_you_at_upgrade_with_the_goal_asks_job_off(api, kind, ref):
-    """Migration 20261204183113_retire_goal_nag_questions: an older release's stale-KPI or Why ask is not listed as an
-    ordinary question in its person's Needs you, though no pass has closed its task yet."""
-    import importlib
-
-    migration = importlib.import_module("backend.migrations.20261204183113_retire_goal_nag_questions")
-    goal_manager(api)
-    task = filed_by_an_older_release(api, kind, ref)
-    assert task in needs_tasks(api, "ana-test")
-    with api.app.state.store.transaction() as c:
-        migration.up(c)
-        migration.up(c)
-        assert H.task(c, task)["status"] == "open"
-        reasons = c.execute("SELECT cleared_reason FROM question_marks WHERE task_id=?", (task,)).fetchall()
-        assert [r[0] for r in reasons] == ["retired"]
     assert task not in needs_tasks(api, "ana-test")
 
 

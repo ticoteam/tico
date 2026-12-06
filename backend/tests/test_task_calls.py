@@ -2,14 +2,13 @@
 life looks like through them: made by `H.task_create`, worked with `H.task_done`, `task_move`, `task_close`,
 `task_reassign`, `task_ask`, `task_answer`, `task_snooze`, edited with `H.task_update`, deleted and restored.
 
-A bot's question to a person is a message marked ❓ (backend/question_marks.py); what a task waits on is an OK. A bot's
-OK shows what it approves (`shows`), a person's need not."""
+A bot's question to a person is a comment that @mentions them (backend/person_asks.py); what a task waits on is an OK. A
+bot's OK shows what it approves (`shows`), a person's need not."""
 
 import json
 
 import pytest
 
-from backend import question_marks as Q
 from backend import task_delete
 from backend import task_engine as E
 from backend import task_reads
@@ -175,17 +174,12 @@ def test_a_bot_asks_a_person_for_an_ok_who_answers_and_the_bot_is_woken_with_the
 
 
 def test_a_bots_open_ask_counts_as_waiting_on_a_person_until_it_is_answered(c):
-    """An OK it asked counts until the person answers it, and a ❓ it marked until the person replies."""
+    """An OK it asked counts until the person answers it."""
     row = _new(c)
     before = H.status_counts(c, BUILDER)
     asked = _ok(c, row["id"])
     assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
     H.task_answer(c, ANA, row["id"], asked["requirement_id"], "ok")
-    assert H.status_counts(c, BUILDER) == before
-    mark = Q.ask(c, BUILDER, row["id"], ANA, "Ship it on Monday or Friday?")
-    assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
-    with Q.answering(mark["id"]):  # her answer to the ❓ by name
-        H.task_comment(c, ANA, row["id"], "Friday.")
     assert H.status_counts(c, BUILDER) == before
 
 
@@ -758,7 +752,7 @@ def test_an_answer_the_assistant_gives_for_a_person_says_so_on_the_task(c):
 def test_an_ask_on_a_private_task_makes_nobody_a_reader_and_says_how_to_share_it(c):
     """Not even the bot that owns a private task no person is on brings a person in by asking them: the ask (a
     question or an OK) is refused with the fix, and nothing is written. Once they are added under Who can see, the same
-    question goes, as a ❓."""
+    OK goes."""
     row = _new(c, by=HELPER, owner=BUILDER, private=True)
     for ask in (
         lambda: H.task_ask(c, BUILDER, row["id"], BEN, "Which vendor?", seen_version=_version(c, row["id"])),
@@ -784,14 +778,19 @@ def test_an_ask_on_a_private_task_makes_nobody_a_reader_and_says_how_to_share_it
     with _refused("private"):
         H.task_give(c, BUILDER, row["id"], asked["requirement_id"], BEN)
     H.set_task_readers(c, BUILDER, row["id"], add=[BEN])
-    assert Q.ask(c, BUILDER, row["id"], BEN, "Which vendor?")["person_id"] == BEN
+    assert _ok(c, row["id"], BEN, "OK the vendor?")["requirement_id"]
 
 
 def test_a_bot_asks_only_a_person_in_its_reach_or_who_handed_it_the_task(c, monkeypatch):
-    """By default a bot reaches its manager, its reports, its peers and its team (reach.py, mode nearby). An ask or a ❓
-    is a write to a person like a message is, so one outside that reach is refused and nothing is asked; the person who
+    """By default a bot reaches its manager, its reports, its peers and its team (reach.py, mode nearby). An ask or a
+    comment that @mentions a person is a write to them like a message is, so one outside that reach is refused and nothing is asked; the person who
     handed the bot the task may always be asked about it."""
     from backend import reach
+    from backend.auth import Identity
+
+    def question(person):  # the bot's own comment asking them, checked as the comments route checks it
+        who = Identity(BUILDER, "bot", agent="test")
+        return H.task_comment(c, BUILDER, row["id"], f"@{H.actor_id(person)} Which vendor do we keep?", reach=who)
 
     monkeypatch.setenv("TICO_REACH_DEFAULT", "nearby")  # conftest starts tests open
     row = _new(c, by=BEN, owner=BUILDER)
@@ -799,11 +798,11 @@ def test_a_bot_asks_only_a_person_in_its_reach_or_who_handed_it_the_task(c, monk
         H.task_ask(c, BUILDER, row["id"], "human:cara", "Which vendor do we keep?", seen_version=_version(c, row["id"]))
     assert refused.value.code == "reach_closed"
     with pytest.raises(reach.Refused) as refused:
-        Q.ask(c, BUILDER, row["id"], "human:cara", "Which vendor do we keep?")
+        question("human:cara")
     assert refused.value.code == "reach_closed"
     assert len(H.task_view(c, row["id"], BEN)["to_leave"]) == 1  # only the owner's own done
-    assert Q.on_task(c, row["id"]) == []
-    assert Q.ask(c, BUILDER, row["id"], BEN, "Which vendor do we keep?")["person_id"] == BEN
+    assert not c.execute("SELECT 1 FROM messages WHERE body LIKE '@cara %'").fetchone()
+    assert question(BEN)["body"].startswith("@ben ")
 
 
 def test_a_refused_write_on_a_private_task_is_recorded_without_its_words(c):

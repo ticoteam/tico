@@ -164,42 +164,6 @@ def test_threads_message_sql_quotes_inner_conversations_and_bot_readable_sql_han
         assert "r.audience='personal'" in bot_sql
 
 
-def test_needs_still_shown_rejects_deleted_or_taken_back_question_mark(api):
-    """Held Needs-you cache pages reject deleted messages AND cleared/withdrawn question_marks."""
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO conversations(id, kind, audience, created_at, updated_at) "
-            "VALUES ('conv-q', 'chat', 'company', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
-        )
-        c.execute(
-            "INSERT INTO messages(id, conversation_id, sender_id, body, seq, created_at) "
-            "VALUES ('msg-q-live', 'conv-q', 'bot:ops', 'Still readable message', 1, '2026-01-01T00:00:00Z')"
-        )
-        c.execute(
-            "INSERT INTO question_marks(id, message_id, conversation_id, room_id, bot_id, person_id, line, created_at, cleared_at, cleared_reason) "
-            "VALUES ('qm-cleared', 'msg-q-live', 'conv-q', 'conv-q', 'bot:ops', 'human:ana', 'Line', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'taken_back')"
-        )
-    with api.app.state.store.read() as c:
-        who = hub_auth.Identity("human:ana", "owner")
-        missing_msg = {
-            "kind": "question",
-            "id": "q-1",
-            "message_id": "msg-does-not-exist",
-            "conversation_id": "conv-q",
-            "detail": "Secret question body",
-            "choices": ["Yes", "No"],
-        }
-        assert views_needs.needs_still_shown(c, api.app.state.auth, who, [missing_msg]) is False
-        taken_back = {
-            "kind": "question",
-            "id": "q-2",
-            "mark_id": "qm-cleared",
-            "message_id": "msg-q-live",
-            "conversation_id": "conv-q",
-        }
-        assert views_needs.needs_still_shown(c, api.app.state.auth, who, [taken_back]) is False
-
-
 def test_trashed_visible_handles_real_task_delete_snapshot_and_unreadable_bot(api):
     """SSE _trashed_visible reads task_delete's nested rows.tasks[0] snapshot (including assignee_id) and bot read rules."""
     rev = get(api, "bots/ops/access")["revision"]

@@ -64,14 +64,14 @@ tag_of = HM.tag_of
 PAGE_LEFT_OUT = {"invariant", "queue_refused", "runner_route_latency"}
 FIX_PAGE = (
     "Agent Ops: open the check on Settings > Health for the detail, fix the cause it names, and the check clears on the "
-    "next run. A fix only a person can make: one ❓ on this task to the person who can make it, with the link to the "
-    "check or the page where they fix it."
+    "next run. A fix only a person can make: one comment on this task that @mentions the person who can make it, with "
+    "the link to the check or the page where they fix it."
 )
 FIX_RUN = "Agent Ops: nothing to do by hand; the check clears when the next run no longer finds it."
 # A production check whose fix is a person's, not the next run's: what Agent Ops does instead of FIX_RUN.
 FIX_PERSON = {
-    "worker_died": "Agent Ops: only a restart of the server starts the worker again, and the check clears then. One ❓ on "
-    "this task to the person who runs the server, naming the worker and the time.",
+    "worker_died": "Agent Ops: only a restart of the server starts the worker again, and the check clears then. One comment "
+    "on this task that @mentions the person who runs the server, naming the worker and the time.",
 }
 
 

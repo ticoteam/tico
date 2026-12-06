@@ -255,7 +255,11 @@ def _record(c: Any, message: Any, conv: Any) -> dict[str, Any]:
     warnings: list[dict[str, Any]]
     in_audience: list[tuple[str, str]]
     warnings, in_audience = [], []
-    found = T.mentions(c, thread, message.get("body") or "", author=author, refused=warnings) if named else []
+    asked = T.asked_of(refs, author)
+    if asked is not None:
+        found = asked
+    else:
+        found = T.mentions(c, thread, message.get("body") or "", author=author, refused=warnings) if named else []
     if not refs.get("no_mentions"):
         found = T.with_reply_mention(c, thread, author, message.get("in_reply_to"), found)
     now = T._now()  # pyright: ignore[reportPrivateUsage]
@@ -342,6 +346,15 @@ def reply_mention(c: Any, thread: Any, author: Any, in_reply_to: Any):
         return None
     replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     return replied if replied and replied != author else None
+
+
+def asked_of(refs: Any, author: Any) -> list[tuple[str, str]] | None:
+    """The one person a server-written ask mentions (`refs.asks`, person_asks.mention), exactly: whoever else its words
+    would name by alias is no reader of it. None when the message asks no one, so its words are read as any are."""
+    asked = refs.get("asks") if isinstance(refs, dict) else None
+    if not isinstance(asked, str) or not asked:
+        return None
+    return [] if asked == author else [(asked, "mention")]
 
 
 def with_reply_mention(c: Any, thread: Any, author: Any, in_reply_to: Any, found: Any):
@@ -515,13 +528,12 @@ def _named_recipient(c: Any, v: Any, thread: Any, actor: Any, to_actor: Any):
     return target
 
 
-def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None, asker: Any = None) -> None:
+def _require_agent_write(c: Any, v: Any, actor: Any, target: Any, in_reply_to: Any = None) -> None:
     """A person's post `to` an agent is a request to it: Write on it, as any message to an agent needs
-    (recipients.require_recipient), with the same 403. Solicited ones go: a Reply to that agent's own message (the
-    reply-back), and the answer to its ❓ (`asker`, the card's agent). A DM's own agent, inferred rather than named, is
-    not checked here."""
+    (recipients.require_recipient), with the same 403. A solicited one goes: a Reply to that agent's own message (the
+    reply-back). A DM's own agent, inferred rather than named, is not checked here."""
     T = _T()
-    if v is None or not str(actor).startswith("human:") or not str(target).startswith("bot:") or target == asker:
+    if v is None or not str(actor).startswith("human:") or not str(target).startswith("bot:"):
         return
     if in_reply_to and cast(dict[str, Any], H.message(c, in_reply_to) or {}).get("sender_id") == target:
         return
@@ -678,6 +690,13 @@ def plan(
     replied = T._replied_author(c, root, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     if replied:
         wanted.setdefault(replied, "reply")
+    if not system and str(author).startswith("human:"):
+        from . import person_asks
+
+        # A person's post where a bot asked them (person_asks.mention) answers it, as a Reply to it would: a plain
+        # "Done" from the Inbox reaches the bot that asked.
+        for bot in person_asks.asking_bots(c, thread["id"], author, exclude):
+            wanted.setdefault(bot, "reply")
     # A task's comments are a log (decision 1): its followers are reached by nothing, only whom a comment addresses.
     if not system and not on_task:
         for actor, notify, reason in T._follower_rows(c, thread["id"]):  # pyright: ignore[reportPrivateUsage]
@@ -762,27 +781,6 @@ def deliver(
         exclude=message["id"],
         people_notified=bool(refs.get("send_people")),
     )
-    if T._cause(author) == "human" and not system:  # pyright: ignore[reportPrivateUsage]
-        # Whatever clears an agent's ❓ reaches it (question_marks.replied), plain comment or not, on a task's thread or
-        # in a shared chat: the same marks the write cleared (by this message), so no asker is left waiting on an
-        # answer it never got.
-        from . import question_marks
-
-        # Each by the message's way, as `plan` builds an addressed bot's entry: a Defer keeps its deadline. An asker the
-        # message already addresses (its primary, a mention, a DM's member) keeps that entry; one only following it (a
-        # live follower under a Defer, a digest) is addressed instead, so its answer is carried, not left to a digest.
-        due = T.plan_defer_for(root, defer_for) if way == "defer" else None
-        mode = "queue" if due == "never" else way or "steer"
-        at = {r["actor"]: i for i, r in enumerate(reached)}
-        for bot in question_marks.cleared_askers(c, message["id"]):
-            if bot == primary or not bot.startswith("bot:"):
-                continue
-            answer = {"actor": bot, "reason": "reply", "mode": mode, "defer_for": due if mode == "defer" else None}
-            if bot not in at:
-                at[bot] = len(reached)
-                reached.append(answer)
-            elif reached[at[bot]]["reason"] in ("follower", "digest"):
-                reached[at[bot]] = answer
     seq = (message.get("seq") or 1) - 1
     out: list[dict[str, Any]] = []
     entry = next((r for r in reached if r["actor"] == primary), None) if primary else None
@@ -1279,7 +1277,7 @@ def carrier_current(c: Any, carrier: Any, bot: Any) -> bool:
 
 def source_readable(c: Any, thread: Any, message: Any, bot: Any) -> bool:
     """Whether `bot` may receive `message` written in `thread`: it is in the thread's audience and reads the message (the
-    check a carrier needs, `_carrier`; question_marks.replied clears only the ❓ of an agent that passes it)."""
+    check a carrier needs, `_carrier`)."""
     T = _T()
     if thread is None or not T.audience_has(c, thread, bot):
         return False

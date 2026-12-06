@@ -101,12 +101,12 @@ def choose(question, text):
 
 def answer(server, token, me, tid, now, text):
     """The simulated person answers the oldest open ask to them the way a person does in the app: through the ask's
-    answer or a reply to a ❓, or a task filed for them by saying it is done. False when nothing waits on them."""
+    answer or a Reply to a question, or a task filed for them by saying it is done. False when nothing waits on them."""
     mine = [q for q in now["open_questions"] if q["to"] == me]
     if mine:
         q = mine[0]
-        if q["kind"] == "question":  # a ❓: the person's reply in the task's chat clears it
-            ok(server, "POST", f"tasks/{q['task']}/comments", {"text": text}, token)
+        if q["kind"] == "question":  # a question: the person's Reply to its comment answers it
+            ok(server, "POST", f"tasks/{q['task']}/comments", {"text": text, "in_reply_to": q["id"]}, token)
             return True
         version = ok(server, "GET", f"tasks/{q['task']}", token=token)["task"]["version"]
         ok(server, "POST", f"tasks/{q['task']}/asks/{q['id']}/answer", {**choose(q, text), "version": version}, token)

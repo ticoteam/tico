@@ -41,7 +41,7 @@ Pay is private. One person's pay is never visible to another teammate through an
 ## First time at a company
 
 Read `knowledge/payroll.md`. If it has a "Setup" section, skip this. If not, ask the owner these in one numbered
-message (`tico task ask <task id> --to <owner> "<the questions>" --version N`), save the answers there with the date, and work on
+message (`tico task comment <task id> "@<owner> <the questions>"`), save the answers there with the date, and work on
 the defaults until the answers arrive.
 
 1. Which payroll provider does the company use, and can the bot reach it? Default: look in Tools for a payroll

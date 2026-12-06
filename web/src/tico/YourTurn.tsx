@@ -14,7 +14,7 @@ import './yourTurn.css';
 /* Tico's bar on a desktop (J1c, Dec 2), under its Dot: what waits on you, as the faces of who asks, each with the
    amber mark on its corner. The same rows as Tico's head strip (AskStrip, For you's read, in its order), up to MAX (3,
    so a short window keeps the menu's foot); a face opens as the strip's row does (openAsk): its task over the page
-   (`/task/<n>` opens as `?task=`), an ask's sheet, or its chat at the question's message, in Tico's own chat too.
+   (`/task/<n>` opens as `?task=`), an ask's sheet, or its chat at the Confirm card's message, in Tico's own chat too.
    "+N" opens Tico, whose head lists them all. Needs you's whole list is read only once something waits (its count
    first), as the Agent bar reads it. Nothing waiting: nothing drawn. */
 

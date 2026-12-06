@@ -367,9 +367,9 @@ export const dreamAnswer = defineAction({
     slug,
     task: dreamTask,
     text: z.string().check(z.minLength(1), z.maxLength(8000)),
-    ask: z.optional(z.string().check(z.maxLength(100), z.describe("the dream's ❓ the answers are to (qmark:<id>)"))),
+    reply_to: z.optional(z.string().check(z.maxLength(100), z.describe("the dream's question the answers reply to (its message id)"))),
   }),
-  run: (_ctx, { slug, task, text, ask }) => said("Couldn't send the answers", () => answerDream(slug, task, text, ask)),
+  run: (_ctx, { slug, task, text, reply_to }) => said("Couldn't send the answers", () => answerDream(slug, task, text, reply_to)),
   did: () => 'Sent the answers',
   target: ({ slug }) => onDream(slug),
 });

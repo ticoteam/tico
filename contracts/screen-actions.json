@@ -121,10 +121,10 @@
             "minLength": 1,
             "maxLength": 8000
           },
-          "ask": {
+          "reply_to": {
             "type": "string",
             "maxLength": 100,
-            "description": "the dream's ❓ the answers are to (qmark:<id>)"
+            "description": "the dream's question the answers reply to (its message id)"
           }
         },
         "required": [

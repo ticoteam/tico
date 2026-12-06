@@ -125,7 +125,7 @@ that mixes those with others; a bot working, a stopped bot and someone else's tu
 [Whose turn it is](tasks.md#whose-turn-it-is).
 
 **How do I answer a bot's question?**
-A bot's question is a ❓ on its message, in the task's chat or in a direct chat. Reply there, and your reply is the answer.
+A bot's question is a comment that @mentions you; it is in your Inbox. Reply to it, and your reply is the answer.
 An OK waits in **Tasks › You** with its buttons, **Approve** or **Send back**. Flow (its mark, two play shapes; on a phone,
 the Flow tab) steps through them. See [Asks and OKs](tasks.md#asks-and-oks).
 
@@ -203,8 +203,8 @@ report's latest update with when it was posted (the ones it may read, clipped), 
 gives one count-only line per bot report to steer by: its latest goal signal, its runs and how many changed nothing,
 and its open tasks linked to no goal.
 
-**The update turn.** Each request is one short turn: clean up a few of the bot's own stale tasks and old ❓ (close,
-snooze or answer; never a new ❓), check in on each of its goals with a signal, move at most one task to the top or
+**The update turn.** Each request is one short turn: clean up a few of the bot's own stale tasks (close,
+snooze or answer; never a new question), check in on each of its goals with a signal, move at most one task to the top or
 file at most one, then post. It writes its own update from its work and its reports'. Its card does not list the
 updates it was written from; `tico update show` lists them as `inputs`, and you see only the ones you may read.
 **Redo** of a past day can include the managers above (`tico update redo --bot X --with-managers`).

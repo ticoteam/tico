@@ -4,7 +4,7 @@ Other threads, people's own posts and bot recipients are unchanged. Fictional pe
 owner).
 """
 
-from backend import question_marks, threads, waiting_on
+from backend import person_asks, threads
 from backend.store import H
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend.tests.helpers.task_news_delivery import budget_thread, delivery, rows, unread_for
@@ -77,17 +77,17 @@ def test_an_old_bot_delivery_in_a_task_thread_no_longer_counts_as_unread(api):
     assert unread_for(api, "human:ana", thread_id) == before
 
 
-def test_a_bots_ask_for_a_person_who_stopped_following_still_needs_them(api):
+def test_a_bots_ask_for_a_person_who_stopped_following_still_reaches_them(api):
     with api.app.state.store.transaction() as c:  # Ben's task for ops; he stops following its thread
         parent = H.task_create(c, "human:ben", "Budget review", "Details.", "bot:ops", lint=False)
         c.execute(
             "UPDATE thread_followers SET following=0 WHERE thread_id=? AND actor='human:ben'",
             (parent["conversation_id"],),
         )
-        asked = question_marks.ask(
+        asked = person_asks.mention(
             c, "bot:ops", parent["id"], "human:ben", "Is the total final? If yes, I'll send it to the board."
         )
-        # The ❓ is on his task, so it reaches him through Needs you, not the thread.
-        assert [(n["kind"], n["task_id"], n["id"]) for n in waiting_on.needs(c, "human:ben")] == [
-            ("question", parent["id"], question_marks.wait_id(asked))
-        ]
+    # The question @mentions him, so it reaches him in the thread whether or not he follows it.
+    row = delivery(api, asked["id"], "human:ben")
+    assert row is not None and row["reason"] == "mention" and row["state"] == "pending"
+    assert unread_for(api, "human:ben", parent["conversation_id"]) >= 1

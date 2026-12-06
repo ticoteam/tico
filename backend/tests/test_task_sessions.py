@@ -148,10 +148,10 @@ def test_the_sessions_list_names_an_agent_by_its_mentions_not_deleted_and_by_a_r
 
 def test_the_sessions_list_names_an_agent_with_a_waiting_job_and_dates_it_by_what_its_view_shows(api):
     row = ticket(api)
-    [mark] = asks(api, row["id"], "bot:finance")
-    answer = comment(api, row["id"], "Use the Chase feed.", ask=mark)["comment"]
+    [asked] = asks(api, row["id"], "bot:finance")
+    answer = comment(api, row["id"], "Use the Chase feed.", in_reply_to=asked)["comment"]
     assert jobs(api, "finance") == [answer["id"]]
-    assert "bot:finance" in sessions(api, row["id"]), "the asker the pinned answer woke, before its run is claimed"
+    assert "bot:finance" in sessions(api, row["id"]), "the asker the reply woke, before its run is claimed"
     # An agent's reply to another agent reaches it at its next turn (reason reply): not in that agent's session view,
     # so it dates nothing there.
     with api.app.state.store.transaction() as c:
@@ -297,31 +297,25 @@ def test_two_agents_answering_each_other_wake_each_other_at_most_once(api):
 
 
 def asks(api, tid, *bots, person="human:ana"):
-    from backend import question_marks
+    """Each bot's question to the person: its comment that @mentions them (backend/person_asks.py `mention`)."""
+    from backend import person_asks
 
     with api.app.state.store.transaction() as c:
-        marks = [question_marks.ask(c, bot, tid, person, f"{bot}: which bank feed should I use?")["id"] for bot in bots]
+        said = [person_asks.mention(c, bot, tid, person, f"{bot}: which bank feed should I use?")["id"] for bot in bots]
     settle(api)
-    return marks
+    return said
 
 
-def open_asks(api, tid):
-    return {
-        r["bot_id"] for r in rows(api, "SELECT bot_id FROM question_marks WHERE task_id=? AND cleared_at IS NULL", tid)
-    }
-
-
-def test_the_pinned_answer_settles_its_ask_and_wakes_its_asker(api):
+def test_a_reply_to_one_agents_question_wakes_that_agent_alone(api):
     row = ticket(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
-    sent = comment(api, row["id"], "Use the Chase feed.", ask=mark)["comment"]
-    assert open_asks(api, row["id"]) == {"bot:finance"}, "exactly that ask is settled"
+    asked, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    sent = comment(api, row["id"], "Use the Chase feed.", in_reply_to=asked)["comment"]
     assert jobs(api, "ops") == [sent["id"]] and jobs(api, "finance") == []
 
 
-def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_does(api):
-    """tico_task_comment (what `tico task comment` runs) sends `reply_to` as in_reply_to, `to` and `ask` in the one
-    comment write: each reaches its agent, and a ❓ answered by name is answered once."""
+def test_the_mcp_tool_replies_and_writes_to_a_session_as_the_api_does(api):
+    """tico_task_comment (what `tico task comment` runs) sends `reply_to` as in_reply_to and `to` in the one comment
+    write: each reaches its agent, and a reply to one agent's question reaches that agent alone."""
     from backend.tests.helpers.mcp import call
 
     row = ticket(api)
@@ -332,23 +326,19 @@ def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_
     is_error, sent = call(api, "tico_task_comment", {"id": row["id"], "text": "Use August.", "to": "ops"})
     assert not is_error and sent["comment"]["session_agent_id"] == "bot:ops" and jobs(api, "ops"), sent
     settle(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
-    answer = {"id": row["id"], "text": "Use the main bank feed.", "ask": "qmark:" + mark}
+    asked, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    answer = {"id": row["id"], "text": "Use the main bank feed.", "reply_to": asked}
     is_error, sent = call(api, "tico_task_comment", answer)
-    assert not is_error and open_asks(api, row["id"]) == {"bot:finance"}, "the other ❓ stays open"
-    assert jobs(api, "ops") == [sent["comment"]["id"]] and jobs(api, "finance") == [], sent
-    is_error, again = call(api, "tico_task_comment", {**answer, "text": "And again."})
-    assert is_error and "answered" in json.dumps(again), again
+    assert not is_error and jobs(api, "ops") == [sent["comment"]["id"]] and jobs(api, "finance") == [], sent
     is_error, blank = call(api, "tico_task_comment", {"id": row["id"], "text": "Use August.", "to": ""})
     assert is_error and "needs a value" in json.dumps(blank), "an empty `to` is refused, not a plain comment"
 
 
-def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
-    """Two ❓s wait on Ana: a comment that names neither (no `ask`, no Reply to one) answers neither."""
+def test_a_plain_comment_reaches_neither_agent_that_asked(api):
+    """Two agents asked Ana: a comment that replies to neither reaches neither."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed for both.")["comment"]
-    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "ops") == [] and jobs(api, "finance") == []
     reached = rows(
         api, "SELECT recipient FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%'", sent["id"]
@@ -357,11 +347,11 @@ def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
 
 
 @pytest.mark.parametrize("way", ["defer", "queue"])
-def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
+def test_a_reply_reaches_its_asker_by_its_way(api, way):
     row = ticket(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    asked, _ = asks(api, row["id"], "bot:ops", "bot:finance")
     more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
-    sent = comment(api, row["id"], "Use the Chase feed.", ask="qmark:" + mark, **more)["comment"]
+    sent = comment(api, row["id"], "Use the Chase feed.", in_reply_to=asked, **more)["comment"]
     reached = rows(
         api,
         "SELECT recipient, mode FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%' ORDER BY recipient",
@@ -370,12 +360,10 @@ def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
     assert reached == [{"recipient": "bot:ops", "mode": way}]
 
 
-def test_a_message_in_one_agents_session_reaches_that_agent_and_answers_no_ask(api):
-    """A session message is how it reaches the agent, not an answer: its ❓ waits for one by name (its card)."""
+def test_a_message_in_one_agents_session_reaches_that_agent_alone(api):
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed.", to="finance")["comment"]
-    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "finance") == [sent["id"]] and jobs(api, "ops") == []
 
 
@@ -468,19 +456,16 @@ def _finish(api, machine, turn, text):
     return rows(api, "SELECT recipient_id FROM messages WHERE sender_id='bot:ops' AND body=?", text)
 
 
-@pytest.mark.parametrize("mid_turn", ["Uploaded the bank export.", "@ana uploaded the bank export.", "ask"])
+@pytest.mark.parametrize("mid_turn", ["Uploaded the bank export.", "@ana uploaded the bank export."])
 def test_a_turn_answers_the_person_who_started_it_unless_its_post_already_reached_someone(api, mid_turn):
     row = ticket(api)
     machine, turn = _turn_for(api, row, "Please reconcile the bank feed.")
-    if mid_turn == "ask":
-        post(api, f"tasks/{row['id']}/questions", {"to": "ana", "text": "Which month first?"}, turn["token"])
-    else:
-        agent_says(api, "bot:ops", row["id"], mid_turn)  # a comment with files, say: the turn may post those
+    agent_says(api, "bot:ops", row["id"], mid_turn)  # a comment with files, say: the turn may post those
     answered = _finish(api, machine, turn, "Reconciled; two items differ.")
     if mid_turn == "Uploaded the bank export.":
         assert answered == [{"recipient_id": "human:ana"}], "a post that reached nobody is no answer"
     else:
-        assert answered == [], "its mention or ❓ already reached ana: the turn does not post twice"
+        assert answered == [], "its mention already reached ana: the turn does not post twice"
 
 
 def test_the_demo_answers_a_session_message_in_that_agents_session(api):
@@ -795,8 +780,7 @@ def test_a_reply_in_a_team_thread_to_an_agent_that_names_it_has_no_warning(api):
 
 
 def test_a_card_answer_to_the_asking_agent_needs_no_write(api):
-    """Finance asked Cara a ❓ in their chat: her card answer goes `to` Finance, as it would without `to`."""
-    from backend import question_marks as Q
+    """Finance asked Cara in their chat: her Reply goes `to` Finance, as it would without `to`."""
     from backend.tests.helpers.api import restrict
 
     with api.app.state.store.transaction() as c:
@@ -804,10 +788,9 @@ def test_a_card_answer_to_the_asking_agent_needs_no_write(api):
             c, "finance", see={"people": ["ana", "cara"]}, read={"people": ["ana", "cara"]}, write={"people": ["ana"]}
         )
         said = H.say(c, "bot:finance", "human:cara", "Which month should I close?")
-        mark = Q.mark(c, "bot:finance", said["id"], "human:cara")
     r = api.post(
         f"/api/v2/threads/{said['conversation_id']}/messages",
-        json={"text": "May.", "to": "bot:finance", "ask": "qmark:" + mark["id"]},
+        json={"text": "May.", "to": "bot:finance", "in_reply_to": said["id"]},
         headers=headers("cara-test"),
     )
     assert r.status_code == 200, r.text

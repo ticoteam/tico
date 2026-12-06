@@ -6,7 +6,6 @@ import json
 import pytest
 
 from backend import bot_task_tabs as T
-from backend import question_marks as Q
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.tasks_board import api, get, headers, post  # noqa: F401 - api is a fixture
@@ -29,7 +28,9 @@ def _shown(c, key, viewer=ANA):
 def test_needs_you_and_waiting_read_the_engine_and_open_holds_the_bots_work(c):
     working = H.task_create(c, ANA, "Draft the plan", "Draft it.", "bot:ops", lint=False)
     asking = H.task_create(c, ANA, "Pick a venue", "Pick one.", "bot:ops", lint=False)
-    Q.ask(c, "bot:ops", asking["id"], ANA, "Lisbon or Porto?")  # the bot's ❓ to Ana
+    version = H.task(c, asking["id"])["version"]
+    shows = X.shown(c, bot="ops")
+    H.task_ask(c, "bot:ops", asking["id"], ANA, "OK Lisbon?", kind="ok", shows=shows, seen_version=version)
     for_ana = H.task_create(c, "bot:ops", "Sign the venue contract", "Sign it.", ANA, lint=False)
     assert _shown(c, "needs") == {asking["id"], for_ana["id"]}
     assert _shown(c, "needs", viewer="human:ben") == set()

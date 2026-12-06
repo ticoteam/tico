@@ -164,10 +164,8 @@ class FakeTico:
                     f"2099-01-01T00:{len(row['runs']):02}:55Z" if handed else "2099-01-01T00:00:01Z",
                 )
             )
-            marked = [m for m in row["messages"] if (m.get("refs") or {}).get("question")]
-            if handed and marked:  # a reply in the chat clears the person's ❓
-                for m in marked:
-                    m["refs"] = {}
+            asked = {m["id"] for m in row["messages"] if (m.get("refs") or {}).get("asks") == "human:owner"}
+            if handed and body.get("in_reply_to") in asked:  # their Reply answers the bot's question
                 row["task"]["turn"] = None
                 self.behave(self, row, "answered")
             elif handed:
@@ -192,9 +190,9 @@ def bot_asks_then_finishes(fake, row, event):
     """Asks the owner on the task, which makes it their turn, then finishes once answered."""
     if event == "assigned":
         row["runs"].append(run_at(1))
-        # The bot's question is its chat message marked ❓ (refs.question), open until the person replies.
+        # The bot's question is a comment that asks the owner (refs.asks), open until they write on the task.
         asked = message("q1", "bot:engineering-manager", "Which repository?", "2099-01-01T00:01:30Z")
-        asked["refs"] = {"question": {"id": "a1", "to": "human:owner"}}
+        asked["refs"] = {"asks": "human:owner"}
         row["messages"].append(asked)
         row["task"]["turn"] = {"state": "person", "who": "human:owner"}
     elif event == "answered":
@@ -255,9 +253,8 @@ def test_replay_scores_candidate_against_original(behave, verdict, monkeypatch, 
     assert f"1 case: {int(verdict == 'win')} wins, {int(verdict == 'regression')} regressions" in text
     assert code == (0 if verdict == "win" else 1)
     if verdict == "win":
-        # The simulated person replied to the bot's ❓ in the task's chat with the case's first answer.
+        # The simulated person replied to the bot's question with the case's first answer.
         assert server.tasks["r1"]["comments"][-1]["body"] == "Use the main repository only."
-        assert not any((m.get("refs") or {}).get("question") for m in server.tasks["r1"]["messages"])
         assert "runs 4→2" in text
     else:
         assert "## Regressions" in text and "no longer done" in text

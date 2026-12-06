@@ -651,20 +651,6 @@ def parser(off=frozenset()):
     s.add_argument("action", nargs="?", default="get", choices=["get", "set", "edit", "pause", "resume", "clear"])
     s.add_argument("objective", nargs="?")
     s.set_defaults(fn="chat goal")
-    s = chat.add_parser("ask", help="ask a person in your direct chat, marked ❓: it needs their reply")
-    s.add_argument("message", help="the question: one line that stands on its own")
-    s.add_argument("--to", required=True, help="the person: their id")
-    s.add_argument(
-        "--choice", dest="choices", action="append", help="a short answer they can tap; up to 3, your pick first"
-    )
-    s.add_argument("--context", help="what they need to decide, under the question")
-    s.add_argument(
-        "--conversation", dest="conversation_id", help="a chat you are both in; your chat with them if left out"
-    )
-    s.set_defaults(fn="chat ask")
-    s = chat.add_parser("take-back", help="take back your open ❓ in a chat: it leaves their Needs you")
-    s.add_argument("question_id")
-    s.set_defaults(fn="chat take-back")
     cli_spec.add(sub, assistant_commands.ASSISTANT)  # tico assistant: clients/commands/assistant.py
     cli_spec.add(sub, task_work_commands.TAG)  # tico tag: clients/commands/task_work.py
 
@@ -773,32 +759,17 @@ def parser(off=frozenset()):
     version_help = "the version you were last shown: tico task show, a list row and every wake print it"
     s = task.add_parser(
         "ask",
-        help="ask a person on this task: the message is posted on the task's chat marked ❓ (needs their reply); "
-        "with --kind ok and --show, an OK of what it shows",
+        help="ask a person on this task for an OK: with --kind ok and --show, an OK of what it shows; a question is a "
+        'comment that @mentions them: tico task comment <id> "@<person> <question>"',
     )
     s.add_argument("id")
-    s.add_argument(
-        "line",
-        nargs="?",
-        help="the question: one line that stands on its own; a new ❓ replaces yours",
-    )
+    s.add_argument("line", nargs="?", help="what they OK: one line that stands on its own")
     s.add_argument("--to", help="the person you ask: their id")
-    s.add_argument(
-        "--choice", dest="choices", action="append", help="a short answer they can tap; up to 3, your pick first"
-    )
-    s.add_argument("--context", help="what they need to decide, under the question")
-    s.add_argument(
-        "--kind",
-        choices=["ok"],
-        help="ok: approve or send back what --show names (a question is the default)",
-    )
+    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back what --show names")
     s.add_argument("--show", action="append", metavar="REF", help="what they look at: page:12, file:ID@N; repeat")
     s.add_argument("--for", dest="subject", metavar="KIND:ID", help="an OK bound to what you will do, with --content")
     s.add_argument("--content", type=json_value, help="with --for: exactly what the OK covers, as JSON")
     s.add_argument("--withdraw", action="store_true", default=None, help="take back your open ask instead")
-    s.add_argument(
-        "--take-back", dest="take_back", action="store_true", default=None, help="take back your open ❓ here"
-    )
     s.add_argument("--requirement", help="with --withdraw: the ask's requirement id, when several may be withdrawn")
     s.add_argument("-m", "--why", help="with --withdraw: why")
     s.add_argument("--version", type=int, help=version_help)
@@ -847,11 +818,6 @@ def parser(off=frozenset()):
         help="Reply: the id of the comment on this task it answers; it reaches that comment's author",
     )
     s.add_argument("--to", metavar="AGENT", help="an agent on the task: a message in its session, which wakes it")
-    s.add_argument(
-        "--ask",
-        metavar="ASK_ID",
-        help="your answer to an agent's ❓ to you here (qmark:<id>, from tico needs-you show): settles that ❓ alone",
-    )
     s.add_argument("--on-behalf-of", metavar="MESSAGE_ID", help=ASKED)
     s.add_argument(
         "--needs-action",
@@ -1508,7 +1474,6 @@ RENAMED = [
     (("person",), ("human",), (), None),
     (("update", "post"), ("update", "create"), (), None),
     (("updates",), ("update", "list"), (), None),
-    (("batch",), ("needs-you",), (), None),
     (("live", "brief"), ("brief",), (), None),
     (("live", "stats"), ("mcp", "stats"), (), None),
     (("calendar", "upcoming"), ("calendar", "list"), (), None),
@@ -1523,9 +1488,12 @@ RENAMED.sort(key=lambda rule: -len(rule[0]))
 # Commands the old task engine took away in 0.6: each prints one line naming what to use instead
 # and exits 1, so a bot told an old command does not loop on it. The longest old spelling that matches wins.
 ASK_INSTEAD = (
-    'ask a person on your task with: tico task ask <id> --to <person> "<question>" (a message marked ❓); '
+    'ask a person by name in your task\'s chat: tico task comment <id> "@<person> <question>"; '
+    'ask a person for an OK of what you show: tico task ask <id> --to <person> --kind ok --show <ref> "<line>"; '
+    "file a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"; "
     'ask a bot with: tico message send <bot> "<question>" --needs-action'
 )
+WALK_INSTEAD = "go through what needs you with: tico inbox show, and tico inbox mark to snooze or pin an item"
 ANSWER_INSTEAD = (
     "a person replies in Needs you; a bot named on an OK answers with: "
     "tico task answer <id> <requirement> ok|no --version N"
@@ -1541,6 +1509,10 @@ MOVE_INSTEAD = (
 PIPELINE_INSTEAD = "a pipeline's settings are a person's, on its page; tico task show <id> says where a task is"
 REMOVED = [
     (("task", "question"), ASK_INSTEAD),
+    (("chat", "ask"), ASK_INSTEAD),
+    (("chat", "take-back"), "a question to a person is a comment that @mentions them: there is nothing to take back"),
+    (("batch",), WALK_INSTEAD),
+    *((("needs-you", step), WALK_INSTEAD) for step in ("start", "next", "respond", "commit", "abandon")),
     (("task", "answers"), "the answers are on the task: tico task show <id>, under To leave"),
     (("approval", "request"), ASK_INSTEAD),
     (("approval",), ANSWER_INSTEAD),

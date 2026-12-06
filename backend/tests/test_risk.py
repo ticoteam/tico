@@ -533,7 +533,7 @@ def test_rules_and_documents_link_once_each(api):
 def test_a_matter_that_waits_on_a_person_makes_its_risk_live_for_them_alone(api):
     """Risk page (slice 2): live when an open matter waits on the viewer, as their Needs you has it; a linked active rule
     shows as `has_rules`, never a count."""
-    from backend import question_marks as Q
+    from backend.tests.helpers import engine as X
 
     post(api, "risks", {"label": "Customer theft claims"})
     found = task(api, "Theft claim from Acme Homes")
@@ -547,7 +547,10 @@ def test_a_matter_that_waits_on_a_person_makes_its_risk_live_for_them_alone(api)
     seen = risk_of(api)
     assert (seen["level"], seen["waits"], seen["has_rules"]) == ("open", False, False)
     with api.app.state.store.transaction() as c:
-        Q.ask(c, "bot:ops", found["id"], ANA, "Which date did the cleaner come?")
+        version = H.task(c, found["id"])["version"]
+        asked = H.task_ask(
+            c, "bot:ops", found["id"], ANA, "OK the cleaner's date?", kind="ok", shows=X.shown(c), seen_version=version
+        )
     seen = risk_of(api)
     assert (seen["level"], seen["waits"]) == ("live", True)
     # Ben reads the task too, but nothing waits on him: open for him.
@@ -573,7 +576,9 @@ def test_a_matter_that_waits_on_a_person_makes_its_risk_live_for_them_alone(api)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE org_rules SET status='retired' WHERE id='rule_vet'")
     assert risk_of(api)["has_rules"] is False
-    # The ask answered or the task done: nothing waits, and the risk is closed out to quiet.
+    # The ask answered and the task done: nothing waits, and the risk is closed out to quiet.
+    with api.app.state.store.transaction() as c:
+        H.task_answer(c, ANA, found["id"], str(asked["requirement_id"]), "ok")
     post(api, f"tasks/{found['id']}/done", {"note": "Settled."})
     assert (risk_of(api)["level"], risk_of(api)["waits"]) == ("quiet", False)
 

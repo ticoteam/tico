@@ -5,7 +5,6 @@ an older install (or a kept row) has them; rules made today live in "What wakes"
 import json
 
 from backend import hubdb as H
-from backend import question_marks as Q
 from backend import rules as R
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post  # noqa: F401
@@ -144,17 +143,19 @@ def test_an_ask_rule_writes_quietly_and_asks_the_tasks_person_once(api):
     setup(api)
     row = rule_row(api, then="ask")["rule"]
     with api.app.state.store.transaction() as c:
-        X.bot(c, H.RULES_OWNER)  # a rule's ❓ is the Rules Owner's (rules._rule_ask)
+        X.bot(c, H.RULES_OWNER)  # a rule's ask is the Rules Owner's (rules._rule_ask)
         task = H.task_create(c, "human:ana", "Plan the launch", "Plan it", "bot:cpo")
         c.execute("DELETE FROM jobs")
         first, again = news(c, H.task(c, task["id"])), news(c, H.task(c, task["id"]))
         for msg in (first, again):
             assert msg["refs"]["rule"] == row["id"] and msg["refs"]["quiet"] is True
         assert jobs(c, "cpo") == 0
-        asks = [w for w in H.task_waits(c, [task["id"]])[task["id"]] if w.ask]
-        assert [(w.state, w.who) for w in asks] == [("person", "human:ana")]
-        [mark] = Q.on_task(c, task["id"])
-        assert row["id"] in H.message(c, mark["message_id"])["body"]
+        [asked] = c.execute(
+            "SELECT m.body, json_extract(m.refs, '$.asks') FROM messages m WHERE m.conversation_id=? "
+            "AND json_valid(m.refs) AND json_extract(m.refs, '$.asks') IS NOT NULL",
+            (H.task(c, task["id"])["conversation_id"],),
+        ).fetchall()
+        assert asked[1] == "human:ana" and row["id"] in asked[0]
 
 
 def test_an_action_rule_runs_as_tico_and_a_failed_action_wakes_the_bot(api):

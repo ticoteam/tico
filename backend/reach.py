@@ -1221,8 +1221,8 @@ def _assignee_set_by_a_person(c, task_id, receiver, requester, before=None):
 def assignee_of(c, sender, receiver, task_id, before=None):
     """`receiver` is the person assignee of this exact open task `sender` owns, not named by a bot
     (_assignee_set_by_a_person; its requester handed() opens already). The wake tells the owner to ask them
-    (task_wakes.ASSIGNEE_LINE); this lets it ask them there, and only ask: check(ask=True) is a ❓ on the task or a stage
-    ask, never a chat, a new task or a hand-off."""
+    (task_wakes.ASSIGNEE_LINE); this lets it ask them there, and only ask: check(ask=True) is a post to them on the
+    task's thread or a stage ask, never a chat elsewhere, a new task or a hand-off."""
     if not task_id or not H.is_human(receiver):
         return False
     row = c.execute(
@@ -1236,7 +1236,7 @@ def assignee_of(c, sender, receiver, task_id, before=None):
 def _assignee_refused(c, sender, receiver, task_id):
     """The whole refusal of an ask to the person assignee of an open task the bot owns, when a bot named them
     (assignee_of): one sentence, so it never reads as the wake's 'ask them' and then an 'ask them' refused. None for
-    anyone else. An ended task never gets here: a ❓ and a stage ask on one are refused first, as before."""
+    anyone else. An ended task never gets here: a stage ask on one is refused first, as before."""
     if not task_id:
         return None
     row = c.execute(
@@ -1252,8 +1252,8 @@ def person_asked(c, sender, receiver, task_id=None, conversation_id=None, in_rep
     message, a write in a conversation where the person wrote to the bot in the last SOLICITED_DAYS, or a write on a
     task the person handed this bot. Being on the task in any other way (reader, former owner, thread member, an
     ancestor's party, its assignee: that opens only an ask, check(ask=True)) or having given the bot some other task
-    does not count. A person who pinged the bot for questions in the last day (backend/flow_ping.py) asked to be asked:
-    its question tasks for them are answers."""
+    does not count. A person who pinged the bot for questions in the last day (setup_live's ask of a new bot's owner)
+    asked to be asked: its question tasks for them are answers."""
     return (
         solicited(c, sender, receiver, conversation_id, in_reply_to, before, person=True)
         or handed(c, sender, receiver, task_id, before)
@@ -1409,8 +1409,9 @@ def check(
     a task they share or a teammate who came to the bot first; for a person, only person_asked (a reply to them, a
     conversation they wrote in, a task they handed the bot). `owner`: the owner of the task the receiver is being added
     to as a reader. A bot shares a task it owns with any teammate in the company: that is never refused.
-    `ask`: the write is an ask of the person on the task itself (a ❓ there or a stage ask), which also opens the
-    task's person assignee to its owner (assignee_of); a refused one names only why its assignee is not open."""
+    `ask`: the write is an ask of the person on the task itself (a post to them on its thread or a stage ask), which
+    also opens the task's person assignee to its owner (assignee_of); a refused one names only why its assignee is not
+    open."""
     sender = _sender(who)
     receiver = str(receiver or "")
     if not sender or receiver == sender or not receiver.startswith(("bot:", "human:")) or owner == sender:
@@ -1483,7 +1484,8 @@ def check_post(c, who, thread, mentioned, target, in_reply_to=None, ctx=None):
     """A bot's post in a thread (threads.post): everyone it reaches is checked, the one it is addressed to, those it
     @mentions who can read the thread, the other members of a DM and the bot whose Home it is. Followers' digests and
     a sub-thread's earlier posters are not counted: they follow the thread themselves. In a task's thread each is
-    checked against the task, so writing to those already on it passes."""
+    checked against the task, so writing to those already on it passes, and a post there to a person is how the bot
+    asks them (check's `ask`)."""
     from . import threads as T
 
     if not _sender(who):
@@ -1502,7 +1504,10 @@ def check_post(c, who, thread, mentioned, target, in_reply_to=None, ctx=None):
     evidence = [in_reply_to, thread.get("parent_message_id")]
     ctx = ctx or context(c)
     for receiver in dict.fromkeys(r for r in receivers if r):
-        check(c, who, receiver, "chat", task_id=task_id, conversation_id=places, in_reply_to=evidence, ctx=ctx)
+        asks = bool(task_id) and str(receiver).startswith("human:")
+        check(
+            c, who, receiver, "chat", task_id=task_id, conversation_id=places, in_reply_to=evidence, ctx=ctx, ask=asks
+        )
 
 
 def check_thread(c, who, thread_id, text, to=None, parent_message_id=None):

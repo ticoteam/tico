@@ -190,10 +190,10 @@ describe("Tico's head", () => {
       return b!;
     });
 
-  it('opens a taskless ask where it waits: a ❓ at its message in its chat, a Confirm card in place, a hold at its limit', async () => {
+  it('opens a taskless ask where it waits: a Confirm card at its message in its chat or in place, a hold at its limit', async () => {
     const since = new Date().toISOString();
     serve(0, true, [
-      { id: 'qmark:q9', kind: 'question', line: '❓ Which DSN for production?', since, from_id: 'bot:qa', conversation_id: 'dm1', message_id: 'm-q9' },
+      { id: 'tico_ok:q9', kind: 'tico_ok', line: 'Which DSN for production?', since, from_id: 'bot:qa', conversation_id: 'dm1', message_id: 'm-q9' },
       { id: 'notice:usage_limit:ops', kind: 'notice', line: 'Ops: over its daily limit', since, from_id: 'bot:ops', notice: { cause: 'usage_limit', bot: 'ops', period: 'daily' } },
     ]);
     const jumps: string[] = [];

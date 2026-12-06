@@ -10,7 +10,6 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { motionLevel } from '@/motion';
 import { usePref } from '@/prefs';
 import { setInboxAsker } from './asker';
-import { useAsk } from './ask';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
@@ -146,10 +145,9 @@ export function InboxPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the refs say which cards; the array is new each draw
   }, [aheadKey]);
 
-  // Who asks on the card shown lights in the desk's Team column: the ❓'s agent, else the thread's last sender. Mail
-  // lights no one. Leaving the Inbox puts it out.
-  const ask = useAsk(current);
-  const asker = mode !== 'deck' || !current || current.lane === 'mail' ? null : (ask?.question.by ?? current.sender ?? null);
+  // Who asks on the card shown lights in the desk's Team column: the card's sender. Mail lights no one. Leaving the
+  // Inbox puts it out.
+  const asker = mode !== 'deck' || !current || current.lane === 'mail' ? null : (current.sender ?? null);
   useEffect(() => setInboxAsker(asker), [asker]);
   useEffect(() => () => setInboxAsker(null), []);
 

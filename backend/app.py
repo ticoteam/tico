@@ -314,7 +314,6 @@ def _configure_app(
         send,
         settings,
         store,
-        task_view,
         visual_view,
     )
 
@@ -1818,12 +1817,6 @@ def _mutation(auth, store):
             privacy.guard_write(c, source, request.url.path, auth)
             if check:
                 check(c)
-            batch_path = re.fullmatch(r"/api/v2/batch/([^/]+)/(next|respond|commit)", request.url.path)
-            if batch_path:
-                row = c.execute(
-                    "SELECT * FROM batches WHERE id=? AND person=?", (batch_path[1], request.state.identity.actor)
-                ).fetchone()
-                privacy.require_batch(c, request.state.identity, row)
 
         def protected_write(c):
             source = getattr(request.state, "privacy_source", request.state.identity)
@@ -2120,7 +2113,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
         if not track_route and (not output or not author):
             return None
         with store.read() as c:
-            in_force = org_rule_check.in_force(c, org_rule_check.asking(place))
+            in_force = org_rule_check.in_force(c, org_rule_check.asking(place, c))
             if not track_route and not in_force:
                 return None  # no rule in force: the audience (a roster read, @mentions) is never resolved
             try:
@@ -2558,12 +2551,6 @@ def _install_features(
 
     judge.wire(app)
     api_routing.include(app, judge.router)
-    from . import flow_opinions
-
-    api_routing.include(app, flow_opinions.router)
-    from . import flow_ping
-
-    api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
     from . import setup_gaps
 
     api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it

@@ -9,7 +9,6 @@ own moved ones too) through `_T()` when it runs, typed as the threads module its
 `threads._post` patches every caller. The contract is docs/dev/threads-contract.md.
 """
 
-from contextlib import nullcontext
 from typing import Any, cast
 
 from . import secret_drop, task_text_keys
@@ -33,7 +32,6 @@ __all__ = [
     "_held_answer",
     "_post_making",
     "post",
-    "ANSWER_ELSEWHERE",
     "_atomic",
     "_post",
     "_task_primary",
@@ -269,10 +267,9 @@ def _post_making(
             "origin": args.get("origin"),
             "attachments": args.get("attachments"),
             # Every post argument Send anyway replays (THREAD_REPLAY), as an in-thread hold stores them. No caller
-            # holds a start or a sub-thread's first message with these today (the routes refuse `in_reply_to` beside
-            # `parent_message_id`, and `_post` refuses `ask` with either); stored so a new caller loses none.
+            # holds a start or a sub-thread's first message with this today (the routes refuse `in_reply_to` beside
+            # `parent_message_id`); stored so a new caller loses none.
             "in_reply_to": args.get("in_reply_to"),
-            "ask": args.get("ask"),
             "start": start,
         }
         gate = cast(
@@ -313,7 +310,6 @@ def post(
     in_reply_to: Any = None,
     reach: Any = False,
     unmarked: Any = None,
-    ask: Any = None,
 ):
     """Write a message (contract §3.1). Inside the caller's write transaction; `checked` is the org-rule verdict its
     preflight returned outside it.
@@ -326,10 +322,7 @@ def post(
     (backend/reach.py check_post); a run's reply to what woke it, and a held post a person sends anyway, are not.
 
     `unmarked`: digests of suspect keys the person un-marked in the Tools chat (backend/secret_drop.py), the only
-    suspects its backstop lets through, and only from the web.
-
-    `ask`: the person's answer to a ❓ in this chat by name (`qmark:<id>`, its card): sent only while that ❓ is open,
-    and it clears that ❓ alone (question_marks.answer_check), here and in Send anyway's replay."""
+    suspects its backstop lets through, and only from the web."""
     T = _T()
     H.check_message_refs(refs)
     thread = T.thread_row(c, thread_id) if thread_id else start
@@ -355,12 +348,8 @@ def post(
                 in_reply_to=in_reply_to,
                 reach=reach,
                 unmarked=unmarked,
-                ask=ask,
             ),
         )
-
-
-ANSWER_ELSEWHERE = "A ❓ is answered by name only in your chat with the bot that asked it: reply there in words"
 
 
 def _atomic(c: Any, name: Any, write: Any):
@@ -398,15 +387,12 @@ def _post(
     in_reply_to: Any,
     reach: Any,
     unmarked: Any = None,
-    ask: Any = None,
 ):
     T = _T()
     actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
     made_gate = None
     if origin and origin.get("origin_id") and start is not None:
         raise Problem("start", "A replicated message posts into a linked thread", 422)
-    if ask and (start is not None or parent_message_id):
-        raise Problem("validation", "An answer to a ❓ posts in the chat it was asked in", 422)
     if thread_id:
         # A person's old chat with a bot is now part of the bot's Home (backend/bot_home_merge.py).
         from . import bot_home_merge
@@ -416,7 +402,7 @@ def _post(
         parent_message_id
         and not c.execute("SELECT 1 FROM conversations WHERE parent_message_id=?", (parent_message_id,)).fetchone()
     ):
-        if to_actor and not ask and not str(to_actor).startswith("ext:"):
+        if to_actor and not str(to_actor).startswith("ext:"):
             # Before a hold can be made for it, the same checks as any post `to` someone: See (an unknown or unseen
             # recipient is the same 404), then Write on an agent.
             target = T._named_recipient(c, v, T.thread_row(c, thread_id) if thread_id else None, actor, to_actor)  # pyright: ignore[reportPrivateUsage]
@@ -437,7 +423,6 @@ def _post(
                 origin=origin,
                 attachments=attachments,
                 in_reply_to=in_reply_to,
-                ask=ask,
             ),
         )
         if made.get("held") is not None:
@@ -468,10 +453,6 @@ def _post(
         raise Problem("kind", H.ASK_GONE, 422)
     if kind not in ("say", "notice", "steer"):
         raise Problem("kind", "A message is say, notice or steer", 422)
-    from . import question_marks
-
-    # A ❓ answered by name is checked before the rule check's verdict: a second tap is refused, never held.
-    named, asker = question_marks.answer_check(c, actor, ask, thread or {"id": ""}) if ask else ("", "")
     text: str = str(body or "")
     if not text.strip() and not attachments:
         raise Problem("empty", "Write the message", 422)
@@ -490,7 +471,10 @@ def _post(
     if attachments:
         refs["attachments"] = list(attachments)
     # Text Tico carries in for a bot (a draft imported from setup, refs.no_mentions) names nobody: its @words reach no one.
-    mentioned = [] if refs.get("no_mentions") else T.mentions(c, thread, text, author=actor)
+    asked = T.asked_of(refs, actor)
+    mentioned = (
+        asked if asked is not None else [] if refs.get("no_mentions") else T.mentions(c, thread, text, author=actor)
+    )
     found = T.with_reply_mention(c, thread, actor, in_reply_to, mentioned)
     target = None
     if to_actor:
@@ -499,20 +483,12 @@ def _post(
         target = T._named_recipient(c, v, thread, actor, to_actor)  # pyright: ignore[reportPrivateUsage]
         if not str(target).startswith(T.OUTSIDE_PREFIXES) and not T.audience_has(c, thread, target):
             raise Problem("forbidden", "That teammate cannot read this thread. Add them first.", 403)
-        T._require_agent_write(c, v, actor, target, in_reply_to, asker)  # pyright: ignore[reportPrivateUsage]
+        T._require_agent_write(c, v, actor, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     elif T.audience_of(T.root_of(c, thread)) in ("personal", "participants") and not has(thread, "get").get(
         "parent_id"
     ):
         others = [a for a in T._dm_members(c, T.root_of(c, thread)) if a != actor]  # pyright: ignore[reportPrivateUsage]
         target = others[0] if len(others) == 1 else None
-    if named:
-        # A card answers only in the person's 1:1 chat with the bot that asked, the reply to that bot alone: a shared
-        # chat's ❓ (a team's Home, a group DM) is answered with a plain reply there, as any message is.
-        root = T.root_of(c, thread)
-        one_to_one = T.audience_of(root) in ("personal", "participants") and not (thread or {}).get("parent_id")
-        peers = [a for a in T._dm_members(c, root) if a != actor] if one_to_one else []  # pyright: ignore[reportPrivateUsage]
-        if peers != [asker] or target != asker:
-            raise Problem("validation", T.ANSWER_ELSEWHERE, 422)
     if reach and v is not None:
         from . import reach as R
 
@@ -547,7 +523,6 @@ def _post(
             "origin": origin,
             "attachments": attachments,
             "in_reply_to": in_reply_to,
-            **({"ask": ask} if ask else {}),  # a hold from before, or of any other post, is as it was
         }
         gate = cast(
             "dict[str, Any] | None",
@@ -563,27 +538,14 @@ def _post(
         if gate and gate.get("warn"):
             text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     assert thread is not None  # found above, or its sub-thread
-    # A person's Reply to a ❓'s own message on a task's thread answers that ❓ by name, files or not: a plain post there
-    # answers none (question_marks.replied). A task comment has pinned its own already, or none (`no_answer`).
-    pinned = (
-        question_marks.pinned_by_reply(c, actor, in_reply_to)
-        if not named
-        and not question_marks.answering_now()
-        and in_reply_to
-        and question_marks.on_task_thread(c, thread, refs)
-        else ""
-    )
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:
-        with question_marks.answering(named or pinned) if named or pinned else nullcontext():
-            if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
-                message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
-            else:
-                message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
+        if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
+            message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
+        else:
+            message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
     finally:
         T.POSTING.reset(token)
-    if named and not question_marks.cleared_by(c, named, cast("dict[str, Any]", message or {}).get("id")):
-        raise Problem("answered", question_marks.ANSWERED, 409)  # it did not answer that ❓: write nothing
     if message and (gate or made_gate):
         from . import rule_breaks
 

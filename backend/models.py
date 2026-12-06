@@ -80,9 +80,6 @@ from .models_tasks import (
     FileReview as FileReview,
     FileVersionEdit as FileVersionEdit,
     TaskComment as TaskComment,
-    Question as Question,
-    ChatQuestion as ChatQuestion,
-    QuestionGive as QuestionGive,
     TaskReaders as TaskReaders,
     TaskReaderList as TaskReaderList,
     TaskFollower as TaskFollower,
@@ -257,22 +254,6 @@ class ChatCreate(Contract):
     attachments: list[Attachment] = Field(default_factory=list, max_length=10)
     # With files uploaded alongside (POST /api/v2/uploads/chat/{bot}): each one's caption, in upload order.
     titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
-
-
-class BatchStart(Contract):
-    """Which part of the list: omitted for all of it, `next` for the bot that most needs the
-    person, a bot slug or person for theirs, `me` for the person's own (backend/batch.py)."""
-
-    bot: str | None = Field(default=None, max_length=80)
-
-
-class BatchRespond(Contract):
-    kind: Literal["decide", "needs_info", "instruct", "rule", "skip", "later"]
-    text: str = Field(default="", max_length=4000)
-    item: int | None = Field(default=None, ge=1)  # 1-based position; the current item when omitted
-    decision: Literal["ok", "send_back", "done", "close"] | None = None
-    heard: str = Field(default="", max_length=2000)  # what the person actually said, when spoken
-    until: str | None = Field(default=None, max_length=40)
 
 
 class ChangelogPost(Contract):

@@ -8,7 +8,7 @@ whichever way it came in, however many messages raised it. Every message passes 
 before its root is listed.
 
 A bot and a person are read alike: a bot's @ of the person, its reply to a message of theirs and its unread DM each
-raise a root as a person's do. None of it is a wait: a task waits on a person only by an ask or a ❓ (the task-turn
+raise a root as a person's do. None of it is a wait: a task waits on a person only by an ask (the task-turn
 contract, docs/dev/pipelines-v3-cutover.md, C28), and those are in the Tasks lane. So that a crowd of bots cannot
 bury a person's own threads, a root raised by bots alone (of what raises it, its open @s, replies and asks of the person
 and its new messages they may read, none is a person's, and the newest is a bot's) takes a place in the main list only

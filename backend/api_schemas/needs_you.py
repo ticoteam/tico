@@ -18,11 +18,10 @@ NEEDS_ITEM = obj(
         "id": "s",
         "kind": {
             "type": "string",
-            "enum": ["task", "ask", "paused", "question", "access", "key", "key_drop", "goal", "tico_ok", "notice"],
+            "enum": ["task", "ask", "paused", "access", "key", "key_drop", "goal", "tico_ok", "notice"],
             "description": "task: a private task they must let someone see (`task.turn.share`); ask: a requirement "
             "with their name (its fields in "
-            "`ask`); paused: a bot that cannot run, which they can fix; question: a bot's ❓ on its message for "
-            "them, until they reply in that chat; access: an access request they can grant (`access`); key: a key "
+            "`ask`); paused: a bot that cannot run, which they can fix; access: an access request they can grant (`access`); key: a key "
             "card they can fill (`key`); key_drop: the Tools owner's key proposal they can grant (`key_drop`); goal: a "
             "Goals decision filed for them (`goal`), in place of the ask on its Strategy Owner task (`task`); tico_ok: "
             "a Confirm card of theirs that may still run (`tico_ok`), until `expires_at`; notice: a bot of theirs held "
@@ -31,7 +30,12 @@ NEEDS_ITEM = obj(
         },
         "snoozable": {
             "type": "boolean",
-            "description": "Whether the caller may snooze this row for themselves (POST /api/v2/needs-you/snooze)",
+            "description": "Whether the caller may snooze this row for themselves (PUT /api/v2/inbox/marks)",
+        },
+        "item_version": {
+            "type": "string",
+            "description": "On a row the caller may snooze: its Inbox item's version as listed, the `expected_version` "
+            "a snooze of it sends (PUT /api/v2/inbox/marks)",
         },
         "line": "s",
         "since": "n",
@@ -41,28 +45,10 @@ NEEDS_ITEM = obj(
     ask={"oneOf": [ref("TaskRequirement"), {"type": "null"}]},
     task_id={"type": ["string", "null"]},
     requirement_id={"type": ["string", "null"]},
-    message_id={"type": "string", "description": "A ❓'s message, or a Confirm card's (`tico_ok`) in its chat"},
-    mark_id={"type": "string", "description": "A ❓'s mark (POST /api/v2/questions/{mid}/give)"},
-    choices={
-        "type": "array",
-        "items": {"type": "string"},
-        "description": "A ❓'s suggested answers, at most 3: a tap posts one as the person's reply (`ask` on POST "
-        "/api/v2/tasks/{tid}/comments); empty for a free-text ❓",
-    },
-    detail={
-        "type": "string",
-        "description": "A ❓'s lines after its first (`line`): the rest of what it asks, numbered questions included, "
-        "up to 2,000 characters (whole lines, then …); absent when it has none, or when the request itself may not "
-        "read its message (then `choices` is empty too)",
-    },
-    shows={
-        "type": "array",
-        "items": {"type": "string"},
-        "description": "A ❓'s website browser to take over (`browser:<tool>/<account>`)",
-    },
+    message_id={"type": "string", "description": "A Confirm card's (`tico_ok`) message in its chat"},
     from_id={
         "type": ["string", "null"],
-        "description": "Who asks: a ❓'s bot, the bot an access request or key card is for, the Tools owner of a key proposal",
+        "description": "Who asks: the bot an access request or key card is for, the Tools owner of a key proposal",
     },
     access=described(
         {
@@ -116,12 +102,8 @@ NEEDS_ITEM = obj(
             {
                 "kind": {"type": "string", "enum": ["proposal"]},
                 "ref": {"type": "string", "description": "The proposal's id"},
-                "mark_id": {
-                    "type": ["string", "null"],
-                    "description": "The ❓ on its task it was filed with, which this row stands in place of",
-                },
             },
-            required=["kind", "ref", "mark_id"],
+            required=["kind", "ref"],
         ),
         "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal, decided with POST "
         "/api/v2/proposals/{ref}/decide",
@@ -158,12 +140,11 @@ NEEDS_ITEM = obj(
     ),
     expires_at={"type": "string", "description": "A Confirm card's end: it never runs after it"},
     until={"type": "string", "description": "When a notice's limit resets, and it clears"},
-    conversation_id={"type": "string", "description": "The thread a ❓ was written in, or a Confirm card's chat"},
-    root_id={"type": "string", "description": "A ❓'s root thread: the rail row it moves"},
+    conversation_id={"type": "string", "description": "A Confirm card's chat"},
     href={"type": "string", "description": "A paused cause a person fixes in the app: where (Connect GitHub)"},
     snoozed_until={
         "type": "string",
-        "description": "In GET /api/v2/needs-you/snoozed: when this snoozed ask comes back",
+        "description": "In the Inbox's snoozed section: when this snoozed ask comes back",
     },
     about={
         "type": "string",
@@ -174,7 +155,7 @@ NEEDS_ITEM = obj(
 )
 
 
-# A task's row: every wait on it (an ask, a ❓, a task to share) this caller may read, in order (views_needs.group_tasks).
+# A task's row: every wait on it (an ask, a task to share) this caller may read, in order (views_needs.group_tasks).
 NEEDS_ITEM["properties"]["children"] = {
     "type": "array",
     "items": ref("NeedsYouItem"),
@@ -186,8 +167,6 @@ NEEDS_ITEM["properties"]["children"] = {
 
 SCHEMAS.update(
     {
-        # POST /api/v2/needs-you/snooze (backend/inbox_marks.py snooze).
-        "AskSnoozed": obj({"id": "s", "snoozed_until": "s"}),
         "NeedsYouItem": NEEDS_ITEM,
         "NeedsYou": {
             "anyOf": [
@@ -222,7 +201,7 @@ SCHEMAS.update(
                     snoozed_until={
                         "type": ["string", "null"],
                         "description": "When the first ask the caller snoozed for themselves comes back: read the list again "
-                        "then (POST /api/v2/needs-you/snooze)",
+                        "then (PUT /api/v2/inbox/marks)",
                     },
                     snooze_refresh_in_ms={
                         "type": ["integer", "null"],
@@ -275,19 +254,6 @@ SCHEMAS.update(
                 },
             }
         ),
-        "FlowOpinions": obj(
-            {
-                "opinions": items(
-                    obj(
-                        {
-                            "id": "s",
-                            "state": {"type": "string", "enum": ["ready", "pending", "none"]},
-                            "score": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
-                        }
-                    )
-                )
-            }
-        ),
         "SetupGaps": obj(
             {
                 "areas": items(
@@ -303,12 +269,6 @@ SCHEMAS.update(
                         }
                     )
                 )
-            }
-        ),
-        "FlowPinged": obj(
-            {
-                "pinged": items(obj({"id": "s", "name": "s"})),
-                "recent": items(obj({"id": "s", "name": "s"})),
             }
         ),
         "TaskBrief": obj(

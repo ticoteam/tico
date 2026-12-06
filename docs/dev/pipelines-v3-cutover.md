@@ -43,7 +43,7 @@ What the old words become:
 | review, ready | a stage, or "everything is met" |
 | declined | closed, with a why |
 | type, step | pipeline, stage |
-| question task | a ❓ on the bot's chat message (no requirement) |
+| question task | a comment that @mentions the person (no requirement) |
 | approval object | a requirement that names a person (`ok`) |
 | check back, stale, stuck, stranded, loop | the never-stuck check |
 
@@ -73,7 +73,6 @@ H.task_update(conn, actor, task_id, *, title, body, due, labels, rank, private, 
     # task_close, "open" on an ended task -> task_move(REOPEN)) and owner= (-> task_reassign). Any other status is a
     # ValueError. Gone: step, type, lane, mover, strict, waiting_on, skip_step_wake, override_requirements.
 H.task_ask(conn, actor, task_id, person, line, *, kind="ok", shows=None, ver)
-H.task_question(conn, actor, task_id, person, text)        # a ❓ on the task's chat; no requirement
 H.task_withdraw_ask(conn, actor, requirement_id, why=None)
 H.task_answer(conn, actor, task_id, requirement_id, value, note=None, ver)
 H.task_give(conn, actor, task_id, requirement_id, person, ver)
@@ -167,8 +166,7 @@ write carries the same fields.
 
 **Needs you** (`GET /api/v2/needs-you`) is one list for a person, made of:
 
-- `waiting_on.needs(person)`: every requirement with their name, every task they own, every Paused cause they can fix;
-- every bot's ❓ for them (backend/question_marks.py).
+- `waiting_on.needs(person)`: every requirement with their name, every task they own, every Paused cause they can fix.
 
 An @ alone is not on Needs you (C28): an @ or a reply, a person's or a bot's alike, is in the Inbox's Threads lane and
 first in the threads sidebar until they reply (backend/inbox_threads.py). A task never waits on an @.
@@ -360,7 +358,7 @@ use(conn, requirement_id, subject, content, by) -> None
   used_at, used_by_id)`. There is no approval that expires: Late handles an OK nobody gives.
 - A task that `ask_ok` filed ends with the ask: whoever does the act finishes it with what was done; a sent back or
   withdrawn one is closed with that as the why.
-- A question is not a requirement. It is a ❓ on the task's chat (`H.task_question`), and a reply in that chat answers it.
+- A question is not a requirement. It is a comment that @mentions the person (`person_asks.mention`), and their Reply answers it.
 
 ## After the cut-over merge
 

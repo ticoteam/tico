@@ -409,17 +409,16 @@ class TaskWhy(Contract):
 
 
 class TaskAsk(Contract):
-    """Ask a person on the task for an OK of what it `show`s (H.task_ask). `answer`, a question, is a message marked ❓
-    now (backend/question_marks.py): a bot's is asked as one, its line first and the older fields below as words in it,
-    so a `tico` from before ❓ marks (one a computer runs until it updates) still asks; anyone else's is refused."""
+    """Ask a person on the task for an OK of what it `show`s (H.task_ask). `answer`, a question, is what an older
+    client sends: it is refused with how to ask one now, a comment that @mentions the person."""
 
     to: ID
     line: Annotated[str, Field(min_length=1, max_length=300)]
     kind: Literal["answer", "ok"] = "answer"
     show: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(default_factory=list, max_length=10)
     version: Version | None = None
-    # A question's parts as clients before ❓ marks sent them, as words in its ❓. An OK refuses choices and leaves out
-    # `why` and `title`, which those clients sent with every ask.
+    # A question's parts as older clients sent them. An OK refuses choices and leaves out `why` and `title`, which
+    # those clients sent with every ask.
     choices: list[Annotated[str, Field(min_length=1, max_length=60)]] | None = Field(default=None, max_length=6)
     why: Annotated[str, Field(max_length=200)] | None = None
     details: list[Annotated[str, Field(max_length=160)]] | None = Field(default=None, max_length=6)
@@ -608,57 +607,11 @@ class TaskComment(Contract):
     # may not direct the task's bots.
     delivery: Literal["steer", "queue", "defer", "goal"] | None = None
     defer_for: DeferFor | None = None
-    # A reply to a bot's question on this task (the ask's requirement id): written to the bot that asked, whom it
-    # wakes, and the question stays open (the decision view's "Write to <bot>").
-    ask: ID | None = None
     # Reply: the message on this task it answers. A person's Reply reaches its author as an @mention would (notified,
     # or an agent woken in its session); it shows under that comment.
     in_reply_to: ID | None = None
     # An agent on the task: the comment is a message in that agent's session (its session view), and wakes it.
     to: ID | None = None
-    # A Reply that answers no ❓: a Reply to a ❓'s own message otherwise answers it (`ask` is pinned from it), so a
-    # comment sent again after that ❓ was answered elsewhere says so. Not with `ask`.
-    no_answer: bool = False
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """As the request's idempotency hash reads it: `no_answer` left out when not set, so a comment retried across
-        the upgrade that added it hashes as it did."""
-        out = super().model_dump(**kwargs)
-        if not out.get("no_answer"):
-            out.pop("no_answer", None)
-        return out
-
-
-class Question(Contract):
-    """A bot's ❓ (backend/question_marks.py): its message to one named person, marked "needs your reply". No task is
-    filed and nothing is sent for it; Needs you lists it until they reply in the chat."""
-
-    to: ID
-    text: Text
-    # Sent by older clients to ask past an answer Tico no longer gives; accepted and ignored.
-    not_known: bool = False
-    # Up to three suggested answers: the person taps one (sent as their reply) or types their own.
-    choices: list[Annotated[StrictStr, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=3)
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """As the request's idempotency hash reads it: no `choices` left out, so a question retried across the upgrade
-        that added them hashes as it did."""
-        out = super().model_dump(**kwargs)
-        if not out.get("choices"):
-            out.pop("choices", None)
-        return out
-
-
-class ChatQuestion(Question):
-    """A ❓ in a direct chat: the bot's chat with the person unless `conversation_id` names another it is in."""
-
-    conversation_id: ID | None = None
-
-
-class QuestionGive(Contract):
-    """Give to: the person an open ❓ is for."""
-
-    to: ID
 
 
 class TaskReaders(Contract):

@@ -8,19 +8,16 @@ import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
 import { useCards } from '@/kit/Popover';
-import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { Asked, Decision } from './Answer';
 import { AskCard } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { answerable, decisionName, decisionOf, DETAILS, emailOf, personOf, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { PENDING_ANSWER, type TaskData } from './queries';
-import { heldReply, QuestionCard } from './QuestionCard';
 import { useTaskWords } from './routing';
 import { viewOf } from './shell';
-import { askedAgain, askingMessage, inWindow, streamLines, type NameOf } from './rows';
+import { askingMe, inWindow, streamLines, type NameOf } from './rows';
 import { StoppedDecision } from './Stopped';
 import { useTabs, type Tab } from './tabs';
-import { newestQuestionFor, questionLine, questionsFor } from './waits';
 
 /* A task's Comments besides its messages (R2 to R4): what waits on the person drawn where it was asked, and the
    task's history as event lines and bundles. The Conversation places them by time inside the loaded messages. */
@@ -130,7 +127,7 @@ export function reviewSlug(t: TaskData, r: TaskRequirement, tabs: Tab[], files: 
 /** Whether a requirement is about something to read first (a page, a file, an email): answered in its preview. */
 export const previewed = (r: TaskRequirement) => !!emailOf(r) || !!targetOf(r) || thingsOf(r).size > 0;
 
-/** What waits on the person here besides the ❓s, each a row of its own keyed by its requirement (R2): every OK they may
+/** What waits on the person here, each a row of its own keyed by its requirement (R2): every OK they may
     give (one about a page, a file or an email as "Review ›" opening it with that ask, any other answered in place), an
     email filed apart, and changes they asked. An answer on its way keeps its row (its card holds the answer being
     sent) until the server settles it. A rule's hold or a stopped agent is one row. Review cards wait for the files.
@@ -202,19 +199,13 @@ function useMessageInHash(): string | null {
   return messageOfHash(useRouterState({ select: (s) => s.location.hash }));
 }
 
-/** Whom the Comments box writes to (paradigms v3.2, composer token): the newest free-text ❓ to the person, as "↩ QA:
-    Which DSN should…" (a Reply to its message when that is loaded), whoever asked it, named once that is known; else
-    @ the task's owner, else its assignee, never the person themself; else none. A ❓ with answers to tap, or an
-    approval, never sets it. */
-function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[], askerOf: (id: string) => string | undefined): Aim | null {
+/** Whom the Comments box writes to (paradigms v3.2, composer token): a Reply to the newest loaded comment that asks
+    the person and that they have not answered since, as "↩ QA: Which DSN should…"; else @ the task's owner, else its
+    assignee, never the person themself; else none. */
+function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[]): Aim | null {
   const byId = useIdentities()?.byId;
-  const rid = newestQuestionFor(t, me);
-  if (rid) {
-    const w = (t.waits ?? []).find((x) => x.requirement_id === rid);
-    const m = askingMessage(rows, rid);
-    const who = askerOf(rid);
-    return { key: `ask:${rid}`, who: who && who !== me ? who : '', words: aimWords(questionLine(w?.line ?? '')), ask: rid, ...(m && { replyTo: m }) };
-  }
+  const asking = askingMe(rows, me);
+  if (asking) return { key: `reply:${asking.id}`, who: asking.sender_id ?? '', words: aimWords(asking.body), replyTo: asking };
   for (const who of [t.owner_id, t.assignee_id]) {
     const actor = who && who !== me ? byId?.[who] : undefined;
     if (actor) return { key: `at:${actor.id}`, who: actor.id, at: mentionText(actor) };
@@ -223,10 +214,7 @@ function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[],
 }
 
 /** What a task's Comments draws besides its messages, the row a deep link lands on, and whom its box writes to (`aim`):
-    `?ask=` names an open ask (its R2), `#msg-<id>` a message. Each ❓ to the person sits under the message that asks it
-    (its offered answers; a free-text one has none, the box answers it), else in a row of its own by who asked; an older
-    one asking exactly what a newer one asks, with the same answers, folds to "Asked again below". Anything else that
-    waits on them is a row each. */
+    `?ask=` names an open ask (its R2), `#msg-<id>` a message. Each thing that waits on them is a row. */
 export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null; aim: Aim | null; drawn: Set<string> } {
   const me = useQuery(meQuery).data?.id;
   const { ask, session } = useTaskWords();
@@ -235,32 +223,13 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const timeline = useInfiniteQuery({ ...timelineQuery(thread ?? ''), enabled: !!thread });
   const rows = rowsOf(timeline.data);
   const lines = useLines(t, rows, timeline.dataUpdatedAt, me);
-  const ids = questionsFor(t, me);
-  // who asked each ❓: its message's author, else as Needs you has it, else the task's owner
-  const flow = useQuery({ ...flowQuery, enabled: ids.length > 0 }).data?.asks;
-  const snoozed = !!flow && ids.some((id) => !flow.some((a) => a.id === id));
-  const later = useQuery({ ...flowSnoozedAsksQuery, enabled: snoozed }).data?.items;
-  // who asked, as far as it is known: never a stand-in while Needs you is read
-  const asker = (id: string) => askingMessage(rows, id)?.sender_id ?? flow?.find((a) => a.id === id)?.by ?? later?.find((it) => it.id === id)?.from_id ?? undefined;
-  const by = (id: string) => asker(id) ?? t.owner_id;
-  const questions = (t.waits ?? []).filter((w) => !!w.requirement_id && ids.includes(w.requirement_id)).map((w) => ({ w, m: askingMessage(rows, w.requirement_id!) }));
-  // the whole question only where its message is loaded: what is not loaded is never taken for the same
-  const again = askedAgain(questions.map(({ w, m }) => ({ key: w.requirement_id!, question: m ? (m.body ?? '').trim() : null, choices: w.choices ?? [], at: m?.created_at ?? w.since })));
-  const out: StreamAsk[] = questions.map(({ w, m }) => {
-    const id = w.requirement_id!;
-    const who = m?.sender_id ?? by(id);
-    // a free-text ❓ has nothing to tap: the box holds it ("↩ QA: …") and answers it; one held says so in its place
-    const node = w.choices?.length || heldReply(id) ? <QuestionCard bare id={id} task={t.id} line={w.line} choices={w.choices} who={who} /> : undefined;
-    return { key: id, ...(m && { message: m.id }), who, at: m?.created_at ?? w.since, ...(node && { node }), ...(!m && { text: questionLine(w.line) }), ...(again.has(id) && { again: true }), answers: true };
-  });
   const open = (slug: string, rid?: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(rid && { ask: rid }), ...(session && { session }) } as never });
   const reviewing = useReviewing();
   const decisions = decisionRows(t, me, tabs, settled, files.data, reviewing, open, onAsking);
-  out.push(...decisions.rows);
   // an ask the address names lands on its row while it waits; one answered (or being answered) since lands where any
   // task link does
   const hash = useMessageInHash();
-  const named = ask && (ids.includes(ask) || decisions.waiting.includes(ask)) ? ask : null;
-  const aim = useDefaultAim(t, me, rows, asker);
-  return { lines, asks: out, focus: named ?? hash, aim, drawn: decisions.drawn };
+  const named = ask && decisions.waiting.includes(ask) ? ask : null;
+  const aim = useDefaultAim(t, me, rows);
+  return { lines, asks: decisions.rows, focus: named ?? hash, aim, drawn: decisions.drawn };
 }

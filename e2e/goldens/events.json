@@ -1370,6 +1370,7 @@
               "who": "human:ana"
             },
             "id": "<id21>:<pending_ask>",
+            "item_version": "<opaque>",
             "kind": "ask",
             "line": "Spend $9 on ads for a second test?",
             "missing": [
