@@ -2462,6 +2462,9 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     loaded = P.load(roster or {"people": H.humans(c)})
     for slug in entries:
         c.execute("UPDATE bot_config SET team=? WHERE bot=?", (P.team_of(slug, entries, loaded), slug))
+    from . import task_caps
+
+    task_caps.prune_stale(c)
     from . import org_hooks
 
     org_hooks.changed(c)  # an archived bot leaves the org chart and its reports move (spec 7.5)
