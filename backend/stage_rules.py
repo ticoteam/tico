@@ -975,6 +975,7 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
     ts = _h().now()
+    _settled(conn, rule_id, "accept", person)
     if rule["suggests"]:
         params = dict(rule["then_params"])
         if params.pop("retire", None) is not None:
@@ -990,6 +991,13 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     return out
 
 
+def _settled(conn: Any, rule_id: str, action: str, person: str) -> None:
+    """The Improve item that proposed this suggestion stops waiting once a person decides it here."""
+    from . import improve
+
+    improve.settle_native(conn, "stage_rule", rule_id, action, person)
+
+
 def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     if not _core.is_human(person):
         raise _problem("forbidden", "A person skips a suggested rule", 403)
@@ -997,4 +1005,5 @@ def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
     conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (_h().now(), _h().now(), rule_id))
+    _settled(conn, rule_id, "skip", person)
     return get(conn, rule_id) or {}

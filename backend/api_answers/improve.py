@@ -85,3 +85,9 @@ class ImprovePropose(TypedDict):
 @answer
 class ImproveItem(TypedDict):
     item: ImproveItemView
+
+
+@answer
+class ImproveCount(TypedDict):
+    pending: int
+    """The pending items the caller sees on Improve: the side rail's count"""

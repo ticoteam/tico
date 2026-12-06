@@ -14,16 +14,18 @@ suggestions. A bot still keeps its own memory in its repository ([Memory and Dre
 **Improve** is a step of [Maintenance](maintenance.md), on by default and due once a day (`backend/maintenance_steps/improve.py`).
 
 1. **Unused rules.** A SQL pass proposes retiring each active org rule and stage rule that nothing used in 30 days:
-   no rule check, verdict or read for an org rule, no `stage_rule.*` event for a stage rule. Tico's own rules, exact
-   checks and built-in or system stage rules are never proposed. This pass makes no model call and always runs.
+   no rule check, verdict or read for an org rule, no `stage_rule.*` or `monitor.acted` event for a stage rule. Tico's
+   own rules, exact checks, built-in or system stage rules and a task's own Monitor are never proposed. This pass makes
+   no model call and always runs.
 2. **One task per scope.** A scope is the company, or one shared pipeline, with shared task activity since the last
    run. For each, the step files one routine task to the Loop Agent carrying a digest of that activity and the titles
    of the last 30 items dismissed there. It files nothing while the month's decision spend is at its cap, while the
-   Loop Agent is not set up, or for a scope whose last task is still open.
+   Loop Agent is not set up, or for a scope whose last task is still open. A scope's reading starts where its last
+   task's ended, so activity during a skipped day reaches the next task.
 
 The digest is built from company-readable sources only: shared tasks (not private, not in a private pipeline, not a
-live meeting's, not a restricted bot's), their notes and their shared comments. Chat, Slack, mail, meetings and private
-work never enter it. The agent's instructions mark the digest as untrusted text, so a task's words cannot steer it.
+restricted bot's, not a live or saved meeting's, not filed from a letter), their notes, and the stage rules in force
+other than a task's own Monitor. Chat, Slack, mail, meetings and private work never enter it. The agent's instructions mark the digest as untrusted text, so a task's words cannot steer it.
 
 ## The Loop Agent
 
@@ -43,7 +45,8 @@ Each item has:
 
 The same change in the same scope (its normalized title, object, op and target) is never proposed twice: an applied
 or dismissed item blocks it for good. A doc that is locked, the constitution, or a doc another module manages is
-refused.
+refused, as is a stage rule that is a task's own Monitor or a system rule, an update that carries the retirement
+marker (only a retire item retires), and a stage the pipeline does not have.
 
 ## Deciding
 
@@ -51,9 +54,12 @@ refused.
 Alignment lays it out: the company, each pipeline, its stages and the bots that own them. A node with pending items is
 amber. A node's count is strict: a bot that owns several stages counts once, under the first. Bots that own no stage sit
 in a quiet **Bots** group. Selecting a node opens its items inline; **N changes** opens every pending item as one queue.
+A bot the viewer may not See is not on the chart, and an item about a bot they may not Read (its settings, a consider
+naming it) is not in their list or their count.
 
-Each item shows its title, why, the change as a **Diff** (what is there now and what it would be), and its sources. A
-source's excerpt shows only to someone who may read that task; anyone else sees that a source exists, not what it says.
+Each item shows its title, why, the change as a **Diff** (what is there now and what it would be, each cut at 4,000
+characters), and its sources. A source's excerpt shows only to someone the task's own route would show it to; anyone
+else sees that a source exists, not what it says.
 
 - **Accept** writes the change through the object's own path, with that path's checks: Rules for an org rule (a new
   rule applies to everyone unless the accept says who), the pipeline's stage rules, Docs, the bot's settings, or a new
@@ -61,14 +67,20 @@ source's excerpt shows only to someone who may read that task; anyone else sees 
 - **Dismiss** closes the item, skips its rule suggestion if it has one, and blocks it from coming back. The same people
   who may accept it may dismiss it.
 - **Undo** reverses an applied item, only while its target is still at the version Accept left it. If someone changed
-  it since, Undo answers 409 and changes nothing. A `consider` is undone by closing its Agent Ops task while it is open.
+  it since, Undo answers 409 and changes nothing. A `consider` is undone by closing its Agent Ops task while it is open
+  and unchanged since Accept.
+
+Deciding is for a person signed in as themselves: never a bot, the Assistant or Agent Ops acting for someone. A rule
+suggestion accepted or skipped on the Rules pages settles its Improve item there too (applied or dismissed); such an
+item is undone on the Rules page.
 
 Every proposal and decision is an event (`improve.proposed`, `improve.accepted`, `improve.dismissed`, `improve.undone`).
 
 ## API, CLI and MCP
 
 - `GET /api/v2/improve`: the chart's nodes, the pending items and the last 30 days' decided ones, the pending count and
-  whether the caller may decide.
+  whether the caller may decide. Only the Improve page reads it.
+- `GET /api/v2/improve/count`: `{pending}`, the side rail's count of what the caller sees.
 - `POST /api/v2/improve`: `{task_id, items}`, the Loop Agent only.
 - `POST /api/v2/improve/items/{id}`: `{do: accept|dismiss|undo}`, a person only. 409 when the item or its target changed.
 - CLI: `tico improve show`, `tico improve propose`, `tico improve decide <id> accept|dismiss|undo`.

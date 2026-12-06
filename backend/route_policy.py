@@ -278,6 +278,16 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", rf"org/order/{_S}", who_may="admin", default_tier="direct", agent_ops="do"),
     _p(
         "POST",
+        rf"improve/items/{_S}",
+        who_may="caller",
+        default_tier="human_only",
+        support_cap="none",
+        agent_ops="person_only",
+        assistant="person",
+        person_only_reason="A person accepts, dismisses or undoes an Improve item on the Improve page",
+    ),
+    _p(
+        "POST",
         r"me/tokens",
         who_may="caller",
         default_tier="human_only",
@@ -2096,10 +2106,7 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
         'caller',
         'direct',
         'Improve',
-        (
-            ('POST', r"improve"),
-            ('POST', r"improve/items/[^/]+"),
-        ),
+        (('POST', r"improve"),),
     ),
     *_domain_routes(
         'admin',

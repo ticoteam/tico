@@ -10,7 +10,7 @@ from backend import improve
 from backend.maintenance_steps import improve as step
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, post, runner
+from backend.tests.helpers.api import get, post, restrict, runner
 from backend.tests.helpers.org_rules import as_bot, org
 
 LOOP = "loop-test"
@@ -269,3 +269,307 @@ def test_the_pre_pass_proposes_retiring_a_rule_nothing_used(api):
     decide(api, item["id"], "undo")
     with api.app.state.store.read() as c:
         assert c.execute("SELECT status FROM org_rules WHERE id='r-idle'").fetchone()[0] == "active"
+
+
+def run_at(api, window_start):
+    store = api.app.state.store
+    ctx = {"store": store, "auth": api.app.state.auth, "now": H.now(), "window_start": window_start, "cap": 0}
+    with store.read() as c:
+        return step.run(c, ctx)
+
+
+def consider(title, refs=()):
+    return {
+        "object": "consider",
+        "op": "add",
+        "title": title,
+        "source_refs": [f"task:{r}" for r in refs],
+        "change": {"kind": "add_bot", "detail": "More hands."},
+    }
+
+
+def stage_rule(c, rule_id, pipeline="sales", target="", created_at=None):
+    """A stage rule in force, by a person, as the Rules page saves one (builtin '', the native sentinel)."""
+    made = H.now()
+    c.execute(
+        "INSERT INTO stage_rules(id, name, pipeline_id, event, then_do, cond, created_by, created_at, updated_at, "
+        "target_id, on_kind) VALUES(?, ?, ?, 'bot_snoozes', 'block', '{\"snooze_hours_over\": 48}', 'human:ana', ?, ?, "
+        "?, ?)",
+        (rule_id, f"Rule {rule_id}", pipeline, created_at or made, made, target, "task" if target else "pipeline"),
+    )
+
+
+def test_restricted_bots_letters_and_meetings_stay_out_and_a_source_is_read_by_the_task_check(api):
+    """S1, S3: a restricted bot's task, a letter's and a saved meeting's never reach the digest or a proposal's refs;
+    a stored source is shown only to a viewer the task route itself would show it to."""
+    setup(api)
+    shared = task(api, "Shared follow-up", pipeline="sales")
+    with api.app.state.store.transaction() as c:
+        payroll = H.task_create(c, "human:ana", "Payroll run", "", "bot:finance", lint=False)["id"]
+        restrict(c, "finance", people=["ana"])
+    letter = task(api, "Letter from the tax office", pipeline="sales")
+    meeting = task(api, "Follow up the board meeting", pipeline="sales")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO mail_items(id, provider, external_id, received_at, task_id, created_at, updated_at) "
+            "VALUES('m1', 'test', 'x1', ?, ?, ?, ?)",
+            (H.now(), letter, H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO meetings(id, title, owner, metadata, created_at, updated_at) "
+            "VALUES('mt1', 'Board', 'human:ana', '{}', ?, ?)",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO meeting_task_links(id, meeting_id, task_id, kind, created_by, created_at) "
+            "VALUES('l1', 'mt1', ?, 'linked', 'human:ana', ?)",
+            (meeting, H.now()),
+        )
+    since = H.shift(H.now(), days=-1)
+    with api.app.state.store.read() as c:
+        text = improve.digest(c, "pipeline", "sales", since) + improve.digest(c, "company", "", since)
+    assert shared in text
+    for kept_out in (payroll, letter, meeting):
+        assert kept_out not in text
+    run_step(api)
+    out = propose(
+        api, scope_task(api, "pipeline", "sales"), [consider("More hands", (shared, payroll, letter, meeting))]
+    )
+    assert out[0]["status"] == "proposed"
+    assert [s["ref"] for s in get(api, "improve")["items"][0]["sources"]] == [f"task:{shared}"]
+
+    # The shared task's bot is restricted later: Cara may not Read it, so the task route refuses her, and so does this.
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["ana"]}, write={"people": ["ana"]})
+    hidden = get(api, "improve", token="cara-test")["items"][0]["sources"][0]
+    assert hidden["hidden"] and hidden["title"] is None and hidden["excerpt"] is None
+    assert get(api, "improve")["items"][0]["sources"][0]["title"] == "Shared follow-up"
+
+
+def test_a_bot_the_viewer_may_not_see_is_no_node_and_its_items_are_left_out(api):
+    """S4: the chart lists only bots the viewer may See; an item on a bot they may not Read (a setting's value) is
+    not in their graph or their count."""
+    setup(api)
+    task(api, "Company follow-up")
+    run_step(api)
+    out = propose(
+        api,
+        scope_task(api, "company"),
+        [
+            {
+                "object": "setting",
+                "op": "update",
+                "title": "Let Finance run two",
+                "target": "finance",
+                "change": {"field": "turns_at_once", "value": 2},
+            }
+        ],
+    )
+    assert out[0]["status"] == "proposed"
+    with api.app.state.store.transaction() as c:
+        restrict(c, "finance", people=["ana"])
+    mine = get(api, "improve")
+    theirs = get(api, "improve", token="cara-test")
+    assert "bot:finance" in {f"{n['kind']}:{n['id']}" for n in mine["nodes"]} and mine["pending"] == 1
+    assert "finance" not in {n["id"] for n in theirs["nodes"]} and theirs["items"] == [] and theirs["pending"] == 0
+    assert get(api, "improve/count")["pending"] == 1 and get(api, "improve/count", token="cara-test")["pending"] == 0
+
+
+def test_a_tasks_own_monitor_is_out_of_the_digest_the_scan_and_proposals(api):
+    """S2: a Monitor on one task (target_id) is read only by whoever reads that task: Improve never names it."""
+    setup(api)
+    private = task(api, "Secret deal", pipeline="sales", private=True)
+    task(api, "Deal stuck", pipeline="sales")
+    old = H.shift(H.now(), days=-(improve.UNUSED_DAYS + 5))
+    with api.app.state.store.transaction() as c:
+        stage_rule(c, "mon-private", target=private, created_at=old)
+    with api.app.state.store.read() as c:
+        assert "mon-private" not in improve.digest(c, "pipeline", "sales", H.shift(H.now(), days=-1))
+        assert "mon-private" not in {r["id"] for r in improve.unused_rules(c, H.now())}
+    run_step(api)
+    out = propose(
+        api,
+        scope_task(api, "pipeline", "sales"),
+        [
+            {
+                "object": "stage_rule",
+                "op": "update",
+                "title": "Loosen it",
+                "target": "mon-private",
+                "change": {"reason": "Looser"},
+            }
+        ],
+    )
+    assert out[0]["status"] == "refused"
+
+
+def test_the_scan_finds_a_native_stage_rule_and_spares_a_monitor_that_acted(api):
+    """S8: rules the Rules page saves carry builtin '' and are scanned; a `monitor.acted` event counts as use."""
+    setup(api)
+    old = H.shift(H.now(), days=-(improve.UNUSED_DAYS + 5))
+    with api.app.state.store.transaction() as c:
+        stage_rule(c, "sr-idle", created_at=old)
+        stage_rule(c, "sr-acting", created_at=old)
+        H.event(c, H.TICO_ACTOR, "monitor.acted", "t1", {"monitor": "sr-acting", "outcome": "queued"})
+    with api.app.state.store.read() as c:
+        found = {r["id"] for r in improve.unused_rules(c, H.now())}
+    assert "sr-idle" in found and "sr-acting" not in found
+
+
+def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(api):
+    """S7: the retirement marker belongs to retire items; a stage outside the pipeline is refused as natively."""
+    setup(api)
+    task(api, "Deal stuck", pipeline="sales")
+    with api.app.state.store.transaction() as c:
+        stage_rule(c, "sr-live")
+    run_step(api)
+    sales = scope_task(api, "pipeline", "sales")
+    out = propose(
+        api,
+        sales,
+        [
+            {
+                "object": "stage_rule",
+                "op": "update",
+                "title": "Quietly retire",
+                "target": "sr-live",
+                "change": {"then_params": {"retire": True}},
+            },
+            {
+                "object": "stage_rule",
+                "op": "update",
+                "title": "Move it",
+                "target": "sr-live",
+                "change": {"stages": ["hr-review"]},
+            },
+        ],
+    )
+    assert [o["status"] for o in out] == ["refused", "refused"]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM stage_rules WHERE suggests='sr-live'").fetchone()[0] == 0
+
+
+def test_only_a_person_as_themselves_decides(api):
+    """S5: the Assistant acting for the owner is refused in the handler, and the route is person-only by policy."""
+    from backend import route_policy
+    from backend.auth import Identity
+
+    setup(api)
+    task(api, "Company follow-up")
+    run_step(api)
+    item = propose(api, scope_task(api, "company"), [consider("Hire a closer")])[0]["id"]
+    policy = route_policy.classify_route("POST", f"/api/v2/improve/items/{item}")
+    assert policy is not None and policy.assistant == "person" and policy.agent_ops == "person_only"
+    assistant = Identity("human:ana", "owner", "ana@acme.example", via="assistant", task_actor="bot:assistant")
+    store, auth, docs = api.app.state.store, api.app.state.auth, api.app.state.docs
+    sa = api.app.state.improve_services.settings_admin
+    with store.transaction() as c:
+        try:
+            improve.decide(c, auth, assistant, sa, docs, item, improve.Decide(do="accept"))
+        except improve.Problem as exc:
+            assert exc.status == 403
+        else:
+            raise AssertionError("the Assistant decided an Improve item")
+    assert get(api, "improve")["pending"] == 1
+
+
+def test_undo_of_a_consider_refuses_once_its_task_changed(api):
+    """S6: Accept keeps the Agent Ops task's version; Undo closes it only at that version."""
+    setup(api)
+    task(api, "Company follow-up")
+    run_step(api)
+    item = propose(api, scope_task(api, "company"), [consider("Hire a closer")])[0]["id"]
+    decide(api, item, "accept")
+    with api.app.state.store.transaction() as c:
+        made = c.execute("SELECT native_id, after_version FROM improve_items WHERE id=?", (item,)).fetchone()
+        assert made["after_version"] is not None
+        c.execute("UPDATE tasks SET version=version+1 WHERE id=?", (made["native_id"],))  # someone changed it
+    decide(api, item, "undo", expected=409)
+    with api.app.state.store.read() as c:
+        assert H.task(c, made["native_id"])["status"] == "open"
+
+
+def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
+    """S10: accepting or skipping the suggestion on the Rules pages settles the Improve item; Undo then says so."""
+    setup(api)
+    task(api, "Company follow-up")
+    task(api, "Deal stuck", pipeline="sales")
+    run_step(api)
+    org_item = propose(
+        api,
+        scope_task(api, "company"),
+        [{"object": "org_rule", "op": "add", "title": "Cite", "change": {"text": "Cite every number."}}],
+    )[0]["id"]
+    stage_item = propose(
+        api,
+        scope_task(api, "pipeline", "sales"),
+        [
+            {
+                "object": "stage_rule",
+                "op": "add",
+                "title": "No long snoozes",
+                "change": {
+                    "name": "No long snoozes",
+                    "event": "bot_snoozes",
+                    "cond": {"snooze_hours_over": 48},
+                    "then": "block",
+                    "reason": "Two days at most.",
+                },
+            }
+        ],
+    )[0]["id"]
+    with api.app.state.store.read() as c:
+        rule_id, stage_id = (
+            c.execute("SELECT native_id FROM improve_items WHERE id=?", (i,)).fetchone()[0]
+            for i in (org_item, stage_item)
+        )
+        version = c.execute("SELECT version FROM org_rules WHERE id=?", (rule_id,)).fetchone()[0]
+    post(api, f"rules/{rule_id}/accept", {"version": version, "who": {"everyone": True}})
+    post(api, f"stage-rules/{stage_id}/skip", {})
+    with api.app.state.store.read() as c:
+        statuses = dict(c.execute("SELECT id, status FROM improve_items").fetchall())
+    assert statuses[org_item] == "applied" and statuses[stage_item] == "dismissed"
+    assert get(api, "improve")["pending"] == 0
+    decide(api, org_item, "accept", expected=409)
+    decide(api, org_item, "undo", expected=409)
+
+
+def test_a_scope_skipped_while_its_task_is_open_keeps_its_window(api):
+    """S11: the next task of a scope reads from where its last task's reading ended, not from the step's window."""
+    setup(api)
+    task(api, "First deal", pipeline="sales")
+    run_at(api, H.shift(H.now(), days=-1))
+    first = scope_task(api, "pipeline", "sales")
+    later = task(api, "Second deal", pipeline="sales")
+    assert run_at(api, H.shift(H.now(), minutes=-1))["woke"] == 0  # the first task is still open
+    with api.app.state.store.transaction() as c:
+        H.task_close(c, "bot:loop-agent", first, "Proposed nothing", H.task(c, first)["version"])
+        known = improve.filed(c)
+        for info in known.values():
+            info["day"] = "2000-01-01"  # a later day
+        c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (improve._json(known), improve.FILED_KEY))
+    run_at(api, H.shift(H.now(), minutes=1))  # a window that starts after the second deal's change
+    second = scope_task(api, "pipeline", "sales")
+    assert second != first
+    from backend import task_wakes
+
+    with api.app.state.store.read() as c:
+        assert later in (task_wakes.instructions(c, second) or "")
+
+
+def test_the_count_is_small_and_a_long_doc_diff_is_cut(api):
+    """S12: the side rail reads only a count; a doc's diff is cut at DIFF_CHARS on both sides."""
+    setup(api)
+    task(api, "Company follow-up")
+    long = "x" * (improve.DIFF_CHARS * 3)
+    with api.app.state.store.transaction() as c:
+        doc = api.app.state.docs.insert(c, "human:ana", "Handbook", long)["id"]
+    run_step(api)
+    propose(
+        api,
+        scope_task(api, "company"),
+        [{"object": "doc", "op": "update", "title": "Shorter", "target": doc, "change": {"body": long + "y"}}],
+    )
+    assert get(api, "improve/count") == {"pending": 1}
+    diff = get(api, "improve")["items"][0]["diff"]
+    assert len(diff["before"]) < improve.DIFF_CHARS + 40 and len(diff["after"]) < improve.DIFF_CHARS + 40

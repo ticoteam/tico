@@ -55,7 +55,7 @@ def run(c, ctx):
     for scope in scopes:
         with store.transaction() as tx:
             text = improve.instructions(tx, scope, ctx["window_start"], retired)
-            task_id = improve.file_task(tx, scope, text, day)
+            task_id = improve.file_task(tx, scope, text, day, now)
         if task_id:
             filed.append(task_id)
     details["tasks"] = filed

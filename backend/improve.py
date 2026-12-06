@@ -14,9 +14,10 @@ through the object's own path and keeps the versions around the write; Undo writ
 still is at the version Accept left (409 otherwise: no merge). Dismiss keeps the item's fingerprint, which is unique,
 so the same change never comes back.
 
-The digest reads only what every member may read: tasks that are not private, have no restricted bot on them and are
-no live meeting's, in pipelines that are not private. It never reads chat, direct messages, mail, meetings or Slack.
-A source shown on Improve carries its excerpt only for a viewer who may read that task now.
+The digest reads only what every member may read: tasks that are not private, have no restricted bot on them, are no
+live or saved meeting's and no letter's, in pipelines that are not private, and no task's own Monitor. It never reads
+chat, direct messages, mail, meetings or Slack. A source shown on Improve carries its excerpt only for a viewer the
+task's own route would show it to, and a bot the viewer may not See or Read is not on their chart or in their items.
 """
 
 import hashlib
@@ -28,7 +29,7 @@ from typing import Any, Literal
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing, org_rules, stage_rules, task_privacy
+from . import api_routing, org_rules, stage_rules
 from . import models as M
 from . import models_team as MT
 from .api_answers import improve as answers
@@ -128,13 +129,17 @@ def _scope_ok(c: Any, scope_kind: str, scope_id: str) -> bool:
 
 
 def _shared_task_sql(c: Any, prefix: str = "t.") -> tuple[str, list[Any]]:
-    """The rule every task the digest reads is held to: readable by every member (updates.shared_tasks_sql), no live
-    meeting's, and in no private pipeline."""
+    """The rule every task the digest reads is held to: readable by every member (updates.shared_tasks_sql, with the
+    restricted bots as actors), in no private pipeline, and from no channel whose text is not every member's: no live
+    meeting's, no saved meeting's (meeting_task_links), no letter's (mail_items)."""
     from . import updates
 
-    rule = updates.shared_tasks_sql(sorted(updates.restricted_bots(c)), prefix)
+    hidden = sorted(H.bot_actor(slug) for slug in updates.restricted_bots(c))
+    rule = updates.shared_tasks_sql(hidden, prefix)
     rule += f" AND {prefix}live_meeting_id IS NULL AND ({prefix}pipeline_id IS NULL OR {prefix}pipeline_id IN "
     rule += "(SELECT id FROM pipelines WHERE private=0))"
+    rule += f" AND {prefix}id NOT IN (SELECT task_id FROM meeting_task_links)"
+    rule += f" AND {prefix}id NOT IN (SELECT task_id FROM mail_items WHERE task_id IS NOT NULL)"
     return rule, []
 
 
@@ -143,9 +148,10 @@ def _bot_name(c: Any, bot_id: str) -> str:
     return row[0] if row and row[0] else bot_id
 
 
-def _chart(c: Any) -> list[dict[str, Any]]:
+def _chart(c: Any, seen: set[str]) -> list[dict[str, Any]]:
     """Company, then each shared pipeline with its work stages, each stage's bot, and a quiet Bots group under Company
-    for the active bots no stage names. A bot on several stages is one node (one id) listed under each."""
+    for the active bots no stage names. A bot on several stages is one node (one id) listed under each. Only the bots
+    in `seen` (the viewer may See them) are nodes."""
     nodes: list[dict[str, Any]] = [{"kind": "company", "id": "", "name": "Company", "parents": []}]
     placed: dict[str, list[str]] = {}
     for p in shared_pipelines(c):
@@ -157,11 +163,15 @@ def _chart(c: Any) -> list[dict[str, Any]]:
         ):
             nodes.append({"kind": "stage", "id": s["id"], "name": s["name"], "parents": ["pipeline:" + p["id"]]})
             owner = str(s["owner"] or "")
-            if owner.startswith("bot:"):
+            if owner.startswith("bot:") and owner[4:] in seen:
                 placed.setdefault(owner[4:], []).append("stage:" + s["id"])
-    bots = c.execute(
-        "SELECT id, display_name FROM bots WHERE state NOT IN ('archived','planned') ORDER BY display_name, id"
-    ).fetchall()
+    bots = [
+        b
+        for b in c.execute(
+            "SELECT id, display_name FROM bots WHERE state NOT IN ('archived','planned') ORDER BY display_name, id"
+        )
+        if b["id"] in seen
+    ]
     loose = [b for b in bots if b["id"] not in placed]
     if loose:
         nodes.append({"kind": "group", "id": "bots", "name": "Bots", "parents": ["company:"]})
@@ -200,16 +210,26 @@ def _node_for(
 def _ref_task(c: Any, ref: str) -> Any:
     if not ref.startswith("task:"):
         return None
-    return c.execute("SELECT * FROM tasks WHERE id=?", (ref[5:],)).fetchone()
+    return H.task_untagged(c, ref[5:])  # the row auth.task_row checks, as the task route reads it
 
 
-def _sources(c: Any, who: Any, refs: list[str], memo: dict[str, Any]) -> list[dict[str, Any]]:
+def _readable(c: Any, auth: Any, who: Any, row: Any) -> bool:
+    """Whether `who` may read the task now, by the task route's own check (auth.task_row: privacy, and Read on each bot
+    it involves)."""
+    try:
+        auth.task_row(c, who, row, fresh=False, audit=False)
+    except Problem:
+        return False
+    return True
+
+
+def _sources(c: Any, auth: Any, who: Any, refs: list[str], memo: dict[str, Any]) -> list[dict[str, Any]]:
     """A source's title and excerpt only for a viewer who may read that task now; otherwise only that there is one."""
     out = []
     for ref in refs:
         if ref not in memo:
             row = _ref_task(c, ref)
-            if row is not None and task_privacy.task_readable(c, who, row):
+            if row is not None and _readable(c, auth, who, row):
                 excerpt = (row["note"] or row["body"] or "")[:EXCERPT_CHARS]
                 memo[ref] = {"ref": ref, "title": row["title"], "excerpt": excerpt, "hidden": False}
             else:
@@ -226,10 +246,10 @@ def _now_value(c: Any, sa: Any, item: dict[str, Any]) -> Any:
             return org_rules._get(c, target)["text"]
         if item["object"] == "stage_rule" and target:
             rule = stage_rules.get(c, target)
-            return _stage_text(rule) if rule else None
+            return _stage_text(rule) if rule and not rule.get("target_id") else None
         if item["object"] == "doc" and target:
-            row = c.execute("SELECT body FROM docs WHERE id=?", (target,)).fetchone()
-            return row[0][:DIFF_CHARS] if row else None
+            row = c.execute("SELECT substr(body, 1, ?) FROM docs WHERE id=?", (DIFF_CHARS + 1, target)).fetchone()
+            return row[0] if row else None
         if item["object"] == "setting" and target and sa is not None:
             return _setting(c, sa, target, change.get("field"))[0]
     except Problem:
@@ -249,7 +269,7 @@ def _after_value(item: dict[str, Any]) -> Any:
     if item["object"] == "stage_rule":
         return _json({k: v for k, v in change.items() if k != "target"}) if item["op"] != "retire" else None
     if item["object"] == "doc":
-        return (change.get("body") or "")[:DIFF_CHARS] if item["op"] != "retire" else None
+        return change.get("body") or "" if item["op"] != "retire" else None
     if item["object"] == "setting":
         return change.get("value")
     return change.get("detail")
@@ -270,7 +290,14 @@ def _get(c: Any, item_id: str) -> dict[str, Any]:
     return _row(r)
 
 
-def item_view(c: Any, who: Any, sa: Any, item: dict[str, Any], memo: dict[str, Any]) -> dict[str, Any]:
+def _cap(value: Any) -> Any:
+    """A diff side as the page shows it: text past DIFF_CHARS is cut, with a line that says so."""
+    if isinstance(value, str) and len(value) > DIFF_CHARS:
+        return value[:DIFF_CHARS] + "\n(cut: longer than this)"
+    return value
+
+
+def item_view(c: Any, auth: Any, who: Any, sa: Any, item: dict[str, Any], memo: dict[str, Any]) -> dict[str, Any]:
     before = _now_value(c, sa, item) if item["status"] == "pending" else item["undo"].get("before")
     return {
         "id": item["id"],
@@ -286,8 +313,8 @@ def item_view(c: Any, who: Any, sa: Any, item: dict[str, Any], memo: dict[str, A
         "title": item["title"],
         "why": item["why"],
         "status": item["status"],
-        "sources": _sources(c, who, item["source_refs"], memo),
-        "diff": {"before": before, "after": _after_value(item)},
+        "sources": _sources(c, auth, who, item["source_refs"], memo),
+        "diff": {"before": _cap(before), "after": _cap(_after_value(item))},
         "before_version": item["before_version"],
         "after_version": item["after_version"],
         "task_id": item["task_id"],
@@ -298,18 +325,49 @@ def item_view(c: Any, who: Any, sa: Any, item: dict[str, Any], memo: dict[str, A
     }
 
 
-def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
-    """GET /api/v2/improve: the chart, each node's own pending and applied counts, and the items (pending first)."""
-    auth.domain(who)
-    nodes = _chart(c)
+def _bot_levels(c: Any, auth: Any, who: Any) -> dict[str, dict[str, Any]]:
+    """{bot id: {see, read, ...}} for the viewer, for every active bot (auth.bot_accesses)."""
+    ids = [r[0] for r in c.execute("SELECT id FROM bots WHERE state NOT IN ('archived','planned')")]
+    return auth.bot_accesses(c, who, ids) if ids else {}
+
+
+def _item_bots(item: dict[str, Any]) -> list[str]:
+    """The bots an item names: the bot node it sits on and the bot its change targets (a setting, a consider)."""
+    out = [item["node_id"]] if item["node_kind"] == "bot" and item["node_id"] else []
+    if item["object"] in ("setting", "consider") and item["change"].get("target"):
+        out.append(str(item["change"]["target"]))
+    return out
+
+
+def _shown(item: dict[str, Any], levels: dict[str, dict[str, Any]]) -> bool:
+    """An item about a bot shows only to a viewer who may Read that bot (its id, its settings' values)."""
+    return all(levels.get(b, {"read": False}).get("read") for b in _item_bots(item))
+
+
+def _visible_rows(c: Any, auth: Any, who: Any, *, pending_only: bool = False) -> tuple[list[dict[str, Any]], Any]:
+    levels = _bot_levels(c, auth, who)
     since = H.shift(H.now(), days=-DECIDED_DAYS)
+    where = (
+        "status='pending'"
+        if pending_only
+        else ("status='pending' OR (status IN ('applied','undone') AND decided_at>=?)")
+    )
     rows = c.execute(
-        "SELECT * FROM improve_items WHERE status='pending' OR (status IN ('applied','undone') AND decided_at>=?) "
+        f"SELECT * FROM improve_items WHERE {where} "
         "ORDER BY status<>'pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
-        (since, SHOWN_ITEMS),
+        (SHOWN_ITEMS,) if pending_only else (since, SHOWN_ITEMS),
     ).fetchall()
+    return [i for i in (_row(r) for r in rows) if _shown(i, levels)], levels
+
+
+def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
+    """GET /api/v2/improve: the chart, each node's own pending and applied counts, and the items (pending first). A bot
+    the viewer may not See is no node, and an item about a bot they may not Read is left out."""
+    auth.domain(who)
+    rows, levels = _visible_rows(c, auth, who)
+    nodes = _chart(c, {b for b, level in levels.items() if level.get("see")})
     memo: dict[str, Any] = {}
-    items = [item_view(c, who, sa, _row(r), memo) for r in rows]
+    items = [item_view(c, auth, who, sa, r, memo) for r in rows]
     counts: dict[str, dict[str, int]] = {}
     for item in items:
         key = f"{item['node_kind']}:{item['node_id']}"
@@ -327,8 +385,10 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
     }
 
 
-def pending_count(c: Any) -> int:
-    return c.execute("SELECT COUNT(*) FROM improve_items WHERE status='pending'").fetchone()[0]
+def pending_count(c: Any, auth: Any, who: Any) -> int:
+    """The side rail's count: the pending items this viewer sees on the page."""
+    auth.domain(who)
+    return len(_visible_rows(c, auth, who, pending_only=True)[0])
 
 
 # ----------------------------------------------------------------------------- proposing
@@ -450,6 +510,13 @@ def _native_propose(
         }
         if "then_do" in change and "then" not in fields:
             fields["then"] = change["then_do"]
+        params = fields.get("then_params")
+        if isinstance(params, dict) and "retire" in params:
+            # The retirement marker makes accepting the suggestion retire the rule: only a `retire` item carries it.
+            raise Problem("validation", "A stage rule is retired by a retire item, not by an update", 422)
+        from . import stage_rules_api
+
+        stage_rules_api._stages_ok(c, pipeline_id, fields.get("stages"))  # the native route's stage check
         if p.op == "add":
             made = stage_rules.add(c, who.actor, {**fields, "pipeline_id": pipeline_id})
             return made["id"], made.get("revision"), {**change, **fields, "pipeline_id": pipeline_id}
@@ -459,9 +526,13 @@ def _native_propose(
             not rule
             or rule.get("retired_at")
             or rule["status"] != "active"
+            or rule.get("target_id")  # a task's own Monitor is read and changed only by whoever reads that task
+            or rule.get("on_kind") == stage_rules.SYSTEM
             or (rule.get("pipeline_id") or "") != pipeline_id
         ):
             raise Problem("validation", "Only a rule in force on this scope's pipeline is changed or retired", 422)
+        if p.op == "update" and not fields:
+            raise Problem("validation", "A stage rule update says what changes", 422)
         made = (
             stage_rules.edit(c, who.actor, target, fields)
             if p.op == "update"
@@ -559,8 +630,16 @@ def propose(c: Any, auth: Any, who: Any, body: Propose) -> dict[str, Any]:
 
 
 def _person(who: Any) -> None:
-    if who.role not in ("owner", "human") or getattr(who, "support", None) == "app":
-        raise Problem("forbidden", "A person decides on Improve", 403)
+    """A person acting as themselves: never a bot, the Assistant or Agent Ops acting for them (`via`, `task_actor`, a
+    run's lease), nor support's app access."""
+    if (
+        who.role not in ("owner", "human")
+        or getattr(who, "support", None) == "app"
+        or getattr(who, "via", "")
+        or getattr(who, "task_actor", "")
+        or getattr(who, "attempt_id", "")
+    ):
+        raise Problem("forbidden", "A person decides on Improve, signed in as themselves", 403)
 
 
 def _as(who: Any) -> Any:
@@ -696,13 +775,15 @@ def _apply(
         raise Problem("forbidden", "Only an owner or an admin opens an Agent Ops task", 403)
     text = "\n\n".join(filter(None, (item["why"], change.get("detail"), "Proposed on Improve.")))
     made = H.task_create(c, who.actor, item["title"], text, H.bot_actor("botops"), lint=False, deduplicate=False)
-    return made["id"], None, {"before": None}
+    return made["id"], made["version"], {"before": None}
 
 
 def _undo(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item: dict[str, Any]) -> None:
     """The inverse write, only when the target is still at the version Accept left it: 409 otherwise."""
     obj, op, change, undo = item["object"], item["op"], item["change"], item["undo"]
     native, after = item["native_id"], item["after_version"]
+    if undo.get("native"):
+        raise Problem("conflict", "This was decided on the Rules page; change the rule there", 409)
     if obj == "org_rule":
         if op == "add":
             org_rules.decide_rule(c, auth, who, native, {"version": after}, "retire")
@@ -753,9 +834,9 @@ def _undo(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item: dict[str, Any])
         _set(c, sa, who, native, change["field"], undo.get("before"), after)
         return
     task = H.task(c, native)
-    if not task or task["status"] != "open":
-        raise Problem("conflict", "Agent Ops already finished that task; it is not undone here", 409)
-    H.task_close(c, who.actor, native, "Undone on Improve.")
+    if not task or task["status"] != "open" or (after is not None and str(task["version"]) != str(after)):
+        raise _changed("task")
+    H.task_close(c, who.actor, native, "Undone on Improve.", seen_version=after)
 
 
 def _dismiss_native(c: Any, who: Any, item: dict[str, Any]) -> None:
@@ -770,6 +851,36 @@ def _dismiss_native(c: Any, who: Any, item: dict[str, Any]) -> None:
         rule = stage_rules.get(c, native)
         if rule and rule["status"] == "suggested" and not rule.get("retired_at"):
             stage_rules.skip(c, who.actor, native)
+
+
+def settle_native(c: Any, obj: str, native_id: str, action: str, by: str) -> None:
+    """A rule suggestion decided on its own page (org_rules.decide_rule, stage_rules.accept and skip) settles the
+    Improve item that proposed it, so the item stops waiting. Improve's own Accept and Dismiss write the item again
+    after this with what Undo needs; an item settled here is undone on the Rules page."""
+    if (
+        not native_id
+        or not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improve_items'").fetchone()
+    ):
+        return
+    status = {"accept": "applied", "retire": "applied", "skip": "dismissed"}.get(action)
+    if status is None:
+        return
+    # An org rule's suggestion is an add item's native row; retiring a rule in force settles a retire item on it. A
+    # stage rule's suggestion is the native row of any of its items.
+    if obj == "org_rule":
+        ops: tuple[str, ...] = ("retire",) if action == "retire" else ("add",)
+    else:
+        ops = ("add", "update", "retire")
+    marks = ",".join("?" * len(ops))
+    for (item_id,) in c.execute(
+        f"SELECT id FROM improve_items WHERE status='pending' AND object=? AND native_id=? AND op IN ({marks})",
+        (obj, native_id, *ops),
+    ).fetchall():
+        c.execute(
+            "UPDATE improve_items SET status=?, undo=?, decided_by=?, decided_at=? WHERE id=?",
+            (status, _json({"native": True}), by, H.now(), item_id),
+        )
+        H.event(c, by, "improve." + ("accepted" if status == "applied" else "dismissed"), item_id, {"via": obj})
 
 
 def decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body: Decide) -> dict[str, Any]:
@@ -808,7 +919,7 @@ def decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body: 
         item_id,
         {"object": item["object"], "op": item["op"]},
     )
-    return {"item": item_view(c, who, sa, _get(c, item_id), {})}
+    return {"item": item_view(c, auth, who, sa, _get(c, item_id), {})}
 
 
 # ----------------------------------------------------------------------------- the daily step's reads
@@ -817,7 +928,8 @@ def decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body: 
 def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     """Rules in force at least UNUSED_DAYS with nothing that used them in the last UNUSED_DAYS: no rule check named an
     org rule, no verdict found it broken, no task read its cited file; no stage rule fired. Tico's built-in org rules,
-    exact checks (checked without the judge) and system stage rules are never proposed."""
+    exact checks (checked without the judge), built-in and system stage rules and a task's own Monitor (target_id) are
+    never proposed. A stage rule fired when a `stage_rule.*` event names it or a `monitor.acted` event names it."""
     cutoff = H.shift(now, days=-UNUSED_DAYS)
     used = {
         r[0]
@@ -858,10 +970,19 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
             (cutoff,),
         )
     }
+    fired |= {
+        r[0]
+        for r in c.execute(
+            "SELECT DISTINCT json_extract(detail, '$.monitor') FROM events WHERE action='monitor.acted' "
+            "AND created_at>=? AND json_valid(detail)",
+            (cutoff,),
+        )
+    }
     if stage_rules.has_table(c):
         for r in c.execute(
             "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
-            "AND builtin=0 AND COALESCE(on_kind,'')<>? AND created_at<? ORDER BY created_at, id",
+            "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
+            "ORDER BY created_at, id",
             (stage_rules.SYSTEM, cutoff),
         ):
             if r["id"] in fired:
@@ -917,15 +1038,25 @@ def retire_unused(c: Any, now: str) -> int:
     return made
 
 
-def active_scopes(c: Any, since: str) -> list[tuple[str, str, str]]:
-    """(kind, id, name) for each scope with shared task activity since `since`: the company, then each shared pipeline."""
+def scope_since(c: Any, kind: str, ident: str, window_start: str) -> str:
+    """Where a scope's reading starts: the step's window, or earlier when the scope's last filed task covered activity
+    only up to an earlier time (`through`), as when the scope was skipped while that task was open."""
+    through = (filed(c).get(f"{kind}:{ident}") or {}).get("through")
+    return min(through, window_start) if through else window_start
+
+
+def active_scopes(c: Any, window_start: str) -> list[tuple[str, str, str]]:
+    """(kind, id, name) for each scope with shared task activity since its own start (scope_since): the company, then
+    each shared pipeline."""
     rule, _ = _shared_task_sql(c)
     out: list[tuple[str, str, str]] = []
+    since = scope_since(c, COMPANY, "", window_start)
     if c.execute(
         f"SELECT 1 FROM tasks t WHERE t.updated_at>=? AND t.routine=0 AND {rule} LIMIT 1", (since,)
     ).fetchone():
         out.append((COMPANY, "", "Company"))
     for p in shared_pipelines(c):
+        since = scope_since(c, PIPELINE, p["id"], window_start)
         if c.execute(
             f"SELECT 1 FROM tasks t WHERE t.pipeline_id=? AND t.updated_at>=? AND t.routine=0 AND {rule} LIMIT 1",
             (p["id"], since),
@@ -973,6 +1104,7 @@ def digest(c: Any, scope_kind: str, scope_id: str, since: str) -> str:
         fired = c.execute(
             f"SELECT action, target, json_extract(detail,'$.name') AS name, json_extract(detail,'$.reason') AS reason "
             f"FROM events WHERE action>='stage_rule.' AND action<'stage_rule/' AND created_at>=? AND target IN ({marks}) "
+            "AND COALESCE(json_extract(detail,'$.rule'),'') NOT IN (SELECT id FROM stage_rules WHERE target_id<>'') "
             "ORDER BY created_at DESC LIMIT 40",
             (since, *ids),
         ).fetchall()
@@ -1008,7 +1140,7 @@ def digest(c: Any, scope_kind: str, scope_id: str, since: str) -> str:
                 f"- {r['id']} (rev {r['revision']}): {r['name']}"
                 for r in c.execute(
                     "SELECT id, name, revision FROM stage_rules WHERE pipeline_id=? AND status='active' "
-                    "AND retired_at IS NULL ORDER BY created_at LIMIT 40",
+                    "AND retired_at IS NULL AND COALESCE(target_id,'')='' ORDER BY created_at LIMIT 40",
                     (scope_id,),
                 )
             ]
@@ -1016,8 +1148,9 @@ def digest(c: Any, scope_kind: str, scope_id: str, since: str) -> str:
     return text if len(text) <= DIGEST_CHARS else text[:DIGEST_CHARS] + "\n(cut: the digest is longer than this)"
 
 
-def instructions(c: Any, scope: tuple[str, str, str], since: str, retired: int) -> str:
+def instructions(c: Any, scope: tuple[str, str, str], window_start: str, retired: int) -> str:
     kind, ident, name = scope
+    since = scope_since(c, kind, ident, window_start)
     dismissed = dismissed_titles(c, kind, ident)
     parts = [
         f"Scope: {kind}{':' + ident if ident else ''} ({name}). Read the digest and propose 0 to {MAX_ITEMS} changes with "
@@ -1036,9 +1169,10 @@ def filed(c: Any) -> dict[str, Any]:
     return _loads(row[0] if row else None, {})
 
 
-def file_task(c: Any, scope: tuple[str, str, str], text: str, day: str) -> str | None:
+def file_task(c: Any, scope: tuple[str, str, str], text: str, day: str, through: str | None = None) -> str | None:
     """One routine task for the Loop Agent per scope and day, Tico its requester. A scope whose last task is still open
-    gets none: the agent finishes that one first."""
+    gets none: the agent finishes that one first, and its `through` stays where it was, so the next task's digest
+    starts there and reads what this run would have. `through` is when this task's reading ends (default now)."""
     key = f"{scope[0]}:{scope[1]}"
     known = filed(c)
     last = known.get(key) or {}
@@ -1064,7 +1198,7 @@ def file_task(c: Any, scope: tuple[str, str, str], text: str, day: str) -> str |
         trigger="other",
         trigger_source="maintenance:improve",
     )
-    known[key] = {"task_id": made["id"], "day": day}
+    known[key] = {"task_id": made["id"], "day": day, "through": through or H.now()}
     c.execute(
         "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (FILED_KEY, _json(known)),
@@ -1090,6 +1224,20 @@ def improve_graph(request: Request, deps: Injected):
     """The chart and its items. Any signed-in teammate reads it; a source they may not read is only a ref."""
     with deps.store.read() as c:
         return graph(c, deps.auth, request.state.identity, _sa(request))
+
+
+@router.get(
+    "/api/v2/improve/count",
+    **api_v2(
+        "Improve",
+        "countImprove",
+        "How many Improve items wait for a decision among those the caller sees: the side rail's count, without the chart",
+        answers.ImproveCount,
+    ),
+)
+def improve_count(request: Request, deps: Injected):
+    with deps.store.read() as c:
+        return {"pending": pending_count(c, deps.auth, request.state.identity)}
 
 
 @router.post(

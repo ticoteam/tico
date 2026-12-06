@@ -15,10 +15,12 @@ export const improveQuery = queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/improve', {}, { signal }),
 });
 
-/** The pending count on the side rail's Improve row. */
+/** The pending count on the side rail's Improve row: its own small read, so a page other than Improve never loads
+    the chart. Under the chart's key, so a decision that reads the chart again reads this again too. */
 export const improvePendingQuery = queryOptions({
-  ...improveQuery,
-  select: (g: ImproveGraph) => g.pending,
+  queryKey: ['improve', 'count'],
+  queryFn: ({ signal }) => operation('GET /api/v2/improve/count', {}, { signal }),
+  select: (answer: { pending: number }) => answer.pending,
 });
 
 export const loadImprove = (client: QueryClient) => client.ensureQueryData(improveQuery);
