@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import re
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
