@@ -64,6 +64,11 @@ SCHEMAS.update(
                     "type": ["string", "null"],
                     "description": "Header visibility chip text for DM and Assistant threads, or null",
                 },
+                "assistant": {"type": "boolean", "description": "Only on one of the owner's Assistant threads: true"},
+                "main": {
+                    "type": "boolean",
+                    "description": "Only on an Assistant thread: whether it is the owner's Main, which is never archived",
+                },
             },
             required=["id", "title", "audience", "root_id", "last_seq", "last_unread_seq", "pinned_for_everyone"],
         ),

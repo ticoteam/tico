@@ -70,6 +70,9 @@ SCHEMAS.update(
             required=["available", "state", "bot", "name", "can_turn_on", "room_id"],
         ),
         "AssistantSent": obj({"message": ref("Message")}, required=["message"]),
+        "AssistantThreads": obj(
+            {"threads": items(ref("ThreadView")), "next_cursor": "n"}, required=["threads", "next_cursor"]
+        ),
         "AssistantActionResult": obj(
             {
                 "action": {
