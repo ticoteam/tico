@@ -192,7 +192,7 @@ def test_a_scheduler_pass_left_behind_by_the_way_out_never_reaches_the_reopened_
     store, auth = app.state.store, app.state.auth
     store.initialize()
     first = M.own(store)
-    release, done = threading.Event(), threading.Event()
+    ready, release, done = threading.Event(), threading.Event(), threading.Event()
     executed, outcome = [], {}
     real_execute = M._execute
 
@@ -206,6 +206,7 @@ def test_a_scheduler_pass_left_behind_by_the_way_out_never_reaches_the_reopened_
                 if held_at == "after the claim":
                     with store.transaction() as c:
                         outcome["run"] = M._insert(c, "schedule:held", "schedule", None, M.H.now())
+                ready.set()  # at its hold point: claimed, when it claims, in the run of the store it started in
                 assert release.wait(20), "released"
                 if held_at == "before the claim":
                     failures = []
@@ -221,6 +222,7 @@ def test_a_scheduler_pass_left_behind_by_the_way_out_never_reaches_the_reopened_
         patched.setattr(M, "_execute", execute)
         worker = threading.Thread(target=scheduler_pass, daemon=True)
         worker.start()
+        assert ready.wait(20), "the pass is at its hold point"
         first.stop()  # the way out: its deadline passes with the pass still held
         M.release(store, first)
         store.close()
