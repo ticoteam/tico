@@ -142,4 +142,16 @@ describe('the Inbox page', () => {
     cleanup();
     expect(renderHook(() => useInboxAsker()).result.current).toBeNull();
   });
+
+  it('opens as the deck; List is one click away, and a row opens the deck on it', async () => {
+    localStorage.clear();
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    expect(screen.queryByTestId('card')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Thread 2/ }));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    localStorage.clear();
+  });
 });
