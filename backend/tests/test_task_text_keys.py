@@ -532,10 +532,10 @@ def test_a_needs_you_answer_to_an_item_named_by_number_is_refused_on_that_item_s
 
 
 def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refused():
-    # Only a word that reads as English, with its sentence punctuation, is prose after a spaced `pass` or `pw`: not when
-    # `is` joins them (in any case or a folded spelling), not when the word is part of a name (`db-pass`), and not for a
-    # stem that does not spell like English. A key with digits or symbols still refuses, one that ends in a file
-    # extension included (no escape hatch). After the password word itself the value is a password whatever its shape.
+    # After a spaced `pass` or `pw` only the parenthesis `(pass four).` is prose, and only one English word in it. Anything
+    # else is a password: `my pass hunterrr.`, `pass hunterrr!`, a word after `is` in any case, a name's suffix (`db-pass`),
+    # random letters. A key with digits or symbols still refuses, one that ends in a file extension included (no escape
+    # hatch). After the password word itself the value is a password whatever its shape.
     key = "9fK2xQ7mP4vL8nR3tW6y"
     for line in (
         "(pass " + key + ").",
@@ -551,5 +551,7 @@ def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refuse
         "pass " + "qzxjk" + "!?!?!",
         "db-" + "pass hunterrr!",
         "db." + "pw hunterrr!",
+        "my pass " + "hunterrr" + ".",
+        "pass " + "hunterrr" + "!",
     ):
         assert K.found(line), line

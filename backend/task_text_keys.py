@@ -35,7 +35,7 @@ from email.parser import BytesParser
 from typing import TYPE_CHECKING, Any, cast
 
 from . import secret_drop
-from .secret_drop import wordlike
+from .secret_drop import PAIRS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -79,6 +79,36 @@ PIECES = re.compile(r"[-_./:@+,]+")
 # A word (letters, see `wordlike`), a number, a word with a short number (OAuth2, v2, build2026), or 3 characters.
 # Short hex is a piece of a name (sha1-30c1714c9), never the whole value: `token=a1b2c3d4` is a key.
 PLAIN = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|.{1,3}")
+HUMPS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def wordlike(letters: str) -> bool:
+    """Whether a run of letters reads as words: each camelCase hump of 6+ letters, and the humps together, mostly use
+    common letter pairs. Short all-caps humps (XML, ID) are acronyms and left out of the pairs; changing case
+    (qZqZqZ, kQwerTyuIopz) does not make a key read as a word.
+
+    This is a likelihood, not a proof: no test of letters alone tells every random value from a word. The bar was
+    decided on the task at QA (2026-11-18): keep everyday notes, and refuse about 94% of random 12-letter mixed-case
+    values and over 99% at 16 letters; a value with a digit or symbol never reaches here. The test pins those rates."""
+    humps = HUMPS.findall(letters)
+    # Words in camelCase have long humps (GitHub, McDonald, XMLHttpRequest); random mixed case breaks into many tiny
+    # ones (q, Zq, kQ) and runs of capitals. Two tiny mixed humps, or a third run of capitals, is not a word: measured,
+    # about 94% of random 12-letter mixed-case values fail here or below, and no product name tried did.
+    tiny = sum(1 for h in humps if len(h) <= 2 and not h.isupper())
+    if tiny + max(0, sum(1 for h in humps if h.isupper()) - 2) >= 2:
+        return False
+    good = total = 0
+    for hump in humps:
+        low = hump.lower()
+        if hump.isupper() and len(hump) < 6:
+            continue
+        hits = sum(low[i : i + 2] in PAIRS for i in range(len(low) - 1))
+        if len(low) >= 6 and hits < 0.8 * (len(low) - 1):
+            return False
+        good += hits
+        total += len(low) - 1
+    return total < 5 or good >= 0.8 * total
+
 
 SHORT_HEX = re.compile(r"[0-9a-fA-F]{1,12}")
 # More digits than a date, a version or a count holds (`max_tokens: 4096`, `key: 20261118`, `sha1-30c1714c9`): a long

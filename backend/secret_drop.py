@@ -136,18 +136,22 @@ def _prefixed(service: str, base: str) -> str:
     return (_env_name(service) + "_" + base) if service and not base.startswith(_env_name(service) + "_") else base
 
 
-def _alone(text: str, at: int) -> bool:
-    """Whether the word starting at `at` stands alone: at the start, or after whitespace or `(`. After `-`, `.`, `_` or
-    a letter it is part of a name (`db-pass`, `db.pw`)."""
-    return at == 0 or text[at - 1].isspace() or text[at - 1] == "("
-
-
-def _spelled_like_english(stem: str) -> bool:
-    """`wordlike`, and most letter pairs common. wordlike takes a stem of under five pairs as a word without judging it
-    (`qzxjk` has none common), so a short stem needs its pairs too: `four`, `five` and `reset` pass, `qzxjk` does not."""
-    low = stem.lower()
+def _spelled_like_english(word: str) -> bool:
+    """Most letter pairs of `word` are common English pairs (PAIRS), and there is at least one: `four`, `five` and
+    `reset` are; `qzxjk` is not. A short word has too few humps for wordlike to judge, so this is the test for it."""
+    low = word.lower()
     pairs = [low[i : i + 2] for i in range(len(low) - 1)]
-    return bool(pairs) and wordlike(stem) and sum(p in PAIRS for p in pairs) >= 0.8 * len(pairs)
+    return bool(pairs) and sum(p in PAIRS for p in pairs) >= 0.8 * len(pairs)
+
+
+def _in_parentheses(text: str, m: "re.Match[str]", name: int, value: int) -> bool:
+    """`(pass four).`: `pass` or `pw` opens a parenthesis, one space follows it, and one English word that the
+    parenthesis closes comes next. Anything else after them (`my pass hunterrr.`, `db-pass hunterrr!`) is a password."""
+    start = m.start(name)
+    if start < 1 or text[start - 1] != "(" or text[m.end(name) : m.start(value)] != " ":
+        return False
+    word = _re("([A-Za-z]+)\\)[.:?!)\\]\u201d\u2019]*").match(m.group(value))
+    return bool(word) and _spelled_like_english(word.group(1))
 
 
 def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
@@ -171,17 +175,14 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
             continue
         prose = rule.get("prose") and _re(str(rule["prose"])).fullmatch(value)
         named_word = _word(named) or {}
-        # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. `pass` and
-        # `pw` standing alone after a space are English (`spaced` false, as in _shapes), so `(pass four).` is prose too,
-        # but not when an `is` joins them (`my pass IS hunterrr.` assigns a password), not when the word is part of a name
-        # (`db-pass hunterrr!`), and not for a stem that does not spell like English (`qzxjk!?!?!`).
+        # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. After `pass`
+        # or `pw` (English, `spaced` false, as in _shapes) only the parenthetical `(pass four).` is prose: anything else
+        # there is a password (`my pass hunterrr.`, `pass hunterrr!`, `db-pass hunterrr!`, `my pass IS hunterrr.`).
         plain_pass = (
             bool(rule.get("spaced"))
             and named_word.get("spaced") is False
             and bool(prose)
-            and _alone(text, m.start(int(rule["name_group"])))
-            and m.group(int(rule["connector_group"])) is None
-            and _spelled_like_english(_re("[^A-Za-z]+$").sub("", value))
+            and _in_parentheses(text, m, int(rule["name_group"]), group)
         )
         if prose and (named_word.get("type") != "password" or plain_pass):
             continue
@@ -248,7 +249,6 @@ def _entropy(token: str) -> float:
     return -sum((n / len(token)) * math.log2(n / len(token)) for n in counts.values())
 
 
-HUMPS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # The 300 letter pairs English words use most (from a public word list). A run of letters is a word when at least
 # 80% of its pairs are among them: random letters (a letters-only key) seldom are. Measured: about 97% of random
 # 12-letter values and 94% of 8-letter ones fail it, against about 1% of dictionary words and no everyday ones.
@@ -265,34 +265,6 @@ PAIRS = frozenset(
         "xt ya ye yi yl ym yn yp ys za ze zi "
     ).split()
 )
-
-
-def wordlike(letters: str) -> bool:
-    """Whether a run of letters reads as words: each camelCase hump of 6+ letters, and the humps together, mostly use
-    common letter pairs. Short all-caps humps (XML, ID) are acronyms and left out of the pairs; changing case
-    (qZqZqZ, kQwerTyuIopz) does not make a key read as a word.
-
-    This is a likelihood, not a proof: no test of letters alone tells every random value from a word. The bar was
-    decided on the task at QA (2026-11-18): keep everyday notes, and refuse about 94% of random 12-letter mixed-case
-    values and over 99% at 16 letters; a value with a digit or symbol never reaches here. The test pins those rates."""
-    humps = HUMPS.findall(letters)
-    # Words in camelCase have long humps (GitHub, McDonald, XMLHttpRequest); random mixed case breaks into many tiny
-    # ones (q, Zq, kQ) and runs of capitals. Two tiny mixed humps, or a third run of capitals, is not a word: measured,
-    # about 94% of random 12-letter mixed-case values fail here or below, and no product name tried did.
-    tiny = sum(1 for h in humps if len(h) <= 2 and not h.isupper())
-    if tiny + max(0, sum(1 for h in humps if h.isupper()) - 2) >= 2:
-        return False
-    good = total = 0
-    for hump in humps:
-        low = hump.lower()
-        if hump.isupper() and len(hump) < 6:
-            continue
-        hits = sum(low[i : i + 2] in PAIRS for i in range(len(low) - 1))
-        if len(low) >= 6 and hits < 0.8 * (len(low) - 1):
-            return False
-        good += hits
-        total += len(low) - 1
-    return total < 5 or good >= 0.8 * total
 
 
 def _plain(part: str, plain_hex: int) -> bool:
