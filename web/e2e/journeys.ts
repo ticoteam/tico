@@ -63,14 +63,14 @@ const titleWhole = (page: Page) =>
 test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
-  // Signed in: home is Tasks, and the desktop account button names Dana.
-  await expect(page).toHaveURL(new RegExp(`^${hub.url}/tasks`));
+  await expect(page).toHaveURL(`${hub.url}/`);
+  await expect(page.getByRole('textbox', { name: 'Message Tico' })).toBeVisible();
   await expect(page.locator('.shell-title').getByRole('button', { name: 'Dana', exact: true })).toBeVisible();
 
-  // An old app address, as mail and agents' messages still carry it, opens the task over Tasks in the new app.
+  // Old links in messages still open the same task over the signed-in home.
   await page.goto(`${hub.url}/#/task/${draft!.number}`);
-  await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${draft!.number}$`));
   await expect(modal(page, draft!.title)).toBeVisible();
+  expect(searchOf(page).task).toBe(String(draft!.number));
   await page.goto(`${hub.url}/#/decide`);
   await expect(page).toHaveURL(new RegExp('/tasks(/|\\?|$)'));
   // A link from when the app lived at /next drops the prefix and keeps its query.
@@ -79,7 +79,7 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   await expect(page.locator('.pk-head h1')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
 
-  // At 1080 both side panels stay open, leaving less room for the title and search.
+  // Check the title in wide Tasks with the search field open at each desktop width.
   const head = page.locator('header.pk-head');
   const search = head.getByRole('textbox', { name: 'Search tasks' });
   for (const width of [1000, 1080, 1280, 1440]) {
@@ -525,7 +525,7 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
   const row = page.locator('a.ml-row', { hasText: 'Order 1042 shipped' });
   await row.click();
   trace.push(`${at()} clicked row`);
-  await page.getByRole('button', { name: 'Archive' }).click();
+  await page.getByRole('main', { name: 'Mail' }).getByRole('button', { name: 'Archive', exact: true }).click();
   trace.push(`${at()} clicked Archive`);
   try {
     await expect(row).toHaveCount(0);
@@ -542,7 +542,7 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
   clean(page);
 });
 
-test("the menu counts Catch up without reading its cards, at most once a second; a mention and a person's DM both ask Dana", async ({ browser, hub }) => {
+test("the desk counts Catch up without reading its cards, at most once a second; a mention and a person's DM both ask Dana", async ({ browser, hub }) => {
   // Omar writes as a teammate does: a thread that @s Dana, and a line in his DM with her.
   const asOmar = async (path: string, body: unknown) => {
     const r = await fetch(`${hub.url}/api/v2/${path}`, {
@@ -564,16 +564,15 @@ test("the menu counts Catch up without reading its cards, at most once a second;
     if (path.startsWith('/api/v2/threads/catch-up')) reads.push({ path, at: Date.now() });
   });
   await page.reload();
-  const menu = page.getByRole('navigation', { name: 'Main' });
   await expect.poll(() => reads.filter((r) => r.path.endsWith('/count')).length).toBeGreaterThan(0);
 
-  // the thread that @s her asks her in Threads, and Omar asks her on his row in Team
-  await menu.getByRole('tab', { name: /Threads/ }).click();
-  await expect(menu.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
-  await menu.getByRole('tab', { name: /Team/ }).click();
-  await expect(menu.getByRole('link', { name: /Omar/ }).first().locator('.dot')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Threads', exact: true }).click();
+  const threads = page.getByRole('main', { name: 'Threads', exact: true });
+  await expect(threads.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Team' }).getByRole('button', { name: /^Omar/ })
+    .getByRole('img', { name: 'Waits on you' })).toBeVisible();
 
-  // ten new messages: the menu reads the count again, never the cards, and never twice in one second
+  // The desk reads the count again on new messages, without fetching the cards.
   const from = Date.now();
   for (let i = 0; i < 10; i++) await asOmar(`threads/${room.id}/messages`, { text: `Note ${i}` });
   await expect.poll(() => reads.filter((r) => r.at > from).length).toBeGreaterThan(0);
@@ -790,56 +789,40 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
   clean(page);
 });
 
-test("startup: folded Tico reads no thread list or full assistant; Learned reads Needs you for pending faces and only the count when empty; a board list answers 304 to its own tag", async ({ browser, hub }) => {
+test('startup: parked Tico defers chat reads, Learned shows what waits, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
+  const dock = page.getByRole('navigation', { name: 'Threads', exact: true });
+  const tico = page.getByRole('complementary', { name: 'Tico', exact: true });
   await expect(forYouTasks(page)).toHaveCount(2);
-  await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
-  const openTico = page.getByRole('button', { name: 'Open Tico' });
-  await expect(openTico).toBeVisible();
 
-  // A fresh start of the app (the fold is remembered on this device).
   const reads: URL[] = [];
-  const learnedReads: URL[] = [];
-  const learned = `${hub.url}/learned`;
+  const settings = `${hub.url}/settings/general`;
+  const settingsReads: URL[] = [];
   page.on('request', (r) => {
     const url = new URL(r.url());
     if (r.method() !== 'GET' || !url.pathname.startsWith('/api/')) return;
     reads.push(url);
-    // Requests from Tasks can still be in flight while the new document opens.
-    if (r.headers().referer === learned) learnedReads.push(url);
+    if (r.headers().referer === settings) settingsReads.push(url);
   });
-  await page.reload();
-  await expect(openTico).toBeVisible();
-  await expect(forYouTasks(page)).toHaveCount(2);
   const at = (path: string) => reads.filter((u) => u.pathname === path);
-  // The stream opens after Tico's compact read, once the shell has mounted.
-  await expect.poll(() => at('/api/v2/assistant/info').length).toBeGreaterThan(0);
+  await page.reload();
+  await expect(forYouTasks(page)).toHaveCount(2);
+  await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
+  await expect(tico).toBeHidden();
+  await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
   await expect.poll(() => at('/api/v2/events').length).toBeGreaterThan(0);
-  expect(at('/api/v2/threads').map(String), "the ranked thread list is the Threads tab's and page's, never the shell's").toEqual([]);
-  expect(at('/api/v2/assistant').map(String), "Tico's 200 messages are its chat's to read, never the shell's").toEqual([]);
+  for (const path of ['/api/v2/threads', '/api/v2/assistant', '/api/v2/assistant/feed']) {
+    expect(at(path).map(String), `${path} waits until its view opens`).toEqual([]);
+  }
 
-  const needsRead = (countOnly: boolean) => page.waitForResponse((r) => {
-    const url = new URL(r.url());
-    const req = r.request();
-    return req.method() === 'GET' && req.headers().referer === learned && r.status() === 200
-      && url.pathname === '/api/v2/needs-you' && (url.searchParams.get('count') === 'true') === countOnly;
-  });
-  const learnedTitle = page.locator('.pk-head h1');
-  const turns = page.locator('.shell-bar-tico').getByRole('list', { name: 'Your turn' });
-
-  // Learned has no For you list of its own. The folded bar reads Needs you to draw the pending faces.
-  const needsList = needsRead(false);
+  const learned = `${hub.url}/learned`;
   await page.goto(learned);
-  await expect(learnedTitle).toHaveText('Learned');
-  await expect(openTico).toBeVisible();
-  await needsList;
+  await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  const waits = tico.getByRole('button', { name: '2 things wait on you' });
+  await waits.click();
   const { mail } = hub.facts;
-  await expect(turns.getByRole('listitem')).toHaveCount(2);
   for (const pending of [mail, mail.next]) {
-    const face = turns.getByRole('link', { name: `Send: ${pending.subject}` });
-    await expect(face).toBeVisible();
-    await expect(face).toHaveAttribute('href', taskLink(pending.number));
-    await expect(face.getByRole('img', { name: 'Your turn' })).toBeVisible();
+    await expect(tico.locator(`a[href="${taskLink(pending.number)}"]`)).toBeVisible();
   }
 
   // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
@@ -859,21 +842,19 @@ test("startup: folded Tico reads no thread list or full assistant; Learned reads
   expect(again, `GET ${new URL(list.url()).search} with its own tag`).toBe(304);
   await expect(page.getByText(hub.facts.board.tasks[0]!.title)).toBeVisible();
 
-  // Cancel the test emails before starting Learned again with nothing waiting.
+  // Settings parks Tico and has no Needs you list of its own.
   for (const pending of [mail, mail.next]) {
     await post(hub, `email/sends/${pending.send}/cancel`, {});
   }
-  learnedReads.length = 0;
-  const needsCount = needsRead(true);
-  await page.goto(learned);
-  await expect(learnedTitle).toHaveText('Learned');
-  await expect(openTico).toBeVisible();
-  expect(await (await needsCount).json()).toMatchObject({ count: 0 });
-  await expect.poll(() => learnedReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
-  await expect(turns).toHaveCount(0);
-  expect(
-    learnedReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String),
-    'with Tico folded and no waits, Learned only reads the Needs you count',
-  ).toEqual([]);
+  const count = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.request().headers().referer === settings && response.ok()
+      && url.pathname === '/api/v2/needs-you' && url.searchParams.get('count') === 'true';
+  });
+  await page.goto(settings);
+  expect(await (await count).json()).toMatchObject({ count: 0 });
+  await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
+  await expect.poll(() => settingsReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
+  expect(settingsReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String)).toEqual([]);
   clean(page);
 });
