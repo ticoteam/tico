@@ -55,20 +55,20 @@ def one_break(api):
     return task, asked, found
 
 
-def test_a_bots_question_that_breaks_a_warn_rule_is_saved_as_a_break_on_its_message(ruled):
-    """The built-in "Asks to a person" rule judges a bot's OK alone: its comment that asks a person is judged by the
-    team's rules."""
+def test_a_bots_question_that_breaks_two_warn_rules_is_saved_as_one_break_per_rule_on_its_message(ruled):
     api, judge = ruled
     made = color_rule(api, if_broken="warn")
     judge.needles = {COLOR: "favorite color is", OR.ASKS_TO_A_PERSON: "favorite color is"}
     task = task_for_ops(api)
     asked = ask_on(api, task)
     message = asked["comment"]["id"]
-    [b] = breaks(api)
-    assert b["rule_id"] == made["id"]
-    assert (b["author"], b["message_id"], b["task_id"], b["answer"]) == ("bot:ops", message, task["id"], None)
-    assert b["first_line"] == "@ana " + COLORED
-    assert "human:ana" in b["recipients"]
+    found = breaks(api)
+    builtin = sql(api, "SELECT id FROM org_rules WHERE text=?", (OR.ASKS_TO_A_PERSON,))[0]["id"]
+    assert sorted(b["rule_id"] for b in found) == sorted([made["id"], builtin])
+    for b in found:
+        assert (b["author"], b["message_id"], b["task_id"], b["answer"]) == ("bot:ops", message, task["id"], None)
+        assert b["first_line"] == "@ana " + COLORED
+        assert "human:ana" in b["recipients"]
 
 
 def test_a_question_in_a_direct_chat_is_saved_on_its_message(ruled):
