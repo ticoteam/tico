@@ -293,6 +293,7 @@ class AskUnsnooze(Contract):
 GONE_DAYS = 30
 LANES = ("tasks", "threads", "mail")
 NO_DONE = "Done is for a thread: answer a task's ask, and read or archive mail"
+CONFLICT = "state sets a state and clear_state clears it: give one of them"
 
 
 def lane_of(c, auth, who, item_ref):
@@ -525,6 +526,8 @@ def inbox_mark(request: Request, body: InboxMark, deps: Injected) -> dict[str, A
     auth: Any = deps.auth
     who = request.state.identity
     person(who)
+    if body.state is not None and body.clear_state:
+        raise Problem("clear_state", CONFLICT, 422)  # refused before Gmail is read
     if body.state == "snoozed":
         until_of(body.until)  # a bad date is refused before anything is read
     mail_version = None

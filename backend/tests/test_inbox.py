@@ -324,3 +324,30 @@ def test_the_inbox_tools_mark_as_the_person_and_the_switch_holds_back_their_assi
     assert not err and back["state"] is None and ref in refs(api)
     for name in ("tico_inbox_show", "tico_inbox_mark"):
         assert "bot" not in hubtools.offered_to(hubtools.BY_NAME[name]), name
+
+
+def test_a_plain_unread_thread_marked_done_over_mcp_leaves_until_its_next_message(api):
+    """Done is for any thread, not only one with an open @: tico_inbox_mark clears an unread thread that never
+    mentioned the person, held at the version they saw."""
+    tid = members_thread(api, members=(ANA, BEN))
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", tid, "The lease is signed.")
+    [item] = [i for i in inbox(api)["items"] if i["item_ref"] == "thread:" + tid]
+    assert not item.get("mention")
+    done = {"item_ref": item["item_ref"], "state": "done", "expected_version": item["item_version"]}
+    err, marked = call(api, "tico_inbox_mark", done, token="ben-test")
+    assert not err and marked["state"] == "done", marked
+    assert item["item_ref"] not in refs(api) and item["item_ref"] not in refs(api, section="hidden")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", tid, "And the deposit is paid.")
+    assert item["item_ref"] in refs(api), "a new message is a new version: it is back"
+
+
+def test_a_state_and_clear_state_together_are_refused_and_change_nothing(api):
+    item = ask_ben(api)
+    both = {"item_ref": item["item_ref"], "state": "snoozed", "until": at(hours=1), "clear_state": True}
+    both["expected_version"] = item["item_version"]
+    assert put(api, "inbox/marks", both, token="ben-test", expected=422)["error"]["code"] == "clear_state"
+    assert item["item_ref"] in refs(api)
+    err, refused = call(api, "tico_inbox_mark", both, token="ben-test")
+    assert err and refused["error"] == "clear_state", refused

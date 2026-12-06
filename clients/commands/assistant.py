@@ -623,6 +623,10 @@ def inbox_show(api, args):
     writes=True,
 )
 def inbox_mark(api, args):
+    if args.get("state") and args.get("clear_state"):
+        from clients.tico import APIError
+
+        raise APIError("clear_state", "state sets a state and clear_state clears it: give one of them")
     body = {k: args[k] for k in ("item_ref", "state", "until", "expected_version") if args.get(k) not in (None, "")}
     if args.get("clear_state"):
         body["clear_state"] = True
@@ -647,7 +651,7 @@ INBOX = (
             Arg("pinned", "--pin", action="store_const", const=True),
             Arg("pinned", "--unpin", action="store_const", const=False),
         ),
-        exclusive=(("state", "clear_state"),),
+        exclusive=(("state", "clear_state"), ("pinned",)),
         example="tico inbox mark thread:th_1 --state done --expected-version 7",
     ),
 )

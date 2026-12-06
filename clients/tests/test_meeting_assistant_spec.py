@@ -131,5 +131,20 @@ def test_inbox_mark_sends_a_pin_only_when_asked_and_one_state_at_most(monkeypatc
     assert unpin["http"] == [["PUT", "inbox/marks", {"item_ref": "ask:v1:r1", "pinned": False}]]
     both = run_line(["inbox", "mark", "thread:t1", "--state", "done", "--clear-state"], monkeypatch)
     assert both["exit"] != 0 and both["http"] == []
+    pin_and_unpin = run_line(["inbox", "mark", "thread:t1", "--pin", "--unpin"], monkeypatch)
+    assert pin_and_unpin["exit"] != 0 and pin_and_unpin["http"] == []
     old = run_line(["inbox"], monkeypatch)
     assert old["tools"][0][0] == "tico_message_list", "`tico inbox` alone is still the old message list"
+
+
+def test_inbox_mark_refuses_a_state_with_clear_state_before_any_call():
+    """An MCP caller can send both (the CLI cannot): the tool refuses it, as the server does."""
+    from clients.commands.assistant import inbox_mark
+    from clients.tico import APIError
+
+    class Api:
+        def call(self, *a, **k):
+            raise AssertionError("nothing is sent")
+
+    with pytest.raises(APIError):
+        inbox_mark(Api(), {"item_ref": "thread:t1", "state": "done", "clear_state": True})

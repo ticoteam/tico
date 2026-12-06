@@ -175,3 +175,17 @@ def test_answer_rows_go_with_what_hangs_off_them_and_oks_stay(tmp_path):
     MIGRATION.up(conn)
     assert conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall() == schema
     assert _ids(conn, "SELECT id FROM requirements") == ["ok-1"]
+
+
+def test_a_file_from_before_upgraded_in_one_pass_takes_its_open_question_back(tmp_path):
+    """Straight from before this migration to this code, with no start between: the migration that drops
+    `old_questions` takes the open question back (a note in its task's history) before the table goes."""
+    conn, _ = _just_before(tmp_path)
+    _task(conn, "t0", "v0")
+    _requirement(conn, "q-open", "answer", visit="v0")
+    migrations.apply(conn)
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='old_questions'").fetchone()
+    notes = conn.execute(
+        "SELECT old FROM history_events WHERE subject_id='t0' AND kind='requirement_withdrawn'"
+    ).fetchall()
+    assert [row[0] for row in notes] == ["q-open"]
