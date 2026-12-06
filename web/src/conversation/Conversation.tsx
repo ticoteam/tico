@@ -469,8 +469,11 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       }
       return next;
     });
-    // opening grows the row in place: the end of the chat does not pull its line out of view
-    if (!open) scroller.current?.keepInView(run.key);
+    if (open) return;
+    // opening grows the row in place: the chat stops following its end (which would carry the line up out of view),
+    // then, once the opened rows are laid out, brings the run into view: all of it when it fits, else its line at the top
+    scroller.current?.unpin();
+    requestAnimationFrame(() => scroller.current?.reveal(run.key));
   };
   // the row each ask's answers are drawn in (what "Your turn" measures and a link lands on): their own row, under its
   // message or by itself; an ask with nothing to answer from, its message's

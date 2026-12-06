@@ -4,8 +4,6 @@ import './VirtualList.css';
 
 /** Within this many px of its end, a timeline counts as at it: a change in its window's height keeps it there. */
 const END_PX = 24;
-/** How long a row opened in place keeps its place (`keepInView`), while it and the rows around it are measured. */
-const HOLD_MS = 400;
 
 /** What a list's owner may do to it: a chat goes to its end when the person sends. */
 export type VirtualListHandle = {
@@ -19,10 +17,11 @@ export type VirtualListHandle = {
   height: () => number;
   /** Whether the row with that key is in the window now (not only drawn ahead of it). */
   inView: (key: string) => boolean;
-  /** A row the person opens in place (a folded run) is about to grow: for a moment its top stays where it is in the
-      window, and a timeline at its end does not follow the growth (which would carry the row up and out of view).
-      What comes in later is followed as before once the person is back at the end. */
-  keepInView: (key: string) => void;
+  /** A timeline stops following its end until the person is back at it (their scroll, or `scrollToEnd`): a row they
+      open in place grows under its own line instead of carrying it up out of view. */
+  unpin: () => void;
+  /** Bring a drawn row into the window: all of it when it fits (the nearest edge), else its top at the top. */
+  reveal: (key: string) => void;
 };
 
 export type VirtualListProps<T> = {
@@ -55,28 +54,6 @@ export type VirtualListProps<T> = {
   ref?: Ref<VirtualListHandle>;
 };
 
-/** A drawn row's top, in px from the top of the scroller's window; null when it is not drawn. */
-function rowTop(el: HTMLElement, key: string): number | null {
-  const row = [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
-  return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
-}
-
-/** While a row is kept in place, scroll it back to where it was; false once the hold is over (or the row is gone). */
-function holdRow(el: HTMLElement, held: { current: { key: string; top: number; until: number } | null }): boolean {
-  const h = held.current;
-  if (!h || Date.now() > h.until) {
-    held.current = null;
-    return false;
-  }
-  const top = rowTop(el, h.key);
-  if (top === null) {
-    held.current = null;
-    return false;
-  }
-  if (top !== h.top) el.scrollTop += top - h.top;
-  return true;
-}
-
 /** The only wrapper over TanStack Virtual (architecture.md 4): any list that can pass 50 rows. Overscan 6. */
 export function VirtualList<T>({
   items,
@@ -98,8 +75,15 @@ export function VirtualList<T>({
   // The virtualizer mutates itself between renders; the React Compiler must not memoize what it returns.
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
-  // the row being kept in place (keepInView): its key, its top in the window when opened, and until when
-  const held = useRef<{ key: string; top: number; until: number } | null>(null);
+  // A timeline follows its end while the person is at it: the scroller's own check (atEnd) and, for the virtualizer's
+  // follow on append and on a row's growth, `pinned` (its end threshold). `unpin` clears both; being at the end again
+  // sets both.
+  const atEnd = useRef(true); // it opens at its end
+  const [pinned, setPinned] = useState(true);
+  const pin = (on: boolean) => {
+    atEnd.current = on;
+    setPinned(on);
+  };
   const [scrollMargin, setScrollMargin] = useState(0);
   const scroller = () => (scrollParent ? scrollRef.current?.closest<HTMLElement>(scrollParent) ?? null : scrollRef.current);
   useLayoutEffect(() => {
@@ -135,6 +119,8 @@ export function VirtualList<T>({
     overscan: 6,
     anchorTo: anchor,
     followOnAppend: anchor === 'end',
+    // unpinned, no distance from the end counts as at it: neither an append nor a row's growth follows the end
+    scrollEndThreshold: pinned ? 1 : -1,
     // Scrolling moves the rows in the DOM; React draws again only when the rows in view change.
     directDomUpdates: true,
     // Each row is registered so it can be placed; fixed rows keep their given height rather than being measured.
@@ -142,6 +128,7 @@ export function VirtualList<T>({
   });
   useImperativeHandle(ref, () => ({
     scrollToEnd: (smooth) => {
+      if (anchor === 'end') pin(true);
       if (smooth) v.scrollToEnd({ behavior: 'smooth' });
       else if (scrollParent) v.scrollToIndex(items.length - 1, { align: 'end' });
       else {
@@ -164,16 +151,17 @@ export function VirtualList<T>({
       const range = v.range;
       return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
     },
-    keepInView: (key) => {
-      const el = scrollRef.current;
-      const top = el ? rowTop(el, key) : null;
-      if (!el || top === null || scrollParent) return;
-      held.current = { key, top, until: Date.now() + HOLD_MS };
-      // the virtualizer's own follow of the end lands in the frames after the growth: put the row back each frame
-      const tick = () => {
-        if (holdRow(el, held)) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
+    unpin: () => pin(false),
+    reveal: (key) => {
+      const el = scroller();
+      const row = el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
+      if (!el || !row) return;
+      const box = el.getBoundingClientRect();
+      const r = row.getBoundingClientRect();
+      const top = r.top - box.top;
+      const bottom = r.bottom - box.top;
+      if (top < 0 || r.height > el.clientHeight) el.scrollTop += top;
+      else if (bottom > el.clientHeight) el.scrollTop += bottom - el.clientHeight;
     },
   }));
   const rows = v.getVirtualItems();
@@ -206,36 +194,24 @@ export function VirtualList<T>({
     const space = el?.firstElementChild;
     if (anchor !== 'end' || scrollParent || !el || typeof ResizeObserver === 'undefined') return;
     let was = el.clientHeight;
-    let atEnd = true; // it opens at its end
     const onScroll = () => {
-      atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
+      const now = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
+      if (now !== atEnd.current) pin(now);
     };
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
-        atEnd = el.scrollHeight - el.scrollTop - was <= END_PX;
+        const now = el.scrollHeight - el.scrollTop - was <= END_PX;
+        if (now !== atEnd.current) pin(now);
         was = h;
       }
-      // a row opened in place grows under its own line: keep that line where it was, not the end
-      if (holdRow(el, held)) {
-        atEnd = el.scrollHeight - el.scrollTop - h <= END_PX;
-        return;
-      }
-      if (atEnd && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
+      if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
     });
-    // the person scrolling takes over from a row kept in place
-    const release = () => {
-      held.current = null;
-    };
     el.addEventListener('scroll', onScroll, { passive: true });
-    el.addEventListener('wheel', release, { passive: true });
-    el.addEventListener('touchmove', release, { passive: true });
     resize.observe(el);
     if (space) resize.observe(space);
     return () => {
       el.removeEventListener('scroll', onScroll);
-      el.removeEventListener('wheel', release);
-      el.removeEventListener('touchmove', release);
       resize.disconnect();
     };
   }, [anchor, scrollParent]);

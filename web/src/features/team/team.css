@@ -213,7 +213,7 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .own-pill>span:last-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .own-more{border:0;background:none;font:inherit;font-size:var(--t-xs);cursor:pointer}
 .own-more:hover{color:var(--ink)}
-.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height),320px);overflow-y:auto;overscroll-behavior:contain}
+.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height,320px),320px);overflow-y:auto;overscroll-behavior:contain}
 
 /* Settings, Info: a value that is a sentence wraps, with no chevron; a person or agent's line starts with their face */
 .fact-wrap .fact{align-items:start}
