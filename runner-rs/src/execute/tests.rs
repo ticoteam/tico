@@ -5646,6 +5646,52 @@ async fn a_personal_turn_is_granted_its_own_copy_alone_and_the_copy_goes_while_i
     std::fs::remove_dir_all(dir).ok();
 }
 
+#[tokio::test]
+async fn a_persons_assistant_threads_run_at_once_and_share_a_rooms_copy_one_turn_at_a_time() {
+    let (runner, dir) = runner_at("http://127.0.0.1:1", "personal-threads");
+    let env = crate::env::Env::new();
+    let config = json!({"session": "task"});
+    let main = crate::sessions::local_path(&runner.config, "assistant", &config);
+    std::fs::create_dir_all(&main).unwrap();
+    repo_git(&main, &["init", "-q"]);
+    std::fs::write(main.join("AGENTS.md"), "# Assistant\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "start"]);
+    let lost = AtomicBool::new(false);
+    let turn = |id: &str, lane: &str, room: &str| {
+        json!({"id": id, "bot": "assistant", "config": config, "personal": true, "lane": lane,
+            "conversation": {"id": room, "root_id": room, "scope": "personal"}})
+    };
+    let mut places = vec![];
+    for (id, room) in [("a-one", "thread-1"), ("a-two", "thread-2")] {
+        let mut attempt = turn(id, &format!("root:{room}"), room);
+        let mut place = runner.enter_lanes(&attempt, &lost).await.unwrap();
+        runner
+            .place_turn(&mut place, &mut attempt, &env, &lost)
+            .await
+            .unwrap();
+        // Placed in its room's copy, it gives the shared checkout back: the other thread's turn is placed beside it.
+        assert!(place.personal && !place.has_checkout());
+        assert!(place.execution_path.join("AGENTS.md").exists());
+        places.push(place);
+    }
+    assert_ne!(places[0].execution_path, places[1].execution_path);
+    assert!(runner.lanes.checkout("assistant").try_lock().is_ok());
+    // A task's turn in the first thread's room works in that room's copy too: it waits for the thread's turn.
+    let attempt = turn("a-task", "task:t1", "thread-1");
+    let waiting = runner.enter_lanes(&attempt, &lost);
+    tokio::pin!(waiting);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut waiting).await;
+    assert!(early.is_err(), "it did not wait for the room's copy");
+    drop(places.remove(0));
+    let task = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    drop((task, places));
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// One personal chat turn's refresh of the bot's checkout, as `execute` runs it; the turn's flight marks. The
 /// fetch it leaves running behind it is awaited, so nothing is left writing to the checkout.
 async fn personal_refresh_marks(runner: &Runner, config: &Value) -> Value {

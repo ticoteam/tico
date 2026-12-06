@@ -1890,6 +1890,9 @@ pub struct Place {
     // Disposable files go while the lane and the checkout are still held.
     _copy: Option<PersonalCopy>,
     _scratch: Option<TurnScratch>,
+    /// A person's own chat's hold on its room's PersonalCopy for the whole turn: the room's turns in other lanes (a
+    /// task's turn there) wait for it, since they work in the same copy.
+    _room: Option<OwnedMutexGuard<()>>,
     _lane: OwnedMutexGuard<()>,
     checkout: Option<OwnedMutexGuard<()>>,
 }
@@ -2262,7 +2265,9 @@ fn chat_turn(task: &str, person: bool, disposable: bool, config: &Value) -> bool
 }
 
 impl Runner {
-    /// Take the turn's lane, and the bot's checkout: waited for on the main lane, taken only if free on a task lane.
+    /// Take the turn's lane, and the bot's checkout: waited for on the main lane, taken only if free on a task lane. A
+    /// person's own chat also takes its room's copy (`_room`) and gives the checkout back once the copy is made
+    /// (place_turn), so the person's threads, each in its own lane (clients/sessions.py lane), run side by side.
     pub async fn enter_lanes(&self, attempt: &Value, lost: &AtomicBool) -> Result<Place, String> {
         let bot = text_of(&attempt["bot"]);
         let lane = turn_lane(attempt);
@@ -2277,6 +2282,13 @@ impl Runner {
         };
         let person = crate::drive::from_person(&attempt["message"]);
         let lane_guard = hold(self.lanes.lane(&bot, &lane), lost).await?;
+        let room = if personal {
+            let copy = PersonalCopy::path_for(&self.config.projects_dir(), attempt);
+            let lock = self.lanes.lane(&bot, &format!("copy:{}", copy.display()));
+            Some(hold(lock, lost).await?)
+        } else {
+            None
+        };
         // A task turn skips its refresh of the checkout while a person waits for it.
         let checkout = if make_page || relationship {
             None
@@ -2328,6 +2340,7 @@ impl Runner {
             person,
             _copy: None,
             _scratch: scratch,
+            _room: room,
             _lane: lane_guard,
             checkout,
         })
@@ -2402,6 +2415,8 @@ impl Runner {
             .await?;
             place.execution_path = copy.0.clone();
             place._copy = Some(copy);
+            // Made: the turn never touches the shared checkout again (it is disposable: nothing published or pushed).
+            place.checkout = None;
             // No other folder: the claim's worktrees are not this chat's to reach (granted_paths).
             attempt["_repo_rules"] = json!("");
             return Ok("");

@@ -924,6 +924,52 @@ def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_o
     assert [a["id"] for a in room(api, "ben-test")["pending"]] == [in_main["action"]["id"]]
 
 
+def test_two_assistant_threads_run_at_once_and_one_threads_turns_take_turns(api):
+    """Each Assistant thread runs in its root's lane (execution.own_root): a turn in one never waits for another's,
+    while two in one thread take turns. Its report back is read in that lane, and no other chat leaves the main lane."""
+    from backend import execution as E
+
+    main = room(api, "ben-test")["room_id"]
+    side = post(api, "assistant/threads", {}, token="ben-test")["id"]
+    r = runner(api)
+    assign(api, r, "assistant")
+    ready(api, r, ["assistant"])
+    post(api, "assistant/messages", {"text": "Plan my week", "thread": side}, token="ben-test")
+    post(api, "assistant/messages", {"text": "Draft the launch note"}, token="ben-test")
+    first, second = claim(api, r), claim(api, r)
+    assert first and second
+
+    def lane(attempt):
+        with api.app.state.store.read() as c:
+            return c.execute("SELECT lane FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+
+    assert {lane(first), lane(second)} == {f"root:{side}", f"root:{main}"}
+    # A second message in a thread whose turn is running waits for it.
+    post(api, "assistant/messages", {"text": "And Friday", "thread": side}, token="ben-test")
+    assert claim(api, r) is None
+    running = first if lane(first) == f"root:{side}" else second
+    post(api, f"attempts/{running['id']}/started", {"thread_id": "side-start"}, token=r["token"])
+    post(api, f"attempts/{running['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=r["token"])
+    third = claim(api, r)
+    assert third and lane(third) == f"root:{side}"
+    task = post(api, "tasks", {"owner": "assistant", "title": "Summarize", "body": "Please summarize."})
+    with api.app.state.store.read() as c:
+        config = BS.read(c, "assistant")
+        thread = H.conversation(c, side)
+        history = [
+            {"id": "said", "refs": {}},
+            {"id": "back", "refs": {"assistant": True, "report_back": True, "task": task["id"]}},
+            {"id": "task", "refs": {"task": task["id"]}},
+        ]
+        read = E.lane_history(c, "assistant", config, history, thread, f"root:{side}")
+        assert [m["id"] for m in read] == ["said", "back"]
+        assert E.lane_history(c, "assistant", config, history, thread, E.sessions.MAIN_LANE) == []
+        # Another bot in the same room, and the Assistant anywhere but a person's own room, keep the main lane.
+        shared = {**thread, "scope": "shared", "root_id": None}
+        assert E.own_root(c, "ops", thread) is None and E.own_root(c, "assistant", shared) is None
+        assert E.job_lane(c, "assistant", config, {"refs": {}}, shared) == E.sessions.MAIN_LANE
+
+
 def test_main_is_never_an_archived_thread_and_a_deleted_main_is_opened_again(api):
     """With Main deleted and the only other thread archived, the next read opens a new Main: an archived thread is never
     Main, so it stays archived and default sends never land in it."""

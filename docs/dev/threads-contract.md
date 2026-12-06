@@ -716,7 +716,9 @@ narrower than its thread (`threads.message_narrower`: a legacy audience, a priva
   (`execution.mark_same_session`): a resumed session is not given those again, and is given the rest (a routine's
   morning message from another conversation, an automation's notice). Task turns on `bot` keep their session.
 - Lanes: `task:` keys run in their own lane; `root:` and `public` share the main lane. A private task on
-  `session: bot` keeps the main lane (the bot's one checkout); only its session is its own.
+  `session: bot` keeps the main lane (the bot's one checkout); only its session is its own. A person's own chat with
+  the Assistant runs in its root's lane, `root:<root id>` (`execution.own_root`): the runner works it in the room's own
+  copy of the checkout and gives the checkout back once the copy is made, so a person's threads run side by side.
 
 ## 9. Events (SSE, `GET /api/v2/events`)
 

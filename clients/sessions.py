@@ -81,11 +81,19 @@ def entity_lane(entity_id: str) -> str:
     return "entity:" + entity_id
 
 
-def lane(config, bot, task_id, conversation_id, root_id=None, audience_class=None, *, entity_id=None):
+def root_lane(root_id: str) -> str:
+    return "root:" + root_id
+
+
+def lane(config, bot, task_id, conversation_id, root_id=None, audience_class=None, *, entity_id=None, own_root=None):
     """A task-keyed turn has its own session, so it runs in its own lane beside the bot's other
     tasks; everything else shares the main lane. A private task on `session: bot` keeps its own session but stays in
-    the main lane, in the bot's one checkout (the server passes no `task_private` here)."""
+    the main lane, in the bot's one checkout (the server passes no `task_private` here). A person's own chat with the
+    Assistant (`own_root`, its thread's root) runs in that root's lane instead: the runner works it in the room's own
+    copy of the checkout (runner-rs PersonalCopy), so one thread never waits for another's turn."""
     if entity_id:
         return entity_lane(entity_id)
     key = session_key(config, bot, task_id, conversation_id, root_id, audience_class)
-    return key if key.startswith("task:") else MAIN_LANE
+    if key.startswith("task:"):
+        return key
+    return root_lane(own_root) if own_root else MAIN_LANE

@@ -443,7 +443,17 @@ def job_lane(c, bot, config, message, conversation):
         session_task_id(c, bot, config, work_task_id(message, conversation)),
         conversation["id"] if conversation else None,
         entity_id=bound.entity if bound else None,
+        own_root=own_root(c, bot, conversation),
     )
+
+
+def own_root(c, bot, conversation):
+    """The thread root of a person's own chat with the Assistant (rooms.personal_root), or None. Its claim is personal, so
+    the runner works it in that room's own copy of the checkout, never the bot's shared one: its turns with no task run
+    in the root's lane (clients/sessions.py lane), and the person's threads run side by side."""
+    if not conversation or "bot:" + bot != H.assistant_actor(c) or not rooms.personal_root(c, conversation):
+        return None
+    return conversation.get("root_id") or conversation["id"]
 
 
 def bump_bot_session_epoch(c, bot):
@@ -480,13 +490,16 @@ def lane_history(c, bot, config, history, conversation, lane):
     lane, so the main session never reads task traffic and a task's session never reads the main chat or
     another task. The main chat's quiet task lines (`refs.task_started`, `refs.task_report`) are the main
     session's: how it hears that a task started and where it got to. So is the Assistant's report back on a task it
-    handed off (`refs.report_back`, task_effects.report_back): the person reads it in their chat and asks about it."""
+    handed off (`refs.report_back`, task_effects.report_back): the person reads it in their chat and asks about it. In a
+    person's own Assistant thread the chat's lane is its root's (own_root)."""
     memo = {}
+    root = own_root(c, bot, conversation)
+    chat = sessions.root_lane(root) if root else sessions.MAIN_LANE
 
     def lane_of(message):
         refs = message.get("refs") or {}
         if refs.get("task_report") or refs.get("task_started") or (refs.get("report_back") and refs.get("assistant")):
-            return sessions.MAIN_LANE
+            return chat
         task_id = work_task_id(message, conversation)
         if task_id not in memo:
             memo[task_id] = sessions.lane(
@@ -494,6 +507,7 @@ def lane_history(c, bot, config, history, conversation, lane):
                 bot,
                 session_task_id(c, bot, config, task_id),
                 conversation["id"] if conversation else None,
+                own_root=root,
             )
         return memo[task_id]
 
