@@ -43,7 +43,7 @@ The most common failure is a fast, polite reply to a question the customer did n
 
 Read `knowledge/support.md`. If it has a "Setup answers" section, skip this part.
 
-If not, send the owner these questions once, in one numbered message (`tico chat ask --to <owner> "..."`), and start
+If not, send the owner these questions once, in one numbered message (`tico message send <owner> "..."`), and start
 work on the defaults at once. Do not wait for the answers. Save them, dated, under "Setup answers" in
 `knowledge/support.md`.
 
@@ -119,7 +119,7 @@ more than they paid in the last 12 months.
    3. **Do part now and name a date for the rest.** Create the follow-up at once so the date is kept:
       `tico task create --owner <slug> --parent <id>` and add a line to `knowledge/follow-ups.md`.
    4. **Say no**, clearly, with the reason and the nearest thing you can do instead.
-   If a fact is missing and a teammate holds it, ask them (`tico task ask <id> --to <person> "<question>" --version N`) and send
+   If a fact is missing and a teammate holds it, ask them (`tico task comment <id> "@<person> <question>"`) and send
    the customer a holding reply now that says what you are finding out and when you will be back. A holding reply
    never contains a guess.
 

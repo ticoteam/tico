@@ -275,10 +275,10 @@ def needs_items(
     c: Any, auth: Any, who: Any, task_view: Any = None, count_only: Any = False, snoozed: Any = "hide"
 ) -> list[dict[str, Any]]:
     """Needs you, one list for a person (docs/dev/pipelines-v3-cutover.md, "Needs you"), oldest first:
-    `waiting_on.needs(person)` (every OK and question asked of them, a private task they must let someone see, every
-    Paused cause they can fix; never a task that only is theirs) and a bot's ❓ for them. An @ alone is not here: it is
-    in Threads' Needs attention (C28). Only what the person may read is listed. Each item has `kind` (task, ask, paused,
-    question: a bot's ❓), `id`, `line`, `since` and the brief `task`; an ask also has the fields of its requirement in `to_leave` (`ask`). `count_only` leaves out the brief
+    `waiting_on.needs(person)` (every OK asked of them, a private task they must let someone see, every Paused cause
+    they can fix; never a task that only is theirs). An @ alone is not here: it is in Threads' Needs attention (C28).
+    Only what the person may read is listed. Each item has `kind` (task, ask, paused), `id`, `line`, `since` and the
+    brief `task`; an ask also has the fields of its requirement in `to_leave` (`ask`). `count_only` leaves out the brief
     task and the ask's fields: a count needs neither. `task_view` is the callers' and not read here. An ask the person
     snoozed for themselves (backend/inbox_marks.py) is out until its time; `snoozed` "only" lists just those, each with
     its `snoozed_until`.
@@ -297,7 +297,7 @@ def needs_items(
     goal decisions and cards for themselves as they do an ask (backend/inbox_marks.py, TASKLESS). Every row says whether
     the caller may snooze it (`snoozable`).
 
-    Last, one row per task (`group_tasks`): every ask, ❓ and task wait on one task this caller may read, in this list
+    Last, one row per task (`group_tasks`): every ask and task wait on one task this caller may read, in this list
     (active, or snoozed with `snoozed` "only"), is one row with each wait in `children`. Counts, marks and pages count
     rows, so a task is one row however many waits it has."""
     V = _V()
@@ -315,11 +315,8 @@ def needs_items(
     )
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
     me = str(who.actor)
-    snoozes = waiting_on.ask_snoozes(c, me)
+    snoozes = waiting_on.inbox_snoozes(c, me)
     goals = V.goal_items(c, auth, who, count_only)
-    # Only the ❓ each decision was filed with: another ask or a later question on its task stays.
-    filed = {str(g["goal"]["mark_id"]) for g in goals if g["goal"].get("mark_id")}
-    items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
     # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
     asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
     cards = V.tico_items(c, who)
@@ -338,6 +335,14 @@ def needs_items(
         {**it, "snoozable": may and it["kind"] in inbox_marks.SNOOZABLE}
         for it in sorted(items + taskless, key=V.needs_key)
     ]
+    if not count_only:
+        # The version a snooze of each row holds, as the page draws it: Snooze sends it, so a row that changed since is
+        # refused (409), never snoozed as what it asks now. Task asks already carry theirs from `_needs_items` (from
+        # the primed views, with no extra per-item task/wait reads); taskless rows work theirs out in memory.
+        for it in out:
+            if it["snoozable"] and "item_version" not in it:
+                asked_at, ver = inbox_marks.occurrence(it)
+                it["item_version"] = f"{asked_at}|{ver}"
     if getattr(who, "direct_human", False) and out:
         from . import visibility
 
@@ -361,10 +366,10 @@ def needs_items(
     return V.group_tasks(out)
 
 
-# The waits on one task listed as one row (`group_tasks`): an ask, a ❓ and a task the person must let someone see. A
+# The waits on one task listed as one row (`group_tasks`): an ask and a task the person must let someone see. A
 # row without a task, a goal's decision (its own row in place of its Strategy Owner task's ask) and a Paused cause
 # (many tasks) never are.
-GROUPED_KINDS = ("ask", "question", "task")
+GROUPED_KINDS = ("ask", "task")
 
 
 def group_tasks(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -407,7 +412,7 @@ def needs_waits(item: dict[str, Any]) -> list[dict[str, Any]]:
 def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> list[dict[str, Any]]:
     """needs_items, built (no sharing), without the requests (`request_items`), which needs_items reads per caller."""
     V = _V()
-    from . import question_marks, waiting_on
+    from . import waiting_on
 
     visible = auth.task_sql(c, who)
     raw = list(waiting_on.needs(c, who.actor, snoozed, shots=True))  # with paid shots to reconcile: shown only
@@ -417,8 +422,6 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
         {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
     )
     items: list[dict[str, Any]] = []
-    questions = [it for it in raw if it["kind"] == "question"]
-    raw = [it for it in raw if it["kind"] != "question"]
     for it in raw:
         if it["kind"] == "paused":
             tasks = [t for t in it["tasks"] if t in readable]
@@ -452,68 +455,46 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
                 **({"snoozed_until": it["snoozed_until"]} if it.get("snoozed_until") else {}),
             }
         )
-    # A bot's ❓ for the reader (backend/question_marks.py): its bot and its line, on a task's chat or in a direct chat.
-    # Their messages and chats in one read each, not one per ❓.
-    stored = H.prime_messages(c, {it["message_id"] for it in questions})
-    chats = question_marks.chat_rows(c, {m["conversation_id"] for m in stored.values()})
-    from . import threads
-
-    reader = threads.actor_viewer(c, who.actor) if questions else None
-    # The ❓'s words beyond its line (its answers, its other lines) only for the request's own viewer (its Auth, an
-    # Assistant run's scope and all: question_marks.offered_to), never one rebuilt from the actor id; none for a count.
-    own = threads.viewer(auth, who) if questions and not count_only else None
-    for it in questions:
-        if it.get("task_id") and it["task_id"] not in readable:
-            continue
-        found = stored.get(it["message_id"]) if stored else None
-        message = H.message_view(c, found) if found else H.message(c, it["message_id"])
-        if not message or message.get("deleted_at") or reader is None:
-            continue
-        if not question_marks.readable(c, who.actor, message, chats.get(str(message["conversation_id"])), reader):
-            continue
-        refs: object = H._json(message.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - hubdb's _json, as views.py read it
-        shows = (
-            [
-                str(r)
-                for r in cast("list[Any]", cast("dict[str, Any]", refs).get("shows") or [])
-                if str(r).startswith("browser:")
-            ]
-            if isinstance(refs, dict)
-            else []
-        )
-        words: bool = own is not None and threads.message_readable(c, own, message)  # pyright: ignore[reportUnknownVariableType] - untyped threads.message_readable
-        detail = question_marks.detail_of(message) if words else ""
-        items.append(
-            {
-                "kind": "question",
-                "id": it["id"],
-                "mark_id": it["mark_id"],
-                "message_id": it["message_id"],
-                "conversation_id": it["conversation_id"],
-                "root_id": it["room_id"],
-                "task_id": it.get("task_id"),
-                "from_id": it["bot_id"],
-                "line": it["line"],
-                "choices": (it.get("choices") or []) if words else [],
-                **({"detail": detail} if detail else {}),
-                "since": it["since"],
-                "task": briefs.get(it.get("task_id")),
-                **({"shows": shows} if shows else {}),
-                **({"snoozed_until": it["snoozed_until"]} if it.get("snoozed_until") else {}),
-            }
-        )
     if not count_only:
         # An ask carries its requirement as the task's own read gives it (`to_leave`), with what this person may do:
         # that entry alone (task_calls.ask_entry), not the whole view of its task.
-        from . import task_asks, task_calls
+        from . import task_asks, task_calls, task_engine as E
         from .files import readable_earlier  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_earlier
 
         # Every ask's task read together: the list costs what one task's view does.
         task_calls.prime_views(c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor)
-        for item in items:
+        wait_lines: dict[int, str] = {}
+        unversioned_pages: list[str] = []
+        for idx, item in enumerate(items):
             if item["kind"] != "ask":
                 continue
+            wait_lines[idx] = str(item.get("line") or "")
             item["ask"] = task_calls.ask_entry(c, item["task_id"], item["requirement_id"], who.actor)
+            for ref in (item["ask"] or {}).get("shows") or []:
+                if isinstance(ref, str) and ref.startswith("page:"):
+                    fid, _, ver = ref[len("page:") :].partition("@")
+                    if fid and not ver.isdigit():
+                        unversioned_pages.append(fid)
+        waiting_on.prime_file_versions(c, unversioned_pages)
+        for idx, item in enumerate(items):
+            if item["kind"] != "ask":
+                continue
+            row = E.task(c, item["task_id"])
+            ask_ver = (
+                waiting_on.ask_version(
+                    c,
+                    row,
+                    waiting_on.Wait(
+                        state=waiting_on.PERSON,
+                        line=wait_lines[idx],
+                        requirement_id=item["requirement_id"],
+                        ask=True,
+                    ),
+                )
+                if row
+                else ""
+            )
+            item["item_version"] = f"{item.get('since') or ''}|{ask_ver}"
             # The page an OK shows from an earlier stage, only to a reader who may open it through the file's own read
             # check (the task's read takes it out the same way); without it the OK shows the task's text.
             readable_earlier(c, auth, who, item["ask"])
@@ -571,7 +552,7 @@ def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, A
             "line": a["title"],
             "since": a["created_at"],
             "task": briefs.get(a["task_id"]),
-            "goal": {"kind": a["kind"], "ref": a["ref"], "mark_id": a["mark_id"]},
+            "goal": {"kind": a["kind"], "ref": a["ref"]},
         }
         for a in asked
         if a["task_id"] in readable
@@ -885,36 +866,7 @@ def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:
         for item in told
         if cast("dict[str, Any]", item.get("ask") or {}).get("kind") == "ok"
     ]
-    from . import question_marks, task_privacy, threads
-
-    questions = [item for item in items if item.get("kind") == "question" and item.get("message_id")]
-    if questions:
-        mark_ids = [str(q["mark_id"]) for q in questions if q.get("mark_id")]
-        live_marks: dict[str, tuple[str, str]] = {}
-        if mark_ids:
-            marks_sql = ",".join("?" * len(mark_ids))
-            for r in c.execute(
-                f"SELECT id, message_id, person_id FROM question_marks WHERE id IN ({marks_sql}) AND cleared_at IS NULL",
-                mark_ids,
-            ):
-                live_marks[str(r[0])] = (str(r[1]), str(r[2]))
-        q_reader = threads.actor_viewer(c, who.actor)
-        q_own = threads.viewer(auth, who)
-        stored = H.prime_messages(c, {str(q["message_id"]) for q in questions})
-        chats = question_marks.chat_rows(c, {m["conversation_id"] for m in stored.values()})
-        for q in questions:
-            if q.get("mark_id"):
-                live = live_marks.get(str(q["mark_id"]))
-                if live is None or live != (str(q["message_id"]), who.actor):
-                    return False
-            found = stored.get(str(q["message_id"])) if stored else None
-            msg = H.message_view(c, found) if found else H.message(c, str(q["message_id"]), include_deleted=True)
-            if not msg or msg.get("deleted_at") or msg.get("deleted") or q_reader is None:
-                return False
-            if not question_marks.readable(c, who.actor, msg, chats.get(str(msg["conversation_id"])), q_reader):
-                return False
-            if (q.get("detail") or q.get("choices")) and not threads.message_readable(c, q_own, msg):
-                return False
+    from . import task_privacy
 
     # as the run reads (hubdb.read_as)
     principals = cast("tuple[str, str] | str", task_privacy.actor(who))  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.actor
@@ -1039,9 +991,9 @@ def needs_bots(items: Any, me: Any) -> dict[str | None, int]:
     return counts
 
 
-# The items a stage's review walks (the ▶ on a stage): asks, tasks and ❓s on a task in that stage. A Paused cause is the
+# The items a stage's review walks (the ▶ on a stage): asks and tasks on a task in that stage. A Paused cause is the
 # person's to fix in settings, whatever stage its first task is in.
-NEEDS_STAGE_KINDS = ("ask", "task", "question")
+NEEDS_STAGE_KINDS = ("ask", "task")
 
 
 def needs_stage(it: Any) -> str | None:
@@ -1094,8 +1046,8 @@ def needs_actor(it: Any, me: Any) -> str | None:
     task: dict[str, Any] = it.get("task") or {}
     if it.get("kind") == "paused":
         return next(iter(it.get("bots") or ()), None)
-    # a ❓'s bot; the agent a request is for; the bot a notice is about
-    if it.get("kind") in ("question", "notice") or it.get("kind") in V.REQUEST_KINDS:
+    # the agent a request is for; the bot a notice is about
+    if it.get("kind") == "notice" or it.get("kind") in V.REQUEST_KINDS:
         return it.get("from_id") if H.is_bot(it.get("from_id")) else None  # pyright: ignore[reportUnknownMemberType] - untyped H.is_bot
     if it.get("kind") == "ask":
         asked = cast("dict[str, Any]", it.get("ask") or {}).get("asked_by")

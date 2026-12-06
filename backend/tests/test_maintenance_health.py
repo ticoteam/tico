@@ -29,7 +29,6 @@ from backend import (
     maintenance_health as MH,
     maintenance_limits as L,
     providers,
-    question_marks,
     replication,
     routines,
     task_asks,
@@ -770,27 +769,12 @@ def agent_ops_jobs(api):
         return c.execute("SELECT count(*) FROM jobs WHERE bot_id=?", (check_health.AGENT_OPS,)).fetchone()[0]
 
 
-def asked_owner(api, task_id):
-    """A ❓ on the task for the owner, in their Needs you: its mark id."""
-    store = api.app.state.store
-    with store.read() as c:
-        owner = api.app.state.auth.owner_identity(c).actor
-    with store.transaction() as c:
-        return question_marks.ask(c, "bot:botops", task_id, owner, "Which computer?", checked=False)["id"]
-
-
-def open_question(api, mark_id):
-    with api.app.state.store.read() as c:
-        return c.execute("SELECT cleared_at FROM question_marks WHERE id=?", (mark_id,)).fetchone()[0] is None
-
-
 def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A cleared problem closes its own task as Tico: nobody is woken, and its ❓ leaves the person's Needs you.
+    # A cleared problem closes its own task as Tico: nobody is woken.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (task,) = agent_ops_tasks(api)
-    mark = asked_owner(api, task["id"])
     jobs = agent_ops_jobs(api)
     code_findings[:] = []
     cleared = run(api)
@@ -798,7 +782,7 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     (cleared_note,) = said(api, task["id"], "Cleared at")
     assert "the check passes now. " + MH.MEANING["push_stuck"] in cleared_note
     assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
-    assert agent_ops_jobs(api) == jobs and not open_question(api, mark)
+    assert agent_ops_jobs(api) == jobs
     assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
     # The problem coming back opens a new task, the next day (one a signature a day): the closed one stays closed.
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]

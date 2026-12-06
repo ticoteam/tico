@@ -86,7 +86,7 @@ def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api)
         token,
         expected=409,
     )
-    assert "Blocked? tico task relate <id> depends_on #N." in str(refused)
+    assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
     assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
     assert any("tico task ask" in step for step in refused["next"])
 
@@ -195,7 +195,7 @@ def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_
 
     asked = len(judge.calls)
     refused = snooze("Waiting: our favorite color is red.", "2099-01-06", 409)
-    assert "Blocked? tico task relate <id> depends_on #N." in str(refused)
+    assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
     assert len(judge.calls) == asked  # no model call
     assert sql(api, "SELECT id FROM org_rule_holds") == []  # and nothing held for a reviewer
     assert sql(api, "SELECT id FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task["id"],)) == []

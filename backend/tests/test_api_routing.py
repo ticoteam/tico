@@ -292,7 +292,6 @@ MOVED = (
     "documents",
     "fleet_runner_routes",
     "flight",
-    "flow_ping",
     "outcome_stats",
     "page_history",
     "people_routes",
@@ -355,7 +354,6 @@ MOVED += (
     "api_tools",
     "archive",
     "automation_overview",
-    "batch_routes",
     "billing_routes",
     "bot_copy",
     "bot_seats_routes",
@@ -513,7 +511,6 @@ MOVED += (
     "file_library",
     "file_signings",
     "files",
-    "flow_opinions",
     "integrations",
     "media",
 )

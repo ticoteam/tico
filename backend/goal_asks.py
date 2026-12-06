@@ -18,7 +18,7 @@ person above the bot on the org chart, as only a person decides one."""
 import logging
 
 from .batch_work import isolated
-from . import needs_shape, person_asks, question_marks, strategy_bot
+from . import needs_shape, person_asks, strategy_bot
 from . import goals as G
 from . import kpis as K
 from . import strategy as S
@@ -281,10 +281,9 @@ VISION_REASKED = "Asked as a question by the {manager} now, on its own task: the
 
 
 def _vision_question(conn, item, title, body):
-    """The vision ask: a task the Strategy Owner holds, with its ❓ to the person on the task's chat (backend/
-    question_marks.py), so their list has the question and their reply goes to the Strategy Owner, not a to-do."""
-    from . import question_marks
-
+    """The vision ask: a task the Strategy Owner holds, with its question to the person on the task's chat, an
+    @mention of them (person_asks.mention), so their Inbox has the question and their reply goes to the Strategy Owner,
+    not a to-do."""
     made = H.task_create(
         conn,
         G.AUTO_ACTOR,
@@ -294,7 +293,7 @@ def _vision_question(conn, item, title, body):
         lint=False,
         lane="company",
     )
-    question_marks.ask(conn, G.AUTO_ACTOR, made["id"], item["owner"], f"{VISION_LINE}\n\n{VISION_WHY}", checked=False)
+    person_asks.mention(conn, G.AUTO_ACTOR, made["id"], item["owner"], f"{VISION_LINE}\n\n{VISION_WHY}", let_in=True)
     return H.task(conn, made["id"]) or made
 
 
@@ -351,14 +350,20 @@ def _reword(conn, task, item):
         )
 
 
+def _asks(message):
+    refs = message.get("refs")
+    refs = H._json(refs, {}) if isinstance(refs, str) else refs
+    return isinstance(refs, dict) and bool(refs.get(person_asks.ASKS))
+
+
 def said(conn, task_id):
     """What the Strategy Owner's task says now: its last word on the task's chat (what it was filed with), "" when
-    none. Its ❓ to the person is the question, not what the task says, so it is skipped."""
-    asked = {row[0] for row in conn.execute("SELECT message_id FROM question_marks WHERE task_id=?", (task_id,))}
+    none. Its question to the person (refs.asks: person_asks.mention) is the question, not what the task says, so it is
+    skipped."""
     words = [
         m["body"]
         for m in H.task_comments(conn, task_id)
-        if m.get("sender_id") == G.AUTO_ACTOR and m.get("body") and m.get("id") not in asked
+        if m.get("sender_id") == G.AUTO_ACTOR and m.get("body") and not _asks(m)
     ]
     return words[-1] if words else ""
 
@@ -414,8 +419,7 @@ def close_retired(conn):
         task = H.task(conn, row["task_id"])
         with isolated(conn, "goal_ask_retire", row["task_id"], private=True):
             if task and task["status"] in LIVE:
-                with question_marks.settled():  # its question is moot now
-                    H.attempt(conn, H.task_close, H.TICO_ACTOR, task["id"], RETIRED_NOTE, task.get("version"))
+                H.attempt(conn, H.task_close, H.TICO_ACTOR, task["id"], RETIRED_NOTE, task.get("version"))
                 closed.append(task["id"])
             conn.execute(
                 "DELETE FROM goal_asks WHERE kind=? AND ref=? AND owner=?", (row["kind"], row["ref"], row["owner"])
@@ -445,8 +449,7 @@ def sync(conn, owner_id, at=None, reads=None):
             with isolated(conn, "goal_ask_reshape", row["task_id"], private=True):
                 if task["status"] in LIVE:
                     note = VISION_REASKED.format(manager=strategy_bot.name(conn))
-                    with question_marks.settled():  # its question is moot now
-                        H.attempt(conn, H.task_close, G.AUTO_ACTOR, task["id"], note, task.get("version"))
+                    H.attempt(conn, H.task_close, G.AUTO_ACTOR, task["id"], note, task.get("version"))
                     closed.append(task["id"])
                 conn.execute("DELETE FROM goal_asks WHERE kind=? AND ref=? AND owner=?", key)
                 del have[key]
@@ -465,8 +468,7 @@ def sync(conn, owner_id, at=None, reads=None):
                     note = f"Now asked of {H.actor_name(conn, moved[key[:2]])}, who owns it now."
                 else:
                     note = _resolved(conn, row["kind"], row["ref"])
-                with question_marks.settled():  # its question is moot now
-                    H.attempt(conn, H.task_close, G.AUTO_ACTOR, task["id"], note, task.get("version"))
+                H.attempt(conn, H.task_close, G.AUTO_ACTOR, task["id"], note, task.get("version"))
                 closed.append(task["id"])
             conn.execute("DELETE FROM goal_asks WHERE kind=? AND ref=? AND owner=?", key)
             if again:
@@ -479,8 +481,7 @@ def sync(conn, owner_id, at=None, reads=None):
             if item["kind"] == "vision":
                 made = _vision_question(conn, item, title, body)
             elif H.is_human(item["owner"]):
-                # A person's ask is the Strategy Owner's task with its question to them: Needs you holds only what is
-                # asked of a person (backend/person_asks.py).
+                # A person's ask is the Strategy Owner's task with its question to them (backend/person_asks.py).
                 mine = person_asks.owner_bot(conn, G.AUTO_ACTOR) or item["owner"]
                 made = person_asks.ask(
                     conn,
@@ -493,7 +494,6 @@ def sync(conn, owner_id, at=None, reads=None):
                     bot=G.AUTO_ACTOR,
                     lane="company",
                     private=True if item.get("private") else None,
-                    refs={FILED_REF: ":".join(key[:2])},  # the ❓ this decision is filed with (asked_of)
                 )
             else:
                 made = H.task_create(
@@ -534,16 +534,14 @@ def for_person(conn, actor, items):
     return out
 
 
-# The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items), in place of the
-# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal to decide.
+# The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items): a proposal to
+# decide.
 FOR_YOU = ("proposal",)
-FILED_REF = "goal_ask"  # the message refs key naming the decision (`<kind>:<ref>`) a filed ❓ asks
 
 
 def asked_of(conn, person, owner_id=None, reads=None):
-    """[{kind, ref, task_id, title, created_at, mark_id}] of the decisions filed for `person` (goal_asks) that still
-    wait on them: the task that asks it open and the proposal still pending. `mark_id` is the ❓ it was filed with
-    (`_filed_marks`), the one row it stands in place of. Only `person`'s own: a decision asked of a teammate is theirs.
+    """[{kind, ref, task_id, title, created_at}] of the decisions filed for `person` (goal_asks) that still wait on
+    them: the task that asks it open and the proposal still pending. Only `person`'s own: a decision asked of a teammate is theirs.
     `owner_id` and `reads` are unused (kept for callers that pass them)."""
     if not H.is_human(person):
         return []
@@ -562,38 +560,7 @@ def asked_of(conn, person, owner_id=None, reads=None):
             "SELECT id FROM goal_proposals WHERE status='pending' AND id IN (%s)" % ",".join("?" * len(part)), part
         )
     }
-    marks = _filed_marks(conn, person, rows)
-    out = []
-    for r in rows:
-        if r["ref"] not in pending:
-            continue
-        item = {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
-        item["mark_id"] = marks.get(r["task_id"])
-        out.append(item)
-    return out
-
-
-def _filed_marks(conn, person, rows):
-    """{task id: the ❓ each decision was filed with}: the mark whose message names it (FILED_REF), else, for a task
-    filed before the refs named it, the first ❓ asked of `person` on that task. Every task's marks in one read."""
-    marks = {}
-    tasks = sorted({r["task_id"] for r in rows})
-    for part in H.chunks(tasks):
-        for found in conn.execute(
-            "SELECT q.task_id, q.id, CASE WHEN json_valid(m.refs) THEN json_extract(m.refs, '$.' || ?) END "
-            "FROM question_marks q LEFT JOIN messages m ON m.id = q.message_id "
-            f"WHERE q.task_id IN ({','.join('?' * len(part))}) AND q.person_id=? ORDER BY q.created_at, q.rowid",
-            (FILED_REF, *part, person),
-        ):
-            marks.setdefault(found[0], []).append((found[1], found[2]))
-    out = {}
-    for r in rows:
-        found = marks.get(r["task_id"], [])
-        key = f"{r['kind']}:{r['ref']}"
-        tagged = next((f[0] for f in found if f[1] == key), None)
-        first = next((f[0] for f in found if f[1] is None), None)
-        out[r["task_id"]] = tagged or first
-    return out
+    return [{k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")} for r in rows if r["ref"] in pending]
 
 
 def decided(conn, proposal):

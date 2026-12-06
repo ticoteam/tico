@@ -13,7 +13,7 @@ from . import hubdb as H_
 from . import people as P_
 
 Row = dict[str, Any]
-# Untyped helpers, as Any so this strict module checks its own code (as backend/flow_ping.py does).
+# Untyped helpers, as Any so this strict module checks its own code.
 H: Any = H_
 P: Any = P_
 
@@ -87,14 +87,14 @@ def preview(c: Any, roster: Row, pid: str) -> Row:
         "SELECT count(*) FROM tasks WHERE owner_id IN (?,?) AND status='open'",
         who,
     ).fetchone()[0]
-    asks: int = (
-        c.execute(
-            "SELECT count(*) FROM question_marks WHERE cleared_at IS NULL AND person_id IN (?,?)",
-            who,
-        ).fetchone()[0]
-        if H._has_table(c, "question_marks")
-        else 0
-    )
+    # The OKs still asked of them on open tasks.
+    asks: int = c.execute(
+        "SELECT count(*) FROM requirements r JOIN visits v ON v.id = r.visit_id AND v.left_at IS NULL "
+        "JOIN tasks t ON t.id = v.task_id AND t.status = 'open' WHERE r.person_id IN (?,?) AND r.withdrawn_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.requirement_id = r.id AND a.visit_id = v.id "
+        "AND a.undone_at IS NULL AND a.answer NOT IN ('give', 'again'))",
+        who,
+    ).fetchone()[0]
     mailbot: Row | None = None
     if person and person.get("inbox_bot"):
         from . import routines as routines_

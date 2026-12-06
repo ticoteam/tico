@@ -585,8 +585,6 @@ function AppMenu({ note }: { note: ReactNode }) {
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
   const { data: pipelines } = useQuery(pipelinesQuery);
-  // one per item, as For you draws them (its pill counts the same rows)
-  const flow = useForYouCount();
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
   // the Inbox's main list, as its page counts it ("99+" past the cap): a count alone, no sender or subject
   const { data: inbox } = useQuery({ ...inboxCountQuery, enabled: badgesEnabled, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) });
@@ -610,7 +608,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // the Features pipeline read as horizons: only a company that has one gets the line
             ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
           ]}
-          counts={{ inbox, flow: some(flow), support: some(support), improve: some(improving) }}
+          counts={{ inbox, support: some(support), improve: some(improving) }}
           // a module the company runs off has no page in the menu (Company › Finance)
           can={pageShown(modulesOff(config))}
           threads={
@@ -804,7 +802,7 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   const owner = !company ? null : (mine ?? (bot ? (bot.includes(':') ? bot : `bot:${bot}`) : null));
   const who = useActor(owner);
   const opened = usePageOpened();
-  // a ❓ question or an ask from this owner that waits on you for this page (Needs you's own items, already read):
+  // an ask from this owner that waits on you for this page (Needs you's own items, already read):
   // one on a task opens its pipeline's page; one with no task opens the pages the agent owns itself, never those where
   // it only stands in (the General Manager for a page with no owner)
   // the agent owns this page itself: the pipeline's own agent while one is shown, else the page's own owner (not the

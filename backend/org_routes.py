@@ -390,7 +390,7 @@ def _making(c, bot, who):
     on that task the bot waits on, the viewer's own first ("Builder 3 is waiting for your OK", with `open_ask`, the
     one button, opening it), else whose it is, else who is still making it. The task is named and linked only to
     a viewer who may open it. None when no task is making it (its go-live waits on the repository)."""
-    from . import question_marks, setup_live, task_engine as E, waiting_on as WO
+    from . import setup_live, task_engine as E, waiting_on as WO
 
     task_id = setup_live.making_task(c, bot)
     row = E.task(c, task_id) if task_id else None
@@ -401,16 +401,14 @@ def _making(c, bot, who):
     ask = next((w for w in asks if w.who == who.actor), None) or (asks[0] if asks else None)
     task = {"id": row["id"], "title": row.get("title") or ""} if privacy.task_readable(c, who, row) else None
     if ask:
-        # A ❓ on the task's chat waits for an answer (question_marks.wait_id), any other ask for an OK.
-        what = "answer" if question_marks.mark_id(ask.requirement_id) else "OK"
         mine = ask.who == who.actor
         whose = "your" if mine else H.actor_name(c, ask.who) + "'s"
         out = {
-            "cause": f"{name} is waiting for {whose} {what}",
+            "cause": f"{name} is waiting for {whose} OK",
             "fix": "open_ask" if mine and task else None,
             # Its words only to a viewer who may open the task they are on.
             "ask": {
-                "kind": "ok" if what == "OK" else "answer",
+                "kind": "ok",
                 "mine": mine,
                 **({"line": ask.line} if task else {}),
             },

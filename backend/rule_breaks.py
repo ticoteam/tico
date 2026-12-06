@@ -18,12 +18,11 @@ and the answer is saved on the rule. The stored setting stays `warn`; its label 
 - Answered (`answer`): by a person it went to, or by an Admin or an editor of the rule (`org_rules.may_manage`), never
   a bot. One answer per break: a second is refused with who gave the first.
   - "Don't block" (`pass`): saved; the message stays and the bot is not told.
-  - "Yes, block" (`block`): saved; the message's ❓ leaves its person's Needs you (cleared as `rule_block`), and the
-    bot is woken on the same task, or in the same chat when there is none, with the rule, its message's first line and
+  - "Yes, block" (`block`): saved, and the bot is woken on the same task, or in the same chat when there is none, with the rule, its message's first line and
     the person's note. The screens fold the message away. A bot that can no longer read the private task is told
     nothing, by no other way either: the break records that it was not told (`bot_told` 0).
 - Undone (`undo`) by whoever answered, within UNDO_HOURS: the answer is removed and the question shows again. Feedback
-  the bot already had is not taken back, and a cleared ❓ stays cleared.
+  the bot already had is not taken back.
 - The bot is told about a break once: the person's "Yes, block". org_rule_check sends no note of its own for a break
   saved here.
 - Off switch: SWITCH=off is today's warning for every break, old and new: no new break is saved, no question shows on
@@ -46,7 +45,7 @@ from .deps import Injected
 from .models import Contract
 from .store import H as hubdb, Problem
 
-H: Any = hubdb  # untyped module, through Any as in question_marks.py
+H: Any = hubdb  # untyped module, through Any
 Row = dict[str, Any]
 
 SWITCH = "TICO_RULE_BREAK_ASK"
@@ -191,13 +190,8 @@ def _row(c: Any, break_id: str) -> Row:
 
 
 def _asked(c: Any, row: Row) -> set[str]:
-    """The people it went to, and the person its ❓ waits on (given to someone else since, they answer it)."""
-    people: set[str] = set(json.loads(row.get("recipients") or "[]"))
-    if row.get("message_id") and not row.get("retired"):
-        people |= {
-            r[0] for r in c.execute("SELECT person_id FROM question_marks WHERE message_id=?", (row["message_id"],))
-        }
-    return people
+    """The people it went to."""
+    return set(json.loads(row.get("recipients") or "[]"))
 
 
 def may_answer(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None) -> bool:
@@ -306,17 +300,9 @@ def _told(c: Any, row: Row, told: bool) -> None:
 
 
 def _block(c: Any, who: Any, row: Row) -> None:
-    """The message leaves its person's Needs you, and its bot is woken where it wrote, with the rule and the note. A bot
-    that can no longer read the private task is not told, by no other way either (a chat message or a notice would
-    carry the task's words out of it): the break records that it was not told."""
-    if row.get("message_id") and not row.get("retired"):  # an edited message's ❓ is about its new words
-        cleared = c.execute(
-            "UPDATE question_marks SET cleared_at=?, cleared_reason='rule_block', cleared_by_id=? "
-            "WHERE message_id=? AND cleared_at IS NULL",
-            (H.now(), who.actor, row["message_id"]),
-        ).rowcount
-        if cleared:
-            H._recount(c, row["author"])
+    """The bot is woken where it wrote, with the rule and the note. A bot that can no longer read the private task is
+    not told, by no other way either (a chat message or a notice would carry the task's words out of it): the break
+    records that it was not told."""
     text = feedback(c, row)
     if row.get("task_id"):
         from . import task_engine as _task_engine

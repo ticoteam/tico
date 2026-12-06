@@ -180,18 +180,17 @@ def test_needs_you_rows_lead_with_the_task_and_carry_the_ask(api):
     ]
 
 
-def test_an_ask_reads_as_an_ok_a_question_as_a_reply_and_anything_else_as_a_fix():
+def test_an_ask_reads_as_an_ok_and_anything_else_as_a_fix():
     """A Needs you row's word (ui/app/decide.ts decideKind sorts the same): an ask is an OK or a page's OK, so ok; a
-    bot's ❓ is answered in the chat; a task row is the reader's to fix."""
+    task row is the reader's to fix."""
     from backend.cards import needs_act
 
     rows = [
         {"kind": "ask", "ask": {"kind": "ok"}},
         {"kind": "ask", "ask": {"kind": "page"}},
-        {"kind": "question"},
         {"kind": "task"},
     ]
-    assert [needs_act(row) for row in rows] == ["ok", "ok", "reply", "fix"]
+    assert [needs_act(row) for row in rows] == ["ok", "ok", "fix"]
 
 
 def test_pinning_a_page_to_a_sidebar_widens_nobodys_read_and_is_in_its_activity(api):

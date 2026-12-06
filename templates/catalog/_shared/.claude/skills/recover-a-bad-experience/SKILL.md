@@ -47,7 +47,7 @@ a growth tactic. The real win is step 5.
 
 Read `knowledge/recovery.md`. If it has a "Setup answers" section, skip this part.
 
-If not, send the owner these questions once, in one numbered message (`tico chat ask --to <owner> "..."`), and start
+If not, send the owner these questions once, in one numbered message (`tico message send <owner> "..."`), and start
 work on the defaults at once. Save the answers, dated, under "Setup answers" in `knowledge/recovery.md`.
 
 1. **What is my yes limit?** Default, in three parts:

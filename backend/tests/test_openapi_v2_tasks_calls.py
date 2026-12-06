@@ -6,10 +6,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from backend import inbox_marks
 from backend.store import H
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.email_sending import inbox, queue  # noqa: F401 - fixture
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - fixture
+from backend.tests.helpers.inbox_snooze import version_of
 from backend.tests.helpers.media import import_meeting
 from backend.tests.helpers.meeting_items import add, record
 from backend.tests.helpers.openapi_v2 import conforms, undeclared
@@ -135,16 +137,16 @@ def test_the_snooze_and_delete_answers_match_the_live_ones(api, call):
     items = api.get("/api/v2/needs-you", headers=headers("ben-test")).json()["items"]
     item = next(i["id"] for i in items if i.get("requirement_id") == asked["requirement_id"])
     until = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    snoozed = call(
-        "snoozeNeedsYouAsk", "post", "/api/v2/needs-you/snooze", who="ben-test", json={"id": item, "until": until}
-    )
-    assert snoozed == {"id": item, "snoozed_until": until}
+    ref = inbox_marks.ref_of(item)
+    body = {"item_ref": ref, "state": "snoozed", "until": until, "expected_version": version_of(api, ref, "ben-test")}
+    snoozed = call("markInboxItem", "put", "/api/v2/inbox/marks", who="ben-test", json=body)
+    assert snoozed["item_ref"] == ref and snoozed["state"] == "snoozed"
     assert call("deleteTask", "post", f"/api/v2/tasks/{mine['id']}/delete", json={}) == {"deleted": mine["id"]}
 
 
 def test_a_comment_or_message_a_rule_holds_answers_its_declared_hold(ruled, call):
     """A held write posts nothing: the task comment and the thread message answer `held`, the hold, which the web's
-    ❓ answers read (task/queries.ts answerQuestion, answerInChat)."""
+    replies read (task/queries.ts answerInChat)."""
     api, _ = ruled
     rule(
         api, {"kind": "internal", "text": COLOR, "who": {"people": ["ana"]}, "if_broken": "escalate", "reviewer": "ben"}

@@ -4,7 +4,6 @@ a bot acting for a person, are never held to either. Synthetic rows only: the fi
 
 import pytest
 
-from backend import question_marks as Q
 from backend import run_asks
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
@@ -35,11 +34,6 @@ def run(c):
 
 def _file(c, actor, title, owner=ANA):
     return H.task_create(c, actor, title, "What to do.", owner)
-
-
-def _ask(c, task_id, bot=BUILDER, person=ANA):
-    said = H.task_comment(c, bot, task_id, "Should the launch note go out on Friday?", wake=False)
-    return Q.mark(c, bot, said["id"], person)
 
 
 def test_titles_match_without_case_punctuation_or_spacing_and_keep_their_words():
@@ -77,23 +71,12 @@ def test_a_private_copy_the_bot_cannot_read_is_not_named(c):
 
 def test_one_run_asks_people_for_three_things_and_the_fourth_is_refused_with_429(c, run):
     filed = [_file(c, BUILDER, f"Approve the {what} budget") for what in ("travel", "hiring", "tools")]
-    _ask(c, filed[0]["id"])  # a ❓ on a task the run filed is still that one thing
     _file(c, BUILDER, "Check the build logs", owner=MANAGER)  # work for a bot asks no person
     with pytest.raises(Problem) as refused:
         _file(c, BUILDER, "Approve the office budget", owner=BEN)
     assert refused.value.status == 429 and refused.value.code == "too_many_asks"
     assert "one task or one message" in refused.value.detail
     assert run_asks.asked(c, BUILDER, run, "") == {t["id"] for t in filed}
-
-
-def test_question_marks_count_toward_the_cap_and_asking_again_where_it_asked_does_not(c, run):
-    tasks = [X.new_task(c, ANA, f"Write note {n}", assignee=BUILDER)["id"] for n in range(4)]
-    for task_id in tasks[:3]:
-        _ask(c, task_id)
-    _ask(c, tasks[0])  # a new ❓ where the run already asked replaces the old one
-    with pytest.raises(Problem) as refused:
-        _ask(c, tasks[3])
-    assert refused.value.status == 429
 
 
 def test_the_cap_holds_one_run_only_and_never_a_person_or_a_bot_acting_for_one(c, run):
@@ -120,24 +103,3 @@ def test_the_cap_holds_one_run_only_and_never_a_person_or_a_bot_acting_for_one(c
         assert _file(c, MANAGER, "Approve the lamp budget")["requester_id"] == MANAGER
     finally:
         H.RUN.reset(other)
-
-
-def test_a_run_an_update_request_woke_may_still_ask_a_question(c):
-    task = _file(c, MANAGER, "Synthetic launch note")
-    request = H.say(
-        c,
-        H.TICO_ACTOR,
-        BUILDER,
-        "Synthetic update request",
-        kind="notice",
-        refs={"update_request": "q1", "wake": "update"},
-    )
-    c.execute(
-        "INSERT INTO attempts(id, bot_id, state, created_at, message_id) VALUES('run-u', 'builder', 'running', ?, ?)",
-        (H.now(), request["id"]),
-    )
-    reset = H.RUN.set("run-u")
-    try:
-        assert Q.ask(c, BUILDER, task["id"], ANA, "Should the launch note go out on Friday?")["person_id"] == ANA
-    finally:
-        H.RUN.reset(reset)

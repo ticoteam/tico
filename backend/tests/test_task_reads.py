@@ -716,8 +716,7 @@ def test_a_task_read_carries_its_chat_and_links_and_so_does_its_row(api):
 def test_a_persons_private_ticket_stays_theirs_past_in_progress_and_leaves_when_reassigned(api):
     """BotDesk's "my tickets": a stage move changes who has a ticket, never who it is for. A person's private ticket in
     an agent's QA stage is missing from owner=<them> and found by assignee=me, and they can open it. Reassigning it away
-    tells their delta read it is gone, clears the ❓ they were asked on it and wakes the agent that asked."""
-    from backend import question_marks as Q
+    tells their delta read it is gone."""
     from backend.tests.helpers import engine as X
 
     store = api.app.state.store
@@ -740,10 +739,6 @@ def test_a_persons_private_ticket_stays_theirs_past_in_progress_and_leaves_when_
     assert [t["id"] for t in mine["tasks"]] == [tid] and mine["counts"]["total"] == 1
     assert [t["id"] for t in tasks(api, "assignee=human:ben&status=open", "cara-test")["tasks"]] == [tid]
 
-    with store.transaction() as c:
-        said = H.task_comment(c, qa, tid, "Which browser did you test it in?", wake=False)
-        mark = Q.mark(c, qa, said["id"], "human:ben")
-        woken = len(X.wakes(c, tid, qa))
     cursor = mine["cursor"]
     version = get(api, path, "cara-test")["task"]["version"]
     post(api, path + "/move", {"to": "In progress", "why": "Back for the edge case.", "version": version}, "cara-test")
@@ -754,9 +749,6 @@ def test_a_persons_private_ticket_stays_theirs_past_in_progress_and_leaves_when_
     get(api, path, "ben-test", expected=404)
     changed = delta(api, "assignee=me&status=open", cursor, "ben-test")
     assert changed["tasks"] == [] and changed["gone"] == [tid]
-    with store.read() as c:
-        assert Q.get(c, mark["id"])["cleared_reason"] == "addressee_gone"
-        assert len(X.wakes(c, tid, qa)) == woken + 1  # told at once, not at the next never-stuck pass
 
 
 def test_a_person_assignee_opens_a_company_ticket_held_by_an_agent_they_cannot_read_by_any_name(api):

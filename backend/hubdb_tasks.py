@@ -954,9 +954,9 @@ def task_comment(
     their level says). `delegate`: whether a person's comment delegates the task to the bots it wakes (default: `wake`;
     only one who may direct the task does). `reach`: the bot's Identity when this is its own write through the API, so
     whoever the comment reaches is checked against the bot's reach as a thread post is (reach.check_thread). `to`: the
-    bot it is written to besides (a relayed answer). A bot's question to a person is a ❓ on its comment
-    (question_marks.ask). `checked` False: words Tico's own feature wrote for a bot (question_marks.ask), so the bot's
-    standing to write here (a quarantine, reading a private task) is not asked."""
+    bot it is written to besides (a relayed answer). A bot's question to a person is its comment that @mentions them
+    (person_asks.mention). `checked` False: words Tico's own feature wrote for a bot (person_asks.mention), so the
+    bot's standing to write here (a quarantine, reading a private task) is not asked."""
     H = _H()
     if checked:
         H._writer(conn, actor, task_id=task_id)

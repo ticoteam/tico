@@ -16,7 +16,7 @@ from backend import item_metadata as IM
 from backend import page_rounds as PR
 from backend import page_verdicts as V
 from backend import pipeline_judges as PJ
-from backend import question_marks as Q
+from backend import person_asks
 from backend import task_engine as E
 from backend import task_pages as P
 from backend import task_requirements as R
@@ -56,6 +56,13 @@ def seeded(store):
             return build(conn)
 
     return seed
+
+
+def _ask(c, bot, task_id, person, line):
+    """`bot`'s question to `person` on the task: its comment that @mentions them (person_asks.mention); whom it asks."""
+    said = person_asks.mention(c, bot, task_id, person, line, let_in=True)
+    refs = said["refs"] if isinstance(said["refs"], dict) else json.loads(said["refs"])
+    return {"id": said["id"], "person_id": refs[person_asks.ASKS]}
 
 
 def _attach(c, row, ref, by=WRITER, requirement="Spec page"):
@@ -353,8 +360,8 @@ def test_a_page_a_person_oks_anyway_goes_to_them_every_version_and_after_a_send_
     for shows in ([f"page:{fid}@2"], None):
         with _refused("Attach the new version; Tico asks the person"):
             E.add_requirement(c, row["id"], WRITER, "ok", BEN, "OK to merge?", shows=shows, seen_version=_v(c, row))
-    asked = Q.ask(c, WRITER, row["id"], ANA, "Round half up or half even?")
-    assert asked["person_id"] == ANA, "a real question of someone else is still the bot's to ask, as a ❓"
+    asked = _ask(c, WRITER, row["id"], ANA, "Round half up or half even?")
+    assert asked["person_id"] == ANA, "a real question of someone else is still the bot's to ask, in a comment"
 
 
 def test_a_page_a_person_oks_anyway_that_jev_sends_back_twice_is_the_persons_to_decide(c, store):
@@ -387,7 +394,8 @@ def test_a_page_no_person_oks_that_jev_sends_back_twice_stays_the_bots(c, store)
 
 
 def test_a_plain_question_on_a_stage_with_a_page_a_person_oks_is_allowed(c, store):
-    """Lead's review of #3283: the Product Owner asking a person a clarifying question in Spec is normal (a ❓). Only a
+    """Lead's review of #3283: the Product Owner asking a person a clarifying question in Spec is normal (a comment that
+    @mentions them). Only a
     bot's OK that shows the people-only page itself is refused (it would be a second OK of that page)."""
     po = "bot:product-owner"
     X.bot(c, "product-owner")
@@ -400,14 +408,14 @@ def test_a_plain_question_on_a_stage_with_a_page_a_person_oks_is_allowed(c, stor
         E.add_requirement(
             c, row["id"], po, "ok", BEN, "Is this spec OK?", shows=[f"page:{fid}@1"], seen_version=_v(c, row)
         )
-    asked = Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")
+    asked = _ask(c, po, row["id"], BEN, "Should negate accept strings?")
     assert asked["person_id"] == BEN, "a plain clarifying question is the Product Owner's to ask"
 
 
 def test_the_stage_waits_only_on_its_page_ok_when_the_bot_also_asks_the_person(c, store):
     """Tico Team rc.7 (Nov 12): the Product Owner attached the Spec page, which asks the person to OK it, and also asked
-    them "Please OK the attached spec" as a question of its own, and Spec waited on both. A question is a ❓ message
-    now, which the stage does not wait on: the page OK alone moves the task."""
+    them "Please OK the attached spec" as a question of its own, and Spec waited on both. A question is a comment now,
+    which the stage does not wait on: the page OK alone moves the task."""
     po = "bot:product-owner"
     X.bot(c, "product-owner")
     rid = _pipeline(c, person=BEN)
@@ -415,7 +423,7 @@ def test_the_stage_waits_only_on_its_page_ok_when_the_bot_also_asks_the_person(c
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert (_standing(c, row).state, _standing(c, row).on) == (R.WAITING, BEN)
-    Q.ask(c, po, row["id"], BEN, "Please OK the attached spec.")
+    _ask(c, po, row["id"], BEN, "Please OK the attached spec.")
     assert [s.requirement["id"] for s in R.unmet(c, E.task(c, row["id"]))] == [rid], "one thing waits: the page OK"
     assert A.answer(c, row["id"], rid, BEN, "ok")["stage"]["name"] != "Spec", "the page OK alone moves it"
 
@@ -427,7 +435,7 @@ def test_a_bots_question_of_someone_else_while_the_page_ok_waits_still_works(c, 
     row = _owned(c, po)
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
-    assert Q.ask(c, po, row["id"], ANA, "Which importer first?")["person_id"] == ANA
+    assert _ask(c, po, row["id"], ANA, "Which importer first?")["person_id"] == ANA
 
 
 def test_a_bots_question_of_a_person_no_stage_ok_waits_on_still_works(c, store):
@@ -436,12 +444,12 @@ def test_a_bots_question_of_a_person_no_stage_ok_waits_on_still_works(c, store):
     X.bot(c, "product-owner")
     _pipeline(c, person=BEN)
     row = _owned(c, po)
-    assert Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")["person_id"] == BEN
+    assert _ask(c, po, row["id"], BEN, "Should negate accept strings?")["person_id"] == BEN
 
 
 def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_asked_beside_the_approval(c, store):
-    """Needs you lists one row per task with each wait inside it, so a ❓ beside the person's approval of the page is a
-    second wait on the same row, not a second card: asked, and the approval still waits."""
+    """A bot's comment asking the person whose approval of the page waits is asked beside it, and the approval still
+    waits."""
     from backend import waiting_on as W
 
     po = "bot:product-owner"
@@ -452,29 +460,28 @@ def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_asked_besi
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     (card,) = [w for w in W.waiting_on(c, row["id"]) if w.requirement_id == rid]
     assert (card.state, card.ask) == (W.PERSON, True)
-    asked = Q.ask(c, po, row["id"], card.who, "Should the importer skip blank rows?")
-    assert asked["person_id"] == card.who and [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]]
+    asked = _ask(c, po, row["id"], card.who, "Should the importer skip blank rows?")
+    assert asked["person_id"] == card.who and person_asks.open_mention(c, asked["id"])
     assert rid in [w.requirement_id for w in W.waiting_on(c, row["id"]) if w.ask and w.who == card.who]
 
 
 @pytest.mark.parametrize("value", ["ok", "no"])
 def test_answering_the_page_approval_leaves_a_separate_question_to_that_person_open(c, store, value):
-    """Needs you lists the approval and a ❓ on one row, each answered on its own: OK'ing or sending back the page
-    settles the approval alone, and the ❓ waits for its own reply while the task stays open."""
+    """The approval and a bot's comment asking the same person are answered each on its own: OK'ing or sending back the
+    page settles the approval alone, and the comment waits for its own reply while the task stays open."""
     po = "bot:product-owner"
     X.bot(c, "product-owner")
     build = {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]}
     made = X.pipeline(c, "product", "Product", (*_stages(person=BEN), build), manager="bot:manager")
     rid = made["requirements"]["Spec"][0]
     row = _owned(c, po)
-    asked = Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")
+    asked = _ask(c, po, row["id"], BEN, "Should negate accept strings?")
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert (_standing(c, row).state, _standing(c, row).on) == (R.WAITING, BEN)
     A.answer(c, row["id"], rid, BEN, value, "Strings too, please")
     assert H.task(c, row["id"])["status"] == "open"
-    assert [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]], "the ❓ is not the approval"
-    assert not Q.get(c, asked["id"])["cleared_at"]
+    assert person_asks.open_mention(c, asked["id"]), "the question is not the approval"
 
 
 def test_after_a_send_back_a_met_page_a_person_oks_is_asked_of_the_same_person(c, store):

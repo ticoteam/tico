@@ -266,7 +266,7 @@ threads.post(c, principal, thread_id, body, *, kind="say", refs=None, parent_mes
 - `thread_id`: the thread written to. With `parent_message_id`, the post goes to that message's sub-thread, created
   if it has none (§3.2), and `thread_id` must be the message's thread.
 - `kind`: `say|notice|steer`; `ask` and `answer` are refused (422 `kind`, with the replacement named), and their old rows are
-  history only (`H.OLD_MESSAGE_KINDS`). A question to a person is a `say` the bot marks ❓ (`tico task ask` or `tico chat ask`), not an ask on a task. `to_actor`: the
+  history only (`H.OLD_MESSAGE_KINDS`). A question to a person is a `say` that @mentions them (`refs.asks` names them when Tico writes it: backend/person_asks.py), not an ask on a task. `to_actor`: the
   explicit addressee (optional); otherwise the first in-audience mention, otherwise NULL.
 - `via`: who really acts (`assistant`, `botops`, `slack`), recorded in `refs.via`. `origin`:
   `{"origin_id", "revision", "actor"}` for replicated inbound (Slack); a repeat
@@ -381,8 +381,8 @@ post's transaction, plus outside destinations linked to the thread (`slack:<chan
 - Addressed, reached at any level and on any way: the `to_actor`; every in-audience mention, ask or assign; the author
   of the message it replies to (`in_reply_to`, people too; on a task's thread a person's reply is an @mention of that
   author); the other members of a `personal`/`participants` thread (DMs); a Home's bot; a sub-thread's posters (not on
-  a task's thread). On a task's thread that is everyone: no follower is reached there, and whatever clears an agent's
-  ❓ reaches that agent.
+  a task's thread). On a task's thread that is everyone: no follower is reached there, and a Reply to an agent's
+  question reaches that agent.
 - Followers (reason `follower`): the thread's `following=1` rows at `live` (a bot at `digest` gets its digest, §4.3).
   `mentions` and `muted` get only what addresses them. On a chat a person's `joined`/`read` row is not a follow, and
   joining a task's thread follows nobody. An ask or an answer on a task reaches only whom it is for, no follower.

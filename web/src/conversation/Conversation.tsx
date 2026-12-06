@@ -15,7 +15,7 @@ import { SheetHead } from '@/shell';
 import { fromPage, pageAt, type FromPage } from '@/shell/pageOwner';
 import { usePageName } from '@/tico/pageName';
 import { faultHides, ReadFault } from '@/pagekinds';
-import { AimContext, aimWords, NO_AIM, questionAsk, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
+import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
 import { BlockerLine, DoneRunLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
@@ -27,10 +27,10 @@ import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type AnswerHooks, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
-import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
+import { StreamLineRow, YourTurn } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
 import { dotFor, useDot } from './TicoDot';
@@ -104,8 +104,7 @@ export interface ConversationProps {
   /** false: the box offers no @ list. A 1:1 chat with an agent needs none: every message reaches it (paradigms P8).
       Tico's own chat never has one, and nor does the Agent bar's (`toDm`). */
   mentions?: boolean;
-  /** A task's chat: each message is a task comment, to `to`'s session when one is named, or the answer to the ❓ `ask`
-      (queries.ts Send.task). */
+  /** A task's chat: each message is a task comment, to `to`'s session when one is named (queries.ts Send.task). */
   task?: TaskSend;
   /** One view of a task's thread: its comments, each reply one level under its comment and Reply in place under it; or
       one agent's session, with that agent's reply being written. Neither marks the thread read by itself: the task's
@@ -129,13 +128,10 @@ export interface ConversationProps {
   /** Its page marks it read, not the chat: a task's own thread, one read mark per task (as a view of it). */
   pageReads?: boolean;
   /** A task's Comments: whom the box writes to until the person picks another (paradigms v3.2, composer token), a chip
-      in the box: the newest ❓ to them, else @ its owner or assignee; null, a plain comment. ↩ on a message aims it
-      there (a ❓'s, answering it), Request changes on an approval at its note (AimContext); × leaves the draft a plain
+      in the box: a Reply to the newest comment that asks them, else @ its owner or assignee; null, a plain comment.
+      ↩ on a message aims it there, Request changes on an approval at its note (AimContext); × leaves the draft a plain
       comment. Left out: no chip, and Reply as each chat has it. */
   aim?: Aim | null;
-  /** With `aim`: an answer to a ❓ the box names is being sent (`start`), and was taken (`taken`): the task's page goes
-      on as after any answer. */
-  answering?: AnswerHooks;
   /** With `aim`: Request changes' note sent from its box when no card's own send is at hand (the draft restored after a
       reload): whether it was taken. */
   sendChanges?: (changes: AimChanges, note: string) => Promise<boolean>;
@@ -150,7 +146,7 @@ type Item =
   | DoneRun<Item>
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
-  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk; folded?: boolean }
+  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk }
   | Answering
   | { k: 'reply'; key: string; m: ChatMessage }
   | { k: 'line'; key: string; line: StreamLine }
@@ -218,18 +214,16 @@ const displayable = (m: ChatMessage) => !m.hidden && (saysSomething(m) || didsOf
     (replying.ts). `nested`: a task's comments, each reply under its comment (`nest`), and the Reply being written there
     (`replying`). `stream`, a task's Comments: `placed`, lines and asks of their own, each ahead of the first message
     after it; `attached`, the ask each message carries by its id, its answers a row of their own right under it (so
-    they are measured and reached as themselves), or the message folded to "Asked again below" until `unfolded` has
-    it; `log`, every message has its own author row, where ↩ sits. */
+    they are measured and reached as themselves); `log`, every message has its own author row, where ↩ sits. */
 interface Stream {
   placed: Placed[];
   attached: Map<string, StreamAsk>;
-  unfolded: ReadonlySet<string>;
   log: boolean;
 }
-const NO_STREAM: Stream = { placed: [], attached: new Map(), unfolded: new Set(), log: false };
+const NO_STREAM: Stream = { placed: [], attached: new Map(), log: false };
 
 function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
-  const { placed, attached, unfolded, log } = stream;
+  const { placed, attached, log } = stream;
   const out: Item[] = [];
   const left = [...placed];
   // the lines and asks from before a message go in ahead of it
@@ -284,9 +278,8 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
     const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
     const ask = attached.get(m.id);
-    const folded = !!ask?.again && !unfolded.has(m.id);
-    out.push({ k: 'msg', key: m.id, m, cont, ...(ask && { ask }), ...(folded && { folded }) });
-    if (ask?.node && !folded) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
+    out.push({ k: 'msg', key: m.id, m, cont, ...(ask && { ask }) });
+    if (ask?.node) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
     last = m;
   }
   flush(Infinity);
@@ -400,7 +393,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -450,10 +443,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     ...(lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : []),
     ...feedIn(feed, own, !!timeline.hasNextPage),
   ].sort((a, b) => a.at - b.at);
-  // an older ask folded to "Asked again below" that the person opened (by its message's id, or its own row's key)
-  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
-  const unfold = (key: string) => setUnfolded((was) => new Set(was).add(key));
-  const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, unfolded, log: variant === 'task' });
+  const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
   const items: Item[] = foldDone ? foldDoneRuns(listed) : listed;
   // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
   // and the oldest leaves the lists (its first row, and so its own key, changes)
@@ -489,8 +479,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const boxId = draftId ?? (!view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`);
 
   /* ---- whom a task's Comments box writes to (`aim`): one the person picked (↩), else the default as it stood when
-     they began typing (a ❓ answered meanwhile stays named, and its send falls back to answering nothing, never
-     another ❓), else the default now; × leaves the draft a plain comment until it is sent. Request changes opens a box
+     they began typing, else the default now; × leaves the draft a plain comment until it is sent. Request changes opens a box
      of its own over the comment's, which keeps its words and files. Kept with the draft (readAims), so a reload or
      another view and back sends where it was aimed. */
   const aiming = aim !== undefined;
@@ -579,18 +568,11 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     keepAims((h) => ({ ...h, changes: a }));
   };
   const startReply = (m: ChatMessage) => {
-    // a task's Comments: the box's chip, answering the ❓ the message asks the person (one waiting on them, or any
-    // message's own ❓ to them, a sub-thread's too)
-    if (aiming) {
-      const a = attached.get(m.id);
-      const ask = a?.answers ? a.key : questionAsk(m, myId);
-      return aimAt({ key: `reply:${m.id}`, who: m.sender_id ?? '', words: aimWords(m.body), replyTo: m, ...(ask && { ask }) });
-    }
+    // a task's Comments: the box's chip, a Reply to the message
+    if (aiming) return aimAt({ key: `reply:${m.id}`, who: m.sender_id ?? '', words: aimWords(m.body), replyTo: m });
     setReplying({ id, m, inline: comments });
     if (!comments) footRef.current?.querySelector('textarea')?.focus();
   };
-  // ↩ on a ❓'s own row (no loaded message asks it): the box answers that ❓
-  const replyToAsk = (a: StreamAsk) => aimAt({ key: `ask:${a.key}`, who: a.who ?? '', words: aimWords(a.text), ask: a.key });
   // Request changes' note: its card's send while the card is drawn, else the page's (a draft restored)
   const sendNote = (text: string): Promise<boolean> => {
     const c = changes;
@@ -799,11 +781,10 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
       ...(toDm && { toDm, onMoved, onFailed }),
-      ...(task && { task: target?.ask ? { ...task, ask: target.ask } : task }),
+      ...(task && { task }),
       ...(under && { under }),
       ...(view && { view }),
       ...(retry && { retry: retry.id }),
-      ...(answerHooks && { answering: answerHooks }),
       ...(answers && { replyTo: answers, quote }),
     }).then((sent) => {
       // the org rules held it: said, as everywhere a message is held
@@ -868,18 +849,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
             const a = it.a;
             // its answers, right under the message that asks it, level with its words
             if (it.of) return <div className="ask-under">{a.node}</div>;
-            if (a.again && !unfolded.has(it.key)) return <AskedAgain who={a.who} onOpen={() => unfold(it.key)} />;
             if (a.bare) return <div className="chat-ask">{a.node}</div>;
             // an ask no loaded message backs: a row of its own by whoever asked, as their message would be
             const m: ChatMessage = { id: it.key, sender_id: a.who ?? '', created_at: a.at ?? undefined, body: a.text ?? '' };
-            return <Message m={m} variant={variant} me={myId} turn ask={a.node} onReply={aiming && canPost && a.answers ? () => replyToAsk(a) : undefined} />;
+            return <Message m={m} variant={variant} me={myId} turn ask={a.node} />;
           }
           if (it.k === 'reply')
             return myId ? (
               <ReplyBox thread={it.m.thread_id || id} m={it.m} me={myId} draft={`${id}:reply:${it.m.id}`} canSend={canSend} mentionFirst={mentionFirst}
                 onSend={(text, files) => send(text, files, undefined, it.m)} onDrop={() => setReplying(null)} />
             ) : null;
-          if (it.folded) return <AskedAgain who={it.m.sender_id} onOpen={() => unfold(it.key)} />;
           const message = (
             <Message
               m={it.m}

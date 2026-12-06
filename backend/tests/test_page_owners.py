@@ -316,21 +316,6 @@ def test_from_page_is_trimmed_before_it_is_checked_and_stored_trimmed(api):
     )
 
 
-def test_an_owners_question_names_where_it_waits_so_the_bar_can_link_it(api):
-    # #4857 S9: the person opened the owner's DM in the Agent bar before the owner asked; the ❓ goes where the owner's
-    # messages go (routing as on main), and its Needs you item names that chat, which the bar links when it opens.
-    from backend.tests.helpers.automation_api import as_bot
-
-    token = as_bot(api, 'scout')
-    get(api, 'threads/dm?with=bot:scout')
-    asked = api.post(
-        '/api/v2/questions', json={'to': 'ana', 'text': 'Can you OK the October close?'}, headers=headers(token)
-    )
-    assert asked.status_code == 200, asked.text
-    [item] = [i for i in get(api, 'needs-you?limit=50')['items'] if i['kind'] == 'question']
-    assert (item['from_id'], item['conversation_id']) == ('bot:scout', asked.json()['conversation_id'])
-
-
 def test_a_message_to_ones_dm_with_an_agent_lands_in_that_exact_private_dm_never_a_group_or_an_older_chat(api):
     # #4857 S28: the Agent bar names the agent, not a thread; the server writes to the viewer's member-private DM with
     # exactly that one, the one the bar reads (?private=true): never a group with it, never an older pair chat read by

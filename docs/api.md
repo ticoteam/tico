@@ -58,7 +58,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Pipelines | The stages a task goes through and what it takes to leave each one. |
 | Updates | The updates bots post on their own cadence: static Alignment snapshots. |
 | Changelog | Product announcements and the signed-in person's read state ([guide](updates.md)). |
-| Needs you | What is waiting on the signed-in person: questions, tasks, approvals. |
+| Needs you | What is waiting on the signed-in person: approvals, tasks and what holds them up. |
 | Inbox | Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules. |
 | Meetings | Recorded meetings. |
 | Calls | Calls in a thread ([guide](meet.md)): a Google Meet, or a Tico Meet call with audio and screen share, a live transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for audio and screen share only, never a camera; joining a Google Meet hands back its link. |
@@ -110,11 +110,11 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Permissions | Inspect who can see, read, write, and manage actors and resources, explain access decisions, and read company permission rules and access requests. |
 <!-- api-tags:end -->
 
-Internal developer tutorials: [Listening](listening.md#read-and-save) and [Needs you batches](needs-you-batches.md).
+Internal developer tutorial: [Listening](listening.md#read-and-save).
 
 `GET /api/v2/needs-you` is one list for the signed-in person, what waits longest first (the Inbox, `GET /api/v2/inbox`, ranks the same waits by their own rules): every ask with their name, every task they
-own, every Paused cause they can fix, and every agent's ❓ for them. An @ alone is not on it, a bot's or a person's: it
-is in the Inbox's Threads lane. Each item has `kind` (`task`, `ask`, `paused`, `question`, `access`, `key`, `key_drop`), `id`, `line`, `since` and the brief `task`; an ask also has its requirement as `ask`. An access request, key card or key-drop proposal the caller may settle carries its card under its kind, answered at its own route (access requests' `grant` with `{"level": "read"}` for Read only, or `decline`; `credential-requests/{id}/save`; `tools-chat/proposals/{message_id}/grant`).
+own, and every Paused cause they can fix. An @ is not on it, a bot's question to them or a person's: it is in the
+Inbox's Threads lane until they reply. Each item has `kind` (`task`, `ask`, `paused`, `access`, `key`, `key_drop`), `id`, `line`, `since` and the brief `task`; an ask also has its requirement as `ask`. An access request, key card or key-drop proposal the caller may settle carries its card under its kind, answered at its own route (access requests' `grant` with `{"level": "read"}` for Read only, or `decline`; `credential-requests/{id}/save`; `tools-chat/proposals/{message_id}/grant`).
 `count` is the length of the list, the one number on the Tasks badge (`count=1` returns only that). `version` changes
 whenever an item or its place does: `version=<the one held>` answers `unchanged`, and `ids=` sends only those items
 with their places (`positions`), to mend a held copy after a live `needs` event. `limit` and `cursor` page it.
@@ -250,10 +250,8 @@ is left out unless asked for by id, by number or with `snoozed`.
 
 ## Task comments
 
-`POST /api/v2/tasks/{tid}/comments` writes one. A plain comment wakes and notifies nobody, and answers no ❓: a ❓ is
-answered by name (`ask`), or by a Reply to its own message (`in_reply_to`, which pins that `ask`; `ask` with a Reply to
-another message is a 422, and `no_answer: true` makes a Reply answer nothing). An @mention, a Reply, a session
-message (`to`) or a ❓'s answer reaches someone, as
+`POST /api/v2/tasks/{tid}/comments` writes one. A plain comment wakes and notifies nobody: a question is answered by
+a Reply to its own message (`in_reply_to`). An @mention, a Reply or a session message (`to`) reaches someone, as
 [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows. To offer whom to @mention as
 someone types, `GET /api/v2/mentions` ([Build an @ picker](connect-an-agent.md#build-an--picker)).
 

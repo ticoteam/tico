@@ -10,15 +10,12 @@ import type * as Replies from './replies';
    it replies, no box where a card has no words to send (an approval); a reply still going is not sent twice from a box
    drawn again for its card; a failed one keeps its words and a Retry under the same request identity; a held one is
    said apart from a failure. Fictional people only. */
-const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn(() => false), answer: vi.fn(), mail: vi.fn(), toast: vi.fn(), ask: null as unknown }));
+const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn(() => false), mail: vi.fn(), toast: vi.fn() }));
 vi.mock('@/conversation', async (real) => ({ ...(await real<Record<string, unknown>>()), sendMessage: sent.message, sendFailed: sent.failed }));
 vi.mock('@/data', async (real) => ({ ...(await real<Record<string, unknown>>()), meQuery: { queryKey: ['me', 'test'], queryFn: async () => ({ id: 'human:dana' }) } }));
 vi.mock('@/data/directory', () => ({ useActorIdentity: (id: string | null | undefined) => (id ? { id, name: id === 'bot:rm' ? 'Release Manager' : 'Builder' } : undefined) }));
-vi.mock('@/features/task/exports', () => ({ answerQuestion: sent.answer }));
 vi.mock('@/features/threads/routing', () => ({ replyMail: sent.mail, senderName: ({ from_header }: { from_header?: string | null }) => from_header?.split(' <')[0] ?? '' }));
 vi.mock('@/kit/Toast', () => ({ toast: sent.toast }));
-vi.mock('./ask', () => ({ useAsk: () => sent.ask }));
-vi.mock('./queries', () => ({ rereadInbox: vi.fn() }));
 // what the draft holds as each reply settles (the box is drawn again from it then)
 vi.mock('./replies', async (real) => {
   const m = await real<typeof Replies>();
@@ -28,7 +25,6 @@ vi.mock('./replies', async (real) => {
 
 const base = { created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, section: 'main', line: '', score: 1 } as const;
 const thread = (n: number): InboxItem => ({ ...base, item_ref: `thread:t${n}`, lane: 'threads', kind: 'thread', thread_id: `t${n}`, title: `Thread ${n}`, sender: 'bot:b' });
-const question: InboxItem = { ...base, item_ref: 'ask:q1', lane: 'tasks', kind: 'question', title: 'Pick the date', task_id: 'task1', needs_id: 'qmark:q1', sender: 'bot:rm' };
 const approval: InboxItem = { ...base, item_ref: 'ask:v1:r1', lane: 'tasks', kind: 'ask', title: 'Send this email?', task_id: 'task2', needs_id: 'v1:r1', sender: 'bot:rm' };
 const mail: InboxItem = { ...base, item_ref: 'mail:m1', lane: 'mail', kind: 'mail', title: 'Invoice', mailbox: 'dana@example.com', mail_thread_id: 'g1', sender: 'Priya Shah <priya@example.com>' };
 
@@ -54,7 +50,6 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   sent.failed.mockReturnValue(false);
-  sent.ask = null;
   forgetReplies();
   localStorage.clear();
 });
@@ -66,14 +61,6 @@ describe('the Inbox’s reply box', () => {
     await reply('Builder', 'Thursday works');
     await waitFor(() => expect(sent.message).toHaveBeenCalledWith({ id: 't1', variant: 'side', text: 'Thursday works', me: 'human:dana', retry: expect.stringMatching(/^tmp:/) }));
     await waitFor(async () => expect((await box('Builder')) as HTMLTextAreaElement).toHaveProperty('value', ''));
-  });
-
-  it('a Tasks card with a ❓: answers it on its task, to whoever asked', async () => {
-    sent.ask = { task: 'task1', question: { id: 'qmark:q1', line: 'Tuesday or Thursday?', choices: [], by: 'bot:rm' } };
-    sent.answer.mockResolvedValue(null);
-    draw(question);
-    await reply('Release Manager', 'Thursday works');
-    await waitFor(() => expect(sent.answer).toHaveBeenCalledWith('task1', 'qmark:q1', 'Thursday works', expect.any(String)));
   });
 
   it('a Mail card: replies by mail, to the sender’s name', async () => {

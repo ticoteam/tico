@@ -12,7 +12,7 @@ import pytest
 
 from backend import item_metadata as IM
 from backend import needs_cache, needs_share, read_cache
-from backend import question_marks as Q
+from backend import person_asks
 from backend import task_engine as E
 from backend import task_pages as P
 from backend import views as V
@@ -100,8 +100,9 @@ def company(api, pages, questions, idle):
 
 
 def more(store, pages, questions, idle, start=0):
-    """`pages` more specs for Ana to OK (the first one ever sent back once and attached again), `questions` more ❓ to
-    Ana (half on tasks, half in direct chats) and `idle` more bots on no computer, numbered on from `start`."""
+    """`pages` more specs for Ana to OK (the first one ever sent back once and attached again), `questions` more
+    comments on tasks asking Ana (person_asks.mention: her Inbox's Threads, not Needs you) and `idle` more bots on no
+    computer, numbered on from `start`."""
     with store.transaction() as c:
         for n in range(start, start + idle):
             X.bot(c, f"idle{n:02d}", computer=False)
@@ -118,13 +119,9 @@ def more(store, pages, questions, idle, start=0):
                 )
                 _say(c, again, "met")
         tasks = [r[0] for r in c.execute("SELECT id FROM tasks WHERE title LIKE 'Company task %' ORDER BY rowid")]
-        half = questions // 2
-        for k, task_id in enumerate(tasks[start : start + half], start):
+        for k, task_id in enumerate(tasks[start : start + questions], start):
             owner = E.task(c, task_id)["owner_id"]
-            said = H.task_comment(c, owner, task_id, f"Should note {k} go out on Friday?", wake=False)
-            Q.mark(c, owner, said["id"], ANA)
-        for k in range(start, start + questions - half):
-            Q.ask_in_chat(c, f"bot:{BOTS[k]}", ANA, f"Which tone should note {k} take?")
+            person_asks.mention(c, owner, task_id, ANA, f"Should note {k} go out on Friday?")
 
 
 def restrict(store):
@@ -168,7 +165,7 @@ def test_the_batched_build_is_the_row_by_row_build_byte_for_byte(api, count_only
     if not count_only:
         mine, _ = build(api, ANA, "snapshot")
         kinds = {item["kind"] for item in mine}
-        assert {"ask", "question", "paused"} <= kinds, kinds
+        assert {"ask", "paused"} <= kinds, kinds
         assert len([item for item in mine if item["kind"] == "ask" and (item.get("ask") or {}).get("page")]) == 6 + 2
         # The review pages are for their PRs' newest commits: each is Ana's to OK, not stale.
         reviews = [item for item in mine if str((item.get("task") or {}).get("title")).startswith("Review ")]
@@ -176,8 +173,8 @@ def test_the_batched_build_is_the_row_by_row_build_byte_for_byte(api, count_only
 
 
 def test_more_pages_questions_and_idle_bots_read_no_more_statements(api):
-    """A build's statements do not grow with its items: six times the pages, ❓s and bots that cannot run read the same
-    statements, give or take a chunk."""
+    """A build's statements do not grow with its items: six times the pages, asking comments and bots that cannot run
+    read the same statements, give or take a chunk."""
     store = company(api, pages=3, questions=2, idle=2)
     restrict(store)
     few_items, few = build(api, ANA, "snapshot")
@@ -186,41 +183,9 @@ def test_more_pages_questions_and_idle_bots_read_no_more_statements(api):
     many_items, many = build(api, ANA, "snapshot")
     titled = [i for i in many_items if (i.get("ask") or {}).get("page") and i.get("about")]
     assert len(titled) >= 18, len(titled)  # each spec's title shown, through its page's audience
-    assert len(many_items) >= len(few_items) + 20
+    assert len(many_items) >= len(few_items) + 15
     assert many <= few + 3, (few, many)
-    # a ❓ in a direct chat waits on its own task: those tasks' stages are one more batch of each, not one per ❓
     assert many <= 154, many
-
-
-def test_a_private_question_with_no_work_stage_ahead_is_never_read_whole_on_the_ladder(api, monkeypatch):
-    """Whether a private task may fall to a person because its next stage shuts someone out (`W._falls`) reads the
-    whole task only where a work stage follows its own: a direct-chat ❓ waits on a private task in its pipeline's last
-    work stage, where nobody can be shut out. A private task with a stage ahead is still read, and one whose next
-    stage's owner cannot read it still falls to its person, so its prompt to share it stays
-    (backend/tests/test_stuck_card_share.py)."""
-    store = company(api, pages=1, questions=8, idle=0)
-    with store.transaction() as c:
-        ahead = X.new_task(c, ANA, "Private build", "eng", assignee="bot:worker00")
-        X.pipeline(c, "handoff", "Handoff", ({**STAGES[0]}, {"name": "Check", "owner": BEN, "requirements": []}))
-        shut = X.new_task(c, ANA, "Private handoff", "handoff", assignee="bot:worker00")
-        c.execute("UPDATE tasks SET private=1 WHERE id IN (?, ?)", (ahead["id"], shut["id"]))
-    read = []
-    real = E.task
-    monkeypatch.setattr(E, "task", lambda conn, task_id: read.append(task_id) or real(conn, task_id))
-    with store.read_transaction() as c:
-        last = {
-            str(task_id)
-            for task_id, pipeline_id, stage_id in c.execute(
-                "SELECT id, pipeline_id, stage_id FROM tasks WHERE private=1 AND status='open' AND id NOT IN (?, ?)",
-                (ahead["id"], shut["id"]),
-            )
-            if [s["id"] for s in E.main_work(E.stages(c, pipeline_id))][-1:] == [stage_id]
-        }
-        assert len(last) >= 4, last  # each direct-chat ❓'s task
-        found = W._ladder_tasks(c, ANA, True, set(), c.execute(W._STAGE_ASKS).fetchall())
-    assert not last & set(read), sorted(last & set(read))
-    assert {ahead["id"], shut["id"]} <= set(read)
-    assert shut["id"] in found and not last & found, found  # Ben owns Check and cannot read it: it falls to Ana
 
 
 def test_the_next_pages_come_from_the_build_that_gave_the_first(api, monkeypatch):
@@ -257,8 +222,18 @@ def test_the_next_pages_come_from_the_build_that_gave_the_first(api, monkeypatch
     first = api.get("/api/v2/needs-you?limit=5", headers=headers("ana-test")).json()
     with api.app.state.store.transaction() as c:
         task_id = c.execute("SELECT id FROM tasks WHERE title='Company task 30'").fetchone()[0]
-        said = H.task_comment(c, E.task(c, task_id)["owner_id"], task_id, "Ship it on Monday?", wake=False)
-        Q.mark(c, E.task(c, task_id)["owner_id"], said["id"], ANA)
+        row = E.task(c, task_id)
+        shows = X.shown(c, bot=row["owner_id"])
+        E.add_requirement(
+            c,
+            task_id,
+            row["owner_id"],
+            "ok",
+            ANA,
+            "OK shipping it on Monday?",
+            seen_version=row["version"],
+            shows=shows,
+        )
     builds.clear()
     pinned = api.get(f"/api/v2/needs-you?limit=5&cursor={first['next']}", headers=headers("ana-test")).json()
     assert pinned["version"] == first["version"] and "restart" not in pinned and builds == []
@@ -585,9 +560,9 @@ def test_a_preset_companys_build_reads_each_tasks_stage_pipeline_pages_and_filed
 
 def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
     """Needs you primes its whole list, then its briefs and the reader's views prime parts of it again
-    (waiting_on.prime): those read no statement, and give the same tasks. The ❓ chats, read already, are not read again
-    (question_marks.chat_rows), and the threads sidebar's @ list is read once a snapshot (inbox_threads.attention). A
-    write in the same transaction drops what was read, so the next prime reads again."""
+    (waiting_on.prime): those read no statement, and give the same tasks. The threads sidebar's @ list is read once a
+    snapshot (inbox_threads.attention). A write in the same transaction drops what was read, so the next prime reads
+    again."""
     from backend import inbox_threads, threads, waiting_on
 
     store = company(api, pages=3, questions=4, idle=2)
@@ -596,17 +571,14 @@ def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
         c.set_trace_callback(seen.append)  # first: setting it empties the snapshot's read cache
         ids = [str(r[0]) for r in c.execute("SELECT id FROM tasks WHERE status='open' ORDER BY id")]
         first = waiting_on.prime(c, ids)
-        marks = [m["conversation_id"] for m in (H.message(c, q["message_id"]) for q in Q.open_rows(c))]
         viewer = threads.viewer(api.app.state.auth, WHO[ANA])
         mine = inbox_threads.attention(c, viewer)
         read = len(seen)
         again = waiting_on.prime(c, ids[: len(ids) // 2])
-        chats = Q.chat_rows(c, marks)
         mentions = inbox_threads.attention(c, viewer)
         c.set_trace_callback(None)
         assert seen[read:] == [], seen[read:]
         assert again == {i: first[i] for i in ids[: len(ids) // 2]}
-        assert chats and all(row["id"] == cid for cid, row in chats.items())
         assert mentions == mine and mentions is not mine
     with store.transaction() as c:
         seen = []
@@ -623,7 +595,7 @@ def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
 def held_and_asked(api, capped, asked, start=0):
     """Ana's rows without a task, numbered on from `start`: `capped` more bots of hers with a cap of their own (daily,
     weekly or monthly) each with an open task, under it; `asked` more decisions the Goals page filed for her (a
-    proposal on a task of hers, filed with a ❓ on it); `asked` more Confirm
+    proposal on a task of hers, filed with a comment asking her); `asked` more Confirm
     cards of hers, each with its message in her Tico chat, and as many that only answer an OK asked of her on a task
     (named by its id or its number), which her list holds already. The first call also adds the one bot over its own
     cap."""
@@ -651,8 +623,7 @@ def held_and_asked(api, capped, asked, start=0):
             )
         for k in range(start, start + asked):
             row = X.new_task(c, ANA, f"Decide proposal {k}", "eng", assignee=f"bot:{BOTS[k % len(BOTS)]}")
-            said = H.task_comment(c, row["owner_id"], row["id"], f"Take proposal {k}?", wake=False)
-            Q.mark(c, row["owner_id"], said["id"], ANA)
+            person_asks.mention(c, row["owner_id"], row["id"], ANA, f"Take proposal {k}?")
             c.execute(
                 "INSERT INTO goal_proposals (id, kind, goal_id, proposed_by, proposed_at) "
                 "VALUES (?, 'kpi_target', 'goal-ana', 'bot:strategy', ?)",
@@ -706,8 +677,8 @@ def held_and_asked(api, capped, asked, start=0):
 
 def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statements(api):
     """The rows without a task (S6) cost the same whatever their number: Ana's bots with caps of their own read their
-    spend in one statement scoped to those bots, and only the one over its cap has its tasks read; her goal decisions'
-    ❓, and her Confirm cards' messages, are each one read for all of them. The list is the row-by-row
+    spend in one statement scoped to those bots, and only the one over its cap has its tasks read; her goal decisions
+    and her Confirm cards' messages are each one read for all of them. The list is the row-by-row
     build's, and the notice is what usage_limits.over says of the bot held."""
     from backend import usage_limits
 
@@ -728,7 +699,6 @@ def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statemen
         **{k: met[k] for k in ("period", "spent", "limit", "until")},
     }
     assert met["cap_source"] == "bot" and notice["until"] == met["until"]
-    assert all(i["goal"]["mark_id"] for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "proposal")
     assert all(i.get("message_id") for i in many_items if i["kind"] == "tico_ok")
     # A card that only answers an OK her list holds is that OK, listed once.
     assert not [i for i in many_items if i["id"].startswith("tico_ok:settles")]
@@ -803,14 +773,14 @@ def test_a_default_for_a_window_after_a_bots_own_last_one_reads_no_spend_in_it(a
     assert held == {"daily": over} and over["period"] == "daily"
 
 
-def test_ask_snoozes_seeks_the_askers_messages_by_conversation_and_sender(api):
+def test_inbox_snoozes_seeks_the_askers_messages_by_conversation_and_sender(api):
     """Every Needs you read asks whether the bot that asked wrote on the task's thread after a snooze
-    (waiting_on._ASK_SNOOZES). It seeks the asker's messages on messages_conv_sender_created, not each later message of
+    (waiting_on._INBOX_SNOOZES). It seeks the asker's messages on messages_conv_sender_created, not each later message of
     the whole thread on messages_conversation tested for its sender."""
     from backend import waiting_on
 
     with api.app.state.store.read_transaction() as c:
-        plan = [row[3] for row in c.execute("EXPLAIN QUERY PLAN " + waiting_on._ASK_SNOOZES, ("2026-01-01",))]
+        plan = [row[3] for row in c.execute("EXPLAIN QUERY PLAN " + waiting_on._INBOX_SNOOZES, ("2026-01-01",))]
     assert any(
         line.startswith("SEARCH m USING COVERING INDEX messages_conv_sender_created (conversation_id=? AND sender_id=?")
         for line in plan

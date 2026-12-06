@@ -19,7 +19,7 @@ a person are read alike:
 
 Bot posts that name nobody are activity, not attention. A message addressed to a person without an @ is unread in its
 thread, not attention. A mention or a reply is listed in the sidebar and the Inbox's Threads lane, never in Needs you:
-it is not a wait, so no task waits on it (a bot that needs a person asks, or marks its message ❓). The Inbox lists the
+it is not a wait, so no task waits on it (a bot that needs a person's OK asks for one). The Inbox lists the
 threads that bots alone raised for at most five a bot and twenty in all, newest first; the rest stay unread in Threads
 and Catch up, and a thread the person pinned is always listed.
 On a task, its thread is listed in Threads with its Dot until they post there. A paused thread is listed once, to the

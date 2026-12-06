@@ -39,7 +39,7 @@ retroactive date, a new employee in a state the workers' compensation policy doe
 ## First time at a company
 
 Read `knowledge/insurance.md`. If it has a "Setup" section, skip this. If not, ask the owner these in one numbered
-message (`tico task ask <task id> --to <owner> "<the questions>" --version N`), save the answers there with the date, and work on
+message (`tico task comment <task id> "@<owner> <the questions>"`), save the answers there with the date, and work on
 the defaults until the answers arrive.
 
 1. Who is the broker or agent, and where are the current policies? Default: none named. Search for them

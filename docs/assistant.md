@@ -197,8 +197,7 @@ including what you ask for in your DM. An assistant run's credential works only 
 
 **OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
 say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
-recorded as yours, via the Assistant, with its reason. A walk through Needs you (`tico needs-you commit`) answers,
-sends back, finishes and closes, but never OKs.
+recorded as yours, via the Assistant, with its reason.
 
 **A turn of your own routine works on your own mailbox, and nothing else.** A routine you own that runs a turn on
 your Assistant files that turn as a private task of yours, which Tico ties to the routine (`backend/routine_principal.py`).
@@ -280,7 +279,7 @@ Agent Ops to fix the bot's source. Each command is a `tico` line you can run as 
 The filer is shown under the same teammate visibility rules as the task or conversation.
 An automation you cannot open appears as “an automation”, with its details, counts and commands omitted.
 
-`tico needs-you show [--kind task|ask|paused|question]` (`GET /api/v2/needs-you/summary`) gives the same count as
+`tico needs-you show [--kind task|ask|paused]` (`GET /api/v2/needs-you/summary`) gives the same count as
 Needs you, split by kind and by the bot that put each item there, with this week's and older counts. Use it first when
 the list looks too long: the numbers come from the same query as the list ([Needs you](tasks.md#needs-you)).
 

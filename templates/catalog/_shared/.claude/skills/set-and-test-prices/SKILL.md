@@ -44,7 +44,7 @@ once and defended.
 
 Read `knowledge/pricing.md`. If it holds dated answers, skip this. Otherwise read what is already written
 (`knowledge/our-prices.md`, `knowledge/competitor-prices.md`, `knowledge/discounts.md`, the public price page) and do
-not ask what they answer. Ask the rest in one numbered message (`tico task ask <id> --to <owner> "<questions>" --version N`),
+not ask what they answer. Ask the rest in one numbered message (`tico task comment <id> "@<owner> <questions>"`),
 save each answer with its date, and work on the defaults until a reply comes. There is no question about how far
 prices may move without asking: nothing about a price moves without the owner's OK.
 

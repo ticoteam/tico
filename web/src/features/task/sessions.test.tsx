@@ -81,14 +81,14 @@ afterEach(() => vi.unstubAllGlobals());
 describe('Sessions', () => {
   it('lists one pill per agent, each opening its session with the address’s other words kept, new past the mark the page opened with', async () => {
     queryClient.setQueryData(comments, page(5));
-    show(<Page t={t} />, '/tasks/p1?task=12&list=p1&task.tab=details&task.ask=qmark%3Ak1');
+    show(<Page t={t} />, '/tasks/p1?task=12&list=p1&task.tab=details&task.ask=r-k1');
     const list = await screen.findByRole('region', { name: 'Sessions' });
     // one property of Details' grid: its label, then the agents as pills
     expect(list.querySelector(':scope > .dt-k')?.textContent).toBe('Sessions');
     const builder = within(list).getByRole('link', { name: 'Birch Builder' });
     const reviewer = within(list).getByRole('link', { name: 'Rowan Reviewer' });
     expect([builder, reviewer].map((x) => x.closest('.dt-v') === list.querySelector('.dt-v') && x.classList.contains('dt-sess'))).toEqual([true, true]);
-    expect(builder.getAttribute('href')).toBe('/tasks/p1/12/details?ask=qmark%3Ak1&session=bot%3Aa1');
+    expect(builder.getAttribute('href')).toBe('/tasks/p1/12/details?ask=r-k1&session=bot%3Aa1');
     // a1's newest (4) is older than the mark (5); r2's (9) is past it
     expect(builder.className).not.toContain('is-unread');
     expect(reviewer.className).toContain('is-unread');

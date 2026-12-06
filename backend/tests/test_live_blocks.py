@@ -12,11 +12,15 @@ ON_VISUALS = {"host": "visuals.localhost:9001"}
 
 
 def wait_on(api, tid, who):
-    """The task's bot waits on `who`: it asks them a question on the task, marked ❓."""
-    from backend import question_marks
+    """The task's bot waits on `who`: it asks them for an OK on the task."""
+    from backend.store import H
+    from backend.tests.helpers import engine as X
 
     with api.app.state.store.transaction() as c:
-        question_marks.ask(c, "bot:ops", tid, who, "Renew it for a year? I'll pay after.")
+        version = H.task(c, tid)["version"]
+        H.task_ask(
+            c, "bot:ops", tid, who, "OK renewing it for a year?", kind="ok", shows=X.shown(c), seen_version=version
+        )
 
 
 def page(api, attempt, task, name, data):

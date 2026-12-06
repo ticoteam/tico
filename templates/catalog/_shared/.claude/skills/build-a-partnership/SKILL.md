@@ -45,7 +45,7 @@ A partnership exists because a shared customer ends up better off. Everything el
 
 Read `knowledge/partnerships.md`. If it has a "Setup answers" section, skip this part.
 
-If not, send the owner these questions once, in one numbered message (`tico chat ask --to <owner> "..."`), and start
+If not, send the owner these questions once, in one numbered message (`tico message send <owner> "..."`), and start
 on the defaults at once. Save the answers, dated, under "Setup answers" in `knowledge/partnerships.md`.
 
 1. **What do we want partners for first?** Default: new customers in the segment the Strategy names under "Who we

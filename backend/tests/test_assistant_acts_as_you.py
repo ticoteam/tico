@@ -418,45 +418,6 @@ def test_archiving_an_agent_never_makes_the_shared_assistant_a_private_tasks_req
         assert H.task(c, ours)["requester_id"] == "bot:assistant"
 
 
-def test_a_batch_commit_never_oks_on_an_assistant_walk(api):
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Run the LinkedIn ads", "Q4.", "bot:finance", lint=False)
-        asked = H.task_ask(
-            c,
-            "bot:finance",
-            made["id"],
-            "human:ana",
-            "Spend $1,200?",
-            kind="ok",
-            shows=X.shown(c),
-            seen_version=made["version"],
-        )
-    tid, rid = made["id"], asked["requirement_id"]
-
-    def found():
-        with api.app.state.store.read() as c:
-            view = H.task_view(c, tid, "human:ana")
-        return next(r for r in view["to_leave"] if r["requirement_id"] == rid)
-
-    bid = post(api, "batch", {})["id"]
-    r, attempt = assistant_turn(api, "ana-test")
-    token = attempt["token"]
-    post(
-        api,
-        f"batch/{bid}/respond",
-        {"kind": "decide", "decision": "ok", "text": "Go ahead", "heard": "go ahead"},
-        token=token,
-    )
-    done = post(api, f"batch/{bid}/commit", {}, token=token)
-    assert done["errors"] and "own" in str(done["errors"]), done["errors"]
-    assert not found()["met"] and found()["answer"] is None
-    # A send back is the Assistant's to make on a walk: a fresh batch (the committed one is closed).
-    bid = post(api, "batch", {}, token=token)["id"]
-    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", "text": "No"}, token=token)
-    post(api, f"batch/{bid}/commit", {}, token=token)
-    assert (found()["met"], found()["answer"]["value"]) == (False, "no")
-
-
 def test_an_outward_step_is_a_card_on_create_and_on_change_but_a_name_is_not(api):
     """A webhook, reply or forward in an automation's steps is a card whether a turn creates the automation or adds the
     step to one that exists. The name of an automation sends nothing, so a rename to "Forward ..." is not a card."""

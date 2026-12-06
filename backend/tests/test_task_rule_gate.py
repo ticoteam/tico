@@ -573,40 +573,6 @@ def test_a_warned_send_back_carries_the_line_on_its_note_without_editing_the_tas
     assert row(api, task["id"])["note"] == before["note"]
 
 
-def batch_with_an_ask(api):
-    """Ana's batch holding one OK bot:finance asked her on its task: she sends it back with a note."""
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Run the LinkedIn ads", "Q4.", "bot:finance", lint=False)
-        asked = ok_ask(c, made["id"], "bot:finance", "ana", "OK the ad colors", shows=["https://example.com/ads"])
-    return made["id"], asked["requirement_id"], post(api, "batch", {})["id"]
-
-
-def test_a_send_back_in_a_batch_that_breaks_a_rule_is_held_and_not_applied(ruled):
-    api, _ = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})
-    tid, rid, bid = batch_with_an_ask(api)
-    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", "text": "Our favorite color is red."})
-    done = post(api, f"batch/{bid}/commit", {})
-    assert any("was held" in e for e in done["errors"]), done
-    with api.app.state.store.read() as c:
-        view = H.task_view(c, tid, "human:ana")
-    assert next(r for r in view["to_leave"] if r["requirement_id"] == rid)["answer"] is None
-    assert "favorite color" not in str(sql(api, "SELECT body FROM messages WHERE body LIKE '%favorite%'"))
-
-
-def test_a_warned_send_back_in_a_batch_carries_the_line(ruled):
-    api, _ = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "warn"})
-    tid, rid, bid = batch_with_an_ask(api)
-    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "send_back", "text": "Our favorite color is red."})
-    done = post(api, f"batch/{bid}/commit", {})
-    assert not done["errors"], done
-    with api.app.state.store.read() as c:
-        view = H.task_view(c, tid, "human:ana")
-    answer = next(r for r in view["to_leave"] if r["requirement_id"] == rid)["answer"]
-    assert answer["value"] == "no" and str(answer["note"]).startswith("Warning:"), answer
-
-
 def test_a_bulk_close_whose_why_breaks_a_rule_is_held_and_closes_nothing(ruled):
     api, _ = ruled
     rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})

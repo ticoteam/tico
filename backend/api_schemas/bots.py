@@ -276,8 +276,8 @@ SCHEMAS.update(
                         "ask": {
                             "type": "object",
                             "properties": {
-                                # ok: an OK (an approval); answer: a ❓ on the task's chat (org_routes.making).
-                                "kind": {"enum": ["ok", "answer"]},
+                                # An OK (an approval): org_routes._making.
+                                "kind": {"enum": ["ok"]},
                                 "mine": {"type": "boolean"},
                                 "line": {"type": "string"},
                             },
@@ -506,11 +506,14 @@ SCHEMAS['BotDreamView'] = obj(
                                 obj(
                                     {
                                         'task_id': 's',
-                                        'requirement_id': 's',
+                                        'message_id': {
+                                            'type': 'string',
+                                            'description': "The bot's comment on the task's chat that @mentions its requester",
+                                        },
                                         'text': 's',
                                         'mine': {
                                             'type': 'boolean',
-                                            'description': 'The question is put to the caller, who answers it at POST /api/v2/tasks/{tid}/asks/{rid}/answer',
+                                            'description': "The question is put to the caller, who answers it with a reply on the task's chat",
                                         },
                                     }
                                 ),

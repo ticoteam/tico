@@ -1588,23 +1588,12 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
   });
 
-  it('draws an ask under the message that asks it with the amber dot, and folds an older same question to "Asked again below"', () => {
+  it('draws an ask under the message that asks it with the amber dot', () => {
     serve(() => ({ status: 200, body: {} }));
-    seedMore([msg(1, 'bot:qa', 'Which DSN, old?'), msg(2, 'bot:qa', 'Which DSN?')], false);
-    comments({
-      asks: [
-        { key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">Old answer</button>, again: true },
-        { key: 'qmark:b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> },
-      ],
-    });
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> }] });
     expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
-    expect(screen.queryByText('Which DSN, old?')).toBeNull();
-    const again = screen.getByRole('button', { name: /Asked again below/ });
-    expect(again.textContent).not.toMatch(/[·↻]/);
-    fireEvent.click(again);
-    expect(screen.getByText('Which DSN, old?')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
   });
 
   it('says Your turn with its count and a drawn arrow up, no middle dot or typed arrow', () => {
@@ -1620,7 +1609,7 @@ describe("a task's Comments (R1 to R4)", () => {
   it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(10, 'bot:qa', 'Staging passed')], true);
-    comments({ asks: [{ key: 'qmark:c', who: 'bot:qa', at: at(1), text: 'Which DSN should production use?' }] });
+    comments({ asks: [{ key: 'r-c', who: 'bot:qa', at: at(1), text: 'Which DSN should production use?' }] });
     const rows = texts();
     const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
     expect(ask).toBeGreaterThanOrEqual(0);
@@ -1630,14 +1619,14 @@ describe("a task's Comments (R1 to R4)", () => {
   it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
-    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa' }], focus: 'r-b' });
     await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
   });
 
   it('lights the row a link lands on in its own frame: the message is never drawn afresh', async () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?')], false);
-    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa' }], focus: 'r-b' });
     const words = screen.getByText('Which DSN?');
     await waitFor(() => expect(words.closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
     expect(document.contains(words)).toBe(true);
@@ -1646,7 +1635,7 @@ describe("a task's Comments (R1 to R4)", () => {
   it('draws an ask’s answers as a row of their own right under its message, where a link to it lands', async () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(1, 'bot:qa', 'Which DSN?'), msg(2, 'bot:qa', 'Later')], false);
-    comments({ asks: [{ key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">New one</button> }], focus: 'qmark:a' });
+    comments({ asks: [{ key: 'r-a', message: 'm1', who: 'bot:qa', node: <button type="button">New one</button> }], focus: 'r-a' });
     const answers = screen.getByRole('button', { name: 'New one' }).closest('.vl-item')!;
     expect(answers.querySelector('.ask-under')).toBeTruthy();
     expect(answers.previousElementSibling?.textContent).toContain('Which DSN?');

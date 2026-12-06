@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { askedAgain, askingMessage, inWindow, streamLines, type StreamEvent } from './rows';
+import type { ChatMessage } from '@/conversation';
+import { askingMe, inWindow, streamLines, type StreamEvent } from './rows';
 
 /* Made-up rows only. */
 const names: Record<string, string> = { 'bot:b': 'Builder', 'bot:qa': 'QA Owner', 'human:chris': 'Chris', 'human:me': 'Me' };
@@ -89,28 +90,11 @@ describe('the history Comments reads', () => {
 });
 
 describe('asks in Comments (R2)', () => {
-  it('folds all but the newest of the open asks asking exactly the same, with the same answers in the same order', () => {
-    const q = 'Which DSN should production use?\n\n1. The TIDY web project\n2. A new one';
-    const again = askedAgain([
-      { key: 'q1', question: q, choices: ['Old', 'New'], at: at(9) },
-      { key: 'q2', question: q, choices: ['Old', 'New'], at: at(11) },
-      { key: 'q3', question: q, choices: ['New', 'Old'], at: at(12) },
-      { key: 'q4', question: 'Which DSN should production use?', choices: ['Old', 'New'], at: at(13) },
-    ]);
-    expect([...again]).toEqual(['q1']);
-  });
-
-  it('never folds an ask whose message is not loaded: what is not loaded is not taken for the same', () => {
-    expect([...askedAgain([{ key: 'q1', question: null, choices: [], at: at(9) }, { key: 'q2', question: 'Ship it?', choices: [], at: at(10) }])]).toEqual([]);
-    expect([...askedAgain([{ key: 'q1', question: null, choices: [], at: at(9) }, { key: 'q2', question: null, choices: [], at: at(10) }])]).toEqual([]);
-  });
-
-  it('finds the loaded message that asks a ❓ by its mark, never a deleted one', () => {
-    const rows = [
-      { id: 'a', refs: { question: { id: 'm1' } }, deleted: true },
-      { id: 'b', refs: { question: { id: 'm1' } } },
-    ];
-    expect(askingMessage(rows, 'qmark:m1')?.id).toBe('b');
-    expect(askingMessage(rows, 'r1')).toBeUndefined();
+  it('aims a Reply at the newest comment that asks me, until I post after it, never a deleted one', () => {
+    const row = (id: string, sender_id: string, refs?: object, deleted?: boolean) => ({ id, sender_id, refs, deleted }) as unknown as ChatMessage;
+    const asked = [row('a', 'bot:qa', { asks: 'human:me' }), row('b', 'bot:qa', { asks: 'human:me' }, true), row('c', 'bot:qa', { asks: 'human:ana' })];
+    expect(askingMe(asked, 'human:me')?.id).toBe('a');
+    expect(askingMe([...asked, row('d', 'human:me')], 'human:me')).toBeUndefined();
+    expect(askingMe(asked, undefined)).toBeUndefined();
   });
 });

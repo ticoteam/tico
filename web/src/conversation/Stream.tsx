@@ -1,10 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { useActor } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { clock } from './dates';
-import { agentWords } from './Quote';
 import type { StreamLine } from './types';
 
 /* The rows of a task's Comments that are not messages (R3, R4), and the two quiet rows R2 adds: an older ask folded
@@ -74,22 +72,6 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
         </ul>
       )}
     </div>
-  );
-}
-
-/** An older ask with the same question as a newer one still open: one line that opens it in place. */
-export function AskedAgain({ who, onOpen }: { who?: string | null; onOpen: () => void }) {
-  const actor = useActor(who ?? undefined);
-  const name = actor?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Someone');
-  return (
-    <button type="button" className="stream-ev stream-ev-again" onClick={onOpen}>
-      <span className="stream-ev-ico" aria-hidden>
-        <Icon name="reply" />
-      </span>
-      <span className="stream-ev-text">
-        <b>{name}</b> <span className="stream-ev-what">Asked again below</span>
-      </span>
-    </button>
   );
 }
 

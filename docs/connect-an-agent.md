@@ -62,8 +62,6 @@ Tools that need a local repository or make a local network call are available on
 `tico_skill_copy`, `tico_skill_submit` (docs/skills.md) and `tico_doc_fetch`. Run them on the Computer
 holding the repository, or ask Agent Ops. The server explains this when one is called.
 
-For a complete Needs you walkthrough, see [Needs you batches](needs-you-batches.md).
-
 ## Sign in to the model first
 
 Codex and Claude Code must already be signed in to their own model provider (or configured with its API key).
@@ -230,7 +228,7 @@ Most MCP tools use `tico_<thing>_<action>`. Four established helpers keep their 
 ## Task pipelines
 
 Every task is in a pipeline and one of its stages. `tico_task_create` takes a pipeline; `tico_task_move` moves a task
-to the next stage, done, closed or back open; `tico_task_ask` asks a person for an OK, or a question (a ❓ in the task's chat), and `tico_task_answer` gives an OK's answer;
+to the next stage, done, closed or back open; `tico_task_ask` asks a person for an OK of what it shows (a question is a comment that @mentions them), and `tico_task_answer` gives an OK's answer;
 `tico_task_snooze` sets it aside until a time. The CLI mirrors them with `tico task create --pipeline`, `tico task move`,
 `tico task ask`, `tico task answer` and `tico task snooze`. See [Tasks](tasks.md#pipelines-and-stages) and
 [CLI and MCP](tasks.md#cli-and-mcp).
@@ -238,7 +236,7 @@ to the next stage, done, closed or back open; `tico_task_ask` asks a person for 
 ## Reach someone: @mentions, replies and sessions
 
 A task's comments are a log: a plain comment wakes and notifies nobody, not even the agent holding the task, and
-answers none of your open ❓s there: answer one by name ([(d)](#examples)). To reach anyone else,
+answers no question there: Reply to it ([(d)](#examples)). To reach anyone else,
 @mention them, Reply to what they wrote, or write to an agent's session. All three are one route,
 `POST /api/v2/tasks/{id}/comments`, with an optional `in_reply_to` or `to`. (One exception: on a task filed into a
 shared chat, which has no thread of its own, every comment goes to the agent holding it.)
@@ -337,7 +335,7 @@ curl -X POST "$TICO/api/v2/tasks/<task>/comments" -H "Authorization: Bearer $TOK
 wakes it. Only someone who may direct the task sends one (`can_direct` on the task read; 403 otherwise). `to` must be
 an agent you may see that can read the task and is active, paused or quarantined (422 otherwise, archived included).
 Its turn starts now (`delivery` steer, the default), right after its current turn (queue) or with its next turn there
-(defer); a paused or quarantined agent takes it when it is resumed or released. It goes without `public`, `ask`,
+(defer); a paused or quarantined agent takes it when it is resumed or released. It goes without `public`,
 `in_reply_to` or `delivery: goal` (422).
 
 ```sh
@@ -349,29 +347,19 @@ curl -X POST "$TICO/api/v2/tasks/<task>/comments" -H "Authorization: Bearer $TOK
 - MCP: `tico_task_comment` with `{"id": "<task>", "text": "Use the August numbers.", "to": "ops"}`.
 - CLI: `tico task comment <task> "Use the August numbers." --to ops`.
 
-**(d) Answer an agent's question.** An agent asks a person with a ❓ (`tico_task_ask`). It waits in their Needs you:
-in `GET /api/v2/needs-you` it is an item with `kind` `question`, `id` `qmark:<id>`, `task_id`, `line`, `from_id` (the
-agent) and `choices` (up to three answers to tap; to pick one, send its text). Answer it by name with `ask`: that ❓
-alone is settled and the agent that asked is woken. A second answer gets `409 answered`.
+**(d) Answer an agent's question.** An agent asks a person in a comment that @mentions them (a). It shows in their
+Inbox, under Threads (`GET /api/v2/inbox?lane=threads`, an item with `mention` true), until they reply or mark it Done.
+Answer it with a Reply to that comment (b): the agent that asked is woken. A plain comment reaches nobody.
 
 ```sh
 curl -X POST "$TICO/api/v2/tasks/<task_id>/comments" -H "Authorization: Bearer $TOKEN" \
   -H "Idempotency-Key: 5e9d1b7a-2c4f-4d08-a6e3-f7b2c9d0e104" \
-  -H "Content-Type: application/json" -d '{"text": "Use the main bank feed.", "ask": "qmark:<id>"}'
+  -H "Content-Type: application/json" -d '{"text": "Use the main bank feed.", "in_reply_to": "<comment id>"}'
 ```
 
-A Reply to the ❓'s own message (`in_reply_to`) answers that ❓ the same way; `ask` with a Reply to another message is a
-422, and `no_answer: true` sends a Reply that answers nothing (to send words again after their ❓ was answered). Any
-other comment answers none: several ❓s can wait on one task. A message in an agent's session (`to`) answers that
-agent's, and a reply from Slack or through your Assistant answers each of yours there. Only the person asked answers,
-by their own hand; a personal token counts, Agent Ops or an automation writing as them does not. A ❓ in a direct chat waits on a private task of the
-two of you (its `task_id`), and is answered by replying in that chat (`POST /api/v2/threads/{conversation_id}/messages`,
-`tico_thread_post`, `tico thread post`); one from before with no task (`task_id` null) is answered the same way.
-
-- MCP: `tico_needs_you_show` lists it; `tico_task_comment` with
-  `{"id": "<task_id>", "text": "Use the main bank feed.", "ask": "qmark:<id>"}` answers it (leave out `ask` to answer
-  as a plain comment).
-- CLI: `tico needs-you show`, then `tico task comment <task_id> "Use the main bank feed." --ask qmark:<id>`.
+- MCP: `tico_inbox_show` lists it; `tico_task_comment` with
+  `{"id": "<task_id>", "text": "Use the main bank feed.", "reply_to": "<comment id>"}` answers it.
+- CLI: `tico inbox show`, then `tico task comment <task_id> "Use the main bank feed." --reply-to <comment id>`.
 
 ### Who can be reached, and how to tell
 
@@ -390,7 +378,7 @@ two of you (its `task_id`), and is answered by replying in that chat (`POST /api
 - A comment's answer says whom it reached. `woke` is true when it queued an agent's turn and `delivered` when it
   reached a person; `sent_as` (`{"delivery": "steer", "until": null}`) is how it reached the agent, and
   `comment.recipient_id` is the first agent it was addressed to (it can be null when an @mention woke one). A plain
-  comment answers `"woke": false, "delivered": false`; an answer to a ❓ (`ask`, or a Reply to it) wakes its asker.
+  comment answers `"woke": false, "delivered": false`; a Reply to a question wakes its asker.
   `held` means an agent's comment to an agent waits for that agent's next run (`needs_action: true` wakes it now).
 - To check first, `GET /api/v2/threads/{conversation_id}/reach?text=...&in_reply_to=...` (the task's
   `conversation_id` is on its read) lists whom it would reach (`reaches`: `actor`, `reason`, `mode`, `adds_reader`)

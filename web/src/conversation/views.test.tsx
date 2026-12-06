@@ -252,40 +252,6 @@ describe("a task's comments", () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([{ url: '/api/v2/tasks/t1/comments', method: 'POST', body: { text: 'To you', to: 'bot:qa' } }]);
   });
 
-  it('names the ❓ a comment answers, alone or with a Reply to its message, never on a message to an agent', async () => {
-    const task = { id: 't1', ask: 'qmark:q2' };
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task });
-    await sendMessage({ id: T, variant: 'task', text: 'On this one', me: ME, task, replyTo: 'm1' });
-    await sendMessage({ id: T, variant: 'task', text: 'To you', me: ME, task: { ...task, to: 'bot:qa' }, view: { session: 'bot:qa' } });
-    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
-      { text: 'Friday', ask: 'qmark:q2' },
-      { text: 'On this one', in_reply_to: 'm1', ask: 'qmark:q2' },
-      { text: 'To you', to: 'bot:qa' },
-    ]);
-  });
-
-  it('sends the words once more answering nothing, under a key of their own, when its ❓ was answered meanwhile', async () => {
-    const sent: { body: Record<string, unknown>; key: string | null }[] = [];
-    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      sent.push({ body, key: new Headers(init?.headers).get('Idempotency-Key') });
-      if (body.ask) return new Response(JSON.stringify({ error: { code: 'answered', detail: 'Already answered' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
-      return json({ comment: msg(90, ME, String(body.text)) });
-    });
-    const posted = await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' } });
-    expect(posted?.body).toBe('Friday');
-    // a Reply to the ❓'s message is still that Reply, marked to answer nothing (the server would pin it from its message)
-    await sendMessage({ id: T, variant: 'task', text: 'Monday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1' });
-    expect(sent.map((s) => s.body)).toEqual([
-      { text: 'Friday', ask: 'qmark:q2' },
-      { text: 'Friday' },
-      { text: 'Monday', in_reply_to: 'm1', ask: 'qmark:q2' },
-      { text: 'Monday', in_reply_to: 'm1', no_answer: true },
-    ]);
-    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
-    expect(sent[3]?.key).toBe(`${sent[2]?.key}:plain`);
-  });
-
   it('sends a failed comment again on Retry as the same request under the same key, so one that landed is written once', async () => {
     const sent: { body: unknown; key: string | null }[] = [];
     let fail = true;
@@ -297,15 +263,15 @@ describe("a task's comments", () => {
       return json({ comment: msg(90, ME, 'Friday') });
     });
     queryClient.setQueryData(['thread', T, 'timeline'], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1' });
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, replyTo: 'm1' });
     const failed = queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(['thread', T, 'timeline'])?.pages[0]?.messages.find((m) => m.pending === 'failed');
     expect(failed).toBeTruthy();
     fail = false;
-    // Retry from the row: whatever the box aims at by now, the same words to the same ❓ under the same key
+    // Retry from the row: whatever the box aims at by now, the same words as the same Reply under the same key
     await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, retry: failed!.id });
     expect(sent.map((s) => s.body)).toEqual([
-      { text: 'Friday', in_reply_to: 'm1', ask: 'qmark:q2' },
-      { text: 'Friday', in_reply_to: 'm1', ask: 'qmark:q2' },
+      { text: 'Friday', in_reply_to: 'm1' },
+      { text: 'Friday', in_reply_to: 'm1' },
     ]);
     expect(sent[1]?.key).toBe(sent[0]?.key);
   });
@@ -325,45 +291,23 @@ describe("a task's comments", () => {
   const seedTimeline = () => queryClient.setQueryData(['thread', T, 'timeline'], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
   const failedRow = () => queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(['thread', T, 'timeline'])?.pages[0]?.messages.find((m) => m.pending === 'failed');
 
-  it('names the ❓ of a reply in a sub-thread on the thread route; answered meanwhile, sends it again without, under <key>:plain', async () => {
-    const sent = recordPosts((_u, body) => (body.ask ? refused(409, 'answered') : json({ message: msg(91, ME, String(body.text)) })));
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q3' }, replyTo: 'm7', under: 'sub1' });
-    expect(sent.map(({ url, body }) => [url, body])).toEqual([
-      ['/api/v2/threads/sub1/messages', { text: 'Friday', refs: {}, in_reply_to: 'm7', ask: 'qmark:q3' }],
-      // the thread route takes no no_answer: a Reply there pins only a ❓ still open
-      ['/api/v2/threads/sub1/messages', { text: 'Friday', refs: {}, in_reply_to: 'm7' }],
-    ]);
-    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
-  });
-
-  it('sends a row that went on as the plain request again as that one on Retry, never its ❓ again', async () => {
-    let down = true;
-    const sent = recordPosts((_u, body) => (body.ask ? refused(409, 'answered') : down ? refused(504, 'timeout') : json({ comment: msg(90, ME, 'Friday') })));
-    seedTimeline();
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1' });
-    expect(failedRow()?.resend?.plain).toBe(true);
-    down = false;
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' }, replyTo: 'm1', retry: failedRow()!.id });
-    expect(sent.map((x) => x.body)).toEqual([
-      { text: 'Friday', in_reply_to: 'm1', ask: 'qmark:q2' },
-      { text: 'Friday', in_reply_to: 'm1', no_answer: true },
-      { text: 'Friday', in_reply_to: 'm1', no_answer: true },
-    ]);
-    expect(sent[2]?.key).toBe(sent[1]?.key);
-    expect(sent[1]?.key).toBe(`${sent[0]?.key}:plain`);
+  it('sends a reply in a sub-thread on the thread route', async () => {
+    const sent = recordPosts((_u, body) => json({ message: msg(91, ME, String(body.text)) }));
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, replyTo: 'm7', under: 'sub1' });
+    expect(sent.map(({ url, body }) => [url, body])).toEqual([['/api/v2/threads/sub1/messages', { text: 'Friday', refs: {}, in_reply_to: 'm7' }]]);
   });
 
   it('keeps what Retry sends with the failed row, through a read of the timeline again, until a sign-out', async () => {
     const sent = recordPosts(() => refused(504, 'timeout'));
     seedTimeline();
-    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1', ask: 'qmark:q2' } });
+    await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, replyTo: 'm1' });
     const row = failedRow()!;
-    expect(row.resend).toEqual({ request: expect.objectContaining({ text: 'Friday', task: { id: 't1', ask: 'qmark:q2' } }) });
-    // the timeline read again without it: Retry still sends the same words to the same ❓ under the same key
+    expect(row.resend).toEqual({ request: expect.objectContaining({ text: 'Friday', replyTo: 'm1' }) });
+    // the timeline read again without it: Retry still sends the same words as the same Reply under the same key
     queryClient.clear();
     seedTimeline();
     await sendMessage({ id: T, variant: 'task', text: 'Friday', me: ME, task: { id: 't1' }, retry: row.id });
-    expect(sent[1]).toEqual({ ...sent[0], body: { text: 'Friday', ask: 'qmark:q2' } });
+    expect(sent[1]).toEqual({ ...sent[0], body: { text: 'Friday', in_reply_to: 'm1' } });
     // signed out: nothing of it is kept for whoever signs in next, the words as given now go under a new key
     connectionChanged('signed-out');
     connectionChanged('connecting');
@@ -532,13 +476,13 @@ describe("a task's Comments box: whom it writes to", () => {
   const chip = () => document.querySelector('.composer-drop:not([hidden]) .composer-aim-text')?.textContent ?? null;
   const replyOn = (id: string) => fireEvent.click(within(document.querySelector<HTMLElement>(`[data-target="message:${id}"]`)!).getAllByRole('button', { name: 'Reply' })[0]!);
 
-  it('answers the ❓ its chip names, as a Reply to its message; × leaves that draft a plain comment, and the chip comes back', async () => {
+  it('sends a Reply to the comment its chip names; × leaves that draft a plain comment, and the chip comes back', async () => {
     const asked = pages.comments[0]!;
-    render(box({ key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1', replyTo: asked }), { wrapper });
+    render(box({ key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: asked }), { wrapper });
     await screen.findByText('Build is green');
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     await write('Yes');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Yes', in_reply_to: 'm1', ask: 'qmark:q1' }]));
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Yes', in_reply_to: 'm1' }]));
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     fireEvent.click(screen.getByRole('button', { name: 'Remove ↩ Ana Lee: Ship it Friday?' }));
     expect(chip()).toBeNull();
@@ -548,15 +492,14 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
   });
 
-  it('↩ on a message aims the box at it, answering the ❓ it asks the person; its × goes back to the box’s own aim', async () => {
-    render(box(null, [{ key: 'qmark:q6', message: 'm6', who: 'bot:build', answers: true }]), { wrapper });
+  it('↩ on a message aims the box at it as a Reply; its × goes back to the box’s own aim', async () => {
+    render(box(null), { wrapper });
     await screen.findByText('Build is green');
     expect(chip()).toBeNull();
     replyOn('m6');
     expect(chip()).toBe('↩ Build agent: Build is green');
     await write('Ship it');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Ship it', in_reply_to: 'm6', ask: 'qmark:q6' }]));
-    // a message that asks nothing: a Reply alone
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Ship it', in_reply_to: 'm6' }]));
     replyOn('m4');
     expect(chip()).toBe('↩ QA agent: Checked, it passes');
     await write('Thanks');
@@ -577,17 +520,17 @@ describe("a task's Comments box: whom it writes to", () => {
     await waitFor(() => expect(posts()).toEqual([{ text: '@build Is it green?' }, { text: '@build and the docs?' }, { text: 'Noted' }]));
   });
 
-  it('keeps the ❓ it began answering while the words are typed, though a newer one takes the box meanwhile', async () => {
-    const first: Aim = { key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1' };
+  it('keeps the Reply it began while the words are typed, though a newer aim takes the box meanwhile', async () => {
+    const first: Aim = { key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: pages.comments[0]! };
     const view = render(box(first), { wrapper });
     await screen.findByText('Build is green');
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Friday, after the' } });
-    view.rerender(box({ key: 'ask:qmark:q2', who: 'bot:qa', words: 'Keep the old…', ask: 'qmark:q2' }));
+    view.rerender(box({ key: 'at:bot:qa', who: 'bot:qa', at: '@qa' }));
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     await write('Friday, after the release');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Friday, after the release', ask: 'qmark:q1' }]));
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Friday, after the release', in_reply_to: 'm1' }]));
     // sent: the box holds the newest one now
-    expect(chip()).toBe('↩ QA agent: Keep the old…');
+    expect(chip()).toBe('@qa');
   });
 
   /** A row whose Request changes aims the box at approval `rid`'s note, its card's own send `send`. */
@@ -656,30 +599,21 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(chip()).toBe('@build');
   });
 
-  it('↩ on a message whose ❓ is to the person names it, though no open ask lists it (a sub-thread’s)', async () => {
-    pages.comments = pages.comments.map((m) => (m.id === 'm6' ? { ...m, refs: { question: { id: 'q9', to: ME } } } : m));
-    render(box(null), { wrapper });
-    await screen.findByText('Build is green');
-    replyOn('m6');
-    await write('Yes');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Yes', in_reply_to: 'm6', ask: 'qmark:q9' }]));
-  });
-
-  it('restores where a draft was aimed with it: the ❓ it began answering, a plain draft, an open Request changes', async () => {
-    const q1: Aim = { key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1' };
-    const q2: Aim = { key: 'ask:qmark:q2', who: 'bot:qa', words: 'Keep the old…', ask: 'qmark:q2' };
+  it('restores where a draft was aimed with it: the Reply it began, a plain draft, an open Request changes', async () => {
+    const q1: Aim = { key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: pages.comments[0]! };
+    const q2: Aim = { key: 'at:bot:qa', who: 'bot:qa', at: '@qa' };
     let view = render(box(q1), { wrapper });
     await screen.findByText('Build is green');
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Friday' } });
     view.unmount();
-    // reloaded with a newer ❓ the default: the draft still answers the first
+    // reloaded with a newer default: the draft is still the first Reply
     view = render(box(q2), { wrapper });
     await screen.findByText('Build is green');
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     await write('Friday');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Friday', ask: 'qmark:q1' }]));
+    await waitFor(() => expect(posts()).toEqual([{ text: 'Friday', in_reply_to: 'm1' }]));
     // × then a reload: still plain
-    fireEvent.click(screen.getByRole('button', { name: 'Remove ↩ QA agent: Keep the old…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove @qa' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Unrelated' } });
     view.unmount();
     view = render(box(q2), { wrapper });
@@ -703,28 +637,4 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(posts()).toHaveLength(2);
   });
 
-  it('tells the page an answer was taken only when its ❓ took it: not held, not sent again answering nothing', async () => {
-    const said: string[] = [];
-    const answering = { start: (ask: string) => said.push(`start ${ask}`), taken: (ask: string) => said.push(`taken ${ask}`) };
-    let answer: (body: Record<string, unknown>) => Response = (body) => json({ comment: msg(90, ME, String(body.text)) });
-    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (!url.includes('/comments')) return json({ messages: pages.comments, next_cursor: null, read_marks: { [T]: mark } });
-      return answer(JSON.parse(String(init?.body)) as Record<string, unknown>);
-    });
-    const q1: Aim = { key: 'ask:qmark:q1', who: 'human:ana', words: 'Ship it Friday?', ask: 'qmark:q1' };
-    render(<Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={q1} answering={answering} />, { wrapper });
-    await screen.findByText('Build is green');
-    await write('Yes');
-    await waitFor(() => expect(said).toEqual(['start qmark:q1', 'taken qmark:q1']));
-    // held by a rule: asked, not taken
-    answer = () => json({ hold: { id: 'h1', reason: 'Check first' } });
-    await write('Yes, Friday');
-    await waitFor(() => expect(said).toHaveLength(3));
-    // answered elsewhere meanwhile: the plain one answers nothing
-    answer = (body) => (body.ask ? new Response(JSON.stringify({ error: { code: 'answered', detail: 'Already answered' } }), { status: 409, headers: { 'Content-Type': 'application/json' } }) : json({ comment: msg(91, ME, String(body.text)) }));
-    await write('Friday then');
-    await waitFor(() => expect(said).toHaveLength(4));
-    await act(async () => {});
-    expect(said).toEqual(['start qmark:q1', 'taken qmark:q1', 'start qmark:q1', 'start qmark:q1']);
-  });
 });

@@ -167,7 +167,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
             "jsonrpc": "2.0",
             "id": 5,
             "method": "tools/call",
-            "params": {"name": "tico_needs_you_next", "arguments": {"batch": "b1"}},
+            "params": {"name": "tico_goal_needs_you", "arguments": {}},
         },
         {
             "jsonrpc": "2.0",
@@ -187,7 +187,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
     )
     replies = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines())}
     assert set(replies) == {1, 2, 3, 4, 5, 6}, proc.stderr
-    assert "result" in replies[5] and "tico_needs_you_next" not in {t["name"] for t in replies[2]["result"]["tools"]}
+    assert "result" in replies[5] and "tico_goal_needs_you" not in {t["name"] for t in replies[2]["result"]["tools"]}
     assert replies[6]["result"]["isError"] and "forbidden" in replies[6]["result"]["content"][0]["text"]
     real = [t["name"] for t in hubtools.listing(local=True, kind="assistant")]
     assert [t["name"] for t in replies[2]["result"]["tools"]] == real

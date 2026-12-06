@@ -148,8 +148,13 @@ def _remention(c: Any, message: Any, now: Any):
     c.execute("DELETE FROM message_mentions WHERE message_id=?", (message["id"],))
     named, added, warnings = cast("set[Any]", set()), cast("list[Any]", []), cast("list[Any]", [])
     generated = T._refs_of(message).get("no_mentions")  # a generated notice's edit names no one, as its post did not
+    asked = T.asked_of(T._refs_of(message), message.get("sender_id"))  # an ask's edit still mentions its person alone
     found: list[Any] = (
-        [] if generated else T.mentions(c, thread, message["body"], author=message.get("sender_id"), refused=warnings)
+        asked
+        if asked is not None
+        else []
+        if generated
+        else T.mentions(c, thread, message["body"], author=message.get("sender_id"), refused=warnings)
     )
     for actor, kind in found:
         inside = T.audience_has(c, thread, actor)

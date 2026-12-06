@@ -53,7 +53,7 @@ do not wait.
 1. **Read the task and the spec.** Run `tico task show <id>`. It lists the task's pages; open the spec page with
    `tico file read <file id>`. Write the goal as one sentence and copy the acceptance criteria (the checks that say the
    work is done). If the spec has no acceptance criteria, that is a product gap, not yours to fill: ask the Feature
-   Owner with `tico task ask <id> --to <feature owner> "<the question, with the criteria you would propose>" --version N`.
+   Owner with `tico task comment <id> "@<feature owner> <the question, with the criteria you would propose>"`.
 2. **Decide whether to plan at all.** One or two files and an obvious approach: write three lines as a task comment
    (what changes, which files, how it is proven) and start building; for a stateful protocol (step 4), add its
    invariants and the model check. Anything bigger gets the steps below.

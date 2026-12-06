@@ -1,17 +1,16 @@
-"""Dream (backend/dream.py, docs/learnings.md): a person starts one cleanup task for a bot, its ❓ reaches them, their
-reply wakes the bot, and the commit it makes is that dream's."""
+"""Dream (backend/dream.py, docs/learnings.md): a person starts one cleanup task for a bot, its comment that @mentions
+them reaches them, their reply wakes the bot, and the commit it makes is that dream's."""
 
 import json
 
 from backend import bot_settings as BS
 from backend import dream as dream_module
 from backend import hubdb as H
-from backend import question_marks as Q
-from backend import task_wakes
+from backend import person_asks, task_wakes
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, restrict, runner  # noqa: F401
 from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401  (the fixture)
 
-# The dream's questions, numbered, in one message marked ❓ (dream.INSTRUCTIONS).
+# The dream's questions, numbered, in one comment (dream.INSTRUCTIONS).
 QUESTIONS = (
     "1. Should weekly reports go to Ana or the team? Suggested: the team\n2. Drop the old deploy rule? Suggested: yes"
 )
@@ -19,8 +18,8 @@ QUESTION = "Should weekly reports go to Ana or the team?"
 
 
 def ask(api, tid, token, line=QUESTION, to="ben"):
-    """The bot asks a person on the task with a ❓ (`tico task ask <id> --to <person> "<question>"`)."""
-    return api.post(f"/api/v2/tasks/{tid}/questions", json={"to": to, "text": line}, headers=headers(token))
+    """The bot asks a person on the task: a comment that @mentions them (`tico task comment <id> "@ben ..."`)."""
+    return api.post(f"/api/v2/tasks/{tid}/comments", json={"text": f"@{to} {line}"}, headers=headers(token))
 
 
 def dream(api, token="ben-test", bot="ops", expected=200):
@@ -95,10 +94,7 @@ def test_a_dreams_ask_reaches_the_person(asking_bot):  # noqa: F811
     assert r.status_code == 200, r.text
     assert [x for x in model.calls if x["label"] != "rule-check@1"] == []
     seen = current(api)
-    assert seen["state"] == "asking" and seen["questions"]["requirement_id"].startswith("qmark:")
-    with api.app.state.store.read() as c:
-        waits = H.task_waits(c, [tid])[tid]
-        assert any(w.state == "person" and w.ask and w.who == "human:ben" for w in waits)  # the dream waits on Ben
+    assert seen["state"] == "asking" and seen["questions"]["message_id"] == r.json()["comment"]["id"]
 
 
 def test_asking_answering_and_the_dreams_own_commit(api):
@@ -109,23 +105,23 @@ def test_asking_answering_and_the_dreams_own_commit(api):
     first = claim(api, machine, "ops")
     post(api, f"attempts/{first['id']}/started", {"thread_id": "t1"}, token=machine["token"])
     assert current(api)["state"] == "dreaming"
-    assert ask(api, tid, first["token"]).status_code == 200
-    seen = current(api)
-    assert seen["state"] == "asking" and seen["questions"]["text"] == QUESTION and seen["questions"]["mine"]
-    assert current(api, "ana-test")["questions"]["mine"] is False
+    # The bot asks in its reply at the end of the turn, which is posted on the dream's chat.
     post(
         api,
         f"attempts/{first['id']}/complete",
-        {"outcome": "completed", "text": "Asked", "last_seq": 0},
+        {"outcome": "completed", "text": "@ben " + QUESTION, "last_seq": 0},
         token=machine["token"],
     )
+    seen = current(api)
+    assert seen["state"] == "asking" and seen["questions"]["text"] == "@ben " + QUESTION and seen["questions"]["mine"]
+    assert current(api, "ana-test")["questions"]["mine"] is False
 
-    # The person replies on the dream's chat, as the bot's page does: the bot is woken on the dream.
+    # The person replies to it on the dream's chat, as the bot's page does: the bot is woken on the dream.
     asked = seen["questions"]
     post(
         api,
         f"tasks/{asked['task_id']}/comments",
-        {"text": "The team", "ask": asked["requirement_id"]},
+        {"text": "The team", "in_reply_to": asked["message_id"]},
         token="ben-test",
     )
     assert current(api)["state"] == "dreaming"
@@ -145,15 +141,15 @@ def test_asking_answering_and_the_dreams_own_commit(api):
 
 
 def test_the_dream_asks_its_questions_in_one_message_and_a_reply_clears_it(api):
-    """A dream asks on its own chat with a ❓ and waits for the reply."""
+    """A dream asks on its own chat in one comment that @mentions its person and waits for the reply."""
     text = dream_module.instructions("Ben", "Oct 20")
-    assert "tico_task_ask" in text and "At most 3 questions" in text and "wait for the reply" in text
+    assert "@mentions" in text and "At most 3 questions" in text and "wait for the reply" in text
     tid = dream(api)["dream"]["task"]
     with api.app.state.store.transaction() as c:
-        Q.ask(c, "bot:ops", tid, "human:ben", QUESTIONS)
+        person_asks.mention(c, "bot:ops", tid, "human:ben", QUESTIONS)
     shown = current(api)["questions"]
-    assert shown["text"] == QUESTIONS and shown["mine"]
-    answer = {"text": "1. The team\n2. Yes", "ask": shown["requirement_id"]}
+    assert shown["text"] == "@ben " + QUESTIONS and shown["mine"]
+    answer = {"text": "1. The team\n2. Yes", "in_reply_to": shown["message_id"]}
     post(api, f"tasks/{tid}/comments", answer, token="ben-test")
     assert current(api)["questions"] is None
 
@@ -161,7 +157,7 @@ def test_the_dream_asks_its_questions_in_one_message_and_a_reply_clears_it(api):
 def test_someone_who_may_give_work_but_not_read_never_gets_another_persons_open_dream(api):
     tid = dream(api)["dream"]["task"]
     with api.app.state.store.transaction() as c:
-        Q.ask(c, "bot:ops", tid, "human:ben", QUESTION)
+        person_asks.mention(c, "bot:ops", tid, "human:ben", QUESTION)
         restrict(
             c,
             "ops",

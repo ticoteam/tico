@@ -130,14 +130,14 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 68,
-        "endColumn": 71,
+        "startColumn": 69,
+        "endColumn": 72,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 68,
-        "endColumn": 78,
+        "startColumn": 69,
+        "endColumn": 79,
         "lineCount": 1
       },
       {

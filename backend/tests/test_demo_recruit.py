@@ -58,10 +58,9 @@ def _applicants_are_open_recruiter_tasks_one_asking_ana_and_one_snoozed(built):
         }
         assert sorted(applicants) == ["Jordan Park", "Luis Ortega", "Maya Osei", "Priya Nair"]
         assert {task["status"] for task in applicants.values()} == {"open"}
-        assert (applicants["Maya Osei"]["turn"]["state"], applicants["Maya Osei"]["turn"]["who"]) == (
-            "person",
-            "human:ana",
-        )
+        inbox_threads = api.get("/api/v2/inbox", params={"lane": "threads", "limit": 100}).json()["items"]
+        maya_items = [item for item in inbox_threads if item.get("task_id") == applicants["Maya Osei"]["id"]]
+        assert len(maya_items) == 1 and maya_items[0]["mention"] is True
         assert applicants["Luis Ortega"]["snoozed"]
 
 

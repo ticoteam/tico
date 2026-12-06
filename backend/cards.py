@@ -333,15 +333,13 @@ def needs_list(ctx):
 
 
 def needs_act(it):
-    """What a Needs you row asks of the reader, as ui/app/decide.ts decideKind sorts it: ok, reply, fix. An ask is an
-    OK or a page's OK (a question is a ❓, answered in the chat). A task row is one a person must fix before it can
+    """What a Needs you row asks of the reader, as ui/app/decide.ts decideKind sorts it: ok or fix. An ask is an
+    OK or a page's OK. A task row is one a person must fix before it can
     move (a private task to let someone see): Needs you lists no task only because it is the reader's
     (waiting_on.needs)."""
     kind = it.get("kind")
     if kind == "ask":
         return "ok"
-    if kind == "question":  # a bot's ❓: answered in the chat
-        return "reply"
     return "fix"
 
 
@@ -349,7 +347,7 @@ def needs_brief(items, n):
     """The first `n` Needs you items (views.needs_items) as a card's rows. A row is titled by what an OK is about
     (`about`, for a task filed for an OK), else its task's title, from the brief needs_items gives for a task the reader
     may read; a Paused cause and an item without a task by its own `line`.
-    `line` (the ask, the missing work, the cause, the ❓'s line) goes along as the row's tooltip, and `act`
+    `line` (the ask, the missing work, the cause) goes along as the row's tooltip, and `act`
     (needs_act) as the word at its right."""
     return [
         {

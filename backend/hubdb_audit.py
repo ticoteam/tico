@@ -195,7 +195,7 @@ def private_task_write(fn: Any) -> Any:
 def event(conn: Any, actor: Any, action: Any, target: Any = "", detail: Any = None):
     """Append the audit row every write leaves behind."""
     H = _H()
-    # The run that filed a task or marked a ❓: what feedback on that work names as its run
+    # The run that filed a task: what feedback on that work names as its run
     # (backend/modules/feedback/feedback.py), since a task does not keep the run that made it, and what a run's cap on
     # asking people counts (backend/run_asks.py).
     if action in ("task.create", "question.marked") and H.RUN.get():

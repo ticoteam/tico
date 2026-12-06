@@ -12,7 +12,7 @@ import json
 import os
 import re
 
-from backend import question_marks as Q
+from backend import person_asks
 from backend import task_pages as P
 from backend import views as V
 from backend.blobs import Blobs
@@ -46,15 +46,14 @@ def test_132_candidates_lookup_statements(api):
             _say(c, P.attach(c, made["id"], "QA page", "page:" + fid, "bot:writer", seen_version=row["version"]), "met")
             if k % 4 == 0:
                 other = H.task_create(c, "bot:writer", f"Note {k}", "x", "bot:writer", lint=False)
-                said = H.task_comment(c, "bot:writer", other["id"], f"Should note {k} go out on Friday?", wake=False)
-                Q.mark(c, "bot:writer", said["id"], ANA.actor)
+                person_asks.mention(c, "bot:writer", other["id"], ANA.actor, f"Should note {k} go out on Friday?")
     seen: list[str] = []
     with store.read_transaction() as c:
         c.set_trace_callback(seen.append)
         items = V.needs_items(c, api.app.state.auth, ANA)
         c.set_trace_callback(None)
     lookups = sum(1 for s in seen if any(table in s for table in LOOKUPS))
-    kinds = json.dumps({k: sum(1 for i in items if i["kind"] == k) for k in ("ask", "question")})
+    kinds = json.dumps({k: sum(1 for i in items if i["kind"] == k) for k in ("ask",)})
     if os.environ.get("NEEDS_132_OUT"):  # the list, ids and times taken out, to compare main's with this change's
         shape = re.sub(
             r'[0-9a-f]{8}-[0-9a-f-]{27}|file-[0-9a-f]{24}|"\d{4}-\d\d-\d\dT[^"]*"',

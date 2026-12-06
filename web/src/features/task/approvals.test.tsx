@@ -1,7 +1,7 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
@@ -17,7 +17,7 @@ import { dispatch, installPatchers } from '@/live/patch';
 import { fakePdf } from '@/test/fakePdf';
 import { decisionName, effectOf, sendTitle } from './model';
 import { flowCountQuery, flowQuery, pipelinesQuery } from '@/features/tasks/routing';
-import { taskDetailQuery, taskFilesQuery, type TaskData } from './queries';
+import { taskFilesQuery, type TaskData } from './queries';
 import { loadTask, openCold } from './routing';
 import { answered, answering } from './answered';
 import { TaskChat, TaskPage } from './TaskPage';
@@ -527,18 +527,6 @@ describe('the decision', () => {
     expect(within(box).getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', '');
   });
 
-  it('in the task’s chat, stays one box beside a ❓ to the person, pinned on its own over the message box @approvals', async () => {
-    shown = task({ to_leave: [req({ shows: [] })], waits: [{ state: 'person', who: 'human:me', line: 'Which address should it go to?', requirement_id: 'qmark:m1', since: null, until: null, ask: true }] });
-    show(<TaskChat task="12" />, '/tasks/p1/12');
-    const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
-    const pin = await within(chat).findByRole('region', { name: 'Question' });
-    expect(within(pin).getByText('Which address should it go to?')).toBeTruthy();
-    // a free-text ❓: its card offers the reply box alone, no buttons until something is typed
-    expect(within(pin).queryByRole('button')).toBeNull();
-    await ready(await decision());
-    expect(within(chat).getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
-  });
-
   it('keeps the decision being sent in view, and never turns into another ask on the email’s tab', async () => {
     const next = req({ requirement_id: 'r2', shows: [], line: 'Check the brief?' });
     shown = task({ to_leave: [req(), next] });
@@ -797,7 +785,6 @@ describe('the decision', () => {
   const approved = (more: Partial<TaskData> = {}) => {
     reply = (url, method) => (method === 'POST' && url.endsWith('/asks/r1/ok') ? { body: { task: task({ to_leave: [req({ met: true, may: [] })], ...more }), answer_id: 'a9' } } : null);
   };
-  const question = { state: 'person', who: 'human:me', requirement_id: 'qmark:m1', line: 'Which carrier?', ask: true, since: null, until: null };
 
   it('opened from Needs you, Approve closes the task once nothing on it waits on the person: back to the list as it was, Undo offered @approvals', async () => {
     approved();
@@ -809,16 +796,6 @@ describe('the decision', () => {
     // stepped back, not pushed: the list is where it was in the history
     expect(router.history.canGoBack()).toBe(false);
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
-  });
-
-  it('Approve stays on the task while a question on it still waits on the person @approvals', async () => {
-    approved({ waits: [question] } as Partial<TaskData>);
-    const router = show(<OnTask />, '/needs-you');
-    await act(() => pressRow(router, '/tasks/p1/12/email'));
-    fireEvent.click(await ready(await decision()));
-    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
-    await act(async () => {});
-    expect(was(router).pathname).toMatch(/^\/tasks\/p1\/12/);
   });
 
   it('Approve stays on the task while Needs you still names it for something else (a paid render to reconcile) @approvals', async () => {
@@ -959,14 +936,6 @@ describe('the decision', () => {
     });
   });
 
-  it('a question for someone else does not hold the task open @approvals', async () => {
-    approved({ waits: [{ ...question, who: 'human:ana' }] } as Partial<TaskData>);
-    const router = show(<OnTask />, '/needs-you');
-    await act(() => pressRow(router, '/tasks/p1/12/email'));
-    fireEvent.click(await ready(await decision()));
-    await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
-  });
-
   it('opened by a related task’s link on a task from Needs you, Approve leaves it open: Needs you’s next row does not open @approvals', async () => {
     approved();
     const router = show(<OnTask />, '/needs-you');
@@ -1007,34 +976,6 @@ describe('the decision', () => {
     expect(openedFromList(router as unknown as Steps)).toBe(true);
   });
 
-  it('the last ❓ answered in the chat goes on as Approve does, to the next task in the list @approvals', async () => {
-    shown = task({ to_leave: [], waits: [question] } as Partial<TaskData>);
-    // Needs you: the ❓ on task 12, then an OK on task 13; taken, the ❓ no longer waits as the task is read again
-    const row = (id: string, number: number, rid: string) => ({ kind: 'ask', id: `v1:${rid}`, task_id: id, requirement_id: rid, line: 'Which?', since: '2026-11-18T09:00:00Z', task: { id, number, title: `Task ${number}`, pipeline_id: 'p1' } });
-    reply = (url, method) =>
-      method === 'POST' && url.endsWith('/comments')
-        ? ((shown = task({ to_leave: [] })), { body: { comment: { id: 'c1' } } })
-        : method === 'GET' && url.includes('/needs-you?limit=')
-          ? { body: { items: [row('t1', 12, 'qmark:m1'), row('t9', 13, 'r9')], next: null } }
-          : null;
-    const router = show(
-      <>
-        <OnTask />
-        <TaskChat task="12" />
-      </>,
-      '/needs-you?view=all',
-    );
-    await act(() => pressRow(router, '/tasks/p1/12/email'));
-    const card = await screen.findByRole('region', { name: 'Question' });
-    await waitFor(() => expect((queryClient.getQueryData(['flow']) as { task_ids?: string[] } | undefined)?.task_ids).toEqual(['t1', 't9']));
-    // as the list beside the task draws it
-    noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
-    fireEvent.change(within(card).getByRole('textbox', { name: 'Reply' }), { target: { value: 'UPS' } });
-    fireEvent.click(within(card).getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/comments', body: { text: 'UPS', ask: 'qmark:m1' } }));
-    await waitFor(() => expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('13'));
-  });
-
   it('a link to a task whose pipeline is retired opens over Tasks, Needs you beside it, never a board that is gone @approvals', async () => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p9', name: 'Ops', stages: [] }] as never);
     const at = (pathname: string) =>
@@ -1066,30 +1007,6 @@ describe('the decision', () => {
     const direct = show(<OnTask />, '/tasks/p1/12');
     fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
     await waitFor(() => expect(was(direct).pathname).toBe('/tasks/p1'));
-  });
-
-  it('staying for a question, an approval that arrives later does not move the person off the page @approvals', async () => {
-    shown = task({ to_leave: [req({ shows: [], line: 'Ship it?' })] });
-    approved({ waits: [question] } as Partial<TaskData>);
-    // nothing to read: it is decided in Comments
-    const router = show(<OnTask comments />, '/needs-you');
-    await act(() => pressRow(router, '/tasks/p1/12'));
-    fireEvent.click(await ready(await decision()));
-    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
-    await act(async () => {});
-    expect(was(router).pathname).toBe('/tasks/p1/12');
-    // a page to approve arrives with the stream
-    const page = req({ requirement_id: 'r2', kind: 'page', line: 'Review page', shows: [], approval: { document: 'Review page', file_id: 'd1', version: 1, visit_id: 'v1', unchecked: false } } as Partial<TaskRequirement>);
-    act(() => {
-      queryClient.setQueryData(taskDetailQuery('t1').queryKey, (cur) =>
-        cur && ({ ...cur, documents: [{ file_id: 'd1', name: 'Review page', kind: 'markdown', version: 1 }], to_leave: [page] } as TaskData),
-      );
-    });
-    // it waits in Comments, as Review ›, and opens only when pressed
-    const card = await screen.findByRole('region', { name: 'Waits on you' });
-    expect(within(card).getByText('Review page')).toBeTruthy();
-    await act(async () => {});
-    expect(was(router).pathname).toBe('/tasks/p1/12');
   });
 
   it('Request changes is a message to the agent in its chat, and marks the request Changes asked @approvals', async () => {
@@ -1159,6 +1076,13 @@ describe('Close and Snooze beside Approve', () => {
   const specTask = (more: Partial<TaskData> = {}) =>
     task({ title: 'Search by task number', visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'OK the spec', page } as Partial<TaskRequirement>)], ...more } as Partial<TaskData>);
   const quietReads = (url: string) => (url.endsWith('/oks/r1') ? { status: 404, body: { error: { code: 'not_found' } } } : null);
+  // a snooze is the person's Inbox mark, at the version their Inbox's Tasks lane shows
+  const snoozing = (url: string, method: string) =>
+    method === 'GET' && url.includes('/api/v2/inbox?')
+      ? { body: { items: [{ item_ref: 'ask:v4:r1', item_version: 'iv1' }], next_cursor: null } }
+      : method === 'PUT' && url.endsWith('/api/v2/inbox/marks')
+        ? { body: { item_ref: 'ask:v4:r1' } }
+        : quietReads(url);
   // Snooze and Close are icons, named by their labels
   const names = (box: HTMLElement) => within(box).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
@@ -1219,7 +1143,7 @@ describe('Close and Snooze beside Approve', () => {
 
   it('Snooze › Tomorrow snoozes this one ask for the person until the start of tomorrow, and leaves the task alone @approvals', async () => {
     shown = specTask();
-    reply = (url, method) => (method === 'POST' && url.endsWith('/needs-you/snooze') ? { body: { ok: true } } : quietReads(url));
+    reply = snoozing;
     show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(within(box).getByRole('button', { name: 'Snooze' }));
@@ -1227,7 +1151,7 @@ describe('Close and Snooze beside Approve', () => {
     const tomorrow = new Date();
     tomorrow.setHours(0, 0, 0, 0);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/needs-you/snooze', body: { id: 'v4:r1', until: tomorrow.toISOString() } }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/inbox/marks', body: { item_ref: 'ask:v4:r1', state: 'snoozed', until: tomorrow.toISOString(), expected_version: 'iv1' } }));
     expect(sent).toHaveLength(1);
     expect(await screen.findByText(/^Snoozed until tomorrow/)).toBeTruthy();
   });
@@ -1270,7 +1194,7 @@ describe('Close and Snooze beside Approve', () => {
   it('the Snooze toast says a day for Next week and a stretch for In two weeks @approvals', async () => {
     for (const [choice, said] of [['Next week', 'Snoozed until next week'], ['In two weeks', 'Snoozed for two weeks']] as const) {
       shown = specTask();
-      reply = (url, method) => (method === 'POST' && url.endsWith('/needs-you/snooze') ? { body: { ok: true } } : quietReads(url));
+      reply = snoozing;
       show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
       fireEvent.click(within(await decision()).getByRole('button', { name: 'Snooze' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: choice }));
@@ -1624,22 +1548,6 @@ describe('the decision sits at the foot of what it decides', () => {
     // the email opens only from Review ›: the address stays the chat's
     expect(screen.queryByText('Dear Ms. Ruiz, our response is attached.')).toBeNull();
     expect(was(router).pathname).toBe('/tasks/p1/12/chat');
-    expect(screen.getAllByRole('region', { name: 'Chat with Legal Owner' })).toHaveLength(1);
-  });
-
-  it('of the Chat tab: a ❓ to the person is pinned over its message box too @approvals', async () => {
-    const waits = [{ state: 'person', who: 'human:me', line: 'Which address should it go to?', requirement_id: 'qmark:m1', since: null, until: null, ask: true }];
-    shown = task({ to_leave: [], waits } as Partial<TaskData>);
-    show(
-      <>
-        <TaskChat task="12" />
-        <TaskPage task="12" tab="chat" />
-      </>,
-      '/tasks/p1/12/chat',
-    );
-    const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
-    const pin = await within(chat).findByRole('region', { name: 'Question' });
-    expect(within(pin).getByText('Which address should it go to?')).toBeTruthy();
     expect(screen.getAllByRole('region', { name: 'Chat with Legal Owner' })).toHaveLength(1);
   });
 
@@ -2100,8 +2008,7 @@ describe('an email’s OK reads with the matter it answers', () => {
 });
 
 describe('an open task reads itself afresh', () => {
-  const asked = { state: 'person', who: 'human:me', line: 'Which address should it go to?', requirement_id: 'qmark:m1', since: null, until: null, ask: true };
-  const isRead = (url: string, method: string) => method === 'GET' && (url.endsWith('/api/v2/tasks/t1') || url.endsWith('/api/v2/tasks/%2312'));
+  const asked = { state: 'person', who: 'human:me', line: 'Send the label?', requirement_id: 'r9', since: null, until: null, ask: true };
   const open = () =>
     show(
       <>
@@ -2112,68 +2019,20 @@ describe('an open task reads itself afresh', () => {
     );
   beforeAll(() => installPatchers());
 
-  it('reopened after its ❓ cleared while it was closed, with a rename between, it shows no pin, after one read @live', async () => {
-    shown = task({ to_leave: [], waits: [asked] } as Partial<TaskData>);
-    open();
-    expect(await screen.findByRole('region', { name: 'Question' })).toBeTruthy();
-    cleanup();
-    // closed: the person answered elsewhere, then the task was renamed; the copy held gets the rename's row
-    shown = task({ to_leave: [], waits: [], version: 4, title: 'Send: Renamed' } as Partial<TaskData>);
-    act(() => dispatch('tasks', [{ seq: 5, id: 't1', kind: 'question', kinds: ['question'] }]));
-    act(() => dispatch('tasks', [{ seq: 6, id: 't1', kind: 'update', kinds: ['update'], task: { ...task(), version: 4, title: 'Send: Renamed', waits: undefined } }]));
-    let reads = 0;
-    reply = (url, method) => (isRead(url, method) && reads++, null);
-    open();
-    await screen.findByRole('region', { name: 'Chat with Legal Owner' });
-    await waitFor(() => expect(reads).toBe(1));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Question' })).toBeNull());
-    expect(reads).toBe(1);
-  });
-
-  it('back from another task the route kept its page for, the page reads itself afresh: a ❓ cleared meanwhile shows no pin @live', async () => {
-    shown = task({ to_leave: [], waits: [asked] } as Partial<TaskData>);
-    let go!: (n: string) => void;
-    function Route() {
-      const [n, setN] = useState('12');
-      useEffect(() => {
-        go = setN;
-      }, []);
-      // the shell's chat card follows the open task too
-      return (
-        <>
-          <TaskPage task={n} />
-          <TaskChat task={n} />
-        </>
-      );
-    }
-    show(<Route />, '/tasks/p1/12');
-    expect(await screen.findByRole('region', { name: 'Question' })).toBeTruthy();
-    act(() => go('13'));
-    // away on #13: the person answered elsewhere, then the task was renamed; the copy held gets the rename's row
-    shown = task({ to_leave: [], waits: [], version: 4, title: 'Send: Renamed' } as Partial<TaskData>);
-    act(() => dispatch('tasks', [{ seq: 5, id: 't1', kind: 'question', kinds: ['question'] }]));
-    act(() => dispatch('tasks', [{ seq: 6, id: 't1', kind: 'update', kinds: ['update'], task: { ...task(), version: 4, title: 'Send: Renamed', waits: undefined } }]));
-    let reads = 0;
-    reply = (url, method) => (isRead(url, method) && reads++, null);
-    act(() => go('12'));
-    await waitFor(() => expect(reads).toBeGreaterThan(0));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Question' })).toBeNull());
-  });
-
-  it('a ❓ cleared while the route reads the task: the page opens on a fresh read, and nothing is canceled @live', async () => {
+  it('an ask answered while the route reads the task: the page opens on a fresh read, and nothing is canceled @live', async () => {
     const stale = task({ to_leave: [], waits: [asked] } as Partial<TaskData>);
     let land!: () => void;
     const gate = new Promise<void>((done) => (land = done));
-    // the route's first read (by the task's number) left before the ❓ cleared, and answers after: with it still open
+    // the route's first read (by the task's number) left before the ask was answered, and answers after: with it still open
     reply = (url, method) => (method === 'GET' && url.includes('/api/v2/tasks/%2312') ? gate.then(() => ({ body: { task: stale, runs: [], children: [], can_comment: true, mover: true } })) : null);
     const loading = loadTask(queryClient, '12');
-    act(() => dispatch('tasks', [{ seq: 5, id: 't1', kind: 'question', kinds: ['question'] }]));
+    act(() => dispatch('tasks', [{ seq: 5, id: 't1', kind: 'ask', kinds: ['ask'] }]));
     shown = task({ to_leave: [], waits: [], version: 4 } as Partial<TaskData>);
     land();
     await loading;
     open();
     await screen.findByRole('region', { name: 'Chat with Legal Owner' });
     await waitFor(() => expect(queryClient.getQueryData<TaskData>(keys.tasks.detail('t1'))?.version).toBe(4));
-    expect(screen.queryByRole('region', { name: 'Question' })).toBeNull();
+    expect(queryClient.getQueryData<TaskData>(keys.tasks.detail('t1'))?.waits).toEqual([]);
   });
 });

@@ -40,12 +40,16 @@ def _h() -> Any:
     return H
 
 
-def _answer(c: sqlite3.Connection, person: str, task: str, mark: dict[str, Any], text: str) -> Any:
-    """`person`'s answer to the ❓ `mark` from its card (question_marks.answering): it clears that ❓ and reaches its bot."""
-    from backend import question_marks as Q
+def _answer(c: sqlite3.Connection, person: str, task: str, asked: dict[str, Any], text: str) -> Any:
+    """`person`'s reply to the bot's comment `asked` that @mentions them: it answers it and reaches its bot."""
+    return _h().task_comment(c, person, task, text, in_reply_to=asked["id"])
 
-    with Q.answering(mark["id"]):
-        return _h().task_comment(c, person, task, text)
+
+def _ask(c: sqlite3.Connection, bot: str, task: str, person: str, line: str) -> Any:
+    """`bot`'s question to `person` on the task: its comment that @mentions them (person_asks.mention)."""
+    from backend import person_asks
+
+    return person_asks.mention(c, bot, task, person, line, let_in=True)
 
 
 # ----------------------------------------------------------------------------- the scenario's hands
@@ -86,8 +90,8 @@ class Rig:
         return self.w.read(lambda c: W.needs(c, person))
 
     def needs_you(self, person: str) -> list[dict[str, Any]]:
-        """The person's Needs you as `GET /api/v2/needs-you` gives it (views.needs_items): `needs` and a bot's ❓ for
-        them, only what they may read. An @ alone is not on it (C28)."""
+        """The person's Needs you as `GET /api/v2/needs-you` gives it (views.needs_items): `needs`, only what they may
+        read. An @ is not on it (C28): it is in their Inbox's Threads."""
         from backend import views
         from backend.auth import Auth, Identity
 
@@ -123,7 +127,7 @@ class Rig:
 
     def answer_job(self, task: str, bot: str, text: str) -> str | None:
         """The queued job that brings a person's comment `text` on the task to the bot: on the comment, or on the
-        carrier that carries it to a bot it does not name (a reply that clears the bot's ❓ reaches it so,
+        carrier that carries it to a bot it does not name (a reply to the bot's comment reaches it so,
         threads.deliver). None when there is none."""
         found = self.w.read(
             lambda c: c.execute(
@@ -326,15 +330,24 @@ class Rig:
         return total
 
     def asked(self, task: str) -> list[tuple[str, str]]:
-        """(person, bot) of each open ❓ on the task."""
-        from backend import question_marks as Q
+        """(person, bot) of each comment on the task that asks a person and waits for their reply."""
+        from backend import person_asks
 
-        return self.w.read(lambda c: [(str(m["person_id"]), str(m["bot_id"])) for m in Q.on_task(c, task)])
+        def read(c: sqlite3.Connection) -> list[tuple[str, str]]:
+            rows = c.execute(
+                "SELECT m.id, json_extract(m.refs, '$.asks'), m.sender_id FROM messages m JOIN tasks t "
+                "ON t.conversation_id = m.conversation_id WHERE t.id=? AND json_valid(m.refs) "
+                "AND json_extract(m.refs, '$.asks') IS NOT NULL ORDER BY m.rowid",
+                (task,),
+            ).fetchall()
+            return [(str(r[1]), str(r[2])) for r in rows if person_asks.open_mention(c, r[0])]
+
+        return self.w.read(read)
 
     def stall(
         self, task: str, during: Callable[[str], None] | None = None, hours: float = 80
     ) -> list[tuple[str, float, str]]:
-        """Every bot run on this task ends at once with nothing changed, until a person is asked (a ❓ on it). Returns
+        """Every bot run on this task ends at once with nothing changed, until a person is asked (a comment on it). Returns
         each run as (bot, seconds since the run before it ended, wake). Between runs the clock moves an hour at a time,
         with a pass after each."""
         out: list[tuple[str, float, str]] = []
@@ -464,11 +477,12 @@ def run(case: Scenario, seed: int = 1) -> None:
 def _check_stall(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
     """Scenario 1's shape: the owner's start is its only run. The pass wakes no bot again for a run that finished:
     whether it stalled is its Monitors' to judge (none here, with no Decide), and under them the Quiet floor asks a
-    person who reads it after three quiet days, with a ❓ in that person's Needs you alone (never_stuck.quiet_floor)."""
+    person who reads it after three quiet days, with a comment that @mentions them (never_stuck.quiet_floor): in their
+    Inbox's Threads, in nobody's Needs you."""
     expect([b for b, _, _ in runs] == [owner], f"who ran: {runs}")
     expect(r.asked(task) == [(ANA, owner)], f"the Quiet floor asked {r.asked(task)}, not Ana for {owner}")
     listed = [p for p in Wd.PEOPLE if any(t == task for _, t in r.needs_tasks(p))]
-    expect(listed == [ANA], f"the task is in {listed}'s Needs you, not Ana's alone")
+    expect(listed == [], f"the task is in {listed}'s Needs you")
     before = r.runs(task)
     r.later(hours=5)
     expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken after a person was asked")
@@ -628,12 +642,10 @@ def s07(r: Rig) -> None:
 
 @scenario(8, "A person answers while the bot is paused")
 def s08(r: Rig) -> None:
-    from backend import question_marks as Q
-
     task = r.task(ANA, "Choose a venue", assignee=BUILDER)
     r.ran(task, BUILDER)
-    # The question is the bot's message on the task's chat marked ❓; Ben's reply there is what is delivered.
-    mark = r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which city?", checked=False), "the bot asks Ben")
+    # The question is the bot's comment on the task's chat that @mentions Ben; his reply to it is what is delivered.
+    mark = r.ok(BUILDER, lambda c: _ask(c, BUILDER, task, BEN, "Which city?"), "the bot asks Ben")
     r.raw(lambda c: c.execute("UPDATE bots SET state='paused' WHERE id='builder'"))
     r.ok(BEN, lambda c: _answer(c, BEN, task, mark, "Lisbon"), "Ben answers")
     answer = r.answer_job(task, BUILDER, "Lisbon")
@@ -1061,20 +1073,20 @@ def s38(r: Rig) -> None:
 @scenario(39, "A task is reassigned while the old owner is running")
 def s39(r: Rig) -> None:
     from backend import answers as A
-    from backend import question_marks as Q
     from backend import task_engine as E
 
     task = r.task(ANA, "Fix the invoice", assignee=BUILDER)
     runs = r.start(task, BUILDER)
     expect(len(runs) == 1, "Builder has no run on the task")
-    # The question is the bot's message on the task's chat marked ❓, asked in its run; Ben answers while it runs.
-    mark = r.ok(BUILDER, lambda c: Q.ask(c, BUILDER, task, BEN, "Which client?", checked=False), "the bot asks")
+    # The question is the bot's comment on the task's chat that @mentions Ben, asked in its run; Ben answers while it
+    # runs.
+    mark = r.ok(BUILDER, lambda c: _ask(c, BUILDER, task, BEN, "Which client?"), "the bot asks")
     expect(r.live(task, BUILDER) == runs, "Builder's run is not live when Ben answers")
     r.ok(BEN, lambda c: _answer(c, BEN, task, mark, "Acme"), "Ben answers while the bot runs")
     expect(r.answer_job(task, BUILDER, "Acme") is not None, "nothing was queued for the bot")
     seen = r.row(task)["version"]
     r.ok(ANA, lambda c: E.reassign(c, task, WRITER, ANA, "Writer knows the client"), "Ana reassigns")
-    # Ben's reply reaches the old owner because it clears its ❓: it is not a wake of the task's own, so the
+    # Ben's reply reaches the old owner because it replies to its comment: it is not a wake of the task's own, so the
     # reassign does not drop it (only the owner's wakes keyed to the visit and owner go).
     expect(r.queued(task, BUILDER) == 0, "the old owner's queued wake was not dropped")
     expect(r.live(task, BUILDER) == runs, "the old owner's run did not last through the reassignment")
@@ -1148,21 +1160,12 @@ def s45(r: Rig) -> None:
 
 @scenario(46, "A bot adds a second question to a task")
 def s46(r: Rig) -> None:
-    from backend import question_marks as Q
-
     task = r.task(ANA, "Plan the menu", assignee=BUILDER)
     for line in ("Vegetarian?", "How many guests?"):
-        # The bot's question is its message on the task's chat marked ❓ (the bot's reach is not this case's point).
-        r.ok(BUILDER, lambda c, line=line: Q.ask(c, BUILDER, task, BEN, line, checked=False), line)
-    asks = [n for n in r.needs(BEN) if n.get("task_id") == task]
-    expect(len(asks) == 1 and asks[0]["kind"] == "question", f"Ben's list: {asks}")
-    expect("How many guests?" in str(asks[0]["line"]), f"Ben's list: {asks}")
-    open_ = r.w.read(
-        lambda c: c.execute(
-            "SELECT COUNT(*) FROM question_marks WHERE bot_id=? AND task_id=? AND cleared_at IS NULL", (BUILDER, task)
-        ).fetchone()[0]
-    )
-    expect(open_ == 1, f"{open_} open questions from one bot")
+        # The bot's question is its comment on the task's chat that @mentions Ben (its reach is not this case's point).
+        r.ok(BUILDER, lambda c, line=line: _ask(c, BUILDER, task, BEN, line), line)
+    expect(r.asked(task) == [(BEN, BUILDER)] * 2, f"open questions: {r.asked(task)}")
+    expect(not [n for n in r.needs(BEN) if n.get("task_id") == task], "a question went to Ben's Needs you")
 
 
 @scenario(52, "A linked task is deleted")

@@ -566,16 +566,64 @@ export async function resnoozeTask(id: string, pipeline: string | null, until: s
   }
 }
 
-/** Snooze one For you row for the person alone until `until` (POST /api/v2/needs-you/snooze): an ask or a ❓ on a
-    task, or a row with none the server lets them snooze (`snoozable`). Snoozed reads again; For you is the caller's. */
-export async function snoozeForYou(id: string, until: string): Promise<void> {
-  await operation('POST /api/v2/needs-you/snooze', { body: { id, until } }, { idempotencyKey: newId() });
-  void queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
+/** The kinds of Needs-you row with no task whose id is their Inbox item's as it is (backend/inbox_marks.py OWN_REFS). */
+const OWN_REFS = new Set(['access', 'key', 'key_drop', 'goal', 'tico_ok']);
+
+/** A Needs-you id as the person's Inbox names its item (`item_ref`, backend/inbox_marks.py ref_of): an ask on a task
+    under `ask:`, a row with no task as it is. */
+export const inboxRefOf = (id: string): string => (OWN_REFS.has(id.split(':')[0] ?? '') ? id : `ask:${id}`);
+
+/** What a snooze of the Inbox item `ref` holds (`item_version`), from the person's Inbox Tasks lane, where every For
+    you row is (snoozed too, for an Undo's snooze again); null when it is not there any more. */
+async function inboxVersion(ref: string): Promise<string | null> {
+  for (const section of ['main', 'hidden', 'snoozed'] as const) {
+    let cursor: string | undefined;
+    do {
+      const page = await operation('GET /api/v2/inbox', { query: { lane: 'tasks', section, limit: 50, ...(cursor && { cursor }) } });
+      const found = page.items.find((it) => it.item_ref === ref);
+      if (found) return found.item_version;
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+  }
+  return null;
 }
 
-/** Bring a snoozed For you row back now (unsnoozeFlowAsk), Snoozed read again before it settles. */
+/** Snooze one For you row for the person alone until `until` (PUT /api/v2/inbox/marks, at the version their Inbox
+    shows): an ask on a task, or a row with none the server lets them snooze (`snoozable`). Snoozed reads again; For you
+    is the caller's. */
+export async function snoozeForYou(id: string, until: string, version?: string): Promise<void> {
+  const item_ref = inboxRefOf(id);
+  // the version the row was drawn at, so a row that changed since is refused (409), never snoozed as what it asks now
+  const expected_version = version ?? drawnVersion(id) ?? (await inboxVersion(item_ref));
+  if (expected_version === null) throw new Error('It is no longer waiting on you');
+  await operation('PUT /api/v2/inbox/marks', { body: { item_ref, state: 'snoozed', until, expected_version } }, { idempotencyKey: newId() });
+  void queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
+  void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+}
+
+/** The version For you's read drew the row `id` at (`item_version`), when it is in that read. */
+function drawnVersion(id: string): string | undefined {
+  const flow = queryClient.getQueryData(flowQuery.queryKey);
+  const request = flow?.requests?.find((r) => r.id === id);
+  if (request) return request.item_version;
+  for (const item of flow?.items ?? []) {
+    const entry = item.entries?.find((e) => e.id === id);
+    if (entry) return entry.version;
+  }
+  return undefined;
+}
+
+/** Bring a snoozed For you row back now (PUT /api/v2/inbox/marks, `clear_state`), Snoozed read again before it
+    settles. */
 export async function unsnoozeForYou(id: string): Promise<void> {
-  await unsnoozeFlowAsk(id);
+  await write({
+    key: flowQuery.queryKey,
+    wait: true,
+    optimistic: (current: Flow | undefined) => current,
+    send: (idempotencyKey) => operation('PUT /api/v2/inbox/marks', { body: { item_ref: inboxRefOf(id), clear_state: true } }, { idempotencyKey }),
+  });
+  void queryClient.invalidateQueries({ queryKey: ['needs'] });
+  void queryClient.invalidateQueries({ queryKey: ['inbox'] });
   await queryClient.invalidateQueries({ queryKey: flowSnoozedAsksQuery.queryKey });
 }
 
@@ -991,10 +1039,6 @@ export interface FlowItem {
   /** What its ask is about, when the server lets this person read it (Needs you `about`): a page ask's page title, a
       Finance OK's payee and amount. The row shows it in place of the task's title. */
   about?: string;
-  /** Each open ❓ an agent put to the person on the task, in the server's order, whatever item the row stands for: its id as
-      Needs you names it (`qmark:<id>`), its line, the lines after it (`detail`), up to three answers it offers and the
-      agent that asks. The row's card answers the first. */
-  questions?: FlowQuestion[];
   entity_id?: string;
   reason?: string;
   /** Each Needs-you item on the task, in the server's order: For you draws one row for each (forYouRows). A row read
@@ -1003,24 +1047,16 @@ export interface FlowItem {
 }
 
 /** One Needs-you item on a task (FlowItem `entries`): its id, what it waits on there (as `waits` names it), its line,
-    what it is about when the server says, and its ❓ when it is one. */
+    and what it is about when the server says. */
 export interface FlowEntry {
   id: string;
   wait: string;
   line: string;
   about?: string;
-  question?: FlowQuestion;
   /** The person may snooze it for themselves (snoozableOf). */
   snoozable?: boolean;
-}
-
-/** A ❓ on a task's row (FlowItem `questions`). */
-export interface FlowQuestion {
-  id: string;
-  line: string;
-  detail?: string;
-  choices: string[];
-  by: string | null;
+  /** Its Inbox item's version as read (`item_version`): what a snooze of it holds. */
+  version?: string;
 }
 
 /** An approval that waits on the person, always with the requirement it answers. */
@@ -1118,23 +1154,34 @@ export function useFlowCountRefresh(enabled: boolean) {
   }, [enabled, wakeAt, dataUpdatedAt]);
 }
 
-/** The asks the person snoozed (GET /api/v2/needs-you/snoozed, a slow read). Its own root, never under ['flow']: each
-    `needs` event reads Needs you again, and this list moves only by a snooze (the person's own, which reads it again),
-    its end (useFlowCountRefresh) or a reconnect after a gap (a quiet root). A `needs` event only marks it stale. */
+/** The most pages of snoozed asks Snoozed reads (each SNOOZED_PAGE long); its count is the server's, past them too. */
+const SNOOZED_PAGES = 10;
+const SNOOZED_PAGE = 50;
+
+/** The asks the person snoozed: their Inbox's snoozed Tasks (GET /api/v2/inbox?lane=tasks&section=snoozed), every page
+    up to SNOOZED_PAGES, each item once; `counts.snoozed` is how many there are. A page that says the order moved
+    (`reset`), or a cursor seen before, ends the read with what it has. Its own root, never under ['flow']: each `needs`
+    event reads Needs you again, and this list moves only by a snooze (the person's own, which reads it again), its end
+    (useFlowCountRefresh) or a reconnect after a gap (a quiet root). A `needs` event only marks it stale. */
 export const flowSnoozedAsksQuery = queryOptions({
   queryKey: ['flow-snoozed'] as const,
-  queryFn: ({ signal }) => operation('GET /api/v2/needs-you/snoozed', {}, { signal }),
+  queryFn: async ({ signal }) => {
+    const read = (cursor?: string) =>
+      operation('GET /api/v2/inbox', { query: { lane: 'tasks', section: 'snoozed', limit: SNOOZED_PAGE, ...(cursor && { cursor }) } }, { signal });
+    const first = await read();
+    const items = [...first.items];
+    const seen = new Set<string>();
+    let cursor = first.next_cursor;
+    for (let n = 1; cursor && n < SNOOZED_PAGES && !seen.has(cursor); n++) {
+      seen.add(cursor);
+      const page = await read(cursor);
+      if (page.reset) break;
+      for (const it of page.items) if (!items.some((had) => had.item_ref === it.item_ref)) items.push(it);
+      cursor = page.next_cursor;
+    }
+    return { ...first, items, next_cursor: cursor ?? null };
+  },
 });
-
-export async function unsnoozeFlowAsk(id: string) {
-  await write({
-    key: flowQuery.queryKey,
-    wait: true,
-    optimistic: (current: Flow | undefined) => current,
-    send: (idempotencyKey) => operation('POST /api/v2/needs-you/unsnooze', { body: { id } }, { idempotencyKey }),
-  });
-  void queryClient.invalidateQueries({ queryKey: ['needs'] });
-}
 
 export const flowOriginQuery = (id: string) => queryOptions({
   queryKey: ['flow', 'origin', id] as const,
@@ -1147,11 +1194,11 @@ export const flowOriginQuery = (id: string) => queryOptions({
 export type FlowRequest = NeedsYouItem & { kind: 'access' | 'key' | 'key_drop' | 'paused' };
 const REQUESTS = new Set<string>(['access', 'key', 'key_drop', 'paused']);
 const isRequest = (it: NeedsYouItem): it is FlowRequest => REQUESTS.has(it.kind);
-/** What waits on the person with no task and no request card: a ❓ an agent put to them in a chat (`question`) or a
-    Confirm card of theirs (`tico_ok`), each answered at its message (`conversation_id`, `message_id`), or a bot of
-    theirs held by its own spending limit (`notice`, lifted in Usage › Limits). Tico's dot strip lists them. */
-export type FlowTaskless = NeedsYouItem & { kind: 'question' | 'tico_ok' | 'notice' };
-const TASKLESS = new Set<string>(['question', 'tico_ok', 'notice']);
+/** What waits on the person with no task and no request card: a Confirm card of theirs (`tico_ok`), answered at its
+    message (`conversation_id`, `message_id`), or a bot of theirs held by its own spending limit (`notice`, lifted in
+    Usage › Limits). Tico's dot strip lists them. */
+export type FlowTaskless = NeedsYouItem & { kind: 'tico_ok' | 'notice' };
+const TASKLESS = new Set<string>(['tico_ok', 'notice']);
 const isTaskless = (it: NeedsYouItem): it is FlowTaskless => TASKLESS.has(it.kind) && !it.task && !it.task_id;
 
 /** A paused item's agents and the tasks it holds up (backend/views_needs.py), which the generated type leaves out;
@@ -1175,15 +1222,15 @@ export interface Flow {
   /** Each approval (an OK or a page) that waits on the person, from every row of the list, one per requirement: `items`
       keeps one row per task, the oldest, which may be another ask (the thread cards read this). */
   approvals?: ApprovalItem[];
-  /** Each ❓ question or ask an agent put to the person that still waits, with the pipeline of its task when it is on
-      one: the Agent bar opens for its page's owner on that page (a pipeline's on that pipeline's page). */
-  asks?: { id: string; kind: 'question' | 'ask'; by: string; pipeline: string | null; href: string | null; task: string | null; wait: string }[];
+  /** Each ask an agent put to the person that still waits, with the pipeline of its task when it is on one: the Agent
+      bar opens for its page's owner on that page (a pipeline's on that pipeline's page). */
+  asks?: { id: string; kind: 'ask'; by: string; pipeline: string | null; href: string | null; task: string | null; wait: string }[];
   /** Every row's id (a task row's task, a request's own), in the server's order. */
   order?: string[];
   /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
       nothing here, so the list is not read again for it (live/patch.ts). */
   version?: string | null;
-  /** Every Needs-you item's id, a task's second ask and a question with no task included. */
+  /** Every Needs-you item's id, a task's second ask and a row with no task included. */
   itemIds?: string[];
   /** The Confirm cards and spending holds that wait on the person (FlowTaskless), in the server's order. */
   taskless?: FlowTaskless[];
@@ -1245,24 +1292,15 @@ export function useStageSort(stage: string | null, page: { tasks: { id: string }
   return !!until && over !== until;
 }
 
-/** Whether the person may snooze this For you row for themselves (POST /api/v2/needs-you/snooze): the server's
-    `snoozable`, and from a server that does not say it, an ask or a ❓ (the kinds it snoozes). */
-export const snoozableOf = (it: NeedsYouItem): boolean => (it as { snoozable?: boolean }).snoozable ?? (it.kind === 'ask' || it.kind === 'question');
-
-/** A ❓ item as its task's row carries it. */
-const questionOf = (it: NeedsYouItem): FlowQuestion => ({
-  id: it.id,
-  line: it.line,
-  ...(it.detail && { detail: it.detail }),
-  choices: it.choices ?? [],
-  by: it.from_id ?? null,
-});
+/** Whether the person may snooze this For you row for themselves (PUT /api/v2/inbox/marks): the server's `snoozable`,
+    and from a server that does not say it, an ask (the kind it snoozes). */
+export const snoozableOf = (it: NeedsYouItem): boolean => (it as { snoozable?: boolean }).snoozable ?? it.kind === 'ask';
 
 /** One Needs-you item as its task's row keeps it (FlowItem `entries`). */
 const entryOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait: string): FlowEntry => {
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   const about = it.requirement_id?.startsWith('paid_render:') ? `${it.line} · ${t.title}` : it.about;
-  return { id: it.id, wait, line: it.line, ...(about && { about }), ...(it.kind === 'question' && { question: questionOf(it) }), snoozable: snoozableOf(it) };
+  return { id: it.id, wait, line: it.line, ...(about && { about }), snoozable: snoozableOf(it), ...(it.item_version && { version: it.item_version }) };
 };
 
 /** One Needs-you row on a task, as Flow lists it. */
@@ -1280,7 +1318,6 @@ const flowItemOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait
   reason: it.line || t.turn?.line,
   ...(it.ask && { ask: { kind: it.ask.kind, by: it.ask.asked_by ?? null, shows: it.ask.shows ?? [], line: it.line, requirement: it.ask.requirement_id } }),
   ...(it.about && { about: it.about }),
-  ...(it.kind === 'question' && { questions: [questionOf(it)] }),
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   ...(it.requirement_id?.startsWith('paid_render:') && { about: `${it.line} · ${t.title}` }),
   entries: [entryOf(it, t, wait)],
@@ -1304,16 +1341,16 @@ export const flowQuery = queryOptions({
     const itemOrder: string[] = [];
     const { items: needs, nextWake, version } = await needsYouRead();
     for (const it of needs) {
-      // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
-      // the stage asks for, the task's owner, then who asked for the task, whichever is an agent
+      // whose it is, as the server's needs_actor reads it (backend/views.py): an ask's asker, else, for an OK the stage
+      // asks for, the task's owner, then who asked for the task, whichever is an agent
       const task = it.task as (typeof it.task & { requester_id?: string | null }) | undefined;
-      const by = it.kind === 'question' ? it.from_id : it.kind === 'ask' ? [it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
-      // where it waits (its chat, or its task), which the Agent bar links: a ❓ may wait in a Home or a task's chat
+      const by = it.kind === 'ask' ? [it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
+      // where it waits (its chat, or its task), which the Agent bar links
       const href = it.href ?? (it.conversation_id ? `/threads/${encodeURIComponent(it.conversation_id)}` : it.task?.id ? `/task/${encodeURIComponent(it.task.id)}` : null);
       // its task and what it waits on there (as `waits` names it): an answer takes it out of the bar (needsYouWithout)
       const on = it.task?.id ?? it.task_id ?? null;
       const wait = it.ask?.requirement_id ?? it.requirement_id ?? it.id;
-      if (by?.startsWith('bot:')) asks.push({ id: it.id, kind: it.kind === 'question' ? 'question' : 'ask', by, pipeline: it.task?.pipeline_id ?? null, href, task: on, wait });
+      if (by?.startsWith('bot:')) asks.push({ id: it.id, kind: 'ask', by, pipeline: it.task?.pipeline_id ?? null, href, task: on, wait });
       // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
       for (const id of new Set([it.task_id, it.task?.id, ...pausedOf(it).task_ids])) {
         if (!id) continue;
@@ -1345,8 +1382,6 @@ export const flowQuery = queryOptions({
         let row = items[at];
         if (!row) continue;
         row = { ...row, entries: [...(row.entries ?? []), entryOf(it, t, wait)] };
-        // a ❓ shows on its task's row whatever item the row stands for (an email's OK ordered first, another ❓)
-        if (it.kind === 'question') row = { ...row, questions: [...(row.questions ?? []), questionOf(it)] };
         if (it.requirement_id?.startsWith('paid_render:')) row = { ...row, about: `${it.line} · ${row.about || row.title}` };
         else if (!row.about && it.about) row = { ...row, about: it.about };
         items[at] = row;

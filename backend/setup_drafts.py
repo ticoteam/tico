@@ -3,14 +3,13 @@
 
 A draft is the agent's own words from before the company had an account, so the person decides, not the model:
 
-- `waiting`: the agent asked the person Approve, Edit or Drop (its ❓ on the task, with those choices). No run of the
-  agent starts on the task, a person's own message included (execution.job_refusal: `draft_wait`). One thing releases
-  it: the person who was asked taps Approve on that card, in their own session (`answered`). That makes it `approved`
-  and wakes the agent once. It is refused with "Connect your plan first" while the company has no connected plan or
-  API key (`plan_connected`). Words never decide it: a comment, Edit or Drop stays context for the agent's turn after
-  the Approve. Edit asks what to change, and anything else asks again, so the card is there to tap; Drop leaves it out
-  of Needs you until they write again. Cards asked before Approve offer Send, Edit or Later: Send there is Approve and
-  Later is Drop.
+- `waiting`: the agent asked the person Approve, Edit or Drop (its comment on the task that @mentions them). No run of
+  the agent starts on the task, a person's own message included (execution.job_refusal: `draft_wait`). One thing
+  releases it: the person who was asked replies Approve, in their own hand (`answered`). That makes it `approved` and
+  wakes the agent once. It is refused with "Connect your plan first" while the company has no connected plan or API key
+  (`plan_connected`). Any other words stay context for the agent's turn after the Approve: Edit asks what to change,
+  Drop asks nothing more, and anything else asks again. Drafts asked before Approve offered Send, Edit or Later: Send
+  there is Approve and Later is Drop.
 - `approved`: the agent carries it out, only on a connected plan or API key. The handout resolves the turn's model as
   it would hand it out, with no Gateway fallback (`no_gateway`); a turn whose model is still the Gateway is not handed
   out and stays queued (execution.start_claimed: `draft_needs_plan`).
@@ -26,12 +25,11 @@ from typing import Any
 from . import hubdb as _hubdb
 from .store import Problem
 
-H: Any = _hubdb  # untyped module, through Any as in question_marks.py
+H: Any = _hubdb  # untyped module, through Any
 Row = dict[str, Any]
 
 WAITING, APPROVED = "waiting", "approved"
 APPROVE = "Approve"
-CHOICES = (APPROVE, "Edit", "Drop")  # a waiting draft's ❓: the setup page's Flow buttons
 APPROVES = (APPROVE, "Send")  # Send: what cards asked before Approve, still on older tasks
 DROPS = ("drop", "later")
 ASK_WHY = "I drafted it in setup. Approve, edit, or drop it."
@@ -77,70 +75,36 @@ def status(c: sqlite3.Connection, task_id: object, loads: Any = None) -> str | N
     return str(row[0]) if row else None
 
 
-def ask(
-    c: sqlite3.Connection,
-    bot: str,
-    task_id: str,
-    person: str,
-    line: str,
-    why: str,
-    body: str = "",
-    choices: tuple[str, ...] = CHOICES,
-) -> Row:
-    """The agent's ❓ to the person on the task, in Tico's words for it: its message (whose @words reach nobody) and
-    the mark with the choices. The agent's status is the caller's to count again."""
-    from . import person_asks, question_marks
+def _ask(c: sqlite3.Connection, bot: str, task_id: str, person: str, line: str, why: str) -> None:
+    """The agent's question to the person on the task, in Tico's words for it: its comment that @mentions them
+    (person_asks.mention)."""
+    from . import person_asks
 
     asks: Any = person_asks
     shaped: Any = asks.shaped(line, why)
-    line, why = str(shaped[0]), str(shaped[1])
-    text = "\n\n".join(part for part in (line, why, body) if part)
-    said: Any = H.task_comment(c, bot, task_id, text, wake=False, checked=False, extra_refs={"no_mentions": True})
-    return question_marks.mark(c, bot, str(said["id"]), person, checked=False, choices=choices, recount=False)
+    asks.mention(c, bot, task_id, person, "\n\n".join(part for part in (str(shaped[0]), str(shaped[1])) if part))
 
 
 def answered(c: sqlite3.Connection, task_id: str, actor: str, message: Row) -> None:
-    """A person wrote in a task's chat (hubdb._write_message, after their reply cleared their ❓ there): when the task is
-    a setup draft waiting on them and they wrote it in their own hand, Approve on its card releases it; anything else keeps
-    the card there to tap (see the module's docstring)."""
+    """A person wrote in a task's chat (hubdb._write_message): when the task is a setup draft waiting on them and they
+    replied Approve in their own hand, it is released; anything else asks again (see the module's docstring)."""
     found = get(c, task_id)
     if not found or found["status"] != WAITING or actor != found["person_id"] or not H.by_own_hand(actor):
         return
-    from . import question_marks
-
     bot = str(found["bot_id"])
     body = str(message.get("body") or "").strip()
-    card = question_marks.answering_now()
-    if body in APPROVES and card and body in _choices_here(c, card, task_id, bot):
+    if body in APPROVES:
         if not plan_connected(c):
-            raise Problem("no_plan", NO_PLAN, 409)  # the whole reply is refused: the card stays to tap once connected
+            raise Problem("no_plan", NO_PLAN, 409)  # the whole reply is refused: Approve works once a plan is connected
         c.execute(
             "UPDATE setup_drafts SET status=?, decided_at=?, decided_by_id=? WHERE task_id=?",
             (APPROVED, H.now(), actor, task_id),
         )
         _wake(c, task_id, bot)
-    elif (
-        body.lower() not in DROPS
-        and not c.execute(
-            "SELECT 1 FROM question_marks WHERE task_id=? AND bot_id=? AND cleared_at IS NULL", (task_id, bot)
-        ).fetchone()
-    ):
-        if body.lower() == "edit":
-            ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY, choices=(APPROVE, "Drop"))
-        else:
-            ask(c, bot, task_id, actor, AGAIN_LINE.format(kind=str(found["kind"])), ASK_WHY)
-    H._recount(c, bot)
-
-
-def _choices_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -> list[str]:
-    """The choices of the ❓ the reply answered by its card when it is this draft's (its agent's, on its task); none
-    otherwise."""
-    from . import question_marks
-
-    row: Any = c.execute("SELECT task_id, bot_id, choices FROM question_marks WHERE id=?", (mark_id,)).fetchone()
-    if not row or row[0] != task_id or row[1] != bot:
-        return []
-    return list(question_marks.choices_of({"choices": row[2]}))
+    elif body.lower() == "edit":
+        _ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY)
+    elif body.lower() not in DROPS:
+        _ask(c, bot, task_id, actor, AGAIN_LINE.format(kind=str(found["kind"])), ASK_WHY)
 
 
 def plan_connected(c: sqlite3.Connection) -> bool:

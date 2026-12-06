@@ -129,7 +129,7 @@ Summary            Acme cleans for property managers at half the usual price, be
 At most eight claims over the whole run, in rounds of up to four, numbered so they can answer "1 keep, 2 strike,
 3 edit: ...".
 
-- Every run is a task (the owner's Assistant hands you one too): `tico task ask <id> --to <owner> "<the round>"`.
+- Every run is a task (the owner's Assistant hands you one too): `tico task comment <id> "@<owner> <the round>"`.
   That is one ask; you are woken by their reply.
 
 A kept claim goes in as it stands; an edit goes in in their words; a struck one comes out, and what it ruled out

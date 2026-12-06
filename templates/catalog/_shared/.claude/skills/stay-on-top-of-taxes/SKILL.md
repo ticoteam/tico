@@ -38,7 +38,7 @@ serves the owner. Never bend one to suit the other.
 ## First time at a company
 
 Read `knowledge/taxes.md`. If it has a "Setup" section, skip this. If not, ask the owner these in one numbered message
-(`tico task ask <task id> --to <owner> "<the questions>" --version N`), save the answers there with the date, and work on the
+(`tico task comment <task id> "@<owner> <the questions>"`), save the answers there with the date, and work on the
 defaults until the answers arrive.
 
 1. What is the company for tax (C corporation, S corporation, partnership or multi-member LLC, sole owner), where was

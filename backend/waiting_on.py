@@ -33,7 +33,6 @@ from . import (
     merge_order,
     pipeline_rights,
     pr_conflicts,
-    question_marks,
     read_cache,
     task_depends,
 )
@@ -557,19 +556,12 @@ def of(
         return out
     by_hand = bool(stage.get("by_hand"))
     unmet = [s for s in (R.standings(conn, row) if standings is None else standings) if not s.met]
-    # A bot that has the task may have left it waiting on something it started: a question or an OK it added, or a
-    # task it filed. Until that ends, the rest of what is missing is nobody's turn. A person's own task stays theirs.
+    # A bot that has the task may have left it waiting on something it started: an OK it added, or a task it filed. Until that ends, the rest of what is missing is nobody's turn. A person's own task stays theirs.
     has = holder(conn, row) if unmet and not by_hand else None
     theirs = is_bot(has)
-    # A ❓ on the task's chat waits on the person it names (backend/question_marks.py), and the bot that put it there
-    # is not chased while it waits: its own ❓ is a question it asked.
-    marks = question_marks.on_task(conn, row["id"])
-    asked = theirs and (
-        any(
-            s.state == R.WAITING and s.requirement.get("visit_id") and s.requirement.get("added_by_id") == has
-            for s in unmet
-        )
-        or any(m["bot_id"] == has for m in marks)
+    asked = theirs and any(
+        s.state == R.WAITING and s.requirement.get("visit_id") and s.requirement.get("added_by_id") == has
+        for s in unmet
     )
     filed: list[tuple[str, str]] | None = None
     on_tasks: set[str] = set()
@@ -706,16 +698,6 @@ def of(
         line = f"Stuck in {stage['name']}: {_share_line(conn, shut)}"
         since = visit.get("last_change_at") or entered
         out.insert(0, Wait(PERSON, person_for(conn, row), line, None, since, share=shut))
-    if marks:
-        # Any bot with an open ❓ here (the holder, or a reviewer asked for its OK) is not chased for anything on the
-        # task while it waits: the wait is the person's. It is chased again once the ❓ clears.
-        asking = {m["bot_id"] for m in marks}
-        out = [wait for wait in out if not (wait.state in (BOT, PAUSED) and not wait.fix and wait.who in asking)]
-    for m in marks:
-        since = m.get("given_at") or m["created_at"]  # a ❓ given to someone waits on them from the give
-        out.append(
-            Wait(PERSON, m["person_id"], question_marks.task_line(m, row), question_marks.wait_id(m), since, ask=True)
-        )
     if blockers:
         # It depends on a task still open: that is all it waits on, nobody's turn, until the task ends (task_depends).
         # An OK or an answer asked of a person, and a cause a person fixes first, stay theirs, as under a bot's snooze.
@@ -954,7 +936,6 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
             )
         }
         read_cache.prime(conn, E.FILED_SQL, {(task_id,): (1,) if task_id in filed else None for task_id in requests})
-    question_marks.prime_on_tasks(conn, ids)  # each task's open ❓ (`of` asks question_marks.on_task of each)
     # "Can this bot run" for each bot whose turn a task may be: its owner, or its pipeline's manager.
     bots: list[str] = []
     for row in rows:
@@ -1438,7 +1419,7 @@ def needs(
     """Needs you, for one person, oldest first: only what someone asks of them. Each OK or answer that names them is its
     own entry (`kind` "ask"). A task whose own work is theirs, with nothing asked of them, is not listed: it lives in
     Tasks, and so does a task of theirs that others depend on (its row says "Blocks #307"). A stalled task stays with its
-    bot: its Monitors and the Quiet floor ask a person with a ❓, which is listed. Two things a person must fix before anything can move are listed too: a private task
+    bot: its Monitors and the Quiet floor ask a person in a comment that @mentions them, in their Inbox's Threads. Two things a person must fix before anything can move are listed too: a private task
     that waits on someone who may not open it, once, for the person who can let them in (`kind` "task", its wait's
     `share`); and a bot that cannot run, one entry per cause (`kind` "paused") for the person who can fix it, with the
     tasks it holds up, not one per task; a cause the company's Owner fixes first (Connect GitHub, `Wait.fix`) is
@@ -1450,12 +1431,11 @@ def needs(
     Read from the tasks that can put something in this person's list (`candidates`), each worked out as
     `needs_by_person` works out every task, so the list is the one it gives this person, item for item.
 
-    An ask the person snoozed for themselves (`ask_snoozes`) is left out until its time, or until it is asked again;
+    An ask the person snoozed for themselves (`inbox_snoozes`) is left out until its time, or until it is asked again;
     `snoozed` "keep" lists it too, with its `snoozed_until`, and "only" lists only those.
 
     `among` narrows the tasks worked out (it is given the candidates and returns those to keep): Risk asks only about
-    the tasks that carry a risk (backend/risk.py). The ❓ questions asked of the person are listed whatever it keeps, as
-    they reach the person from outside the candidates."""
+    the tasks that carry a risk (backend/risk.py)."""
     if not is_human(person):
         return []
     found = candidates(conn, person, shots)
@@ -1481,12 +1461,11 @@ class _Everyone:
 # An ask a person snoozed for themselves (backend/inbox_marks.py: a snoozed row of their Inbox marks, `inbox_marks`),
 # while its time is to come: who, the item (`ask:<visit>:<requirement>` for an ask on a task, the Needs-you id for any
 # other row), the version the snooze saw (`<asked_at>|<ask_version>`), and until when. An ask on a task ends early once
-# the bot that asked writes on the task's thread after it: Flow snoozes a bot's question when the person replies in the
-# chat, and the bot's answer brings it back: the bot's message is read against when the snooze was set (`state_at`),
-# which a pin alone never moves. A thread's or a mail's mark is the Inbox's own, never an ask.
+# the bot that asked writes on the task's thread after it: the bot's message is read against when the snooze was set
+# (`state_at`), which a pin alone never moves. A thread's or a mail's mark is the Inbox's own, never an ask.
 _ASK_VISIT = "substr(s.item_ref, 5, instr(substr(s.item_ref, 5), ':') - 1)"
 _ASK_REQUIREMENT = "substr(s.item_ref, 5 + instr(substr(s.item_ref, 5), ':'))"
-_ASK_SNOOZES = (
+_INBOX_SNOOZES = (
     "SELECT person_id, item_ref, at_version, until FROM inbox_marks s "
     "WHERE state = 'snoozed' AND until > ? AND item_ref NOT LIKE 'thread:%' AND item_ref NOT LIKE 'mail:%' "
     "AND NOT (item_ref LIKE 'ask:%' AND EXISTS (SELECT 1 FROM requirements r "
@@ -1496,16 +1475,15 @@ _ASK_SNOOZES = (
 )
 
 
-def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str], tuple[str, str, str]]:
-    """The asks people snoozed for themselves that are still snoozed, {(person, ask id): (asked_at, ask_version,
-    snoozed_until)}, of
-    `people` (everyone's with none). A snooze whose time has come is not read: the ask is back with nothing to clear.
+def inbox_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str], tuple[str, str, str]]:
+    """The Inbox items people snoozed for themselves that are still snoozed, other than threads and mail, {(person, ask
+    id): (asked_at, ask_version, snoozed_until)}, of `people` (everyone's with none). A snooze whose time has come is not read: the ask is back with nothing to clear.
     Read once a snapshot for the same people (read_cache: a write on the connection drops it, so a snooze written in
     the same transaction is read again); each caller gets its own dict, without a snooze whose time came since."""
     from . import hubdb
 
     def build() -> dict[tuple[str, str], tuple[str, str, str]]:
-        sql, args = _ASK_SNOOZES, [hubdb.now()]
+        sql, args = _INBOX_SNOOZES, [hubdb.now()]
         if people:
             sql += " AND person_id IN (%s)" % ",".join("?" * len(people))
             args += list(people)
@@ -1517,16 +1495,85 @@ def ask_snoozes(conn: "sqlite3.Connection", *people: str) -> dict[tuple[str, str
             out[(str(r[0]), inbox_marks.ask_id_of(str(r[1])))] = (asked_at, version, str(r[3]))
         return out
 
-    kept = read_cache.value(conn, ("ask_snoozes", tuple(sorted(set(people)))), build, shared=True)
+    kept = read_cache.value(conn, ("inbox_snoozes", tuple(sorted(set(people)))), build, shared=True)
     now = hubdb.now()
     return {key: found for key, found in kept.items() if found[2] > now}
 
 
+def prime_file_versions(conn: "sqlite3.Connection", file_ids: Iterable[str]) -> None:
+    """Batch-read `bot_files.current_version` for unversioned `page:` refs into the snapshot's read cache, so
+    computing `ask_version` for every ask in a Needs-you build does one query instead of one per ask."""
+    ids = sorted({str(fid) for fid in file_ids if fid})
+    if not ids:
+        return
+    cached = read_cache.cache(conn)
+    if cached is None:
+        return
+    known: dict[str, int | None] = cached.setdefault(("ask_file_versions",), {})
+    missing = [fid for fid in ids if fid not in known]
+    if not missing:
+        return
+    marks = ",".join("?" * len(missing))
+    for fid in missing:
+        known[fid] = None
+    for row in conn.execute(f"SELECT id, current_version FROM bot_files WHERE id IN ({marks})", missing):
+        known[str(row[0])] = row[1]
+
+
+def _pinned(conn: "sqlite3.Connection", ask: Row) -> list[str] | None:
+    """What the ask shows, its page first, with every page ref pinned to a version (`page:<file id>@<n>`): an
+    unversioned one at the page's current version. None when a page ref names no page with a version."""
+    refs = [str(ref) for ref in ask.get("shows") or []]
+    page: Row = ask.get("page") or {}
+    if page.get("ref") and str(page["ref"]) not in refs:
+        refs.insert(0, str(page["ref"]))
+    cached = read_cache.cache(conn)
+    known: dict[str, int | None] | None = cached.get(("ask_file_versions",)) if cached is not None else None
+    out: list[str] = []
+    for ref in refs:
+        if not ref.startswith("page:"):
+            out.append(ref)
+            continue
+        file_id, _, version = ref[len("page:") :].partition("@")
+        if not version.isdigit():
+            if known is not None and file_id in known:
+                cur = known[file_id]
+                if not cur:
+                    return None
+                version = str(cur)
+            else:
+                found = conn.execute("SELECT current_version FROM bot_files WHERE id=?", (file_id,)).fetchone()
+                if not found or not found[0]:
+                    return None
+                version = str(found[0])
+        out.append(f"page:{file_id}@{int(version)}")
+    return out
+
+
+def _earlier(conn: "sqlite3.Connection", item: Row, requirement: Row) -> Row | None:
+    """The page a stage's OK that names nothing to show shows from an earlier stage (task_calls.earlier_page): only a
+    page with no audience of its own, which reads as its task does, so the version is one for everyone it asks."""
+    from . import files, task_calls
+
+    ask: Row = item.get("ask") or {}
+    if ask.get("kind") != "ok" or ask.get("shows") or ask.get("page"):
+        return None
+    visit_id, _, _ = str(item["id"]).partition(":")
+    found: Row | None = task_calls.earlier_page(conn, str(item["task_id"]), visit_id, requirement)
+    if not found or files.restricted_page_rows(conn, [found["file_id"]]):
+        return None
+    return found
+
+
 def ask_version(conn: "sqlite3.Connection", row: Row, wait: "Wait", requirement: Row | None = None) -> str:
-    """What `wait`'s ask asks now, as Flow's opinion names it (flow_opinions.ask_version, the one definition of "the
-    ask changed"): its sentence, the requirement's line and what it shows, each page at its current version. The same for everyone it asks. `requirement` is the ask's, when the caller has
-    it; "" when the task's open visit has no such requirement."""
-    from . import flow_opinions, task_calls
+    """What `wait`'s ask asks now, as a short hash: its sentence, the requirement's line and what it shows, each page
+    at its current version, and the page an OK that names nothing shows from an earlier stage. A comment on the task is
+    not in it, and nothing in it depends on who reads it. The keys a question once filled stay in, always None, so an
+    ask a person snoozed before keeps its hash (`snoozed_until`). `requirement` is the ask's, when the caller has it;
+    "" when the task's open visit has no such requirement."""
+    import hashlib
+
+    from . import task_calls
 
     if requirement is None:
         requirement = next(
@@ -1538,9 +1585,15 @@ def ask_version(conn: "sqlite3.Connection", row: Row, wait: "Wait", requirement:
         return ""
     asked = task_calls.ask_shown(conn, row, requirement)
     item: Row = {"id": f"{visit_id}:{requirement['id']}", "task_id": row["id"], "requirement_id": requirement["id"]}
-    item.update(ask=asked, line=wait.line)
-    refs = flow_opinions.ask_refs(conn, item)
-    return flow_opinions.ask_version(item, list(asked["shows"]) if refs is None else refs)
+    item.update(ask=asked)
+    refs = _pinned(conn, asked)
+    shown_before = _earlier(conn, item, requirement) if refs is not None else None
+    if refs is not None and shown_before:
+        refs = [*refs, str(shown_before["ref"])]
+    shown: Row = {key: asked.get(key) for key in ("kind", "line")}
+    shown.update(dict.fromkeys(("choices", "brief", "title", "typed")))
+    shown.update(refs=list(asked["shows"]) if refs is None else refs, said=wait.line)
+    return hashlib.sha1(json.dumps(shown, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def snoozed_until(
@@ -1576,13 +1629,11 @@ def _lists(
     listed ("only"). `shots`: the list a person is shown, with paid shots to reconcile (`with_shots`); never a count
     or budget the engine weighs."""
     only: Any = set(only_people) if only_people else _Everyone()
-    snoozes = ask_snoozes(conn, *only_people)
+    snoozes = inbox_snoozes(conn, *only_people)
     out: dict[str, list[Row]] = {}
     paused: dict[str, dict[str, Row]] = {}
     seen = _seen(conn)
     fixers: dict[str, str | None] = {}
-    # Every open ❓, which the people's ❓ items below read anyway: each task's waits then take theirs from it.
-    question_marks.open_rows(conn)
     from . import paid_renders
 
     cards = paid_renders.cards(conn) if shots else {}
@@ -1605,12 +1656,7 @@ def _lists(
         asks: dict[str, Row] = {str(s.requirement["id"]): s.requirement for s in standings}
         people = sorted({str(wait.who) for wait in waits if wait.state == PERSON and wait.who and wait.who in only})
         for person in people:
-            # A ❓ is listed from its mark, task or none (`question_marks.items`, below), not as the task's ask.
-            mine = [
-                wait
-                for wait in waits
-                if wait.state == PERSON and wait.who == person and not question_marks.mark_id(wait.requirement_id)
-            ]
+            mine = [wait for wait in waits if wait.state == PERSON and wait.who == person]
             if any(wait.about for wait in mine):  # said to them: a sub-task they may not open is not named
                 shown = _shown(conn, row, person, mine)
                 mine = [unnamed(wait, shown) for wait in mine]
@@ -1680,9 +1726,6 @@ def _lists(
             entry["since"] = min(entry["since"], wait.since or "")
     for fixer, entries in paused.items():
         out.setdefault(fixer, []).extend(entries.values())
-    # Each open ❓ for the person, on a task's chat or in a direct chat with a bot.
-    for person, questions in question_marks.items(conn, only, snoozed, only_people).items():
-        out.setdefault(person, []).extend(questions)
     return {
         person: sorted(items, key=lambda item: (item["since"] or "", item.get("task_id") or "", item["line"]))
         for person, items in out.items()

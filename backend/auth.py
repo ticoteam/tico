@@ -116,7 +116,7 @@ class Identity:
     # or revoke tokens.
     via_token: bool = False
     # That token's label ("grok-bot", "muse"): which assistant is acting for the person, said
-    # where it matters, e.g. on the message a batch sends a bot (backend/batch.py).
+    # where it matters, e.g. on a message it sends a bot.
     token_label: str = ""
     # That token's id, recorded on a service key it makes so the key ends with it (backend/service_keys.py).
     token_id: str = ""

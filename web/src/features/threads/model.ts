@@ -157,7 +157,7 @@ export function agentOf(t: Thread | undefined, me: string | undefined): string |
     Its tasks are the head's dots and its finished ones the chat's ✓ lines. */
 export const tasksAgentOf = (t: Thread | undefined, me: string | undefined) => (t && !t.parent_id && !isTaskThread(t) ? agentOf(t, me) : undefined);
 
-/** The agent of the viewer's 1:1 chat with one (a DM of the two of them, no task's), where its ❓s are cards. */
+/** The agent of the viewer's 1:1 chat with one (a DM of the two of them, no task's), where its OKs are cards. */
 export const dmAgentOf = (t: Thread | undefined, me: string | undefined): string | undefined => (isDm(t) && !t?.task_id ? agentOf(t, me) : undefined);
 
 /** Why the viewer may read `t` but not write in it, as the line in the box's place says it (P17): an archived thread,

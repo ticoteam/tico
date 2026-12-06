@@ -22,7 +22,7 @@ Taste is simplicity. A product with taste does a few things completely, and ever
 
 ## First time at a company
 
-Read `knowledge/product.md`. If it has a **Taste** section, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico chat ask --to <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Taste** when they arrive.
+Read `knowledge/product.md`. If it has a **Taste** section, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico message send <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Taste** when they arrive.
 
 1. **In one sentence, what is the product for, and who is it not for?** Default: the summary and "What we won't do" from `tico strategy show`.
 2. **How big may one feature be (the appetite)?** Default: **small** is one Product task with one pull request a reviewer reads in one sitting. **Big** is one parent task with at most five such tasks under it. Bigger than big is not one feature: it is split or declined. A team where people build may use time instead: small is one to two weeks for a designer and one or two engineers, big is six weeks.
@@ -133,7 +133,7 @@ A no is an answer, and it is owed quickly. Write it from `references/no-message.
 Then send it where they asked:
 
 - **Your own task or another bot's.** `tico task comment <id> "<the message>"`, then `tico task close <id> -m "<the reason>" --version N`. For "later": `tico task snooze <id> --until <look-again date> -m "<the trigger>" --version N`.
-- **A task a person asked for.** A bot cannot close it. Comment with the message, then ask that person one question: `tico task ask <id> --to <person> "Not building this, for the reason above. Close it?" --version N`.
+- **A task a person asked for.** A bot cannot close it. Comment with the message, then ask that person one question: `tico task comment <id> "@<person> Not building this, for the reason above. Close it?"`.
 - **A customer.** Add them to the task's requesters so they hear if it changes (`tico task requester-save`). If the team has a Support Owner, give it the message on the ticket's task and it sends. If not, draft the reply (`tico email draft <address> --reply-to <thread-id> --body-file <path>`) and send it (`tico email send <address> --draft <id> --task <id>`). Tico applies your sending policy: **On their own** sends after a short undo window, **Ask first** waits for a person's OK on the exact text, **Never** means hand the draft to whoever owns that customer.
 
 ### 10. Look again when the trigger fires

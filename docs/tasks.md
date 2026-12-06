@@ -128,7 +128,7 @@ catches it (a company adds one; a stage has no expected time of its own). A pers
 
 An ask is an OK: a requirement with a person's name on it, added to one task for this visit to its stage. The task does
 not leave the stage until it is answered, withdrawn or pushed past. The person approves, or sends it back with notes,
-and the notes go to the bot word for word. A question is not an ask: a bot asks it in chat, with a ❓ (below).
+and the notes go to the bot word for word. A question is not an ask: a bot asks it in a comment (below).
 
 ```sh
 tico task ask <id> --to <person> --kind ok "Approve the launch post" --show page:12 --version N
@@ -146,44 +146,14 @@ there is no task, Tico files one in General.
 
 Work a person has to go and do is a sub-task for them, not an ask. An @ in the conversation never makes a task wait.
 
-### ❓ on a bot's message
+### Questions
 
-A bot that needs one person's reply marks its own chat message ❓ for them. Nothing is sent: the message shows a small,
-muted "?" at its top right and is in that person's Needs you, under its task's title. A ❓ in a direct chat of just the two of them waits on a
-private task of the two that the message names, held by the bot when the person may read its work, else by the person;
-asking again on a retry finds the same task. The task is titled "A question for" the person and holds none of the
-question's words, which stay in the chat for whoever may read it there. It ends with its question: done when the person
-replies, closed when the bot asks a newer one in that chat or takes it back. A ❓ from before with no task is still listed under the bot's
-name and cleared by a reply. In the task's chat, or the person's own 1:1 chat with the bot, it is a Question card: the
-question, up to three answers the bot offers as buttons, and a reply box. A tap sends that answer as their reply; a reply
-in that chat clears it too (in a shared chat, a plain reply is the only way).
-
-```sh
-tico task ask <id> --to <person> "Ship the launch note Friday?" --choice "Yes, Friday" --choice "Next week" \
-  --context "QA signed off today."                                           # on the task's chat
-tico chat ask --to <person> "Ship the launch note Friday?" --choice "Yes"  # in a direct chat
-tico task ask <id> --take-back                                             # take it back
-tico chat take-back <question id>
-```
-
-- One question, its line short. `--choice` up to 3 times (60 characters each, plain words: no @mention, no leading
-  /), your pick first. `--context` is what they need to decide; it shows in the chat under the question. The rules
-  read the choices with the question.
-
-- Only a bot marks, only its own message, and only for a person who can read that chat. The message follows the "Asks
-  to a person" rule like any ask.
-- A bot has one open ❓ per chat: a new one replaces it, and the bot is told so. It puts every question to a person in
-  one ❓, numbered when there are several.
-- A bot can't say done, move its task on or close it while its own ❓ there is open: it waits for the reply, or takes
-  the question back first (`tico task ask <id> --take-back`).
-- A bot takes a ❓ back as soon as it no longer needs the answer: it leaves Needs you at once, and the message stays.
-  Saying so in words does not clear it.
-- It clears when that person replies in the chat (or their Assistant does, on their word), when the bot takes it back,
-  when the task is done, closed, merged or deleted, or when the message is deleted. A tap on a card that was answered
-  already sends nothing.
-- While it is open the never-stuck ladder does not chase the bot. Once the person replies, the reply is progress and
-  the task is back on the ladder; a bot's snooze of the task ends.
-- Give to… hands it to another person; Snooze hides it from you until then, and a new ❓ is a new item.
+A bot that needs one person's reply asks in a comment on the task's chat that @mentions them
+(`tico task comment <id> "@<person> <question>"`). It reaches them in their Inbox, under Threads, until they reply or
+mark it Done, and their Reply to it wakes the bot. A question is not an ask: the task does not wait on it, it is not in
+Needs you, and the never-stuck ladder still chases the bot. A bot puts every question to a person in one comment,
+numbered when there are several. Work that blocks it is a sub-task for that person
+(`tico task file --parent <id> "<title>"`), not a question.
 
 ## Snooze
 
@@ -198,7 +168,7 @@ tico task unsnooze <id>
 A bare date is the start of that day, Pacific. A bot gives a reason and should give a date. A bot's snooze with no
 date defaults to 7 days. A bot's snoozes are bounded by the `task.snooze` rate limit (6 a day, 15 a week) and a 30-day
 maximum horizon: a bot's snooze past either is refused, never shortened, and says what to do instead
-(`tico task relate <id> depends_on #N`, or a ❓ to a person). When a
+(`tico task relate <id> depends_on #N`, or a question to a person in a comment). When a
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 
@@ -288,12 +258,11 @@ A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/
 
 ## Needs you
 
-Needs you is the one list a person checks, and it holds only what someone asks of them: every open ❓ and OK
-with their name, and two things only they can fix before a task can move:
+Needs you is the one list a person checks, and it holds only what someone asks of them: every open OK with their
+name, and two things only they can fix before a task can move:
 every Paused cause they can fix (one row per cause, not per task) and a private task that waits on someone being let
 in. A task they own with nothing asked of them is in Tasks, not Needs you, and so is a task the never-stuck ladder could
-take no further. An @ is not on Needs you: a person's @ is in the threads sidebar's Needs attention until they reply,
-and an agent's @ only marks the task unread. No chat, email or push goes to a person about a task.
+take no further. An @ is not on Needs you, a bot's question included: it is in the Inbox's Threads until they reply. No chat, email or push goes to a person about a task.
 
 So whatever needs a person to act asks them, and only bots write questions, never Tico. A bot that files a task for a
 person (`tico task create --owner <person>`) files its own task, with the title as its question to them; Tico's own
@@ -301,39 +270,33 @@ notices to a person (an automation on hold, legal mail, a held webhook, a rule t
 are the person's task with Agent Ops' question on it; the Strategy Owner's asks are its own tasks with its question, which
 Agent Ops asks for it while it cannot run. The question goes when the task moves on.
 
-`GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (an OK and a
-❓, say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
-rows and `flow_count` counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
-you's own rows once the list is read, else `count`.
-The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
+`GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (two OKs,
+say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
+rows and `flow_count` counts each task row once, plus each request. The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
 **Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
 then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
 you is one list, oldest first, requests' cards and one card for each task that waits on you, with each of its waits
-on it, each answered on its own. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row says
-its question, and the card under it holds the rest: its numbered lines, its answers and a reply box. Each row carries
+on it, each answered on its own. A row says what it asks (what it is about, else its line), else the task's title. Each row carries
 its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. A row opens the task at its own address, with Needs
 you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
-(another approval, or a ❓ to you), the next task in that order opens, whatever its pipeline; after the last, Tasks
+(another approval), the next task in that order opens, whatever its pipeline; after the last, Tasks
 again. Only a task opened from Needs you goes on like this: one opened from a board, a search or a link stays open
 once answered. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
 The order holds on a phone, with the list tucked away, and past the list's cap.
 
-Each open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's whole
-question (its first line and any numbered questions after it), up to three answers to tap and a reply box. Answered,
-its row leaves For you at once; the task's other items keep theirs. An approval stays a row that opens the task, where what it approves is shown and Approve opens the next
-one. Requests (access, keys, key proposals) are cards of their own. The row's title always opens the task. The ❓'s
-lines after its first come in the Needs you read as `detail` (up to 2,000 characters, whole lines, then "…"), and its
-answers as `choices`, only when the request itself may read its message (an Assistant's run included).
+An approval is a row that opens the task, where what it approves is shown and Approve opens the next one. Requests
+(access, keys, key proposals) are cards of their own. The row's title always opens the task.
 
 The Dot means one thing everywhere: Needs you names the task. A board's cards and column counts, the list beside a
 task, a task's own status line, Roadmap, Tags, a teammate's tasks, the Company floor's stage and Tico's tracker all read
 the same set (a paused agent's row names each of its tasks). A task that is your turn with nothing asked of you has no
 Dot.
 
-Tasks' **Snoozed** pill (`/tasks?pill=snoozed`) lists the asks you snoozed (`GET /api/v2/needs-you/snoozed`). An ask
-returns when its snooze ends, or sooner if you choose Unsnooze. Tasks has no Done pill: done work is each pipeline's
+Tasks' **Snoozed** pill (`/tasks?pill=snoozed`) lists the asks you snoozed: your Inbox's snoozed Tasks
+(`GET /api/v2/inbox?lane=tasks&section=snoozed`). A snooze or Unsnooze is your Inbox mark on it
+(`PUT /api/v2/inbox/marks`). An ask returns when its snooze ends, or sooner if you choose Unsnooze. Tasks has no Done pill: done work is each pipeline's
 **Done** pill, and Search's. A pipeline's pills are **All** (its stages, as the board or the list) · **For you** (your
 rows on that pipeline) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) · **Done** ·
 **Closed** (only while it has one), kept in the address (`?pill=for-you|snoozed|done|closed`, `?stage=<id>`) with the
@@ -353,20 +316,14 @@ asks each of the next page judged at that check, as one more yes/no part beside 
 edit the stage. A bot that has been corrected on the same thing several times asks you whether to make it a standing
 rule (`skills/add-to-flow/SKILL.md`).
 
-**Want more? Ping your bots.** All done offers this button: each bot you manage gets one message from you pointing
-at Tico's `skills/add-to-flow/SKILL.md`, and the screen says "Asking your bots" while their questions come in. A bot
-reads what is written down first and asks only what would change what it does next: at most three, each its own task
-with one question to you (a ❓ on the task's chat), so they arrive in Flow as they are filed. Asking nothing is a good result.
-The Flow mark on a bot's page, or a team's, opens Flow on that bot's (or team's bots') items only, and its ping goes to
-them, whoever manages them. A pinged bot asks the person who pinged it, for a day, even when they are not its manager
-([Reach](reach.md)); a bot that uses the skill unprompted asks its own supervisor. A supervisor bot answers only from a
-recorded rule or decision, citing it, and otherwise passes the question up as asked. When the answer comes, the bot
-updates what it owns first, in the section the answer belongs to (the Strategy Owner, the strategy's sections), then
-remembers it (`memory/decisions.md` or its learnings), and closes the question's task. A setup-made bot that reports to
-the owner ends its own "Set yourself up" task with the skill, once, for them ([Onboarding](onboarding.md)); no ping is
-ever automatic after that. `POST /api/v2/flow/ping` takes `scope` (`reports`, `bot` or `group`) and `id`, and
-reaches only bots you may read, never Agent Ops or the Assistant; a bot you pinged in the last 10 minutes is listed as
-`recent` and not messaged again. There is no CLI or MCP command for it yet.
+**Questions from your bots.** A bot that follows `skills/add-to-flow/SKILL.md` reads what is written down first and
+asks only what would change what it does next: at most three, each its own task with one question to you in a comment
+that @mentions you, so they arrive in your Inbox as they are filed. Asking nothing is a good result. A new bot's setup
+asks its owner this way ([Onboarding](onboarding.md)), and for a day it may ask the person it was set up for even when
+they are not its manager ([Reach](reach.md)); a bot that uses the skill unprompted asks its own supervisor. A
+supervisor bot answers only from a recorded rule or decision, citing it, and otherwise passes the question up as asked.
+When the answer comes, the bot updates what it owns first, in the section the answer belongs to (the Strategy Owner,
+the strategy's sections), then remembers it (`memory/decisions.md` or its learnings), and closes the question's task.
 
 ## Sub-tasks
 
@@ -408,7 +365,7 @@ cannot. The task merged into stays. In one change (if any part is refused, nothi
 | First message, files and pages | Added to the kept task under "From #N", with its title. Files and pages are linked, not copied |
 | Open sub-tasks | Move under the kept task, before the close, so they stay open |
 | Comments | Stay on the merged task. The kept task's note says how many |
-| Open asks, OKs and ❓ | End with it. The kept task's note lists each one, so its owner can ask again |
+| Open asks and OKs | End with it. The kept task's note lists each one, so its owner can ask again |
 | Requesters | Added to the kept task, so they hear when it is done |
 | Labels and related links | Added to the kept task. Its own stage, due date and pipeline stay; the other's due date is in the note |
 | The task itself | Closed with "Archiving this one as a duplicate of #N; its details were added there.", related as `duplicate_of` |
@@ -459,8 +416,7 @@ task once when the PR's checks finish, a review approves or asks for changes, or
 ## Conversation
 
 Every task has its own thread, and its comments are a log: a plain comment wakes and notifies nobody, not even the
-agent holding the task, and answers none of your open ❓s there: a comment answers only the ❓ it names (`ask`, or a
-Reply to the ❓'s own message). It reaches only whom it addresses:
+agent holding the task. A question is answered by a Reply to its own comment. A comment reaches only whom it addresses:
 
 - **@someone**: a person is notified; an agent is woken in its own session, and its answer shows as a reply under the
   comment.
@@ -470,7 +426,7 @@ Reply to the ❓'s own message). It reaches only whom it addresses:
   reply to a bot waits for that bot's next turn unless what it answers asked for an answer (needs-action, or a wait).
 - **A session message** (`to: <agent>`, `--to <agent>`): a message in that agent's session, which wakes it. Only
   someone who may direct the task sends one (`can_direct` on the task read); `to` must be an active agent you may see
-  that can read the task, and goes without `public`, `ask`, `goal` or `in_reply_to`.
+  that can read the task, and goes without `public`, `goal` or `in_reply_to`.
 
 Each agent on a task has its own **session view**: its messages in the task's one thread (its runs' replies, its stage
 wakes and the messages written to it, stamped `session_agent_id`) and those that @mention it. The task read lists them
@@ -481,15 +437,12 @@ reads the comments and its own session, never another agent's. Old messages are 
 
 The app's **Comments** tab reads the whole thread (no view): the comments and every agent's session as one
 conversation, each message through the same per-message check as any read, so one the reader may not read is a quiet
-hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (its offered answers as
-buttons; one with none is answered from the comment box), each approval, email to send or rule's hold as a row of its
-own; an older ❓ asking word for word what a newer one asks, with the same answers, folds to "Asked again below". The
-comment box shows whom it writes to as a chip, removed with ×: the newest ❓ to you with no buttons ("↩ QA: Which DSN
-should…", sent as a Reply to its message, naming it), else @ the task's owner, else its assignee, never you, else
-nothing. ↩ on a message aims the box there (answering that message's ❓ when it waits on you), and Request changes on
-an approval opens a box of its own for the note (the comment's words and files wait under it). With the chip removed
-the comment is plain and answers nothing. Where the box was aimed is kept with its draft. A ❓ answered
-elsewhere while you typed takes your words as a Reply that answers nothing (`no_answer`). The
+hidden row. What waits on you shows where it was asked: each approval, email to send or rule's hold as a row of its
+own. The comment box shows whom it writes to as a chip, removed with ×: the newest comment that asks you, while you
+have not posted since ("↩ QA: Which DSN should…", sent as a Reply to it), else @ the task's owner, else its assignee,
+never you, else nothing. ↩ on a message aims the box there, and Request changes on an approval opens a box of its own
+for the note (the comment's words and files wait under it). With the chip removed the comment is plain. Where the box
+was aimed is kept with its draft. The
 task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
 agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
 messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
@@ -507,11 +460,6 @@ tico task comment <id> "For later." --to build --defer 4h
 
 When an agent finishes its stage, its done note is one comment on the task. When the task is done or closed, each
 person who asked for it and can still read it gets one line saying so, once per completion.
-
-A comment that names a bot's open ❓ on the task (`ask` in `POST /api/v2/tasks/{id}/comments`, `--ask` in the CLI:
-the pinned answer)
-settles exactly that ❓ and wakes the bot that asked. Any other comment of yours on the task clears your open ❓s there
-(a message in one agent's session, only that agent's), and every agent whose ❓ it clears gets it.
 
 A comment is talk. It is not progress: a bot that only comments has still stopped early.
 
@@ -550,7 +498,7 @@ ladder already brought it to, else its holder when that is a person, else its **
 it is for, whoever holds this stage), else its pipeline's owner or manager when a person, else the first person above
 its manager agent on the chart, else the company's owner. Anyone who left, cannot sign in or cannot read a private task is
 passed over. So a review stage a person holds asks that person, and a stage an agent holds asks the person assignee;
-the agent's wake names them, and it may ask them on the task (a ❓ or a stage ask) unless an agent named them assignee
+the agent's wake names them, and it may ask them on the task (a comment that @mentions them, or a stage ask) unless an agent named them assignee
 (or, with no change of assignee on record, an agent filed the task).
 A change of assignee moves both people's Needs you.
 
@@ -619,7 +567,7 @@ new owner access and takes it from the old one, unless they are still the reques
 
 A private task is seen by its requester, its owner, its assignee when that is a person, and its **readers**: people,
 bots and groups listed on it. A group names everyone in it, read at each check. Someone who loses read (another
-assignee or owner, a reader taken off) has their open ❓ on it cleared, and the agent that asked is told at once.
+assignee or owner, a reader taken off) no longer reaches it or is reached on it.
 
 - The task's **Who can see** row shows them; × takes a reader off and + adds one.
 - Anyone who may change the task changes its readers. A bot adds only people and bots within its reach. Only a person
@@ -715,10 +663,7 @@ tico task close <id> -m "why" --version N
 tico task reassign <id> <owner> -m "why" --version N
 tico task ask <id> --to <person> "line" [--kind ok] [--show page:12] --version N
 tico task ask <id> --withdraw                   # your open OK
-tico task ask <id> --take-back                  # your open ❓ here
-tico task ask <id> --to <person> "line" [--choice "answer"]... [--context "why"]   # a ❓ on the task's chat
-tico chat ask --to <person> "line" [--choice "answer"]... [--context "why"] [--conversation <id>]
-tico chat take-back <question id>
+tico task comment <id> "@<person> <question>"   # a question: their Reply wakes you
 tico task answer <id> <requirement> ok|no [-m "note"] --version N
 tico task give <id> <requirement> --to <person> --version N
 tico task file --parent <id> [--pipeline general] [--owner X] "title"
@@ -760,13 +705,6 @@ refusal never counts toward a bot's quarantine.
 | `POST /api/v2/tasks/{id}/asks/{requirement_id}/give` | `to, version` | give it to another person |
 | `POST /api/v2/answers/{id}/undo` | | take an answer back |
 | `POST /api/v2/task-bulk` | `filter, action, ...` | people only |
-| `POST /api/v2/tasks/{id}/questions` | `to, text, choices?` | a bot's ❓ on the task's chat |
-| `DELETE /api/v2/tasks/{id}/questions` | | the bot takes back its open ❓ there |
-| `POST /api/v2/questions` | `to, text, choices?, conversation_id?` | a bot's ❓ in a direct chat, on a private task of the two of them (`task_id`) |
-| `DELETE /api/v2/questions/{id}` | | the bot that asked takes a ❓ back |
-| `POST /api/v2/questions/{id}/give` | `to` | give a ❓ to another person |
-| `POST /api/v2/tasks/{id}/comments` | `text, ask` | the person a ❓ waits on answers it by name (`qmark:<id>`): that ❓ alone, its bot woken; 409 `answered` once it is |
-| `POST /api/v2/threads/{id}/messages` | `text, ask` | the same, in the person's 1:1 chat with the bot that asked, in the ❓'s own thread (422 anywhere else) |
 | `GET /api/v2/needs-you` | | Needs you |
 | `GET /api/v2/pipelines`, `GET/POST /api/v2/pipelines/{id}`, `POST /api/v2/pipelines/{id}/retire` | | settings |
 

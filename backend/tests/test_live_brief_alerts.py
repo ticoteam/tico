@@ -1,8 +1,8 @@
-"""A batch's and the live brief's alerts (batch.fleet_alerts): the same lines the whole fleet snapshot's bots give
-(batch.alerts of views.fleet_snapshot), for a reader of every bot and for one who may only send some of them requests,
+"""The live brief's alerts (live_routes.fleet_alerts): the same lines the whole fleet snapshot's bots give
+(live_routes.alerts of views.fleet_snapshot), for a reader of every bot and for one who may only send some of them requests,
 read without the snapshot's tasks or Needs you."""
 
-from backend import batch as B
+from backend import live_routes as B
 from backend import views
 from backend.auth import Identity
 from backend.store import H

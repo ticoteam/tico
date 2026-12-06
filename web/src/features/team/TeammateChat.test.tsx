@@ -142,19 +142,6 @@ describe('TeammateChat', () => {
     expect(new Set(skipping)).toEqual(NO_SIDEBAR_SKILL);
   });
 
-  it("pins the agent's question to me over the box, with the answers it offers", async () => {
-    timeline = [
-      { id: 'm1', seq: 1, thread_id: 'th-1', sender_id: 'bot:0190-ana', body: 'Ship the launch note Friday?', refs: { question: { id: 'q1', to: 'human:p1', choices: ['Yes', 'Next week'] } } },
-    ];
-    show('ana');
-    await act(async () => {
-      answerMe();
-    });
-    const card = await screen.findByRole('region', { name: 'Question' });
-    expect(within(card).getByText('Ship the launch note Friday?')).toBeTruthy();
-    expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(['Next week', 'Yes']);
-  });
-
   it('pins waiting email approvals in the chat foot without fetching /email/sends/ until Review & send is clicked', async () => {
     needs = [
       {

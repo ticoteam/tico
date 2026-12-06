@@ -43,7 +43,9 @@ from .deps import Injected
 
 log = logging.getLogger("tico.maintenance_health")
 
-AGENT_OPS = "botops"  # the bot that takes every setup finding (a task per signature), and marks a ❓ for a person on it
+AGENT_OPS = (
+    "botops"  # the bot that takes every setup finding (a task per signature), and asks a person on it with an @mention
+)
 RULE = "health_monitor_reports"
 SETUP, BUG = "setup", "tico-bug"
 # A finding's severity, lowest first. `bad` where the Health page says bad for the same thing; a rise wakes the bot.

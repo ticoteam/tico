@@ -388,7 +388,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"tasks/{_S}/(?:comments|links)", agent_ops="do", proposable=("assistant", "botops"), carried=True),
     _p("POST", rf"tasks/{_S}/(?:run-now|done|move|owner|snooze)", agent_ops="do", proposable=("assistant", "botops")),
     _p("POST", rf"tasks/{_S}/unsnooze", proposable=("assistant", "botops")),
-    _p("POST", rf"tasks/{_S}/questions", agent_ops="do"),
     _p("POST", rf"tasks/{_S}/worktrees(?:/attach)?", agent_ops="do"),
     _p("DELETE", rf"tasks/{_S}/links/{_S}", agent_ops="do", proposable=("botops",)),
     _p("POST", rf"tasks/{_S}/requesters", proposable=("botops",)),

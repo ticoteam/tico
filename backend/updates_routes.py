@@ -59,7 +59,7 @@ def _services(request: Request) -> Services:
     return request.app.state.updates_routes_services
 
 
-# The update routes, then (at the caller) batch_routes' routes, then `late_router`'s: the order they always had.
+# The update routes, then (at the caller) live_routes' routes, then `late_router`'s: the order they always had.
 router = api_routing.router()
 
 

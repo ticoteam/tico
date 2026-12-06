@@ -1,7 +1,7 @@
 """The Inbox: everything waiting on a person in one list, read from where it lives each time (nothing of it is stored).
 
 Three lanes:
-- Tasks: their Needs you (views.needs_shown: every ask, ❓, task to share, Paused cause, request, goal decision,
+- Tasks: their Needs you (views.needs_shown: every ask, task to share, Paused cause, request, goal decision,
   Confirm card and notice, each wait its own item) and the writes held for their review (`org_rule_holds`, listed here
   alone). An ask is `ask:<visit>:<requirement>`, a hold `hold:<id>`, any other row its Needs-you id.
 - Threads: Catch up's roots, less held writes, and the open @mentions on task threads, a bot's as a person's
@@ -170,6 +170,8 @@ def task_version(c: Any, item: dict[str, Any]) -> str:
     wait: dict[str, Any] | None = item.get("_wait")
     if wait is None or wait["kind"] not in inbox_marks.SNOOZABLE:
         return f"{item['created_at']}|"
+    if isinstance(wait.get("item_version"), str):
+        return wait["item_version"]
     if wait["kind"] in inbox_marks.TASKLESS:
         asked, version = inbox_marks.occurrence(wait)
         return f"{asked}|{version}"
@@ -267,7 +269,7 @@ def build(
         mark = _mark(held.get(ref))
         version = str(cd.get("item_version") or "")
         if cd["lane"] == "tasks":
-            # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.ask_snoozes), so its
+            # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.inbox_snoozes), so its
             # `snoozed_until` is the snooze; the pin is the Inbox's own.
             version = "needs"
             until = cd.get("snoozed_until")

@@ -2905,7 +2905,7 @@ TASKS = [
 
 # What an open task waits on, set by its owner when it last changed (TASKS). A snooze sets the task aside: (why, days
 # from the build until it ends).
-# A bot's ❓ on its own open task (backend/question_marks.py): (person, message).
+# A bot's question to a person on its own open task, an @mention of them (person_asks.mention): (person, message).
 TASK_ASKS = {
     "mobile-beta": (
         "human:eli",

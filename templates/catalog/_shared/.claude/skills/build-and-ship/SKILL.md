@@ -178,8 +178,8 @@ reading every step.
 
 ## Asking a person
 
-A question in a final message goes unseen while the person is away. Ask where the task shows it is waiting:
-`tico task ask <id> --to <person> "<question>" --version N`. Give full context: the PR link, the exact blocker, and
+A question in a final message goes unseen while the person is away. Ask in a comment that @mentions them, which
+reaches their Inbox: `tico task comment <id> "@<person> <question>"`. Give full context: the PR link, the exact blocker, and
 the options with your recommendation first, worded so that "yes" accepts it.
 
 Ask **only** when you cannot go on alone:

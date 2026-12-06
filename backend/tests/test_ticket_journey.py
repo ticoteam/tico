@@ -442,30 +442,26 @@ def test_qa_files_a_product_bug_for_its_areas_feature_owner(co):
 
 
 def test_a_question_to_the_person_waits_in_their_list_and_the_answer_wakes_the_asker(co):
-    """The owner needs an answer only the person has: it asks with a ❓ on the task, the person sees one item, and
-    their reply wakes the owner with it."""
+    """The owner needs an answer only the person has: it @mentions them in a comment on the task, the person sees one
+    item in their Inbox Threads lane, and their reply clears it and wakes the owner with it."""
     task = to_spec(co)
-    before = co.needs_you()
+    before = {item["item_ref"] for item in co.person("GET", "inbox?lane=threads")["items"]}
     owner = co.handoff(task, "Spec", co.owner)
-    owner.cli(
-        "task",
-        "ask",
-        task,
-        "--to",
-        "owner",
-        "Integers only? It decides the input type.",
-    )
-    owner.end()
+    owner.end("@owner Integers only? It decides the input type.")
     co.beat()
-    seen = {item["id"] for item in before}
-    new_items = [item for item in co.needs_you() if item["id"] not in seen]
-    assert [(item["kind"], item["task_id"]) for item in new_items] == [("question", task)], (
-        "the question did not reach the person's list once"
+    new_items = [item for item in co.person("GET", "inbox?lane=threads")["items"] if item["item_ref"] not in before]
+    assert [(item["mention"], item["task_id"]) for item in new_items] == [(True, task)], (
+        "the question did not reach the person's Inbox once"
     )
-    assert not [bot for bot, queued in co.queued() if queued == task], "a bot is woken on a task that waits on a person"
-    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only.", "ask": new_items[0]["id"]})
+    assert not [bot for bot, queued in co.queued() if queued == task], "a bot is woken before the person replies"
+    asked = co.person("GET", f"tasks/{task}/comments")["comments"][-1]
+    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only.", "in_reply_to": asked["id"]})
     co.beat()
-    assert co.new_in_list(before) == [], "the answered question is still in the person's list"
+    attention_ids = {row["id"] for row in co.person("GET", "threads")["attention"]}
+    assert new_items[0]["thread_id"] not in attention_ids, "the answered question is still in the person's attention"
+    co.person("POST", f"threads/{new_items[0]['thread_id']}/read", {"seq": int(new_items[0]["item_version"]) + 1})
+    still_there = [item for item in co.person("GET", "inbox?lane=threads")["items"] if item["item_ref"] not in before]
+    assert still_there == [], "the answered question is still in the person's Inbox"
     # The reply is a comment to the asker: it wakes the owner itself (a steer), not a wake Tico writes.
     assert co.task(task)["turn"]["who"] == co.actor(co.owner), "the reply did not give the task back to the owner"
     owner = co.turn_on(co.owner, task, "by the person's reply")

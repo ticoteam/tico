@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActor } from '@/data';
-import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, ChatApprovals, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { dmQuery } from './queries';
@@ -46,14 +46,7 @@ export function TeammateChat({ who }: { who: string }) {
       card={approvalCard}
       extra={done.length ? [...approvals, ...done] : approvals}
       foldDone
-      foot={
-        agent && (
-          <>
-            <ChatApprovals agent={agent} chat={chat} />
-            <ChatQuestions thread={dm.data} agent={agent} />
-          </>
-        )
-      }
+      foot={agent && <ChatApprovals agent={agent} chat={chat} />}
       starters={agent ? startersFor(actor.template) : undefined}
       mentionOnly={[actor.id]}
       mentions={!agent}

@@ -1,6 +1,6 @@
 ---
 name: setup-in-flow
-description: Help a person set up part of their company (Market, Strategy, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short ❓, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
+description: Help a person set up part of their company (Market, Strategy, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short question, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
 ---
 
 # Set up in Flow
@@ -18,8 +18,8 @@ empty) and the bot it is for. Work only on open areas that name you, in that ord
 1. **Read first.** The area's page, `tico strategy show`, the company's docs (`tico doc search "<topic>"`), what the
    person said at setup, and your chat with them. Never ask what is written down.
 2. **Ask one question**, for the most important thing still missing in your first open area:
-   `tico chat ask "<the question>" --to <their person id>`. It is marked ❓ in your chat with them and waits in their
-   Flow. Free-form: no choices, no numbered list, no "see above". One short line that reads on its own; a second line
+   `tico message send <their person id> "<the question>"`. It is a message in your chat with them, in their Inbox.
+   Free-form: no choices, no numbered list, no "see above". One short line that reads on its own; a second line
    may give an example answer.
 3. **Stop for this turn.** Their reply in that chat starts your next one.
 4. **Fill it in yourself** from the reply, where the area lives (below). Their words, lightly tidied; invent nothing.
@@ -30,15 +30,15 @@ empty) and the bot it is for. Work only on open areas that name you, in that ord
 ## When to stop
 
 - None of your areas needs them any more.
-- They say not now, later, skip, or anything like it: say "OK, I'll leave it" and stop. Ask again only when they tap
-  the mark or ping you.
+- They say not now, later, skip, or anything like it: say "OK, I'll leave it" and stop. Ask again only when they ask you
+  to.
 - A reply that does not answer: ask once more in other words, then stop.
 
 ## Never
 
 - Ask about your own setup or access (keys, sign-ins, computers, models, tools you lack). Agent Ops raises those, once per
   cause.
-- Have more than one ❓ open with them, or file setup questions as tasks with asks.
+- Have more than one question waiting on them, or file setup questions as tasks with asks.
 - Ask for a key or password in words. A key comes through a key card (`tico credential request`).
 
 ## Where each area lives

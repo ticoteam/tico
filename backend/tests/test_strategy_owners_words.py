@@ -114,7 +114,8 @@ def test_a_first_message_counts_only_as_the_words_of_whoever_wrote_it(api):
 
 
 def test_an_answer_about_who_we_serve_ends_up_in_that_section_of_the_live_strategy(api):
-    """The add-to-flow round trip: the Strategy Owner asks Ana a ❓ on a task of its own, she replies in free text, and it
+    """The add-to-flow round trip: the Strategy Owner asks Ana on a task of its own (a comment that @mentions her), she
+    replies in free text, and it
     writes her answer into "Who we serve" (and the bet it changes) citing the task, live at once. Only that section
     moves: the summary stays as it was."""
     goal_manager(api)
@@ -127,12 +128,12 @@ def test_an_answer_about_who_we_serve_ends_up_in_that_section_of_the_live_strate
     with api.app.state.store.transaction() as c:
         task = H.task_create(c, G.AUTO_ACTOR, "Who do we serve?", "An add-to-flow question.", G.AUTO_ACTOR, lint=False)
     r = api.post(
-        f"/api/v2/tasks/{task['id']}/questions",
-        json={"to": "ana", "text": "Who do we serve first?\n\nEvery bet and page starts from it."},
+        f"/api/v2/tasks/{task['id']}/comments",
+        json={"text": "@ana Who do we serve first?\n\nEvery bet and page starts from it."},
         headers=headers(BOT),
     )
     assert r.status_code == 200, r.text
-    post(api, f"tasks/{task['id']}/comments", {"text": SAID})  # her reply clears the ❓
+    post(api, f"tasks/{task['id']}/comments", {"text": SAID, "in_reply_to": r.json()["comment"]["id"]})
     draft(api, {"sections": {"serve": SAID}, "task": task["id"]})
     r = api.post(
         "/api/v2/strategy/bets",
@@ -163,12 +164,12 @@ def test_a_one_word_answer_of_the_owners_is_enough_to_write(api):
     sections = {"serve": "Small landlords.", "not": "Enterprise."}
     assert draft(api, {"sections": sections, "task": task["id"]}, 422)["error"]["code"] == "invalid"  # nothing of hers
     r = api.post(
-        f"/api/v2/tasks/{task['id']}/questions",
-        json={"to": "ana", "text": "Do we serve small landlords first?\n\nIt sets who we sell to."},
+        f"/api/v2/tasks/{task['id']}/comments",
+        json={"text": "@ana Do we serve small landlords first?\n\nIt sets who we sell to."},
         headers=headers(BOT),
     )
     assert r.status_code == 200, r.text
-    post(api, f"tasks/{task['id']}/comments", {"text": "Yes"})  # her one-word reply to the ❓
+    post(api, f"tasks/{task['id']}/comments", {"text": "Yes", "in_reply_to": r.json()["comment"]["id"]})
     draft(api, {"sections": sections, "task": task["id"]})
     r = api.post(
         "/api/v2/strategy/bets",

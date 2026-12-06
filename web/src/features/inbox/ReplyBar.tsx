@@ -2,25 +2,21 @@ import { useQuery } from '@tanstack/react-query';
 import { Composer, readDraft, sendFailed, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
-import { answerQuestion } from '@/features/task/exports';
 import { replyMail, senderName } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { toast } from '@/kit/Toast';
-import { useAsk } from './ask';
-import { rereadInbox, type InboxItem } from './queries';
+import type { InboxItem } from './queries';
 import { settleReply, startReply, useReply } from './replies';
 
 /** What became of a reply: sent, held by a company rule (nothing sent yet, why), or failed (kept for Retry). */
 type Outcome = 'sent' | 'failed' | { held: string };
 
 /** How the box under the deck answers a card: to whom, and the lane's own route for free words, each sent under the
-    request identity `id` (the same again for a Retry). A Tasks card answers its ❓ on the task (POST /tasks/{id}/comments
-    with `ask`); a Threads card writes in the thread; a Mail card replies by Gmail. An approval or a held write has no
-    words to send: no box. */
+    request identity `id` (the same again for a Retry). A Threads card writes in the thread; a Mail card replies by
+    Gmail. A Tasks card (an approval or a held write) has no words to send: no box. */
 export function useReplyTo(item: InboxItem | undefined): { to: string; send: (text: string, id: string) => Promise<Outcome> } | null {
   const me = useQuery(meQuery).data?.id;
-  const ask = useAsk(item);
-  const who = useActorIdentity(item?.lane === 'mail' ? null : (ask?.question.by ?? item?.sender));
+  const who = useActorIdentity(item?.lane === 'mail' ? null : item?.sender);
   if (!item || !me) return null;
   if (item.lane === 'mail') {
     const box = item.mailbox;
@@ -48,15 +44,7 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; send: (te
       },
     };
   }
-  if (!ask) return null;
-  return {
-    to,
-    send: async (text, id) => {
-      const held = await answerQuestion(ask.task, ask.question.id, text, id);
-      void rereadInbox();
-      return held ? { held: held.reason } : 'sent';
-    },
-  };
+  return null;
 }
 
 /** The box under the deck (tico-chat-first-t1.html, Inbox mode): "Reply to <asker>", one per card. On a phone it is

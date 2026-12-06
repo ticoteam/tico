@@ -129,17 +129,13 @@ def test_needs_brief_titles_by_task_and_words_what_is_needed():
 
     items = [
         item("ask", "Send this email?") | {"ask": {"kind": "ok"}},
-        item("question", "Which date works?", "Pick a launch date"),
         item("task", "Stuck in Build: Ben can't see this task", "Shared one", turn={"share": ["human:ben"]}),
         item("paused", "Connect Google", "Sync the calendar"),
-        {"id": "q2", "kind": "question", "line": "Which room?", "task_id": None, "task": None},
     ]
     rows = needs_brief(items, len(items))
     assert [(r["title"], r["act"]) for r in rows] == [
         ("Send an email", "ok"),
-        ("Pick a launch date", "reply"),  # a bot's ❓: answered in the chat
         ("Shared one", "fix"),  # a task item is one to let someone see: never "done"
         ("Connect Google", "fix"),  # a Paused cause is not about one task: its own line
-        ("Which room?", "reply"),  # a ❓ outside a task: its own line
     ]
     assert [r["line"] for r in rows] == [it["line"] for it in items]

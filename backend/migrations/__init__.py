@@ -129,6 +129,15 @@ CUTOVER_PREREQUISITES = {
     "20261205071537_docs_starred": ("20261120012852_docs_search_parse.sql",),
     # The Starred tag seed uses the kind column added by risks_and_matters.
     "20261205181910_starred_tag": ("20261119025516_risks_and_matters.py",),
+    # Drops question_marks, its indexes and triggers: on a company at the floor, run newest first, every migration that
+    # makes or changes them runs first, so none is left; inbox_marks is there for its ❓ marks to go.
+    "20261206143114_retire_qmarks_batch_opinions": (
+        "20261117033356_question_marks.sql",
+        "20261123233345_question_marks_choices.py",
+        "20261124054917_question_marks_cleared_message.sql",
+        "20261201155248_needs_you_perf_indexes.sql",
+        "20261205234103_inbox_marks.py",
+    ),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

@@ -19,6 +19,7 @@ from backend.tests.helpers.api_tools import key, tool
 from backend.tests.helpers.chat_goals import setup
 from backend.tests.helpers.goal_asks import asks, goal_manager
 from backend.tests.helpers.goal_cards import filed_earlier
+from backend.tests.helpers.inbox_snooze import snooze, snoozed, unsnooze
 from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.usage_limits import finish, fleet, start
@@ -154,14 +155,10 @@ def test_snoozing_a_goal_decision_or_a_card_is_one_persons_and_a_new_occurrence_
     before = count(api, "ben-test")
     until = at(hours=2)
     for item in (goal_id, ok_id):
-        assert post(api, "needs-you/snooze", {"id": item, "until": until}, "ben-test") == {
-            "id": item,
-            "snoozed_until": until,
-        }
+        snooze(api, item, until, "ben-test")
     ids = [i["id"] for i in listed(api, "ben-test")]
     assert goal_id not in ids and ok_id not in ids and count(api, "ben-test") == before - 2
-    snoozed = get(api, "needs-you/snoozed", "ben-test")
-    assert {i["id"] for i in snoozed["items"]} == {goal_id, ok_id}
+    assert snoozed(api, "ben-test") == {goal_id, ok_id}
     with api.app.state.store.read() as c:
         rows = c.execute("SELECT item_ref FROM inbox_marks WHERE state='snoozed' ORDER BY item_ref").fetchall()
         assert [r[0] for r in rows] == [f"goal:proposal:{proposal['id']}", f"tico_ok:{aid}"]
@@ -169,20 +166,20 @@ def test_snoozing_a_goal_decision_or_a_card_is_one_persons_and_a_new_occurrence_
         assert c.execute("SELECT COUNT(*) FROM snoozes WHERE task_id=?", (task["id"],)).fetchone()[0] == 0
     # A teammate's card is not Ben's to snooze.
     other = card(api, ANA)
-    post(api, "needs-you/snooze", {"id": f"tico_ok:{other}", "until": until}, "ben-test", expected=404)
+    snooze(api, f"tico_ok:{other}", until, "ben-test", expected=404)
     assert f"tico_ok:{other}" in [i["id"] for i in listed(api, "ana-test")]
     # Filed again (a new ask's `created_at`): the snooze held the old one, so the decision is back.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE goal_asks SET created_at=? WHERE ref=?", (H.now(), proposal["id"]))
     assert goal_id in [i["id"] for i in listed(api, "ben-test")]
-    # Unsnooze brings the card back now; an expired card is gone, snoozed or not, and Unsnooze brings nothing back.
-    post(api, "needs-you/unsnooze", {"id": ok_id}, "ben-test")
+    # Unsnooze brings the card back now; an expired card is gone, snoozed or not: it is no item to unsnooze.
+    unsnooze(api, ok_id, "ben-test")
     assert ok_id in [i["id"] for i in listed(api, "ben-test")]
-    post(api, "needs-you/snooze", {"id": ok_id, "until": until}, "ben-test")
+    snooze(api, ok_id, until, "ben-test")
     with api.app.state.store.transaction() as c:
         old = H.shift(H.now(), hours=-(assistant.CONFIRM_TTL_H + 1))
         c.execute("UPDATE assistant_actions SET created_at=? WHERE id=?", (old, aid))
-    post(api, "needs-you/unsnooze", {"id": ok_id}, "ben-test")
+    unsnooze(api, ok_id, "ben-test", expected=404)
     assert ok_id not in [i["id"] for i in listed(api, "ben-test")]
 
 
@@ -205,17 +202,17 @@ def test_snoozing_an_access_request_or_a_key_card_leaves_only_that_persons_list(
     assert all(i["snoozable"] for i in listed(api, "ana-test") if i["kind"] in ("access", "key"))
     until = at(hours=1)
     for item in (access, key_card):
-        post(api, "needs-you/snooze", {"id": item, "until": until}, "ana-test")
+        snooze(api, item, until, "ana-test")
     assert {i["id"] for i in listed(api, "ana-test")} & {access, key_card} == set()
-    assert {i["id"] for i in get(api, "needs-you/snoozed", "ana-test")["items"]} == {access, key_card}
+    assert snoozed(api, "ana-test") == {access, key_card}
     assert access in [i["id"] for i in listed(api, "ben-test")], "Ben's copy stays: the snooze is Ana's"
-    post(api, "needs-you/snooze", {"id": key_card, "until": until}, "ben-test", expected=404)  # not his to fill
-    post(api, "needs-you/unsnooze", {"id": access}, "ana-test")
+    snooze(api, key_card, until, "ben-test", expected=404)  # not his to fill
+    unsnooze(api, access, "ana-test")
     assert access in [i["id"] for i in listed(api, "ana-test")]
     assert key_card not in [i["id"] for i in listed(api, "ana-test")]
     # Settled while snoozed: granting it leaves no row to come back.
     post(api, f"access-requests/{asked['id']}/grant", {"level": "read"}, "ben-test")
-    post(api, "needs-you/unsnooze", {"id": access}, "ana-test")
+    unsnooze(api, access, "ana-test", expected=404)
     assert access not in [i["id"] for i in listed(api, "ana-test") + listed(api, "ben-test")]
 
 
@@ -227,27 +224,11 @@ def conforming(api, token):
 
 
 def test_a_goal_decision_stands_in_place_of_its_filing_question_only(api):
-    """Another ask or a later ❓ on the Strategy Owner's task stays; a task filed before the refs named the decision
-    still finds its first ❓."""
+    """Another ask on the Strategy Owner's task stays beside the decision its question filed."""
     proposal, task = ben_proposal(api)
-    with api.app.state.store.read() as c:
-        [(mark, refs)] = c.execute(
-            "SELECT q.id, m.refs FROM question_marks q JOIN messages m ON m.id=q.message_id WHERE q.task_id=?",
-            (task["id"],),
-        ).fetchall()
-    assert json.loads(refs)["goal_ask"] == f"proposal:{proposal['id']}"
     post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "OK the new deadline too?", "kind": "ok"})
     on_task = [i for i in listed(api, "ben-test") if i.get("task_id") == task["id"]]
     assert sorted(i["kind"] for i in on_task) == ["ask", "goal"]
-    [goal] = [i for i in on_task if i["kind"] == "goal"]
-    assert goal["goal"]["mark_id"] == mark and f"qmark:{mark}" not in [i["id"] for i in on_task]
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE messages SET refs=json_remove(refs, '$.goal_ask') WHERE id=(SELECT message_id FROM "
-            "question_marks WHERE id=?)",
-            (mark,),
-        )
-    assert sorted(i["kind"] for i in listed(api, "ben-test") if i.get("task_id") == task["id"]) == ["ask", "goal"]
 
 
 def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
@@ -258,25 +239,22 @@ def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
         i["requirement_id"] for i in listed(api, "cara-test", "ask") if i["task_id"] == task["id"]
     )
     with api.app.state.store.transaction() as c:
-        inbox_marks.mark(c, BEN, f"ask:another-visit:{rid}", BEN, at(hours=5), "|")
+        inbox_marks._write(c, BEN, f"ask:another-visit:{rid}", BEN, state="snoozed", until=at(hours=5), version="|")
     aid = card(api, BEN, path=f"/api/v2/tasks/{task['id']}/asks/{rid}/answer")
     assert f"tico_ok:{aid}" in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
     # Ben's own ask, snoozed by him: the card that answers it is that ask, and stays out.
     mine = post(api, "tasks", {"owner": "ana", "title": "Book the venue", "body": "Please."})
     post(api, f"tasks/{mine['id']}/asks", {"to": "ben", "line": "OK the venue?", "kind": "ok"})
     [ask] = [i for i in listed(api, "ben-test", "ask") if i["task_id"] == mine["id"]]
-    post(api, "needs-you/snooze", {"id": ask["id"], "until": at(hours=1)}, "ben-test")
+    snooze(api, ask["id"], at(hours=1), "ben-test")
     linked = card(api, BEN, path=f"/api/v2/tasks/{mine['id']}/asks/{ask['requirement_id']}/answer")
     assert f"tico_ok:{linked}" not in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
 
 
-def test_a_card_without_a_chat_conforms_and_the_snoozed_list_wakes_at_its_end(api):
+def test_a_card_without_a_chat_conforms(api):
     aid = card(api, BEN)  # no conversation: the row carries none
     [row] = conforming(api, "ben-test")["items"]
     assert "conversation_id" not in row and row["id"] == f"tico_ok:{aid}"
-    post(api, "needs-you/snooze", {"id": row["id"], "until": at(hours=48)}, "ben-test")
-    snoozed = get(api, "needs-you/snoozed", "ben-test")
-    assert snoozed["next"] == row["expires_at"], "it leaves at its 24 hours, before its snooze ends"
 
 
 def test_a_page_after_a_card_settled_starts_again_without_it(api):

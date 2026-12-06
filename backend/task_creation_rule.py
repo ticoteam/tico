@@ -10,8 +10,8 @@ Checks a bot's task for a person (`POST /api/v2/tasks`) and a bot handing its ow
   `backend/limits.py` and all normal company policy rules (`org_rule_check`).
 - Revalidates effective `(actor, recipient)` and active rule `(id, version)` set inside the commit transaction
   (`enforce`): raises `StaleVerdict` on mismatch so the route re-preflights once cleanly; raises `422 ask_refused`
-  BEFORE any task, ❓, or hold card is written (zero Needs You flicker, zero quarantine/refusal counter bump).
-- Charges `task.for_person` ONLY when a new bot->person ask commits, in the same write transaction as the task and ❓.
+  BEFORE any task or hold card is written (zero Needs You flicker, zero quarantine/refusal counter bump).
+- Charges `task.for_person` ONLY when a new bot->person ask commits, in the same write transaction as the task.
 """
 
 from dataclasses import dataclass, replace
@@ -260,7 +260,7 @@ def enforce(
 ) -> None:
     """Revalidate (actor, owner) and active task-creation rule versions inside the write transaction.
     Raises StaleVerdict if preflight must be re-run for the resolved actor/recipient/rules, or 422 ask_refused
-    on a confirmed violation — BEFORE any task, ❓, or hold card is written."""
+    on a confirmed violation — BEFORE any task or hold card is written."""
     if routed or not person_asks.gated(who, assistant_bot) or not H.is_human(owner):
         return
     rules = org_rules.task_creation_rules(c, who.actor, owner)
@@ -279,7 +279,7 @@ def enforce(
 
 def charge(c: Any, owner: str, task_id: str, handoff: Any = None) -> None:
     """Charge `task.for_person` inside the commit transaction ONLY when a new bot->person ask commits.
-    Raises 422 ask_refused (rolling back the transaction with zero task/❓/hold) when the recipient's limit is full.
+    Raises 422 ask_refused (rolling back the transaction with zero task/hold) when the recipient's limit is full.
     `handoff`: the task's version a hand-over is made from, so each hand-over of one task to a person is charged on
     its own while a retry of the same one is not charged twice."""
     scope = f"person:{H.actor_id(owner)}"

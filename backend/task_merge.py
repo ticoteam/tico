@@ -477,9 +477,6 @@ def merge(
     # A's sync ends: B's copy of the link is a new row that no one consented to sync.
     issue_sync.detach_task(conn, a["id"], "merged", actor)
     note = duplicate_note(b)
-    from . import question_marks
-
-    question_marks.end_tasks(conn, [a["id"]], "merged", actor)  # its ❓ end with it (backend/question_marks.py)
     H.task_close(conn, actor, a["id"], note, mover=mover)
     H.task_comment(conn, actor, a["id"], note, wake=False)
     # The note on B: what came in, the comments left on A and each question that ended with it.

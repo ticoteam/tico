@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from backend.modules.channels.mail import email_sending as S
-from backend import gmail_live, outside_intake, task_asks
+from backend import gmail_live, outside_intake, person_asks, task_asks
 from backend.modules.channels.mail import mailbox_access
 from backend.entities import store as ES
 from backend.store import H, Problem
@@ -561,8 +561,8 @@ def test_a_send_for_a_task_asks_its_ok_on_that_task(inbox, monkeypatch):
             c, "bot:ops", case, "human:ana", "OK the letter?", shows=page, seen_version=H.task(c, case)["version"]
         )
         assert {task_asks.standing(c, q["approval_id"]) for q in (from_turn, named)} == {task_asks.WAITING}
-    post(inbox, f"tasks/{case}/questions", {"to": "ana", "text": "Which date suits the court?"}, token=token)
-    with inbox.app.state.store.read() as c:
+    with inbox.app.state.store.transaction() as c:
+        person_asks.mention(c, "bot:ops", case, "human:ana", "Which date suits the court?")
         assert {task_asks.standing(c, q["approval_id"]) for q in (from_turn, named)} == {task_asks.WAITING}
     assert from_turn["approval_id"] != named["approval_id"]
     send("Other", expected=404, task_id=hidden)

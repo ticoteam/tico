@@ -92,12 +92,12 @@ work to its manager, who passes it up. Being on a task with the person (reader, 
 a parent task) or having been given some task by them does not open them. Only five things do, for the person who is
 the receiver: a direct reply to that person's own message; a write in a conversation where that person wrote to the
 bot in the last 7 days; a write on a task that person handed this bot (they are its requester, the bot its owner); an
-ask (a ❓ on the task or a stage ask, `reach.check(ask=True)`, never a message, a new task or a hand-off) on an open
+ask (a post to them on the task's thread or a stage ask, `reach.check(ask=True)`, never a message, a new task or a hand-off) on an open
 task the bot owns whose assignee that person is, unless the latest change to that task's own assignee was a bot's, or
 with no change on record a bot filed the task (`reach.assignee_of`; an assignee a bot named opens nothing, and no
 parent task is read; an action's approval keeps the plain reach); and,
-for a day, any write by a bot that person pinged for questions from Flow ([Tasks](tasks.md#needs-you), `reach.pinged`),
-so its questions reach them even when it is not theirs.
+for a day, any write by a bot that person asked for its questions (a new bot's setup asks its owner's reports this way:
+[Tasks](tasks.md#needs-you), `reach.pinged`), so its questions reach them even when it is not theirs.
 
 Never refused (a person receiver follows the rule above):
 

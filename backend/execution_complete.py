@@ -473,7 +473,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 # its own room (H.task_from_chat). Any other dedicated task thread hears its owner's turn: on
                 # the open task; once the owner marked the work done; or, for a finished turn that came in after
                 # its lease lapsed, once the task was closed under it: no later turn will answer that room. On
-                # its own open task, a turn that already reached someone from that room (a ❓, a mention, a Reply)
+                # its own open task, a turn that already reached someone from that room (a mention, a Reply)
                 # posts nothing more, wherever the room is; a plain comment reached nobody, so it answers nobody.
                 wrote = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_retry_facts.turn_wrote
                     actor == task["owner_id"]
@@ -518,7 +518,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 and (conv or {}).get("task_id") == task["id"]  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation and hubdb.task results
                 and E.turn_wrote(c, aid, conv["id"], actor, reached=True)
             ):
-                # Any turn on an open task that already reached someone from its room (a ❓, a mention, a Reply)
+                # Any turn on an open task that already reached someone from its room (a mention, a Reply)
                 # posts nothing more: an agent woken on a task never posts twice. A post that reached nobody (a
                 # plain comment with files) is no answer: the person who started the turn still gets one.
                 replyable = False
@@ -657,12 +657,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     # A reply not posted (already sent, refused, a full queue) keeps no break: its first line
                     # would outlive the only message whose readers may read it.
                     rule_breaks.unposted(c, rule_gate)  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
-        # A reply that opens with ❓ was meant as a question, but typed words mark nothing: kept on the run or
-        # posted plain, nobody's Needs you shows it. Its bot is woken once to ask with a real ❓.
-        if task and not held:
-            from . import question_marks
-
-            question_marks.unasked_reply(c, aid, actor, task["id"], text, posted=reply is not None, woken_by=msg)  # pyright: ignore[reportUnknownArgumentType] - untyped hubdb.task result and attempt row
     if check and body.outcome == "completed" and not held and not kept_warm:
         E.check_unanswered(c, aid, actor, check_task, check, body, reply)
     # Quota is a terminal provider pause even when it happens halfway through fallback work. Reuse the

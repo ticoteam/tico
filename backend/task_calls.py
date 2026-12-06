@@ -246,9 +246,6 @@ def task_done(
                 f'`tico task move {task_id} --to "{row["pipeline_id"]}/<stage>" --version {row["version"]}`.',
                 task_id,
             )
-        from . import question_marks
-
-        question_marks.refuse_ending(conn, actor, task_id)  # a bot's own open ❓ here waits for its reply
     leaving: str | None = str(cast_row(row.get("visit")).get("id") or "") or None if row["status"] == "open" else None
     own = next((s for s in R.standings(conn, row) if s.requirement["kind"] == "owner_done" and not s.met), None)
     pipe: Row = row.get("pipeline") or {}
@@ -480,8 +477,8 @@ def task_ask(
     for_action: bool = False,
     from_plan: bool = False,
 ) -> Row:
-    """Ask someone on the task for an OK of what it shows (a question is a message marked ❓, backend/question_marks.py,
-    and task_engine.add_requirement refuses any other kind). The task stays in its stage until they answer, the ask is
+    """Ask someone on the task for an OK of what it shows (a question is a comment that @mentions them, and
+    task_engine.add_requirement refuses any other kind). The task stays in its stage until they answer, the ask is
     withdrawn, or someone pushes past it. `from_plan`: the line is the server's, projected from an action plan's own
     fields (an amount, a payee, an account; finance.store.tico.ok_line), not a bot's words: it keeps the shared checks
     (a bound, no key) but not the bot-words one. The result carries `requirement_id`."""
@@ -577,10 +574,6 @@ def task_answer(
 
     row = _open(conn, actor, task_id, work=False)
     _owners_done_is_work(conn, actor, row, requirement_id)
-    if value == "done":  # the owner's own done is `task_done` by another road
-        from . import question_marks
-
-        question_marks.refuse_ending(conn, actor, task_id)
     from . import task_engine as E
 
     leaving: str | None = (

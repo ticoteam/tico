@@ -44,6 +44,7 @@ const task = (stage: string, version = 3): TaskItem => ({
 
 type Reply = { status?: number; body: unknown };
 let posts: { url: string; body: Record<string, unknown> }[] = [];
+let marks: Record<string, unknown>[] = [];
 let calls: string[] = [];
 let replies: Record<string, Reply[]> = {};
 
@@ -54,6 +55,7 @@ const saved = (stage: string | null, version: number, status = 'open'): Reply =>
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   posts = [];
+  marks = [];
   calls = [];
   replies = {};
   queryClient.clear();
@@ -61,6 +63,7 @@ beforeEach(() => {
     const u = new URL(String(url), 'http://x');
     calls.push(`${init?.method ?? 'GET'} ${u.pathname}`);
     if (init?.method === 'POST') posts.push({ url: u.pathname, body: JSON.parse(String(init.body ?? '{}')) as Record<string, unknown> });
+    if (init?.method === 'PUT' && u.pathname === '/api/v2/inbox/marks') marks.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
     const next = replies[`${init?.method ?? 'GET'} ${u.pathname}`]?.shift();
     return json(next ?? { body: {} });
   });
@@ -334,13 +337,17 @@ describe('For you and Snoozed', () => {
     return left;
   }
 
+  // the item's version, from the Inbox's Tasks lane, which a snooze holds
+  const inboxHas = () => answer('GET /api/v2/inbox', { body: { items: [{ item_ref: 'ask:v1:r1', item_version: 'iv1' }], next_cursor: null } });
+
   it('snoozes an ask until tomorrow once the server takes it, and Undo brings it back', async () => {
+    inboxHas();
     forYou(askRow(true));
     fireEvent.click(screen.getByRole('button', { name: 'Snooze until tomorrow' }));
     const toast = await bar('Snoozed until tomorrow');
-    expect(posts[0]).toEqual({ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r1', until: tomorrowMorning() } });
+    expect(marks[0]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: tomorrowMorning(), expected_version: 'iv1' });
     fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/needs-you/unsnooze', body: { id: 'v1:r1' } }));
+    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', clear_state: true }));
   });
 
   it('a row the server says may not be snoozed does not swipe', () => {
@@ -367,8 +374,26 @@ describe('For you and Snoozed', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
     const toast = await bar('Unsnoozed');
-    expect(posts[0]).toEqual({ url: '/api/v2/needs-you/unsnooze', body: { id: 'v1:r1' } });
+    expect(marks[0]).toEqual({ item_ref: 'ask:v1:r1', clear_state: true });
+    inboxHas();
     await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
-    await waitFor(() => expect(posts[1]).toEqual({ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r1', until: '2026-12-04T08:00:00.000Z' } }));
+    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv1' }));
+  });
+
+  it('Snoozed: Undo snoozes again at the version the row was drawn at, with no read of the Inbox', async () => {
+    const right = unsnoozeAskSide('v1:r1', '2026-12-04T08:00:00.000Z', 'iv-drawn');
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Toasts />
+        <Swipe right={right}>
+          <a href="#t7">Ship it?</a>
+        </Swipe>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
+    const toast = await bar('Unsnoozed');
+    await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
+    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv-drawn' }));
+    expect(calls).not.toContain('GET /api/v2/inbox');
   });
 });
