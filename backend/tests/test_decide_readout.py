@@ -282,12 +282,12 @@ def test_a_tico_decide_answer_from_the_gateway_counts_as_a_decision_model(api):
     audit(
         api,
         "judge.call",
-        "thread-rank@1",
-        {"label": "thread-rank@1", "calls": 3, "models": {"tico-classify-1.0": 2, "gpt-6.2-sol": 1}},
+        "inbox-rank@1",
+        {"label": "inbox-rank@1", "calls": 3, "models": {"tico-classify-1.0": 2, "gpt-6.2-sol": 1}},
     )
     sets = {row["set"]: row for row in get(api, "decisions/readout")["sets"]}
     assert (sets["support-triage"]["decision_model"], sets["support-triage"]["fallback"]) == (2, 1)
-    assert (sets["thread-rank"]["jev"], sets["thread-rank"]["fallback"]) == (2, 1)
+    assert (sets["inbox-rank"]["jev"], sets["inbox-rank"]["fallback"]) == (2, 1)
 
 
 def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_as_jev(api):
@@ -312,9 +312,9 @@ def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_
     audit(
         api,
         "judge.call",
-        "thread-rank@1",
+        "inbox-rank@1",
         {
-            "label": "thread-rank@1",
+            "label": "inbox-rank@1",
             "calls": 4,
             "models": {"tico-decide-high-1.0": 2, "tico-decide-1.0": 1, "gpt-6.2-sol": 1},
         },
@@ -329,7 +329,7 @@ def test_a_decide_medium_or_high_answer_is_counted_under_its_own_tier_and_never_
         0,
         {"Decide High": 1, "Decide Medium": 1},
     )
-    assert (sets["thread-rank"]["jev"], sets["thread-rank"]["fallback"], sets["thread-rank"]["tiers"]) == (
+    assert (sets["inbox-rank"]["jev"], sets["inbox-rank"]["fallback"], sets["inbox-rank"]["tiers"]) == (
         1,
         1,
         {"Decide High": 2},
