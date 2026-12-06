@@ -33,7 +33,7 @@ from fastapi import Request
 from . import api_routing, suggestions, updates
 from . import models as M
 from .maintenance_steps import check_health, clean_up, improve, suggest, update
-from .store import H, Problem
+from .store import H, Problem, StoreClosed
 from .updates import START_HOUR, ZONE
 from . import sources as SRC
 from .api_contract import api_v2
@@ -270,9 +270,27 @@ def run_now(store, auth, actor, step=None, wait=False, key=None):
     the due rules. `step` runs only that step, due or not (a switched off step stays off). A run already live is returned
     as it is, so Run now and the schedule give one run. With an Idempotency-Key (`key`), the request leaves a receipt, and
     a repeat of the key returns the run that first request started or joined, even once that run has finished or been
-    recovered, and starts nothing. Returns (run, started)."""
+    recovered, and starts nothing. Returns (run, started).
+    The run belongs to the lifespan that accepted the request (#6574): its claim, its launch and its read back are fenced
+    to the run of the store that lifespan opened, so a request thread that resumes after the way out reaches neither the
+    store a later start reopened nor that start's owner. It answers 503 instead; its receipt keeps the run it claimed."""
     if step is not None and step not in ORDER:
         raise Problem("invalid", f"No such Maintenance step: {step}", 422)
+    runs = _owner(store)
+    before = getattr(_ACCEPTED, "runs", _ASK)
+    _ACCEPTED.runs = runs
+    try:
+        with store.fenced(runs.epoch if isinstance(runs, Runs) else None):
+            return _run_now(store, auth, actor, step, wait, key)
+    except StoreClosed:
+        raise Problem(
+            "unavailable", "The server is stopping; run Maintenance again once it is back", 503, True
+        ) from None
+    finally:
+        _ACCEPTED.runs = before
+
+
+def _run_now(store, auth, actor, step, wait, key):
     now = H.now()
     with store.transaction() as c:
         recover(c, now)
@@ -382,13 +400,19 @@ def release(store, runs):
 
 
 _GONE = object()  # the lifespan a fenced caller belongs to has released its runs: nothing launches
+_ASK = object()  # no Run now on this thread: `_owner` reads the fence
+_ACCEPTED = threading.local()  # `runs`: the owner of the lifespan that accepted the calling thread's Run now (run_now)
 
 
 def _owner(store):
     """The owner a launch from this thread goes to. A thread fenced to a run of the store (the scheduler's passes,
     backend/app.py) launches only into the lifespan that opened that run, or nowhere once it has gone, never into a
     later start's or onto a thread of its own. An unfenced caller gets the newest lifespan's, else None: outside any
-    lifespan (a test, a script) a run has a thread of its own."""
+    lifespan (a test, a script) a run has a thread of its own. Run now's request thread launches into the owner it was
+    accepted by, taken before its claim (or onto a thread of its own when it was accepted outside any lifespan)."""
+    accepted = getattr(_ACCEPTED, "runs", _ASK)
+    if accepted is not _ASK:
+        return accepted
     fence = store.thread_fence() if hasattr(store, "thread_fence") else None
     with _OWNERS_LOCK:
         owners = _OWNERS.get(store) or []
@@ -462,16 +486,17 @@ def _steps(store, auth, run_id, only, tally, stopping=None):
         key: steps[key]["cursor_at"] or H.shift(now, days=-WINDOW_BACK.days) for key in names if plan[key][0] == "run"
     }
     for key in names:
-        if stopping is not None and stopping():
+        status, reason = plan[key]
+        # One stop check per step: a step that runs has it in its start write (`_run_step`), after the claim read.
+        if status != "run" and stopping is not None and stopping():
             raise _Stopped
         if not _claimed(store, run_id):
             LOG.warning("maintenance run %s was recovered; its remaining steps do not start", run_id)
             return
-        status, reason = plan[key]
         if status != "run":
             _log(store, run_id, key, status, reason, now, tally)
             continue
-        _run_step(store, auth, run_id, key, steps[key], windows[key], now, cap, tally)
+        _run_step(store, auth, run_id, key, steps[key], windows[key], now, cap, tally, stopping)
 
 
 def _log(store, run_id, key, status, reason, now, tally):
@@ -541,10 +566,14 @@ def _move_cursor(c, key, window_end, ran_at):
     )
 
 
-def _run_step(store, auth, run_id, key, row, window_start, now, cap, tally):
+def _run_step(store, auth, run_id, key, row, window_start, now, cap, tally, stopping=None):
     row_id = H.new_id()
     window = {"window_start": window_start, "window_end": now}
     with store.transaction() as c:
+        # A step is admitted by this write (#6574). The stop is checked here, after every wait before it (the claim read,
+        # the write lock): a way out that began during them starts no step. One admitted before it drains.
+        if stopping is not None and stopping():
+            raise _Stopped
         c.execute(
             "INSERT INTO maintenance_run_steps(id,maintenance_run_id,step,status,reason,started_at,window_end,details) "
             "VALUES(?,?,?,'pending','',?,?,?)",
