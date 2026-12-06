@@ -200,13 +200,14 @@ def _wakes_of(c, scope_kind, scope_id):
     return out
 
 
-def add_wake_rules(c, scope_kind, scope_id, rows, via="wake rules"):
+def add_wake_rules(c, scope_kind, scope_id, rows, via="wake rules", actor=None):
     """In the caller's write, wake rules (dicts with the rules table's columns) join one scope's "What wakes"
     automation: the newest with room for them, else a new one. Returns the automation ids written. Raises Problem when
     a scope that is not one bot's has no person to own a new one."""
     from . import automations
 
     who, out = system_who(c), []
+    writer = actor or who.actor
     for part in range(0, len(rows), F.MAX_STEPS):
         chunk = rows[part : part + F.MAX_STEPS]
         need_enabled = any(r.get("enabled", 1) for r in chunk)
@@ -241,7 +242,7 @@ def add_wake_rules(c, scope_kind, scope_id, rows, via="wake rules"):
             taken.add(step["id"])
             steps.append(step)
         after = {**base, "steps": [*had, *steps]}
-        automations._save(c, who.actor, aid, automations._checked(c, after, wake_steps=False), before, via=via)
+        automations._save(c, writer, aid, automations._checked(c, after, wake_steps=False), before, via=via)
         out.append(aid)
     return out
 

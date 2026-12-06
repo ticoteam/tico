@@ -28,13 +28,11 @@ QUEUE_RECORD: dict[str, Any] = {
     "goal": "Requests that wait for room.",
     "prefix": "Q",
     "stages": [
-        {"name": "Ideas", "owner": ANA, "by_hand": True, "requests_move_on": True, "requirements": []},
-        # By hand, so the task that fills it is no task of the ladder's.
+        {"name": "Ideas", "owner": ANA, "by_hand": True, "requests_move_on": False, "requirements": []},
         {
             "name": "Next",
             "owner": "assignee",
             "by_hand": True,
-            "task_limit": 1,
             "requirements": [{"kind": "owner_done"}],
         },
     ],

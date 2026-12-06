@@ -1012,7 +1012,7 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
             "revision": 1,
             "ask": ask,
         }
-        RM.add_wake_rules(c, "bot", bot_id, [row], via="monitors_api")
+        RM.add_wake_rules(c, "bot", bot_id, [row], via="monitors_api", actor=who.actor)
         return {
             "id": rid,
             "name": str(fields.get("name") or rid),

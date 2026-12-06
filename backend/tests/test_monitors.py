@@ -1051,6 +1051,10 @@ def test_bot_wake_rule_crud_resolves_renamed_slug_and_stores_bot_id(api):
         assert raw_row is None
         assert len(adopted) == 1 and adopted[0]["scope_id"] == "bot-uuid-42"
         assert any(r.get("id") == created["id"] for r in RM.every_wake_rule(c))
+        ver = c.execute(
+            "SELECT actor FROM automation_versions WHERE automation_id LIKE 'auto_wakes_%' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert ver is not None and ver[0] == ANA
 
     r_list = api.get("/api/v2/monitors?on=bot:billing-helper", headers=headers("ana-test"))
     assert r_list.status_code == 200, r_list.text
@@ -1093,7 +1097,7 @@ def test_bot_wake_rule_edit_conflict_and_auto_wakes_crud(api):
         == 422
     )
 
-    # Create + missing-revision 422 + edit + stale-revision 409 on rules-table wake rule
+    # Create + missing-revision 422 + edit + stale-revision 409 on auto_wakes_* wake rule
     r_new = api.post(
         "/api/v2/monitors/bot:triage-bot",
         json={"name": "Escalate watch", "ask": "Is this urgent?", "event": "comment", "outcome": "wake"},
@@ -1127,6 +1131,53 @@ def test_bot_wake_rule_edit_conflict_and_auto_wakes_crud(api):
         ).status_code
         == 409
     )
+
+    # Legacy rules-table bot row: edit, stale 409, and removal still work cleanly
+    with api.app.state.store.transaction() as c:
+        now = H.now()
+        c.execute(
+            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
+            "position, note, created_by, created_at, updated_at, revision, ask) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "wr_legacy_api_1",
+                "bot",
+                "bot-wake-99",
+                "comment",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                50,
+                "Legacy row",
+                ANA,
+                now,
+                now,
+                1,
+                "Old ask?",
+            ),
+        )
+    r_leg_edit = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"monitor_id": "wr_legacy_api_1", "revision": 1, "ask": "Updated legacy ask?", "enabled": False},
+        headers=headers("ana-test"),
+    )
+    assert r_leg_edit.status_code == 200, r_leg_edit.text
+    assert r_leg_edit.json()["revision"] == 2 and r_leg_edit.json()["ask"] == "Updated legacy ask?"
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"monitor_id": "wr_legacy_api_1", "revision": 1, "ask": "Stale"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 409
+    )
+    r_leg_del = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"monitor_id": "wr_legacy_api_1", "revision": 2, "remove": True},
+        headers=headers("ana-test"),
+    )
+    assert r_leg_del.status_code == 200 and r_leg_del.json()["removed"] is True
 
     # Seed an auto_wakes_* automation wake rule and exercise edit, stale 409, and removal
     with api.app.state.store.transaction() as c:
@@ -1229,21 +1280,21 @@ def test_task_monitors_lists_stage_checks_participant_org_rules_and_floor(api):
     assert any(m["id"] == "req:req_chk_1" for m in groups.get("stage", []))
 
 
-def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit(store):
-    """20261206041000 migrates post-#6062 bot rules into auto_wakes_*, preserves tico-notice-* rows, drops
-    ask_ingest tables, and clears stages.task_limit."""
+def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit(store, monkeypatch):
+    """20261206041000 migrates bot rules (including slug-scoped rows) into auto_wakes_*, preserves tico-notice-* and
+    unresolvable/invalid rows safely via per-bot savepoints, drops ask_ingest tables, and clears stages.task_limit."""
     import importlib
 
     from backend import redesign_migration as RM
+    from backend.store import Problem
 
     mig = importlib.import_module("backend.migrations.20261206041000_rules_cleanup_and_wake_sync")
     with store.transaction() as c:
         X.bot(c, "bot-mig-1")
+        H.rename_bot(c, "bot-mig-1", "mig-helper")
+        X.bot(c, "bot-mig-bad")
         now = H.now()
-        c.execute(
-            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
-            "position, note, created_by, created_at, updated_at, revision, ask) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        for row_vals in (
             (
                 "wr_legacy_1",
                 "bot",
@@ -1261,11 +1312,57 @@ def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit
                 1,
                 "Is this urgent?",
             ),
-        )
-        c.execute(
-            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
-            "position, note, created_by, created_at, updated_at, revision, ask) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "wr_legacy_slug",
+                "bot",
+                "mig-helper",
+                "comment",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                101,
+                "Slug-scoped rule",
+                ANA,
+                now,
+                now,
+                1,
+                "Slug ask?",
+            ),
+            (
+                "wr_orphan_bot",
+                "bot",
+                "ghost-bot",
+                "comment",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                102,
+                "Ghost rule",
+                ANA,
+                now,
+                now,
+                1,
+                "Ghost?",
+            ),
+            (
+                "wr_bad_bot",
+                "bot",
+                "bot-mig-bad",
+                "comment",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                103,
+                "Odd rule",
+                ANA,
+                now,
+                now,
+                1,
+                "Odd?",
+            ),
             (
                 "tico-notice-keep",
                 "bot",
@@ -1283,16 +1380,35 @@ def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit
                 1,
                 "",
             ),
-        )
+        ):
+            c.execute(
+                "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
+                "position, note, created_by, created_at, updated_at, revision, ask) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row_vals,
+            )
         c.execute("CREATE TABLE IF NOT EXISTS ask_ingest_items (id TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS ask_ingest_settings (person TEXT)")
         c.execute("UPDATE stages SET task_limit = 5 WHERE id = (SELECT id FROM stages LIMIT 1)")
+
+        real_add = RM.add_wake_rules
+
+        def guarded_add(conn, kind, sid, rows, **kw):
+            if sid == "bot-mig-bad":
+                raise Problem("validation", "Simulated invalid legacy rule", 422)
+            return real_add(conn, kind, sid, rows, **kw)
+
+        monkeypatch.setattr(RM, "add_wake_rules", guarded_add)
         mig.up(c)
 
         assert c.execute("SELECT 1 FROM rules WHERE id='wr_legacy_1'").fetchone() is None
+        assert c.execute("SELECT 1 FROM rules WHERE id='wr_legacy_slug'").fetchone() is None
         assert c.execute("SELECT 1 FROM rules WHERE id='tico-notice-keep'").fetchone() is not None
-        moved = [r for r in RM.wake_rows(c) if r.get("id") == "wr_legacy_1"]
-        assert len(moved) == 1 and moved[0]["ask"] == "Is this urgent?"
+        assert c.execute("SELECT 1 FROM rules WHERE id='wr_orphan_bot'").fetchone() is not None
+        assert c.execute("SELECT 1 FROM rules WHERE id='wr_bad_bot'").fetchone() is not None
+        moved = {r["id"]: r for r in RM.wake_rows(c) if r.get("id") in ("wr_legacy_1", "wr_legacy_slug")}
+        assert moved["wr_legacy_1"]["ask"] == "Is this urgent?"
+        assert moved["wr_legacy_slug"]["scope_id"] == "bot-mig-1" and moved["wr_legacy_slug"]["ask"] == "Slug ask?"
         assert (
             c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ask_ingest_items'").fetchone() is None
         )
