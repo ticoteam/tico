@@ -1687,10 +1687,10 @@ NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
 # The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
 # threads split's modules (thread_record, thread_post, thread_create) were threads.py, whose direct tests (delivery
-# among them) a change to that code ran before the split.
+# among them) a change to that code ran before the split; inbox_threads ranks the sidebar's first group (threads.sidebar).
 QUEUE_HUB_INPUTS = {
     "backend/threads.py": (
-        "backend/thread_attention.py",
+        "backend/inbox_threads.py",
         "backend/thread_record.py",
         "backend/thread_post.py",
         "backend/thread_create.py",

@@ -2340,7 +2340,6 @@ DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
         'Needs-you inbox actions',
         (
             ('POST', r"needs-you/snooze"),
-            ('POST', r"needs-you/sort"),
             ('POST', r"needs-you/unsnooze"),
         ),
     ),

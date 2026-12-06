@@ -4,7 +4,8 @@ Three lanes:
 - Tasks: their Needs you (views.needs_shown: every ask, ❓, task to share, Paused cause, request, goal decision,
   Confirm card and notice, each wait its own item) and the writes held for their review (`org_rule_holds`, listed here
   alone). An ask is `ask:<visit>:<requirement>`, a hold `hold:<id>`, any other row its Needs-you id.
-- Threads: Catch up's roots, less held writes, and the open @mentions on task threads (backend/inbox_threads.py).
+- Threads: Catch up's roots, less held writes, and the open @mentions on task threads, a bot's as a person's
+  (backend/inbox_threads.py).
 - Mail: the unread INBOX threads of their own mailbox, read live as metadata and kept in memory for half an hour
   (channel_hooks.mail().inbox_mail). A Gmail that is not set up, refuses or is down is `mail_status`, never a failure.
 
@@ -78,17 +79,20 @@ def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]
 
 def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     """The writes held for the person, each with where it is reviewed (`href`): the thread it would land in when they
-    read it, else its task, else the company's rules, where holds are listed."""
-    from . import thread_attention, threads
+    read it, else its task, else the company's rules, where holds are listed. A hold has no thread here, so its author
+    is named only to someone who may see them (`teammate_access.Known`), or not at all."""
+    from . import org_rule_check, teammate_access, threads
 
     v = threads.viewer(auth, who)
+    holds = org_rule_check.held_messages(c, v, HOLDS_SHOWN)
+    known = teammate_access.Known(c, who, auth) if holds else None
     out = []
-    for h in thread_attention._holds(c, v, HOLDS_SHOWN):
+    for h in holds:
         row = c.execute("SELECT task_id FROM org_rule_holds WHERE id=?", (h["id"],)).fetchone()
-        place = thread_attention._held_thread(c, v, h["id"])
+        place = org_rule_check.held_thread(c, v, h["id"])
         task = row["task_id"] if row else None
         href = f"/threads/{place}" if place else f"/task/{task}" if task else "/company/rules"
-        out.append({**dict(h), "href": href})
+        out.append({**dict(h), "href": href, "author": known.name(h["author"], None) if known else None})
     return out
 
 
@@ -217,7 +221,8 @@ def build(
     if lane in ("all", "tasks"):
         cards += tasks_lane(c, auth, who, count_only=count_only)
     if lane in ("all", "threads"):
-        found, out.partial = inbox_threads.items(c, auth, who, marked)
+        pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
+        found, out.partial = inbox_threads.items(c, auth, who, marked, pins)
         cards += found
     if lane in ("all", "mail"):
         mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=refresh)

@@ -14,7 +14,7 @@ import type {
   Tag,
   TagDetail,
 } from '@/api/schema';
-import { invalidateOnScreen, keys, needsRowKey, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { refuseCachedRead } from '@/data/query-client';
 import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
@@ -963,13 +963,13 @@ export interface FlowItem {
   /** What its ask is about, when the server lets this person read it (Needs you `about`): a page ask's page title, a
       Finance OK's payee and amount. The row shows it in place of the task's title. */
   about?: string;
-  /** Each open ❓ an agent put to the person on the task, in Tico's order, whatever item the row stands for: its id as
+  /** Each open ❓ an agent put to the person on the task, in the server's order, whatever item the row stands for: its id as
       Needs you names it (`qmark:<id>`), its line, the lines after it (`detail`), up to three answers it offers and the
       agent that asks. The row's card answers the first. */
   questions?: FlowQuestion[];
   entity_id?: string;
   reason?: string;
-  /** Each Needs-you item on the task, in Tico's order: For you draws one row for each (forYouRows). A row read
+  /** Each Needs-you item on the task, in the server's order: For you draws one row for each (forYouRows). A row read
       before these were kept has none, and draws as one row. */
   entries?: FlowEntry[];
 }
@@ -1027,22 +1027,6 @@ export function useContactNames(pages: readonly (readonly Pick<FlowItem, 'entity
     refetchOnWindowFocus: true,
   })) });
   return new Map(reads.flatMap((read) => read.isSuccess ? Object.entries(read.data.names) : []));
-}
-
-export function flowTask(t: TaskItem): FlowItem {
-  return {
-    id: t.id,
-    number: t.number ?? null,
-    title: t.title,
-    pipeline_id: t.pipeline_id,
-    stage_id: t.stage_id,
-    owner_id: t.owner_id,
-    stuck: !!t.stuck,
-    since: t.stage_since ?? t.updated_at,
-    blocks: t.blocks,
-    entity_id: t.entity_id,
-    reason: t.turn?.line,
-  };
 }
 
 /** Mine's history is the person's tasks. All uses the same scope on each shelf as on its open list. */
@@ -1187,21 +1171,14 @@ export interface Flow {
   /** Each ❓ question or ask an agent put to the person that still waits, with the pipeline of its task when it is on
       one: the Agent bar opens for its page's owner on that page (a pipeline's on that pipeline's page). */
   asks?: { id: string; kind: 'question' | 'ask'; by: string; pipeline: string | null; href: string | null; task: string | null; wait: string }[];
-  /** Every row's id (a task row's task, a request's own), in Tico's order (backend/needs_order.py). */
+  /** Every row's id (a task row's task, a request's own), in the server's order. */
   order?: string[];
-  /** Tico is sorting the list: its top rows stay live and the rest wait for the new order. */
-  sorting?: boolean;
   /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
       nothing here, so the list is not read again for it (live/patch.ts). */
   version?: string | null;
-  /** While `sorting`: when its claim runs out (`useNeedsYouSort` stops showing it and reads the list again then). */
-  sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
   itemIds?: string[];
-  /** Every row's place in Tico's saved order (needsRowKey: a task's row once, `task:<id>`), which the page's ask to
-      sort names. */
-  rowIds?: string[];
-  /** The Confirm cards and spending holds that wait on the person (FlowTaskless), in Tico's order. */
+  /** The Confirm cards and spending holds that wait on the person (FlowTaskless), in the server's order. */
   taskless?: FlowTaskless[];
   /** For you's rows in the server's order, item by item (a task's second ask in its own place, not beside its first):
       each request's id and each item on a task (FlowItem `entries`). */
@@ -1209,40 +1186,6 @@ export interface Flow {
   /** When a snooze, Confirm card or notice in it next ends, on this page's clock (needsYouRead); null when none does. Not
       `wakeAt`: that key marks the count's read for needsYouWithout. */
   nextWake?: number | null;
-}
-
-/** The Needs you page's own ask for Tico to sort the list when it is due (`POST /api/v2/needs-you/sort` with the ids it
-    shows, backend/needs_order.py), once as the page opens and again when the set of what is on it changes. A sort it
-    starts is claimed before it answers, so the list read again then says `sorting`. Its own key, never under ['flow'],
-    so no other reader of the list and no refresh asks. */
-const needsYouSortQuery = (set: string) => queryOptions({
-  queryKey: ['needs-you-sort', set] as const,
-  queryFn: async ({ signal }) => {
-    const r = await operation('POST /api/v2/needs-you/sort', { body: { ids: set ? set.split(',') : [] } }, { signal });
-    if (r.sorting) void queryClient.invalidateQueries({ queryKey: flowQuery.queryKey });
-    return r;
-  },
-  staleTime: Infinity,
-  gcTime: 0,
-});
-
-/** Whether Tico is sorting the list: only while the list's newest read says so and its claim has not run out
-    (`sortingUntil`). One timer at that moment shows the list live again and reads it again: a sort whose server went
-    away ends there, with no `needs` event to say so, whether or not that read comes back. */
-export function useNeedsYouSort(flow: Flow | undefined): boolean {
-  const set = flow ? [...(flow.rowIds ?? flow.itemIds ?? flow.order ?? [])].sort().join(',') : '';
-  useQuery({ ...needsYouSortQuery(set), enabled: set.includes(',') }); // one item has one order: nothing to ask
-  const [over, end] = useState<string | null>(null);
-  const until = flow?.sorting ? flow.sortingUntil ?? null : null;
-  useEffect(() => {
-    if (!until) return;
-    const timer = setTimeout(() => {
-      end(until);
-      void queryClient.invalidateQueries({ queryKey: flowQuery.queryKey });
-    }, Math.max(0, Date.parse(until) - Date.now()));
-    return () => clearTimeout(timer);
-  }, [until]);
-  return !!until && over !== until;
 }
 
 /** A stage's list read by priority (`GET /api/v2/tasks?stage=<id>&sort=priority`, backend/stage_order.py): its key's
@@ -1341,7 +1284,7 @@ export const flowQuery = queryOptions({
   queryKey: ['flow'] as const,
   // The Flow loader still needs this result if the shell unsubscribes.
   queryFn: async (): Promise<Flow> => {
-    // One row a task, where its first item is in Tico's order; an ask that says what it is about (`about`) names the row.
+    // One row a task, where its first item is in the server's order; an ask that says what it is about (`about`) names the row.
     const seen = new Map<string, number>();
     const named = new Set<string>();
     const waits: Record<string, string[]> = {};
@@ -1352,7 +1295,7 @@ export const flowQuery = queryOptions({
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
-    const { items: needs, sorting, sortingUntil, nextWake, version } = await needsYouRead();
+    const { items: needs, nextWake, version } = await needsYouRead();
     for (const it of needs) {
       // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
       // the stage asks for, the task's owner, then who asked for the task, whichever is an agent
@@ -1406,7 +1349,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, version, itemIds: needs.map((it) => it.id), rowIds: [...new Set(needs.map(needsRowKey))], itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

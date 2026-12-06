@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import events as E
-from backend import task_privacy, thread_attention, threads, views
+from backend import task_privacy, threads, views
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.old_asks import old_ask
@@ -376,33 +376,28 @@ def test_search_keeps_to_a_private_task_and_a_restricted_message(acme, monkeypat
 
 # ----------------------------------------------------------------------------- Needs you and Catch up name no one hidden
 def test_a_mention_names_a_hidden_person_only_to_someone_in_the_thread_with_them(acme):
-    """Wave 1a-3: active coworkers are always visible (`see=True`), so mentions name them in both company threads and DMs."""
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so the Inbox's thread items name them in both
+    company threads and DMs."""
     api, _ = acme
     made = dm(api, "cara-test", "human:eve")
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
     thread = create_thread(api, "cara-test", audience="company")
     say(api, "cara-test", thread["id"], "@eve can you check the lease?", to="human:eve")
     say(api, "cara-test", made["id"], "@eve a word?", to="human:eve")
-    with api.app.state.store.read() as c:
-        listed = [
-            i for i in thread_attention.items(c, api.app.state.auth, who(api, "eve")) if i["kind"] == "thread_mention"
-        ]
-
-    item = next(i for i in listed if i["conversation_id"] == thread["id"])
-    assert item["first_line"] == "@eve can you check the lease?"
-    assert item["requester_id"] == "human:cara"
-    item = next(i for i in listed if i["conversation_id"] == made["id"])
-    assert item["requester_id"] == "human:cara"
+    listed = {i["thread_id"]: i for i in ok(call(api, "GET", "inbox?lane=threads", "eve-test"))["items"]}
+    assert listed[thread["id"]]["line"] == "@eve can you check the lease?"
+    assert listed[thread["id"]]["sender"] == "human:cara" and listed[made["id"]]["sender"] == "human:cara"
 
 
 def test_needs_you_names_a_held_writes_author_only_to_someone_who_may_see_them(acme, monkeypatch):
-    """Wave 1a-3: active coworkers are always visible (`see=True`), so held-write items name the active author."""
+    """Wave 1a-3: active coworkers are always visible (`see=True`), so the Inbox's held-write items name the active
+    author."""
+    from backend import org_rule_check
+
     api, _ = acme
     set_access(api, "humans/cara", token="cara-test", see=LEGAL, read=LEGAL, write=LEGAL)
     held = {"id": "hold-1", "author": "human:cara", "role": "reviewer", "created_at": "2026-11-01T00:00:00"}
-    monkeypatch.setattr(thread_attention, "_holds", lambda c, person: [held])
-    with api.app.state.store.read() as c:
-        eve_items = thread_attention.items(c, api.app.state.auth, who(api, "eve"))
-        fay_items = thread_attention.items(c, api.app.state.auth, who(api, "fay"))
-    assert [(i["requester_id"], i["from_person"]) for i in eve_items] == [("human:cara", "human:cara")]
-    assert [(i["requester_id"], i["from_person"]) for i in fay_items] == [("human:cara", "human:cara")]
+    monkeypatch.setattr(org_rule_check, "held_messages", lambda c, v, limit=None: [held])
+    for token in ("eve-test", "fay-test"):
+        items = ok(call(api, "GET", "inbox?lane=tasks", token))["items"]
+        assert [i["sender"] for i in items if i["item_ref"] == "hold:hold-1"] == ["human:cara"], token

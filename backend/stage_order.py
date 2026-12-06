@@ -10,17 +10,16 @@ most RANK_MAX tasks, reads whose turn each is. The list is read whole, never pag
 or repeat a row. The saved order is the person's own: a read for them by an agent, Agent Ops or their Assistant gets
 the quick rule alone (`person_of`), and the stage's events reach only the person themselves.
 
-The list asks for a sort (`POST /api/v2/stages/{id}/sort` with the task ids it shows, `start`) as Needs you does, with
-the machinery here, which Needs you's order (backend/needs_order.py) shares: `Orders`, the due rules, the claim, the one call within DEADLINE and the save:
-the person themselves only; due when the list has two tasks or more and the last sort is over FRESH_HOURS old or a task
-is new to the order, never within NEW_MINUTES of the row's last write. The worker reads the stage's open tasks again as
+The list asks for a sort (`POST /api/v2/stages/{id}/sort` with the task ids it shows, `start`), with the machinery
+here (`Orders`, the due rules, the claim, the one call within DEADLINE and the save): the person themselves only; due
+when the list has two tasks or more and the last sort is over FRESH_HOURS old or a task is new to the order, never within NEW_MINUTES of the row's last write. The worker reads the stage's open tasks again as
 the person may read them now and checks again that it is due. The model orders the first RANK_MAX tasks of the list as
 it is shown (the saved order, then the quick rule: for a stage never sorted, theirs, due soon, then the newest); the rest
 keep that order after them. A task new to the order that lands past those first RANK_MAX asks no call: the list is
 saved as shown, with it in place. The order, or on any failure the order shown, is saved with the claim cleared, and
 a `setup` change (area `stage_order`, `stage` its id) goes to that person alone, so their open lists of the stage read
-it again. No timer: a stage nobody opens by priority is never sorted. The model, its tier and its metering are Needs
-you's, under LABEL."""
+it again. No timer: a stage nobody opens by priority is never sorted. The model is the server's writer on the
+Gateway's Low tier, metered under LABEL."""
 
 import json
 import logging
@@ -81,7 +80,7 @@ SYSTEM = (
 class Orders:
     """Where one kind of list keeps each person's saved order, and so its sorts: `table`, one row per `keys` (the
     person's id first, then the list's own, as a stage's), the ids as JSON in `ids`.
-    Needs you's is needs_order.NEEDS; a stage's is ORDERS. The claim, the due rules, the one call and the save
+    A stage's is ORDERS. The claim, the due rules, the one call and the save
     are the same for each (`load`, `claim`, `ranked`, `finish`, `begin`)."""
 
     table: str
@@ -241,7 +240,7 @@ def person_of(who: Any) -> str | None:
 
 # Test seam: how the background work is started.
 def spawn(work: Callable[[], None]) -> None:
-    threading.Thread(target=work, name="needs-you-order", daemon=True).start()
+    threading.Thread(target=work, name="stage-order", daemon=True).start()
 
 
 def begin(
@@ -265,7 +264,7 @@ def begin(
 def blocking(c: Any, auth: Any, who: Any, tasks: dict[str, list[str]]) -> dict[str, int]:
     """{key: how many open tasks the person may read its tasks hold up}, for the keys (`tasks`: key -> its task ids)
     whose tasks hold any up. A task they may not read never counts (as task_reads._dependencies leaves it out), so its
-    state moves nothing they see. Needs you counts by item row, a stage by task, the Inbox by item ref."""
+    state moves nothing they see. A stage counts by task, the Inbox by item ref."""
     from .views import _readable_task_ids  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]
 
     found = task_depends.blocking(c, {t for held in tasks.values() for t in held})
@@ -474,7 +473,7 @@ router = api_routing.router()
         "runs in the background, `sorting` until `sorting_until`, and a `setup` event (area `stage_order`, `stage`) "
         "follows for you alone; `GET /api/v2/tasks?stage=<id>&sort=priority` reads the order. Only you, for your own "
         "list",
-        "NeedsYouSort",
+        "StageSort",
         responses={"404": error("not_found: no such stage")},
         idempotency="Not needed: a repeat finds the sort running or not due and starts nothing.",
     ),

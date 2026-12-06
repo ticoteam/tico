@@ -305,11 +305,10 @@ the count and any open Needs you lists at that deadline and at least every five 
 
 **Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
 then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
-you is one list in Tico's order, requests' cards and one card for each task that waits on you, with each of its waits
+you is one list, oldest first, requests' cards and one card for each task that waits on you, with each of its waits
 on it, each answered on its own. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row says
 its question, and the card under it holds the rest: its numbered lines, its answers and a reply box. Each row carries
-its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. Needs you on Tasks asks Tico to sort the list
-(`POST /api/v2/needs-you/sort`); the list beside a task never does. A row opens the task at its own address, with Needs
+its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. A row opens the task at its own address, with Needs
 you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
 (another approval, or a ❓ to you), the next task in that order opens, whatever its pipeline; after the last, Tasks
 again. Only a task opened from Needs you goes on like this: one opened from a board, a search or a link stays open

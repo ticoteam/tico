@@ -71,20 +71,20 @@ def test_unread_threads_reads_cores_sidebar_and_only_what_is_unread(api, monkeyp
 
 
 def test_a_sidebar_builds_thread_attention_once_for_both_cards_and_rechecks_on_the_next_read(api, monkeypatch):
-    from backend import thread_attention
-    from backend.tests.helpers.thread_attention import members_thread, say
+    from backend import inbox_threads
+    from backend.tests.helpers.thread_seed import members_thread, say
 
     tid = members_thread(api)
     mention = say(api, tid, "@ana please check.")
     say(api, tid, "Which lease?")  # a second message from Cara that names no one: unread for Ana, never needs-you
-    calls, build = [], thread_attention._items
+    calls, build = [], inbox_threads._attention
 
     def counted(c, viewer):
         calls.append(viewer.actor)
         return build(c, viewer)
 
     own_cards(api)
-    monkeypatch.setattr(thread_attention, "_items", counted)
+    monkeypatch.setattr(inbox_threads, "_attention", counted)
     cards = own_cards(api, data=True)
     assert calls == ["human:ana"]
     # An @ is not on Needs you (#4762); the sidebar's projection still sees the thread.

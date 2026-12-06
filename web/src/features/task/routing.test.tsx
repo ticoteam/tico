@@ -31,14 +31,14 @@ function at(href: string) {
 }
 
 describe('an old Flow link', () => {
-  it('/flow opens Tasks, where Needs you is on top; /flow?view=all opens All, keeping its view', async () => {
+  it('/flow opens Tasks, where For you is on top; /flow?view=all opens the Inbox, as an old Needs you view does', async () => {
     const router = at('/flow');
     await router.load();
     expect(router.state.location.pathname).toBe('/tasks');
     const all = at('/flow?view=all');
     await all.load();
-    expect(all.state.location.pathname).toBe('/needs-you');
-    expect(all.state.location.search).toEqual({ view: 'all' });
+    expect(all.state.location.pathname).toBe('/inbox');
+    expect(all.state.location.search).toEqual({});
   });
 });
 

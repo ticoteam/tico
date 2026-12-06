@@ -13,7 +13,7 @@ import pytest
 from backend import inbox_marks as M
 from backend import threads
 from backend.store import H
-from backend.tests.helpers.thread_attention import members_thread
+from backend.tests.helpers.thread_seed import members_thread
 
 MIGRATION = importlib.import_module("backend.migrations.20261205234103_inbox_marks")
 ASK_SNOOZES = """

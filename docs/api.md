@@ -112,9 +112,9 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 
 Internal developer tutorials: [Listening](listening.md#read-and-save) and [Needs you batches](needs-you-batches.md).
 
-`GET /api/v2/needs-you` is one list for the signed-in person, in Tico's order for them (its last saved sort, new items placed by a quick rule; `POST /api/v2/needs-you/sort` with the ids the Needs you page shows starts a background sort when it is due, with `sorting` and `sorting_until` while it runs): every ask with their name, every task they
-own, every Paused cause they can fix, and every agent's ❓ for them. An @ alone is not on it: it is in the threads
-sidebar's Needs attention. Each item has `kind` (`task`, `ask`, `paused`, `question`, `access`, `key`, `key_drop`), `id`, `line`, `since` and the brief `task`; an ask also has its requirement as `ask`. An access request, key card or key-drop proposal the caller may settle carries its card under its kind, answered at its own route (access requests' `grant` with `{"level": "read"}` for Read only, or `decline`; `credential-requests/{id}/save`; `tools-chat/proposals/{message_id}/grant`).
+`GET /api/v2/needs-you` is one list for the signed-in person, what waits longest first (the Inbox, `GET /api/v2/inbox`, ranks the same waits by their own rules): every ask with their name, every task they
+own, every Paused cause they can fix, and every agent's ❓ for them. An @ alone is not on it, a bot's or a person's: it
+is in the Inbox's Threads lane. Each item has `kind` (`task`, `ask`, `paused`, `question`, `access`, `key`, `key_drop`), `id`, `line`, `since` and the brief `task`; an ask also has its requirement as `ask`. An access request, key card or key-drop proposal the caller may settle carries its card under its kind, answered at its own route (access requests' `grant` with `{"level": "read"}` for Read only, or `decline`; `credential-requests/{id}/save`; `tools-chat/proposals/{message_id}/grant`).
 `count` is the length of the list, the one number on the Tasks badge (`count=1` returns only that). `version` changes
 whenever an item or its place does: `version=<the one held>` answers `unchanged`, and `ids=` sends only those items
 with their places (`positions`), to mend a held copy after a live `needs` event. `limit` and `cursor` page it.

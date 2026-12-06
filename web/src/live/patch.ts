@@ -585,8 +585,8 @@ function patchMessages(batch: MessageEvent[]): void {
 /** Whether Needs you's list as held (features/tasks flowQuery, under ['flow']) is the server's at `version`: the
     version covers every item and its place (backend/views_needs.py needs_marks), so its rows are the server's own. */
 function heldNeedsVersion(version: string | null | undefined): boolean {
-  const held = queryClient.getQueryData<{ version?: string | null; sorting?: boolean }>(['flow']);
-  return !!version && held?.version === version && !held.sorting;
+  const held = queryClient.getQueryData<{ version?: string | null }>(['flow']);
+  return !!version && held?.version === version;
 }
 
 // ---------------------------------------------------------------- agents' status lines

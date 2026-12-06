@@ -5,19 +5,23 @@ and each one shows up where the person already looks.
 
 ## Needs attention
 
-Threads that need the person are listed in the threads sidebar's Needs attention, not in
-[Needs you](tasks.md#needs-you), which holds only what is asked of them:
+Threads that need the person are listed first in the threads sidebar and in the Inbox's Threads lane, by one rule
+(`backend/inbox_threads.py`), not in [Needs you](tasks.md#needs-you), which holds only what is asked of them. A bot and
+a person are read alike:
 
 | Item | Listed when | Cleared when |
 |---|---|---|
-| **Mention** | A person @mentioned them (a bot's @ or reply only marks the thread unread: a bot that needs a person marks its message ❓) | They post in that thread after it, or it is deleted |
-| **Reply** | A person replied to a message of theirs | They post in that thread after it |
-| **Direct message** | A DM (a one-to-one or a migrated group DM) has a message past their read point that they may read and that is unread for them: from a person, addressed to them, or a bot's post in a group DM they are in | They read the DM |
+| **Mention** | A person or a bot @mentioned or asked them | They post in that thread after it, or it is deleted |
+| **Reply** | A person or a bot replied to a message of theirs | They post in that thread after it |
+| **Direct message** | A DM (a one-to-one or a migrated group DM) has a message past their read point that they may read and that is unread for them: from a person, addressed to them, or a bot's post in a group DM they are in. The Inbox lists a DM with one bot the same way; the sidebar counts that one on the bot's row in Team | They read the DM |
 | **Held** | A write held for review (org rules, `org_rule_holds`) that they review, their own held post, or one their bot posted for them (the person its bot reports up to) | The reviewer sends or keeps it; the person withdraws it (keeps it blocked) |
 | **Paused** | A thread's bot replies were held back by the loop guard (`TICO_THREAD_LOOP_GUARD`, 6 an hour by default) | Its held replies resume, when a person posts in the thread or the hour passes |
 
 Bot posts that name nobody are activity, not attention. A message addressed to a person without an @ is unread in its
-thread, not attention. A mention or a reply (`backend/open_mentions.py`) is listed in the sidebar, never in Needs you.
+thread, not attention. A mention or a reply is listed in the sidebar and the Inbox's Threads lane, never in Needs you:
+it is not a wait, so no task waits on it (a bot that needs a person asks, or marks its message ❓). The Inbox lists the
+threads that bots alone raised for at most five a bot and twenty in all, newest first; the rest stay unread in Threads
+and Catch up, and a thread the person pinned is always listed.
 On a task, its thread is listed in Threads with its Dot until they post there. A paused thread is listed once, to the
 people who can manage it.
 

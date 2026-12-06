@@ -450,7 +450,6 @@ MOVED += (
 
 # Core route modules N-S whose install closures became module routers (no-install-closure, wave 5).
 MOVED += (
-    "needs_order",
     "oidc",
     "org_routes",
     "org_rule_check",

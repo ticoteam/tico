@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsYouItem } from '@/api/schema';
-import { needsRowKey, needsWaits } from '@/data/needs';
+import { needsWaits } from '@/data/needs';
 import { forYouCount, forYouItems, forYouRows, rowKeyOf } from './needs';
 import type { FlowItem } from './queries';
 
@@ -34,13 +34,6 @@ describe('For you: one row per task', () => {
     expect(after.key).not.toBe(before.key);
     expect(rowKeyOf(after)).toBe(rowKeyOf(before));
     expect(rowKeyOf(before)).toBe('task:t1');
-  });
-
-  it("names every wait on one task by its task's row in Tico's order, and anything else by its own id", () => {
-    expect(needsRowKey({ id: 'v1:r1', kind: 'ask', task_id: 't1' })).toBe('task:t1');
-    expect(needsRowKey({ id: 'qmark:m1', kind: 'question', task_id: 't1' })).toBe('task:t1');
-    expect(needsRowKey({ id: 'qmark:m2', kind: 'question', task_id: null })).toBe('qmark:m2');
-    expect(needsRowKey({ id: 'access:a1', kind: 'access' })).toBe('access:a1');
   });
 
   it('lists each item on its own for the Agent bar', () => {

@@ -68,7 +68,7 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
 
 /** One row of For you: a request's card, or a task with every item that waits on the person there (`entries`, in
     order; `entry` the first, which places the row). `key` is that first item's own id; `id` is the row's place in
-    Tico's order (the request's id, the task's). */
+    the server's order (the request's id, the task's). */
 export type ForYouRow =
   | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined; entries?: undefined }
   | { key: string; id: string; task: FlowItem; entry: FlowEntry; entries: FlowEntry[]; request?: undefined };
@@ -81,7 +81,7 @@ export const rowKeyOf = (row: ForYouRow): string => (row.task ? `task:${row.task
 /** A task row read before its entries were kept stands for one item: the one its line names. */
 const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
 
-/** Needs you's rows in Tico's order (the server's `order`; requests first, then tasks, from a read that has none). */
+/** Needs you's rows in the server's order (`order`; requests first, then tasks, from a read that has none). */
 const latestOf = (flow: Pick<Flow, 'items' | 'requests' | 'order'>): string[] =>
   flow.order ?? [...(flow.requests ?? []), ...flow.items].map((it) => it.id);
 
@@ -302,7 +302,7 @@ export function settleRequestGone(id: string): void {
   queryClient.setQueryData(flowQuery.queryKey, (f: Flow | undefined) => {
     if (!f?.requests?.some((r) => r.id === id)) return f;
     const out = (ids: string[] | undefined) => ids?.filter((x) => x !== id);
-    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds), rowIds: out(f.rowIds) };
+    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds) };
   });
   settleNeedsYou();
 }

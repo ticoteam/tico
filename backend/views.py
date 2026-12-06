@@ -1839,7 +1839,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in a fixed order (what waits longest first), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -1861,8 +1861,7 @@ async def needs(
     `limit` (at most NEEDS_PAGE_MAX) sends a page, with `next` to pass as `cursor` for the one after it and `bots`,
     each bot's count over the whole list. A next page is cut from the build that gave the first while that build is
     held (backend/needs_cache.py, needs_cache.TTL); a cursor from an older version starts again from the top
-    (`restart`). The list is in Tico's order for the person (backend/needs_order.py); `sorting` says Tico sorts it
-    now, until `sorting_until`."""
+    (`restart`). The list is in needs_items' own order (views_needs.needs_shown); the Inbox ranks it for the person."""
     store = deps.store
     auth = deps.auth
     who = request.state.identity
@@ -1873,7 +1872,7 @@ async def needs(
 
 
 def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
-    from . import ask_snoozes, needs_order, visibility
+    from . import ask_snoozes, visibility
 
     held = needs_cache.of(app)
     viewer = needs_cache.viewer(who)
@@ -1910,9 +1909,8 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                 "snooze_refresh_in_ms": _refresh_in(needs_wake(snooze_end, items), at),
             }
         at = H.now()  # sampled before the list, as for the count
-        order = needs_order.saved(c, who)
         snooze_end = ask_snoozes.next_end(c, who)  # before the list: a snooze that ends while it is built still wakes
-        items = needs_shown(c, auth, who, order=order)
+        items = needs_shown(c, auth, who)
         current = needs_marks(items)[1]
         # When an ask this person snoozed comes back (backend/ask_snoozes.py), a Confirm card of theirs expires or a
         # notice clears: the page reads the list again then.
@@ -1920,7 +1918,6 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
         woken: dict[str, Any] = {
             "snoozed_until": until,
             "snooze_refresh_in_ms": _refresh_in(until, at),
-            **needs_order.state(order),
         }
     counts = {}  # the page counts, worked out by the first page, kept for the next ones
     held.keep(viewer, current, items, woken["snoozed_until"], began, counts, acl_epoch=began_epoch)

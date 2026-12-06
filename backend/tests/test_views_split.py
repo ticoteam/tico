@@ -277,12 +277,8 @@ def test_patched_live_part_limits_reach_live_parts(monkeypatch):
 
 
 def test_a_patched_needs_items_reaches_needs_shown(monkeypatch):
-    # Tests patch views.needs_items (test_needs_order, test_needs_lane, test_threads_perf): the moved needs_shown
-    # must call the patched one.
-    from backend import needs_order
-
+    # Tests patch views.needs_items (test_needs_lane, test_threads_perf): the moved needs_shown must call the patched one.
     items = [{"id": "a1", "kind": "ask"}]
-    monkeypatch.setattr(needs_order, "arrange", lambda c, auth, who, got, order: got)
     monkeypatch.setattr(views, "needs_items", lambda c, auth, who, task_view=None, **how: items)
     monkeypatch.setattr(views, "needs_lines", lambda c, auth, who, got: [dict(x, line="seen") for x in got])
     assert views.needs_shown(None, None, None) == [{"id": "a1", "kind": "ask", "line": "seen"}]

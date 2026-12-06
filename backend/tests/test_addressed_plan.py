@@ -1,4 +1,4 @@
-"""Needs you's open @s (backend/open_mentions.py, read by Needs attention too) plan from the person's deliveries whatever
+"""The Inbox's open @s on task threads (backend/inbox_threads.py, task_mentions) plan from the person's deliveries whatever
 sqlite_stat1 says. TIDY's stale stats (messages analysed when small) once put messages first: a scan of every message a call,
 which grew to minutes and queued every other request behind it (v0.5.56, Nov 3)."""
 
@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from backend import open_mentions
+from backend import inbox_threads
 from backend import threads
 from backend.auth import Identity
 from backend.config import Settings
@@ -47,7 +47,7 @@ def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(tmp_
     seen = []
     c.set_trace_callback(seen.append)
     try:
-        assert open_mentions.rows(c, "human:ana") == []
+        assert inbox_threads.task_mentions(c, "human:ana") == []
     finally:
         c.set_trace_callback(None)
     [sql] = [s for s in seen if "FROM message_deliveries d" in s]

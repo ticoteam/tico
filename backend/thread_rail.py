@@ -623,6 +623,7 @@ def _readable_rows(c, v, rows, seen):
     `seen` ({message id: readable}) holds the answers already given in this snapshot, to this reader: a message that
     another of `_flags`' reads found too is not checked again."""
     todo = list({r["id"]: r for r in rows if r["id"] not in seen}.values())
+    task_privacy.prime_rooms(c, {r["conversation_id"] for r in todo})  # each room's checks read together, not per room
     found, _ = T.read_threads(c, v, [r["conversation_id"] for r in todo])
     threads_ok = [
         r
@@ -644,13 +645,13 @@ def _bot_home(cv):
 
 def _flags(c, v, include_held=True, stats=None):
     """({root id: [message ids]}, {root ids}, {root id: count}): the roots that mention the reader, with their open
-    mentions' and asks' messages (Catch up's own rule, wider than Needs attention's open_mentions; ids only, the newest
+    mentions' and asks' messages (Catch up's own rule; ids only, the newest
     ATTENTION_SCAN); the roots of writes held for their review (none with `include_held` False: the Inbox lists a held
     write once, in its Tasks lane); and the bots' Homes with a reply or mention for them past their mark
     (`_home_replies`). Every message passes the thread and the per-message check; only one that can hide is read whole.
     A bot's reply in its own Home is not an open item: it counts while unread (`_home_replies`), so reading it clears
     it. `stats`, when given, gets `capped`: whether the mentions read reached ATTENTION_SCAN."""
-    from . import thread_attention
+    from . import org_rule_check
 
     me, seen = v.actor, {}
     rows = [
@@ -679,11 +680,11 @@ def _flags(c, v, include_held=True, stats=None):
     for root in _mentioned(c, v, seen):
         mentions.setdefault(root, [])
     held = set()
-    # Only a held native post or edit has a place in a thread (`_held_thread`), so only those are read: the reader's
+    # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
     # own candidates, through an index, the oldest ATTENTION_SCAN (org_rule_check.held_for).
-    holds = thread_attention._holds(c, v, ATTENTION_SCAN, ("threads", "threads_edit")) if include_held else []
+    holds = org_rule_check.held_messages(c, v, ATTENTION_SCAN, ("threads", "threads_edit")) if include_held else []
     for hold in holds:
-        place = thread_attention._held_thread(c, v, hold["id"])
+        place = org_rule_check.held_thread(c, v, hold["id"])
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])

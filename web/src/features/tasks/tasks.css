@@ -224,12 +224,10 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 :where(html:not([data-layout="cards"])) .flow-row.is-q .task{padding-block:var(--s-1h)}
 .flow-row.is-q .task .row-title{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 
-/* Mine: one list in Tico's order (NeedsYouPage.tsx); while Tico sorts it, the rows past the top few wait, dimmed */
+/* For you (ForYou.tsx): a relationship's name beside a row */
 .flow-contact{align-self:center;max-width:16ch;overflow:hidden;text-overflow:ellipsis}
-.flow-wait{opacity:.45}
 /* one task, several items that wait on the person: one card, a line for each, those after the first set in under it */
 .flow-wait-line+.flow-wait-line{margin-inline-start:var(--s-4);border-top:1px solid var(--line)}
-.flow-sorting{min-height:1lh;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 /* An ask with no task: its sheet over For you (AskSheet.tsx). Who asks and when on one line over the title; the
    sheet's grid spaces the body, so the card's own margins go */
 .ask-sheet-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;font-size:var(--t-sm);color:var(--muted)}
@@ -244,7 +242,7 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 /* and its answers share a line while they fit, each wrapping whole onto the next rather than squeezed into a column */
 :where(html[data-layout="cards"]) .flow-card .an-row .btn.askcard-choice{flex:1 0 auto}
 
-/* For you on Tasks: Mine's rows straight under the pills. On a phone Why here's ⓘ keeps a whole tap in the row's end
+/* For you on Tasks: its rows straight under the pills. On a phone Why here's ⓘ keeps a whole tap in the row's end
    slot, apart from the swipe; an ask's row keeps the same slot, so their ages line up. */
 .ny-list{display:contents}
 :where(html[data-layout="cards"]) .flow-row{grid-template-columns:minmax(0,1fr) minmax(var(--tap),auto)}

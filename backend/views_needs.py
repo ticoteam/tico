@@ -856,14 +856,11 @@ def needs_lines(c: Any, auth: Any, who: Any, items: Any) -> list[dict[str, Any]]
     return out
 
 
-def needs_shown(c: Any, auth: Any, who: Any, task_view: Any = None, order: Any = ..., **how: Any):
-    """needs_items as the reader is served them (needs_lines), in Tico's saved order for them (backend/needs_order.py,
-    `order` its saved row when the caller read it already): what every route and stream of Needs you gives."""
+def needs_shown(c: Any, auth: Any, who: Any, task_view: Any = None, **how: Any):
+    """needs_items as the reader is served them (needs_lines), in needs_items' own order (needs_key): what every route
+    and stream of Needs you gives. The Inbox ranks these by the person's rules (backend/inbox_cache.py)."""
     V = _V()
-    from . import needs_order
-
-    items = V.needs_lines(c, auth, who, V.needs_items(c, auth, who, task_view, **how))
-    return needs_order.arrange(c, auth, who, items, order)
+    return V.needs_lines(c, auth, who, V.needs_items(c, auth, who, task_view, **how))
 
 
 def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:

@@ -542,7 +542,7 @@ def test_an_activity_event_counts_every_unread_message_it_stands_for(api):
 
 def test_held_writes_are_read_from_the_readers_own_candidates_through_an_index(api):
     from backend import org_rule_check
-    from backend.tests.helpers.thread_attention import hold
+    from backend.tests.helpers.thread_seed import hold
 
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='finance'")
