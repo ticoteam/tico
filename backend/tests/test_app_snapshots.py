@@ -3,6 +3,7 @@ a Store a test builds on a new file starts from the migrated schema and initiali
 
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from backend.tests.app_snapshots import (
     migration_key,
     publish,
     restore,
+    snapshot_store,
     staging,
     standalone,
 )
@@ -215,3 +217,29 @@ def test_each_key_is_kept_once_and_a_later_copy_is_discarded(tmp_path):
     publish(kept, "k", second)
     publish(kept, "k", None)
     assert kept == {"k": first} and first.exists() and not second.exists()
+
+
+def test_a_start_whose_rows_name_its_directory_only_in_the_wal_is_not_kept(tmp_path):
+    """holds() reads the standalone copy: an immutable read of the live file would skip rows still in its -wal."""
+
+    class Started:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def initialize(self):
+            self.conn = sqlite3.connect(self.settings.db_path)  # left open, so nothing leaves the -wal
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA wal_autocheckpoint=0")
+            self.conn.execute("CREATE TABLE files(path TEXT)")
+            self.conn.execute("INSERT INTO files VALUES(?)", (str(self.settings.db_path.parent),))
+            self.conn.commit()
+
+    kept, folder = {}, tmp_path / "kept"
+    folder.mkdir()
+    store = snapshot_store(Started, kept, folder, pytest.MonkeyPatch(), None)(settings(tmp_path / "a"))
+    try:
+        store.initialize()
+        assert Path(str(store.settings.db_path) + "-wal").stat().st_size > 0
+        assert list(kept.values()) == [None] and list(folder.iterdir()) == []
+    finally:
+        store.conn.close()

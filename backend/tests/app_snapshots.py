@@ -206,11 +206,13 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
             result = super().initialize(*args, **kwargs)
             key, self._keep_as = self._keep_as, None
             if key is not None and not args and not kwargs:
+                # holds() reads the standalone copy, never the live file: an immutable read skips the live -wal.
                 path = Path(self.settings.db_path)
-                if holds(path, str(path.parent)):
-                    publish(kept, key, None)
-                else:
-                    publish(kept, key, snapshot(path, staging(folder, key[:16])))
+                copy = snapshot(path, staging(folder, key[:16]))
+                if holds(copy, str(path.parent)):
+                    copy.unlink()
+                    copy = None
+                publish(kept, key, copy)
             return result
 
     SnapshotStore.__name__ = SnapshotStore.__qualname__ = store_class.__name__
@@ -327,8 +329,7 @@ _MIGRATED = threading.RLock()
 
 def migrated_stores(store_class, kept, folder, monkeypatch):
     """Patch `store_class` (backend.store.Store) for one test so a new file starts from the migrated copy, both where a
-    file is first migrated: `migrate` (create_app, a first connection) and `initialize`. With `monkeypatch` None (a
-    process a test starts, `process_migrated_stores`) the patch stays for the process and the key reads no patches."""
+    file is first migrated: `migrate` (create_app, a first connection) and `initialize`."""
     from backend import sources
 
     migrate, initialize = store_class.migrate, store_class.initialize
@@ -345,16 +346,5 @@ def migrated_stores(store_class, kept, folder, monkeypatch):
         from_migrated(self.settings, kept, folder, monkeypatch, own)
         return initialize(self, *args, **kwargs)
 
-    patch = monkeypatch.setattr if monkeypatch is not None else setattr
-    patch(store_class, "migrate", migrate_from_copy)
-    patch(store_class, "initialize", initialize_from_copy)
-
-
-def process_migrated_stores(folder):
-    """For a process a test starts that builds many stores of its own (the screening eval): every new Store file starts
-    from one migrated copy kept in `folder`, as in the test worker. Nothing it reads is patched by a test."""
-    from backend.store import Store
-
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    migrated_stores(Store, {}, folder, None)
+    monkeypatch.setattr(store_class, "migrate", migrate_from_copy)
+    monkeypatch.setattr(store_class, "initialize", initialize_from_copy)
