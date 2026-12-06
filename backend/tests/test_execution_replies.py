@@ -1,10 +1,15 @@
 """Completion delivers new input answers without repeating this attempt's tool sends."""
 
 import json
+import ast
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from backend import threads
+from backend import execution, execution_complete, execution_held
+from backend.execution import Execution
 from backend.store import H, encode
 from backend.tests.helpers.api import setup_attempt, post, get, ready, claim, runner, assign, headers
 from backend import bot_settings as BS
@@ -353,3 +358,197 @@ def test_a_parent_the_attempt_cannot_reach_leaves_the_reply_in_its_thread(api, p
     with api.app.state.store.read() as c:
         timeline = threads.timeline(c, threads.actor_viewer(c, "human:ana"), root["id"])["messages"]
     assert not any(m.get("sub_thread") for m in timeline)
+
+
+def test_a_patch_of_execution_time_reaches_the_claim_freshness(monkeypatch):
+    # test_claim_refusals swaps execution.time to stand a new computer inside the freshness window.
+    monkeypatch.setitem(execution.CLAIMED_BUSY, "runner-x", (frozenset({"ops"}), ["ops|task:t-1"], 100.0))
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: 100.0 + execution.CLAIMED_FRESH / 2))
+    assert execution.claiming("runner-x")
+    assert execution.claimed_busy("runner-x") == (frozenset({"ops"}), frozenset({("ops", "task:t-1")}))
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: 100.0 + execution.CLAIMED_FRESH + 1))
+    assert not execution.claiming("runner-x")
+    assert execution.claimed_busy("runner-x") == (frozenset(), frozenset())
+
+
+def test_a_patch_of_execution_claimed_busy_reaches_the_readers(monkeypatch):
+    monkeypatch.setattr(execution, "CLAIMED_BUSY", {"runner-y": (frozenset({"cmo"}), [], 5.0)})
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: 5.0))
+    assert execution.claimed_busy("runner-y")[0] == frozenset({"cmo"})
+
+
+def test_a_patch_of_execution_reaches_a_caller_in_another_domain(monkeypatch):
+    # outage_only (limits) and only_a_notice (retry facts) read limit_errors through execution, not their own module.
+    monkeypatch.setattr(execution, "limit_errors", lambda c, attempt_id: ["<title>502 Bad Gateway</title>"])
+    monkeypatch.setattr(execution.gateway, "edge_outage", lambda error: "502" in error)
+    assert execution.outage_only(None, "a-1")
+    monkeypatch.setattr(execution, "limit_errors", lambda c, attempt_id: ["usage limit reached"])
+    assert not execution.outage_only(None, "a-1")
+
+
+def test_a_patch_of_execution_retry_facts_reaches_the_held_runs_module(monkeypatch):
+    # quiet_source_wait (held runs) reads retry_facts (retry facts) through execution at call time.
+    job = {"id": "j-1", "attempt_id": "a-2"}
+    preloads = {"started_counts": {"j-1": 2}, "attempt_times": {"a-2": {"started_at": "t0", "finished_at": "t1"}}}
+    monkeypatch.setattr(execution, "retry_facts", lambda c, job, started, finished: {"safe": True, "lease_lost": True})
+    assert execution_held.quiet_source_wait(None, job, **preloads)
+    monkeypatch.setattr(execution, "retry_facts", lambda c, job, started, finished: {"safe": False, "lease_lost": True})
+    assert not execution_held.quiet_source_wait(None, job, **preloads)
+
+
+def test_execution_pure_helpers_answer():
+    reply = "Done.\n\nnot pushed: a commit made this turn contains a secret"
+    assert execution.split_runner_notices(reply) == (
+        "Done.",
+        ["not pushed: a commit made this turn contains a secret"],
+    )
+    assert execution.split_runner_notices("Just a reply.") == ("Just a reply.", [])
+    assert execution.OUTSIDE_LABELS >= {"merge pull request", "send email", "make payment"}
+
+
+def test_a_patch_of_execution_reaches_the_machine_checks(monkeypatch):
+    # awake reads AWAKE_SETTLE and stamp_due CONTACT_EVERY through execution at call time.
+    since, now = "2026-11-30T10:00:00.000000Z", "2026-11-30T10:05:00.000000Z"
+    assert Execution.awake(since, now, "darwin")
+    monkeypatch.setattr(execution, "AWAKE_SETTLE", 600)
+    assert not Execution.awake(since, now, "darwin")
+    assert Execution.awake(since, now, "linux")
+    runner = {"awake_since": since, "last_seen_at": "2026-11-30T10:04:55.000000Z"}
+    machine = object.__new__(Execution)
+    assert not machine.stamp_due(runner, now)
+    monkeypatch.setattr(execution, "CONTACT_EVERY", 1)
+    assert machine.stamp_due(runner, now)
+
+
+def test_a_patch_of_the_class_and_of_execution_reaches_the_claim_upkeep(monkeypatch):
+    # maintain calls self.expire, which stays on Execution, with execution's CLAIM_MAINTENANCE.
+    calls = []
+    monkeypatch.setattr(Execution, "expire", lambda self, c, *, limit: calls.append((c, limit)))
+    monkeypatch.setattr(execution, "CLAIM_MAINTENANCE", 3)
+    object.__new__(Execution).maintain("conn")
+    assert calls == [("conn", 3)]
+
+
+def test_a_patch_of_execution_reaches_the_input_reply(monkeypatch):
+    # input_reply builds the runner's message list with execution's runner_wire and names the bot as execution's Identity.
+    class NoRows:
+        def execute(self, sql, args):
+            assert args == ("a-1",)
+            return SimpleNamespace(fetchall=lambda: [])
+
+    monkeypatch.setattr(execution, "runner_wire", SimpleNamespace(messages=lambda c, views, who: (views, who.actor)))
+    assert Execution.input_reply(NoRows(), {"id": "a-1", "bot_id": "acme-ops"}) == {
+        "attempt_id": "a-1",
+        "messages": ([], "bot:acme-ops"),
+    }
+
+
+def test_a_patch_of_execution_reaches_the_review_note(monkeypatch):
+    # The cut-off note reads the time from execution's H when the attempt has no finish time.
+    monkeypatch.setattr(execution, "H", SimpleNamespace(now=lambda: "2026-11-30T10:30:00.000000Z"))
+    facts = {"outside": ["merge pull request"], "ok_kinds": [], "consumed": False}
+    note = Execution._cut_off_note({"finished_at": None}, facts, by="Ada")
+    assert note.startswith("Your last turn was cut off at 10:30 UTC. Ada pressed Run now to run it again. ")
+    assert note.endswith("it recorded merge pull request: verify whether that already took effect first.")
+
+
+def test_a_deploy_drain_record_is_dropped_only_when_every_entry_is_stamped_before_the_cutoff():
+    # release_deploy_drains drops a deploy's drain record once every entry in it has an `at` older than
+    # DEPLOY_DRAIN_MAX, so a retry of that release drains afresh; an entry with no stamp, or a recent one, keeps it.
+    import sqlite3
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(
+        "CREATE TABLE bots(id TEXT, slug TEXT, state TEXT);"
+        "CREATE TABLE bot_control(bot TEXT, draining INTEGER);"
+        "CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT);"
+    )
+    now = execution.H.now()
+    old = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 60))
+    older = execution.H.shift(now, seconds=-(execution.DEPLOY_DRAIN_MAX + 3600))
+    records = {
+        "deployment-drain:all-old": [{"bot": "a", "at": older}, {"bot": "b", "at": old}, "not a record"],
+        "deployment-drain:one-unstamped": [{"bot": "a", "at": old}, {"bot": "b"}],
+        "deployment-drain:one-recent": [{"bot": "a", "at": old}, {"bot": "b", "at": now}],
+        "deployment-drain:empty": [],
+    }
+    for key, value in records.items():
+        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (key, json.dumps(value)))
+    assert Execution.release_deploy_drains(object.__new__(Execution), c) == []
+    left = {row["key"] for row in c.execute("SELECT key FROM registry_metadata")}
+    assert left == {"deployment-drain:one-unstamped", "deployment-drain:one-recent", "deployment-drain:empty"}
+
+
+def test_a_patch_of_execution_reaches_the_usage_pricing(monkeypatch):
+    # run_usage prices each part with execution's providers and asks execution's gateway_connection whether it ran on
+    # the Gateway, at call time, so a patch of either reaches the domain module.
+    priced = []
+
+    def estimate(model, prompt, cached, output, requests, *, cache_writes):
+        priced.append((model, prompt, cached, output, cache_writes))
+        return 0.25, True
+
+    monkeypatch.setattr(
+        execution,
+        "providers",
+        SimpleNamespace(MODEL_BY_ID={}, runtime_provider=lambda runtime: f"via-{runtime}", estimate=estimate),
+    )
+    monkeypatch.setattr(execution, "gateway_connection", SimpleNamespace(is_tico=lambda model: False))
+    part = SimpleNamespace(
+        segments=None,
+        model="m-1",
+        runtime="claude",
+        billing="subscription",
+        input_tokens=10,
+        cached_tokens=2,
+        cache_write_tokens=4,
+        cache_write_1h_tokens=None,
+        output_tokens=5,
+        requests=None,
+        harness=None,
+        effort=None,
+        profile_used=None,
+    )
+    usage = Execution.run_usage(object.__new__(Execution), None, {}, SimpleNamespace(usage=part))
+    assert priced == [("m-1", 14, 2, 5, (0, 4))]
+    assert (usage["provider"], usage["est_cost_usd"], usage["est_cost_low"]) == ("via-claude", 0.25, 1)
+    assert usage["billing"] == "subscription" and usage["prompt_tokens"] is None
+
+
+def test_a_patch_of_the_class_reaches_the_payer_return(monkeypatch):
+    # return_payer_claim hands a leased payer claim back through self.hand_back (still Execution's attribute), and
+    # expires a stopped one through self.expire, so a patch of the class reaches the domain module.
+    handed, expired = [], []
+    monkeypatch.setattr(Execution, "hand_back", lambda self, c, row, body, **kw: handed.append((row["id"], kw)))
+    monkeypatch.setattr(Execution, "expire", lambda self, c, **kw: expired.append(kw))
+
+    class Leased:
+        def execute(self, sql, args):
+            if sql.startswith("UPDATE holds"):  # the probes the claim took go back (FV-15)
+                return None
+            assert args == ("a-1", "runner-1") and "stop_requested_at IS NULL" in sql
+            return SimpleNamespace(fetchone=lambda: {"id": "a-1", "stop_requested_at": None, "job_id": "j-1"})
+
+    assert Execution.return_payer_claim(object.__new__(Execution), Leased(), "runner-1", "a-1") is True
+    assert handed == [("a-1", {"payer": True})] and expired == []
+
+
+def test_complete_imports_the_org_rule_check_only_when_the_run_has_one():
+    # complete() imports backend.org_rule_check (whose load registers its replay handlers) only under
+    # `if rule_check and not refused:`, so a run with no rule check never loads it.
+    fn = next(
+        n
+        for n in ast.walk(ast.parse(Path(execution_complete.__file__).read_text()))
+        if isinstance(n, ast.FunctionDef) and n.name == "complete"
+    )
+    guards = []
+
+    def visit(node, under):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ImportFrom) and any(a.name == "org_rule_check" for a in child.names):
+                guards.append(under)
+            visit(child, under + [ast.unparse(child.test)] if isinstance(child, ast.If) else under)
+
+    visit(fn, [])
+    assert guards and all(g and g[-1] == "rule_check and (not refused)" for g in guards), guards

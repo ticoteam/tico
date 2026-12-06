@@ -7,6 +7,8 @@ machine whose computer is behind this server's release is started once to update
 nothing changes. HQ is a fake client and the clock is a fake one."""
 
 import json
+import contextlib
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -4857,3 +4859,101 @@ def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path):
         assert CM.claim_status(c, "runner-none")[0] == ""
     finally:
         c.close()
+
+
+def test_a_manager_failure_is_logged_as_cloud_machines(caplog):
+    # The record itself, not `CM.log`'s name: a manager that built its own logger would log as cloud_machines_manager.
+    class Store:
+        def transaction(self):
+            raise RuntimeError("the database is gone")
+
+    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
+    with caplog.at_level("ERROR"):
+        manager.failed("builder", RuntimeError("a look failed"))
+    assert [(record.name, record.args) for record in caplog.records] == [("backend.cloud_machines", ("builder",))]
+
+
+def test_a_patch_of_cloud_machines_problems_reaches_the_problem_words(monkeypatch):
+    # PROBLEMS stays in cloud_machines.py (it names OFFLINE_RESTARTING at load); the views read it there.
+    assert CM.problem_words("stuck") == CM.PROBLEMS["stuck"]
+    monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "patched"})
+    assert CM.problem_words("stuck") == "patched"
+
+
+def test_a_patch_of_an_import_on_cloud_machines_reaches_the_manager(monkeypatch):
+    # burst_state reads compute_pool through cloud_machines, as it did when it was cloud_machines' own.
+    current = {"start_asked_at": None, "create_asked_at": None, "drain_started_at": None}
+    running = {"state": "running", "pending": None}
+    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: False))
+    assert CM.Manager.burst_state(None, current, running, 50, {}) == {"drain_started_at": 50}
+    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: True))
+    assert CM.Manager.burst_state(None, current, running, 50, {}) == {}
+    stopping = {"state": "running", "pending": "stop"}
+    assert CM.Manager.burst_state(None, current, stopping, 50, {}) == {"state": "stopping"}
+
+
+def test_a_patch_of_cloud_machines_now_reaches_the_health(monkeypatch):
+    # health asks for deletions older than DELETION_WARN by cloud_machines' clock; off a cloud company with none, it
+    # says nothing.
+    asked = []
+
+    def execute(sql, args=()):
+        asked.append(args)
+        return SimpleNamespace(fetchall=lambda: [])
+
+    monkeypatch.setattr(CM, "now", lambda: 1_000_000.0)
+    monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
+    assert CM.health(SimpleNamespace(execute=execute), skip=frozenset({"r-2", "r-1"})) is None
+    assert asked == [(1_000_000.0 - CM.DELETION_WARN, '["r-1", "r-2"]')]
+
+
+@pytest.mark.parametrize(
+    ("unplaced", "drain", "calls"),
+    [
+        (True, None, ["unplaced", "bind", "row"]),  # unplaced: bound at once, the row not read first
+        (False, {"move_drain": 1}, ["unplaced", "row", "bind", "row"]),  # a drain for a move is bound again
+        (False, None, ["unplaced", "row", "row"]),
+    ],
+)
+def test_a_bot_row_is_read_for_its_move_drain_only_when_unplaced_says_no(monkeypatch, unplaced, drain, calls):
+    # step's look at a bot's own row: unplaced() reads the machine itself, so the row is read again only as the
+    # fallback. The last read ends the look (no row).
+    seen = []
+    reads = iter([None] if unplaced else [drain, None])
+    monkeypatch.setattr(CM, "burst_key", lambda key: False)
+    monkeypatch.setattr(CM, "unplaced", lambda c, key: seen.append("unplaced") or unplaced)
+    monkeypatch.setattr(CM, "bind", lambda c, execution, key: seen.append("bind"))
+    monkeypatch.setattr(CM, "row", lambda c, key: seen.append("row") or next(reads))
+
+    class Store:
+        def read(self):
+            return contextlib.nullcontext(None)
+
+        transaction = read
+
+    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
+    assert manager.step(None, "builder", 100.0) is None
+    assert seen == calls
+
+
+def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
+    # A views-only change selects this file, not test_cloud_machines.py: the overdue-deletion summary runs here too.
+    old = [
+        {"machine_id": "m-1", "bot": CM.SHARED, "slug": None, "total": 2},
+        {"machine_id": "m-2", "bot": "b-1", "slug": "ada", "total": 2},
+    ]
+
+    class Rows(list):
+        def fetchall(self):
+            return list(self)
+
+    def execute(sql, args=()):
+        return Rows(old if "cloud_machine_deletions" in sql else [])
+
+    monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
+    monkeypatch.setattr(CM, "homes", lambda c: {})
+    monkeypatch.setattr(CM, "rows", lambda c: {})
+    found = CM.health(SimpleNamespace(execute=execute))
+    assert found is not None and found["status"] == "warn"
+    assert re.findall(r"\bm-\d\b", found["summary"]) == ["m-1", "m-2"]
+    assert found["summary"].startswith("2 ")

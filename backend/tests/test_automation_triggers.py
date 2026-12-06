@@ -2,12 +2,14 @@
 webhook, listening and a schedule (DST-safe), with trigger filters, batch times, and the chain guard."""
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import time_machine
 
 from backend import automations
+from backend import automation_triggers
 from backend import hubdb as H
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.automation_turns import finish
@@ -447,3 +449,47 @@ def test_an_automation_has_ten_runs_in_flight_and_the_rest_wait_queued(api):
         )
     assert hub.claim() is not None  # waiting for a batch time holds no place
     assert hub.claim() is None
+
+
+def test_a_failed_trigger_warns_on_the_automations_logger(monkeypatch, caplog):
+    # fire never raises into the trigger's write: it logs and answers no runs. Alerts read `backend.automations`.
+    def broken(c):
+        raise RuntimeError("chain lookup failed")
+
+    monkeypatch.setattr(automations, "_turn_chain", broken)
+    with caplog.at_level(logging.WARNING):
+        assert automations.fire(None, "event", {}, "e:1", lambda t: True) == []
+    failed = [r for r in caplog.records if r.getMessage() == "automation trigger event failed"]
+    assert [r.name for r in failed] == ["backend.automations"]
+
+
+def test_a_patch_of_automations_fire_reaches_the_webhook_trigger(monkeypatch):
+    calls = []
+    monkeypatch.setattr(automations, "fire", lambda c, kind, payload, ref, match, **kw: calls.append((kind, ref)) or [])
+    assert automations.on_webhook(None, "tr-1", "Deploys", "json", "d-1", {"ok": True}, "") == []
+    assert calls == [("webhook", "webhook:tr-1:d-1")]
+
+
+def test_a_patch_of_automations_h_reaches_a_trigger_check(monkeypatch):
+    monkeypatch.setattr(automations, "flow_of", lambda row: {"owner": "bot:ops"})
+    monkeypatch.setattr(automations, "H", SimpleNamespace(bot=lambda c, slug: {"state": "paused"}))
+    assert automation_triggers._bot_away(None, {}) == "its bot is paused"
+    monkeypatch.setattr(automations, "H", SimpleNamespace(bot=lambda c, slug: {"state": "active"}))
+    assert automation_triggers._bot_away(None, {}) is None
+
+
+def test_a_patch_of_a_constant_on_automations_reaches_its_own_module(monkeypatch):
+    # Moved code reads even its own module's names through automations.
+    assert automations._mail_category(["INBOX", "CATEGORY_SOCIAL"]) == "social"
+    monkeypatch.setattr(automations, "MAIL_CATEGORIES", {"CATEGORY_SOCIAL": "people"})
+    assert automations._mail_category(["INBOX", "CATEGORY_SOCIAL"]) == "people"
+
+
+def test_automations_pure_helpers_answer():
+    assert automations._entries({"type": "action", "outputs": {"ok": True}}) == [{"ok": True}]
+    assert automations._entries({"type": "filter", "outputs": {"actions": [{"ok": 1}, "x"]}}) == [{"ok": 1}]
+    assert automations._calendar_invite([{"type": "text/calendar"}])
+    assert automations._calendar_invite([{"name": "Invite.ICS"}])
+    assert automations._calendar_invite(["x.ics"])  # a bare name is read as the name alone
+    assert not automations._calendar_invite([{"name": "notes.txt"}, "notes.txt"])
+    assert automations._key("person:ana") == "p:ana"
