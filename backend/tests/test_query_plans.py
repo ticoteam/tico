@@ -15,11 +15,12 @@ from backend import agent_subscriptions as paid_by
 from backend import automations, bot_stops, claim_loads, company_pause, credentials, events, execution
 from backend import execution_claims, file_library, holds, inbox_threads, login_holds, model_subscriptions
 from backend import run_diagnostics, run_failures, task_quarantine, task_reads, threads
+from backend import hubdb as H
 from backend import task_requirements as R
 from backend.auth import Identity
 from backend.config import Settings
 from backend.credentials import Vault
-from backend.store import EVENT_TIER_SQL, H, Store
+from backend.store import EVENT_TIER_SQL, Store
 from backend.tests.helpers.migrations import boot
 from scripts.benchmark_model_keys import NOW, seed, seed_agent_payers
 

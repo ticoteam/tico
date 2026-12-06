@@ -17,8 +17,13 @@ else:
     import pr_checks as checks
 
 
-# Paths a later rename moved, as (old, new) text in a recorded path (#4863: the agent's new name).
-RENAMES = (("templates/catalog/botops/", "templates/catalog/agent-ops/"), ("botops", "agent_ops"))
+# Paths a later rename moved, as (old, new) text in a recorded path (#4863: the agent's new name; a folded test suite
+# replays as edits to the suite it joined).
+RENAMES = (
+    ("templates/catalog/botops/", "templates/catalog/agent-ops/"),
+    ("botops", "agent_ops"),
+    ("backend/tests/test_finance_tab_gaps.py", "backend/tests/test_finance_tab.py"),
+)
 
 
 class Replay:
