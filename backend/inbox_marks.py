@@ -34,6 +34,10 @@ key proposal, a goal's decision and a Confirm card (TASKLESS). It holds only whi
 card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so Unsnooze brings
 nothing of it back. A pin on the same row stays when the snooze ends.
 
+A person's Assistant thread beside Main snoozes the same way from their thread list
+(`POST /api/v2/assistant/threads/{thread_id}/snooze`): the item `thread:<root>`, held at the thread's version, so it is
+back at its time or at the next message in it, the Assistant's, a teammate's or their own (thread_rail.SNOOZED).
+
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
 never does.

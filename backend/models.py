@@ -1720,6 +1720,14 @@ class AssistantThreadNew(Contract):
     title: Annotated[str, Field(max_length=200)] = ""
 
 
+class AssistantThreadSnooze(Contract):
+    """Snooze one of the caller's Assistant threads (POST /api/v2/assistant/threads/{thread_id}/snooze)."""
+
+    # An ISO-8601 date-time (or a date: the start of that day in the team's zone), to come, at most a year on; null
+    # brings the thread back now.
+    until: Annotated[str | None, Field(min_length=10, max_length=40)] = None
+
+
 class MakePage(Contract):
     text: Annotated[str, Field(min_length=1, max_length=8000)]
 

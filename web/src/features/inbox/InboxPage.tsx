@@ -7,6 +7,7 @@ import { Count } from '@/kit/Count';
 import { IconButton } from '@/kit/IconButton';
 import { Segmented } from '@/kit/Segmented';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { snoozeTimes } from '@/lib';
 import { motionLevel } from '@/motion';
 import { usePref } from '@/prefs';
 import { setInboxAsker } from './asker';
@@ -18,7 +19,7 @@ import { InboxList } from './InboxList';
 import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
-import { leftCount, markRead, pendingKey, snooze, snoozeTimes, visible, type Pending, type Triage } from './triage';
+import { leftCount, markRead, pendingKey, snooze, visible, type Pending, type Triage } from './triage';
 import './inbox.css';
 
 type Mode = 'deck' | 'list';

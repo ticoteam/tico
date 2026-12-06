@@ -69,6 +69,11 @@ SCHEMAS.update(
                     "type": "boolean",
                     "description": "Only on an Assistant thread: whether it is the owner's Main, which is never archived",
                 },
+                "snoozed_until": {
+                    "type": ["string", "null"],
+                    "description": "Only in GET /api/v2/assistant/threads: when the caller's snooze of the thread ends, "
+                    "or null",
+                },
             },
             required=["id", "title", "audience", "root_id", "last_seq", "last_unread_seq", "pinned_for_everyone"],
         ),

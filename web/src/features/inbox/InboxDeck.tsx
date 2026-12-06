@@ -4,9 +4,10 @@ import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
+import { snoozeTimes } from '@/lib';
 import { InboxCard } from './InboxCard';
 import type { InboxItem } from './queries';
-import { answerLabel, markRead, nativeHref, snooze, snoozeTimes, type Triage } from './triage';
+import { answerLabel, markRead, nativeHref, snooze, type Triage } from './triage';
 
 /** How many cards' edges show under the one on top. */
 const EDGES = 2;

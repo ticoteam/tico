@@ -4,19 +4,21 @@ import { useEffect, useEffectEvent, useRef, useState, type DragEvent, type React
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
+import { fmtWhen } from '@/lib';
 import { motionLevel } from '@/motion';
 import { openSearch } from '@/search';
 import { Dot } from '@/tico/dot';
-import { archive, restore, useBusy } from './act';
+import { archive, restore, unsnooze, useBusy } from './act';
 import { dockRows, dragRows, iconOf, moveId, NEW, type AsstThread, type IconPicks, type Open } from './model';
-import { asstArchivedQuery } from './queries';
+import { asstArchivedQuery, asstSnoozedQuery } from './queries';
 import { useDockOrder, useIconPicks } from './state';
 import { ThreadMenu } from './ThreadMenu';
 import { ThreadTile } from './ThreadTile';
 import './threads.css';
 
 /* The desktop's dock of threads, the desk's first column (tico-chat-first-t1.html): Inbox with what waits on you, Main,
-   Search, then the person's threads as small tiles with the start of their names, New thread, and Archived at the foot.
+   Search, then the person's threads as small tiles with the start of their names, New thread, and Snoozed (while any
+   is) and Archived at the foot.
    The pointer near it swells the tiles under it and shows their names (`useSwell`); the keys' focus shows a row's name
    too. Drag a tile to move it; × or ⌘⇧S archives (the open one, for the keys), a toast's Undo brings it back.
    While a page or a teammate's chat stands in Tico's place (`parked`), the thread shown there keeps a grey ring;
@@ -29,6 +31,8 @@ export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox
   const [picks] = useIconPicks();
   const [drag, setDrag] = useState<{ id: string; before: string | null } | null>(null);
   const [archivedUp, setArchivedUp] = useState(false);
+  const [snoozedUp, setSnoozedUp] = useState(false);
+  const snoozed = useQuery(asstSnoozedQuery).data ?? [];
   const inbox = useQuery({ ...inboxCountQuery, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) }).data;
   const base = dockRows(list, order);
   const ids = base.map((t) => t.id);
@@ -64,7 +68,8 @@ export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox
     setDrag(null);
   };
 
-  /* Inbox, Main and Search stay at the top, and New thread and Archived at the foot: only the threads between scroll. */
+  /* Inbox, Main and Search stay at the top, and New thread, Snoozed and Archived at the foot: only the threads between
+     scroll. */
   return (
     <nav ref={ref} className="th-dock" aria-label="Threads">
       <Row cls="is-inbox" label="Inbox" on={inInbox} icon={<Icon name="inbox" />} count={inbox} onClick={onInbox ?? (() => void navigate({ to: '/inbox' }))} />
@@ -95,6 +100,28 @@ export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox
       </div>
       <Row cls="is-add" label="New thread" on={!inInbox && shown === NEW} parked={parked} icon={<Icon name="plus" />} onClick={() => onOpen(NEW)} />
       <span className="grow" />
+      {snoozed.length > 0 && (
+        <div className="th-row is-snoozed">
+          <Menu
+            open={snoozedUp}
+            onOpenChange={setSnoozedUp}
+            side="right"
+            align="end"
+            trigger={
+              <button type="button" className="th-go" aria-label="Snoozed">
+                <span className="th-ic">
+                  <Icon name="clock" />
+                </span>
+                <Label text="Snoozed" />
+              </button>
+            }
+          >
+            {snoozed.map((t) => (
+              <SnoozedItem key={t.id} t={t} picks={picks} onBack={() => setSnoozedUp(false)} />
+            ))}
+          </Menu>
+        </div>
+      )}
       <div className="th-row is-archived">
         <Menu
           open={archivedUp}
@@ -142,6 +169,16 @@ function ArchivedItem({ t, picks, onBack }: { t: AsstThread; picks: IconPicks; o
     if (await restore(t)) onBack();
   };
   return <MenuItem label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} keepOpen disabled={busy} onSelect={() => void back()} />;
+}
+
+/** A snoozed thread, with when it comes back. Picked, it is back now: it stays, busy, till the server has, then the
+    menu closes on the thread opened. */
+function SnoozedItem({ t, picks, onBack }: { t: AsstThread; picks: IconPicks; onBack: () => void }) {
+  const busy = useBusy(t.id);
+  const back = async () => {
+    if (await unsnooze(t)) onBack();
+  };
+  return <MenuItem label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} meta={t.snoozed_until ? fmtWhen(t.snoozed_until) : undefined} keepOpen disabled={busy} onSelect={() => void back()} />;
 }
 
 /** A row's name: its first letters, fading, and over them the whole name, shown as the pointer comes near (the swell)

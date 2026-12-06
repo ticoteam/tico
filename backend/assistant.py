@@ -2143,19 +2143,24 @@ def assistant_info(request: Request, deps: Injected):
     **api_v2(
         "Assistant",
         "listAssistantThreads",
-        "The caller's own Assistant threads, open or `archived`, newest activity first, in pages: each a thread view, `main` true on Main (the default thread, which is never archived). Open, rename and archive one with the Threads routes; post in one with `thread` on POST /api/v2/assistant/messages",
+        "The caller's own Assistant threads, open or `archived`, newest activity first, in pages: each a thread view, `main` true on Main (the default thread, which is never archived or snoozed), `snoozed_until` while the caller's snooze of it holds. An open snoozed thread is listed only with `snoozed`, until its time or the next message in it. Open, rename and archive one with the Threads routes; snooze one with POST /api/v2/assistant/threads/{thread_id}/snooze; post in one with `thread` on POST /api/v2/assistant/messages",
         "AssistantThreads",
     ),
 )
 def assistant_threads(
-    request: Request, deps: Injected, archived: bool = False, cursor: str | None = None, limit: int | None = None
+    request: Request,
+    deps: Injected,
+    archived: bool = False,
+    snoozed: bool = False,
+    cursor: str | None = None,
+    limit: int | None = None,
 ):
     from . import thread_rail, threads
 
     who = _own(request, _settings(request))
     with deps.store.read_transaction() as c:
         return thread_rail.assistant_threads(
-            c, threads.viewer(deps.auth, who), archived=archived, cursor=cursor, limit=limit
+            c, threads.viewer(deps.auth, who), archived=archived, snoozed=snoozed, cursor=cursor, limit=limit
         )
 
 
@@ -2179,6 +2184,40 @@ def assistant_thread_new(request: Request, body: M.AssistantThreadNew, deps: Inj
         chat_room(c, settings, who)  # Main stays the oldest: a new thread never takes its place
         room = open_room(c, who.actor, bot, subject=body.title.strip())
         return threads.get(c, threads.viewer(deps.auth, who), room["id"])
+
+    return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/assistant/threads/{thread_id}/snooze",
+    **api_v2(
+        "Assistant",
+        "snoozeAssistantThread",
+        "Snooze one of the caller's own Assistant threads beside Main until `until` (a date-time to come, at most a year on), or bring it back now with `until` null. It leaves their open list for the snoozed one (GET /api/v2/assistant/threads with `snoozed`) and is back at that time, or at the next message in it, whoever writes it. It is their Inbox's snooze of the thread. Main is never snoozed (409 `main_thread`)",
+        "AssistantThreadSnoozed",
+    ),
+)
+def assistant_thread_snooze(request: Request, thread_id: str, body: M.AssistantThreadSnooze, deps: Injected):
+    from . import inbox_marks, inbox_threads
+
+    settings = _settings(request)
+    who = _own(request, settings)
+    until = inbox_marks.until_of(body.until) if body.until is not None else None  # a bad date before anything is read
+
+    def work(c):
+        room = thread_room(c, settings, who, thread_id, create=False)
+        if room is None or room.get("parent_id"):
+            raise Problem("forbidden", "Use one of your own Assistant threads", 403)
+        if rooms.main_assistant_id(c, who.actor) == room["id"]:
+            raise Problem("main_thread", "Main can't be snoozed", 409)
+        ref = "thread:" + room["id"]
+        if until is None:
+            inbox_marks.unmark(c, who.actor, ref)
+        else:
+            version = inbox_threads.versions(c, [room["id"]])[room["id"]]
+            inbox_marks.mark(c, who.actor, ref, inbox_marks.by_of(who), until, version)
+        inbox_marks.collect(c, who.actor)
+        return {"id": room["id"], "snoozed_until": until}
 
     return deps.mutate(request, body, work)
 

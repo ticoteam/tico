@@ -73,6 +73,7 @@ SCHEMAS.update(
         "AssistantThreads": obj(
             {"threads": items(ref("ThreadView")), "next_cursor": "n"}, required=["threads", "next_cursor"]
         ),
+        "AssistantThreadSnoozed": obj({"id": "s", "snoozed_until": "n"}),
         "AssistantActionResult": obj(
             {
                 "action": {

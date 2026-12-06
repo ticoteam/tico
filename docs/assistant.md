@@ -14,7 +14,10 @@ It works on a phone too.
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
 turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
-Main is never archived, and writing in an archived one brings it back. `thread` on `GET /api/v2/assistant` and
+Main is never archived, and writing in an archived one brings it back. Snooze one till a time
+(`POST /api/v2/assistant/threads/<id>/snooze`, `until` null to bring it back; `?snoozed=1` lists them): it is your
+Inbox's snooze of the thread, so it is back at that time or at the next message in it, the Assistant's or yours. Main
+is never snoozed. `thread` on `GET /api/v2/assistant` and
 `POST /api/v2/assistant/messages` names one; without it they use Main. Only Main shows in the menu; the others are the
 Assistant's own.
 

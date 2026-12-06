@@ -2,8 +2,9 @@ import { useState, type ReactElement } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
-import { ContextMenu, Menu, MenuItem, MenuRule } from '@/kit/Menu';
-import { archive } from './act';
+import { ContextMenu, Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { snoozeTimes } from '@/lib';
+import { archive, snooze } from './act';
 import { GLYPHS, type Glyph } from './glyphs';
 import { iconOf, type AsstThread } from './model';
 import { renameThread } from './queries';
@@ -16,8 +17,8 @@ import WORDS from './words.json';
 const HUE_OF = new Map((WORDS as { icon: string; hue: number }[]).map((r) => [r.icon, r.hue]));
 
 /** A thread's menu on a right click or a long press (a dock row, the head's title), or with `click` on a press of
-    `children` (a button: the head's title on a computer, so the keys reach it too): Rename, Change icon, Archive. Main
-    has none: it keeps its name and is never archived. */
+    `children` (a button: the head's title on a computer, so the keys reach it too): Rename, Change icon, Snooze (the
+    Inbox's times), Archive. Main has none: it keeps its name and is never snoozed or archived. */
 export function ThreadMenu({ t, click = false, children }: { t: AsstThread | undefined; click?: boolean; children: ReactElement }) {
   const [dialog, setDialog] = useState<'rename' | 'icon' | null>(null);
   if (!t || t.main) return children;
@@ -26,6 +27,12 @@ export function ThreadMenu({ t, click = false, children }: { t: AsstThread | und
     <>
       <MenuItem label="Rename" icon="edit" onSelect={() => setDialog('rename')} />
       <MenuItem label="Change icon" icon="smile" onSelect={() => setDialog('icon')} />
+      <MenuSub label="Snooze" icon="clock">
+        {/* each time is read as it is picked: a menu drawn hours ago still means three hours from now */}
+        {snoozeTimes().map((s, i) => (
+          <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, snoozeTimes()[i]!.until)} />
+        ))}
+      </MenuSub>
       <MenuRule />
       <MenuItem label="Archive" icon="archive" onSelect={() => void archive(t)} />
     </>

@@ -15,6 +15,8 @@ export interface AsstThread {
   created_at?: string;
   last_message_at?: string | null;
   archived_at?: string | null;
+  /** While the person's snooze of it holds: when it ends. */
+  snoozed_until?: string | null;
   me?: { unread?: number };
 }
 

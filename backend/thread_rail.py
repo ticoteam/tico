@@ -587,29 +587,43 @@ def archived(c, v, *, cursor=None, limit=None):
     }
 
 
-def assistant_threads(c, v, *, archived=False, cursor=None, limit=None):
+def assistant_threads(c, v, *, archived=False, snoozed=False, cursor=None, limit=None):
     """The reader's own Assistant threads (rooms.ASSISTANT_ROOM), open or `archived`, newest activity first, in pages:
-    each row the thread view as a list shows it. A deleted or closed one is not listed. Main (rooms.main_assistant_room)
-    is never archived."""
+    each row the thread view as a list shows it, with `snoozed_until`. A deleted or closed one is not listed. Main
+    (rooms.main_assistant_room) is never archived or snoozed.
+
+    An open thread the reader snoozed (`SNOOZED`) leaves the open list for `snoozed`, until its time or the next message
+    in it, whoever writes it; the archived list shows every archived thread, snoozed or not."""
     from . import rooms
 
     v = _viewer(v)
     limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
     after = _decode(cursor, 2)
-    cond, at = "", {}
+    where = []
+    at = {}
     if after:
         if not isinstance(after[0], int) or isinstance(after[0], bool) or not isinstance(after[1], str):
             raise Problem("cursor", "Unknown cursor", 422)
-        cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
+        where.append("(activity<:at_seq OR (activity=:at_seq AND id<:at_id))")
         at = {"at_seq": after[0], "at_id": after[1]}
+    if not archived:
+        where.append("snoozed_until IS NOT NULL" if snoozed else "snoozed_until IS NULL")
     found = [
         T.thread_row(c, dict(r))
         for r in c.execute(
-            f"SELECT * FROM (SELECT r.*, {ACTIVITY} AS activity FROM conversations r WHERE r.scope='personal' "
+            f"SELECT * FROM (SELECT t.*, CASE WHEN t.id IS :main THEN NULL ELSE {SNOOZED} END AS snoozed_until FROM "
+            f"(SELECT r.*, {ACTIVITY} AS activity FROM conversations r WHERE r.scope='personal' "
             "AND r.owner_id=:me AND r.room_key=:key AND r.closed_at IS NULL AND r.deleted_at IS NULL "
-            f"AND r.parent_id IS NULL AND r.archived_at IS {'NOT ' if archived else ''}NULL)"
-            f"{cond} ORDER BY activity DESC, id DESC LIMIT :fetch",
-            {"me": v.actor, "key": rooms.ASSISTANT_ROOM, **at, "fetch": limit + 1},
+            f"AND r.parent_id IS NULL AND r.archived_at IS {'NOT ' if archived else ''}NULL) t)"
+            f"{' WHERE ' + ' AND '.join(where) if where else ''} ORDER BY activity DESC, id DESC LIMIT :fetch",
+            {
+                "me": v.actor,
+                "key": rooms.ASSISTANT_ROOM,
+                "main": rooms.main_assistant_id(c, v.actor),
+                "now": H.now(),
+                **at,
+                "fetch": limit + 1,
+            },
         )
     ]
     rows = found[:limit]
@@ -618,12 +632,22 @@ def assistant_threads(c, v, *, archived=False, cursor=None, limit=None):
         shown = _views(c, v, rows)
     finally:
         v._members = None
-    items, cut = _fits([shown[r["id"]] for r in rows], T.MAX_PAGE_BYTES // 2)
+    items, cut = _fits([{**shown[r["id"]], "snoozed_until": r["snoozed_until"]} for r in rows], T.MAX_PAGE_BYTES // 2)
     last = rows[len(items) - 1] if items else None
     return {
         "threads": items,
         "next_cursor": _encode([last["activity"], last["id"]]) if (len(found) > limit or cut) and last else None,
     }
+
+
+# When the reader's snooze of an Assistant thread (`assistant.assistant_thread_snooze`) ends, while it holds: the
+# Inbox's mark on the thread (backend/inbox_marks.py, `thread:<root>`), made at the root's version then
+# (inbox_threads.versions, its ACTIVITY), so any later message in it, the Assistant's, a teammate's or the reader's own,
+# ends it early, and a time to come. Reads the row `t` (its `id` and `activity`), :me and :now.
+SNOOZED = (
+    "(SELECT m.until FROM inbox_marks m WHERE m.person_id=:me AND m.item_ref='thread:'||t.id AND m.state='snoozed' "
+    "AND m.until>:now AND m.at_version=CAST(t.activity AS TEXT))"
+)
 
 
 def _member_counts(c, ids):
