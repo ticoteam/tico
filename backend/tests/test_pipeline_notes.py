@@ -163,10 +163,8 @@ def test_a_task_is_handed_its_pipeline_and_stage_goals_and_nothing_when_they_are
     with api.app.state.store.transaction() as c:
         X.E.move(c, task["id"], QA, "human:ana", "Ready for QA")
     got = turn_notes(api, task["id"])
-    assert got["stage"].startswith(
-        "Goal for QA (what it is for and what to know; follow it):\nCheck the change against its spec."
-    )
-    assert '--stage "QA"' in got["stage"]
+    qa_goal = "Goal for QA (what it is for and what to know; follow it):\nCheck the change against its spec."
+    assert got["stage"] == qa_goal
     # A note the merge left in force is read after the Goal, with its why, since and evidence.
     in_force(api, APPROVAL, stage=QA)
     kept = "Why: Approvers got two cards for one decision. Since 2026-11-18 (#4237)."
