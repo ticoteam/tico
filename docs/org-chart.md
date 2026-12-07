@@ -189,9 +189,9 @@ admins send invites, and only an owner can make someone an admin.
   with **Can add humans**.
 
 The person stays on the roster when the invite can't go out: a member added them, or this Tico can't email invites.
-Adding them again fails because the email is already on the roster. Instead, an owner or admin selects **Send invite
-again** on the person's row in **Settings → People**, where this Tico can email invites, or tells them to sign in
-with their email. When an admin picks **Admin** under **Role**, the person is added and invited as a member, and
+Adding them again fails because the email is already on the roster. Instead, where this Tico can email invites, an
+owner or admin sends the invite with `tico human invite <their email>` (`tico_human_invite`); otherwise they tell the
+person to sign in with their email. When an admin picks **Admin** under **Role**, the person is added and invited as a member, and
 only the owner can make them an admin. See [People](people.md) for sign-in and directory sync.
 
 ### First-boot seed files
