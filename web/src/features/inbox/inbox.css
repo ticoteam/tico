@@ -46,12 +46,14 @@
 /* where the person is in the feed, beside the title: ‹ 1 of N › */
 .ibx-pager {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--s-0);
   margin-left: var(--s-1);
   color: var(--muted);
   font-size: var(--t-sm);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .ibx-pager .ibx-back .ico {
   transform: scaleX(-1);
@@ -148,6 +150,13 @@
   padding: var(--s-1h) 0 var(--s-1h) var(--s-2h);
   box-shadow: inset 2px 0 0 var(--st-ask);
   color: var(--ink);
+}
+.ibx-card .askcard-top {
+  align-items: flex-start;
+}
+.ibx-card .askcard-top .an-name {
+  overflow: visible;
+  white-space: normal;
 }
 /* the task's request in the asker's words */
 .ibx-request {
@@ -311,6 +320,14 @@
 }
 
 @media (max-width: 640px) {
+  .ibx-top {
+    gap: var(--s-0);
+    padding: var(--s-2) var(--s-2) 0;
+  }
+  .ibx-pager {
+    margin-left: var(--s-0);
+    font-size: var(--t-xs);
+  }
   .ibx-deck {
     border: 0;
     border-radius: 0;
