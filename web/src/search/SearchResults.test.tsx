@@ -12,8 +12,9 @@ beforeAll(async () => {
   await loadAllActions();
 });
 
-// What typed words show: one pill a kind (Tasks first), Tasks' bars while its hits come, open tasks before a divider and
-// the done and closed ones, a task's number, tags and pipeline only where they tell rows apart or were searched for.
+// What typed words show: All (every hit best first, each with its kind) and one pill a kind, bars while hits come, open
+// tasks before a divider and the done and closed ones, a task's number, tags and pipeline only where they tell rows
+// apart or were searched for.
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('./results', async (importOriginal) => {
   const original = await importOriginal<typeof results>();
@@ -47,14 +48,19 @@ afterEach(() => {
 });
 
 describe('Search results', () => {
-  it('splits results by kind into pills, Tasks first and shown, instead of a header over each group', async () => {
-    gather.mockResolvedValue([people, threads, { name: 'Tasks', hits: [task(1, 'Turn on web Sentry')] }]);
+  it('opens on All, every hit best first with its kind, a teammate on top; a pill shows that kind alone, pressed again All', async () => {
+    gather.mockResolvedValue([{ name: 'Tasks', hits: [task(1, 'Turn on web Sentry')] }, threads, people]);
     await open('sentry');
     const kinds = await screen.findByRole('group', { name: 'Kinds' });
-    expect(within(kinds).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Tasks 1', 'Comments 1', 'Files', 'People 1']);
-    expect(screen.getByRole('button', { name: 'Tasks 1' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(kinds).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['All', 'People 1', 'Tasks 1', 'Comments 1', 'Files']);
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
     expect(document.querySelector('.pal-group')).toBeNull();
-    expect(within(screen.getByRole('listbox', { name: 'Tasks' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Turn on web Sentry']);
+    const all = within(screen.getByRole('listbox', { name: 'All' }));
+    expect(all.getAllByRole('option').map((o) => [o.children[1]!.textContent, o.querySelector('em')!.textContent])).toEqual([
+      ['Sentry Bot', 'Agent'],
+      ['Turn on web Sentry', 'Task'],
+      ['the sentry dsn is set', 'Comment'],
+    ]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Comments 1' }));
     expect(within(screen.getByRole('listbox', { name: 'Comments' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['the sentry dsn is set']);
@@ -63,9 +69,12 @@ describe('Search results', () => {
     const files = within(screen.getByRole('listbox', { name: 'Files' }));
     expect(await files.findByText('Nothing for')).toBeTruthy();
     expect(files.queryAllByRole('option')).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Files' }));
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getAllByRole('option')).toHaveLength(3);
   });
 
-  it('shows Tasks’ bars while its hits are on their way, not "Nothing for", then the first kind that found something', async () => {
+  it('shows what has come under All with bars for the rest, never "Nothing for" while they are on their way', async () => {
     let respond!: (groups: Group[]) => void;
     gather.mockImplementation((_q, _from, _actions, _ctx, _signal, early) => {
       early?.([people]);
@@ -73,12 +82,13 @@ describe('Search results', () => {
     });
     await open('sentry');
     expect(await screen.findByRole('status', { name: 'Searching' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Tasks' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('option', { name: /Sentry Bot/ })).toBeTruthy();
     expect(screen.queryByText(/Nothing for/)).toBeNull();
-    await act(async () => respond([people]));
+    await act(async () => respond([people, { name: 'Tasks', hits: [task(1, 'Turn on web Sentry')] }]));
     expect(screen.queryByRole('status', { name: 'Searching' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'People 1' }).getAttribute('aria-pressed')).toBe('true');
-    expect(titles()).toEqual(['Sentry Bot']);
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getAllByRole('option').map((o) => o.children[1]!.textContent)).toEqual(['Sentry Bot', 'Turn on web Sentry']);
   });
 
   it('says "Nothing for" the words once every answer is in and none found anything', async () => {
@@ -100,7 +110,7 @@ describe('Search results', () => {
     };
     gather.mockResolvedValue([tasks]);
     await open('sentry');
-    await screen.findByRole('listbox', { name: 'Tasks' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Tasks 4' }));
     expect(titles()).toEqual(['Web Sentry DSN for production', 'Turn on web Sentry', '✓ Rotate the Sentry DSN', 'Sign the sentry tool in']);
     const list = screen.getByRole('listbox', { name: 'Tasks' });
     const order = [...list.children].map((el) => (el.classList.contains('pal-rule') ? 'divider' : el.className));
@@ -118,7 +128,7 @@ describe('Search results', () => {
     };
     gather.mockResolvedValue([tasks]);
     const field = await open('plan');
-    await screen.findByRole('listbox', { name: 'Tasks' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Tasks 3' }));
     expect(titles()).toEqual(['Plan the weekday review General', 'Plan the weekday review Growth', 'Plan the release']);
 
     fireEvent.change(field, { target: { value: '#38415' } });

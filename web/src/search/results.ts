@@ -84,11 +84,11 @@ export function highlight(text: string, q: string): { text: string; hit: boolean
     .map((part) => ({ text: part, hit: ws.some((w) => new RegExp(`^${w}$`, 'i').test(part)) }));
 }
 
-/** Tasks' pill: first, and the one shown as Search opens while its hits are on their way or when it has any. */
 export const TASKS = 'Tasks';
-/** The kinds that always have a pill once words are typed, in this order; any other group with hits (Pipelines,
-    Settings, Actions…) gets one after them. */
-const KINDS = [TASKS, 'Threads', 'Files', 'People'];
+export const PEOPLE = 'People';
+/** The kinds that always have a pill once words are typed, in this order after All; any other group with hits
+    (Pipelines, Settings, Actions…) gets one after them. */
+const KINDS = [PEOPLE, TASKS, 'Threads', 'Files'];
 /** A pill's name where it is not its group's: a thread is found by what was said in it. */
 const PILL_NAME: Record<string, string> = { Threads: 'Comments' };
 
@@ -100,11 +100,75 @@ export interface Pill {
   hits: SearchHit[];
 }
 
-/** The results as pills: the fixed kinds, empty or not, then the other groups that found something, best first. */
+/** The results as pills: the fixed kinds, empty or not, then the other groups that found something, best first. All,
+    the pill none picked is, is the dialog's own. */
 export function pillsOf(groups: Group[]): Pill[] {
   const by = new Map(groups.map((g) => [g.name, g.hits]));
   const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: PILL_NAME[group] ?? group, hits: finishedLast(hits) });
   return [...KINDS.map((k) => pill(k, by.get(k) ?? [])), ...groups.filter((g) => !KINDS.includes(g.name)).map((g) => pill(g.name, g.hits))];
+}
+
+/** What kind of thing a row is, said quietly on it in the one best-first list. */
+const TAGS: Record<string, string> = {
+  Tasks: 'Task',
+  Threads: 'Comment',
+  Files: 'File',
+  Docs: 'Doc',
+  Skills: 'Skill',
+  Tools: 'Tool',
+  Contacts: 'Contact',
+  Pipelines: 'Board',
+  Pages: 'Page',
+  Settings: 'Setting',
+  Routines: 'Routine',
+  Meetings: 'Meeting',
+  Actions: 'Action',
+};
+
+/** An agent's row: its face says so, or its key does. */
+export const isBot = (h: SearchHit): boolean => h.key.startsWith('bot:') || (!!h.lead && 'face' in h.lead && !!h.lead.face.bot);
+
+export const tagOf = (h: SearchHit, group: string): string => (group === PEOPLE ? (isBot(h) ? 'Agent' : 'Person') : (TAGS[group] ?? group));
+
+/** A match at the start of the name's words or better: what a teammate's lift needs. */
+const STRONG = 400;
+/** A teammate found by name comes before a thing named after them (as People's provider boost ranks its group). */
+const PEOPLE_LIFT = 150;
+/** An agent a little ahead of a person who answers as well: typing a role finds the agent that holds it. */
+const BOT_EDGE = 25;
+/** A finished task a little after an open thing that answers as well. */
+const ENDED_DROP = 150;
+
+/** A hit's score where agents and people share a list: an agent a little ahead on a strong match. */
+export const mateScore = (h: SearchHit, q: string): number => {
+  const s = hitScore(h, q);
+  return s >= STRONG && isBot(h) ? s + BOT_EDGE : s;
+};
+
+/** A hit's place in the one best-first list: a teammate lifted on a strong match, a finished task let down. */
+export function bestScore(h: SearchHit, group: string, q: string): number {
+  const s = mateScore(h, q);
+  return s + (group === PEOPLE && s >= STRONG ? PEOPLE_LIFT : 0) - (h.ended ? ENDED_DROP : 0);
+}
+
+export interface Best {
+  hit: SearchHit;
+  /** Its kind, for the row (tagOf). */
+  tag: string;
+}
+
+/** Every hit in one list, best answer first. Each group keeps its own order (a server's is its ranking; finished tasks
+    after open ones) and the lists merge by score, ties to the earlier group. */
+export function bestFirst(groups: Group[], q: string): Best[] {
+  const queues = groups.map((g) => finishedLast(g.hits).map((hit) => ({ hit, tag: tagOf(hit, g.name), s: bestScore(hit, g.name, q) })));
+  const out: Best[] = [];
+  for (;;) {
+    let pick: (typeof queues)[number] | undefined;
+    for (const list of queues) if (list.length && (!pick || list[0]!.s > pick[0]!.s)) pick = list;
+    if (!pick) return out;
+    const { hit, tag } = pick.shift()!;
+    out.push({ hit, tag });
+  }
 }
 
 /** Open things first, in their order; then the done and closed tasks, in theirs, under a divider. */
@@ -240,8 +304,8 @@ export async function gather(
         return;
       }
       if (!hits.length || signal.aborted) return;
-      // a list searched here, best first; a server's own order is its ranking and stays
-      if (!p.remote) hits = hits.map((h, i) => ({ h, i, s: hitScore(h, q) })).sort((a, b) => b.s - a.s || a.i - b.i).map(({ h }) => h);
+      // a list searched here, best first (an agent a little ahead of a person); a server's own order is its ranking
+      if (!p.remote) hits = hits.map((h, i) => ({ h, i, s: mateScore(h, q) })).sort((a, b) => b.s - a.s || a.i - b.i).map(({ h }) => h);
       found.set(p, { name: p.group, hits, ...(p.boost ? { boost: p.boost } : {}) });
       early?.(groups());
     }),

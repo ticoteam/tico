@@ -25,7 +25,7 @@
 .pal-list:empty{display:none}
 .pal:has(>.pal-body>.pal-list:empty)>.pal-field{border-bottom:0}
 .pal-set{display:contents}
-/* with nothing typed, Recent views and Recent by name (Chris, Nov 18): typed words get the pills instead */
+/* with nothing typed, Recent views and Recent by name; typed words get the pills, and each column its kind's name */
 .pal-group{height:38px;display:flex;align-items:flex-end;gap:var(--s-2);padding:0 var(--s-2) calc(var(--s-2) - 1px);color:var(--ink)}
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
@@ -52,11 +52,12 @@
    and top), inside the window's gutters. With nothing typed it is wider, for Recent, Go to and Team side by side. */
 /* its width is capped at twice the room from that centre to the nearer gutter, so it stays centred under the search
    (the Mac's window buttons push the search right of the window's middle); never under 320px, and never out of the
-   window (SearchDialog measures again on a resize) */
+   window (SearchDialog measures again on a resize). Columns (nothing typed, or All with words typed) widen it by how
+   many there are (--cols): 720px for two, 900px for three. */
 .pal.is-drop.is-under{--pal-room:max(0px,min(100vw - 2 * var(--gap-pane),2 * (var(--pal-cx) - var(--gap-pane)),2 * (100vw - var(--gap-pane) - var(--pal-cx))));
   --pal-min:min(320px,100vw - 2 * var(--gap-pane));--pal-w:max(var(--pal-min),min(600px,var(--pal-room)));
   left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));right:auto;width:var(--pal-w);max-width:none;transform-origin:50% 0}
-.pal.is-drop.is-under.is-cols{--pal-w:max(var(--pal-min),min(900px,var(--pal-room)));max-height:min(560px,100dvh - 120px)}
+.pal.is-drop.is-under.is-cols{--pal-w:max(var(--pal-min),min(var(--cols,3) * 180px + 360px,900px,var(--pal-room)));max-height:min(560px,100dvh - 120px)}
 /* pressed open, it grows from the search box; from the keyboard it is simply there (no is-grow). Motion Off: a fade. */
 .pal.is-grow{transition:opacity 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1)}
 .pal.is-grow[data-starting-style]{opacity:0;scale:var(--pop)}
@@ -64,9 +65,10 @@
 /* the columns: each scrolls on its own; a page under a section is set in by its empty lead */
 .pal-body:has(>.pal-list.is-cols){display:flex;flex-direction:column;overflow:hidden}
 .pal-list.is-cols{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--s-2)}
-/* a row the arrows reach scrolls clear of its column's sticky name (.pal-group's 38px) */
+/* a row the arrows reach scrolls clear of its column's sticky name (.pal-group's 38px); a column holding more than
+   one kind (the third, with words typed) names each where it starts, and that name sticks while it scrolls */
 .pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h);scroll-padding-top:38px}
-.pal-col>.pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
+.pal-col .pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
 .pal-col .sr em{display:none}
 .pal-col .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */

@@ -94,7 +94,7 @@ describe('Search @s1209', () => {
       expect((await screen.findByRole('dialog', { name: 'Search' })).classList.contains('is-grow')).toBe(true);
     });
 
-    it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives the one list back', async () => {
+    it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives way to what is found', async () => {
       titleBar();
       act(() => openSearch());
       const popup = await screen.findByRole('dialog', { name: 'Search' });
@@ -111,8 +111,8 @@ describe('Search @s1209', () => {
       expect(within(screen.getByRole('group', { name: 'Team' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
 
       fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'QA' } });
-      await screen.findByRole('listbox', { name: 'People' });
-      expect(popup.classList.contains('is-cols')).toBe(false);
+      await screen.findByRole('option', { name: /QA Owner/ });
+      expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
       expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
     });
 
@@ -138,6 +138,66 @@ describe('Search @s1209', () => {
       fireEvent.keyDown(field, { key: 'ArrowUp' });
       // up from the top of a column: its last row
       expect(lit()).toBe('Settings');
+    });
+
+    it('with words typed shows All as columns: People first, two kinds beside it, the rest stacked in the third; a pill narrows, pressed again All', async () => {
+      const go = (to: string) => ({ id: 'shell.goTo', input: { to } });
+      const found: Group[] = [
+        { name: 'Tasks', hits: [{ key: 'task:1', title: 'QA checklist', run: go('/t/1') }, { key: 'task:2', title: 'Fix the QA flake', run: go('/t/2') }] },
+        {
+          name: 'People',
+          hits: [
+            { key: 'bot:qa', title: 'QA Owner', run: go('/team/qa') },
+            { key: 'human:quinn', title: 'Quinn QA', run: go('/team/quinn') },
+          ],
+        },
+        { name: 'Threads', hits: [{ key: 'thread:a', title: 'qa notes', run: go('/threads/a') }] },
+        { name: 'Settings', hits: [{ key: 'settings:qa', title: 'Settings, QA', run: go('/settings/qa') }] },
+        { name: 'Files', hits: [{ key: 'file:a', title: 'QA plan.pdf', run: go('/library/a') }] },
+      ];
+      const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
+      bind({ router });
+      await vi.mocked(results.gather).withImplementation(
+        async () => found,
+        async () => {
+          titleBar();
+          act(() => openSearch('qa'));
+          const popup = await screen.findByRole('dialog', { name: 'Search' });
+          const field = screen.getByRole('combobox', { name: 'Search' });
+          await screen.findByRole('option', { name: /QA Owner/ });
+          expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+          expect(popup.classList.contains('is-cols')).toBe(true);
+          expect(popup.style.getPropertyValue('--cols')).toBe('3');
+          const list = screen.getByRole('listbox', { name: 'All' });
+          expect([...list.children].map((c) => within(c as HTMLElement).getAllByRole('group').map((g) => g.getAttribute('aria-label')))).toEqual([
+            ['People'],
+            ['Tasks'],
+            ['Comments', 'Settings', 'Files'],
+          ]);
+
+          const lit = () => document.getElementById(field.getAttribute('aria-activedescendant') ?? '')?.textContent;
+          fireEvent.keyDown(field, { key: 'ArrowDown' });
+          expect(lit()).toBe('QA Owner');
+          fireEvent.keyDown(field, { key: 'ArrowRight' });
+          expect(lit()).toBe('QA checklist');
+          fireEvent.keyDown(field, { key: 'ArrowRight' });
+          fireEvent.keyDown(field, { key: 'ArrowDown' });
+          expect(lit()).toBe('Settings, QA');
+
+          fireEvent.click(screen.getByRole('button', { name: 'Tasks 2' }));
+          expect(popup.classList.contains('is-cols')).toBe(false);
+          expect(within(screen.getByRole('listbox', { name: 'Tasks' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['QA checklist', 'Fix the QA flake']);
+          fireEvent.click(screen.getByRole('button', { name: 'Tasks 2' }));
+          expect(popup.classList.contains('is-cols')).toBe(true);
+
+          // the words name the agent: lit in its column, and Enter opens it
+          fireEvent.change(field, { target: { value: 'QA Owner' } });
+          await waitFor(() => expect(lit()).toBe('QA Owner'));
+          expect(screen.getByText('↵ Open')).toBeTruthy();
+          fireEvent.keyDown(field, { key: 'Enter' });
+          await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
+        },
+      );
     });
 
     it('lights the Team row the arrows reach, though Recent holds the same teammate', async () => {
@@ -265,12 +325,14 @@ describe('Search @s1209', () => {
     act(() => openSearch());
     const field = await screen.findByRole('combobox', { name: 'Search' });
     fireEvent.change(field, { target: { value: 'QA' } });
-    // no task found (the server's search fails here): the first pill that found something shows
-    const people = await screen.findByRole('listbox', { name: 'People' });
-    expect(screen.getByRole('button', { name: 'People 1' }).getAttribute('aria-pressed')).toBe('true');
+    // All, the teammate on top (no task is found: the server's search fails here)
+    const people = await screen.findByRole('listbox', { name: 'All' });
+    await within(people).findByRole('option', { name: /QA Owner/ });
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(people).getAllByRole('option')[0]!.textContent).toContain('QA Owner');
     expect(within(people).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
     expect(screen.getAllByRole('option').some((o) => o.textContent?.includes('Ask Tico'))).toBe(false);
-    expect(screen.getByRole('button', { name: 'Ask Tico about QA' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Ask Tico about QA' })).toBeTruthy();
     fireEvent.click(within(people).getByRole('option', { name: /QA Owner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
     expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull();
@@ -296,7 +358,7 @@ describe('Search @s1209', () => {
 
     const field = screen.getByRole('combobox', { name: 'Search' });
     fireEvent.change(field, { target: { value: 'QA' } });
-    await screen.findByRole('listbox', { name: 'People' });
+    await screen.findByRole('listbox', { name: 'All' });
     expect(screen.queryByRole('group', { name: 'Recent views' })).toBeNull();
     fireEvent.change(field, { target: { value: '' } });
     const again = await screen.findByRole('group', { name: 'Recent views' });
@@ -358,7 +420,7 @@ describe('Search @s1209', () => {
         render(<SearchDialog />);
         act(() => openSearch('QA'));
         const field = await screen.findByRole('combobox', { name: 'Search' });
-        // Tasks' pill shows while its hits are on their way; People is a press away
+        // All shows the teammates while the rest are on their way; People alone is a press away
         await screen.findByRole('status', { name: 'Searching' });
         fireEvent.click(screen.getByRole('button', { name: 'People 2' }));
         const reviewer = await screen.findByRole('option', { name: /QA Reviewer/ });

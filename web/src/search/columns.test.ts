@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Actor } from '@/data';
-import { columnsOf, GO_TO, isSubPage, moveIn, RECENT_COL, TEAM, teamOf } from './columns';
+import { columnsOf, GO_TO, isSubPage, moveIn, RECENT_COL, resultColumns, TEAM, teamOf } from './columns';
+import { pillsOf, type Group } from './results';
 import type { SearchHit } from './define';
 
 const hit = (key: string, title: string): SearchHit => ({ key, title, run: { id: 'shell.openView', input: { to: '/' } } });
@@ -78,5 +79,30 @@ describe('arrow keys over the columns', () => {
     expect(moveIn(L, { col: 2, row: 1 }, 'ArrowRight')).toEqual({ col: 0, row: 0 });
     expect(moveIn(L, { col: 0, row: 0 }, 'ArrowLeft')).toEqual({ col: 2, row: 0 });
     expect(moveIn([], null, 'ArrowDown')).toBeNull();
+  });
+});
+
+describe('Search columns with words typed (desktop, All)', () => {
+  const g = (name: string, n = 1): Group => ({ name, hits: Array.from({ length: n }, (_, i) => hit(`${name}:${i}`, `${name} ${i}`)) });
+  const cols = (groups: Group[]) => resultColumns(pillsOf(groups), groups).map((c) => [c.name, c.parts.map((p) => p.name), c.hits.length]);
+
+  it('leads with People whenever a teammate is found, then the other kinds best first, a column each up to three', () => {
+    expect(cols([g('Tasks', 3), g('Threads', 2), g('People')])).toEqual([
+      ['People', ['People'], 1],
+      ['Tasks', ['Tasks'], 3],
+      ['Comments', ['Comments'], 2],
+    ]);
+    expect(cols([g('Settings'), g('Tasks')])).toEqual([
+      ['Settings', ['Settings'], 1],
+      ['Tasks', ['Tasks'], 1],
+    ]);
+  });
+
+  it('stacks the kinds past the first two in the third column, each under its name, so none is hidden', () => {
+    expect(cols([g('Tasks', 2), g('People'), g('Settings'), g('Files', 2), g('Actions')])).toEqual([
+      ['People', ['People'], 1],
+      ['Tasks', ['Tasks'], 2],
+      ['Settings, Files, Actions', ['Settings', 'Files', 'Actions'], 4],
+    ]);
   });
 });

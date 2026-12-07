@@ -194,9 +194,14 @@ Type a task's number in the Tasks search (`556`, `#556` or its label, `P556`) an
 pipeline and whether it is open, snoozed, done or closed, if you may read it. Enter opens it. A search with words in it
 looks in the view on screen only. Bots and the CLI take `#556` wherever they take a task.
 
-Search (⌘K) shows Tasks first among its pills: open tasks, then done and closed ones under a line. Enter opens the top
-row when the words are its whole title or its number, or a row picked with the arrows; any other words open New task
-with them as its title. Ask Tico, at the foot, is the one way the words go to Tico.
+Search (⌘K) opens on All. On a computer, All puts the kinds that found something side by side: People first when a
+teammate is found (an agent ahead of a person who matches as well), then the other kinds by their best match, and past
+three kinds the rest stack in the third column. On a phone, All is one list, best match first, each row saying its
+kind; a teammate found by name comes high and a finished task after an open one. A pill (People, Tasks, Comments,
+Files, and any other kind found) shows that kind alone, open tasks then done and closed ones under a line; pressed again
+it goes back to All. Enter opens the best match when the words are its whole title or its number, or a row picked with
+the arrows; any other words open New task with them as its title. Ask Tico, at the foot, is the one way the words go to
+Tico.
 
 ## Done, closed and reopen
 
