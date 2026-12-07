@@ -262,6 +262,20 @@ describe('Alignment', () => {
     await waitFor(() => expect(posts).toContainEqual({ path: '/goals', body: expect.objectContaining({ title: 'Fix the oven', owner: 'human:dev' }) }));
   });
 
+  it('a goal the iPhone keyboard’s drag left unsaved is saved when a filter hides its row, as leaving the field does', async () => {
+    const router = await show();
+    const dev = await waitFor(() => row('Dev'));
+    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
+    act(() => closeKeyboard());
+    expect(posts).toEqual([]);
+    // Yellow & red leaves Dev (no goal in trouble) off the chart: the held goal is saved once, not dropped
+    fireEvent.click(screen.getByRole('button', { name: /Yellow & red/ }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ status: 'at_risk' }));
+    expect(named()).not.toContain('Dev');
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals', body: expect.objectContaining({ title: 'Fix the oven', owner: 'human:dev' }) }]));
+  });
+
   it('hands the focus back to the title after Enter or Escape', async () => {
     await show();
     const bo = await waitFor(() => row('Bo'));
