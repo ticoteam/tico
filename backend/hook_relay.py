@@ -807,6 +807,8 @@ class HookRelay:
                 task_privacy.guard_write(c, who, request.url.path, self.auth)
         if who.role != "owner":
             raise Problem("forbidden", "Only the owner may see or change the address that wakes this server", 403)
+        if who.via == "assistant":
+            raise Problem("person_only", "Only the owner may see or change the address that wakes this server", 403)
         return who
 
     def wake_url(self, request):

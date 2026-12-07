@@ -18,6 +18,7 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import as_member, get, headers, post, setup_attempt  # noqa: F401
 from backend.tests.helpers.assistant import assistant_turn, say
 from backend.tests.helpers.automation_access import flow
+from backend.tests.helpers.webhooks import make as make_webhook, net, sends as webhook_sends  # noqa: F401
 from clients import hubtools
 
 
@@ -925,3 +926,235 @@ def test_a_finance_action_reads_on_the_turn_as_its_route_reads_it(api):
     assert res.status_code == 200 and res.json()["dry_run"] is True, res.text
     with api.app.state.store.read() as c:
         assert FR.bills_email(c) is None
+
+
+def test_webhook_send_and_retry_cards_can_be_proposed_and_confirmed(api, net):
+    """S1: webhook send and send retry are refused on the turn, proposable by the Assistant, and run on confirm."""
+    hook = make_webhook(api, events=("custom.*",))
+    _, attempt = assistant_turn(api, "ana-test", "Send a ping event to Acme hook")
+    token = attempt["token"]
+    send_path = f"/api/v2/webhooks/{hook['id']}/send"
+    send_body = {"type": "custom.ping", "data": {"ok": True}}
+    refused = api.post(send_path, json=send_body, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    assert webhook_sends(api, hook["id"]) == []
+
+    proposed = card(api, token, send_path, send_body, summary="Send ping")["action"]
+    assert proposed["status"] == "pending" and "Acme hook" in proposed["description"]
+    confirmed = post(api, f"assistant/actions/{proposed['id']}/confirm", {}, token="ana-test")["action"]
+    assert confirmed["status"] == "done", confirmed
+    queued = webhook_sends(api, hook["id"])
+    assert len(queued) == 1 and queued[0]["type"] == "custom.ping"
+
+    # Mark that send failed and confirm retry takes the same refuse -> propose -> confirm path.
+    send_id = queued[0]["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE webhook_sends SET state='failed' WHERE id=?", (send_id,))
+    retry_path = f"/api/v2/webhooks/{hook['id']}/sends/{send_id}/retry"
+    refused_retry = api.post(retry_path, json={}, headers=headers(token))
+    assert refused_retry.status_code == 403 and refused_retry.json()["error"]["code"] == "confirm_required"
+    retry_card = card(api, token, retry_path, {}, summary="Retry send")["action"]
+    assert retry_card["status"] == "pending" and "Acme hook" in retry_card["description"]
+    retry_done = post(api, f"assistant/actions/{retry_card['id']}/confirm", {}, token="ana-test")["action"]
+    assert retry_done["status"] == "done", retry_done
+    assert webhook_sends(api, hook["id"])[0]["state"] == "ready"
+
+
+def test_webhook_url_change_needs_a_proposable_card_while_other_edits_run(api, net):
+    """S2: changing a webhook's URL needs a Confirm card naming the new host; name/events/rate edits run directly."""
+    hook = make_webhook(api, events=("custom.*",))
+    _, attempt = assistant_turn(api, "ana-test", "Rename Acme hook and update its URL")
+    token = attempt["token"]
+    update_path = f"/api/v2/webhooks/{hook['id']}/update"
+
+    # Name, events, and rate edits run directly on the turn.
+    edited = api.post(
+        update_path,
+        json={"name": "Orders hook", "events": ["custom.order"], "rate_per_hour": 120},
+        headers=headers(token),
+    )
+    assert edited.status_code == 200, edited.text
+    rev = edited.json()["webhook"]["revision"]
+    assert edited.json()["webhook"]["name"] == "Orders hook"
+
+    # Changing the URL is refused with confirm_required, proposed with the new host named, and saved on confirm.
+    new_url = "https://receiver.other.example/hooks/orders?tok=secret-token"
+    url_body = {"url": new_url, "expected_revision": rev}
+    refused = api.post(update_path, json=url_body, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+
+    proposed = card(api, token, update_path, url_body, summary="Change webhook URL")["action"]
+    assert proposed["status"] == "pending"
+    assert "receiver.other.example" in proposed["description"] and "secret-token" not in proposed["description"]
+    confirmed = post(api, f"assistant/actions/{proposed['id']}/confirm", {}, token="ana-test")["action"]
+    assert confirmed["status"] == "done", confirmed
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT url, host FROM webhooks WHERE id=?", (hook["id"],)).fetchone()
+    assert row["url"] == new_url and row["host"] == "receiver.other.example"
+
+
+def test_releasing_held_runs_of_an_outside_sending_automation_needs_a_proposable_card(api):
+    """S6: releasing held runs when the current flow OR a held run's saved version sends outside needs a Confirm card;
+    dropping still runs directly."""
+    from backend import automations as AU
+    from backend import automation_triggers as AT
+
+    out_step = [{"id": "send", "type": "action", "do": "call_webhook", "args": {"webhook": "wh_1"}}]
+    aid = post(api, "automations", {**flow(owner="person:ana", steps=out_step), "name": "Outside notifier"})["id"]
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()
+        rid = AU.queue(c, row, {"manual": {"by": "human:ana"}}, "manual", manual=True, chain=(aid,))
+        AT._hold(c, row, "flood")
+    # Also edit current flow to NOT send outside, so the held run's saved version (v1) alone carries the outside action.
+    safe_step = [{"id": "note", "type": "action", "do": "wake_bot", "args": {"bot": "ops", "text": "Internal only"}}]
+    assert api.patch(f"/api/v2/automations/{aid}", json={"steps": safe_step}, headers=headers()).status_code == 200
+
+    _, attempt = assistant_turn(api, "ana-test", "Release held runs of Outside notifier")
+    token = attempt["token"]
+    held_path = f"/api/v2/automations/{aid}/held"
+
+    refused = api.post(held_path, json={"action": "release"}, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    proposed = card(api, token, held_path, {"action": "release"}, summary="Release held runs")["action"]
+    assert proposed["status"] == "pending" and "Outside notifier" in proposed["description"]
+    confirmed = post(api, f"assistant/actions/{proposed['id']}/confirm", {}, token="ana-test")["action"]
+    assert confirmed["status"] == "done", confirmed
+    with api.app.state.store.read() as c:
+        status = c.execute("SELECT status FROM automation_runs WHERE id=?", (rid,)).fetchone()["status"]
+    assert status != "held"
+
+    # Dropping held runs on an outside-sending automation still runs directly without a card.
+    aid2 = post(api, "automations", {**flow(owner="person:ana", steps=out_step), "name": "Outside notifier 2"})["id"]
+    with api.app.state.store.transaction() as c:
+        row2 = c.execute("SELECT * FROM automations WHERE id=?", (aid2,)).fetchone()
+        rid2 = AU.queue(c, row2, {"manual": {"by": "human:ana"}}, "manual", manual=True, chain=(aid2,))
+        AT._hold(c, row2, "flood")
+    dropped = api.post(f"/api/v2/automations/{aid2}/held", json={"action": "drop"}, headers=headers(token))
+    assert dropped.status_code == 200 and dropped.json()["moved"] == 1, dropped.text
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT status FROM automation_runs WHERE id=?", (rid2,)).fetchone()["status"] == "skipped"
+
+
+def test_direct_finance_payment_needs_a_proposable_card_while_approval_queue_and_dry_run_run(api):
+    """S8: direct payment_create needs a Confirm card naming payee and amount; approval_queue and dry_run still run,
+    and person-only kinds remain unproposable."""
+    from backend.modules.finance.finance import actions as FA
+    from backend.tests.helpers.finance_fixtures import (
+        AT,
+        MERCURY,
+        OWNER,
+        FakeMercury,
+        account,
+        act,
+        connect,
+        open_views,
+        sync_once,
+    )
+    from backend.tests.helpers.finance_payments import HOURS, _checking, _payee
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        FA.setup(c, OWNER, AT)
+        open_views(c)
+    fake = FakeMercury()
+    connect(store, fake)
+    rid = _payee(store, fake)
+    with store.transaction() as c:
+        assert act(c, OWNER, "payment_settings", {"direct_send": True}).status == "committed"
+        rule = act(
+            c,
+            OWNER,
+            "rule_create",
+            {
+                "name": "Direct sends up to 500",
+                "when": {"kind": "payment_create", "mode": "direct", "amount": {"lte": 50_000}},
+                "outcome": {"outcome": "allow"},
+                "examples": [
+                    {"input": {"kind": "payment_create", "mode": "direct", "amount": 12_500}, "expect": "allow"}
+                ],
+            },
+        )
+        assert rule.status == "committed", rule
+        checking = _checking(c)
+        acct = account(c, "6100")
+        first = act(
+            c,
+            OWNER,
+            "payment_create",
+            {"recipient_id": rid, "amount": 50_000, "account_id": acct, "money_account_id": checking},
+        )
+        assert first.status == "committed", first
+    sync_once(store, fake, HOURS[1])
+    fake.txns["txn-pay"] = {
+        **MERCURY["txn_bank_fee"],
+        "id": "txn-pay",
+        "amount": -500.0,
+        "kind": "outgoingPayment",
+        "counterpartyName": "Acme Supplies",
+        "requestId": "req-1",
+        "postedAt": "2026-10-16T10:00:00Z",
+    }
+    fake.events_list.append(
+        {
+            "id": "evt-pay",
+            "resourceType": "transaction",
+            "resourceId": "txn-pay",
+            "operationType": "create",
+            "resourceVersion": 1,
+        }
+    )
+    sync_once(store, fake, HOURS[3])
+    sync_once(store, fake, HOURS[6])
+
+    _, attempt = assistant_turn(api, "ana-test", "Pay Acme Supplies $125 directly")
+    token = attempt["token"]
+    direct_body = {
+        "kind": "payment_create",
+        "payload": {
+            "recipient_id": rid,
+            "amount": 12_500,
+            "account_id": acct,
+            "money_account_id": checking,
+            "mode": "direct",
+        },
+    }
+
+    # Dry run and approval_queue still run directly on the turn.
+    preview = api.post("/api/v2/finance/actions", json={**direct_body, "dry_run": True}, headers=headers(token))
+    assert preview.status_code == 200 and preview.json()["dry_run"] is True, preview.text
+    queued_body = {
+        "kind": "payment_create",
+        "payload": {
+            "recipient_id": rid,
+            "amount": 1_000,
+            "account_id": acct,
+            "money_account_id": checking,
+            "mode": "approval_queue",
+        },
+    }
+    queued_res = api.post("/api/v2/finance/actions", json=queued_body, headers=headers(token))
+    assert queued_res.status_code == 200, queued_res.text
+
+    # Non-dry-run direct payment is refused with confirm_required, proposed with payee + amount, and succeeds on confirm.
+    refused = api.post("/api/v2/finance/actions", json=direct_body, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    proposed = card(api, token, "/api/v2/finance/actions", direct_body, summary="Pay Acme Supplies")["action"]
+    assert proposed["status"] == "pending"
+    assert "Acme Supplies" in proposed["description"] and "$125.00" in proposed["description"], proposed["description"]
+    confirmed = post(api, f"assistant/actions/{proposed['id']}/confirm", {}, token="ana-test")["action"]
+    assert confirmed["status"] == "done", confirmed
+    with store.read() as c:
+        rows = c.execute(
+            "SELECT amount, mode, status FROM fin_payments WHERE recipient_id=? AND mode='direct'", (rid,)
+        ).fetchall()
+    assert len(rows) == 1 and rows[0]["amount"] == 12_500 and rows[0]["status"] == "queued"
+
+    # Person-only finance action kinds stay unproposable on /api/v2/finance/actions.
+    card(
+        api,
+        token,
+        "/api/v2/finance/actions",
+        {"kind": "bills_address_set", "payload": {"address": "bills@acme.example"}},
+        summary="Set bills address",
+        expected=422,
+    )

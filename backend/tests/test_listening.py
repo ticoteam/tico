@@ -783,3 +783,34 @@ def test_maintenance_keeps_what_a_long_running_send_still_holds(api):
     with api.app.state.store.transaction() as c:
         L.prune(c, H.shift(H.now(), days=L.KEEP_DAYS + 1))
     assert statuses(api, aid) == {"sending": 1}
+
+
+def test_rotating_a_listening_push_address_is_person_only_for_the_assistant(api):
+    """S5: POST listening/sources/{id}/address returns a bearer push address once and is person-only on Assistant turns."""
+    from backend.tests.helpers.assistant import assistant_turn
+
+    made = listening(api, sources=[{"id": "in", "kind": "push", "site": "syften"}])
+    address = made["push_addresses"]["in"]
+    push_path = address[address.index(L.PUSH_PATH) :]
+    sid = source_id(api, made["id"], "in")
+
+    _, attempt = assistant_turn(api, "ana-test", "Rotate the push address for my listening source")
+    token = attempt["token"]
+    refused = api.post(f"/api/v2/listening/sources/{sid}/address", json={}, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "person_only", refused.text
+    # Cannot be proposed on a card either, and the existing push address still works.
+    prop = api.post(
+        "/api/v2/assistant/actions",
+        json={
+            "summary": "Rotate push address",
+            "method": "POST",
+            "path": f"/api/v2/listening/sources/{sid}/address",
+            "body": {},
+        },
+        headers=headers(token),
+    )
+    assert prop.status_code == 422, prop.text
+    assert api.post(push_path, json={"items": []}).status_code == 200
+    # Signed-in owner still rotates it normally.
+    rotated = post(api, f"listening/sources/{sid}/address", {})["address"]
+    assert rotated != address and api.post(push_path, json={"items": []}).status_code == 404

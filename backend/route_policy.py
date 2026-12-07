@@ -420,6 +420,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"automations", body_refiner="automations", agent_ops="do", proposable=("botops",)),
     _p("PATCH", rf"automations/{_S}", body_refiner="automations", agent_ops="do", proposable=("botops",)),
     _p("POST", rf"automations/{_S}/run", body_refiner="automations", agent_ops="do"),
+    _p("POST", rf"automations/{_S}/held", body_refiner="automations", proposable=("assistant",)),
     _p("POST", rf"automations/{_S}/versions/{_S}/restore", body_refiner="automations", agent_ops="do"),
     _p("DELETE", rf"automations/{_S}/versions/{_S}", agent_ops="do"),
     _p("DELETE", rf"automations/{_S}", body_refiner="automations", agent_ops="confirm", proposable=("botops",)),
@@ -434,12 +435,18 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"triggers/{_S}/relay(?:/rotate)?", agent_ops="do", assistant="person"),
     _p("POST", rf"triggers/{_S}/relay/(?:wake|delete)", agent_ops="do"),
     _p("POST", r"webhooks", assistant="person"),
-    _p("POST", rf"webhooks/{_S}/update", body_refiner="webhooks_update", proposable=("botops",)),
+    _p("POST", rf"webhooks/{_S}/update", body_refiner="webhooks_update", proposable=("assistant", "botops")),
     _p(None, rf"webhooks/{_S}/rotate", assistant="person"),
-    _p("POST", rf"webhooks/{_S}/(?:send|example|replay|recover|enable|resume)", assistant="card"),
-    _p("POST", rf"webhooks/{_S}/sends/{_S}/retry", assistant="card"),
+    _p(
+        "POST",
+        rf"webhooks/{_S}/(?:send|example|replay|recover|enable|resume)",
+        assistant="card",
+        proposable=("assistant",),
+    ),
+    _p("POST", rf"webhooks/{_S}/sends/{_S}/retry", assistant="card", proposable=("assistant",)),
     _p(None, r"hooks/wake-url", assistant="person"),
     _p("POST", rf"growth/sources/{_S}/address", assistant="person"),
+    _p("POST", rf"listening/sources/{_S}/address", assistant="person"),
     _p("POST", rf"rule-holds/{_S}/withdraw", agent_ops="do"),
     _p("PATCH", r"release-schedule", agent_ops="do"),
     _p("POST", r"release/now", agent_ops="do"),
@@ -579,8 +586,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"finance/books/{_S}/disconnect", assistant="person"),
     _p("POST", r"finance/turn-off/(?:acknowledge|freeze-cards)", assistant="person"),
     # Finance's own approval engine (`finance.act`) gates most kinds; the two with a person-only route of their own
-    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too.
-    _p("POST", r"finance/actions", body_refiner="finance_actions"),
+    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too, and a
+    # direct bank payment (`payment_create` with `mode == "direct"`) needs a Confirm card.
+    _p("POST", r"finance/actions", body_refiner="finance_actions", proposable=("assistant",)),
     _p("POST", rf"hosted-servers/{_S}/start", assistant="person"),
     _p("POST", rf"letters/{_S}/send", assistant="person"),
     _p("POST", rf"pages/{_S}/(?:convert|share)", assistant="person"),
@@ -771,12 +779,25 @@ def register_body_reader(name: str, read: Callable[[dict[str, Any]], Any]) -> No
     BODY_READERS[name] = read
 
 
+def refine_webhooks_update(body: Any, stored_url: str | None = None) -> str | None:
+    """Body refiner for `POST /api/v2/webhooks/{id}/update`: changing the URL needs a Confirm card for the Assistant;
+    editing name, events or rate runs directly."""
+    fields = body if isinstance(body, dict) else {}
+    url = fields.get("url")
+    if url is None:
+        return None
+    if stored_url is not None and url == stored_url:
+        return None
+    return "card"
+
+
 def refine_finance_actions(body: Any) -> str | None:
     """Body refiner for `POST /api/v2/finance/actions`: a dry run is a read-only preview; a kind whose own route is
-    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; every
-    other kind is left to Finance's own approval engine. The body reads as the route reads it (a padded kind is
-    trimmed, `"true"` is a dry run); a body the route would refuse, or no registered reader, still keeps a person-only
-    kind person-only."""
+    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; a direct
+    bank payment (`payment_create` with `mode == "direct"`) needs a Confirm card; every other kind is left to Finance's
+    own approval engine. The body reads as the route reads it (a padded kind is trimmed, `"true"` is a dry run); a body
+    the route would refuse, or no registered reader, still keeps a person-only kind person-only and a direct payment on
+    a card."""
     fields = body if isinstance(body, dict) else {}
     read = BODY_READERS.get("finance_actions")
     try:
@@ -784,10 +805,20 @@ def refine_finance_actions(body: Any) -> str | None:
             raise ValueError("Finance is not registered")
         parsed = read(fields)
     except ValueError:
-        return "person" if str(fields.get("kind") or "").strip() in FINANCE_PERSON_KINDS else None
+        kind = str(fields.get("kind") or "").strip()
+        if kind in FINANCE_PERSON_KINDS:
+            return "person"
+        payload = fields.get("payload")
+        if kind == "payment_create" and isinstance(payload, dict) and payload.get("mode") == "direct":
+            return "card"
+        return None
     if parsed.dry_run:
         return "run"
-    return "person" if parsed.kind in FINANCE_PERSON_KINDS else None
+    if parsed.kind in FINANCE_PERSON_KINDS:
+        return "person"
+    if parsed.kind == "payment_create" and parsed.payload.get("mode") == "direct":
+        return "card"
+    return None
 
 
 BODY_REFINERS = {
@@ -797,6 +828,7 @@ BODY_REFINERS = {
     "limits": refine_limits,
     "system_suggestions": refine_system_suggestions,
     "access_humans": refine_access_humans,
+    "webhooks_update": refine_webhooks_update,
     "finance_actions": refine_finance_actions,
 }
 
@@ -955,9 +987,23 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
         refined = refine_access_humans(fields)
         if refined:
             return refined
-    # Only "person" short-circuits: a dry run ("run") still takes the secret check below.
-    if any(h.body_refiner == "finance_actions" for h in hits) and refine_finance_actions(fields) == "person":
-        return "person"
+    # "person" and "card" short-circuit; a dry run ("run") still takes the secret check below.
+    if any(h.body_refiner == "finance_actions" for h in hits):
+        refined = refine_finance_actions(fields)
+        if refined in ("person", "card"):
+            return refined
+    if any(h.body_refiner == "webhooks_update" for h in hits):
+        stored_url = None
+        if store is not None and fields.get("url") is not None:
+            m_hook = re.fullmatch(API + r"webhooks/([^/]+)/update", canon)
+            if m_hook:
+                with store.read() as c:
+                    row = c.execute("SELECT url FROM webhooks WHERE id=?", (m_hook.group(1),)).fetchone()
+                if row is not None:
+                    stored_url = str(row["url"] or "")
+        refined = refine_webhooks_update(fields, stored_url)
+        if refined:
+            return refined
     if canon == API + "limits" and m == "PATCH":
         refined = refine_limits("assistant", fields)
         if refined:

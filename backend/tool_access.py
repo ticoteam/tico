@@ -180,15 +180,24 @@ def _login(c: Any, resource: Resource) -> bool:
     return row is not None and row["kind"] == "login"
 
 
-def acting_agent(who: Who) -> str:
+def acting_agent(who: Who, c: Any = None) -> str:
     """The agent whose run makes this write, whoever's rights it carries: `by` on a delegation, else the run's own bot
-    (`task_actor`, set on every lent identity), else the caller when it is a bot; "" for a person's own write. Every
-    check on what an agent may do (itself, every agent, the catalog) reads this, never `via` or the principal."""
+    (`task_actor`, set on every lent identity), else the unconfirmed delegation origin or attempt's bot (e.g. a Make
+    Page turn that cleared `task_actor`), else the caller when it is a bot; "" for a person's own write. Every check on
+    what an agent may do (itself, every agent, the catalog) reads this, never `via` or the principal."""
     lent: Any = H.DELEGATION.get() or {}
     if lent.get("by"):
         return str(lent["by"])
     if getattr(who, "task_actor", ""):
         return str(who.task_actor)
+    origin: Any = H.DELEGATION_ORIGIN.get() or {}
+    if origin.get("delegate") and not origin.get("confirmed"):
+        return str(origin["delegate"])
+    attempt_id = str(getattr(who, "attempt_id", "") or "")
+    if c is not None and attempt_id:
+        row = c.execute("SELECT bot_id FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+        if row and row["bot_id"]:
+            return "bot:" + str(row["bot_id"])
     return str(getattr(who, "actor", "")) if getattr(who, "role", "") == "bot" else ""
 
 
@@ -232,7 +241,7 @@ def decide(
         return Decision(False, RULE_P)
     subject = _subject(c, subject)
     via = str(getattr(who, "via", "") or "")
-    acting = acting_agent(who)
+    acting = acting_agent(who, c)
     # An agent never gives itself access with someone's rights, and the Tools Owner never at all.
     if subject and acting and subject == acting and (via or acting == _tools_owner(c)):
         if acting == _tools_owner(c):
