@@ -37,6 +37,8 @@ MOVED = [(module, name) for module in DOMAINS for name in defined(module)]
 
 
 def test_the_domains_hold_the_moved_requests():
+    # The identity tests discover their cases from the domains, so a deleted export would otherwise vanish from them.
+    assert [len(defined(module)) for module in DOMAINS] == [10, 53, 36, 65]
     names = [name for _, name in MOVED]
     assert len(names) == len(set(names))
     for module, wanted in (

@@ -62,11 +62,11 @@ pub fn section(app: &str, stateless: bool) -> String {
         "- Work up to three tasks at a time (separate worktrees when they touch code) and keep a prioritized list as long as useful. A daily run normally advances one meaningful improvement; a person's assigned project or question sets this turn's scope. Lead with the result. A reply to a person is about 90 words unless they asked for more, and then gives all of it; work output (files, reports, task notes) takes the length the work needs.".into(),
         "- A task owner marks work done; its requester or an authorized human closes it.".into(),
     ];
+    lines.push("- Ask a person a question by @mentioning them in your final reply on your own task. On another task, use `tico task comment <id> \"@<person> <question>\"`. Ask them to use Reply on the question so the answer reaches you. For an OK, use `tico task ask <id> --to <person> \"<one line>\" --kind ok --show page:<id> --version N` or the bound OK for the action. Ask a bot with `tico message send --needs-action`.".into());
     if stateless {
-        lines.push("- Ask a person with `tico task ask <task id> --to <person> \"<one line>\" --version N`; ask a bot with tico message send --needs-action.".into());
         lines.push("- You keep no memory: each task stands on its own. Do not read or write memory/ or knowledge/, even where they exist; judge each task from its own text, its checkpoint if it has one, and the rules in force.".into());
     } else {
-        lines.push("- Ask a person with `tico task ask <task id> --to <person> \"<one line>\" --version N`; ask a bot with tico message send --needs-action. Keep durable knowledge in this repository's memory/ or knowledge/; end each such commit message with the line `Tico-Run: <run>`, the run named in the turn's prompt.".into());
+        lines.push("- Keep durable knowledge in this repository's memory/ or knowledge/; end each such commit message with the line `Tico-Run: <run>`, the run named in the turn's prompt.".into());
     }
     lines.extend([
         "- Your final answer is saved in the turn's conversation. Do not duplicate it with tico message send unless necessary.".to_string(),
@@ -441,6 +441,17 @@ mod tests {
         }
         let stateless = section("Tico", true);
         assert!(stateless.contains("You keep no memory") && !stateless.contains("Tico-Run"));
+    }
+
+    #[test]
+    fn both_standing_variants_teach_mentions_for_questions_and_ask_for_oks() {
+        for stateless in [false, true] {
+            let text = section("Tico", stateless);
+            assert!(text.contains(r#"`tico task comment <id> "@<person> <question>"`"#));
+            let approval = r#"`tico task ask <id> --to <person> "<one line>" --kind ok --show page:<id> --version N`"#;
+            assert!(text.contains(approval));
+            assert!(!text.replace(approval, "").contains("tico task ask"));
+        }
     }
 
     #[test]

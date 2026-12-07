@@ -609,7 +609,7 @@ MESSAGE_KINDS = ("say", "notice", "steer")
 # to a person is a message that @mentions them; to a bot, a DM flagged needs-action).
 OLD_MESSAGE_KINDS = ("ask", "answer")
 ASK_GONE = (
-    "asks are gone: ask a person on a task with tico task ask <task> --to <person> \"<question>\"; "
+    "asks are gone: @mention the person with your question on the task; "
     "ask a bot with tico message send <bot> \"<question>\" --needs-action"
 )
 CONVERSATION_KINDS = ("chat", "ask", "task", "notice")
