@@ -97,6 +97,7 @@ def test_a_board_manager_cannot_loosen_a_persons_ok_they_are_not_named_on_and_no
     # An Admin may, and so may the person the OK names.
     assert PS.save(c, BEN, copy.deepcopy(loose))["goal"] == "Changed on the way"
     theirs = PS.save(c, BEN, dict(_ops(name="Facilities", prefix="FA", manager_id=CARA)))
+    c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", (CARA, theirs["id"]))  # held, as on `_board`
     theirs["stages"][1]["requirements"][0]["person_id"] = CARA
     theirs = PS.save(c, BEN, theirs)
     theirs["stages"][1]["requirements"] = []
