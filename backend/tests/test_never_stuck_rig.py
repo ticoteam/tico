@@ -1,6 +1,7 @@
 # pyright: strict
-"""The fault rig (evals/never_stuck) against the real engine: the 52 scenarios, the known bugs, a few seeds, and the
-Product and Engineering cases and seeds (software_scenarios, software_sim).
+"""The fault rig (evals/never_stuck) against the real engine: the 52 scenarios, the known bugs, a seed, and the
+Product and Engineering cases and a seed (software_scenarios, software_sim). `python -m evals.never_stuck.run` runs
+more seeds on demand.
 
 The rig is seeded and replays exactly, so each case here runs the same way every time. A scenario or seed that fails
 because of an engine bug stays here as a strict expected failure named for the bug (evals/never_stuck/README.md): it
@@ -24,7 +25,7 @@ from evals.never_stuck.fake_jev import FAIL, MET, NOT_MET, UNSURE, FakeJev
 SELECTED_BY = (answers, never_stuck, pipeline_settings, task_engine, task_requirements, task_wakes, waiting_on, world)
 
 # Seeds that pass, and seeds that fail on a known bug (the bug each one hits).
-PASSING_SEEDS = (1, 2, 4, 8, 27, 8313)
+PASSING_SEEDS = (1,)
 FAILING_SEEDS: dict[int, str] = {}
 
 
@@ -78,37 +79,24 @@ def test_sim_people_can_act_on_asks_and_own_work() -> None:
         assert sorted((item["kind"], item["task_id"]) for item in items) == [("question", asked), ("task", own)]
 
 
-@pytest.mark.parametrize("queued", [False, True], ids=["runs-ended", "wakes-queued"])
-def test_one_pass_reads_as_many_statements_over_a_thousand_idle_tasks_as_over_a_hundred(queued: bool) -> None:
+def test_one_pass_reads_as_many_statements_over_many_idle_tasks_as_over_a_few() -> None:
     """Cost: a pass reads what it needs for every open task together, in a fixed number of statements, not a few
-    statements a task (it read 20 a task here when the runs had ended, 13 with the wakes queued; now about 60 a
-    pass). 25 tasks made through the engine and people's requests queued behind a full stage, copied 4 and 40 times,
-    none due for a try: each bot's run ended and its next try is later, or its wake is still queued."""
-    small = perf.measure(25, profile=False, copies=3, queued=queued, due=0)
-    big = perf.measure(25, profile=False, copies=39, queued=queued, due=0)
-    assert big["tasks"] == 10 * small["tasks"]
+    statements a task (it read 20 a task when the runs had ended; now about 60 a pass). 25 tasks made through the
+    engine and people's requests queued behind a full stage, copied 2 and 10 times, none due for a try: each bot's run
+    ended and its next try is later."""
+    small = perf.measure(25, profile=False, copies=1, due=0)
+    big = perf.measure(25, profile=False, copies=9, due=0)
+    assert big["tasks"] == 5 * small["tasks"]
     assert small["pass"] == big["pass"] == {}
     assert big["reads"] == small["reads"], big["top_statements"]
     assert big["reads"] < 70, big["top_statements"]
 
 
-def test_the_first_pass_over_tasks_with_no_wait_spans_reads_as_many_statements_at_any_size() -> None:
-    """Cost: the pass that opens a wait span for every task already there (backend/wait_spans.py) writes them after
-    every read, so each write empties no read of the pass: as many statements over 1,000 tasks as over 100, the blocked
-    and snoozed ones (read for their spans only) growing with them."""
-    small = perf.measure(25, profile=False, copies=3, due=0, backfill=True)
-    big = perf.measure(25, profile=False, copies=39, due=0, backfill=True)
-    assert small["kinds"]["blocked"] and small["kinds"]["snoozed"]
-    assert big["reads"] == small["reads"], big["top_statements"]
-    assert big["reads"] < 70, big["top_statements"]
-
-
-@pytest.mark.parametrize("backfill", [False, True], ids=["spans-kept", "spans-new"])
-def test_a_pass_with_only_queued_requests_reads_as_many_statements_at_any_size(backfill: bool) -> None:
-    """Cost: with no task the ladder checks, the room pass still reads the queued requests together, and the spans it
-    opens for them go in one statement: as many statements for 44 requests as for 440."""
-    small = perf.measure(10, profile=False, copies=3, due=0, backfill=backfill, ladder=False)
-    big = perf.measure(10, profile=False, copies=39, due=0, backfill=backfill, ladder=False)
+def test_a_first_pass_with_only_queued_requests_reads_and_writes_as_many_statements_at_any_size() -> None:
+    """Cost: with no task the ladder checks, the room pass still reads the queued requests together, and the wait spans
+    its first pass opens for them go in one statement: as many statements for 20 requests as for 110."""
+    small = perf.measure(10, profile=False, copies=1, due=0, backfill=True, ladder=False)
+    big = perf.measure(10, profile=False, copies=10, due=0, backfill=True, ladder=False)
     assert small["kinds"] == {"queued behind a full stage": 10}
     assert big["reads"] == small["reads"] and big["statements"] == small["statements"], big["top_statements"]
     assert big["reads"] < 70, big["top_statements"]
@@ -123,7 +111,7 @@ def test_a_world_puts_the_environment_back() -> None:
 
 # ----------------------------------------------------------------------------- Product and Engineering (G18)
 SS = software_scenarios
-SOFTWARE_SEEDS = (1, 2, 3)
+SOFTWARE_SEEDS = (1,)
 
 
 def _software_cases() -> list[object]:

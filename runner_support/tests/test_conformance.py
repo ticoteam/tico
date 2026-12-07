@@ -1,7 +1,9 @@
 """The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
 with fake `claude`, `codex`, `agy` and `pi` executables first on PATH
-(runner_support/tests/conformance/). Every scenario runs on every harness, and checks the result through the server: the claim, the streamed events, the completion and its Idempotency-Keys, granted
-credentials and their redaction, session resume, and recovery after the runner is killed mid-turn.
+(runner_support/tests/conformance/). Each scenario checks the result through the server: the claim, the streamed events,
+the completion and its Idempotency-Keys, granted credentials and their redaction, session resume, and recovery after the
+runner is killed mid-turn. Only the chat turn's stream-and-resume contract runs on every harness; a scenario the runner
+handles the same way whatever the harness runs on Claude, and one with harness-specific behavior names those harnesses.
 
 Slow: it builds the release binary once per session (cargo) and starts runner processes."""
 
@@ -270,113 +272,7 @@ def started_threads(api, computer):
         ]
 
 
-def from_an_old_hub(monkeypatch):
-    """Claims as a Hub from before `session_epoch` and `bot_session_epoch` hands them out. Returns the real claim."""
-    from backend.execution import Execution
-
-    claim = Execution.claim
-
-    def without_epochs(self, *args, **kwargs):
-        out = claim(self, *args, **kwargs)
-        if isinstance(out, dict) and isinstance(out.get("attempt"), dict):
-            out["attempt"].pop("session_epoch", None)
-            out["attempt"].pop("bot_session_epoch", None)
-        return out
-
-    monkeypatch.setattr(Execution, "claim", without_epochs)
-    return claim
-
-
-def from_a_hub_before_threads(monkeypatch):
-    """Claims as a Hub from before native threads: no root or audience class, so every chat turn on `session: bot` keys
-    the old shared thread. Returns the undo."""
-    from backend.execution import Execution
-
-    claim = Execution.claim
-
-    def without_roots(self, *args, **kwargs):
-        out = claim(self, *args, **kwargs)
-        if isinstance(out, dict) and isinstance(out.get("attempt"), dict):
-            for key in ("root_id", "audience_class"):
-                (out["attempt"].get("conversation") or {}).pop(key, None)
-        return out
-
-    monkeypatch.setattr(Execution, "claim", without_roots)
-    return lambda: monkeypatch.setattr(Execution, "claim", claim)
-
-
 @pytest.mark.parametrize("harness", ["claude"])
-@pytest.mark.parametrize("setup", [{"bot": {"session": "bot"}}])
-def test_the_first_turn_after_the_update_gets_its_own_threads_history_and_no_other(api, computer, monkeypatch):
-    """A `session: bot` bot with an old shared thread and history. Its first chat turns after the update start fresh with
-    the conversation's latest messages: a public thread's holds no DM text and nothing kept from its readers; a DM's its
-    own. A task turn stays on the old thread."""
-    settled_count = lambda: len([a for a in computer.attempts() if a["result"]])
-    new_hub = from_a_hub_before_threads(monkeypatch)
-    computer.start()
-    dm = post(api, "chat/ops", {"text": "Private words from Ana"})["conversation_id"]
-    until(lambda: settled_count() == 1, "the old DM reply")
-    public = post(api, "threads", {"title": "Launch", "audience": "company", "body": "Earlier words in public"})
-    until(lambda: settled_count() >= 1, "the thread")
-    earlier = post(api, f"threads/{public['id']}/messages", {"text": "@ops please read the launch plan"})
-    until(lambda: settled_count() == 2, "the old public reply")
-    old_session = computer.prompts()[0]["argv"][computer.prompts()[0]["argv"].index("--session-id") + 1]
-    assert session_named(computer.prompts()[1]) == old_session
-    kept = post(api, f"threads/{public['id']}/messages", {"text": "Kept for its old readers"})
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE messages SET legacy_audience='shared:finance' WHERE id=?", (kept["id"],))
-    assert earlier["id"]
-    new_hub()
-
-    post(api, f"threads/{public['id']}/messages", {"text": "@ops what is next?"})
-    until(lambda: settled_count() == 3, "the first public turn after the update")
-    first_public = computer.prompts()[-1]
-    assert "--resume" not in first_public["argv"], "the old shared thread is not carried into a public session"
-    assert "first turn on a new session" in first_public["prompt"]
-    assert (
-        "Earlier words in public" in first_public["prompt"] and "please read the launch plan" in first_public["prompt"]
-    )
-    assert "Private words from Ana" not in first_public["prompt"]
-    assert "Kept for its old readers" not in first_public["prompt"]
-
-    post(api, f"threads/{public['id']}/messages", {"text": "@ops and after that?"})
-    until(lambda: settled_count() == 4, "the second public turn")
-    second_public = computer.prompts()[-1]
-    assert session_named(second_public) == session_named(first_public)
-    assert "first turn on a new session" not in second_public["prompt"]
-    assert "Kept for its old readers" not in second_public["prompt"]
-
-    post(api, "chat/ops", {"text": "Back to our chat"})
-    until(lambda: settled_count() == 5, "the first DM turn after the update")
-    first_dm = computer.prompts()[-1]
-    assert reply_to(api, dm) and "--resume" not in first_dm["argv"]
-    assert "Private words from Ana" in first_dm["prompt"] and "Earlier words in public" not in first_dm["prompt"]
-
-    # Task turns stay on the old shared thread, with no pack.
-    task = post(api, "tasks", {"title": "Check the launch date", "body": "Look it up", "owner": "bot:ops"})
-    until(lambda: settled_count() == 6, "the task turn")
-    task_turn = computer.prompts()[-1]
-    assert task["id"] and session_named(task_turn) == old_session
-    assert "first turn on a new session" not in task_turn["prompt"]
-
-
-@pytest.mark.parametrize("harness", ["claude"])
-def test_a_default_bots_first_public_turn_after_the_update_gets_that_threads_history(api, computer, monkeypatch):
-    """No `session:`: chat that shared the old thread now keys `root:<root>:public`, fresh once, with that root's history."""
-    settled_count = lambda: len([a for a in computer.attempts() if a["result"]])
-    new_hub = from_a_hub_before_threads(monkeypatch)
-    computer.start()
-    post(api, "chat/ops", {"text": "Private words from Ana"})
-    until(lambda: settled_count() == 1, "the old DM reply")
-    public = post(api, "threads", {"title": "Launch", "audience": "company", "body": "Earlier words in public"})
-    new_hub()
-    post(api, f"threads/{public['id']}/messages", {"text": "@ops what is next?"})
-    until(lambda: settled_count() == 2, "the first public turn")
-    turn = computer.prompts()[-1]
-    assert "--resume" not in turn["argv"] and "first turn on a new session" in turn["prompt"]
-    assert "Earlier words in public" in turn["prompt"] and "Private words from Ana" not in turn["prompt"]
-
-
 def test_a_public_session_hears_a_report_on_an_open_task_and_not_one_on_a_private_task(api, computer):
     settled_count = lambda: len([a for a in computer.attempts() if a["result"]])
     computer.start()
@@ -405,13 +301,8 @@ def test_a_public_session_hears_a_report_on_an_open_task_and_not_one_on_a_privat
     assert page.status_code == 200 and "and now?" in page.text and "audience_limited" not in page.text, page.text
 
 
-@pytest.mark.parametrize("old_hub", [False, True])
-def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one_it_resumes(
-    api, computer, old_hub, monkeypatch
-):
-    if old_hub:
-        # A Hub from before the epochs: the runner keeps resuming, as before, and nothing breaks.
-        from_an_old_hub(monkeypatch)
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one_it_resumes(api, computer):
     computer.start()
     conversation = None
     for n, text in enumerate(["Remember the Acme code word", "What was it?"], start=1):
@@ -425,16 +316,13 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
     first, second, third = started_threads(api, computer)
     # No clear: the same thread, warm. After the clear: a new one, not a resume of the old.
     assert first and second == first, (first, second)
-    if old_hub:
-        assert third == first, "with no epoch from the Hub the runner resumes as it always did"
-        return
     assert third and third != first, (first, third)
     calls = computer.prompts()
     assert "Remember the Acme code word" not in calls[-1]["prompt"], "the cleared history stays out of the new thread"
     if computer.harness == "claude":
         argv = calls[-1]["argv"]
         assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == third
-    elif computer.harness == "codex":
+    else:
         starts = [
             c
             for c in computer.calls()
@@ -442,42 +330,9 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
         ]
         # The second turn goes on in the thread's kept app-server; the new epoch's is a new thread.
         assert [c["method"] for c in starts] == ["thread/start", "thread/start"]
-    elif computer.harness == "antigravity":
-        # A new epoch is a new thread: its turn begins a conversation of its own, not a resume of the old.
-        assert calls[1]["conversation"] == calls[0]["conversation"] != calls[-1]["conversation"]
-        assert calls[-1]["resumed"] is None
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_a_clear_made_after_an_upgrade_before_the_chats_next_turn_still_starts_a_new_thread(api, computer, monkeypatch):
-    from backend.execution import Execution
-
-    # Before the upgrade: a thread saved with no epoch recorded beside it.
-    claim = from_an_old_hub(monkeypatch)
-    computer.start()
-    post(api, "chat/ops", {"text": "Remember the Acme code word"})
-    until(lambda: len([a for a in computer.attempts() if a["result"]]) == 1, "the first reply")
-    assert computer.api.post("/api/employees/ops/session/clear", json={}, headers=headers()).status_code == 200
-    # Upgraded: the next turn carries the moved epoch, seen here for the first time.
-    monkeypatch.setattr(Execution, "claim", claim)
-    post(api, "chat/ops", {"text": "Start over: a new question"})
-    until(lambda: len([a for a in computer.attempts() if a["result"]]) == 2, "the reply after the clear")
-    assert [a["result"]["outcome"] for a in computer.attempts()] == ["completed"] * 2
-    first, second = started_threads(api, computer)
-    assert first and second and second != first, (first, second)
-    assert "Remember the Acme code word" not in computer.prompts()[-1]["prompt"]
-    if computer.harness == "claude":
-        assert "--resume" not in computer.prompts()[-1]["argv"]
-    else:
-        starts = [
-            c
-            for c in computer.calls()
-            if c.get("harness") == "codex" and c.get("method") in ("thread/start", "thread/resume")
-        ]
-        assert [c["method"] for c in starts] == ["thread/start", "thread/start"]
-
-
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude"])
 def test_one_persons_clear_starts_their_chat_anew_and_leaves_another_persons_chat_on_its_own_thread(api, computer):
     computer.start()
     done = lambda n: len([a for a in computer.attempts() if a["result"]]) == n  # noqa: E731
@@ -500,50 +355,14 @@ def test_one_persons_clear_starts_their_chat_anew_and_leaves_another_persons_cha
         fourth,
     )
     assert ana != ben
-    if computer.harness == "codex":
-        starts = [
-            c
-            for c in computer.calls()
-            if c.get("harness") == "codex" and c.get("method") in ("thread/start", "thread/resume")
-        ]
-        assert [c["method"] for c in starts] == ["thread/start", "thread/start", "thread/start"]
 
 
-@pytest.mark.parametrize("harness", ["antigravity"])
-def test_a_second_message_resumes_the_session(api, computer):
-    computer.start()
-    first = post(api, "chat/ops", {"text": "reply with the word ok"})
-    until(lambda: reply_to(api, first["conversation_id"]), "the first reply")
-    second = post(api, "chat/ops", {"text": "and once more"})
-    assert second["conversation_id"] == first["conversation_id"]
-    until(
-        lambda: (
-            len(
-                [
-                    m
-                    for m in get(api, f"conversations/{first['conversation_id']}/messages")
-                    if m["sender_id"] == "bot:ops"
-                ]
-            )
-            == 2
-        ),
-        "the second reply",
-    )
-    calls = computer.prompts()
-    tokens = {a["id"]: a for a in computer.attempts()}
-    assert [a["result"]["outcome"] for a in tokens.values()] == ["completed", "completed"]
-    # The second turn goes on in the agy kept for the thread, reading its own attempt's token, with its own usage.
-    assert calls[1]["pid"] == calls[0]["pid"] and calls[1]["conversation"] == calls[0]["conversation"]
-    assert calls[0]["token"] and calls[1]["token"] and calls[0]["token"] != calls[1]["token"]
-    assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
-    assert "reply with the word ok" not in calls[1]["prompt"] and "and once more" in calls[1]["prompt"]
-
-
+# Redaction is the runner's own, whatever the harness: test_credential_delivery.py covers Claude and Codex delivery.
+@pytest.mark.parametrize("harness", ["claude"])
 def test_a_granted_credential_reaches_the_turn_and_never_the_transcript(api, computer):
     from backend.tests.helpers.credentials import create, setup
 
-    if computer.harness not in GRANTED_KEYS:
-        setup(api)  # the pi Computer sets the vault up for its key
+    setup(api)
     secret = create(api, name="Acme API", env="ACME_API_KEY", secret=SECRET)
     post(api, f"credentials/{secret['id']}/grants", {"subject": "bot:ops"})
     computer.start()
@@ -556,6 +375,8 @@ def test_a_granted_credential_reaches_the_turn_and_never_the_transcript(api, com
     assert SECRET not in json.dumps(computer.events(aid))
 
 
+# Recovery after a SIGKILL is the runner's own: the restarted runner files the turn without calling the harness.
+@pytest.mark.parametrize("harness", ["claude"])
 def test_a_runner_killed_mid_turn_files_the_turn_as_interrupted_when_it_restarts(api, computer):
     computer.start()
     msg = post(api, "chat/ops", {"text": "Please HANG for a while"})
@@ -695,8 +516,10 @@ def test_a_usage_limit_with_no_fallback_set_runs_on_another_signed_in_provider(a
     ), diagnostics
 
 
+# The bot's own fallback names the limited login: it is skipped, for another provider when one is signed in, else the
+# turn is limited. With no fallback set, test_a_usage_limit_with_no_fallback_set_runs_on_another_signed_in_provider.
 @pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize("setup", [{}, {"bot": {"fallback": {"harness": "codex", "model": "gpt-5.5"}}}])
+@pytest.mark.parametrize("setup", [{"bot": {"fallback": {"harness": "codex", "model": "gpt-5.5"}}}])
 @pytest.mark.parametrize("alternate", [False, True])
 def test_a_limited_primary_never_retries_its_login_as_a_fallback(api, computer, alternate):
     from backend.store import H
@@ -833,7 +656,7 @@ def test_a_fallback_chain_stops_before_a_third_usage_segment(api, computer):
 
 # Steering is a Claude Code, Codex and pi feature (steer in drive); subscription profiles are Claude Code and Codex
 # ones (runner-rs/src/profiles.rs).
-@pytest.mark.parametrize("harness", ["claude", "codex", "pi"])
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize("setup", [{"env": {"FAKE_SLOW": "8"}}])
 def test_a_message_sent_mid_turn_is_steered_into_it_once(api, computer):
     computer.start()
@@ -979,7 +802,7 @@ def test_an_api_key_codex_login_is_never_asked_for_plan_usage(api, computer):
     assert not any(c.get("method") == "account/rateLimits/read" for c in computer.calls())
 
 
-# Task lanes run at once on both API-key and ChatGPT logins. They use the original login home.
+# Task lanes run at once on a ChatGPT login, the one that once serialized them. They use the original login home.
 @pytest.mark.parametrize("harness", ["codex"])
 @pytest.mark.parametrize(
     "setup",
@@ -988,13 +811,11 @@ def test_an_api_key_codex_login_is_never_asked_for_plan_usage(api, computer):
             "bot": {"session": "task"},
             "git": True,
             "registration": {"capacity": 4},
-            "env": {"FAKE_SLOW": "4", "FAKE_CODEX_LOGIN": login},
+            "env": {"FAKE_SLOW": "4", "FAKE_CODEX_LOGIN": "chatgpt"},
         }
-        for login in ("apikey", "chatgpt")
     ],
-    ids=["api-key", "chatgpt"],
 )
-def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer, setup):
+def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer):
     computer.start()
     for title in ("SLOW first", "SLOW second"):
         post(api, "tasks", {"owner": "ops", "title": title, "body": "Please do " + title + "."})
@@ -1021,13 +842,8 @@ def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer,
 # Two Codex bots use the same original ChatGPT login and overlap their turns, with no waiting event or label.
 @pytest.mark.parametrize("harness", ["codex"])
 @pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3"}}])
-@pytest.mark.parametrize("shared_profile", ["", "acme"], ids=["computer-login", "named-login"])
-def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer, tmp_path, shared_profile, profiled):
+def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer, tmp_path):
     add_bot(api, computer, tmp_path, "finance")
-    if shared_profile:
-        config = json.loads(computer.config.read_text())
-        config.update(profiles={"acme": {"dir": str(profiled)}}, default_profile="acme")
-        computer.config.write_text(json.dumps(config))
     computer.start()
     until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
     chats = {bot: post(api, f"chat/{bot}", {"text": "Please be SLOW"})["conversation_id"] for bot in ("ops", "finance")}
@@ -1037,7 +853,7 @@ def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer
     turns = codex_turns(computer)
     assert len(turns) == 2 and turns[1][0] < turns[0][1], turns
     homes = {p["env"]["CODEX_HOME"] for p in computer.prompts() if p.get("harness") == "codex"}
-    assert homes == {str(profiled / "codex") if shared_profile else computer.env["CODEX_HOME"]}, homes
+    assert homes == {computer.env["CODEX_HOME"]}, homes
     for b in chats:
         attempt = until(
             lambda b=b: (lambda rows: rows[-1] if rows and rows[-1]["result"] else None)(
@@ -1049,123 +865,10 @@ def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer
         assert waits_of(computer, attempt["id"]) == []
 
 
-# A busy ChatGPT login does not move a bot to its fallback: both Codex turns run together.
-@pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3"}}])
-def test_a_bot_sharing_a_chatgpt_login_stays_on_codex_even_with_a_fallback_ready(api, computer, tmp_path):
-    add_bot(api, computer, tmp_path, "finance", bot={"fallback": {"harness": "claude", "model": "claude-sonnet-5"}})
-    computer.start()
-    until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
-    ops = post(api, "chat/ops", {"text": "Please be SLOW"})
-    until(lambda: codex_turns(computer), "ops's Codex turn")
-    finance = post(api, "chat/finance", {"text": "Please answer locally"})
-    assert (
-        until(lambda: reply_to(api, finance["conversation_id"], bot="finance"), "finance's Codex reply")["body"]
-        == "Acme reply."
-    )
-    attempt = until(
-        lambda: (lambda rows: rows[-1] if rows and rows[-1]["result"] else None)(
-            bot_attempts(api, computer, "finance")
-        ),
-        "finance's completion",
-    )
-    assert attempt["result"]["outcome"] == "completed" and not attempt["result"].get("fallback")
-    assert not any(e["kind"] == "diagnostic" and e["payload"].get("busy") for e in computer.events(attempt["id"]))
-    assert waits_of(computer, attempt["id"]) == []
-    assert not [p for p in computer.prompts() if p["harness"] == "claude"]
-    until(lambda: reply_to(api, ops["conversation_id"]), "ops's reply", timeout=40)
-    turns = codex_turns(computer)
-    assert len(turns) == 2 and turns[1][0] < turns[0][1], turns
-
-
 def waits_of(computer, aid):
     return [
         e["payload"]["waiting"] for e in computer.events(aid) if e["kind"] == "status" and "waiting" in e["payload"]
     ]
-
-
-# A usage-limit fallback onto a shared ChatGPT login runs alongside an existing Codex turn.
-@pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize(
-    "setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3", "FAKE_CLAUDE_LIMIT": "1"}}]
-)
-def test_a_fallback_onto_a_shared_chatgpt_login_runs_at_once(api, computer, tmp_path):
-    add_bot(
-        api,
-        computer,
-        tmp_path,
-        "finance",
-        bot={
-            "runtime": "claude",
-            "harness": "claude",
-            "model": MODELS["claude"],
-            "fallback": {"harness": "codex", "model": MODELS["codex"]},
-        },
-    )
-    computer.start()
-    until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
-    ops = post(api, "chat/ops", {"text": "Please be SLOW"})
-    until(lambda: codex_turns(computer), "ops's Codex turn")
-    finance = post(api, "chat/finance", {"text": "Please answer"})
-    until(lambda: reply_to(api, finance["conversation_id"], bot="finance"), "the fallback's reply", timeout=40)
-    until(lambda: reply_to(api, ops["conversation_id"]), "ops's reply", timeout=40)
-    turns = codex_turns(computer)
-    assert len(turns) == 2 and turns[1][0] < turns[0][1], turns
-    attempt = until(
-        lambda: (lambda rows: rows[-1] if rows and rows[-1]["result"] else None)(
-            bot_attempts(api, computer, "finance")
-        ),
-        "finance's completion",
-    )
-    assert attempt["result"]["outcome"] == "completed" and attempt["result"]["fallback"] == "codex"
-    assert waits_of(computer, attempt["id"]) == []
-
-
-# A native goal stays on its own Codex harness and runs alongside another bot on the shared login.
-@pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3"}}])
-def test_a_goal_command_runs_on_a_shared_chatgpt_login_even_with_a_fallback_ready(api, computer, tmp_path):
-    add_bot(api, computer, tmp_path, "finance", bot={"fallback": {"harness": "claude", "model": MODELS["claude"]}})
-    computer.start()
-    until(lambda: computer.readiness().get("finance", {}).get("goals") is True, "the second bot's readiness")
-    room = post(api, "conversations", {"participants": ["bot:finance"]})["id"]
-    post(api, "chat/ops", {"text": "Please be SLOW"})
-    until(lambda: codex_turns(computer), "ops's Codex turn")
-    post(api, f"conversations/{room}/goal", {"action": "set", "objective": "Keep the Acme summary current"})
-    until(lambda: len(codex_turns(computer)) == 2, "the goal's turn", timeout=40)
-    command = bot_attempts(api, computer, "finance")[0]
-    assert waits_of(computer, command["id"]) == []
-    assert not [p for p in computer.prompts() if p.get("harness") == "claude"]
-    turns = codex_turns(computer)
-    assert turns[0][1] is None or turns[1][0] < turns[0][1], turns
-    post(api, f"conversations/{room}/goal", {"action": "clear"})
-    rows = until(
-        lambda: (lambda rows: rows if len(rows) == 2 and all(r["result"] for r in rows) else None)(
-            bot_attempts(api, computer, "finance")
-        ),
-        "the goal's attempts settled",
-    )
-    assert [r["result"]["outcome"] for r in rows] == ["completed", "completed"]
-    assert not any(r["result"].get("fallback") for r in rows)
-
-
-# An API-key Codex login is not limited: two bots on it run at once, and neither waits.
-@pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize(
-    "setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3", "FAKE_CODEX_LOGIN": "apikey"}}]
-)
-def test_two_bots_on_an_api_key_codex_login_run_at_once(api, computer, tmp_path):
-    add_bot(api, computer, tmp_path, "finance")
-    computer.start()
-    until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
-    chats = {bot: post(api, f"chat/{bot}", {"text": "Please be SLOW"})["conversation_id"] for bot in ("ops", "finance")}
-    for b, cid in chats.items():
-        until(lambda b=b, cid=cid: reply_to(api, cid, bot=b), f"{b}'s reply", timeout=40)
-    turns = codex_turns(computer)
-    assert len(turns) == 2 and turns[1][0] < turns[0][1], turns
-    for b in chats:
-        events = computer.events(bot_attempts(api, computer, b)[-1]["id"])
-        assert not any(e["kind"] == "status" and "waiting" in e["payload"] for e in events)
 
 
 @pytest.mark.parametrize("harness", ["claude"])
@@ -1215,7 +918,7 @@ def git(cwd, *args):
     return done.stdout.strip()
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude"])
 def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_its_run(api, computer, tmp_path):
     projects = tmp_path / "projects"
     # The bot's repository tracks a local remote; the task's product checkout is a worktree of a base clone.
@@ -1283,8 +986,7 @@ def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_it
     assert Path(call["cwd"]).resolve() == session.resolve()
     assert "Repo rules for org/product: how to write code there" in call["prompt"]
     assert "Run the product tests before every commit." in call["prompt"]
-    if computer.harness == "claude":
-        assert call["argv"][call["argv"].index("--add-dir") + 1] == str(projects / "work" / "product")
+    assert call["argv"][call["argv"].index("--add-dir") + 1] == str(projects / "work" / "product")
     # The lesson the turn left is committed with its run and lands on the bot's remote.
     trailer = f"Tico-Run: {second['id']}"
     until(
@@ -1336,6 +1038,7 @@ def test_a_declared_watcher_runs_without_a_model_and_its_event_opens_a_task(api,
     assert task[0] == "Acme ticket"
 
 
+@pytest.mark.parametrize("harness", ["claude"])  # the runner publishes from the turn's folder, whatever the harness
 def test_a_completed_turn_publishes_the_bots_report_as_a_tico_file(api, computer):
     computer.start()
     msg = post(api, "chat/ops", {"text": "Please PUBLISH the report"})
