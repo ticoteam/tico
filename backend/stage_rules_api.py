@@ -143,7 +143,7 @@ def may_change(c: Any, actor: str, pipeline_id: str | None) -> bool:
 def _refuse_unless(c: Any, actor: str, pipeline_id: str | None) -> None:
     if not may_change(c, actor, pipeline_id):
         if pipeline_id:
-            raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its rules.", 403)
+            raise Problem("forbidden", "Only the pipeline's Manager and Admins change its rules.", 403)
         raise Problem("forbidden", "Only the company's owner and Admins change company rules.", 403)
 
 

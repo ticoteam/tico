@@ -89,7 +89,8 @@ tico inbox show                   # your Inbox: your tasks, threads and mail in 
 
 ## Change a pipeline
 
-The company's owner and Admins, a pipeline's owner and its manager may change it; only the owner and Admins make one.
+The company's owner and Admins and a pipeline's Manager may change it; only the owner and Admins make one or choose
+its Manager.
 Each change reads the pipeline's whole record, changes it and saves it whole with the `settings_version` it read: the
 server checks the whole record and refuses the first problem in a sentence, and a change someone made in between is
 refused, never overwritten (add `--version N` to pin the version you read yourself).

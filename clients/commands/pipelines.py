@@ -406,8 +406,9 @@ def task_send_back(api, args):
 # ----------------------------------------------------------------------------- changing pipelines, stages, requirements
 # Each change reads the pipeline's whole record, changes it, and saves it whole with the settings version it read
 # (POST pipelines/{id}, backend/pipeline_settings.py): the server checks the record and refuses the first problem in a
-# sentence, and a change someone made since is refused, not overwritten. The company's owner and Admins, the
-# pipeline's owner and its manager may change a pipeline; only the owner and Admins make one.
+# sentence, and a change someone made since is refused, not overwritten. The company's owner and Admins and the
+# pipeline's Manager (with a manager bot, the person above it too) may change a pipeline; only the owner and Admins
+# make one.
 VERSION_SEEN = {
     "type": "integer",
     "minimum": 0,
@@ -644,16 +645,16 @@ def pipeline_create(api, args):
 
 @tool(
     "tico_pipeline_update",
-    "Change a pipeline's own fields: name, goal, manager, owner, prefix, private (only while it holds no task). "
-    "Its stages change with tico_stage_*. The company's owner and Admins, the pipeline's owner or its "
-    "manager. "
+    "Change a pipeline's own fields: name, goal, Manager, prefix, private (only while it holds no task). "
+    "Its stages change with tico_stage_*. The company's owner and Admins, or the pipeline's Manager; only the "
+    "company's owner and Admins choose the Manager. "
     'Example: tico pipeline update product --goal "Specs a builder can build from"',
     {
         "pipeline": PIPELINE,
         "name": _s("A new name"),
         "goal": _s("What it is for, in a sentence"),
-        "manager": _s("Its manager: a bot slug, bot:<id> or human:<id>"),
-        "owner": _s("Its owner: human:<id>, or a bot"),
+        "manager": _s("Its Manager, a person or an agent: a bot slug, bot:<id> or human:<id>"),
+        "owner": _s("The old name of `manager`: sets the Manager when `manager` is not given"),
         "prefix": _s("One or two letters its task numbers start with"),
         "private": {"type": "boolean", "description": "Its tasks are read only by its manager and the company's owner"},
         "version": VERSION_SEEN,
@@ -666,9 +667,9 @@ def pipeline_update(api, args):
     for arg, field in (("name", "name"), ("goal", "goal"), ("prefix", "prefix"), ("private", "private")):
         if args.get(arg) is not None:
             record[field] = args[arg]
-    for arg, field in (("manager", "manager_id"), ("owner", "owner_id")):
-        if args.get(arg):
-            record[field] = _actor(api, args[arg])
+    manager = args.get("manager") or args.get("owner")
+    if manager:
+        record["manager_id"] = _actor(api, manager)
     return _save(api, record, args)
 
 
@@ -676,7 +677,7 @@ def pipeline_update(api, args):
     "tico_pipeline_save",
     "Make or replace a pipeline from its whole settings record, as tico_pipeline_show's `pipeline` or GET "
     "pipelines/{id} gives it: stages and requirements with an id are changed in place, without one are made, left "
-    "out are retired. The company's owner and Admins, the pipeline's owner or its manager. "
+    "out are retired. The company's owner and Admins, or the pipeline's Manager. "
     "Example: tico pipeline save support --file support.json",
     {
         "id": _s("The pipeline's id"),
@@ -697,8 +698,8 @@ def pipeline_save(api, args):
 @tool(
     "tico_pipeline_remove",
     "Retire a pipeline: it takes no new task, and the tasks that ended in it stay. Refused while it holds an open "
-    "task or another pipeline files into it. `confirm` is its exact name. The company's owner and Admins, the "
-    "pipeline's owner or its manager. Example: tico pipeline remove support --confirm Support",
+    "task or another pipeline files into it. `confirm` is its exact name. The company's owner and Admins, or the "
+    "pipeline's Manager. Example: tico pipeline remove support --confirm Support",
     {"pipeline": PIPELINE, "confirm": CONFIRM, "version": VERSION_SEEN},
     required=("pipeline", "confirm"),
     writes=True,
@@ -1193,7 +1194,7 @@ def pipeline_note_list(api, args):
     "tico_pipeline_note_add",
     "Add a line to a pipeline's or a stage's Goal: the note, why, since when and its evidence. It is appended to the "
     "Goal at once, which a bot's first turn there reads, and the note is kept, retired as merged into Goal. Whoever "
-    "may change the pipeline: its owner, its manager (a bot too) and Admins. "
+    "may change the pipeline: its Manager (a bot too) and Admins. "
     'Example: tico pipeline note add engineering --stage QA --note "A pending approval is the ask" --why "Approvers '
     'got two cards" --evidence "#4237"',
     {
@@ -1283,7 +1284,7 @@ SHELL_ONLY = {"tico_task_wait"}
 
 # ----------------------------------------------------------------------------- the `tico` commands
 ANYONE = " (anyone)"
-CHANGERS = " (the owner and Admins, the pipeline's owner or its manager)"
+CHANGERS = " (the company's owner and Admins, or the pipeline's Manager)"
 MAKERS = " (the owner and Admins)"
 
 
@@ -1340,7 +1341,7 @@ CLI = (
     ),
     Command(
         "pipeline update",
-        "change a pipeline's name, goal, manager, owner, prefix or privacy (its stages change with "
+        "change a pipeline's name, goal, Manager, prefix or privacy (its stages change with "
         "tico stage)" + CHANGERS,
         args=(_either("private"),),
         example='tico pipeline update product --goal "Specs a builder can build from"',

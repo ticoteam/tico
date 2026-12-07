@@ -236,7 +236,6 @@ def _record(*stages):
         "goal": "",
         "prefix": "SD",
         "manager_id": MANAGER,
-        "owner_id": ANA,
         "private": False,
         "preset": None,
         "stages": list(stages),

@@ -1283,7 +1283,7 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
   });
 });
 
-describe('A board owner on the board (board settings, part 2)', () => {
+describe("A board's Manager on the board (board settings, part 2)", () => {
   const PEOPLE = [
     { id: 'human:dana', kind: 'person', name: 'Dana Ito' },
     { id: 'bot:pm', kind: 'agent', name: 'Product Manager' },
@@ -1293,8 +1293,7 @@ describe('A board owner on the board (board settings, part 2)', () => {
     name: 'Engineering',
     goal: '',
     prefix: null,
-    manager_id: 'bot:pm',
-    owner_id: 'human:dana',
+    manager_id: 'human:dana',
     settings_version: 3,
     done: null,
     closed: null,
@@ -1306,7 +1305,7 @@ describe('A board owner on the board (board settings, part 2)', () => {
   const named = () => queryClient.setQueryData(['directory'], { actors: PEOPLE, byId: Object.fromEntries(PEOPLE.map((a) => [a.id, a])) });
   const seedAs = (p: Partial<Pipeline>) => {
     seed([task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Write the notes', 's2')]);
-    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm', boardOwner: 'human:dana', ...p }]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'human:dana', ...p }]);
   };
 
   it('Rename in a column menu edits the name in its head; Enter saves it and every task keeps its stage', async () => {
@@ -1329,7 +1328,7 @@ describe('A board owner on the board (board settings, part 2)', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(posts).toHaveLength(1));
     // The whole record goes back at the version read, with only the one name changed: nothing else in it is lost.
-    expect(posts[0]!.body).toMatchObject({ settings_version: 3, owner_id: 'human:dana', stages: [{ ...REC.stages[0], name: 'Bot ideas' }, REC.stages[1]] });
+    expect(posts[0]!.body).toMatchObject({ settings_version: 3, manager_id: 'human:dana', stages: [{ ...REC.stages[0], name: 'Bot ideas' }, REC.stages[1]] });
     expect(await screen.findByRole('region', { name: 'Bot ideas' })).toBeTruthy();
     // The head shows the new name, and every other column keeps its own.
     expect(screen.getByRole('heading', { name: /Bot ideas/ })).toBeTruthy();
@@ -1437,7 +1436,7 @@ describe('A board owner on the board (board settings, part 2)', () => {
       return { status: 200, body: {} };
     });
     seed([]);
-    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm', boardOwner: 'human:dana' }]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, manager: 'bot:pm' }]);
     show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
     expect(await screen.findByText('Nothing in Engineering')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'More, Doing' }));

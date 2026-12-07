@@ -150,8 +150,8 @@ BUILT_IN: list[dict[str, str]] = [
         "where": "backend/task_engine.py snooze (snooze_limit, task.snooze)",
     },
     {
-        "name": "No owner: the manager picks",
-        "what": "A stage with nobody set wakes the pipeline's manager to pick an owner (C25).",
+        "name": "Manager assigns",
+        "what": "A stage whose Worked by is Manager assigns wakes the pipeline's Manager to pick who works it (C25).",
         "where": "backend/task_engine.py _turn_of",
     },
     {

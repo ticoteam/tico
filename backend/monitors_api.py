@@ -525,8 +525,8 @@ def _flat_inventory(
     stages = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM stages").fetchall()}
     pipe_owners: dict[str, set[str]] = {}
     if party:
-        for pr in c.execute("SELECT id, owner_id, manager_id FROM pipelines").fetchall():
-            pipe_owners[str(pr[0])] = {str(x) for x in (pr[1], pr[2]) if x}
+        for pr in c.execute("SELECT id, manager_id FROM pipelines").fetchall():
+            pipe_owners[str(pr[0])] = {str(pr[1])} if pr[1] else set()
     for rule in [*SR.listed(c, status="active", system=False), *SR.listed(c, status="active", system=True)]:
         level = _level(rule)
         if level == "task":
@@ -1157,7 +1157,7 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
         return _save_bot_wake(c, auth, who, place, fields)
     is_system = place["kind"] == "system"
     if not stage_rules_api.may_change(c, who.actor, None if is_system else (place["pipeline_id"] or None)):
-        raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Rules.", 403)
+        raise Problem("forbidden", "Only the pipeline's Manager and Admins change its Rules.", 403)
     monitor = _draft_monitor(fields, system=is_system)
     if is_system:
         from . import health_monitor as HM

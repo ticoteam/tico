@@ -15,7 +15,6 @@ const PIPE: Pipeline = {
   name: 'Engineering',
   owner: 'bot:ops',
   manager: 'bot:ops',
-  boardOwner: 'human:maya',
   mayChange: true,
   stages: [
     { id: 'triage', name: 'Triage', side: false, owner: 'bot:ops' },
@@ -32,10 +31,9 @@ const REC: PipelineSettingsRecord = {
   goal: 'Ship reviewed work',
   prefix: 'E',
   manager_id: 'bot:ops',
-  owner_id: 'human:maya',
   settings_version: 5,
   may_change: true,
-  may_choose_owner: true,
+  may_choose_manager: true,
   done: { id: 'done', name: 'Done', side: false },
   closed: { id: 'closed', name: 'Closed', side: false },
   stages: [
@@ -226,6 +224,14 @@ async function pickSkipping(panel: HTMLElement, label: string) {
   fireEvent.pointerDown(option, { pointerType: 'mouse' });
   fireEvent.click(option);
   await waitFor(() => expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe(label));
+}
+
+/** Choose `label` in the open list of the `box` select. */
+async function choose(panel: HTMLElement, box: string, label: string) {
+  const option = await screen.findByRole('option', { name: label });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  await waitFor(() => expect(within(panel).getByRole('combobox', { name: box }).textContent).toBe(label));
 }
 
 /** The stage pill beside a block's heading, or null when it has none. */
@@ -424,6 +430,26 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).getByText('Queue PRs')).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Remove what a task gets on arrival' }));
     await waitFor(() => expect(panel.querySelector('[data-target="arrive:review"]')).toBeNull());
+  });
+
+  it('Worked by offers the assignee, a group, Manager assigns and each teammate; a group picks from agents only', async () => {
+    serve((url, method, body) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, settings_version: 6, ...(body as object) } } } : undefined));
+    await showAt('/tasks/eng?panel=stage:triage');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    expect(within(panel).queryByRole('combobox', { name: 'Owner' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('combobox', { name: 'Worked by' }));
+    const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
+    expect(options).toEqual(["The task's assignee", 'A group', 'Manager assigns', 'Agent Ops', 'Reviewer', 'Maya Chen']);
+    await choose(panel, 'Worked by', 'A group');
+    const group = within(panel).getByRole('group', { name: "The group's agents" });
+    expect(within(group).getAllByRole('checkbox').map((b) => b.closest('label')?.textContent)).toEqual(['Agent Ops', 'Reviewer']);
+    fireEvent.click(within(group).getAllByRole('checkbox')[1]!);
+    await waitFor(() => expect(within(group).getAllByRole('checkbox')[1]!.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const saved = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; owner: string | null; pick?: { bots: string[] } }> }).stages;
+    expect(saved.find((s) => s.id === 'triage')).toMatchObject({ owner: 'pick', pick: { bots: ['bot:rev'] } });
   });
 
   it('names the person a Human approval asks when the stage is a person’s', async () => {
@@ -889,6 +915,22 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     fireEvent.click(within(clashPanel).getByRole('button', { name: 'Save' }));
     expect(await within(clashPanel).findByRole('button', { name: 'Load theirs' })).toBeTruthy();
     expect(within(clashPanel).getByRole('button', { name: 'Save mine' })).toBeTruthy();
+  });
+
+  it('has one Manager picker, people and agents both, and no Owner; the save sends the Manager alone', async () => {
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, manager_id: 'human:maya', settings_version: 6 } } } : undefined));
+    await showAt('/tasks/eng?panel=pipeline');
+    const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    expect(within(panel).queryByRole('combobox', { name: 'Owner' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('combobox', { name: 'Manager' }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Not set', 'Maya Chen', 'Agent Ops', 'Reviewer']);
+    await choose(panel, 'Manager', 'Maya Chen');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const body = sent.find((r) => r.method === 'POST')!.body as Record<string, unknown>;
+    expect(body.manager_id).toBe('human:maya');
+    expect(body).not.toHaveProperty('owner_id');
   });
 
   it('redirects legacy /tasks/<pipeline>/edit and /tasks/<pipeline>/edit?new=1 to distinct inline panel addresses', () => {

@@ -1,5 +1,5 @@
 # pyright: strict
-"""What a pipeline save changed, in words a person reads: the board's Log line and the notice its owner and manager get
+"""What a pipeline save changed, in words a person reads: the board's Log line and the notice its Manager gets
 when someone else changes it. `pipeline.save` events keep every change as {path: [old, new]}
 (pipeline_settings._changes); this module only words them, one line per change, top-level facts first, then each
 stage in its new order."""
@@ -18,13 +18,12 @@ TOP = (
     ("name", "name"),
     ("goal", "goal"),
     ("prefix", "prefix"),
-    ("manager_id", "manager"),
-    ("owner_id", "owner"),
+    ("manager_id", "Manager"),
     ("private", "private"),
 )
 STAGE = (
     ("purpose", "goal"),
-    ("owner", "holder"),
+    ("owner", "Worked by"),
     ("side", "Side"),
     ("by_hand", "By hand"),
     ("requests_move_on", "Asks to move on"),
@@ -43,7 +42,7 @@ REQUIREMENT = (
     ("line", "wording"),
 )
 WHO_OKS = {"none": "nobody", "people_only": "people only", "people_with_exceptions": "people, with exceptions"}
-ACTOR_KEYS = {"manager_id", "owner_id", "owner", "person_id", "person_ids"}
+ACTOR_KEYS = {"manager_id", "owner", "person_id", "person_ids"}
 LONGEST = 60
 
 
@@ -62,14 +61,12 @@ def _word(c: sqlite3.Connection, key: str, value: object) -> str:
         if text == "assignee":
             return "the task's assignee"
         if text == "pick":
-            return "one of several"
+            return "a group"
         return str(H.actor_name(c, text))
     return text if len(text) <= LONGEST else text[: LONGEST - 1].rstrip() + "…"
 
 
 def _top(c: sqlite3.Connection, key: str, label: str, old: object, new: object) -> str:
-    if key == "owner_id":
-        return f"made {_word(c, key, new)} the owner" if new else f"removed {_word(c, key, old)} as the owner"
     if key == "private":
         return "made the pipeline private" if new else "made the pipeline company-wide"
     if key == "name":
@@ -80,7 +77,14 @@ def _top(c: sqlite3.Connection, key: str, label: str, old: object, new: object) 
 def _stage(c: sqlite3.Connection, name: str, key: str, label: str, old: object, new: object) -> str:
     if isinstance(old, bool) or isinstance(new, bool):
         return f"turned {label} {'on' if new else 'off'} for {name}"
+    if key == "owner":
+        return f"changed who works {name} from {_worker(c, old)} to {_worker(c, new)}"
     return f"changed {name}'s {label} from {_word(c, key, old)} to {_word(c, key, new)}"
+
+
+def _worker(c: sqlite3.Connection, value: object) -> str:
+    """A stage's Worked by as the stage panel says it: an unset one is the Manager's to assign."""
+    return "Manager assigns" if value is None or value == "" else _word(c, "owner", value)
 
 
 def _line(c: sqlite3.Connection, requirement_id: str) -> str | None:

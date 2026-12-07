@@ -1,7 +1,7 @@
 # pyright: strict
 """Who an actor reference names, and who the company's owner is.
 
-A pipeline's owner and manager are stored as references, and a reference may name a bot by its slug or its id, or a
+A pipeline's Manager is stored as a reference, and a reference may name a bot by its slug or its id, or a
 person as `person:<id>`. `canonical` reads each one as the actor string a reader's identity carries, so the comparison
 is the same whichever form was stored. Who may change a pipeline is `pipeline_settings.may_change`.
 """

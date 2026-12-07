@@ -1,9 +1,9 @@
 """A pipeline record shared by the pipeline settings tests (test_pipeline_settings.py, test_board_owner.py): synthetic
-rows only, in the fictional company of backend/tests/helpers/engine.py, where Ben is an Admin and Cara a member."""
+rows only, in the fictional company of backend/tests/helpers/engine.py, where Ben is an Admin."""
 
 from typing import Any
 
-BEN, CARA = "human:ben", "human:cara"
+BEN = "human:ben"
 
 
 def ops(**fields: Any) -> dict[str, Any]:
@@ -13,7 +13,6 @@ def ops(**fields: Any) -> dict[str, Any]:
         "goal": "Keep the office running",
         "prefix": "OP",
         "manager_id": "bot:manager",
-        "owner_id": CARA,
         "private": False,
         "preset": None,
         "stages": [

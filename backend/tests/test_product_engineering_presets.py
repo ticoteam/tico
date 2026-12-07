@@ -899,7 +899,6 @@ def test_no_bot_loosens_a_sign_off_in_settings_but_a_person_may_and_bots_change_
     _answers(c, software="yes")
     _pair(c)
     bots = ("bot:" + seat, X.bot(c, "assistant"), X.bot(c, "botops"))
-    c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", ("bot:assistant", pipeline))  # one bot as its owner too
 
     def edit(change, by):
         record = PS.read(c, pipeline)
@@ -916,7 +915,7 @@ def test_no_bot_loosens_a_sign_off_in_settings_but_a_person_may_and_bots_change_
             ):
                 edit(change, bot)
     assert not PS.may_change(c, "bot:botops", E.pipeline(c, pipeline))
-    for bot in bots[:2]:
+    for bot in bots[:1]:
         with pytest.raises(H.Refused, match="loosens the person's OK"):
             PS.retire(c, bot, pipeline, PS.read(c, pipeline)["settings_version"])
     # What does not loosen it a bot may change: the rubric, its push-past switch, a later stage.

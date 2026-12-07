@@ -6,12 +6,14 @@ is the spec, [Pipelines v3](dev/pipelines-v3.md). This page is the short version
 
 ## Pipelines and stages
 
-A pipeline is a line of stages with a name, a one-line goal and a manager bot. It ends in two built-in stages, Done
-and Closed. A stage has a name, an owner, what a task needs to leave it and an optional limit.
+A pipeline is a line of stages with a name, a one-line goal and a **Manager**, a person or an agent who makes sure work
+flows. It ends in two built-in stages, Done and Closed. A stage has a name, who works it, what a task needs to leave it
+and an optional limit. A stage's **Worked by** is the task's assignee, a specific person or agent, a group (Tico picks
+one of several agents as a task arrives), or **Manager assigns** (the pipeline's Manager picks who works it).
 
 A new company has one pipeline, **General**, managed by the General Manager bot:
 
-- **To do.** Owner: the task's assignee. To leave: the owner says done. No limit. Expected time: 1 day for a bot.
+- **To do.** Worked by: the task's assignee. To leave: the owner says done. No limit. Expected time: 1 day for a bot.
 - **Done.** When the owner says done, it is Done. Nobody checks it. It can be reopened with a note.
 
 A task with no assignee wakes the General Manager to pick one. Other pipelines come later
@@ -73,8 +75,9 @@ already had it, `retracted`; held, then given back after a compaction during the
 or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not
 the prompt built around it.
 
-Whoever may change the pipeline (the company's owner and Admins, the pipeline's owner and its manager, a bot as well
-as a person) changes its Goal directly, with no approval step: in the stage panel, or by adding a line to it as a note,
+Whoever may change the pipeline (the company's owner and Admins and the pipeline's Manager, a bot as well as a person,
+and the person above a manager agent on the org chart) changes its Goal directly, with no approval step: in the stage
+panel, or by adding a line to it as a note,
 with why, since when and its evidence (`tico pipeline note add`, or its MCP tool), appended as a `- ` line at once and
 kept, retired with the line "merged into Goal". Anyone else, bot or person, is refused the same way. Each note's history
 names who changed it and why, so an agent's edit shows like a person's. Notes from before Goals took them were merged
@@ -536,8 +539,8 @@ Besides its owner, a task can list people or bots under a **role**, a short name
 
 When no agent can take a task further, or an OK or a page names nobody, it falls to a person: the one the never-stuck
 ladder already brought it to, else its holder when that is a person, else its **assignee** when that is a person (who
-it is for, whoever holds this stage), else its pipeline's owner or manager when a person, else the first person above
-its manager agent on the chart, else the company's owner. Anyone who left, cannot sign in or cannot read a private task is
+it is for, whoever holds this stage), else its pipeline's Manager when a person, else the first person above its
+Manager on the org chart, else the company's owner. Anyone who left, cannot sign in or cannot read a private task is
 passed over. So a review stage a person holds asks that person, and a stage an agent holds asks the person assignee;
 the agent's wake names them, and it may ask them on the task (a comment that @mentions them, or a stage ask) unless an agent named them assignee
 (or, with no change of assignee on record, an agent filed the task).

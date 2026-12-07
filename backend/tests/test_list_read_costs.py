@@ -111,7 +111,7 @@ def test_the_pipelines_list_reads_the_same_statements_however_many_pipelines(api
     record = next(p for p in many["pipelines"] if p["id"] == "many-0")
     assert [s["name"] for s in record["stages"]] == ["Build", "Review"]
     assert [r["kind"] for r in record["stages"][1]["requirements"]] == ["ok"]
-    assert record["may_change"] is True and record["may_choose_owner"] is True
+    assert record["may_change"] is True and record["may_choose_manager"] is True
     member = get(api, "pipelines", "cara-test")
     assert {p["may_change"] for p in member["pipelines"]} == {False}
 
