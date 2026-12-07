@@ -105,7 +105,7 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 .desk-mate-tab.is-on{background:var(--surface);color:var(--ink);box-shadow:var(--lift-1)}
 .desk-mate-tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
 .desk-modal[data-split] .desk-matechat .side-head{display:none}
-.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-3) var(--s-1)}
+.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-3) var(--s-1) calc(var(--s-6) + var(--s-1))}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>:is(.pk-back,.av,.pk-title,.pk-acts,.grow){display:none}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-sub{order:1;margin:0}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-marks{order:2}

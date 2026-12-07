@@ -111,7 +111,7 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'library', label: 'Library', icon: 'library' },
 ];
 /* ≡'s order on a phone, as the desk's rail: the Inbox (the mark's too, but the mark needs Tico's chat), Tasks, then
-   Company, whose pages are its strip over each of them (desk/Rail.tsx CompanyStrip) */
+   Company, whose pages are its strip over each of them (desk/CompanyStrip.tsx) */
 const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'company'];
 export const KIDS: Partial<Record<MenuRowId, string[]>> = {
   company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
