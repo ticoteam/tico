@@ -252,11 +252,19 @@ def for_sender(c, sender):
     return sorted(by_receiver.items())
 
 
+def _archived_actors(c):
+    from . import groups as G
+
+    return {H.bot_actor(slug) for slug in G._archived(c)}
+
+
 def all_pairs(c):
     """All active task caps and task blocks, sorted as `(sender, receiver, per_day)` (matching `_listing`)."""
+    archived = _archived_actors(c)
     by_pair = {
         (row["sender"], row["receiver"]): int(row["per_day"])
         for row in c.execute("SELECT sender, receiver, per_day FROM task_caps")
+        if row["sender"] not in archived
     }
     above_cache = {}
     for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1"):
@@ -369,9 +377,15 @@ def apply_approved(c, actor_, rid, change):
 
 
 def prune_stale(c):
-    """Drop caps, task blocks, and pending cap proposals whose receiver is no longer a manager above the sender."""
+    """Drop caps, task blocks, and pending cap proposals whose receiver is no longer a manager above the sender.
+
+    Archived senders keep their caps and blocks until restored, so archiving and restoring a bot under the same
+    manager never silently strips its restrictions; pending cap proposals for archived senders are withdrawn so
+    un-approvable cards do not linger.
+    """
     from . import proposals, task_asks
 
+    archived = _archived_actors(c)
     above_cache = {}
 
     def _managers(sender):
@@ -380,11 +394,16 @@ def prune_stale(c):
         return above_cache[sender]
 
     for row in c.execute("SELECT sender, receiver FROM task_caps").fetchall():
-        if row["receiver"] not in _managers(row["sender"]):
+        if row["sender"] not in archived and row["receiver"] not in _managers(row["sender"]):
             apply(c, H.TICO_ACTOR, row["sender"], row["receiver"], None, via="reparent")
     for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1").fetchall():
         snd, rcv = row["sender_id"], row["receiver_id"]
-        if snd.startswith(("bot:", "human:")) and rcv.startswith(("bot:", "human:")) and rcv not in _managers(snd):
+        if (
+            snd not in archived
+            and snd.startswith(("bot:", "human:"))
+            and rcv.startswith(("bot:", "human:"))
+            and rcv not in _managers(snd)
+        ):
             apply(c, H.TICO_ACTOR, snd, rcv, None, via="reparent")
     for found, change in proposals.waiting(c, "task_cap"):
         snd, rcv = actor(change.get("sender")), actor(change.get("receiver"))
@@ -457,9 +476,12 @@ def tally(c, sender, receiver):
 
 
 def _listing(c, auth, who):
+    archived = _archived_actors(c)
     caps = []
     seen = set()
     for r in c.execute("SELECT * FROM task_caps ORDER BY sender, receiver"):
+        if r["sender"] in archived:
+            continue
         seen.add((r["sender"], r["receiver"]))
         count, closed = tally(c, r["sender"], r["receiver"])
         caps.append(

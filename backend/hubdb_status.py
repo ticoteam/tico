@@ -95,6 +95,9 @@ def status_set(
             "reason, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (H.new_id(), slug, old["state"], old["focus"], old["task_id"], old["changed_at"], ts, reason, actor),
         )
+    was_archived = (
+        (H.bot(conn, slug) or {}).get("state") == "archived" if state in ("active", "paused", "quarantined") else False
+    )
     live = state
     if state in ("active", "paused"):
         from . import company_pause  # a bot's own pause is a hold (backend/holds.py), kept with bots.state
@@ -115,6 +118,10 @@ def status_set(
             live = "idle"
     elif state == "quarantined":
         conn.execute("UPDATE bots SET state=? WHERE id=?", (state, slug))
+    if was_archived and (H.bot(conn, slug) or {}).get("state") != "archived":
+        from . import task_caps
+
+        task_caps.prune_stale(conn)
     row = {
         "bot": slug,
         "state": live if live is not None else (old or {}).get("state") or "idle",

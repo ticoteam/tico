@@ -789,6 +789,10 @@ def control(request: Request, bot: str, body: M.BotControl, deps: Injected):
             else:
                 company_pause.resume_bot(c, who.actor, bot)
                 c.execute("UPDATE bots SET state='active' WHERE id=?", (bot,))
+            if state == "archived":
+                from . import task_caps
+
+                task_caps.prune_stale(c)
             if body.action == "pause":
                 paused_ids = [
                     r[0]

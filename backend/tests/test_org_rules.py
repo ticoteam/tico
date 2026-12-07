@@ -645,3 +645,94 @@ def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pai
             ).fetchone()
             is None
         )
+
+
+def test_archiving_and_restoring_bot_preserves_its_task_caps_while_archiving_manager_prunes(api, monkeypatch):
+    from backend import hubdb as H
+    from backend import proposals, settings_admin, task_caps
+    from backend.auth import Identity
+
+    org(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='finance' WHERE bot='ops'")
+        task_caps.propose(c, Identity("bot:ops", "bot"), "bot:ops", "human:ana", 2)
+        task_caps.apply(c, "human:ana", "bot:ops", "human:ana", 0)
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 4)
+        c.execute("UPDATE bots SET state='planned' WHERE id='ops'")
+        settings_admin.archive_bot(c, "human:ana", "ops")
+        # Archiving the sender preserves its own caps and blocks, withdraws pending proposals,
+        # and hides archived senders from active listings until restored.
+        assert task_caps.current(c, "bot:ops", "human:ana") == 0
+        assert task_caps.current(c, "bot:ops", "bot:finance") == 4
+        assert proposals.waiting(c, "task_cap") == []
+        assert not any(snd == "bot:ops" for snd, _, _ in task_caps.all_pairs(c))
+    assert not any(item["sender"] == "bot:ops" for item in get(api, "task-caps")["caps"])
+
+    post(api, "bots/ops/restore", {})
+    with api.app.state.store.read() as c:
+        assert task_caps.current(c, "bot:ops", "human:ana") == 0
+        assert task_caps.current(c, "bot:ops", "bot:finance") == 4
+        assert any(snd == "bot:ops" and rcv == "bot:finance" for snd, rcv, _ in task_caps.all_pairs(c))
+
+    # Archiving ops, then archiving its manager finance while ops is archived, prunes the stale cap on reactivation.
+    with api.app.state.store.transaction() as c:
+        settings_admin.archive_bot(c, "human:ana", "ops")
+        settings_admin.archive_bot(c, "human:ana", "finance")
+        H.status_set(c, "human:ana", "ops", state="quarantined")
+        assert task_caps.current(c, "bot:ops", "bot:finance") is None
+        assert task_caps.current(c, "bot:ops", "human:ana") == 0
+
+    # Control route resume exiting archived also prunes stale caps/blocks.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='planned' WHERE id='finance'")
+        c.execute("UPDATE bot_config SET reports_to='finance' WHERE bot='ops'")
+        c.execute("UPDATE bots SET state='active' WHERE id='ops'")
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 4)
+        settings_admin.archive_bot(c, "human:ana", "ops")
+        settings_admin.archive_bot(c, "human:ana", "finance")
+    monkeypatch.setattr(settings_admin.SettingsAdmin, "ensure_activation", lambda *a, **k: None)
+    rev = get(api, "bots/ops/budget")["revision"]
+    post(api, "bots/ops/control", {"action": "resume", "expected_revision": rev})
+    with api.app.state.store.read() as c:
+        assert task_caps.current(c, "bot:ops", "bot:finance") is None
+        assert task_caps.current(c, "bot:ops", "human:ana") == 0
+
+
+def test_archiving_group_lead_keeps_supervising_person_in_ancestors_and_prunes_archived_lead(api):
+    from backend import settings_admin, task_caps
+
+    org(api)
+    _lead(api, "support", "bot:finance")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET team='support', reports_to=NULL WHERE bot='ops'")
+        c.execute("UPDATE bot_config SET team='support', reports_to=NULL WHERE bot='finance'")
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 3)
+        task_caps.apply(c, "human:ana", "bot:ops", "human:ana", 5)
+        settings_admin.archive_bot(c, "human:ana", "finance")
+        # Archived group lead is skipped so the cap to supervising person Ana survives while finance's cap is pruned.
+        assert task_caps.current(c, "bot:ops", "bot:finance") is None
+        assert task_caps.current(c, "bot:ops", "human:ana") == 5
+
+
+def test_org_rules_bot_message_sentence_reflects_limit_overrides(api):
+    from backend import limits as RL
+
+    org(api)
+    default_body = get(api, "rules?mine=true&bot=ops", token="ops-test")
+    chat_items = [s for s in default_body["settings"] if "bot-to-bot messages an hour" in s["text"]]
+    assert len(chat_items) == 1
+    assert chat_items[0]["text"] == "200 bot-to-bot messages an hour in one chat"
+    assert chat_items[0]["edit"]["href"] == "/limits"
+
+    with api.app.state.store.transaction() as c:
+        RL.set_override(c, "company", "bot.message", "hr", 45, "human:ana")
+    custom_body = get(api, "rules?mine=true&bot=ops", token="ops-test")
+    custom_items = [s for s in custom_body["settings"] if "bot-to-bot messages an hour" in s["text"]]
+    assert len(custom_items) == 1
+    assert custom_items[0]["text"] == "45 bot-to-bot messages an hour in one chat"
+    assert custom_items[0]["edit"]["href"] == "/limits"
+
+    with api.app.state.store.transaction() as c:
+        RL.set_override(c, "company", "bot.message", "hr", 0, "human:ana")
+    unlimited_body = get(api, "rules?mine=true&bot=ops", token="ops-test")
+    assert not [s for s in unlimited_body["settings"] if "bot-to-bot messages an hour" in s["text"]]

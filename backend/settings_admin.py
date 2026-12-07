@@ -1059,6 +1059,9 @@ class SettingsAdmin:
             c, who, bot, M.BotDefinitionUpdate(status=status, expected_revision=self._config(c, bot)["revision"])
         )
         shared_bots.cascade_restore(c, who.actor, bot)
+        from . import task_caps
+
+        task_caps.prune_stale(c)
         H.event(c, who.actor, "bot.restored", bot, {"status": status})
         result = {"bot": bot, "status": status, "restored": True}
         from .agents import external_harness, row as agent_row
@@ -1269,7 +1272,9 @@ class SettingsAdmin:
         from . import groups
 
         groups.leads_follow(c, "bot:" + bot)  # a new manager can take a bot out of the group it leads
-        if (values.get("reports_to") or None) != (before.get("reports_to") or None):
+        if (values.get("reports_to") or None) != (before.get("reports_to") or None) or (
+            before.get("status") == "archived" and values.get("status") != "archived"
+        ):
             from . import task_caps
 
             task_caps.prune_stale(c)

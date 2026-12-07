@@ -40,6 +40,7 @@ def _group_parent(
     roster: dict[str, Any] | None,
     entries: dict[str, Any] | None,
     *,
+    archived: Iterable[str] = (),
     use_group_lead: bool = False,
     follow_parent: bool | None = None,
 ) -> str:
@@ -52,12 +53,14 @@ def _group_parent(
         lead = G.lead_of(gid, roster or {}, entries or {}) if group else ""
         if lead:
             if lead.startswith("bot:"):
-                return "b:" + lead[4:]
-            if lead.startswith("human:"):
+                if lead[4:] not in set(archived or ()):
+                    return "b:" + lead[4:]
+            elif lead.startswith("human:"):
                 return "p:" + lead[6:]
-            if lead.startswith("person:"):
+            elif lead.startswith("person:"):
                 return "p:" + lead[7:]
-            return "p:" + P._clean(lead)
+            else:
+                return "p:" + P._clean(lead)
     boss = P._clean(group.get("reports_to"))
     if boss:
         return "p:" + boss
@@ -87,21 +90,25 @@ def ancestors(
     ident = H.actor_id(actor)
     start_key = ("b:" if kind == "bot" else "p:") + ident
 
+    archived_set = set(archived or ())
+
     def step(key: str) -> str:
         head, _, rest = key.partition(":")
         if head == "g":
-            return _group_parent(rest, roster, entries, use_group_lead=use_group_lead)
+            return _group_parent(rest, roster, entries, archived=archived_set, use_group_lead=use_group_lead)
         if head == "p":
-            nxt = P.org_parent("person", rest, roster, entries, archived, bare_people)
+            nxt = P.org_parent("person", rest, roster, entries, archived_set, bare_people)
         elif head == "b":
-            nxt = P.org_parent("bot", rest, roster, entries, archived, bare_people)
+            nxt = P.org_parent("bot", rest, roster, entries, archived_set, bare_people)
         else:
             return ""
         if use_group_lead and nxt.startswith("g:"):
             gid = nxt[2:]
-            if _group_parent(gid, roster, entries, use_group_lead=True) == key:
+            if _group_parent(gid, roster, entries, archived=archived_set, use_group_lead=True) == key:
                 # A group's own lead sits above its group; don't bounce back into `g:<gid>` and stop early.
-                return _group_parent(gid, roster, entries, use_group_lead=False, follow_parent=True)
+                return _group_parent(
+                    gid, roster, entries, archived=archived_set, use_group_lead=False, follow_parent=True
+                )
         return nxt
 
     out: list[str] = []
