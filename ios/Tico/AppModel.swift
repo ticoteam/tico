@@ -93,6 +93,7 @@ final class AppModel {
     /// less) loads again.
     func foreground() {
         guard launched else { return }
+        pool.session(pool.activeId)?.wake()
         askServers(force: false)
     }
 
@@ -147,8 +148,10 @@ final class AppModel {
             sheet = .switcher
             return
         }
+        let wasLoaded = pool.session(id)?.isLoaded == true
         store.activate(id)
         pool.show(company, url: url, store: store.dataStore(for: company), capabilities: probe.caps(id), callCompany: calls.ownerCompanyId)
+        if wasLoaded { pool.session(id)?.wake() }
         chromeColor = ThemeColors.color(for: id)
         pushCompanies()
         signIn.companyShown(id)

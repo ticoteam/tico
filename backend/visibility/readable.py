@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from .. import read_cache
 from ..store import H
 from .viewer import Viewer, guest_email, is_direct_human, is_guest_actor, viewer_for
+
+_log = logging.getLogger(__name__)
 
 CHAIN_READ_VISIBLE_LABEL = "Visible to: participants, their managers, Admins & Owner"
 TAINTED_VISIBLE_LABEL = "Private (personal integration data)"
@@ -293,8 +296,10 @@ def record_chain_reads(
 ) -> int:
     """Write durable audit_log rows + events atomically for one or more chain-only reads (Guard S3 + Blocker 7).
 
-    Deduplicates per `(actor, obj)` within the active read snapshot, commits all new entries in a single write
-    transaction, and never swallows unexpected DB write failures. Returns the number of newly audited objects.
+    Deduplicates per `(actor, obj)` within the active read snapshot and commits all new entries in a single write
+    transaction. Inside SSE read snapshots (`c._deferred_chain_audits` set), entries are collected and flushed
+    asynchronously after rollback via `flush_deferred_chain_reads` so write-lock waits never stall or drop live
+    streams; outside SSE snapshots, write failures propagate (fail closed). Returns the number of newly audited objects.
     """
     if not v.direct_human:
         return 0
@@ -312,6 +317,14 @@ def record_chain_reads(
     if not pending:
         return 0
 
+    deferred = getattr(c, "_deferred_chain_audits", None)
+    if not getattr(c, "write_transaction", False) and deferred is not None:
+        deferred.append((v, pending))
+        if cache is not None:
+            for obj, _ in pending:
+                cache[("visibility_chain_read_audited", v.actor, obj)] = True
+        return len(pending)
+
     raw_ref = getattr(c, "_store_ref", None)
     resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
     if getattr(c, "write_transaction", False):
@@ -326,6 +339,42 @@ def record_chain_reads(
         for obj, _ in pending:
             cache[("visibility_chain_read_audited", v.actor, obj)] = True
     return len(pending)
+
+
+def flush_deferred_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
+    """Write chain-read audits collected during an SSE read snapshot after rollback.
+
+    Deduplicates per `(actor, obj)` across the batch into a single write transaction and logs failures
+    rather than aborting live event streams.
+    """
+    by_actor: dict[str, tuple[Viewer, list[tuple[str, str]]]] = {}
+    seen: set[tuple[str, str]] = set()
+    total = 0
+    for v, entries in batches:
+        for obj, target_owner in entries:
+            key = (v.actor, obj)
+            if key in seen:
+                continue
+            seen.add(key)
+            bucket = by_actor.get(v.actor)
+            if bucket is None:
+                bucket = (v, [])
+                by_actor[v.actor] = bucket
+            bucket[1].append((obj, target_owner))
+            total += 1
+    if not by_actor or store is None or not hasattr(store, "transaction"):
+        return 0
+    finalizer = getattr(store, "_pool_finalizer", None)
+    if finalizer is not None and not finalizer.alive:
+        return 0
+    try:
+        with store.transaction() as wc:
+            for v, pending in by_actor.values():
+                _write_chain_entries(wc, v, pending)
+    except Exception:  # noqa: BLE001 - deferred SSE chain-read audit must never drop live streams
+        _log.exception("deferred chain-read audit flush failed (%d entries)", total)
+        return 0
+    return total
 
 
 def record_chain_read(

@@ -51,6 +51,7 @@ unsigned.
 import asyncio
 import contextvars
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -430,6 +431,10 @@ def sweep(store, now=None, batch=5000):
 
 
 _polls, _polls_lock = None, threading.Lock()
+_audit_pool, _audit_pool_lock = None, threading.Lock()
+_audit_pending = 0
+_AUDIT_QUEUE_MAX = 256
+_log = logging.getLogger(__name__)
 
 
 def _poll_threads():
@@ -439,6 +444,32 @@ def _poll_threads():
             if _polls is None:
                 _polls = ThreadPoolExecutor(max_workers=POLL_THREADS, thread_name_prefix="events-read")
     return _polls
+
+
+def _flush_chain_audits_async(store, batches):
+    """Flush deferred SSE chain-read audits off the shared read threads so write-lock contention never stalls streams."""
+    if not batches:
+        return None
+    global _audit_pool, _audit_pending
+    with _audit_pool_lock:
+        if _audit_pending >= _AUDIT_QUEUE_MAX:
+            _log.warning("dropping deferred chain-read audit batch (%d queued)", _audit_pending)
+            return None
+        if _audit_pool is None:
+            _audit_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="events-chain-audit")
+        _audit_pending += 1
+        pool = _audit_pool
+    from . import visibility
+
+    def run():
+        global _audit_pending
+        try:
+            return visibility.flush_deferred_chain_reads(store, batches)
+        finally:
+            with _audit_pool_lock:
+                _audit_pending = max(0, _audit_pending - 1)
+
+    return pool.submit(run)
 
 
 class _Poll:
@@ -504,7 +535,9 @@ class Rounds:
                     job.future.set_exception(error)
         if not due:
             return
+        deferred_audits = []
         with self.store.read() as c:
+            c._deferred_chain_audits = deferred_audits
             snapshot = None
             try:
                 for job in due:
@@ -517,8 +550,11 @@ class Rounds:
                     except Exception as error:  # noqa: BLE001 - the stream that asked gets it, the round goes on
                         job.future.set_exception(error)
             finally:
+                c._deferred_chain_audits = None
                 if c.in_transaction:
                     c.rollback()
+        if deferred_audits:
+            _flush_chain_audits_async(self.store, deferred_audits)
 
 
 def rounds(store):
@@ -891,8 +927,8 @@ def _trashed_visible(c, auth, who, task_id):
     task.setdefault("private", row["private"])
     task.setdefault("readers", row["readers"])
     try:
-        auth.task_row(c, who, task, fresh=False)
-    except Problem:
+        auth.task_row(c, who, task, fresh=False, audit=False)
+    except (Problem, KeyError, TypeError):
         return False
     return True
 
@@ -1942,15 +1978,20 @@ class Baselines:
         return build.seq, build.copy()
 
     def _build(self, build, auth, who, task_view):
+        deferred_audits = []
         with self.store.read() as c:
+            c._deferred_chain_audits = deferred_audits
             c.execute("BEGIN")  # one snapshot: the baseline and the change number it stands at agree
             try:
                 build.begun = True  # before its first read, when the snapshot begins
                 build.seq = latest(c)
                 build.held = needs_baseline(c, auth, who, task_view)
             finally:
+                c._deferred_chain_audits = None
                 if c.in_transaction:
                     c.rollback()
+        if deferred_audits:
+            _flush_chain_audits_async(self.store, deferred_audits)
 
     def _finished(self, key, entry, task):
         if self._open.get(key) is entry:
@@ -3004,8 +3045,12 @@ async def events(
         # built once for all of this person's streams that open together (Baselines).
         yield "retry: 1000\n\n"
         if held is not None:
-            now_seq, baseline = await starting.start(request.app, auth, who, task_view)
-            held.update(baseline)
+            try:
+                now_seq, baseline = await starting.start(request.app, auth, who, task_view)
+                held.update(baseline)
+            except Exception:  # noqa: BLE001 - never abort the stream before ready (causes 502 / offline loop)
+                _log.exception("live stream baseline build failed for %s; starting without baseline", who.actor)
+                now_seq = await asyncio.to_thread(newest)
         else:
             now_seq = opened_at
         doorbell.observe(now_seq)
@@ -3030,6 +3075,7 @@ async def events(
             quiet_since = time.monotonic()
             due = True  # the first read catches up from `after`
             read_at = gone_at = 0.0
+            poll_failures = 0
             while True:
                 # Asking costs the event loop a task group each time: once a second, not on every wake.
                 if time.monotonic() - gone_at >= GONE_SECONDS:
@@ -3046,6 +3092,18 @@ async def events(
                             yield _frame(None, topic, data)
                         yield "event: expired\ndata: {}\n\n"
                         return
+                    except Exception:  # noqa: BLE001 - first failure resets cleanly; second closes for client backoff
+                        poll_failures += 1
+                        _log.exception("live stream poll failed at cursor %s (attempt %d)", cursor, poll_failures)
+                        if poll_failures >= 2:
+                            return
+                        cursor = await asyncio.to_thread(newest)
+                        yield _frame(cursor, "reset", {"seq": cursor})
+                        due = False
+                        doorbell.observe(cursor)
+                        quiet_since = time.monotonic()
+                        continue
+                    poll_failures = 0
                     for topic, data in watch.drain():
                         yield _frame(None, topic, data)
                     due = more

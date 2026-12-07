@@ -126,7 +126,10 @@ export class Shell {
       this.warm(rest);
     }
     setInterval(() => this.retryFailed(), RETRY_MS).unref();
-    powerMonitor.on('resume', () => this.retryFailed());
+    powerMonitor.on('resume', () => {
+      this.retryFailed();
+      for (const e of this.entries.values()) if (e.loaded && !e.failed) this.sendToPage(e, 'app:wake', true);
+    });
   }
 
   // ------------------------------------------------------------------------------------------------ the window
@@ -451,6 +454,9 @@ export class Shell {
     } else if (entry.failed) {
       // it may answer by now: Cannot reach shows until it does
       this.retry(entry);
+    } else {
+      // Switching back to a warm company view: wake its SSE stream in case it dropped while hidden.
+      this.sendToPage(entry, 'app:wake', false);
     }
     this.unloadExtra();
     if (entry.failed) this.showLocal({ page: 'unreachable', companyId: id });

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { adaptMe, type SignedIn } from '@/api/adapt';
-import { ApiError, api } from '@/api/client';
+import { ApiError, api, onApiReachable } from '@/api/client';
 import type { GetMeResponse } from '@/api/schema';
 import { clearHeld, connectionChanged } from '@/data/held';
 import { keys } from '@/data/keys';
@@ -57,6 +57,9 @@ const MAX_FILTER = 20; // backend/events.py MAX_FILTER
 const FIRST_RETRY_MS = 250; // a stream the server ended on time reconnects at once
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
+// An EventSource that never emits 'ready' (a half-open HTTP/2 or WKWebView socket after sleep/network handoff)
+// is torn down and retried after this while visible, so status never stalls at 'offline' with no retry timer.
+const CONNECT_TIMEOUT_MS = 15_000;
 // A tab hidden this long reconnects when shown: iOS drops streams silently. The reconnect resumes from the newest
 // change seen, so the server replays what was missed (or says `reset`); the quiet areas are not read again for it, as
 // they would not have been had the tab stayed in view (patch.ts reads what went stale while hidden as it shows).
@@ -90,6 +93,10 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let restartTimer: ReturnType<typeof setTimeout> | undefined;
 let offlineTimer: ReturnType<typeof setTimeout> | undefined;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+let connectTimer: ReturnType<typeof setTimeout> | undefined;
+let stopReachable: (() => void) | undefined;
+let probesInFlight = 0;
+let liveConfirmed = false;
 
 // ---------------------------------------------------------------- status
 
@@ -166,16 +173,42 @@ function advance(seq: number | null): void {
   if (seq != null && (after == null || seq > after)) after = seq;
 }
 
+function clearConnect(): void {
+  clearTimeout(connectTimer);
+  connectTimer = undefined;
+}
+
+function handleFailure(source: EventSource): void {
+  if (es !== source) return;
+  const lived = Date.now() - openedAt;
+  down(source);
+  if (lived > 20_000) tries = 0;
+  const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
+  // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
+  if (tries++ > 0 && navigator.onLine !== false) void probe(false);
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, wait);
+}
+
 function connect(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
+  clearConnect();
   heldRestart = false; // this stream asks for the follows as they are now
   if (!started || status === 'signed-out') return;
   es?.close();
   const source = new EventSource(url());
   es = source;
   openedAt = Date.now();
+  liveConfirmed = false;
   const mine = () => es === source;
+  if (document.visibilityState !== 'hidden') {
+    clearTimeout(connectTimer);
+    connectTimer = setTimeout(function onConnectTimeout() {
+      connectTimer = undefined;
+      if (mine() && !liveConfirmed && document.visibilityState !== 'hidden') handleFailure(source);
+    }, CONNECT_TIMEOUT_MS);
+  }
 
   source.addEventListener('ready', (e) => {
     if (!mine()) return;
@@ -234,20 +267,12 @@ function connect(): void {
       delivered = true;
       push(topic, d);
     });
-  source.onerror = () => {
-    if (!mine()) return;
-    const lived = Date.now() - openedAt;
-    down(source);
-    if (lived > 20_000) tries = 0;
-    const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
-    // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
-    if (tries++ > 0 && navigator.onLine !== false) void probe(false);
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, wait);
-  };
+  source.onerror = () => handleFailure(source);
 }
 
 function isLive(): void {
+  liveConfirmed = true;
+  clearConnect();
   clearOffline();
   const again = status !== 'live' || wasDown;
   setStatus('live');
@@ -261,8 +286,12 @@ function isLive(): void {
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 function down(source: EventSource): void {
+  clearConnect();
   source.close();
-  if (es === source) es = null;
+  if (es === source) {
+    es = null;
+    liveConfirmed = false;
+  }
   if (status === 'signed-out') return;
   if (navigator.onLine === false) return setStatus('offline');
   if (status === 'live') setStatus('connecting');
@@ -293,10 +322,13 @@ function clearOffline(): void {
 async function probe(reconnect: boolean): Promise<boolean> {
   let who: SignedIn | null = null;
   let refused: ApiError | null = null;
+  probesInFlight += 1;
   try {
     who = adaptMe(await api.get<GetMeResponse>('/api/v2/me', { once: true }));
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) refused = err;
+  } finally {
+    probesInFlight = Math.max(0, probesInFlight - 1);
   }
   if (!started || status === 'signed-out') return false;
   if (refused) {
@@ -320,9 +352,11 @@ function halt(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
+  clearConnect();
   clearOffline();
   es?.close();
   es = null;
+  liveConfirmed = false;
 }
 
 /**
@@ -358,6 +392,7 @@ function suspend(): void {
   clearTimeout(restartTimer);
   es.close();
   es = null;
+  liveConfirmed = false;
 }
 
 function onVisibility(): void {
@@ -378,7 +413,25 @@ const onPageShow = (e: PageTransitionEvent) => {
   }
 };
 const onOffline = () => {
-  if (started && status !== 'signed-out') setStatus('offline');
+  if (!started || status === 'signed-out') return;
+  clearConnect();
+  es?.close();
+  es = null;
+  liveConfirmed = false;
+  setStatus('offline');
+};
+const onFocus = () => {
+  if (started && status !== 'signed-out' && (status === 'offline' || !es)) wake();
+};
+const onNativeWake = () => {
+  if (started && status !== 'signed-out' && (status !== 'live' || !es || inIosApp())) wake();
+};
+const onForcedWake = () => {
+  if (started && status !== 'signed-out') wake();
+};
+const onReachable = () => {
+  if (!started || status !== 'offline' || probesInFlight > 0 || es) return;
+  wake();
 };
 
 // ---------------------------------------------------------------- the API
@@ -402,6 +455,10 @@ export function startLive(): void {
   window.addEventListener('pageshow', onPageShow);
   window.addEventListener('online', wake);
   window.addEventListener('offline', onOffline);
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('tico:wake', onNativeWake);
+  window.addEventListener('tico:wake-force', onForcedWake);
+  stopReachable = onApiReachable(onReachable);
   armOffline();
   connect();
 }
@@ -413,7 +470,10 @@ export function stopLive(): void {
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
   hiddenTimer = undefined;
+  clearConnect();
   clearOffline();
+  stopReachable?.();
+  stopReachable = undefined;
   es?.close();
   es = null;
   after = null;
@@ -422,12 +482,17 @@ export function stopLive(): void {
   hiddenAt = 0;
   wasDown = false;
   heldRestart = false;
+  probesInFlight = 0;
+  liveConfirmed = false;
   dropFrame();
   resetPatchState();
   document.removeEventListener('visibilitychange', onVisibility);
   window.removeEventListener('pageshow', onPageShow);
   window.removeEventListener('online', wake);
   window.removeEventListener('offline', onOffline);
+  window.removeEventListener('focus', onFocus);
+  window.removeEventListener('tico:wake', onNativeWake);
+  window.removeEventListener('tico:wake-force', onForcedWake);
   setStatus('connecting');
   wasDown = false;
 }

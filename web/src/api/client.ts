@@ -119,6 +119,7 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       res = null;
     }
+    if (res !== null && (res.ok || res.status === 304)) noteReachable();
     if (res?.status === 304 && kept) {
       // kept again as the newest, so a read every page repeats is the last to be dropped
       if (generation === taggedGeneration) keepTagged(path, res.headers.get('ETag') ?? kept.etag, kept.text);
@@ -206,6 +207,18 @@ export async function toError(res: Response): Promise<ApiError> {
   }
   const { code, detail, retryable, sign_in, ...extra } = problem;
   return new ApiError(res.status, code, detail, retryable ?? false, sign_in ?? null, extra);
+}
+
+const reachableListeners = new Set<() => void>();
+
+/** Subscribe to any real HTTP answer from the server (used by live/stream.ts to heal a stuck offline state). */
+export function onApiReachable(fn: () => void): () => void {
+  reachableListeners.add(fn);
+  return () => void reachableListeners.delete(fn);
+}
+
+function noteReachable(): void {
+  for (const fn of [...reachableListeners]) fn();
 }
 
 export const api = {

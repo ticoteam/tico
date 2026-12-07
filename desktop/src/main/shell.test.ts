@@ -952,4 +952,25 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     expect(tidyWc.loadedUrls.length).toBeGreaterThan(beforeLoads);
     expect(shell.activeId).toBe(tidy.id);
   });
+
+  it('wakes loaded company pages on powerMonitor resume and when switching back to a warm company', async () => {
+    const { powerMonitor } = await import('electron');
+    const shell = makeShell(many(2, 'c1'));
+    const c1Wc = wcOf(shell, 'c1')!;
+    c1Wc.emit('did-stop-loading');
+    const c2Wc = wcOf(shell, 'c2')!;
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // Switching to an already-loaded warm company sends app:wake (non-forced) to its page.
+    shell.switchTo('c2');
+    expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === false)).toBe(true);
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // Resuming from OS sleep force-wakes every loaded company view.
+    (powerMonitor as unknown as InstanceType<typeof mocks.EventEmitter>).emit('resume');
+    expect(c1Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
+    expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
+  });
 });
