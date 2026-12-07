@@ -59,6 +59,13 @@ describe('parseRules / composeRules', () => {
     // A real heading at the start is still a heading.
     expect(composeRules({ prioritize: 'customers', deprioritize: '', hide: '', other: '' })).toBe('Prioritize:\ncustomers');
   });
+
+  it('takes no more room than the one-space escape did, so rules at the server length limit still save', () => {
+    // The server refuses rules longer than 4,000 characters (backend/inbox.py RULES_MAX), counted before its trim.
+    const full = { prioritize: '', deprioritize: '', hide: '', other: `Hide: ${'r'.repeat(3993)}` };
+    expect(composeRules(full)).toHaveLength(4000);
+    expect(parseRules(composeRules(full).trim())).toEqual(full);
+  });
 });
 
 describe('RulesSheet', () => {

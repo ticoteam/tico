@@ -58,12 +58,14 @@ export function parseRules(text: string): RuleSections {
 }
 
 /** The one text the sections make: `other` as written, then each non-empty box under its heading, a blank line between
-    them, any heading-like line set one space in, and `KEEP_TEXT` first when the first line of `other` reads as a
-    heading. `parseRules` reads it back. */
+    them, any heading-like line set one space in, except the first line of `other`, which gets `KEEP_TEXT` in place
+    of that space. `parseRules` reads it back. */
 export function composeRules(sections: RuleSections): string {
   const text = (part: keyof RuleSections) => sections[part].trim().split('\n').map(asText).join('\n');
+  // `other` is trimmed first, so a leading space is the escape `asText` added; `KEEP_TEXT` takes its place, keeping the
+  // length the server limits (`RULES_MAX`) the same.
   const other = text('other');
-  const blocks = [HEADING.test(other.split('\n')[0]?.trimStart() ?? '') ? `${KEEP_TEXT}${other}` : other];
+  const blocks = [other.startsWith(' ') ? `${KEEP_TEXT}${other.slice(1)}` : other];
   for (const { part, label } of BOXES) {
     const body = text(part);
     if (body) blocks.push(`${label}:\n${body}`);
