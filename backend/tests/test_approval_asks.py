@@ -336,3 +336,57 @@ def test_a_reply_too_long_to_read_whole_is_not_counted(store, monkeypatch):
     _judge(store, monkeypatch, APPROVE)
     assert _ok(store, task_id) is None
     assert _owed(store, task_id) == [(BEN, "unsure")]
+
+
+def test_a_round_reads_the_approval_lines_once_and_only_for_messages_its_readers_may_read(api, store, monkeypatch):
+    from backend import events as EV
+    from backend.tests.helpers.thread_events import cursor, new_thread, say, who
+
+    task_id = _task(store)
+    reply = _say(store, BEN, task_id, "Approved, ship it")
+    after = cursor(api)
+    _judge(store, monkeypatch, APPROVE)
+    auth = api.app.state.auth
+
+    def round_of(people, since):
+        """Each person's reply event and how many reads of approval_replies the round made."""
+        reads, lines = [], {}
+        with store.read() as c:
+            c.set_trace_callback(lambda sql: "approval_replies" in sql and reads.append(sql))
+            snapshot = EV._Snapshot(c)
+            for token in people:
+                events, *_ = EV.read_in(
+                    c, snapshot, auth, who(api, token), since, topics=("messages",), task_views=lambda *a, **k: []
+                )
+                lines[token] = [d["message"].get("approval") for _s, _t, d in events if d.get("id") == reply]
+            c.set_trace_callback(None)
+        return lines, len(reads)
+
+    lines, reads = round_of(("ben-test", "ana-test"), after)
+    assert reads == 1, "read once for the round"
+    assert [(a["state"], a["can_undo"]) for a in lines["ben-test"]] == [("approved", True)]
+    assert [(a["state"], a["can_undo"]) for a in lines["ana-test"]] == [("approved", False)], "Undo is the replier's"
+    since = cursor(api)
+    say(api, new_thread(api, title="Pricing", members=("human:ben",))["id"], "Private note")
+    assert round_of(("cara-test",), since)[1] == 0, "nothing looked up for a message the reader may not read"
+
+
+def test_a_post_answers_the_newest_ask_even_when_two_were_asked_in_the_same_millisecond(store):
+    from backend import task_calls as TC
+
+    task_id = _task(store)
+    with store.transaction() as c:
+        rid = c.execute("SELECT id FROM requirements WHERE stage_id=? AND kind='ok'", (REVIEW,)).fetchone()[0]
+        TC.task_answer(c, BEN, task_id, rid, "no", "The totals are off")
+        TC.task_done(c, OWNER, task_id, "Fixed the totals", seen_version=E.task(c, task_id)["version"])
+        newest = c.execute("SELECT id FROM approval_asks WHERE task_id=? ORDER BY rowid DESC", (task_id,)).fetchone()[0]
+        # The same time on both, and the earlier one's id sorting first: only the order they were written in tells.
+        c.execute("UPDATE approval_asks SET id='0-earlier' WHERE task_id=? AND id<>?", (task_id, newest))
+        c.execute(
+            "UPDATE approval_asks SET created_at=(SELECT min(created_at) FROM approval_asks WHERE task_id=?) "
+            "WHERE task_id=?",
+            (task_id, task_id),
+        )
+    _say(store, BEN, task_id, "Approved")
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT ask_id FROM approval_replies WHERE task_id=?", (task_id,))] == [newest]

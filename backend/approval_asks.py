@@ -253,7 +253,7 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
         "SELECT a.*, coalesce((SELECT rowid FROM messages WHERE id=a.message_id) < "
         "(SELECT rowid FROM messages WHERE id=?), 0) AS before FROM approval_asks a "
         "JOIN visits v ON v.id = a.visit_id AND v.left_at IS NULL "
-        "WHERE a.task_id=? AND a.message_id<>? ORDER BY a.created_at DESC, a.id",
+        "WHERE a.task_id=? AND a.message_id<>? ORDER BY a.rowid DESC",
         (str(message["id"]), str(task_id), str(message["id"])),
     )
     seen: set[str] = set()
@@ -527,10 +527,10 @@ def undo(conn: "sqlite3.Connection", actor: str, task_id: str, message_id: str) 
     return undone
 
 
-def views(conn: "sqlite3.Connection", message_ids: Sequence[str], actor: object = None) -> dict[str, Row]:
-    """{message id: {state, line, by, can_undo}} for each of these messages that is a judged reply to a Human approval:
+def judged(conn: "sqlite3.Connection", message_ids: Sequence[str]) -> dict[str, Row]:
+    """{message id: {state, line, by}} for each of these messages that is a judged reply to a Human approval:
     `approved` or `sent_back` (`undone` once taken back), else `not_counted`. A reply still owed, or one that could no
-    longer answer, shows nothing. `can_undo`: `actor` wrote it and it still counts."""
+    longer answer, is left out. The same for every reader: `view_for` adds what is one reader's own."""
     out: dict[str, Row] = {}
     ids = [str(m) for m in message_ids]
     if not ids:
@@ -549,7 +549,16 @@ def views(conn: "sqlite3.Connection", message_ids: Sequence[str], actor: object 
             state, line = ("approved" if verdict == "approve" else "sent_back"), COUNTED[verdict]
         else:
             state, line = "not_counted", NOT_COUNTED
-        by = str(found["by_id"])
-        undo = by == actor and state in ("approved", "sent_back")
-        out[str(found["message_id"])] = {"state": state, "line": line, "by": by, "can_undo": undo}
+        out[str(found["message_id"])] = {"state": state, "line": line, "by": str(found["by_id"])}
     return out
+
+
+def view_for(found: Row, actor: object) -> Row:
+    """One reader's line under a judged reply (`judged`): `can_undo` when `actor` wrote it and it still counts."""
+    return {**found, "can_undo": found["by"] == actor and found["state"] in ("approved", "sent_back")}
+
+
+def views(conn: "sqlite3.Connection", message_ids: Sequence[str], actor: object = None) -> dict[str, Row]:
+    """{message id: {state, line, by, can_undo}} for each of these messages that is a judged reply (`judged`), as
+    `actor` reads it (`view_for`)."""
+    return {message_id: view_for(found, actor) for message_id, found in judged(conn, message_ids).items()}
