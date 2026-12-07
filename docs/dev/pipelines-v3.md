@@ -32,7 +32,7 @@ architecture) and C (the screens).
   write.
 - **One read.** `waiting_on()` says whose turn it is and what is missing. Every screen, every bot and the health page
   read it.
-- **A never-stuck check.** Every 10 seconds: what is missing, who has it, and are they on it? If not, it acts.
+- **A never-stuck check.** Every minute: what is missing, who has it, and are they on it? If not, it acts.
 - **One ask.** Anything you are asked is one sentence in Needs you, with the thing to look at and the buttons to answer.
 - **One hold.** Snooze. There is no Blocked.
 
@@ -1467,7 +1467,7 @@ requirements added to the task stay.
 ### The check
 
 ```python
-def never_stuck(now):                                # Heartbeat, every 10 s. No model calls.
+def never_stuck(now):                                # Heartbeat, every minute. No model calls.
     run_effects()                                    # GitHub calls still owed. Keyed. Retried.
     refresh_facts()                                  # re-read PRs that tasks wait on if read_at is over 5 min old
     end_snoozes(now)

@@ -115,14 +115,15 @@ def test_each_step_runs_at_most_as_often_as_it_did(api, fake):
     ran.clear()
     beat(api, scheduler, AT + timedelta(seconds=10))
     assert "run_housekeeping" in ran and "deferred" in ran, "every beat"
-    for key in ("stall_marks", "drop_unreadable", "go_live_expiry", "thread_digest"):
+    for key in ("stall_marks", "drop_unreadable", "never_stuck", "go_live_expiry", "monitors", "thread_digest"):
         assert key not in ran, key
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=1, seconds=5))
-    assert {"stall_marks", "drop_unreadable"} <= set(ran) and "go_live_expiry" not in ran
+    assert {"stall_marks", "drop_unreadable", "never_stuck"} <= set(ran)
+    assert "go_live_expiry" not in ran and "monitors" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=10, seconds=5))
-    assert "go_live_expiry" in ran and "thread_digest" not in ran
+    assert {"go_live_expiry", "monitors"} <= set(ran) and "thread_digest" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(hours=1, seconds=5))
     assert {"go_live_expiry", "thread_digest", "thread_bot_digest"} <= set(ran)

@@ -385,7 +385,7 @@ def rules_hold(conn) -> list[str]
     # The seven rules that hold at all times. One sentence per break, starting with the rule's number. Empty: all hold.
 ```
 
-Registered as one Heartbeat step, `never_stuck`, every beat (`scheduler.step_never_stuck`). A task it could not check
+Registered as one Heartbeat step, `never_stuck`, every minute (`scheduler.step_never_stuck`). A task it could not check
 is reported like any failed row, and the step fails with "N tasks could not be checked" while the rest of the pass is
 kept.
 

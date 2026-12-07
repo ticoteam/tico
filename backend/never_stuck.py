@@ -1,7 +1,7 @@
 # pyright: strict
 """The never-stuck check (docs/dev/pipelines-v3.md, "The never-stuck check").
 
-    check(conn, now=None) -> dict[str, int]      one pass over every open task, on the Heartbeat every 10 seconds
+    check(conn, now=None) -> dict[str, int]      one pass over every open task, on the Heartbeat every minute
     check_read_first(store, locked, now, failures)   the Heartbeat's pass: in a read snapshot first, under the write
                                                  lock only for the tasks and steps that have something to write
     rules_hold(conn) -> list[str]                the seven rules that hold at all times; empty when they do (each

@@ -436,7 +436,7 @@ STEPS = [
         "never_stuck",
         "Never-stuck check",
         "recovery",
-        None,
+        MINUTE,
         S.step_never_stuck,
         failure="never_stuck",
         capture="scheduler",
@@ -574,7 +574,7 @@ STEPS = [
         capture="scheduler",
         lane=MODELS,
     ),
-    Step("monitors", "Monitors", "due", MINUTE, monitors, failure="monitors", capture="scheduler", lane=MODELS),
+    Step("monitors", "Monitors", "due", TEN_MINUTES, monitors, failure="monitors", capture="scheduler", lane=MODELS),
 ]
 BY_KEY = {step.key: step for step in STEPS}
 CONTROLLED = {step.control: step for step in STEPS if step.control}
