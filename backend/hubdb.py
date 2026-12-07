@@ -631,7 +631,7 @@ LABEL_REFUSAL_WINDOW_S = 3600
 # A task link's kind; the API's TaskLinkView (backend/api_answers/tasks.py) declares the same type.
 LinkKind = Literal["pr", "issue", "url", "doc", "worktree", "session"]
 LINK_KINDS: tuple[str, ...] = get_args(LinkKind)
-CAP_PER_HOUR = 20  # rule 3: messages in one conversation between bots, per hour
+CAP_PER_HOUR = 200  # rule 3: messages in one conversation between bots, per hour
 UNSOLICITED_PER_DAY = int(os.environ.get("TICO_UNSOLICITED_PER_DAY", "10"))  # rule 4: per human, per bot, per UTC day
 HELD_QUEUE_ITEMS = int(os.environ.get("TICO_HELD_QUEUE_ITEMS", "200"))
 HELD_QUEUE_BYTES = int(os.environ.get("TICO_HELD_QUEUE_BYTES", "2097152"))

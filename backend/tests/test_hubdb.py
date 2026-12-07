@@ -91,7 +91,7 @@ class Rule2Reach(HubCase):
 
 # ----------------------------------------------------------------------------- rule 3
 class Rule3Caps(HubCase):
-    def test_twenty_messages_an_hour_pass_and_the_twenty_first_is_capped(self):
+    def test_cap_per_hour_messages_pass_and_the_next_is_capped(self):
         conv = H.open_conversation(self.conn, CMO, [CMO, SEO], subject="the blog")
         for i in range(H.CAP_PER_HOUR):
             H.say(self.conn, CMO, SEO, f"line {i}", conversation_id=conv["id"])

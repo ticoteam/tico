@@ -34,7 +34,7 @@ KEEP_DAYS = 31  # longer than the longest window
 CEILINGS: dict[str, dict[str, int]] = {
     "task.auto_run": {"min": 2, "hr": 8, "day": 30, "wk": 100},
     "bot.run": {"min": 30},
-    "bot.message": {"hr": 20},
+    "bot.message": {"hr": 200},
     "task.snooze": {"day": 6, "wk": 15},
     "monitor.call": {"min": 10, "hr": 120, "day": 1500},
     "monitor.action": {"min": 5, "hr": 30, "day": 200},

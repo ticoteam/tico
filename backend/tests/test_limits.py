@@ -237,7 +237,9 @@ def test_the_claim_defers_a_run_over_the_bots_pace_and_starts_it_when_the_minute
 def test_a_bot_message_over_the_hour_is_refused_and_the_refused_one_is_not_counted(c, general):
     X.bot(c, "reviewer")
     conv = H.open_conversation(c, BUILDER, [BUILDER, "bot:reviewer"], subject="the blog")
-    sent = [H.say(c, BUILDER, "bot:reviewer", f"line {n}", conversation_id=conv["id"])["id"] for n in range(20)]
+    sent = [
+        H.say(c, BUILDER, "bot:reviewer", f"line {n}", conversation_id=conv["id"])["id"] for n in range(H.CAP_PER_HOUR)
+    ]
     with pytest.raises(H.Refused):
         H.say(c, BUILDER, "bot:reviewer", "one more", conversation_id=conv["id"])
     found = c.execute(
