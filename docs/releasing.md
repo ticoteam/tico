@@ -483,11 +483,11 @@ checks on that merge commit, and moves main only when they pass.
   The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
   lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
   for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
-  changed scripts and those readers (`vitest related`) across six VMs, or the whole suite when a stylesheet, data file
-  or config changed, since vitest follows imports only; and the formal gate for a change it reads
-  (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection is the **test collection** job,
-  beside the tests. The timing receipt, flake artifact and merge commit checks are queue-only. Every leg finishes, so
-  one run reports every failure. A fork's pull request runs none of them.
+  changed scripts and those readers (`vitest related`) on one to four VMs by how many files it starts from, or the
+  whole suite on four when a stylesheet, data file or config changed, since vitest follows imports only; and the
+  formal gate for a change it reads (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection
+  is the **test collection** job, beside the tests. The timing receipt, flake artifact and merge commit checks are
+  queue-only. Every leg finishes, so one run reports every failure. A fork's pull request runs none of them.
 - **A queue group** (GitHub-hosted, 2 and 4 vCPU): the same jobs again on the merge commit. Its merge commit checks job runs every
   static check on that commit (`scripts/ci/merge_commit_checks.sh`) on its own VM, beside the plan and the tests. A job the change does
   not reach starts no VM. The group's base is the head of the group ahead of it, so it selects from its own pull
