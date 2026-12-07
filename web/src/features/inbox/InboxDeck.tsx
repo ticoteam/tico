@@ -4,7 +4,9 @@ import { useState, type ReactNode, type Ref } from 'react';
 import { answerAsk, askKey, holdQuery, taskDetailQuery } from '@/features/task/exports';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { InboxCard } from './InboxCard';
 import type { InboxItem } from './queries';
 import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, snooze, snoozeTimes, unsnooze, type Triage } from './triage';
@@ -22,9 +24,10 @@ export interface DeckProps {
   reply?: ReactNode;
 }
 
-function SnoozeButton({ t, item }: { t: Triage; item: InboxItem }) {
+/** Snooze's choices; `icon`: on a phone, an icon in the row at the thumb. */
+function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
-    <Drop trigger={<Button icon="clock">Snooze</Button>} side="top" align="start">
+    <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
       {snoozeTimes().map((s) => (
         <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, item, s.until)} />
       ))}
@@ -40,9 +43,10 @@ export const PUSH_BACK = "I don't have enough context to act on this. Please cla
     row. Threads and Mail: Keep unread and Snooze, then Mark read (sent after the Undo window). Tasks: an ask Snooze and
     Push back; a hold or a request Snooze; a hold whose review task is not there Review where it waits; anything else
     Snooze, then Answer or Review where it waits (a task: Open task, its share is decided there). In the Snoozed view,
-    Unsnooze. */
+    Unsnooze. On a phone a task's Snooze and Push back are icons, so the row fits one line at the thumb. */
 export function TriageBar({ item, triage, onStep, section, slot }: { item: InboxItem; triage: Triage; onStep: DeckProps['onStep']; section?: DeckProps['section']; slot?: Ref<HTMLDivElement> }) {
   const navigate = useNavigate();
+  const phone = useCards();
   const [pushing, setPushing] = useState(false);
   const inline = inlineOf(item);
   const asked = inline === 'ask' ? item.requirement_id : undefined;
@@ -80,12 +84,15 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
     };
     return row(
       <>
-        {item.snoozable && <SnoozeButton t={triage} item={item} />}
-        {inline === 'ask' && (
-          <Button icon="reply" busy={pushing} disabled={!detail} onClick={() => void pushBack()}>
-            Push back
-          </Button>
-        )}
+        {item.snoozable && <SnoozeButton t={triage} item={item} icon={phone} />}
+        {inline === 'ask' &&
+          (phone ? (
+            <IconButton icon="reply" label="Push back" className="ibx-icon" busy={pushing} disabled={!detail} onClick={() => void pushBack()} />
+          ) : (
+            <Button icon="reply" busy={pushing} disabled={!detail} onClick={() => void pushBack()}>
+              Push back
+            </Button>
+          ))}
       </>,
       away ? (
         <Button variant="primary" disabled={!href} onClick={() => href && void navigate({ href })}>

@@ -88,7 +88,7 @@ test('Inbox: approve the email case on its card; the next card shows, and after 
   const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
   // the email Approve sends is on the card, and the task a quiet link away
   await expect(card.getByRole('region', { name: 'Email body' })).toBeVisible();
-  await expect(card.getByRole('link', { name: 'Open task ↗' })).toHaveAttribute('href', taskLink(first!.number));
+  await expect(card.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', taskLink(first!.number));
   await page.screenshot({ path: test.info().outputPath('inbox-approval-1440.png') });
   const approve = approveEmail(card);
   await expect(approve).toBeEnabled();

@@ -225,7 +225,10 @@ describe('Details', () => {
     ];
     const things: Tab[] = [{ slug: 'release-report', label: 'Release report', mark: 'ask', doc: doc as unknown as Tab['doc'] }];
     routed(<Details t={task({ to_leave, documents: [doc] } as unknown as Partial<TaskData>)} things={things} />);
-    const leave = await screen.findByRole('region', { name: 'To leave Human QA' });
+    const leave = await screen.findByRole('region', { name: 'Done when' });
+    // a checklist under its progress: one of the three met
+    expect(within(leave).getByText('1 of 3')).toBeTruthy();
+    expect(within(leave).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('1');
     const review = await within(leave).findByRole('link', { name: /OK the release report/ });
     expect(review.getAttribute('href')).toBe('/tasks/dev/12/release-report?ask=r1');
     expect(within(review).getByText('Review ›')).toBeTruthy();
@@ -233,6 +236,22 @@ describe('Details', () => {
     expect(within(leave).queryByText('Tests written')).toBeNull();
     fireEvent.click(within(leave).getByRole('button', { name: /1 met/ }));
     expect(within(leave).getByText('Tests written')).toBeTruthy();
+  });
+
+  it('one fact a row, Stage among them opening the stage sheet; the foot is the number and Facts', async () => {
+    routed(<Details t={task({ title: 'Turn on web Sentry' })} stage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stage: Human QA' }));
+    expect(sheet()).toBeTruthy();
+    const keys = [...document.querySelectorAll('.dt-now .dt-k')].map((k) => k.textContent);
+    expect(keys).toEqual(['Owner', 'Requester', 'Stage', 'Due', 'Opened']);
+    const foot = document.querySelector('.dt-foot')!;
+    expect(foot.textContent).toBe('#12Facts');
+  });
+
+  it('leaves Stage out where the head carries the crumb', async () => {
+    routed(<Details t={task()} />);
+    await screen.findByText('Requester');
+    expect(screen.queryByRole('button', { name: /^Stage: / })).toBeNull();
   });
 
   it('names each role the owner or the requester holds, but not their plain human role', async () => {
@@ -247,7 +266,7 @@ describe('Details', () => {
     const to_leave = [{ requirement_id: 'r1', line: 'OK the release report', met: false, may: ['ok', 'no'], who: 'human:me', approval: { file_id: 'f1' } }];
     const things: Tab[] = [{ slug: 'release-report', label: 'Release report', mark: 'ask', doc: doc as unknown as Tab['doc'] }];
     routed(<Details t={task({ to_leave, documents: [doc] } as unknown as Partial<TaskData>)} things={things} />, '/tasks?task=12&task.session=bot%3Aqa');
-    const leave = await screen.findByRole('region', { name: 'To leave Human QA' });
+    const leave = await screen.findByRole('region', { name: 'Done when' });
     const review = await within(leave).findByRole('link', { name: /OK the release report/ });
     const href = new URL(review.getAttribute('href')!, 'http://x');
     expect([href.pathname, href.searchParams.get('ask'), href.searchParams.get('session')]).toEqual(['/tasks/dev/12/release-report', 'r1', 'bot:qa']);

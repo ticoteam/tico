@@ -24,6 +24,12 @@ its owner, all changed only by the engine. Every change raises the task's `versi
 it was last shown, and a move made against an old one is refused: "changed since you looked".
 
 Details shows the stage's **Owner** and adds a **Developer** row when the task's assignee is someone else.
+
+An open task's head is its title, with ⋯ and ✕; on a phone the crumb "General › To do ⌄" sits over the title, which
+wraps to two lines, and Comments | Details are tabs under it. Details lists one fact a row: Owner, Requester, Stage (its
+⌄ opens the stage sheet, which moves the task), Due, Sessions and Opened. **Done when** is what the task needs to leave
+its stage: a checklist with a thin progress bar and its count ("0 of 1"), each row a circle (checked once met) and the
+face of who must do it; its + asks someone. The foot is the task's number and **Facts ›**.
 A stage move keeps the task's rank. The owner changes at each stage; the assignee (who the task is for) does not, so
 "my tasks" is `GET /api/v2/tasks?assignee=me` (`tico task list --assignee me`, `tico_task_list` with `assignee`), not
 `owner=me`. An assignee that names nobody, or an empty one, answers 422.
@@ -329,15 +335,18 @@ read from Needs you beside your threads and mail, the next page read as you near
 **Couldn't load more · Retry**). The head says where you are (**‹ 1 of N ›**); **Sources** lists what feeds it (Tasks &
 Approvals, Team DMs & Threads, Email with the mailboxes connected), each with its count and a switch that leaves its
 cards out on this computer (**Filtered by Sources · Show all** while one is off), and **Add source** opens Library ›
-Tools. A card's top says where it came from (Task · its stage, Email · the mailbox, Thread), who (a teammate's name
-opens their view), when and what; a task's card shows its request and its recent activity. The sheet's foot is one
-row: what puts the card aside at its start, the card's own answers at its end. An approval shows what it approves (an
+Tools. The sheet has no box of its own and its text is capped at chat's width (720px). A card's quiet top line says what
+it is (a chip: Task, Email or Thread), where it stands (a task's stage, a mailbox) and when; under it the title, and on a
+task a small ↗ beside the title opens the task. What a task asks is one block with the ask's amber line at its left:
+who asks (their face and name, which opens their view), then the ask; the task's request shows once under it. The
+sheet's foot is one row: what puts the card aside at its start, the card's own answers at its end; on a phone the row
+sits at the thumb above the reply box, Snooze, Push back and Close as icons. An approval shows what it approves (an
 email's subject and words, a rule, an action) with **Snooze**, **Push back** (changes asked in set words: not enough
 context to act), **Request changes** (a note) and **Approve**; a document's approval is given where the document is read, so its card opens the task's tab
 with the ask (**Review the document ↗**). A held write shows what was held and the rule it broke, with **Keep blocked**
 and **Send anyway** (**Review** where it waits when its review task is not there); a request (access, a key, a key
 proposal, a paused agent) is its own card; a task waiting on you to share it has **Snooze** and **Open task ↗**, where
-its sharing is decided. Each card has a quiet **Open task ↗**. Push back and a reply on an ask answer the version of
+its sharing is decided. Push back and a reply on an ask answer the version of
 the page you were shown. Once the server takes an answer the card leaves and the next one shows; a refused one stays,
 saying why. The box under any card replies: on an ask your words are the changes asked, on any other task a comment
 (the task stays, and the next card shows; one a company rule holds says **Held**), on a thread a reply that reads the
