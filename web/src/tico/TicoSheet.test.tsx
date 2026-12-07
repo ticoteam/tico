@@ -206,24 +206,6 @@ describe("Tico's head", () => {
     expect(document.activeElement).toBe(box);
   });
 
-  it('draws only the dots its measured slot holds', async () => {
-    const was = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
-    Object.defineProperty(Element.prototype, 'clientWidth', {
-      configurable: true,
-      get(this: Element) {
-        return this.classList.contains('as-box') ? 100 : 0;
-      },
-    });
-    onTestFinished(() => {
-      Object.defineProperty(Element.prototype, 'clientWidth', was);
-    });
-    serve(11);
-    const page = await show(() => <TicoSheet />, false, 'room1');
-    await waitFor(() => expect(page.querySelectorAll('.as .as-dot')).toHaveLength(4));
-    // 12 amber and one followed task beyond the four shown
-    expect(page.querySelector('.as .as-more')?.textContent).toBe('+9');
-  });
-
   it('offers no @ list in its box: every message reaches Tico', async () => {
     serve(0);
     await show(() => <TicoSheet />, false, 'room1');

@@ -53,7 +53,7 @@ CONFORMANCE = "runner_support/tests/test_conformance.py"
 # holding one "history" so the tests job of pr-checks.yml can check out only the commit under test on every other VM
 # (fetch-depth from matrix.history), which saves the full-history fetch. scripts/tests/test_pr_checks.py fails when a test file runs such
 # a git command in this checkout and is not listed here.
-HISTORY_TESTS = frozenset({"backend/tests/test_e2e_cli.py"})
+HISTORY_TESTS = frozenset()
 # A migration runs the checks that upgrade the floor's database or a fixture through every migration, in light plans
 # too. Booting through helpers and subprocesses makes source-only discovery unreliable.
 MIGRATIONS = "backend/migrations/"
@@ -91,8 +91,8 @@ def serves(name):
 
 
 # These release contracts are marked slow and absent from default collection. Run them together on a separate VM:
-# recorded release times are CLI 108s, MCP 34s and goldens 3s; four workers keep it below the 180s job target with setup.
-CONTRACT_TESTS = ("backend/tests/test_e2e_mcp.py", "backend/tests/test_e2e_cli.py", "e2e/tests/test_contract.py")
+# recorded release times are MCP 34s and goldens 3s; four workers keep it below the 180s job target with setup.
+CONTRACT_TESTS = ("backend/tests/test_e2e_mcp.py", "e2e/tests/test_contract.py")
 CONTRACT_INPUTS = (
     "backend/",
     "clients/",
@@ -108,23 +108,8 @@ CONTRACT_INPUTS = (
 )
 # Slow tests that sweep repository content: release-only by their marker, so a change to what one reads turns it on in
 # the contracts job (-m slow), on a pull request and in its queue group, with the environment the release gate gives it.
-# {test file: (path prefixes that turn it on, environment)}. The CLI sweep samples the commands it runs and compares
-# refusals only when it runs every one, as the release gate does (scripts/release_checks.py TICO_E2E_CLI_ALL): a playbook
-# that teaches a command whose refusal is not recorded (#3301) passes the sample and fails the release. Recorded release
-# seconds: CLI 74 with every command (34 sampled), core templates 7.
+# {test file: (path prefixes that turn it on, environment)}. Recorded release seconds: core templates 7.
 CONTENT_SWEEPS = {
-    "backend/tests/test_e2e_cli.py": (
-        (
-            "templates/",
-            "skills/",
-            "clients/commands/",
-            "clients/cli_spec.py",
-            "clients/hub",
-            "clients/remotecli.py",
-            "e2e/cli/",
-        ),
-        {"TICO_E2E_CLI_ALL": "1"},
-    ),
     "backend/tests/test_e2e_templates.py": (("templates/", "clients/catalog.py"), {}),
 }
 

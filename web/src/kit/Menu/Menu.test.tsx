@@ -95,20 +95,25 @@ describe('ContextMenu on a phone', () => {
       </ContextMenu>,
     );
     const row = screen.getByText('Launch plan');
-    const wait = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
-    // Chrome's long press: the touch opens the menu, then Chrome's own contextmenu comes while the finger stays down
-    fireEvent.touchStart(row, { touches: [{ clientX: 40, clientY: 40 }] });
-    await wait(520);
-    const reply = await screen.findByRole('menuitem', { name: 'Reply' });
-    fireEvent.contextMenu(row, { clientX: 40, clientY: 40 });
-    await wait(520);
-    // the lift: a mouseup where the finger was, outside the sheet
-    fireEvent.touchEnd(row);
-    fireEvent.mouseUp(document.body, { clientX: 40, clientY: 40 });
-    await wait(50);
-    expect(screen.getByRole('menuitem', { name: 'Reply' })).toBe(reply);
-    fireEvent.click(reply);
-    expect(onReply).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    try {
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      // Chrome's long press: the touch opens the menu, then Chrome's own contextmenu comes while the finger stays down
+      fireEvent.touchStart(row, { touches: [{ clientX: 40, clientY: 40 }] });
+      await wait(520);
+      const reply = screen.getByRole('menuitem', { name: 'Reply' });
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 40 });
+      await wait(520);
+      // the lift: a mouseup where the finger was, outside the sheet
+      fireEvent.touchEnd(row);
+      fireEvent.mouseUp(document.body, { clientX: 40, clientY: 40 });
+      await wait(50);
+      expect(screen.getByRole('menuitem', { name: 'Reply' })).toBe(reply);
+      fireEvent.click(reply);
+      expect(onReply).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -158,11 +163,17 @@ describe('Menu on a phone', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
     const due = await screen.findByRole('menuitem', { name: 'Due' });
-    fireEvent.pointerEnter(due, { pointerType: 'mouse' });
-    fireEvent.mouseEnter(due);
-    fireEvent.mouseMove(due);
-    await act(() => new Promise((r) => setTimeout(r, 150)));
-    expect(screen.queryByRole('menuitem', { name: 'Overdue' })).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerEnter(due, { pointerType: 'mouse' });
+      fireEvent.mouseEnter(due);
+      fireEvent.mouseMove(due);
+      // past any hover-open delay
+      await act(() => vi.advanceTimersByTimeAsync(150));
+      expect(screen.queryByRole('menuitem', { name: 'Overdue' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.click(screen.getByRole('menuitem', { name: 'Late' }));
     expect(onLate).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }));

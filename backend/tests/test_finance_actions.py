@@ -282,8 +282,10 @@ def _provider_rows(c):
     )
 
 
-def test_a_dev_copy_scrub_empties_the_provider_rows_with_keys_on(tmp_path):
-    store = Store(Settings(db_path=tmp_path / "hub.sqlite"))
+def test_a_dev_copy_empties_finances_provider_rows_even_with_one_of_its_tables_missing(tmp_path):
+    """The scrub runs with foreign keys on, and a dev copy built from a store missing one of the emptied tables still
+    empties and reports the rest."""
+    store = Store(Settings(db_path=tmp_path / "scrub" / "hub.sqlite"))
     store.initialize(seed_market=False)
     with closing(sqlite3.connect(store.settings.db_path)) as c:
         c.execute("PRAGMA foreign_keys=ON")
@@ -292,56 +294,21 @@ def test_a_dev_copy_scrub_empties_the_provider_rows_with_keys_on(tmp_path):
         assert removed["fin_connections"] == 1 and removed["fin_outbox"] == 1 and removed["fin_actions"] == 0
         assert [t for t in FA.DEV_COPY_EMPTIED if _count(c, t)] == []
         c.commit()
-
-
-def test_a_dev_copy_build_reports_the_rows_finance_emptied(tmp_path):
     source = Store(Settings(db_path=tmp_path / "live" / "hub.sqlite"))
     source.initialize(seed_market=False)
     with closing(sqlite3.connect(source.settings.db_path)) as c:
         c.execute("PRAGMA foreign_keys=ON")
         _provider_rows(c)
+        c.execute("DROP TABLE fin_cards")
         c.commit()
     for conn in source.pool:
         conn.close()
     source.pool.clear()
     dest = tmp_path / "copy" / "hub.sqlite"
     removed, _ = devcopy.build(source.settings.db_path, dest, days=30)
-    assert removed["fin_connections"] == 1 and removed["fin_outbox"] == 1
+    assert "fin_cards" not in removed and removed["fin_connections"] == 1 and removed["fin_outbox"] == 1
     with closing(sqlite3.connect(dest)) as c:
-        assert [t for t in FA.DEV_COPY_EMPTIED if _count(c, t)] == []
-
-
-def test_a_dev_copy_scrub_with_one_emptied_table_missing_still_empties_the_others(tmp_path):
-    store = Store(Settings(db_path=tmp_path / "hub.sqlite"))
-    store.initialize(seed_market=False)
-    with closing(sqlite3.connect(store.settings.db_path)) as c:
-        c.execute("PRAGMA foreign_keys=ON")
-        _provider_rows(c)
-        c.commit()
-        c.execute("PRAGMA foreign_keys=OFF")  # as devcopy's copy runs: a missing child is not checked
-        c.execute("DROP TABLE fin_cards")
-        removed = FA.scrub_dev_copy(c, H.now())
-        assert "fin_cards" not in removed and removed["fin_connections"] == 1
         assert _count(c, "fin_connections") == 0 and _count(c, "fin_outbox") == 0
-        c.commit()
-
-
-def test_a_dev_copy_build_still_empties_finance_when_one_of_its_tables_is_missing(tmp_path):
-    source = Store(Settings(db_path=tmp_path / "live" / "hub.sqlite"))
-    source.initialize(seed_market=False)
-    with closing(sqlite3.connect(source.settings.db_path)) as c:
-        c.execute("PRAGMA foreign_keys=ON")
-        _provider_rows(c)
-        c.execute("DROP TABLE fin_cards")
-        c.commit()
-    for conn in source.pool:
-        conn.close()
-    source.pool.clear()
-    dest = tmp_path / "copy" / "hub.sqlite"
-    removed, _ = devcopy.build(source.settings.db_path, dest, days=30)
-    assert removed["fin_connections"] == 1
-    with closing(sqlite3.connect(dest)) as c:
-        assert _count(c, "fin_connections") == 0
 
 
 def test_a_changed_approver_voids_the_decision_and_asks_the_new_one(books):

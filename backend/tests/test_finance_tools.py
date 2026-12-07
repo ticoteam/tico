@@ -8,6 +8,11 @@ from backend.modules.finance.finance import reads as FR
 from backend.tests.helpers.api import get, setup_attempt  # noqa: F401
 from backend.tests.helpers.mcp import call
 from clients import hubtools
+from backend.modules.finance import bookkeeper as BK
+from backend.tests.helpers.finance_bookkeeper_turns import ask, hire, mercury
+import uuid
+from backend.tests.helpers.bookkeeper import built, ensure
+from backend.tests.helpers.onboarding import environment, signed_in
 
 
 def as_bot(api, slug):
@@ -184,3 +189,75 @@ def test_inbox_pages_one_kind_through_the_cli_and_the_tool_passing_its_cursor(mo
     out = cli_spec.of(args).call(api, args)
     assert [r["id"] for r in out["items"]][0] == "fd_200" and len(out["items"]) == 50 and out["next_cursor"] is None
     assert api.calls == [("finance/inbox", {"kind": "uncategorized", "cursor": "200"})]
+
+
+def test_bookkeeper_is_refused_what_it_may_never_do(api):
+    token = hire(api)
+    before = get(api, "finance/access")
+    for kind, payload in (
+        ("right_grant", {"teammate": BK.ACTOR, "right": "finance.rules"}),
+        ("payment_settings", {"direct_send": True}),
+        ("view_grant", {"subject": BK.ACTOR, "what": "everything"}),
+        ("connection_create", {"provider": "mercury", "credential_id": "cred-mercury"}),
+    ):
+        err, out = ask(api, token, kind, payload, f"never:{kind}")
+        assert err or out["status"] != "committed", (kind, out)
+    assert get(api, "finance/access") == before
+
+
+def _token(api):
+    """A run's token for bot:finance-owner, as a claimed job carries it: a computer enrolls, the bot is assigned to it,
+    a person asks it something, and the computer claims the job (the same steps as test_api.setup_attempt, signed in
+    as the owner of this environment)."""
+
+    def post(path, body, token=None):
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
+        headers["Authorization"] = "Bearer " + token if token else signed_in()["Authorization"]
+        r = api.post("/api/v2/" + path, json=body, headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    code = post("enrollments", {"operator": "morgan"})["code"]
+    run = post("runners/enroll", {"code": code, "label": "Rehearsal Mac", "platform": "test"})
+    with api.app.state.store.read() as c:  # the built one is already on the first computer: move it to this one
+        row = c.execute("SELECT generation FROM assignments WHERE bot=?", (BK.SLUG,)).fetchone()
+    post(
+        "bots/" + BK.SLUG + "/assignment",
+        {"runner_id": run["runner_id"], "expected_generation": row["generation"] if row else 0},
+    )
+    post("runners/heartbeat", {"version": "test", "platform": "test", "readiness": {BK.SLUG: True}}, run["token"])
+    post("chat/" + BK.SLUG, {"text": "Please summarize the current work."})
+    return post("jobs/claim", {"bot": BK.SLUG, "start_places": True}, run["token"])["attempt"]["token"]
+
+
+def _c1_archive_refused_as_a_system_bot(api, token):
+    bot = api.get("/api/v2/bots/" + BK.SLUG, headers=signed_in()).json()
+    body = {"expected_revision": bot.get("revision", 0), "successor": None, "revoke_agent": True}
+    r = api.post("/api/v2/bots/" + BK.SLUG + "/archive", json=body, headers=signed_in())
+    assert r.status_code == 409 and "system_bot" in r.text, r.text
+
+
+def _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token):
+    """The default Bookkeeper holds finance.rules and may propose a rule (turns test: needs_approval); without it a
+    rule_create is refused before anything is written."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        owner = "human:" + api.app.state.auth.owner_id(c)
+        assert (
+            FA.act(c, owner, "right_revoke", {"teammate": BK.ACTOR, "right": "finance.rules"}, "revoke-rules").status
+            == "committed"
+        )
+    err, out = call(
+        api, "tico_finance_act", {"kind": "rule_create", "operation_id": "rule-1", "payload": {}}, token=token
+    )
+    assert out.get("status") == "denied" and "finance.rules" in out.get("reason", ""), out
+
+
+def test_bookkeeper_rehearsal_setup_and_guards(environment):
+    """One Bookkeeper, built and claimed once: archive is refused for a system bot, and rule_create is refused once
+    finance.rules is revoked (the revoke runs last)."""
+    api = built(environment)
+    ensure(api)
+    token = _token(api)
+    _c1_archive_refused_as_a_system_bot(api, token)
+    _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token)

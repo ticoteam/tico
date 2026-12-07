@@ -23,7 +23,15 @@ RENAMES = (
     ("templates/catalog/botops/", "templates/catalog/agent-ops/"),
     ("botops", "agent_ops"),
     ("backend/tests/test_finance_tab_gaps.py", "backend/tests/test_finance_tab.py"),
+    ("backend/tests/test_page_audience_review4.py", "backend/tests/test_page_audience.py"),
 )
+
+
+def function_named(description):
+    """The test function a `path::name[param]` or `path::Class::name` description names, or None for a whole file."""
+    if "::" not in description:
+        return None
+    return description.split()[0].rsplit("::", 1)[1].split("[")[0]
 
 
 class Replay:
@@ -100,7 +108,13 @@ class Replay:
             path = self.resolve(match[0])
             if path:
                 # A browser script (the old web app's ui/tests/*.cts) no longer runs in the PR or queue checks.
-                return ("file" if checks.is_test(path) else "unsupported", path)
+                if not checks.is_test(path):
+                    return "unsupported", path
+                # A named test function that left its file (deleted or renamed) is not caught by selecting the file.
+                name = function_named(description)
+                if name and path.endswith(".py") and path not in self.definitions.get(name, ()):
+                    return "retired", description
+                return "file", path
             return "missing", match[0]
         name = description.split()[0].split("[")[0]
         paths = self.definitions.get(name, ())
@@ -142,7 +156,7 @@ class Replay:
             # A missing input can be a deletion. Keep it for the selector's gone-file rules, and disclose it.
             changed.append(current or path)
         targets = [self.target(t) for t in case["failing_tests"]]
-        stale = not changed or any(kind == "missing" for kind, _ in targets)
+        stale = not changed or any(kind in ("missing", "retired") for kind, _ in targets)
         plans = {event: self.plan(sorted(set(changed)), event) for event in checks.NARROW} if changed else {}
         results = []
         for description, (kind, target) in zip(case["failing_tests"], targets, strict=True):
@@ -184,6 +198,8 @@ class Replay:
                 reason = "outside the PR/queue test jobs"
             elif kind == "missing":
                 pass
+            elif kind == "retired":
+                reason = "the failing test function no longer exists in its file"
             elif kind == "static":
                 caught, reason = True, "static job: " + target
             else:

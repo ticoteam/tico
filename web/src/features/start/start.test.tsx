@@ -4,7 +4,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data';
+import type { Ctx } from '@/actions/types';
+import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
+import { hold } from '@/data/held';
+import { signOut } from './actions';
 import { GithubConnection } from './GithubConnection';
 import { landing } from './queries';
 
@@ -229,5 +232,22 @@ describe('Setup, first run @s1154', () => {
     otherwise = () => refusal(401, 'signin', 'Sign in');
     expect(await landing(queryClient)).toBeNull();
     expect(queryClient.getQueryState(['me'])?.error).toBeInstanceOf(ApiError);
+  });
+});
+
+describe('sign out from the start screen', () => {
+  afterEach(() => clearHeld());
+
+  it('clears held writes and recent views before leaving', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { assign });
+    const held = hold(async () => 'x').catch((e: unknown) => e);
+    setRecentHere('co\0human:p1', 'page:/tasks');
+    noteView({ key: 'page:/inbox', to: '/inbox', trail: ['Inbox'] }, 'co\0human:p1');
+    await signOut.run({} as Ctx, {});
+    expect(await held).toBeInstanceOf(Error);
+    expect(heldCount()).toBe(0);
+    expect(recentViewsNow()).toEqual([]);
+    expect(assign).toHaveBeenCalledWith('/api/v2/logout');
   });
 });

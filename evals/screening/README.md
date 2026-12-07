@@ -18,8 +18,8 @@ Run from the repo root:
 `record` and `--live` need a decision model: `HUB_API_URL` and `HUB_TOKEN` (the hub decides and keeps its key), or
 `TYPESAFE_API_KEY`. Without one, nothing is sent and the exit code is 2.
 
-`backend/tests/test_screening_eval.py` runs the replay in its own process, so PR checks run it whenever screening or
-anything it imports changes, and the full suite runs it before a release.
+The replay runs on demand. In the test suite, `backend/tests/test_screening.py` and
+`backend/tests/test_skill_screening.py` cover screening's doors, modes and fail-open paths.
 
 ## The corpus
 

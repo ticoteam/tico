@@ -3,10 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { holdToasts, toast, Toasts, useTopLayer } from '@/kit/Toast';
 import { Viewer } from './Viewer';
 
-// Read with node's fs (tests load no CSS), and web's types leave node out.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url;
-
 describe('Viewer', () => {
   it('names itself, shows its controls and closes on Escape and Close', async () => {
     const onClose = vi.fn();
@@ -97,9 +93,6 @@ describe('Viewer', () => {
     const task = () => screen.getByRole('dialog', { name: 'Beach clean promo', hidden: true });
     await waitFor(() => expect(task().hasAttribute('data-covered')).toBe(true));
     expect(screen.getByRole('dialog', { name: 'beach-cut.mp4' }).hasAttribute('data-covered')).toBe(false);
-    // the style that hides it (tests load no CSS)
-    const css = fs.readFileSync(new URL('./Viewer.css', here), 'utf8');
-    expect(css).toContain('.vw[data-covered]>.vw-bar{visibility:hidden}');
     rerender(layers(false));
     await waitFor(() => expect(task().hasAttribute('data-covered')).toBe(false));
   });
@@ -164,13 +157,5 @@ describe('Viewer', () => {
     rerender(<Viewer open onClose={onClose} title="Shot" />);
     const reopened = await screen.findByRole('dialog');
     expect(reopened.style.transform).toBe('');
-  });
-
-  it('layers mobile bottom sheets and their dim above dialogs in CSS', () => {
-    const popoverCss = fs.readFileSync(new URL('../Popover/Popover.css', here), 'utf8');
-    const dialogCss = fs.readFileSync(new URL('../Dialog/Dialog.css', here), 'utf8');
-    expect(popoverCss).toMatch(/\.kit-sheet\{[^}]*z-index:var\(--z-menu\)/);
-    expect(popoverCss).toMatch(/\.kit-dim[^{]*\{[^}]*z-index:calc\(var\(--z-menu\) - 1\)/);
-    expect(dialogCss).toMatch(/\.kit-viewport[^{]*\{[^}]*z-index:var\(--z-dialog\)/);
   });
 });

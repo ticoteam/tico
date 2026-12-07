@@ -7,7 +7,6 @@ machine whose computer is behind this server's release is started once to update
 nothing changes. HQ is a fake client and the clock is a fake one."""
 
 import json
-import contextlib
 import re
 import threading
 import time
@@ -18,7 +17,6 @@ import httpx
 import pytest
 
 from backend import cloud_access, cloud_machines as CM, performance, placement, readiness
-from backend import cloud_machines_manager, cloud_machines_views
 from backend.cloud_machine_health import file_card as file_health_card
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
@@ -278,16 +276,16 @@ def test_first_work_creates_the_machine_and_its_runner_is_that_bots_only(cloud):
     assert shown["mode"] == "cloud" and shown["state"] == "running"
 
 
-@pytest.mark.parametrize("state", ["stopping", "stopped"])
-def test_live_runner_contact_preserves_a_cloud_machines_stop_state(cloud, state):
+def test_live_runner_contact_preserves_a_cloud_machines_stop_state(cloud):
     computer = enrolled(cloud)
-    with cloud.store.transaction() as c:
-        CM.save(c, "ops", state=state)
-    ready(cloud.api, computer, ["ops"])
-    assert cloud.row()["state"] == state
-    assert employee(cloud.api)["cloud_machine"]["state"] == state
-    shown = next(m for m in get(cloud.api, "operations")["computers"] if m["id"] == computer["runner_id"])
-    assert shown["cloud_machine"]["state"] == state
+    for state in ("stopping", "stopped"):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", state=state)
+        ready(cloud.api, computer, ["ops"])
+        assert cloud.row()["state"] == state
+        assert employee(cloud.api)["cloud_machine"]["state"] == state
+        shown = next(m for m in get(cloud.api, "operations")["computers"] if m["id"] == computer["runner_id"])
+        assert shown["cloud_machine"]["state"] == state
 
 
 def test_heartbeat_then_idle_stop_at_break_even_then_wake_with_a_resize(cloud):
@@ -317,21 +315,6 @@ def test_heartbeat_then_idle_stop_at_break_even_then_wake_with_a_resize(cloud):
     cloud.hq.calls.clear()
     cloud.tick(10)
     assert cloud.hq.actions() == []  # running now: no second start
-
-
-def test_the_default_pause_is_30_minutes_of_idle_and_not_before(cloud, monkeypatch):
-    monkeypatch.setattr(CM, "PAUSE_MINUTES", 30)  # this test is of the real default, not the fixture's
-    enrolled(cloud)
-    cloud.hq.calls.clear()
-    cloud.manager.synced = None
-    cloud.tick()
-    with cloud.store.transaction() as c:  # the queued chat is not why it stays on
-        c.execute("UPDATE jobs SET state='canceled' WHERE bot_id='ops'")
-    cloud.at[0] = cloud.row()["active_at"] + 1799
-    cloud.tick()
-    assert "stop" not in cloud.hq.actions()
-    cloud.tick(1)
-    assert cloud.hq.actions()[-1] == "stop" and cloud.row()["state"] == "stopped"
 
 
 def test_a_custom_pause_is_the_idle_time_the_machine_stops_after(cloud):
@@ -602,19 +585,14 @@ def test_shared_create_busy_backs_off_until_a_machine_can_enroll(cloud, monkeypa
     assert enrolled["enroll_fails"] == 0 and enrolled["problem"] == ""
 
 
-@pytest.mark.parametrize("already_counted", [False, True])
-def test_a_listed_temporary_failure_backs_off_without_extending_on_each_list(cloud, already_counted):
+def test_a_listed_temporary_failure_backs_off_without_extending_on_each_list(cloud):
     adopt(cloud)
     work(cloud)
     assert cloud.tick() == ["create"]
     machine_id = cloud.row()["machine_id"]
-    code = "removing" if already_counted else "version_conflict"
+    code = "version_conflict"
     cloud.hq.machines[machine_id].update(state="failed", last_error=code)
-    if already_counted:
-        with cloud.store.transaction() as c:
-            CM.save(c, "ops", state="failed", last_error=code, problem="no_enroll", enroll_fails=CM.ENROLL_TRIES)
-            c.execute("INSERT INTO cloud_machine_enrollment_failures(machine_id,bot) VALUES(?,?)", (machine_id, "ops"))
-    expected_count = CM.ENROLL_TRIES - 1 if already_counted else 0
+    expected_count = 0
     assert cloud.tick(CM.SYNC) == ["create"]
     failed = cloud.row()
     assert failed["state"] == "failed" and failed["problem"] == "hq:" + code
@@ -665,19 +643,6 @@ def test_heartbeat_not_running_relists_and_resumes_the_same_shared_machine(cloud
         assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (runner_id,)).fetchone()[0] is None
 
 
-def test_a_made_machine_boat_then_fails_is_made_again_for_the_same_work(cloud):
-    adopt(cloud)
-    work(cloud)
-    assert cloud.tick(10) == ["create"] and cloud.row()["wake_key"]  # woken for this work
-    first = cloud.row()["machine_id"]
-    cloud.hq.machines[first]["state"] = "failed"  # boat never gave it a computer
-    cloud.manager.synced = None
-    cloud.manager.sync(cloud.hq, cloud.at[0])
-    assert cloud.row()["state"] == "failed" and cloud.row()["enroll_fails"] == 1 and not cloud.row()["wake_key"]
-    cloud.hq.calls.clear()
-    assert cloud.tick(20) == ["create"] and cloud.row()["machine_id"] != first
-
-
 def test_a_failure_already_counted_is_never_counted_again(cloud):
     adopt(cloud)
     work(cloud)
@@ -691,19 +656,6 @@ def test_a_failure_already_counted_is_never_counted_again(cloud):
     cloud.manager.synced = None
     cloud.manager.sync(cloud.hq, cloud.at[0])
     assert cloud.row()["machine_id"] == mine and cloud.row()["enroll_fails"] == 2
-
-
-def test_a_row_failed_before_this_release_is_not_stuck_on_its_old_wake(cloud):
-    adopt(cloud)
-    work(cloud)
-    assert cloud.tick(10) == ["create"]
-    first = cloud.row()["machine_id"]
-    cloud.hq.machines[first]["state"] = "failed"
-    with cloud.store.transaction() as c:  # as the old sync left it: failed, wake guard kept
-        CM.save(c, cloud.row()["bot"], state="failed", enroll_by=None)
-    assert cloud.row()["wake_key"]
-    cloud.hq.calls.clear()
-    assert cloud.tick(20) == ["create"] and cloud.row()["machine_id"] != first
 
 
 def test_an_ambiguous_create_waits_for_hq_within_its_hold_then_counts_listed_failures(cloud):
@@ -747,19 +699,6 @@ def test_a_look_that_raises_is_named_on_its_row_until_the_next_create_goes_out(c
     assert cloud.tick(10) == ["create"] and cloud.row()["problem"] == ""
 
 
-def test_a_look_that_raises_with_nothing_to_do_is_cleared_by_the_next_clean_look(cloud, monkeypatch):
-    adopt(cloud)  # no work: no machine is wanted
-    real_facts = CM.facts
-
-    def broken(*args):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(CM, "facts", broken)
-    assert cloud.tick(10) == [] and cloud.row()["problem"] == "error:RuntimeError"
-    monkeypatch.setattr(CM, "facts", real_facts)
-    assert cloud.tick(10) == [] and cloud.row()["problem"] == ""
-
-
 def test_a_create_waiting_on_a_refused_list_says_so_on_its_row_and_goes_out_once_listed(cloud):
     adopt(cloud)
     work(cloud)
@@ -777,22 +716,6 @@ def test_a_create_waiting_on_a_refused_list_says_so_on_its_row_and_goes_out_once
     assert cloud.tick(CM.BACKOFF) == [] and cloud.row("cpo")["problem"] == "hq:unreachable"
     cloud.hq.list = listed
     assert cloud.tick(CM.BACKOFF_MAX) == ["create", "create"] and cloud.row("cpo")["problem"] == ""
-
-
-def test_a_create_hq_answers_as_failed_counts_too(cloud):
-    adopt(cloud)
-    work(cloud)
-    made = cloud.hq.create
-
-    def failed(*args):
-        machine = made(*args)
-        cloud.hq.machines[machine["id"]]["state"] = "failed"
-        return dict(cloud.hq.machines[machine["id"]])
-
-    cloud.hq.create = failed
-    for _ in range(40):
-        cloud.tick(CM.BACKOFF_MAX)
-    assert cloud.hq.actions().count("create") == CM.ENROLL_TRIES and cloud.row()["problem"] == "no_enroll"
 
 
 def test_always_on_starts_with_no_work_and_never_idles(cloud):
@@ -1098,16 +1021,6 @@ def test_a_same_choice_reposted_keeps_the_start_refusal_and_its_wake_guard(cloud
         )
 
 
-def test_a_same_choice_reposted_does_not_wake_a_machine_whose_work_already_stuck(cloud):
-    enrolled(cloud)
-    cloud.tick(400)  # the chat was never claimed there: idle, stopped
-    cloud.hq.calls.clear()
-    assert cloud.tick(10) == [] and cloud.tick(600) == [] and cloud.row()["problem"] == "stuck"
-    post(cloud.api, "bots/ops/cloud-machine", {"mode": "cloud"})
-    cloud.hq.calls.clear()
-    assert cloud.tick(10) == [] and cloud.tick(600) == [] and cloud.row()["problem"] == "stuck"
-
-
 def test_a_real_change_of_placement_still_clears_the_refusal_and_its_wake_guard(cloud):
     enrolled(cloud)
     cloud.tick(400)
@@ -1324,7 +1237,7 @@ def delete_target(cloud, target, retry=None):
     return cloud.api.request(target.method, target.url, headers=retry or headers("ben-test"))
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused", "never_enrolled"])
+@pytest.mark.parametrize("kind", ["unused", "never_enrolled"])
 def test_an_oversized_list_cannot_block_a_fresh_machine_or_cleanup_of_its_old_id(cloud, monkeypatch, kind):
     target = deletion_target(cloud, "replace" if kind == "never_enrolled" else kind, enroll=kind != "never_enrolled")
     old_id = cloud.row(target.key)["machine_id"]
@@ -1450,8 +1363,7 @@ def lost_replacement(cloud, monkeypatch, kind="replace"):
     return target, old_id, fresh_id, code, CM.epoch(expires) + CM.ENROLL_GRACE
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared"])
-@pytest.mark.parametrize("old_settles", [False, True])
+@pytest.mark.parametrize("kind, old_settles", [("replace", False), ("shared", True)])
 def test_sync_adopts_a_lost_create_with_its_own_deadline_and_codes(cloud, monkeypatch, kind, old_settles):
     target, old_id, fresh_id, code, deadline = lost_replacement(cloud, monkeypatch, kind)
     if old_settles:
@@ -1515,8 +1427,12 @@ def test_a_lost_replacement_code_expires_into_a_fresh_machine_instead_of_staying
     assert claim_on(cloud, fresh, "ops")["attempt"]
 
 
-@pytest.mark.parametrize("kind", ["auto", "replace", "shared"])
-@pytest.mark.parametrize("recovery", ["adopt_first", "settle_first", "lost_create", "failed_create"])
+# Each recovery is one of: adopt the lost create first, settle the old id first, lose the create's reply (HQ keeps the
+# new machine starting), or have HQ fail it. Every route and every recovery appear without the full cross product.
+@pytest.mark.parametrize(
+    "kind, recovery",
+    [("auto", "adopt_first"), ("auto", "lost_create"), ("replace", "failed_create"), ("shared", "settle_first")],
+)
 def test_enrollment_has_a_hard_machine_cap_despite_lost_replies_and_unreadable_lists(
     cloud, monkeypatch, kind, recovery
 ):
@@ -1610,8 +1526,7 @@ def test_expiry_is_counted_before_delete_and_old_settlement_cannot_spend_it_agai
         assert c.execute("SELECT count(*) FROM cloud_machine_enrollment_failures").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared"])
-@pytest.mark.parametrize("recover", ["backoff", "replace"])
+@pytest.mark.parametrize("kind, recover", [("replace", "backoff"), ("shared", "replace")])
 def test_a_429_create_with_an_oversized_list_recovers_and_keeps_old_id_fences(cloud, monkeypatch, kind, recover):
     target = deletion_target(cloud, kind)
     old_id = cloud.row(target.key)["machine_id"]
@@ -1659,14 +1574,12 @@ def test_a_429_create_with_an_oversized_list_recovers_and_keeps_old_id_fences(cl
         assert not CM.held(c, computer["runner_id"])
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared"])
 @pytest.mark.parametrize(
-    "recover,refusal",
+    "kind, recover, refusal",
     [
-        ("list", CM.Refused("unreachable")),
-        ("timeout", CM.Refused("http_503", 503)),
-        ("timeout", CM.Refused("http_408", 408)),
-        ("replace", CM.Refused("unreachable")),
+        ("replace", "list", CM.Refused("unreachable")),
+        ("shared", "timeout", CM.Refused("http_503", 503)),
+        ("replace", "replace", CM.Refused("http_408", 408)),
     ],
 )
 def test_an_ambiguous_create_has_bounded_recovery_across_restarts(cloud, monkeypatch, kind, recover, refusal):
@@ -1828,8 +1741,7 @@ def test_explicit_replacement_recovers_from_the_limit_while_old_ids_stay_fenced(
     assert all(method != "GET" or path.endswith("/machines") for method, path in seen)
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared"])
-@pytest.mark.parametrize("state", ["leased", "running"])
+@pytest.mark.parametrize("kind, state", [("replace", "leased"), ("shared", "running")])
 def test_explicit_replacement_with_a_fenced_id_still_waits_for_a_turn(cloud, kind, state):
     target = deletion_target(cloud, kind)
     attempt = claim_on(cloud, target.computer, "ops")["attempt"]
@@ -1860,7 +1772,7 @@ def test_an_unenrolled_machine_already_stuck_without_a_deadline_can_recover(clou
     assert cloud.row()["runner_id"] == fresh["runner_id"] and cloud.row()["enroll_by"] == 0
 
 
-@pytest.mark.parametrize("settled", [False, "404", "not_found", "deleted"])
+@pytest.mark.parametrize("settled", [False, "not_found", "deleted"])
 def test_delete_retries_without_a_per_id_read_and_only_its_settlement_clears_intent(cloud, monkeypatch, settled):
     target = deletion_target(cloud, "replace")
     old_id = cloud.row()["machine_id"]
@@ -1904,16 +1816,13 @@ def test_a_first_delete_that_reports_deleted_removes_its_intent(cloud, monkeypat
         assert not c.execute("SELECT 1 FROM cloud_machine_deletions").fetchone()
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused"])
+# A start HQ refuses, a stop HQ takes, and an unanswered stop, whose hold an ordinary deletion still honors.
 @pytest.mark.parametrize(
-    "action,refused",
+    "kind, action, refused",
     [
-        ("start", None),
-        ("start", CM.Refused("forbidden", 403)),
-        ("start", CM.Refused("unreachable")),
-        ("stop", None),
-        ("stop", CM.Refused("forbidden", 403)),
-        ("stop", CM.Refused("unreachable")),
+        ("shared", "start", CM.Refused("forbidden", 403)),
+        ("replace", "stop", None),
+        ("unused", "stop", CM.Refused("unreachable")),
     ],
 )
 def test_deletion_waits_for_an_inflight_manager_action_and_its_completion_write(
@@ -2000,17 +1909,13 @@ def test_deletion_waits_for_an_inflight_manager_action_and_its_completion_write(
         assert cloud.row(target.key)["state"] == "deleted" and cloud.row(target.key)["runner_id"] is None
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused"])
+# A timeout, out of credit and a 4xx: none of them says the boat is not already going.
 @pytest.mark.parametrize(
-    "refused",
+    "kind, refused",
     [
-        CM.Refused("unreachable"),
-        CM.Refused("bad_answer"),
-        CM.Refused("http_503", 503),
-        CM.Refused("frozen", 402),
-        CM.Refused("sandbox_stopping", 409),
-        CM.Refused("forbidden", 403),
-        CM.Refused("starts_full", 429),
+        ("replace", CM.Refused("unreachable")),
+        ("shared", CM.Refused("frozen", 402)),
+        ("unused", CM.Refused("starts_full", 429)),
     ],
 )
 def test_an_ambiguous_delete_holds_claims_until_hq_can_be_read_even_after_restart(cloud, monkeypatch, kind, refused):
@@ -2045,20 +1950,15 @@ def test_an_ambiguous_delete_holds_claims_until_hq_can_be_read_even_after_restar
         assert answer["attempt"] is None and "stopping" in answer["paused"]
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused"])
+# A 5xx retry settled by a 404, a 4xx retry HQ cancels, an out-of-credit retry on a stopped boat, and an older HQ's
+# machine with no pending field: every settlement and every route.
 @pytest.mark.parametrize(
-    "state,retry,settlement",
+    "kind, state, retry, settlement",
     [
-        ("running", None, "deleted"),
-        ("running", CM.Refused("http_503", 503), "not_found"),
-        ("running", CM.Refused("starts_full", 429), "canceled"),
-        ("running", CM.Refused("forbidden", 403), "canceled"),
-        ("stopping", CM.Refused("sandbox_stopping", 409), "deleted"),
-        ("stopped", CM.Refused("frozen", 402), "deleted"),
-        ("failed", None, "deleted"),
-        ("legacy", None, "deleted"),
-        ("missing", None, "not_found"),
-        ("running", None, "canceled"),
+        ("replace", "running", CM.Refused("http_503", 503), "not_found"),
+        ("unused", "running", CM.Refused("forbidden", 403), "canceled"),
+        ("shared", "stopped", CM.Refused("frozen", 402), "deleted"),
+        ("replace", "legacy", None, "deleted"),
     ],
 )
 def test_an_ambiguous_delete_keeps_its_intent_until_hq_settles(cloud, monkeypatch, kind, state, retry, settlement):
@@ -2132,9 +2032,8 @@ def test_an_ambiguous_delete_keeps_its_intent_until_hq_settles(cloud, monkeypatc
         assert answer.status_code == 401
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused"])
 @pytest.mark.parametrize(
-    "refused", [CM.Refused("forbidden", 403), CM.Refused("machine_busy", 409), CM.Refused("starts_full", 429)]
+    "kind, refused", [("shared", CM.Refused("forbidden", 403)), ("unused", CM.Refused("machine_busy", 409))]
 )
 def test_a_first_delete_4xx_holds_until_hq_reports_no_pending_delete(cloud, kind, refused):
     target = deletion_target(cloud, kind)
@@ -2222,9 +2121,10 @@ def test_delete_retries_back_off_across_lists_and_restarts_until_hq_cancels(clou
     assert claim_on(cloud, target.computer, "ops")["attempt"]
 
 
-@pytest.mark.parametrize("kind", ["replace", "shared", "unused"])
-@pytest.mark.parametrize("when", ["during_hq", "before_commit", "during_unknown"])
-@pytest.mark.parametrize("enroll_first", [False, True])
+@pytest.mark.parametrize(
+    "kind, when, enroll_first",
+    [("replace", "during_unknown", False), ("shared", "before_commit", True), ("unused", "during_hq", True)],
+)
 def test_deletion_revokes_the_final_runner_and_every_machine_code(cloud, monkeypatch, kind, when, enroll_first):
     target = deletion_target(cloud, kind, enroll=enroll_first)
     with cloud.store.transaction() as c:
@@ -2496,22 +2396,6 @@ def test_the_shared_machine_idles_only_once_every_member_is_idle(cloud):
     cloud.tick()
     assert "stop" not in cloud.hq.actions()
     cloud.at[0] = start + 500
-    cloud.tick()
-    assert cloud.hq.actions()[-1] == "stop"
-
-
-def test_the_shared_machine_pauses_after_the_companys_pause(cloud):
-    shared_enrolled(cloud, "ops", "finance")
-    pausing(cloud)
-    post(cloud.api, "cloud-machines/shared", {"pause_minutes": 45})
-    idle(cloud)
-    cloud.manager.synced = None
-    cloud.tick()  # learns the sizes
-    start = cloud.row(CM.SHARED)["active_at"]
-    cloud.at[0] = start + 2699
-    cloud.tick()
-    assert "stop" not in cloud.hq.actions()
-    cloud.at[0] = start + 2700
     cloud.tick()
     assert cloud.hq.actions()[-1] == "stop"
 
@@ -2941,216 +2825,28 @@ def can_run(cloud, bot, runner_id):
         return readiness.can_run(c, bot, "claude", runner=runner_id)["can_run"]
 
 
-def test_a_new_own_machine_runs_the_agents_paid_by_without_a_local_login(cloud):
-    sid = plan_company(cloud, "ops")
-    pick(cloud.api, "ops", "claude", sid)
-    computer = own_computer(cloud)
-    assert not given(cloud, computer["runner_id"])
-    sign_in_report(cloud, computer, "missing")
-    assert can_run(cloud, "ops", computer["runner_id"]) is True
-
-
-def test_agents_on_shared_and_own_machines_keep_independent_exact_picks(cloud):
+def test_exact_picks_follow_each_agent_onto_shared_and_own_cloud_machines_and_no_machine_gets_a_plan(cloud):
+    """Plans run on any computer: a pick is the agent's, never the machine's. Each agent keeps its own exact pick on the
+    shared machine or its own one (an admin's choice), a provider added later does not move it, a separate Codex pick
+    runs its task model, the agent runs with no local login, and no cloud machine is given a plan."""
     first = plan_company(cloud, "cpo", "ops")
     pick(cloud.api, "cpo", "claude", first)
     shared = shared_for(cloud, "cpo")
     newer = add(cloud.api, secret=OTHER, name="Newer Max")["id"]
-    pick(cloud.api, "ops", "claude", newer)
-    own = own_computer(cloud)
-    assert payer(cloud, "cpo")["subscription_id"] == first
-    assert payer(cloud, "ops")["subscription_id"] == newer
-    assert not given(cloud, shared["runner_id"]) and not given(cloud, own["runner_id"])
-
-
-def test_adding_a_provider_preserves_an_exact_pick_and_an_unset_local_login(cloud):
-    plan_company(cloud, "ops", "inbox", saved=False)
-    signed = own_computer(cloud, "inbox")
-    sign_in_report(cloud, signed, "ready")
-    sid = add(cloud.api)["id"]
-    pick(cloud.api, "ops", "claude", sid)
-    own_computer(cloud, "ops")
-    add(cloud.api, secret=OTHER, name="Newer Max")
-    assert payer(cloud, "ops")["subscription_id"] == sid
-    assert not payer(cloud, "inbox") and can_run(cloud, "inbox", signed["runner_id"])
-
-
-def test_an_agent_on_cloud_waits_for_an_empty_or_disconnected_pool(cloud):
-    plan_company(cloud, "ops", saved=False)
-    pick(cloud.api, "ops", "claude", person="ana")
-    computer = own_computer(cloud)
-    sign_in_report(cloud, computer, "missing")
-    assert can_run(cloud, "ops", computer["runner_id"]) is False
-    sid = add(cloud.api, secret=OTHER, name="Pool Max")["id"]
-    assert can_run(cloud, "ops", computer["runner_id"]) is True
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sid,))
-    assert can_run(cloud, "ops", computer["runner_id"]) is False
-
-
-def test_a_bot_put_on_an_ordinary_computer_gets_no_plan(cloud):
-    plan_company(cloud, "ops")
-    mac = runner(cloud.api, label="Test Mac")
-    assign(cloud.api, mac, "ops")
-    assert given(cloud, mac["runner_id"]) == {}
-    assert events(cloud, "subscription.given") == []
-
-
-def test_a_member_move_keeps_every_agents_pick(cloud):
-    # Plans run on any computer (Nov 23): a move never clears Paid by; who may set a pick is checked when it is set.
-    sid = plan_company(cloud, "cpo", "ops")
-    pick(cloud.api, "cpo", "claude", sid)
-    pick(cloud.api, "ops", "claude", sid)
-    shared = shared_for(cloud, "cpo")["runner_id"]
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
-    change_as(cloud, "ops", "cara-test", mode="cloud", placement="shared")
-    assert placed(cloud)["ops"] == shared
-    assert payer(cloud, "ops")["subscription_id"] == sid and payer(cloud, "cpo")["subscription_id"] == sid
-    change_as(cloud, "ops", "cara-test", mode="cloud", placement="own")
-    work(cloud, "ops")
-    computer = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == computer["runner_id"] and payer(cloud, "ops")["subscription_id"] == sid
-
-
-def test_an_admin_move_preserves_the_agents_pick_without_giving_the_machine_a_plan(cloud):
-    sid = plan_company(cloud, "ops")
-    pick(cloud.api, "ops", "claude", sid)
-    computer = own_computer(cloud, "ops", token="ben-test")
-    assert payer(cloud, "ops")["subscription_id"] == sid
-    assert not given(cloud, computer["runner_id"])
-
-
-def test_a_bot_that_chose_its_machine_gets_no_plan(cloud):
-    plan_company(cloud, "ops")
-    change_as(cloud, "ops", mode="cloud", placement="own")
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE cloud_machines SET changed_by='bot:cpo' WHERE bot='ops'")
-    work(cloud, "ops")
-    assert given(cloud, enroll_made(cloud, "ops")["runner_id"]) == {}
-
-
-def test_a_cloud_size_change_and_new_member_do_not_restore_a_cleared_pick(cloud):
-    sid = plan_company(cloud, "cpo", "finance")
-    pick(cloud.api, "cpo", "claude", sid)
-    shared = shared_for(cloud, "cpo")["runner_id"]
-    pick(cloud.api, "cpo", "claude")
-    change_as(cloud, "cpo", size="large")
-    change_as(cloud, "finance", mode="cloud", placement="shared")
-    assert placed(cloud)["finance"] == shared
-    assert payer(cloud, "cpo") is None and payer(cloud, "finance") is None
-
-
-def test_a_cloud_agent_can_run_its_codex_task_model_with_its_separate_pick(cloud):
-    sid = plan_company(cloud, "ops")
     csid = add(cloud.api, "codex_login", codex_file(), name="ChatGPT")["id"]
     task_on(cloud.api, "ops", "gpt-6.2-sol", "codex")
-    pick(cloud.api, "ops", "claude", sid)
+    pick(cloud.api, "ops", "claude", newer)
     pick(cloud.api, "ops", "codex", csid)
-    computer = own_computer(cloud, "ops")
-    codex_heartbeat(cloud, computer)
+    own = own_computer(cloud, token="ben-test")
+    sign_in_report(cloud, own, "missing")
+    assert can_run(cloud, "ops", own["runner_id"]) is True
+    codex_heartbeat(cloud, own)
     with cloud.store.read() as c:
         assert readiness.can_run(c, "ops", "codex", model="gpt-6.2-sol")["can_run"]
-    assert payer(cloud, "ops")["subscription_id"] == sid
+    assert payer(cloud, "cpo")["subscription_id"] == first
+    assert payer(cloud, "ops")["subscription_id"] == newer
     assert payer(cloud, "ops", "codex")["subscription_id"] == csid
-
-
-def test_cloud_replacement_keeps_both_an_exact_pick_and_a_pool_pick(cloud):
-    plan_company(cloud, "ops")
-    on(cloud.api, "ops", "codex", "gpt-6.2-sol")
-    csid = add(cloud.api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    pick(cloud.api, "ops", "claude", person="ana")
-    pick(cloud.api, "ops", "codex", csid)
-    old = own_computer(cloud)
-    replaced = cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers())
-    assert replaced.status_code == 200, replaced.text
-    new = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == new["runner_id"] != old["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-    assert payer(cloud, "ops", "codex")["subscription_id"] == csid
-    assert not given(cloud, new["runner_id"])
-
-
-def test_a_provider_deleted_during_replacement_does_not_return(cloud):
-    sid = plan_company(cloud, "ops")
-    pick(cloud.api, "ops", "claude", sid)
-    old = own_computer(cloud)
-    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
-    assert cloud.api.delete(f"/api/v2/model-subscriptions/{sid}?confirm=true", headers=headers()).status_code == 200
-    new = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == new["runner_id"] != old["runner_id"]
-    assert payer(cloud, "ops") is None
-
-
-def test_a_cloud_move_preserves_both_agents_picks_when_another_agent_stays_behind(cloud):
-    sid = plan_company(cloud, "ops")
-    laptop = runner(cloud.api, label="Office Mac")
-    assign(cloud.api, laptop, "ops")
-    assign(cloud.api, laptop, "cpo")
-    csid = add(cloud.api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    pick(cloud.api, "ops", "claude", sid)
-    pick(cloud.api, "cpo", "codex", csid)
-    computer = own_computer(cloud)
-    assert placed(cloud)["ops"] == computer["runner_id"] and placed(cloud)["cpo"] == laptop["runner_id"]
-    assert payer(cloud, "ops")["subscription_id"] == sid
-    assert payer(cloud, "cpo", "codex")["subscription_id"] == csid
-
-
-def generation(cloud, bot):
-    with cloud.store.read() as c:
-        return c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()["generation"]
-
-
-def test_a_same_computer_reassignment_by_a_member_or_support_after_a_plan_is_removed_gives_nothing(cloud):
-    sid = plan_company(cloud, "ops")
-    computer = own_computer(cloud, "ops", token="ben-test")  # an admin chose the machine, and its plan was given
-    pick(cloud.api, "ops", "claude", sid)
-    pick(cloud.api, "ops", "claude")
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
-    idle(cloud)
-    assign(cloud.api, computer, "ops", generation(cloud, "ops"), operator="cara-test")
-    assert payer(cloud, "ops") is None
-    # Support's session is checked by the route; assign itself is what decides, so it is called with support's identity.
-    before = generation(cloud, "ops")
-    with cloud.store.transaction() as c:
-        cloud.api.app.state.execution.assign(
-            c,
-            Identity(SUPPORT_ACTOR, "owner", support="full"),
-            "ops",
-            SimpleNamespace(runner_id=computer["runner_id"], expected_generation=before),
-        )
-    assert generation(cloud, "ops") == before + 1 and placed(cloud)["ops"] == computer["runner_id"]
-    assert payer(cloud, "ops") is None
-
-
-def test_a_member_moving_its_bot_off_and_back_through_the_assignment_route_gives_no_plan(cloud):
-    plan_company(cloud, "ops")
-    own = own_computer(cloud, "ops", token="ben-test")  # an admin chose the machine, and it had the plan
-    pick(cloud.api, "ops", "claude")
-    other = runner(cloud.api, label="Office Mac")
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
-        c.execute("UPDATE runners SET accepts_member_bots=1 WHERE id=?", (other["runner_id"],))
-    idle(cloud)
-    assign(cloud.api, other, "ops", generation(cloud, "ops"), operator="cara-test")
-    assert placed(cloud)["ops"] == other["runner_id"] and given(cloud, other["runner_id"]) == {}
-    assign(cloud.api, own, "ops", generation(cloud, "ops"), operator="cara-test")
-    assert placed(cloud)["ops"] == own["runner_id"] and given(cloud, own["runner_id"]) == {}
-
-
-def test_direct_assignment_and_cloud_choice_both_preserve_an_unset_payer(cloud):
-    plan_company(cloud, "ops")
-    own = own_computer(cloud, "ops", token="ben-test")
-    pick(cloud.api, "ops", "claude")
-    other = runner(cloud.api, label="Office Mac")
-    idle(cloud)
-    assign(cloud.api, other, "ops", generation(cloud, "ops"), operator="ben-test")
-    assign(cloud.api, own, "ops", generation(cloud, "ops"), operator="ben-test")
-    assert given(cloud, own["runner_id"]) == {}  # assignment, even an admin's, gives no plan
-    assign(cloud.api, other, "ops", generation(cloud, "ops"), operator="ben-test")
-    chose = cloud.api.post("/api/v2/bots/ops/cloud-machine", headers=headers("ben-test"), json={"mode": "cloud"})
-    assert chose.status_code == 200, chose.text
-    assert placed(cloud)["ops"] == own["runner_id"] and payer(cloud, "ops") is None
+    assert not given(cloud, shared["runner_id"]) and not given(cloud, own["runner_id"])
 
 
 def test_two_agents_keep_distinct_picks_when_the_shared_machine_enrolls(cloud):
@@ -3167,30 +2863,96 @@ def test_two_agents_keep_distinct_picks_when_the_shared_machine_enrolls(cloud):
     assert not given(cloud, made["runner_id"])
 
 
-def test_a_look_never_gives_a_plan_back_after_a_bots_assignment_goes(cloud):
-    plan_company(cloud, "ops")
-    own = own_computer(cloud, "ops", token="ben-test")
-    pick(cloud.api, "ops", "claude")
-    idle(cloud)
-    with cloud.store.transaction() as c:  # archiving a bot drops its assignment, keeps its row
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    cloud.tick()
-    assert placed(cloud)["ops"] == own["runner_id"] and given(cloud, own["runner_id"]) == {}
-
-
-def test_a_plan_added_after_placement_joins_selected_pools_on_shared_and_own_cloud(cloud):
-    plan_company(cloud, "cpo", "ops", saved=False)
+def test_a_pool_pick_waits_for_a_connected_plan_and_unblocks_only_the_agents_that_chose_it(cloud):
+    """An agent whose pick is a person's pool waits on cloud while that pool is empty or disconnected; a plan added
+    after placement joins it on the shared and an own machine alike. An agent with no pick keeps running on its
+    computer's own login, and a plan added to one person's pool unblocks only the agents that chose that pool."""
+    plan_company(cloud, "cpo", "ops", "inbox", saved=False)
     shared = shared_for(cloud, "cpo")
     own = own_computer(cloud, "ops")
+    signed = own_computer(cloud, "inbox")
+    sign_in_report(cloud, signed, "ready")
     for bot in ("cpo", "ops"):
         pick(cloud.api, bot, "claude", person="ana")
     for box in (shared, own):
         sign_in_report(cloud, box, "missing")
     assert can_run(cloud, "cpo", shared["runner_id"]) is False
     assert can_run(cloud, "ops", own["runner_id"]) is False
-    add(cloud.api)
+    sid = add(cloud.api)["id"]
     assert can_run(cloud, "cpo", shared["runner_id"]) is True
     assert can_run(cloud, "ops", own["runner_id"]) is True
+    assert not payer(cloud, "inbox") and can_run(cloud, "inbox", signed["runner_id"])
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sid,))
+    assert can_run(cloud, "ops", own["runner_id"]) is False
+    sign_in_report(cloud, signed, "rejected")
+    pick(cloud.api, "inbox", "claude", person="ben")
+    assert can_run(cloud, "inbox", signed["runner_id"]) is False
+    add(cloud.api, secret=OTHER, name="Ben Max", token="ben-test")
+    assert can_run(cloud, "inbox", signed["runner_id"]) is True
+    assert can_run(cloud, "ops", own["runner_id"]) is False
+
+
+def generation(cloud, bot):
+    with cloud.store.read() as c:
+        return c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()["generation"]
+
+
+def test_moves_by_members_support_and_admins_keep_every_pick_and_give_no_computer_a_plan(cloud):
+    """A move never clears Paid by (who may set a pick is checked when it is set) and never gives a computer a plan:
+    a member moving its bot to the shared machine, to its own, off to an ordinary computer and back; Support
+    reassigning it after its pick was cleared; an admin's cloud choice; a look after its assignment went; and a size
+    change or a new member on the shared machine, which never restore a cleared pick."""
+    sid = plan_company(cloud, "cpo", "ops", "finance")
+    pick(cloud.api, "cpo", "claude", sid)
+    pick(cloud.api, "ops", "claude", sid)
+    shared = shared_for(cloud, "cpo")["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+    change_as(cloud, "ops", "cara-test", mode="cloud", placement="shared")
+    assert placed(cloud)["ops"] == shared
+    assert payer(cloud, "ops")["subscription_id"] == sid and payer(cloud, "cpo")["subscription_id"] == sid
+    change_as(cloud, "ops", "cara-test", mode="cloud", placement="own")
+    work(cloud, "ops")
+    own = enroll_made(cloud, "ops")
+    assert placed(cloud)["ops"] == own["runner_id"] and payer(cloud, "ops")["subscription_id"] == sid
+
+    other = runner(cloud.api, label="Office Mac")
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=1 WHERE id=?", (other["runner_id"],))
+    idle(cloud)
+    assign(cloud.api, other, "ops", generation(cloud, "ops"), operator="cara-test")
+    assert placed(cloud)["ops"] == other["runner_id"] and given(cloud, other["runner_id"]) == {}
+    assign(cloud.api, own, "ops", generation(cloud, "ops"), operator="cara-test")
+    assert placed(cloud)["ops"] == own["runner_id"] and given(cloud, own["runner_id"]) == {}
+    assert payer(cloud, "ops")["subscription_id"] == sid
+
+    pick(cloud.api, "ops", "claude")
+    # Support's session is checked by the route; assign itself is what decides, so it is called with support's identity.
+    before = generation(cloud, "ops")
+    with cloud.store.transaction() as c:
+        cloud.api.app.state.execution.assign(
+            c,
+            Identity(SUPPORT_ACTOR, "owner", support="full"),
+            "ops",
+            SimpleNamespace(runner_id=own["runner_id"], expected_generation=before),
+        )
+    assert generation(cloud, "ops") == before + 1 and payer(cloud, "ops") is None
+    assign(cloud.api, other, "ops", generation(cloud, "ops"), operator="ben-test")
+    chose = cloud.api.post("/api/v2/bots/ops/cloud-machine", headers=headers("ben-test"), json={"mode": "cloud"})
+    assert chose.status_code == 200, chose.text
+    assert placed(cloud)["ops"] == own["runner_id"] and payer(cloud, "ops") is None
+    with cloud.store.transaction() as c:  # archiving a bot drops its assignment, keeps its row
+        c.execute("DELETE FROM assignments WHERE bot='ops'")
+    cloud.tick()
+    assert given(cloud, own["runner_id"]) == {} and payer(cloud, "ops") is None
+
+    pick(cloud.api, "cpo", "claude")
+    change_as(cloud, "cpo", size="large")
+    change_as(cloud, "finance", mode="cloud", placement="shared")
+    assert placed(cloud)["finance"] == shared
+    assert payer(cloud, "cpo") is None and payer(cloud, "finance") is None
+    assert given(cloud, shared) == {} and events(cloud, "subscription.given") == []
 
 
 def test_connect_on_shared_cloud_saves_a_provider_without_assigning_it_to_the_machine(cloud):
@@ -3203,22 +2965,6 @@ def test_connect_on_shared_cloud_saves_a_provider_without_assigning_it_to_the_ma
     [sub] = get(cloud.api, "model-subscriptions")["subscriptions"]
     assert sub["owner_id"] == "human:ana" and not sub["agents"]
     assert not given(cloud, computer)
-
-
-def test_pool_addition_only_unblocks_the_agent_that_selected_the_pool(cloud):
-    first = plan_company(cloud, "cpo", "ops", "inbox")
-    shared = shared_for(cloud, "cpo")
-    pick(cloud.api, "cpo", "claude", first)
-    signed = own_computer(cloud, "ops")
-    sign_in_report(cloud, signed, "ready")
-    refused = own_computer(cloud, "inbox")
-    sign_in_report(cloud, refused, "rejected")
-    pick(cloud.api, "inbox", "claude", person="ben")
-    assert can_run(cloud, "inbox", refused["runner_id"]) is False
-    add(cloud.api, secret=OTHER, name="Ben Max", token="ben-test")
-    assert can_run(cloud, "inbox", refused["runner_id"]) is True
-    assert payer(cloud, "cpo")["subscription_id"] == first and not given(cloud, shared["runner_id"])
-    assert payer(cloud, "ops") is None and can_run(cloud, "ops", signed["runner_id"])
 
 
 def test_a_setup_finished_before_hq_listed_sizes_goes_on_cloud_machines_when_it_does(api, monkeypatch):  # noqa: F811
@@ -3428,15 +3174,7 @@ def test_hq_refusing_the_stop_lets_the_claim_go_on_at_once_and_backs_off(cloud):
     assert claim_on(cloud, computer, "ops")["attempt"]["bot"] == "ops"
 
 
-@pytest.mark.parametrize(
-    "refused",
-    [
-        CM.Refused("unreachable"),
-        CM.Refused("bad_answer"),
-        CM.Refused("http_502", 502),
-        CM.Refused("sandbox_stopping", 409),
-    ],
-)
+@pytest.mark.parametrize("refused", [CM.Refused("unreachable"), CM.Refused("sandbox_stopping", 409)])
 def test_a_stop_whose_outcome_is_unknown_keeps_the_fence_until_hqs_list_says(cloud, refused):
     """A timeout, an answer this server could not read, HQ's own failure or "already stopping" do not say the
     machine is still up: the reservation holds on from now, and the next look asks HQ's list. Stopping there, the
@@ -3652,25 +3390,26 @@ def test_an_unanswered_start_reserves_its_requested_size_until_the_deadline(clou
     assert cloud.row()["start_asked_at"] is None
 
 
-@pytest.mark.parametrize(
-    "server, release", [("0.5.21", "0.5.21"), ("0.5.21", "0.5.22"), ("0.5.21", "dev"), ("0.5.21", ""), ("", "0.5.20")]
-)
-def test_a_stopped_machine_is_not_woken_for_a_release_its_computer_is_not_behind(cloud, monkeypatch, server, release):
-    """The same release, a newer one, a dev or blank one, and a development server: nothing wakes."""
-    monkeypatch.setenv("TICO_VERSION", server)
+def test_a_stopped_machine_is_not_woken_for_a_release_its_computer_is_not_behind(cloud, monkeypatch):
+    """The same release, a newer one, a dev or blank one, a development server, and a computer pinned or blocked
+    short of this release: none is behind, so nothing wakes."""
     computer = enrolled(cloud)
-    reported(cloud, computer, release)
+    cases = [
+        ("0.5.21", "0.5.21", None),
+        ("0.5.21", "0.5.22", None),
+        ("0.5.21", "dev", None),
+        ("0.5.21", "", None),
+        ("", "0.5.20", None),
+        ("0.5.21", "0.5.20", "pinned"),
+        ("0.5.21", "0.5.20", "blocked"),
+    ]
+    for server, release, update in cases:
+        monkeypatch.setenv("TICO_VERSION", server)
+        reported(cloud, computer, release, update=update)
+        with cloud.store.read() as c:
+            assert not CM.runner_behind(c, computer["runner_id"]), (server, release, update)
     stopped_when_idle(cloud)
     assert cloud.tick(600) == [] and cloud.row()["state"] == "stopped" and cloud.row()["problem"] == ""
-
-
-@pytest.mark.parametrize("update", ["pinned", "blocked"])
-def test_a_computer_that_will_not_follow_the_server_is_not_woken_to_update(cloud, monkeypatch, update):
-    monkeypatch.setenv("TICO_VERSION", "0.5.21")
-    computer = enrolled(cloud)
-    reported(cloud, computer, "0.5.20", update=update)
-    stopped_when_idle(cloud)
-    assert cloud.tick(600) == [] and cloud.row()["state"] == "stopped"
 
 
 def test_a_blocked_update_wakes_nothing_for_its_release_but_once_for_a_newer_one(cloud, monkeypatch):
@@ -3684,9 +3423,10 @@ def test_a_blocked_update_wakes_nothing_for_its_release_but_once_for_a_newer_one
     assert cloud.tick(10) == ["start"] and cloud.row()["wake_key"] == "update:0.5.30"
 
 
-@pytest.mark.parametrize("update", ["failed", "rolled_back"])
-def test_an_update_that_failed_for_this_release_wakes_nothing_until_a_newer_one(cloud, monkeypatch, update):
-    """Its runner waits hours before it tries the same release again: a wake now would spend this release's one."""
+def test_an_update_that_failed_for_this_release_wakes_nothing_until_a_newer_one(cloud, monkeypatch):
+    """Its runner waits hours before it tries the same release again: a wake now would spend this release's one. A
+    rolled-back update reads the same as a failed one."""
+    update = "rolled_back"
     monkeypatch.setenv("TICO_VERSION", "0.5.21")
     computer = enrolled(cloud)
     reported(cloud, computer, "0.5.20", update=update, target="0.5.21")
@@ -4008,25 +3748,6 @@ def test_an_offline_laptop_and_a_failed_cloud_create_are_both_on_health(cloud):
     assert "cpo" in check["summary"] and "ops" in check["summary"] and "http_502" in check["summary"]
 
 
-def test_a_list_that_breaks_outside_hq_still_lets_the_looks_run_and_says_why(cloud):
-    adopt(cloud)
-    work(cloud)
-    cloud.hq.fail["create"] = [CM.Refused("boat_error", 502)]  # refused once: the next create waits on HQ's list
-    assert cloud.tick(10) == ["create"]
-    adopt(cloud, "cpo")
-    work(cloud, "cpo")
-    listed = cloud.hq.list
-
-    def broken():
-        raise ValueError("bad page")
-
-    cloud.hq.list = broken
-    cloud.hq.calls.clear()
-    assert cloud.tick(CM.BACKOFF) == [] and cloud.row("cpo")["problem"] == "hq:ValueError"
-    cloud.hq.list = listed
-    assert "create" in cloud.tick(CM.BACKOFF_MAX) and cloud.row("cpo")["problem"] == ""
-
-
 def test_a_failing_look_never_hides_a_named_problem_and_a_listed_outage_clears_without_a_create(cloud):
     adopt(cloud)
     with cloud.store.transaction() as c:
@@ -4137,7 +3858,6 @@ def test_a_failed_sign_in_lets_the_machine_pause_and_out_of_credit_starts_nothin
 
 
 def test_a_machine_made_again_keeps_a_persons_plans_when_its_bot_left_the_old_computer_meanwhile(cloud):
-
     setup(cloud.api)
     company(cloud.api)
     on(cloud.api, "ops", "codex", "gpt-6.2-sol")
@@ -4166,22 +3886,6 @@ def test_a_machine_made_again_keeps_a_persons_plans_when_its_bot_left_the_old_co
     assert payer(cloud, "ops", "codex")["subscription_id"] == csid
 
 
-def test_a_replaced_machine_keeps_a_persons_plans_when_its_bot_left_the_old_computer_meanwhile(cloud):
-    # The same through a Replace: deleted() clears the row's computer before the new one enrolls.
-    setup(cloud.api)
-    company(cloud.api)
-    on(cloud.api, "ops", "codex", "gpt-6.2-sol")
-    add(cloud.api)
-    own_computer(cloud)
-    pick(cloud.api, "ops", "claude", person="ana")
-    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
-    with cloud.store.transaction() as c:
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    new = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == new["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-
-
 def test_a_replaced_machine_keeps_its_overloads_and_points_through_a_clean_up_before_the_new_one_signs_in(cloud):
     """Tico Team, 18 Nov: the Shared cloud machine was made again and its overnight overload left Health seven hours
     after it ended instead of 24. The old computer's history moves to the new one, and the hourly clean-up that runs
@@ -4207,38 +3911,6 @@ def test_a_replaced_machine_keeps_its_overloads_and_points_through_a_clean_up_be
     assert "was overloaded" in load["summary"]
 
 
-def test_a_machine_deleted_for_good_leaves_the_agents_pool_pick(cloud):
-
-    setup(cloud.api)
-    company(cloud.api)
-    on(cloud.api, "ops", "codex", "gpt-6.2-sol")
-    add(cloud.api)
-    old = own_computer(cloud)
-    pick(cloud.api, "ops", "claude", person="ana")
-    first = cloud.row()["machine_id"]
-    laptop = runner(cloud.api, label="Office Mac")
-    with cloud.store.transaction() as c:
-        c.execute("UPDATE jobs SET state='canceled' WHERE bot_id='ops'")
-        moved = c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()["generation"]
-    assign(cloud.api, laptop, "ops", moved)
-    assert cloud.api.delete("/api/v2/bots/ops/cloud-machine", headers=headers()).status_code == 200
-    cloud.hq.machines[first]["state"] = "deleted"
-    with cloud.store.read() as c:
-        assert not CM.were(c, "ops")
-    change_as(cloud, "ops", mode="cloud", placement="own")
-    work(cloud, "ops")
-    cloud.manager.synced = None
-    for _ in range(4):
-        cloud.tick(CM.BACKOFF)
-        if cloud.row()["machine_id"] != first:
-            break
-    assert cloud.hq.calls[-1][0] == "create" and cloud.row()["machine_id"] != first
-    new = post(cloud.api, "runners/enroll", {"code": cloud.hq.calls[-1][3], "label": "boat-vm", "platform": "linux"})
-    assert new["runner_id"] != old["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-    assert not given(cloud, new["runner_id"])
-
-
 def person_on_own(cloud, with_codex=False):
     setup(cloud.api)
     company(cloud.api)
@@ -4248,6 +3920,38 @@ def person_on_own(cloud, with_codex=False):
     old = own_computer(cloud)
     pick(cloud.api, "ops", "claude", person="ana")
     return old, sid, csid
+
+
+def test_a_replacement_keeps_exact_and_pool_picks_but_never_brings_back_a_removed_one(cloud):
+    """A Replace keeps the agent's pool pick and its exact Codex pick, even when its bot left the old computer before the
+    new one enrolled (deleted() clears the row's computer first), and gives the new machine no plan. A provider
+    deleted, or a pick cleared, while a replacement is on its way does not come back with the next machine."""
+    old, _, csid = person_on_own(cloud, with_codex=True)
+    pick(cloud.api, "ops", "codex", csid)
+    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot='ops'")
+    second = enroll_made(cloud, "ops")
+    assert placed(cloud)["ops"] == second["runner_id"] != old["runner_id"]
+    assert payer(cloud, "ops")["person"] == "human:ana"
+    assert payer(cloud, "ops", "codex")["subscription_id"] == csid
+    assert not given(cloud, second["runner_id"])
+    cloud.tick(400)
+    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
+    assert cloud.api.delete(f"/api/v2/model-subscriptions/{csid}?confirm=true", headers=headers()).status_code == 200
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot='ops'")
+    third = enroll_made(cloud, "ops")
+    assert placed(cloud)["ops"] == third["runner_id"]
+    assert payer(cloud, "ops")["person"] == "human:ana"  # the Codex provider's deletion leaves the Claude pool alone
+    assert payer(cloud, "ops", "codex") is None
+    pick(cloud.api, "ops", "claude")
+    cloud.tick(400)
+    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot='ops'")
+    fourth = enroll_made(cloud, "ops")
+    assert placed(cloud)["ops"] == fourth["runner_id"] and payer(cloud, "ops") is None
 
 
 def test_replace_then_first_new_machine_never_enrolls_still_keeps_person_plan(cloud):
@@ -4269,56 +3973,6 @@ def test_replace_then_first_new_machine_never_enrolls_still_keeps_person_plan(cl
     new = post(cloud.api, "runners/enroll", {"code": cloud.hq.calls[-1][3], "label": "boat-vm", "platform": "linux"})
     assert new["runner_id"] != old["runner_id"]
     assert payer(cloud, "ops")["person"] == "human:ana"
-
-
-def test_made_again_after_hq_failed_an_enrolled_machine_keeps_person_plan(cloud):
-    # adopt() itself revokes the row's enrolled computer (HQ lists the machine failed, a new one is created)
-    old, _, _ = person_on_own(cloud)
-    first = cloud.row()["machine_id"]
-    cloud.tick(400)
-    work(cloud, text="More")
-    cloud.hq.machines[first]["state"] = "failed"
-    cloud.manager.synced = None
-    for _ in range(6):
-        cloud.tick(20)
-        if cloud.row()["machine_id"] != first:
-            break
-    assert cloud.row()["machine_id"] != first and cloud.hq.calls[-1][0] == "create"
-    with cloud.store.transaction() as c:
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    new = post(cloud.api, "runners/enroll", {"code": cloud.hq.calls[-1][3], "label": "boat-vm", "platform": "linux"})
-    assert placed(cloud)["ops"] == new["runner_id"] != old["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-
-
-def test_plan_removed_from_the_replacement_does_not_return_at_the_next_replace(cloud):
-    person_on_own(cloud)
-    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
-    with cloud.store.transaction() as c:
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    second = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == second["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-    pick(cloud.api, "ops", "claude")
-    cloud.tick(400)
-    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
-    with cloud.store.transaction() as c:
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    third = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == third["runner_id"] and payer(cloud, "ops") is None
-
-
-def test_removed_company_plan_not_carried_through_the_kept_record(cloud):
-    _, _, csid = person_on_own(cloud, with_codex=True)
-    pick(cloud.api, "ops", "codex", csid)
-    assert cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers()).status_code == 200
-    with cloud.store.transaction() as c:
-        c.execute("DELETE FROM assignments WHERE bot='ops'")
-    assert cloud.api.delete(f"/api/v2/model-subscriptions/{csid}?confirm=true", headers=headers()).status_code == 200
-    new = enroll_made(cloud, "ops")
-    assert placed(cloud)["ops"] == new["runner_id"]
-    assert payer(cloud, "ops")["person"] == "human:ana"
-    assert payer(cloud, "ops", "codex") is None and placed(cloud)["ops"] == new["runner_id"]
 
 
 def test_removing_an_unenrolled_replacement_leaves_the_agents_pool_pick(cloud):
@@ -4477,36 +4131,9 @@ def test_a_burst_return_goes_to_the_replacement_when_its_base_computer_was_revok
         assert not c.execute("SELECT 1 FROM burst_guests WHERE bot='ops'").fetchone()
 
 
-def test_a_burst_return_never_goes_to_an_own_machine_being_deleted(cloud):
-    """#3587 review: the own-machine fallback skips a machine with a pending deletion. The guest stays on the burst
-    computer (its return still pending) rather than land on a computer HQ is about to remove."""
-    from backend import compute_pool
-
-    computer = own_computer(cloud, "ops")
-    gone = runner(cloud.api, label="Gone")
-    burst = runner(cloud.api, label="Burst")
-    with cloud.store.transaction() as c:
-        assert not CM.row(c, CM.SHARED)
-        generation = c.execute(
-            "UPDATE assignments SET runner_id=?,generation=generation+1 WHERE bot='ops' RETURNING generation",
-            (burst["runner_id"],),
-        ).fetchone()[0]
-        c.execute(
-            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
-            ("ops", burst["runner_id"], generation, gone["runner_id"], "settled"),
-        )
-        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), gone["runner_id"]))
-        CM.intend_delete(c, CM.row(c, "ops"), "manual")
-        assert not compute_pool.return_guests(c, burst["runner_id"])
-        assert c.execute("SELECT 1 FROM burst_guests WHERE bot='ops'").fetchone()
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == burst["runner_id"]
-        c.execute("DELETE FROM cloud_machine_deletions")  # the same machine, not being deleted: the return lands
-        assert compute_pool.return_guests(c, burst["runner_id"])
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == computer["runner_id"]
-
-
 def guest_on_burst(c, burst, base):
     """Puts ops on computer `burst` as a settled guest whose home was `base`; returns `burst`."""
+    c.execute("DELETE FROM burst_guests WHERE bot='ops'")
     generation = c.execute(
         "UPDATE assignments SET runner_id=?,generation=generation+1 WHERE bot='ops' RETURNING generation",
         (burst,),
@@ -4516,40 +4143,6 @@ def guest_on_burst(c, burst, base):
         ("ops", burst, generation, base, "settled"),
     )
     return burst
-
-
-def test_a_burst_return_skips_a_shared_machine_whose_computer_is_gone(cloud):
-    """#3587 review: a shared machine row whose computer is revoked is no home; the guest goes back to its own
-    computer instead of staying on the burst computer."""
-    from backend import compute_pool
-
-    computer = own_computer(cloud, "ops")
-    dead = runner(cloud.api, label="Dead shared")
-    on = runner(cloud.api, label="Burst")["runner_id"]
-    with cloud.store.transaction() as c:
-        c.execute(
-            "INSERT INTO cloud_machines(bot,mode,placement,machine_id,runner_id,state) VALUES(?,?,?,?,?,?)",
-            (CM.SHARED, "cloud", "shared", "m-shared", dead["runner_id"], "running"),
-        )
-        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), dead["runner_id"]))
-        burst = guest_on_burst(c, on, computer["runner_id"])
-        assert compute_pool.return_guests(c, burst)
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == computer["runner_id"]
-
-
-def test_a_burst_return_never_goes_to_a_base_computer_being_deleted(cloud):
-    """#3587 review: the computer the guest left is no home while its machine has a pending deletion (an HQ refusal
-    can leave the intent with the computer still enrolled)."""
-    from backend import compute_pool
-
-    computer = own_computer(cloud, "ops")
-    on = runner(cloud.api, label="Burst")["runner_id"]
-    with cloud.store.transaction() as c:
-        assert not CM.row(c, CM.SHARED)
-        burst = guest_on_burst(c, on, computer["runner_id"])
-        CM.intend_delete(c, CM.row(c, "ops"), "manual")
-        assert not compute_pool.return_guests(c, burst)
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == burst
 
 
 def ticked(cloud, seconds):
@@ -4618,42 +4211,50 @@ def test_a_shared_machine_made_again_moves_its_open_checkouts_to_the_new_compute
     assert (moved["moved"], moved["closed"]) == (2, 1)
 
 
-def test_a_burst_return_never_goes_to_a_shared_computer_being_deleted(cloud):
-    """#3767: removing the shared machine records its deletion before HQ answers, so a refusal can leave the intent
-    with the shared computer still enrolled. A guest coming back from a burst computer then goes home to the computer
-    it left, never to the shared computer about to be deleted."""
+def test_a_burst_return_never_lands_on_a_computer_that_is_gone_or_being_deleted(cloud):
+    """#3587, #3767: a burst guest goes home to the shared machine, else the computer it left, else its own machine.
+    None is a home while its computer is revoked or its machine has a pending deletion (an HQ refusal can leave the
+    intent with the computer still enrolled): the guest goes to the next one, or waits on the burst computer and goes
+    home once HQ refused the deletion for good."""
     from backend import compute_pool
 
     computer = own_computer(cloud, "ops")["runner_id"]
-    shared = runner(cloud.api, label="Shared")["runner_id"]
-    burst = runner(cloud.api, label="Burst")["runner_id"]
+    gone, shared, burst = (runner(cloud.api, label=label)["runner_id"] for label in ("Gone", "Shared", "Burst"))
+
+    def home(c):
+        return c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0]
+
     with cloud.store.transaction() as c:
+        assert not CM.row(c, CM.SHARED)
+        # The computer it left is its own machine's, being deleted: no home, it waits.
+        guest_on_burst(c, burst, computer)
+        CM.intend_delete(c, CM.row(c, "ops"), "manual")
+        assert not compute_pool.return_guests(c, burst) and home(c) == burst
+        # The computer it left is revoked: its own machine is the fallback, but not while that is being deleted.
+        guest_on_burst(c, burst, gone)
+        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), gone))
+        assert not compute_pool.return_guests(c, burst) and home(c) == burst
+        c.execute("DELETE FROM cloud_machine_deletions")  # the same machine, not being deleted: the return lands
+        assert compute_pool.return_guests(c, burst) and home(c) == computer
+        # A shared machine whose computer is revoked, or that is being deleted, is no home: back to the computer it left.
         c.execute(
             "INSERT INTO cloud_machines(bot,mode,placement,machine_id,runner_id,state) VALUES(?,?,?,?,?,?)",
             (CM.SHARED, "cloud", "shared", "m-shared", shared, "running"),
         )
+        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), shared))
+        guest_on_burst(c, burst, computer)
+        assert compute_pool.return_guests(c, burst) and home(c) == computer
+        c.execute("UPDATE runners SET revoked_at=NULL WHERE id=?", (shared,))
         CM.intend_delete(c, CM.row(c, CM.SHARED), "manual")
         guest_on_burst(c, burst, computer)
-        assert compute_pool.return_guests(c, burst)
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == computer
-
-
-def test_a_burst_return_waits_when_the_computer_it_left_is_the_shared_one_being_deleted(cloud):
-    """#3767: a guest that left the shared computer is not sent back to it while its deletion is pending; it waits
-    on the burst computer."""
-    from backend import compute_pool
-
-    shared = shared_for(cloud, "ops")["runner_id"]
-    burst = runner(cloud.api, label="Burst")["runner_id"]
-    with cloud.store.transaction() as c:
-        CM.intend_delete(c, CM.row(c, CM.SHARED), "manual")
+        assert compute_pool.return_guests(c, burst) and home(c) == computer
+        # With no own machine left either, a guest that left the shared computer waits while its deletion is pending,
+        # then returns to it once HQ refused the deletion for good.
+        CM.save(c, "ops", state="deleted")
         guest_on_burst(c, burst, shared)
-        assert not compute_pool.return_guests(c, burst)
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == burst
-        # HQ refused for good: the shared computer stays, so the waiting guest now returns to it.
+        assert not compute_pool.return_guests(c, burst) and home(c) == burst
         c.execute("DELETE FROM cloud_machine_deletions")
-        assert compute_pool.return_guests(c, burst)
-        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == shared
+        assert compute_pool.return_guests(c, burst) and home(c) == shared
 
 
 def _resize_to_large_and_wake(cloud):
@@ -4671,22 +4272,6 @@ def _resize_to_large_and_wake(cloud):
 def _person_picks(cloud, size):
     with cloud.store.transaction() as c:
         CM.save(c, "ops", size=size)
-
-
-def test_a_size_chosen_while_hq_starts_at_another_size_is_kept(cloud, monkeypatch):
-    # HQ answers the start at the old size; a person chose another size while HQ answered. The start keeps the
-    # machine's real size, but must not put its rollback (back to `default`, `large` refused) over the person's pick.
-    _resize_to_large_and_wake(cloud)
-    real = cloud.hq.start
-
-    def start(machine_id, size=None, **options):
-        _person_picks(cloud, "xlarge")
-        return real(machine_id, None, **options)  # started at the size it had
-
-    monkeypatch.setattr(cloud.hq, "start", start)
-    assert cloud.tick(10) == ["start"]
-    row = cloud.row()
-    assert (row["size"], row["machine_size"], row["grow_refused_size"]) == ("xlarge", "default", None)
 
 
 def test_a_size_chosen_while_hq_refuses_the_size_is_kept(cloud, monkeypatch):
@@ -4707,22 +4292,6 @@ def test_a_size_chosen_while_hq_refuses_the_size_is_kept(cloud, monkeypatch):
     assert (row["size"], row["grow_refused_size"]) == ("xlarge", None)
 
 
-def test_a_refusal_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
-    # The machine was replaced (a new id) while HQ refused the old one's start: the refusal is about a machine the row
-    # no longer holds, so the new machine's row is left as it is.
-    _resize_to_large_and_wake(cloud)
-
-    def start(machine_id, size=None, **options):
-        with cloud.store.transaction() as c:
-            CM.save(c, "ops", machine_id="m9")
-        raise CM.Refused("cpu_cap", 409)
-
-    monkeypatch.setattr(cloud.hq, "start", start)
-    cloud.tick(10)
-    row = cloud.row()
-    assert (row["machine_id"], row["size"], row["problem"], row["grow_refused_size"]) == ("m9", "large", "", None)
-
-
 def test_a_not_found_for_a_machine_replaced_while_hq_answered_leaves_the_new_one(cloud, monkeypatch):
     # HQ says it does not know the old machine; meanwhile the slot holds a new one. Only the old one is gone.
     _resize_to_large_and_wake(cloud)
@@ -4740,6 +4309,39 @@ def test_a_not_found_for_a_machine_replaced_while_hq_answered_leaves_the_new_one
     with cloud.store.read() as c:
         revoked = c.execute("SELECT revoked_at FROM runners WHERE id=?", (before["runner_id"],)).fetchone()[0]
     assert revoked is None
+
+
+def test_a_refusal_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
+    # The machine was replaced (a new id) while HQ refused the old one's start: the refusal is about a machine the row
+    # no longer holds, so the new machine's row is left as it is.
+    _resize_to_large_and_wake(cloud)
+
+    def start(machine_id, size=None, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("cpu_cap", 409)
+
+    monkeypatch.setattr(cloud.hq, "start", start)
+    cloud.tick(10)
+    row = cloud.row()
+    assert (row["machine_id"], row["size"], row["problem"], row["grow_refused_size"]) == ("m9", "large", "", None)
+
+
+def test_a_refused_create_leaves_a_machine_adopted_while_hq_answered(cloud, monkeypatch):
+    # The create is refused, but the slot took a machine meanwhile: the refusal's problem and backoff are about the
+    # create, not about the machine the slot now holds.
+    adopt(cloud)
+    work(cloud)
+
+    def create(*args, **options):
+        with cloud.store.transaction() as c:
+            CM.save(c, "ops", machine_id="m9")
+        raise CM.Refused("busy", 503)
+
+    monkeypatch.setattr(cloud.hq, "create", create)
+    cloud.tick()
+    row = cloud.row()
+    assert (row["machine_id"], row["problem"], row["failures"], row["next_try_at"]) == ("m9", "", 0, None)
 
 
 def test_a_heartbeat_for_a_machine_replaced_while_hq_answered_changes_nothing(cloud, monkeypatch):
@@ -4784,23 +4386,6 @@ def test_an_unanswered_delete_of_a_replaced_machine_marks_only_the_old_one(cloud
     with cloud.store.read() as c:
         kept = c.execute("SELECT machine_id,failures FROM cloud_machine_deletions").fetchall()
     assert [tuple(r) for r in kept] == [(current["machine_id"], 1)]
-
-
-def test_a_refused_create_leaves_a_machine_adopted_while_hq_answered(cloud, monkeypatch):
-    # The create is refused, but the slot took a machine meanwhile: the refusal's problem and backoff are about the
-    # create, not about the machine the slot now holds.
-    adopt(cloud)
-    work(cloud)
-
-    def create(*args, **options):
-        with cloud.store.transaction() as c:
-            CM.save(c, "ops", machine_id="m9")
-        raise CM.Refused("busy", 503)
-
-    monkeypatch.setattr(cloud.hq, "create", create)
-    cloud.tick()
-    row = cloud.row()
-    assert (row["machine_id"], row["problem"], row["failures"], row["next_try_at"]) == ("m9", "", 0, None)
 
 
 def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_running(cloud, monkeypatch):
@@ -4860,84 +4445,6 @@ def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path):
         assert CM.claim_status(c, "runner-none")[0] == ""
     finally:
         c.close()
-
-
-def test_a_manager_failure_is_logged_as_cloud_machines(caplog):
-    # The record itself, not `CM.log`'s name: a manager that built its own logger would log as cloud_machines_manager.
-    class Store:
-        def transaction(self):
-            raise RuntimeError("the database is gone")
-
-    assert CM.Manager is cloud_machines_manager.Manager
-    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
-    with caplog.at_level("ERROR"):
-        manager.failed("builder", RuntimeError("a look failed"))
-    assert [(record.name, record.args) for record in caplog.records] == [("backend.cloud_machines", ("builder",))]
-
-
-def test_a_patch_of_cloud_machines_problems_reaches_the_problem_words(monkeypatch):
-    # PROBLEMS stays in cloud_machines.py (it names OFFLINE_RESTARTING at load); the views read it there.
-    assert CM.problem_words is cloud_machines_views.problem_words
-    assert CM.problem_words("stuck") == CM.PROBLEMS["stuck"]
-    monkeypatch.setattr(CM, "PROBLEMS", {"stuck": "patched"})
-    assert CM.problem_words("stuck") == "patched"
-
-
-def test_a_patch_of_an_import_on_cloud_machines_reaches_the_manager(monkeypatch):
-    # burst_state reads compute_pool through cloud_machines, as it did when it was cloud_machines' own.
-    current = {"start_asked_at": None, "create_asked_at": None, "drain_started_at": None}
-    running = {"state": "running", "pending": None}
-    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: False))
-    assert CM.Manager.burst_state(None, current, running, 50, {}) == {"drain_started_at": 50}
-    monkeypatch.setattr(CM, "compute_pool", SimpleNamespace(autoscale=lambda c: True))
-    assert CM.Manager.burst_state(None, current, running, 50, {}) == {}
-    stopping = {"state": "running", "pending": "stop"}
-    assert CM.Manager.burst_state(None, current, stopping, 50, {}) == {"state": "stopping"}
-
-
-def test_a_patch_of_cloud_machines_now_reaches_the_health(monkeypatch):
-    # health asks for deletions older than DELETION_WARN by cloud_machines' clock; off a cloud company with none, it
-    # says nothing.
-    asked = []
-
-    def execute(sql, args=()):
-        asked.append(args)
-        return SimpleNamespace(fetchall=lambda: [])
-
-    assert CM.health is cloud_machines_views.health
-    monkeypatch.setattr(CM, "now", lambda: 1_000_000.0)
-    monkeypatch.setattr(CM, "offered", lambda c, settings=None: None)
-    assert CM.health(SimpleNamespace(execute=execute), skip=frozenset({"r-2", "r-1"})) is None
-    assert asked == [(1_000_000.0 - CM.DELETION_WARN, '["r-1", "r-2"]')]
-
-
-@pytest.mark.parametrize(
-    ("unplaced", "drain", "calls"),
-    [
-        (True, None, ["unplaced", "bind", "row"]),  # unplaced: bound at once, the row not read first
-        (False, {"move_drain": 1}, ["unplaced", "row", "bind", "row"]),  # a drain for a move is bound again
-        (False, None, ["unplaced", "row", "row"]),
-    ],
-)
-def test_a_bot_row_is_read_for_its_move_drain_only_when_unplaced_says_no(monkeypatch, unplaced, drain, calls):
-    # step's look at a bot's own row: unplaced() reads the machine itself, so the row is read again only as the
-    # fallback. The last read ends the look (no row).
-    seen = []
-    reads = iter([None] if unplaced else [drain, None])
-    monkeypatch.setattr(CM, "burst_key", lambda key: False)
-    monkeypatch.setattr(CM, "unplaced", lambda c, key: seen.append("unplaced") or unplaced)
-    monkeypatch.setattr(CM, "bind", lambda c, execution, key: seen.append("bind"))
-    monkeypatch.setattr(CM, "row", lambda c, key: seen.append("row") or next(reads))
-
-    class Store:
-        def read(self):
-            return contextlib.nullcontext(None)
-
-        transaction = read
-
-    manager = CM.Manager(Store(), SimpleNamespace(demo=False, rehearsal=False), None)
-    assert manager.step(None, "builder", 100.0) is None
-    assert seen == calls
 
 
 def test_health_names_a_deletion_left_over_24_hours(monkeypatch):

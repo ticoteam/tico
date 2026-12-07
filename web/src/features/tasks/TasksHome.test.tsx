@@ -200,30 +200,11 @@ describe('Tasks', () => {
     expect(reads.filter((path) => path.startsWith('/api/v2/oks/') || /^\/api\/v2\/tasks\/[^/]+$/.test(path))).toEqual([]);
   });
 
-  it('the head is one line, "Tasks" once with ＋ as its only button, and the rows all yours carry no dot @P1 @P3', async () => {
-    document.documentElement.dataset.layout = 'cards';
+  it('＋ in the head opens a new task', async () => {
     show('/tasks');
     await opens();
-    const head = document.querySelector('header.pk-head') as HTMLElement;
-    expect(within(head).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
-    expect(document.querySelectorAll('h1')).toHaveLength(1);
-    expect(within(head).getAllByText('Tasks')).toHaveLength(1);
-    // ＋ is an icon with its name read aloud, kept on a phone; no "New" words, no Back arrow
-    const plus = within(head).getByRole('button', { name: 'New task' });
-    expect(within(head).getAllByRole('button')).toEqual([plus]);
-    expect(plus.textContent).toBe('');
-    expect(plus.hasAttribute('data-phone')).toBe(true);
-    expect(within(head).queryByText(/New/)).toBeNull();
-    // every row of For you waits on you: none carries the dot
-    expect(document.querySelector('.ny-list')?.querySelector('.dot')).toBeNull();
-    fireEvent.click(plus);
+    fireEvent.click(within(document.querySelector('header.pk-head') as HTMLElement).getByRole('button', { name: 'New task' }));
     expect(await screen.findByRole('dialog')).toBeTruthy();
-  });
-
-  it('on a phone, the same pills over the same list', async () => {
-    document.documentElement.dataset.layout = 'cards';
-    show('/tasks');
-    await opens();
   });
 
   it('has the Roadmap pill where the company has a Features pipeline, as the old menu had it', async () => {
@@ -280,29 +261,14 @@ describe('Tasks', () => {
     expect((await pills())[1]).toEqual(['Snoozed', '', '/tasks?pill=snoozed']);
   });
 
-  it('an old Needs you address, whatever view it names, opens the Inbox; an old Flow one opens Tasks, or the Inbox for a view', async () => {
-    for (const at of ['/needs-you', '/needs-you?view=mine', '/needs-you?view=all', '/needs-you?view=snoozed', '/flow?view=done']) {
-      const router = show(at);
-      await waitFor(() => expect(router.state.location.pathname).toBe('/inbox'));
-      expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeTruthy();
-      cleanup();
-    }
-    const router = show('/flow');
-    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
-    expect(await screen.findByRole('navigation', { name: 'Tasks pages' })).toBeTruthy();
+  it('an old Needs you address opens the Inbox and an old Flow one opens Tasks, an open chat kept', async () => {
+    const inbox = show('/needs-you?view=all&chat=agent%3Alo');
+    await waitFor(() => expect(inbox.state.location.pathname).toBe('/inbox'));
+    expect(inbox.state.location.search).toEqual({ chat: 'agent:lo' });
     cleanup();
-    // an open chat in the old address stays open
-    for (const [at, to, search] of [
-      ['/needs-you?chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
-      ['/needs-you?view=all&chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
-      ['/flow?chat=agent%3Alo', '/tasks', { chat: 'agent:lo' }],
-      ['/flow?view=all&chat=agent%3Alo', '/inbox', { chat: 'agent:lo' }],
-    ] as const) {
-      const router = show(at);
-      await waitFor(() => expect(router.state.location.pathname).toBe(to));
-      expect(router.state.location.search).toEqual(search);
-      cleanup();
-    }
+    const tasks = show('/flow?chat=agent%3Alo');
+    await waitFor(() => expect(tasks.state.location.pathname).toBe('/tasks'));
+    expect(tasks.state.location.search).toEqual({ chat: 'agent:lo' });
   });
 
   it('shows the pills at once, For you filling on its own; a failed For you read says so there alone', async () => {

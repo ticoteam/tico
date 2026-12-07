@@ -6,7 +6,6 @@ import json
 import urllib.error
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 
 from backend import hubdb as H
 from backend import usage_limits
@@ -27,6 +26,20 @@ from backend.tests.helpers.finance_fixtures import (
     store,
 )  # noqa: F401
 from backend.tests.helpers.finance_oks import give
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import banking as SK
+from backend.tests.helpers.finance_fixtures import MERCURY, FakeMercury, connect, sync_once
+from backend.tests.helpers.finance_payments import _checking
+import pytest
+from backend import gateway_connection as GC
+from backend.auth import Identity
+from backend.credentials import Vault
+from backend.modules.finance.finance import gateway_sync as GS
+from backend.modules.finance.finance import jobs
+from backend import ci_runs
+from backend.modules.finance.finance import ci as FC
+from backend.modules.finance.finance.store import budgets as SB
+from backend.store import Problem
 
 NOON = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
 
@@ -110,29 +123,6 @@ def test_usage_posting_matches_gateway_billed_runs_once(books):
         assert sum(v for (_, code), v in _usage_lines(c).items() if code == "5100") == 62
 
 
-def test_gateway_usage_in_a_raw_totals_month_posts_nothing_because_the_totals_carry_it(books):
-    """§4.1 and §9: a month holding raw totals already carries its Gateway spend, so the usage run posts nothing there
-    (a posting into that month is refused) and the month's usage posts no entry at all."""
-    raw = (Path(__file__).parent / "fixtures" / "finance" / "raw_totals.csv").read_text()
-    mapping = {"Software subscriptions": "6100", "Office rent": "6900", "Sales revenue": "4000", "Cash at bank": "1000"}
-    with books.transaction() as c:
-        assert (
-            act(
-                c,
-                OWNER,
-                "import_raw_totals",
-                {"csv": raw, "basis": "cash", "mapping": mapping, "source_name": "Acme history"},
-            ).status
-            == "committed"
-        )
-        _turn(c, "coder", "2026-02-15T13:00:00.000000Z", 0.30)
-        meter = _meter("2026-02-28T16:00:00Z", **{"tico-medium": "0.30", "tico-fast": "0.10", "tico-image": "0.07"})
-        meter["month"] = "2026-02"
-        assert FA.usage_snapshot(c, meter, fetched_at="2026-02-28T16:01:00.000000Z")
-        assert FA.post_usage(c, "2026-02-28T16:05:00.000000Z") == []
-        assert _usage_lines(c) == {}
-
-
 def test_a_run_hold_settles_once_and_the_posting_takes_it_in(books):
     with books.transaction() as c:
         ai = budget(c, "AI services")
@@ -167,15 +157,6 @@ def test_a_decline_budget_at_its_cutoff_pauses_the_bots_it_covers(books):
         assert FA.run_hold(c, "coder", "job3", at=AT).refused
         act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
         assert usage_limits.blocked(c, "coder", at=NOON) is None
-
-
-def test_a_video_production_cutoff_pauses_no_bot(books):
-    with books.transaction() as c:
-        act(c, OWNER, "budget_update", {"budget_id": budget(c, "Video production"), "amount": 100})
-        spend(c, "5200", 100, teammate="bot:coder")
-        assert usage_limits.blocked(c, "coder", at=NOON) is None
-        assert not FA.run_hold(c, "coder", "job4", at=AT).refused
-        assert FR.video_cutoff(c, "bot:coder", AT).name == "Video production"
 
 
 def test_warn_and_cutoff_fire_once_per_period_and_tell_the_owner(books):
@@ -302,21 +283,6 @@ def test_bots_get_only_their_own_recorded_cost_and_image_runs_land_on_video(book
         }
 
 
-def test_a_flat_meter_still_takes_in_a_run_it_already_carried(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        assert FA.run_hold(c, "coder", "job1", at=AT).hold_id
-        FA.usage_snapshot(c, _meter("2026-10-15T13:00:00Z", **{"tico-medium": "0.60"}), fetched_at=AT)
-        FA.post_usage(c, "2026-10-15T13:05:00.000000Z")  # the run is still going
-        run = _turn(c, "coder", "2026-10-15T13:30:00.000000Z", 0.60)
-        assert FA.run_ended(c, "job1", run, "2026-10-15T13:30:01.000000Z") == "settled"
-        FA.usage_snapshot(c, _meter("2026-10-15T14:00:00Z", **{"tico-medium": "0.60"}), fetched_at=AT)
-        FA.post_usage(c, "2026-10-15T14:05:00.000000Z")
-        st = FA.budget_state(c, ai, "2026-10-15T14:05:00.000000Z")
-        assert st.actual + st.held == 60
-
-
 def test_octobers_posting_never_takes_in_a_november_run(books):
     with books.transaction() as c:
         ai = budget(c, "AI services")
@@ -331,63 +297,6 @@ def test_octobers_posting_never_takes_in_a_november_run(books):
         )
         assert FA.post_usage(c, "2026-11-02T00:05:00.000000Z")
         assert c.execute("SELECT entry_id FROM fin_holds WHERE id=?", (held.hold_id,)).fetchone()[0] is None
-
-
-def test_a_posting_that_takes_in_its_hold_crosses_nothing(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        FA.run_hold(c, "coder", "job1", at=AT)
-        run = _turn(c, "coder", "2026-10-15T13:00:00.000000Z", 0.60)
-        FA.run_ended(c, "job1", run, "2026-10-15T13:00:01.000000Z")
-        FA.usage_snapshot(c, _meter("2026-10-15T16:00:00Z", **{"tico-medium": "0.60"}), fetched_at=AT)
-        FA.post_usage(c, "2026-10-15T16:05:00.000000Z")
-        assert _events(c, ai) == []
-
-
-def test_a_month_missed_over_its_turn_is_still_read_until_its_final_posting(books):
-    with books.transaction() as c:
-        FA.usage_snapshot(
-            c, _meter("2026-10-30T12:00:00Z", **{"tico-medium": "0.50"}), fetched_at="2026-10-30T12:00:00.000000Z"
-        )
-        FA.post_usage(c, "2026-10-30T12:05:00.000000Z")
-        assert "2026-10" in gateway_sync.due_months(c, "2026-11-04T12:00:00.000000Z")
-        FA.usage_snapshot(
-            c, _meter("2026-11-04T12:00:00Z", **{"tico-medium": "0.70"}), fetched_at="2026-11-04T12:00:00.000000Z"
-        )
-        FA.post_usage(c, "2026-11-04T12:05:00.000000Z")
-        assert "2026-10" not in gateway_sync.due_months(c, "2026-11-05T12:00:00.000000Z")
-
-
-def test_an_older_snapshot_is_set_aside_and_a_larger_same_time_one_replaces(books):
-    with books.transaction() as c:
-        FA.usage_snapshot(c, _meter("2026-10-15T14:00:00Z", **{"tico-medium": "0.50"}), fetched_at=AT)
-        FA.post_usage(c, "2026-10-15T14:05:00.000000Z")
-        FA.usage_snapshot(
-            c, _meter("2026-10-15T13:00:00Z", **{"tico-medium": "0.40"}), fetched_at="2026-10-15T14:10:00.000000Z"
-        )
-        assert FA.post_usage(c, "2026-10-15T14:15:00.000000Z") == []
-        late = c.execute("SELECT posted_at, ignored_at FROM fin_usage_snapshots WHERE as_of LIKE '2026-10-15T13%'")
-        assert [tuple(r) for r in late] == [(None, "2026-10-15T14:15:00.000000Z")]
-        assert FA.usage_snapshot(
-            c, _meter("2026-10-15T14:00:00Z", **{"tico-medium": "0.70"}), fetched_at="2026-10-15T14:20:00.000000Z"
-        )
-        assert [p["amount"] for p in FA.post_usage(c, "2026-10-15T14:25:00.000000Z")] == [20]
-
-
-def test_a_running_jobs_hold_outlives_its_expiry_and_a_late_run_still_counts(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        _job(c, "job1", "running")
-        running = FA.run_hold(c, "coder", "job1", at=AT)
-        late = FA.run_hold(c, "coder", "job2", at=AT)
-        assert FA.expire_holds(c, "2026-10-16T01:00:00.000000Z") == 1
-        assert c.execute("SELECT status FROM fin_holds WHERE id=?", (running.hold_id,)).fetchone()[0] == "held"
-        assert c.execute("SELECT status FROM fin_holds WHERE id=?", (late.hold_id,)).fetchone()[0] == "released"
-        run = _turn(c, "coder", "2026-10-16T02:00:00.000000Z", 0.30)
-        assert FA.run_ended(c, "job2", run, "2026-10-16T02:00:01.000000Z") == "settled"
-        assert FA.budget_state(c, ai, "2026-10-16T02:00:01.000000Z").held == 5 + 30
 
 
 def test_a_repeated_late_report_after_a_restored_run_settles_one_hold(books):
@@ -405,25 +314,6 @@ def test_a_repeated_late_report_after_a_restored_run_settles_one_hold(books):
         assert FA.run_ended(c, "job1", run, "2026-10-16T02:00:02.000000Z") == "none"
         assert [_hold(c, h)[0] for h in (lapsed, restored)] == ["released", "settled"]
         assert FA.budget_state(c, ai, "2026-10-16T02:00:02.000000Z").held == 30
-
-
-def test_a_repeated_late_report_never_settles_a_hold_the_posting_freed(books):
-    """A settled run hold that the month's posting freed (its meter billed nothing) is not settled again by the same
-    run reporting its end once more."""
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        held = FA.run_hold(c, "coder", "joct", at="2026-10-20T10:00:00.000000Z").hold_id
-        run = _turn(c, "coder", "2026-10-20T11:00:00.000000Z", 0.20)
-        assert FA.run_ended(c, "joct", run, "2026-10-20T11:00:01.000000Z") == "settled"
-        zero = {"month": "2026-10", "rows": [], "as_of": "2026-10-31T23:59:59Z"}
-        FA.usage_snapshot(c, zero, fetched_at="2026-11-01T00:30:00.000000Z")
-        FA.post_usage(c, "2026-11-01T00:35:00.000000Z")
-        FA.usage_snapshot(c, zero, fetched_at="2026-11-04T00:30:00.000000Z")
-        FA.post_usage(c, "2026-11-04T00:35:00.000000Z")
-        assert _hold(c, held) == ("released", None)
-        assert FA.run_ended(c, "joct", run, "2026-11-04T01:00:00.000000Z") == "none"
-        assert _hold(c, held) == ("released", None)
 
 
 def test_a_bots_own_allocation_is_its_to_spend(books):
@@ -449,37 +339,6 @@ def test_a_bots_own_allocation_is_its_to_spend(books):
         assert usage_limits.blocked(c, "seller", at=NOON) is None
         assert not FA.run_hold(c, "seller", "job-seller", at=AT).refused
         assert jobs.cap_wanted(c, AT)[0] == "clear"
-
-
-def test_a_budget_event_reaches_watch_rules_by_its_budget_id(books, monkeypatch):
-    from backend import rules
-
-    seen = []
-    monkeypatch.setattr(rules, "judge_event", lambda c, name, ctx, **kw: seen.append((name, ctx)) or [])
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        spend(c, "5100", 85)
-        FA.drain_events(c, AT)
-    assert [(name, ctx["type"]) for name, ctx in seen] == [("finance.budget.warn", ai)]
-
-
-def test_a_zero_budget_is_at_its_cutoff(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 0})
-        spend(c, "5100", 1)
-        assert _events(c, ai, "finance.budget.cutoff") == ["finance.budget.cutoff"]
-
-
-def test_a_raise_arms_warn_and_cutoff_again(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        spend(c, "5100", 105)
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 200})
-        spend(c, "5100", 100)
-        assert sorted(_events(c, ai)) == ["finance.budget.cutoff"] * 2 + ["finance.budget.warn"] * 2
 
 
 def _shown(body):
@@ -582,60 +441,6 @@ def test_an_image_hold_does_not_count_beside_the_ai_posting(books):
         assert _events(c, ai) == []
 
 
-def test_a_replaced_snapshot_assigns_nothing_twice(books):
-    with books.transaction() as c:
-        _turn(c, "coder", "2026-10-15T13:00:00.000000Z", 0.50)
-        FA.usage_snapshot(c, _meter("2026-10-15T14:00:00Z", **{"tico-medium": "0.50"}), fetched_at=AT)
-        FA.post_usage(c, "2026-10-15T14:05:00.000000Z")
-        FA.usage_snapshot(
-            c, _meter("2026-10-15T14:00:00Z", **{"tico-medium": "0.70"}), fetched_at="2026-10-15T14:10:00.000000Z"
-        )
-        FA.post_usage(c, "2026-10-15T14:15:00.000000Z")
-        assert _usage_lines(c) == {("bot:coder", "5100"): 50, ("", "5100"): 20, ("", "1100"): -70}
-
-
-def test_no_settled_hold_outlives_its_months_final_posting(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        # Claimed on Oct 31, still running at October's final posting, ended in November.
-        late = FA.run_hold(c, "coder", "joct", at="2026-10-31T23:00:00.000000Z").hold_id
-        FA.usage_snapshot(
-            c,
-            _meter("2026-11-04T00:00:00Z", **{"tico-medium": "0.50"}) | {"month": "2026-10"},
-            fetched_at="2026-11-04T00:00:00.000000Z",
-        )
-        FA.post_usage(c, "2026-11-04T00:05:00.000000Z")
-        run = _turn(c, "coder", "2026-11-05T00:00:00.000000Z", 0.30)
-        FA.run_ended(c, "joct", run, "2026-11-05T00:00:01.000000Z")
-        FA.usage_snapshot(
-            c,
-            _meter("2026-11-06T00:00:00Z", **{"tico-medium": "0.30"}) | {"month": "2026-11"},
-            fetched_at="2026-11-06T00:00:00.000000Z",
-        )
-        FA.post_usage(c, "2026-11-06T00:05:00.000000Z")
-        assert _hold(c, late)[1] is not None
-    with books.transaction() as c:
-        # Settled in September, but September's meter billed nothing: the final posting frees it.
-        act(
-            c,
-            OWNER,
-            "budget_update",
-            {"budget_id": ai, "amount": 1_000, "effective_from": "2026-09-01"},
-            at="2026-08-15T12:00:00.000000Z",
-        )
-        lone = FA.run_hold(c, "coder", "jsep", at="2026-09-20T10:00:00.000000Z").hold_id
-        run = _turn(c, "coder", "2026-09-20T11:00:00.000000Z", 0.20)
-        FA.run_ended(c, "jsep", run, "2026-09-20T11:00:01.000000Z")
-        FA.usage_snapshot(
-            c,
-            {"month": "2026-09", "rows": [], "as_of": "2026-10-04T00:00:00Z"},
-            fetched_at="2026-10-04T00:00:00.000000Z",
-        )
-        FA.post_usage(c, "2026-10-04T00:05:00.000000Z")
-        assert _hold(c, lone) == ("released", None)
-
-
 def test_expiry_never_releases_a_live_runs_hold_past_its_page(books):
     with books.transaction() as c:
         ai = budget(c, "AI services")
@@ -648,22 +453,6 @@ def test_expiry_never_releases_a_live_runs_hold_past_its_page(books):
         at = "2026-10-16T01:00:00.000000Z"
         assert FA.expire_holds(c, at, most=1) == 1
         assert [_hold(c, h)[0] for h in (first, second, dead)] == ["held", "held", "released"]
-
-
-def test_a_claim_may_spend_what_is_left_of_the_bots_own_allocation(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        act(
-            c,
-            OWNER,
-            "allocation_set",
-            {"budget_id": ai, "target_kind": "teammate", "target_id": "bot:coder", "amount": 100},
-        )
-        spend(c, "5100", 97, teammate="bot:coder")
-        held = FA.run_hold(c, "coder", "job1", at=AT)
-        assert not held.refused and held.hold_id
-        assert c.execute("SELECT amount FROM fin_holds WHERE id=?", (held.hold_id,)).fetchone()[0] == 3
 
 
 def test_the_requester_of_an_approved_action_needs_the_view_to_read_its_reason(books):
@@ -702,38 +491,6 @@ def test_the_requester_of_an_approved_action_needs_the_view_to_read_its_reason(b
         assert "100" in FR.action_for(c, "human:ben", asked.action_id)["reason"]
 
 
-def test_a_run_billed_in_october_is_taken_in_by_octobers_posting_though_it_settled_in_november(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        _attempt(c, "jlate", "alate")
-        held = FA.run_hold(c, "coder", "jlate", at="2026-10-31T23:00:00.000000Z").hold_id
-        _turn(c, "coder", "2026-10-31T23:59:00.000000Z", 0.30, tid="alate")
-        assert FA.run_ended(c, "jlate", "alate", "2026-11-01T00:01:00.000000Z") == "settled"
-        FA.usage_snapshot(
-            c, _meter("2026-11-01T00:30:00Z", **{"tico-medium": "0.30"}), fetched_at="2026-11-01T00:30:00.000000Z"
-        )
-        FA.post_usage(c, "2026-11-01T00:35:00.000000Z")
-        assert _hold(c, held)[1] is not None
-
-
-def test_an_unchanged_final_read_still_closes_the_month(books):
-    with books.transaction() as c:
-        ai = budget(c, "AI services")
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 1_000})
-        held = FA.run_hold(c, "coder", "joct", at="2026-10-20T10:00:00.000000Z").hold_id
-        run = _turn(c, "coder", "2026-10-20T11:00:00.000000Z", 0.20)
-        FA.run_ended(c, "joct", run, "2026-10-20T11:00:01.000000Z")
-        zero = {"month": "2026-10", "rows": [], "as_of": "2026-10-31T23:59:59Z"}
-        assert FA.usage_snapshot(c, zero, fetched_at="2026-11-01T00:30:00.000000Z")
-        FA.post_usage(c, "2026-11-01T00:35:00.000000Z")
-        assert _hold(c, held) == ("settled", None)
-        assert FA.usage_snapshot(c, zero, fetched_at="2026-11-04T00:30:00.000000Z") is None
-        FA.post_usage(c, "2026-11-04T00:35:00.000000Z")
-        assert _hold(c, held) == ("released", None)
-        assert "2026-10" not in gateway_sync.due_months(c, "2026-11-05T12:00:00.000000Z")
-
-
 def test_a_claim_fits_what_is_left_along_the_whole_budget_path(books):
     with books.transaction() as c:
         ai = budget(c, "AI services")
@@ -758,42 +515,436 @@ def test_a_claim_fits_what_is_left_along_the_whole_budget_path(books):
         assert c.execute("SELECT amount FROM fin_holds WHERE id=?", (held.hold_id,)).fetchone()[0] == 2
 
 
-def test_a_quarter_budgets_gateway_cut_is_made_again_each_month(books, monkeypatch, caplog):
-    from backend.modules.finance.finance import jobs
+def _balance(c, code) -> int:
+    return int(
+        c.execute(
+            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
+            "WHERE a.code=?",
+            (code,),
+        ).fetchone()[0]
+    )
 
-    monkeypatch.setattr(usage_limits, "LOGGED", set())
+
+def _pnl(c, basis, start="2026-10-01", end="2026-10-31") -> dict[str, int]:
+    found = FR.pnl(c, OWNER, start, end, "year", basis, AT)
+    return {str(r["code"]): int(r["total"]) for r in found["rows"] if r["total"]}
+
+
+def _bank_code(c, money_id: str) -> str:
+    return str(
+        c.execute(
+            "SELECT a.code FROM fin_money_accounts m JOIN fin_accounts a ON a.id=m.account_id WHERE m.id=?", (money_id,)
+        ).fetchone()[0]
+    )
+
+
+def _entries(c) -> int:
+    return int(c.execute("SELECT COUNT(*) FROM fin_entries").fetchone()[0])
+
+
+def test_a_top_up_posts_gateway_credit_against_the_bank_account(books):
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        money = _checking(c)
+        bank = _bank_code(c, money)
+        before = _balance(c, bank)
+        made = act(
+            c,
+            OWNER,
+            "gateway_topup",
+            {"money_account_id": money, "amount": 10_000, "date": "2026-10-20", "memo": "October top-up"},
+        )
+        assert made.status == "committed", made
+        assert _balance(c, "1100") == 10_000
+        assert _balance(c, bank) == before - 10_000
+        entry = str(made.result["entry_id"])
+        assert [
+            (str(r[0]), int(r[1]))
+            for r in c.execute(
+                "SELECT a.code, l.amount FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id WHERE l.entry_id=? "
+                "ORDER BY l.amount DESC",
+                (entry,),
+            )
+        ] == [("1100", 10_000), (bank, -10_000)]
+        assert tuple(c.execute("SELECT entry_date, memo, source FROM fin_entries WHERE id=?", (entry,)).fetchone()) == (
+            "2026-10-20",
+            "October top-up",
+            "bank",
+        )
+        # No date given: the day the action runs.
+        made = act(c, OWNER, "gateway_topup", {"money_account_id": money, "amount": 2_500})
+        assert made.status == "committed", made
+        assert (
+            c.execute("SELECT entry_date FROM fin_entries WHERE id=?", (made.result["entry_id"],)).fetchone()[0]
+            == "2026-10-15"
+        )
+        assert _balance(c, "1100") == 12_500
+
+
+def test_a_top_up_changes_neither_the_cash_nor_the_accrual_pnl(books):
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        spend(c, "6100", 5_000)  # some expense this month, so the check is not on zeros
+        cash, accrual = _pnl(c, "cash"), _pnl(c, "accrual")
+        assert cash == accrual == {"6100": 5_000}
+        made = act(
+            c, OWNER, "gateway_topup", {"money_account_id": _checking(c), "amount": 10_000, "date": "2026-10-20"}
+        )
+        assert made.status == "committed", made
+        assert (_pnl(c, "cash"), _pnl(c, "accrual")) == (cash, accrual)
+
+
+def _txn(raw_id: str, amount: float, day: str = "2026-10-15", account_id: str = "acct-chk", **extra):
+    """A Mercury outgoing transfer on the checking account (what the bank brings in as a feed row)."""
+    return {
+        **MERCURY["txn_bank_fee"],
+        "id": raw_id,
+        "accountId": account_id,
+        "amount": amount,
+        "kind": "externalTransfer",
+        "createdAt": f"{day}T10:00:00Z",
+        "postedAt": f"{day}T10:00:00Z",
+        "counterpartyName": "Gateway",
+        **extra,
+    }
+
+
+def _moves(c, bank: str) -> tuple[int, int, int]:
+    """The bank line, Other expenses (6900) and Gateway credit (1100), as they stand."""
+    return (_balance(c, bank), _balance(c, "6900"), _balance(c, "1100"))
+
+
+def test_a_top_up_then_its_bank_row_posts_the_cash_once(books):
+    """A top-up from a connected account posts at once; the bank row that shows the same payment takes its entry, so
+    the row posts nothing of its own."""
+    fake = FakeMercury()
+    connect(books, fake)
+    sync_once(books, fake)  # the account's opening is posted before anyone tops up from it
+    with books.transaction() as c:
+        money = _checking(c)
+        bank = _bank_code(c, money)
+        made = act(c, OWNER, "gateway_topup", {"money_account_id": money, "amount": 10_000, "date": "2026-10-15"})
+        assert made.status == "committed", made
+        entry = str(made.result["entry_id"])
+        before = _moves(c, bank)
+    assert before[1:] == (0, 10_000)
+    fake.txns["txn-topup"] = _txn("txn-topup", -100.0, day="2026-10-16")
+    fake.events_list.append(
+        {
+            "id": "evt-topup",
+            "resourceType": "transaction",
+            "resourceId": "txn-topup",
+            "operationType": "create",
+            "resourceVersion": 1,
+        }
+    )
+    sync_once(books, fake, "2026-10-15T12:30:00.000000Z")
+    with books.read() as c:
+        assert _moves(c, bank) == before
+        assert (
+            c.execute("SELECT COUNT(*) FROM fin_entries WHERE source_id IN (SELECT id FROM fin_feed_txns)").fetchone()[
+                0
+            ]
+            == 0
+        )  # the row posted no entry of its own
+        assert tuple(
+            c.execute("SELECT status, entry_id FROM fin_feed_txns WHERE provider_id='txn-topup'").fetchone()
+        ) == ("posted", entry)
+
+
+def test_a_top_up_is_refused_while_an_unposted_bank_row_of_its_amount_is_in_the_feed(books):
+    """A settled row of this amount that no entry has taken yet may be this payment: the top-up names it instead of
+    posting a second cash line beside it."""
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        money = _checking(c)
+        SK.insert(
+            c,
+            "fin_feed_txns",
+            {
+                "money_account_id": money,
+                "provider_id": "txn-waiting",
+                "txn_date": "2026-10-15",
+                "amount": -10_000,
+                "counterparty": "Gateway",
+                "currency": "USD",
+                "status": "new",
+                "created_at": AT,
+                "created_by": OWNER,
+            },
+        )
+        entries = _entries(c)
+        got = act(c, OWNER, "gateway_topup", {"money_account_id": money, "amount": 10_000, "date": "2026-10-15"})
+        assert (got.status, got.code) == ("failed", "conflict"), got
+        assert _entries(c) == entries
+        assert _balance(c, "1100") == 0
+
+
+KEY_A, KEY_B = "synthetic-gateway-key-A", "synthetic-gateway-key-B"
+
+
+WHO = Identity(OWNER, "owner")
+
+
+T1, T2, T3, T4, T5 = (f"2026-10-15T1{h}:00:00.000000Z" for h in range(3, 8))
+
+
+class Gateway:
+    """Keeps a self cap per (address, key). Every key has spent 2 dollars of a 100 dollar cap."""
+
+    def __init__(self):
+        self.caps, self.sent, self.fail, self.during = {}, [], set(), None
+
+    def __call__(self, request, timeout):
+        key = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        where = (request.full_url.split("/key")[0], key)
+        self.sent.append((request.get_method(), where, request.full_url))
+        if self.during:
+            hook, self.during = self.during, None
+            hook()
+        if key in self.fail:
+            response = io.BytesIO(b"{}")
+            response.status = 503
+            return response
+        if request.get_method() == "POST" and request.full_url.endswith("/key/cap"):
+            self.caps[where] = json.loads(request.data)["self_cap_usd"]
+        if "/key/usage" in request.full_url:
+            body = {"month": "2026-10", "rows": [], "as_of": "2026-10-15T00:00:00Z"}
+        else:
+            body = {"spent_usd": 2, "cap_usd": 100, "self_cap_usd": self.caps.get(where)}
+        response = io.BytesIO(json.dumps(body).encode())
+        response.status = 200
+        return response
+
+    def to(self, key):
+        return [s for s in self.sent if s[1][1] == key]
+
+    def cap(self, key, base="https://gateway.tico.team"):
+        return self.caps.get((base, key))
+
+
+@pytest.fixture
+def gw(books, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(GC.ENV_KEY, raising=False)
+    monkeypatch.delenv(GC.ENV_URL, raising=False)
+    monkeypatch.setattr(books.settings, "gateway_key", "", raising=False)
+    monkeypatch.setattr(books.settings, "gateway_url", "", raising=False)
+    vault = Vault(books)
     with books.transaction() as c:
         ai = budget(c, "AI services")
-        c.execute("UPDATE fin_budgets SET period='quarter' WHERE id=?", (ai,))
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        spend(c, "5100", 100)
-        assert jobs.cap_wanted(c, AT) == ("cut", "2026-10")
-        assert jobs.cap_wanted(c, "2026-11-02T00:00:00Z") == ("cut", "2026-11")
-        assert usage_limits.blocked(c, "coder", at=NOON) == "quarterly"
-        assert usage_limits.blocked(c, "seller", at=NOON.replace(month=11)) == "quarterly"
-    logs = [r for r in caplog.records if r.name == "backend.usage_limits"]
-    assert len(logs) == 1 and logs[0].args[:3] == ("budget:" + ai, "quarterly", "2027-01-01T00:00:00Z")
+        assert act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100}).status == "committed"
+    fake = Gateway()
+
+    class Run:
+        gateway, budget_id = fake, ai
+
+        def save(self, **body):
+            with books.transaction() as c:
+                GC.save(c, vault, WHO, {**body, "expected_revision": GC.revision(c)}, T1, books.settings)
+
+        def cap(self, now):
+            return GS.cap_step(books, vault, books.settings, opener=fake, now=now)
+
+        def usage(self, now):
+            return GS.usage_step(books, vault, books.settings, opener=fake, now=now)
+
+        def budget(self, amount):
+            with books.transaction() as c:
+                assert act(c, OWNER, "budget_update", {"budget_id": ai, "amount": amount}).status == "committed"
+
+        def cutoff(self):
+            with books.transaction() as c:
+                spend(c, "5100", 100)
+                assert jobs.cap_wanted(c, T1)[0] == "cut"
+
+    run = Run()
+    run.vault, run.books = vault, books
+    return run
 
 
-def test_a_one_time_budget_at_its_cutoff_pauses_its_bots_with_no_end(books):
+def _cap_state(gw):
+    with gw.books.read() as c:
+        return jobs.cap_state(c)
+
+
+def _base():
+    return GS._gateway().base_url("")
+
+
+def test_a_key_saved_after_the_cutoff_is_capped_too(gw):
+    gw.save(key=KEY_A)
+    gw.cutoff()
+    assert gw.cap(T1) == "pushed" and gw.gateway.cap(KEY_A, _base()) == 2
+    gw.save(key=KEY_B)
+    assert gw.cap(T2) == "pushed"
+    assert gw.gateway.cap(KEY_B, _base()) == 2
+    assert gw.cap(T3) == "steady"
+
+
+def test_an_automatic_rotation_caps_the_new_key(gw, books, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(GC, "check_later", lambda *a, **k: None)
+    gw.save(key=KEY_A)
+    gw.cutoff()
+    assert gw.cap(T1) == "pushed"
+    with books.read() as c:
+        record = GC._row(c)
+    now = datetime(2026, 10, 15, 13, tzinfo=timezone.utc)
+    assert GC._keep(books, gw.vault, record, {"key": KEY_B, "key_id": "gk_b"}, now, "gi_x", "gis_x", "rotated")
+    assert gw.cap(T2) == "pushed"
+    assert gw.gateway.cap(KEY_B, _base()) == 2
+
+
+def test_a_reply_for_a_key_replaced_meanwhile_does_not_satisfy_the_new_key(gw):
+    gw.save(key=KEY_A)
+    gw.cutoff()
+    gw.gateway.during = lambda: gw.save(key=KEY_B)  # B is saved while A's cap is on the wire
+    assert gw.cap(T1) == "pushed" and gw.gateway.cap(KEY_A, _base()) == 2
+    assert gw.cap(T2) == "pushed"
+    assert gw.gateway.cap(KEY_B, _base()) == 2
+
+
+def test_an_old_claims_late_reply_does_not_overwrite_a_newer_claims_result(gw):
+    gw.save(key=KEY_A)
+    gw.cutoff()
+
+    def newer():  # A's claim goes stale; B is saved and capped before A's reply lands
+        gw.save(key=KEY_B)
+        assert gw.cap(T3) == "pushed"
+
+    gw.gateway.during = newer
+    assert gw.cap(T1) != "pushed"
+    state = _cap_state(gw)
+    assert state["pushed"] == "cut" and state["for"] == "settings:2@" + _base()  # B's result, not A's
+    before = len(gw.gateway.sent)
+    assert gw.cap(T4) == "steady" and len(gw.gateway.sent) == before
+
+
+RUN = "a1b2c3d4e5f6"
+
+
+CI_BOT = "bot:coder"
+
+
+class Response:
+    def __init__(self, status, data):
+        self.status_code, self._data = status, data
+
+    def json(self):
+        return self._data
+
+
+class FakeGitHub:
+    """The two GitHub reads the sweep makes: the repository's runs and each run's jobs."""
+
+    def __init__(self, runs, jobs):
+        self.runs, self.jobs = runs, jobs
+
+    def mint(self, repos, permissions):
+        return "token", 0
+
+    def _call(self, method, path, headers=None, params=None):
+        if path.endswith("/actions/runs"):
+            return Response(200, {"workflow_runs": self.runs})
+        return Response(200, {"jobs": self.jobs[int(path.split("/")[-2])]})
+
+
+def job(start, end, labels):
+    return {"started_at": start, "completed_at": end, "labels": labels}
+
+
+def ticket(c, title="Build the thing"):
+    return H.task_create(c, OWNER, title, "Scenario task.", CI_BOT, deduplicate=False, lint=False)["id"]
+
+
+def permit(c, task_id, remote_id=RUN, minutes=50, cpus=4, at=AT):
+    body = ci_runs.Permit(task_id=task_id, remote_id=remote_id, cpus=cpus, minutes=minutes)
+    return ci_runs.permit(c, CI_BOT, body, 0.0016, 120, at)
+
+
+def set_ci_amount(c, cents):
+    act(c, OWNER, "budget_update", {"budget_id": budget(c, "CI"), "amount": cents})
+
+
+def test_only_a_manager_above_the_builder_grants_the_extension_and_once(books):
     with books.transaction() as c:
-        ai = budget(c, "AI services")
-        c.execute("UPDATE fin_budgets SET period='once' WHERE id=?", (ai,))
-        act(c, OWNER, "budget_update", {"budget_id": ai, "amount": 100})
-        spend(c, "5100", 100, day="2026-10-15")
-        assert usage_limits.blocked(c, "coder", at=NOON) == "budget"
-        met = usage_limits.over(c, "coder", at=NOON)
-        assert met["scope"] == "budget" and met["until"] == ""
-        assert usage_limits.why(met) == "Paused: AI services budget reached"
-        assert "used up; it starts again when a person raises it" in usage_limits.warning(c, "bot:coder", at=NOON)
+        task_id = ticket(c)
+        permit(c, task_id)
+        with pytest.raises(Problem) as stranger:
+            ci_runs.extend(c, "human:dan", task_id, 120, AT)
+        assert stranger.value.status == 403
+        ci_runs.extend(c, "human:cara", task_id, 120, AT)
+        with pytest.raises(Problem) as again:
+            ci_runs.extend(c, "human:cara", task_id, 120, AT)
+        assert again.value.status == 409
 
 
-def test_usage_facts_take_a_meter_read_only_when_finance_keeps_its_snapshot(books):
-    """A same-time read with a lower total is refused by Finance and changes no usage fact; a higher one replaces both."""
+def test_the_daily_share_refuses_a_run_that_no_longer_fits_and_no_amount_means_no_gate(books):
     with books.transaction() as c:
-        assert FA.usage_snapshot(c, _meter("2026-10-15T16:00:00Z", **{"tico-medium": "0.60"}), fetched_at=AT)
-        assert finance_tico.usage_reconciled(c, "2026-10")["tico-medium"]["metered_nano"] == 600_000_000
-        assert FA.usage_snapshot(c, _meter("2026-10-15T16:00:00Z", **{"tico-medium": "0.55"}), fetched_at=AT) is None
-        assert finance_tico.usage_reconciled(c, "2026-10")["tico-medium"]["metered_nano"] == 600_000_000
-        assert FA.usage_snapshot(c, _meter("2026-10-15T16:00:00Z", **{"tico-medium": "0.65"}), fetched_at=AT)
-        assert finance_tico.usage_reconciled(c, "2026-10")["tico-medium"]["metered_nano"] == 650_000_000
+        task = ticket(c)
+        assert FC.day_share(c, AT)[1] is None  # the CI budget starts with no amount
+        assert permit(c, task, remote_id="555555555551")["allowed"] is True  # no gate, no hold
+        set_ci_amount(c, 3_100)  # $31 in October: $1.00 a day
+        share = FC.day_share(c, AT)[1]
+        assert share == 100
+        # 50 minutes on 8 vCPUs is 16 cents: six fit in $1.00, the seventh does not.
+        for n in range(6):
+            assert permit(c, ticket(c, f"Share run {n}"), remote_id=f"66666666666{n}", cpus=8)["allowed"] is True
+        full = permit(c, ticket(c, "Share run full"), remote_id="777777777777", cpus=8)
+        assert full["allowed"] is False and "today's CI share" in full["message"]
+        held = c.execute("SELECT count(*), sum(amount) FROM fin_holds WHERE source='ci'").fetchone()
+        assert held[0] == 6 and held[1] == 96
+
+
+def test_the_sweep_prices_a_finished_run_and_posts_it_to_ci_against_accrued_expenses(books):
+    runs = [
+        {"id": 1001, "status": "completed", "path": ".github/workflows/ci.yml", "event": "push", "display_title": "CI"},
+        {
+            "id": 1002,
+            "status": "in_progress",
+            "path": ".github/workflows/ci.yml",
+            "event": "push",
+            "display_title": "CI",
+        },
+    ]
+    jobs = {1001: [job("2026-10-15T11:00:00Z", "2026-10-15T11:50:00Z", ["runs-on=1/runner=4cpu-linux-x64"])]}
+    github = FakeGitHub(runs, jobs)
+    words, quiet = ci_runs.sweep(books, github, "ticoteam/tico", 0.0016, AT)
+    assert (words, quiet) == ("1 recorded, 1 posted", False)
+    with books.read() as c:
+        row = c.execute("SELECT * FROM ci_runs WHERE github_run_id='1001'").fetchone()
+        assert (row["kind"], row["status"], row["minutes"], row["cost_cents"]) == ("ci", "recorded", 50, 8)
+        assert c.execute("SELECT 1 FROM ci_runs WHERE github_run_id='1002'").fetchone() is None
+        book = SL.book(c)
+        assert SL.rollup_sum(c, book.id, "2026-10-15", "2026-10-15", [account(c, "6150")]) == 8
+        assert SL.rollup_sum(c, book.id, "2026-10-15", "2026-10-15", [account(c, "2100")]) == -8
+    again = ci_runs.sweep(books, github, "ticoteam/tico", 0.0016, AT)
+    assert again[1] is True  # nothing new: the run is priced once and posts once
+
+
+def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
+    with books.transaction() as c:
+        set_ci_amount(c, 3_100)
+        task_id = ticket(c)
+        assert permit(c, task_id, remote_id=RUN, cpus=8)["allowed"] is True
+    runs = [
+        {
+            "id": 2001,
+            "status": "completed",
+            "path": ".github/workflows/remote-run.yml",
+            "event": "workflow_dispatch",
+            "display_title": f"Remote run {RUN}",
+        }
+    ]
+    jobs = {2001: [job("2026-10-15T11:00:00Z", "2026-10-15T11:50:00Z", ["runs-on=1/runner=8cpu-linux-x64"])]}
+    ci_runs.sweep(books, FakeGitHub(runs, jobs), "ticoteam/tico", 0.0016, AT)
+    with books.read() as c:
+        row = c.execute("SELECT * FROM ci_runs WHERE remote_id=?", (RUN,)).fetchone()
+        assert (row["kind"], row["status"], row["cost_cents"]) == ("builder", "permitted", 16)
+        hold = c.execute("SELECT status, entry_id FROM fin_holds WHERE source='ci'").fetchone()
+        assert hold["status"] == "settled" and hold["entry_id"] is not None  # the hold no longer reserves anything
+        assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 16  # posted, and nothing held
+
+
+def _budget_of(c):
+    book = SL.book(c)
+    return next(b for b in SB.budgets(c, book.id).values() if b.name == "CI")

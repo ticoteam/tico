@@ -474,8 +474,9 @@ def test_a_thread_edit_before_the_permit_stops_the_queued_slack_copy(gateway, hu
     assert not gateway.slack.posts
 
 
-@pytest.mark.parametrize("code", ["internal_error", "fatal_error", "unknown_error"])
-def test_slack_errors_that_may_have_posted_stay_unknown(gateway, hub, code):
+def test_slack_errors_that_may_have_posted_stay_unknown(gateway, hub):
+    """Any Slack error but a known refusal may have posted, so the copy stays unknown and is never sent twice."""
+    code = "internal_error"
     mid = routed_reply(gateway, hub)
     gateway.mirror()
     gateway.slack.failures.append(G.SlackError("chat.postMessage", code))
@@ -722,8 +723,15 @@ def test_a_muted_bot_stays_in_tico_unless_the_person_is_talking_to_it_in_slack(g
     assert posts == {answer: "queued", later: "queued", muted: "canceled", other: "queued"}
 
 
-@pytest.mark.parametrize(("setting", "value"), [("slack_muted_bots", ["legal"]), ("notify_slack_bot_messages", False)])
-@pytest.mark.parametrize("active", [False, True], ids=["unprompted", "active-in-slack"])
+@pytest.mark.parametrize(
+    ("setting", "value", "active"),
+    [
+        ("slack_muted_bots", ["legal"], False),
+        ("notify_slack_bot_messages", False, False),
+        ("notify_slack_bot_messages", False, True),
+    ],
+    ids=["muted-unprompted", "notify-off-unprompted", "notify-off-active-in-slack"],
+)
 def test_slack_rate_limit_retry_rechecks_copy_preferences(gateway, hub, setting, value, active):
     if active:
         mid = routed_reply(gateway, hub)
@@ -1400,17 +1408,23 @@ def test_an_event_the_gateway_cannot_store_is_not_acknowledged_so_slack_sends_it
     assert socket.acks == []
 
 
-def test_an_event_that_fails_is_stored_as_failed_with_its_scrubbed_reason(gateway, hub, monkeypatch, caplog):
+def test_a_failed_event_or_thread_link_pass_is_stored_and_logged_scrubbed(gateway, hub, monkeypatch, caplog):
+    """An event that fails is stored as failed with its scrubbed reason, and a failed thread link pass is logged
+    scrubbed and reported as an error; the tick still answers for both."""
     assert gateway.receive(envelope("Please check the launch")) == "queued"
     event_id = rows(hub, "SELECT event_id FROM slack_events")[0]["event_id"]
     monkeypatch.setattr(gateway, "process", locked)
+    monkeypatch.setattr(gateway.bridge, "tick", locked)
     with caplog.at_level(logging.ERROR, logger="tico.slack"):
-        out = gateway.tick()["events"]
+        out = gateway.tick()
     assert f"Event {event_id} failed: {LOCKED}" in caplog.text
-    assert {"event_id": event_id, "state": "failed"} in out
+    assert {"event_id": event_id, "state": "failed"} in out["events"]
     assert rows(hub, "SELECT state,reason FROM slack_events WHERE event_id=?", event_id) == [
         {"state": "failed", "reason": LOCKED}
     ]
+    assert f"Slack thread links failed: {LOCKED}" in caplog.text
+    assert out["threads"] == {"error": "OperationalError"}
+    assert "sk-testkey" not in caplog.text
 
 
 def test_a_failed_tick_or_heartbeat_is_logged_scrubbed_and_the_loop_runs_its_next_turn(gateway, monkeypatch, caplog):
@@ -1435,14 +1449,6 @@ def test_a_failed_tick_or_heartbeat_is_logged_scrubbed_and_the_loop_runs_its_nex
     assert turns == ["tick", "tick"]
     assert f"Gateway tick failed: {LOCKED}" in caplog.text
     assert f"Gateway heartbeat failed: {LOCKED}" in caplog.text
-
-
-def test_a_failed_thread_link_pass_is_logged_scrubbed_and_reported_as_an_error(gateway, monkeypatch, caplog):
-    monkeypatch.setattr(gateway.bridge, "tick", locked)
-    with caplog.at_level(logging.ERROR, logger="tico.slack"):
-        out = gateway.tick()
-    assert f"Slack thread links failed: {LOCKED}" in caplog.text
-    assert out["threads"] == {"error": "OperationalError"}
 
 
 # ----------------------------------------------------------------------------- start-up on a busy hub

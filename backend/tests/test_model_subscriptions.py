@@ -24,6 +24,7 @@ from backend.tests.helpers.api import (
     unrelated_task_managers,
 )
 from backend.tests.helpers.credentials import setup
+from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
 from backend.tests.helpers.model_subscriptions import (
     OTHER,
@@ -390,8 +391,15 @@ def test_a_reconnect_confirms_then_restarts_runs_on_the_old_value_and_their_late
     turn = claim(api, m)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-old"}, m["token"])
     # A run would stop: the reconnect asks first, and nothing is saved without the confirm (not the new name either).
-    error = post(api, f"model-subscriptions/{sid}", {"secret": OTHER, "name": "Renamed"}, expected=409)["error"]
+    refusal = post(api, f"model-subscriptions/{sid}", {"secret": OTHER, "name": "Renamed"}, expected=409)
+    error = refusal["error"]
     assert error["code"] == "confirm_restart" and error["running"] == 1 and error["computers"] == 1
+    # The published contract declares this 409, and the refusal answers its schema.
+    document = served(api, headers())
+    change = document["paths"]["/api/v2/model-subscriptions/{sid}"]["post"]
+    assert change["operationId"] == "changeModelSubscription"
+    declared = change["responses"]["409"]["content"]["application/json"]["schema"]
+    assert conforms(refusal, declared, document) is None
     [kept] = listed(api)
     assert kept["revision"] == 1 and kept["name"] == "Company Max" and kept["preview"].endswith(TOKEN[-4:])
     assert not post(api, f"attempts/{turn['id']}/renew", {}, m["token"]).get("stop")

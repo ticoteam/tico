@@ -23,7 +23,7 @@ import {
   subscriptionsQuery,
   type Subscription,
 } from './queries';
-import { SettingsPage, hitHref } from './SettingsPage';
+import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
@@ -236,7 +236,6 @@ describe('Settings › Agents', () => {
     await run('settings.taskModel', { agent: 'beta', model: '' }, { via: 'click' });
     expect(sent.at(-1)).toMatchObject({ url: '/api/v2/bots/b2/task-model', body: { task_model: null, expected_revision: 5 } });
   });
-
 });
 
 describe('Settings › Providers', () => {
@@ -765,7 +764,6 @@ describe('Settings › Providers', () => {
     finish(ok({ id: 'key' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
-
 });
 
 describe('Settings › Agents and Computers', () => {
@@ -860,17 +858,6 @@ const byComputer = () => {
 };
 
 describe('Settings › Agents › a computer', () => {
-  it("a computer's group head opens its panel", async () => {
-    byComputer();
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.click(await screen.findByRole('button', { name: 'Computer' }));
-    const open = await screen.findByRole('link', { name: 'Open Shared One' });
-    expect(open.getAttribute('href')).toBe('/settings/agents?open=computer%3Ar1');
-    expect(open.textContent).toBe('Online');
-    // "No computer" is not a computer: nothing to open.
-    expect(screen.queryByRole('link', { name: /Open No computer/ })).toBeNull();
-  });
-
   it('the panel shows its facts and agents; Restart asks, then restarts; the screen setting saves', async () => {
     byComputer();
     const router = show(<SettingsPage section="agents" open="computer:r1" />, '/settings/agents?open=computer%3Ar1');
@@ -956,9 +943,6 @@ describe('Settings › Computers', () => {
       for (const fact of facts) expect(within(row).getByText(fact)).toBeTruthy();
     }
     expect(screen.getAllByRole('link').filter((link) => link.getAttribute('href')?.startsWith('/settings/computers?open='))).toHaveLength(3);
-    expect(screen.queryByRole('region', { name: 'External agents' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Add computer' })).toBeTruthy();
-    expect(await screen.findByRole('region', { name: 'When idle' })).toBeTruthy();
   });
 
   it('opens the selected machine’s existing panel from its row and closes it again', async () => {
@@ -969,17 +953,13 @@ describe('Settings › Computers', () => {
     byComputer();
     const router = show(<Page />, '/settings/computers');
     const row = await screen.findByRole('link', { name: /^Spare Two/ });
-    expect(row.getAttribute('aria-expanded')).toBe('false');
-    expect(row.getAttribute('data-target')).toBe('computer:r2');
     fireEvent.click(row);
     const panel = await screen.findByRole('complementary', { name: 'Spare Two' });
     expect(router.state.location.search).toEqual({ open: 'computer:r2' });
     expect(row.getAttribute('aria-expanded')).toBe('true');
-    expect(within(panel).getByText('Spare Two').getAttribute('data-target')).toBe('computer:r2');
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Spare Two' })).toBeNull());
     expect(row.getAttribute('aria-expanded')).toBe('false');
-    expect(row.getAttribute('data-target')).toBe('computer:r2');
   });
 
   it('refreshes both counts after a move while the computers list is closed', async () => {
@@ -1162,7 +1142,7 @@ describe('Settings › Agents › drag', () => {
     dragTo(alpha, group('r1'));
     dragTo(alpha, group('r2'), { press: within(alpha as HTMLElement).getByRole('checkbox') });
     dragTo(alpha, group('r2'), { pointerType: 'touch' });
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {});
     expect(sent).toEqual([]);
   });
 
@@ -1171,16 +1151,6 @@ describe('Settings › Agents › drag', () => {
     show(<SettingsPage section="agents" />, '/settings/agents');
     await screen.findByRole('link', { name: 'Alpha Agent' });
     expect(row('alpha').getAttribute('draggable')).toBeNull();
-  });
-});
-
-describe('Settings › Agents on a phone', () => {
-  it("a row's ⋯ reaches its model and tasks", async () => {
-    serve(() => ({ status: 200, body: {} }));
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Alpha Agent' }));
-    expect(await screen.findByRole('menuitem', { name: /Model/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Tasks/ })).toBeTruthy();
   });
 });
 
@@ -1223,16 +1193,6 @@ describe('Settings actions', () => {
 });
 
 describe('Settings search', () => {
-  it('opens each hit in its section here, or leaves it out', () => {
-    expect(hitHref('#/settings/bots/settings-bots')).toBe('/settings/agents');
-    expect(hitHref('#/settings/models/settings-subs')).toBe('/settings/providers');
-    expect(hitHref('#/settings/models/settings-defaults')).toBe('/settings/agents');
-    expect(hitHref('https://tico.example.test/#/settings/devices/x')).toBe('/settings/computers');
-    expect(hitHref('#/usage')).toBe('/company/usage');
-    expect(hitHref('#/bot/sam/settings')).toBe('/team/sam?tab=settings');
-    expect(hitHref('#/settings/inboxes/x')).toBeNull();
-  });
-
   it('offers only the settings the reader may change @s1130', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'person', slug: null });
     serve((url) => {

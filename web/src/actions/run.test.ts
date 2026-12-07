@@ -27,10 +27,10 @@ const setOwner = defineAction({
   target: ({ task }) => ({ kind: 'task', id: task }),
 });
 const actions = new Map<string, AnyAction>([[setOwner.id, setOwner as AnyAction]]);
-const dotEl = document.createElement('span');
+const dotEl = { id: 'dot' } as unknown as Element;
 const dot = { el: vi.fn<() => Element | null>() };
 bind({ dot: dot.el });
-const row = document.createElement('div');
+const row = { id: 'row' } as unknown as Element;
 
 beforeEach(() => {
   vi.clearAllMocks();

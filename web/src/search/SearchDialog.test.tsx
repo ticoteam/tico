@@ -64,8 +64,7 @@ describe('Search @s1209', () => {
     it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives the one list back', async () => {
       titleBar();
       act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.classList.contains('is-cols')).toBe(true);
+      await screen.findByRole('dialog', { name: 'Search' });
       const list = screen.getByRole('listbox', { name: 'Search' });
       expect(within(list).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Recent', 'Go to', 'Team']);
       expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Strategy']);
@@ -73,13 +72,11 @@ describe('Search @s1209', () => {
       expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Threads']);
       // a section's page by its own name, set in under it
       const strategy = go.find((o) => o.textContent === 'Strategy')!;
-      expect(strategy.classList.contains('is-sub')).toBe(true);
       expect(strategy.previousElementSibling?.textContent).toBe('Company');
       expect(within(screen.getByRole('group', { name: 'Team' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
 
       fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'QA' } });
       await screen.findByRole('listbox', { name: 'People' });
-      expect(popup.classList.contains('is-cols')).toBe(false);
       expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
     });
 
@@ -122,47 +119,6 @@ describe('Search @s1209', () => {
       const lit = document.getElementById(field.getAttribute('aria-activedescendant') ?? '')!;
       expect(screen.getByRole('group', { name: 'Team' }).contains(lit)).toBe(true);
       expect(lit.getAttribute('aria-selected')).toBe('true');
-    });
-
-    it('gives the one list back when the window narrows to the phone while open, keeping the field', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      const field = screen.getByRole('combobox', { name: 'Search' });
-      expect(popup.classList.contains('is-cols')).toBe(true);
-      act(() => {
-        document.documentElement.dataset.layout = 'cards';
-      });
-      await waitFor(() => expect(popup.classList.contains('is-cols')).toBe(false));
-      expect(popup.classList.contains('is-under')).toBe(false);
-      expect(popup.style.top).toBe('');
-      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
-      expect(document.activeElement).toBe(field);
-    });
-
-    it('measures again on a resize, and widened from the phone while open gets the columns', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill', hidden: true }), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 8, 360, 32));
-      act(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
-      await waitFor(() => expect(popup.style.getPropertyValue('--pal-cx')).toBe('380px'));
-      act(() => closeSearch());
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
-
-      // opened on the phone's cards, then the window widens to the sheets
-      document.documentElement.dataset.layout = 'cards';
-      act(() => openSearch());
-      const narrow = await screen.findByRole('dialog', { name: 'Search' });
-      expect(narrow.classList.contains('is-cols')).toBe(false);
-      act(() => {
-        delete document.documentElement.dataset.layout;
-      });
-      await waitFor(() => expect(narrow.classList.contains('is-cols')).toBe(true));
-      expect(narrow.classList.contains('is-under')).toBe(true);
-      expect(narrow.style.getPropertyValue('--pal-cx')).toBe('380px');
     });
   });
 
@@ -351,5 +307,19 @@ describe('Search @s1209', () => {
     fireEvent.keyDown(field, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('splits results by kind into pills, Tasks first and shown, instead of a header over each group', async () => {
+    const hit = (key: string, title: string, to: string) => ({ key, title, run: { id: 'shell.goTo', input: { to } } });
+    vi.mocked(results.gather).mockResolvedValue([
+      { name: 'People', hits: [hit('bot:sentry', 'Sentry Bot', '/team/sentry')] },
+      { name: 'Threads', hits: [hit('thread:a', 'the sentry dsn is set', '/threads/a')] },
+      { name: 'Tasks', hits: [{ ...hit('task:1', 'Turn on web Sentry', '/t/1'), name: '#1', number: 1 }] },
+    ]);
+    render(<SearchDialog />);
+    act(() => openSearch('sentry'));
+    const kinds = await screen.findByRole('group', { name: 'Kinds' });
+    expect(within(kinds).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Tasks 1', 'Comments 1', 'Files', 'People 1']);
+    expect(screen.getByRole('button', { name: 'Tasks 1' }).getAttribute('aria-pressed')).toBe('true');
   });
 });

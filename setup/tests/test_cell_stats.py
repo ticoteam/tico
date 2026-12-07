@@ -873,8 +873,7 @@ def test_sql_top_is_empty_on_a_cell_whose_server_has_neither_the_file_nor_the_ol
     b = FakeBox(tmp_path)
     b.add_edge()
     data = b.add_company("boatyard", updater=True)
-    with closing(sqlite3.connect(data / "hub.sqlite", isolation_level=None)) as c:
-        migrations.apply(c)
+    (data / "hub.sqlite").write_bytes(migrated_schema())
     out, why = cs.exec_db(b, "tico-boatyard-server-1", "top", cs.SQL_TOP_BUDGET, int(NOW) - 7200, cs.SQL_TOP)
     assert (out, why) == ({"sql_top": []}, "")
     assert cs.sql_top(b, "tico-boatyard-server-1", NOW) == []

@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { keys } from '@/data/keys';
-import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
+import { useForYouCount } from './needs';
+import { createTask, flowCountQuery, flowQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -138,4 +139,21 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
     // another person's task, or another of the company's, moves nothing here
     expect(movesThread([{ id: 't8', kind: 'update', task: { id: 't8', requester_id: 'human:dana' } }], held, me)).toBe(false);
   });
+});
+
+it("the menu count takes For you's own rows only while that list is current: a list left behind never stands over a newer count", async () => {
+  const at = Date.now();
+  // the list read on Tasks, then left: it held nothing
+  queryClient.setQueryData(flowQuery.queryKey, { count: 0, items: [], requests: [] }, { updatedAt: at });
+  // a newer count, read after it: two asks came
+  queryClient.setQueryData(flowCountQuery.queryKey, { count: 2, wakeAt: null }, { updatedAt: at + 1_000 });
+  const { result } = renderHook(() => useForYouCount(false), { wrapper });
+  expect(result.current).toBe(2);
+  // the list read again, newer than the count: its own rows
+  const one = { id: 't1', number: 1, title: 'Ship it', pipeline_id: 'eng', stage_id: 'review', owner_id: null, late: false, stuck: false, since: '2026-11-20T09:00:00Z', entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?' }] };
+  act(() => void queryClient.setQueryData(flowQuery.queryKey, { count: 1, items: [one], requests: [] }, { updatedAt: at + 2_000 }));
+  await waitFor(() => expect(result.current).toBe(1));
+  // marked for a read again that no page makes (nothing draws it): the count stands
+  await act(() => queryClient.invalidateQueries({ queryKey: flowQuery.queryKey, exact: true, refetchType: 'none' }));
+  await waitFor(() => expect(result.current).toBe(2));
 });

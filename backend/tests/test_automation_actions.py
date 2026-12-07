@@ -352,3 +352,16 @@ def test_an_archive_chained_after_a_refused_unsubscribe_is_skipped_on_the_hub(ap
         {"action": "archive", "state": "skipped"},
     ]
     assert first["queued"] is False and first["detail"] == "not unsubscribing: the sender is on the people roster"
+
+
+def test_a_bots_automation_notes_labels_and_assigns_its_task(api):
+    """A bot's own automation acts as the bot, so each task call carries the version of the row it just read."""
+    values = task(api)
+    for do, args, detail in (
+        ("note", {"text": "Seen"}, None),
+        ("label", {"tag": "billing"}, "labelled"),
+        ("assign", {"owner": "finance"}, "assigned to bot:finance"),
+    ):
+        done = act(api, do, args, values, owner="bot:ops")
+        assert done["ok"] and (detail is None or done["detail"] == detail), (do, done)
+    assert sql(api, "SELECT owner_id FROM tasks WHERE id=?", (values["task"]["id"],)) == [{"owner_id": "bot:finance"}]

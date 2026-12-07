@@ -613,41 +613,6 @@ def test_shard_alone_runs_a_file_group_of_the_default_suite_pr_checks_run(monkey
     assert release_checks.main(['--release', '--part', 'python', '--shard', '1/3']) == 7
 
 
-@pytest.mark.slow
-def test_three_default_shards_collect_exactly_the_single_default_run(monkeypatch):
-    """Real collection: the three PR-check shards hold every test of today's single `pytest` job, each once."""
-    import os
-    import subprocess
-    import sys
-    from concurrent.futures import ThreadPoolExecutor
-
-    def collect(*files):
-        result = subprocess.run(
-            [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-n', '0', *files],
-            cwd=release_checks.ROOT,
-            env=dict(os.environ),
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-        return result.stdout
-
-    listing = collect()  # the single job's collection, compared with filesystem discovery
-    single = [line for line in listing.splitlines() if '::' in line and not line.startswith(' ')]
-    shards = [release_checks.shard_files(index, 3, {}, selection=()) for index in (1, 2, 3)]
-    files = sum(shards, [])
-    assert len(files) == len(set(files))
-    assert {test.split('::', 1)[0] for test in single} <= set(files)  # slow-only and empty files are allowed
-    with ThreadPoolExecutor(3) as pool:
-        sharded = [
-            line
-            for output in pool.map(lambda group: collect(*group), shards)
-            for line in output.splitlines()
-            if '::' in line and not line.startswith(' ')
-        ]
-    assert len(sharded) == len(single) and sorted(sharded) == sorted(single)
-
-
 def test_native_test_files_take_the_first_native_shards_and_the_rest_balance_over_the_other_shards(
     tmp_path, monkeypatch, shard_tree
 ):

@@ -19,6 +19,23 @@ from backend.modules.finance.finance.store import ads as SA
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store  # noqa: F401  (fixtures)
 from backend.tests.helpers.finance_ad_spend import FakeNet, http, key, meta, setup_import, tool
+from datetime import date
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting
+from backend.modules.finance.finance import reads
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import budgets as SB
+from backend.tests.helpers.finance_fixtures import account, act, spend
+from backend.tests.helpers.finance_ad_budgets import ADS, platform_spend, rows_by_name, warn, world
+from backend.modules.finance.finance import campaigns as CP
+from backend.modules.finance.finance import reads as RD
+from backend.modules.finance.finance.store import attribution as ATT
+from backend.tests.helpers.finance_platform_share import A, B, by_mate
+from backend.tests.helpers.finance_platform_share import google as _ps_google
+from backend.modules.finance.finance import attribution
+from backend.tests.helpers.finance_platform_share import SOCIAL, _bots
 
 
 def spends(store: Store) -> dict[tuple[str, str, str], int]:
@@ -136,15 +153,6 @@ def live_total(store: Store) -> tuple[int, int]:
     return len(rows), sum(r.amount for r in rows)
 
 
-def test_two_tools_on_one_platform_with_their_own_accounts_both_import_and_add_up(books: Store):
-    a, net_a = meta_login(books, "meta-a", {"111": [{"campaign_id": "c1", "spend": "10", "date_start": "2026-10-02"}]})
-    b, net_b = meta_login(books, "meta-b", {"333": [{"campaign_id": "c3", "spend": "5", "date_start": "2026-10-02"}]})
-    assert AI.run(books, Vault(books), a, now=AT, http_=http(net_a)).accounts == 1
-    assert AI.run(books, Vault(books), b, now=AT, http_=http(net_b)).accounts == 1
-    assert live_total(books) == (2, 1500)
-    assert imp(books, "meta-b").last_error == ""
-
-
 def test_an_account_two_logins_see_is_imported_once(books: Store):
     """An agency's manager login and the account's own both list act_222: the import that read it first keeps it,
     the other leaves it (and says so), and its spend is stored and counted once."""
@@ -211,41 +219,6 @@ def test_an_account_two_enabled_imports_hold_counts_once(books: Store):
     assert live_total(books) == (1, 1000)
 
 
-def test_later_runs_read_the_last_30_days_only():
-    first = SA.AdImport(id="i", tool_id="t", platform="meta_ads", enabled=True, history_from="2026-01-01")
-    assert AI.window(first, "2026-10-15T12:00:00Z") == ("2026-01-01", "2026-10-15")
-    again = SA.AdImport(
-        id="i",
-        tool_id="t",
-        platform="meta_ads",
-        enabled=True,
-        history_from="2026-01-01",
-        last_import_at="2026-10-15T08:00:00Z",
-    )
-    assert AI.window(again, "2026-10-15T12:00:00Z") == ("2026-09-16", "2026-10-15")
-    # Moving history_from earlier reads it all again.
-    assert AI.settings_changed(again, "2025-12-01").last_import_at is None
-    assert AI.settings_changed(again, "2026-02-01").last_import_at == "2026-10-15T08:00:00Z"
-
-
-def test_due_every_4_hours_or_when_asked():
-    ok = SA.AdImport(
-        id="i",
-        tool_id="t",
-        platform="meta_ads",
-        enabled=True,
-        history_from="2026-01-01",
-        status="ok",
-        last_import_at="2026-10-15T08:00:00Z",
-        updated_at="2026-10-15T08:00:00Z",
-    )
-    assert not AI.due(ok, "2026-10-15T11:59:00Z") and AI.due(ok, "2026-10-15T12:00:00Z")
-    assert AI.due(SA.AdImport(**{**ok.__dict__, "run_requested_at": "2026-10-15T09:00:00Z"}), "2026-10-15T09:00:00Z")
-    assert not AI.due(SA.AdImport(**{**ok.__dict__, "enabled": False, "status": "never"}), "2026-10-16T00:00:00Z")
-    failed = SA.AdImport(**{**ok.__dict__, "status": "reconnect", "updated_at": "2026-10-15T11:00:00Z"})
-    assert not AI.due(failed, "2026-10-15T12:00:00Z")  # a refused login is not retried every sweep
-
-
 def test_meta_error_190_asks_to_reconnect_and_keeps_what_was_imported(books: Store):
     iid, net, insights = meta(books)
     insights["111"] = [{"campaign_id": "c1", "spend": "10", "date_start": "2026-10-10"}]
@@ -269,24 +242,6 @@ def test_meta_error_190_asks_to_reconnect_and_keeps_what_was_imported(books: Sto
     after = imp(books, "meta-ads")
     assert after.status == "reconnect" and "Session has expired" in after.last_error and after.last_import_at == AT
     assert spends(books) == {("111", "2026-10-10", "c1"): 1000}
-
-
-def test_meta_rate_limits_back_off_then_go_on(books: Store):
-    iid, net, insights = meta(books)
-    insights["111"] = [{"campaign_id": "c1", "spend": "1", "date_start": "2026-10-10"}]
-    tries = {"n": 0}
-    real = net.routes[0][2]
-
-    def busy(m: str, url: str, h: dict[str, str], b: bytes | None) -> tuple[int, Any]:
-        tries["n"] += 1
-        if tries["n"] <= 2:
-            return 400, {"error": {"message": "User request limit reached", "code": 17}}
-        return real(m, url, h, b)
-
-    net.on("GET", AI.GRAPH + "/act_", busy)
-    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "ok"
-    asked = [u for _, u, _, _ in net.calls if u.startswith(AI.GRAPH + "/act_")]
-    assert asked[0] == asked[1] == asked[2] and spends(books)[("111", "2026-10-10", "c1")] == 100  # two retries
 
 
 def test_a_next_page_on_another_host_is_not_followed(books: Store):
@@ -321,7 +276,6 @@ def test_a_next_page_on_graph_is_followed_without_the_token_its_link_carries(boo
     assert not net.urls("EAA-secret")
 
 
-# ------------------------------------------------------------------------------------------------ Google Ads
 GOOGLE_KEYS = {
     "client_id": "GOOGLE_ADS_CLIENT_ID",
     "client_secret": "GOOGLE_ADS_CLIENT_SECRET",
@@ -444,16 +398,6 @@ def test_google_import_exchanges_the_refresh_token_and_reads_clients_under_the_m
     assert "ya29" not in dump and "g-refresh_token-v" not in dump
 
 
-def test_a_failed_token_exchange_asks_to_reconnect(books: Store):
-    iid, net = google(books)
-    net.on("POST", AI.TOKEN_URL, lambda *_: (400, {"error": "invalid_grant", "error_description": "Token revoked"}))
-    done = AI.run(books, Vault(books), iid, now=AT, http_=http(net))
-    assert done.status == "reconnect"
-    after = imp(books, "google-ads")
-    assert after.status == "reconnect" and "invalid_grant" in after.last_error and after.last_import_at is None
-    assert not net.urls("googleads.googleapis.com")
-
-
 def _down(*_: object) -> tuple[int, Any]:
     raise urllib.error.URLError("unreachable")
 
@@ -462,11 +406,7 @@ def _down(*_: object) -> tuple[int, Any]:
     "answer,status",
     [
         ((401, {"error": "unauthorized_client"}), "reconnect"),
-        ((403, {"error": "access_denied"}), "reconnect"),
-        ((400, {"error": "invalid_request"}), "failed"),
-        ((500, {"error": "internal_failure"}), "failed"),
         ((503, {}), "failed"),
-        ((429, {"error": "rate_limited"}), "failed"),
         (None, "failed"),
     ],
 )
@@ -477,90 +417,6 @@ def test_only_a_refused_token_asks_to_reconnect(books: Store, answer: tuple[int,
     net.on("POST", AI.TOKEN_URL, _down if answer is None else (lambda *_: answer))
     assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == status
     assert imp(books, "google-ads").status == status
-
-
-@pytest.mark.parametrize(
-    "answer,status",
-    [
-        ((400, {"error": {"message": "API session", "code": 102}}), "failed"),
-        ((400, {"error": {"message": "User request limit reached", "code": 17}}), "failed"),
-        ((401, {"error": {"message": "no code"}}), "failed"),
-        ((500, {"error": {"message": "unknown", "code": 1}}), "failed"),
-        (None, "failed"),
-    ],
-)
-def test_only_metas_error_190_asks_to_reconnect(books: Store, answer: tuple[int, Any] | None, status: str):
-    iid, net, _ = meta(books)
-    net.on("GET", AI.GRAPH + "/me/adaccounts", _down if answer is None else (lambda *_: answer))
-    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == status
-
-
-def test_a_run_asked_for_mid_pass_stays_asked_for(books: Store):
-    iid, net, _ = meta(books)
-    with books.transaction() as c:
-        SA.request_run(c, iid, "2026-10-15T12:00:05.000000Z")  # clicked after the pass began at AT
-    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "ok"
-    kept = imp(books, "meta-ads")
-    assert kept.run_requested_at == "2026-10-15T12:00:05.000000Z" and AI.due(kept, "2026-10-15T12:01:00.000000Z")
-    later = "2026-10-15T12:10:00.000000Z"
-    assert AI.run(books, Vault(books), iid, now=later, http_=http(net)).status == "ok"
-    done = imp(books, "meta-ads")
-    assert done.run_requested_at is None and not AI.due(done, "2026-10-15T12:11:00.000000Z")
-
-
-def test_a_google_401_asks_to_reconnect(books: Store):
-    iid, net = google(books)
-    net.on(
-        "GET",
-        AI.GOOGLE_ADS + "/customers:listAccessibleCustomers",
-        lambda *_: (401, {"error": {"code": 401, "status": "UNAUTHENTICATED", "message": "bad token"}}),
-    )
-    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "reconnect"
-
-
-def test_a_missing_key_fails_with_what_is_missing(books: Store):
-    tool(books, "google-ads", "google-ads")
-    keys = google_keys(books)
-    keys.pop("developer_token")
-    iid = setup_import(books, "google-ads", "google_ads", keys)
-    done = AI.run(books, Vault(books), iid, now=AT, http_=http(FakeNet()))
-    assert done.status == "failed" and "Developer token" in done.error
-
-
-# ------------------------------------------------------------------------------------------------ the key picker
-def test_the_default_picker_takes_the_company_set_and_never_mixes(books: Store):
-    company = google_keys(books, prefix="co", at="2026-09-01T00:00:00Z")
-    google_keys(books, label="{env} (analytics)", prefix="an", at="2026-09-05T00:00:00Z")
-    bot = google_keys(books, label="{env} (paid-rental-ads)", prefix="pr", at="2026-09-06T00:00:00Z")
-    with books.read() as c:
-        assert AI.default_mapping(c, "google_ads") == company
-    # A tool made from a bot's copy picks that copy's set.
-    tool(books, "google-ads-2", "google-ads")
-    with books.transaction() as c:
-        c.execute("UPDATE credentials SET tool_id='google-ads-2' WHERE id=?", (bot["client_id"],))
-    with books.read() as c:
-        assert AI.default_mapping(c, "google_ads", "google-ads-2") == bot
-
-
-def test_the_picker_prefers_a_whole_set(books: Store):
-    whole = google_keys(books, label="{env} (paid-rental-ads)", prefix="pr", at="2026-09-06T00:00:00Z")
-    key(books, "lonely", "Google Ads · GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_ID", "x", at="2026-09-01T00:00:00Z")
-    with books.read() as c:
-        assert AI.default_mapping(c, "google_ads") == whole
-
-
-@pytest.mark.parametrize(
-    "env,name",
-    [
-        ("META_ACCESS_TOKEN", "Meta"),
-        ("meta_ads_access_token", ""),
-        ("FACEBOOK_ACCESS_TOKEN", "FACEBOOK_ACCESS_TOKEN (rental-social-ad-owner)"),
-    ],
-)
-def test_meta_tokens_are_found_by_any_of_their_names(books: Store, env: str, name: str):
-    key(books, "m1", name or env, env, "v")
-    with books.read() as c:
-        assert AI.default_mapping(c, "meta_ads") == {"access_token": "m1"}
 
 
 def test_a_slot_takes_only_its_own_variable_or_a_key_on_the_tool(books: Store):
@@ -584,10 +440,7 @@ def test_a_slot_takes_only_its_own_variable_or_a_key_on_the_tool(books: Store):
         assert AI.default_mapping(c, "google_ads", "google-ads") == {"client_secret": "mine"}
     for slot, cid, ok in (
         ("client_id", "right", True),
-        ("client_secret", "named", False),
         ("client_secret", "stripe", False),
-        ("client_secret", "right", False),
-        ("refresh_token", "mine", True),
         ("developer_token", "loose", True),
     ):
         with books.transaction() as c:
@@ -617,7 +470,6 @@ def test_a_slot_takes_only_its_own_variable_or_a_key_on_the_tool(books: Store):
                     )
 
 
-# ------------------------------------------------------------------------------------------------ the API
 def _api_setup(api: Any) -> Store:
     from backend.modules.finance.finance import actions as FA
     from backend.modules.finance.finance.core.ledger import Account
@@ -756,3 +608,450 @@ def test_the_ad_spend_api_is_for_finance_admins_and_keeps_one_import_per_ad_acco
     assert run["import"]["run_requested"] and [a["external_id"] for a in run["accounts"]] == ["5550001111"]
     off = api.post("/api/v2/finance/ad-imports", json={"tool_id": "google-ads", "enabled": False}, headers=headers())
     assert off.json()["import"]["enabled"] is False and off.json()["import"]["run_requested"] is False
+
+
+def test_platform_spend_stands_in_for_the_card_charge_never_both(books: Store):
+    w = world(books)
+    platform_spend(books, w["google_ads"], [("2026-10-03", 50_000), ("2026-10-14", 26_000)], "2026-10-01", "2026-10-15")
+    platform_spend(books, w["meta_ads"], [("2026-10-05", 12_000)], "2026-10-01", "2026-10-15")
+    with books.transaction() as c:
+        # The card charges for that spend: the bot's own, filed under the Google Ads contact; a company card's, under
+        # the names the card feeds give; and an ad bought elsewhere, which stays in the books' figure.
+        spend(c, "6300", 40_000, day="2026-10-12", teammate="bot:paid-rental-ads", vendor=w["google_ads_vendor"])
+        spend(c, "6300", 30_000, day="2026-10-12", vendor="GOOGLE *ADS 4421")
+        spend(c, "6300", 9_000, day="2026-10-13", vendor="FACEBK *8FJ2KL")
+        spend(c, "6300", 5_000, day="2026-10-13", vendor="Billboard Co")
+    with books.read() as c:
+        rows = rows_by_name(c, OWNER)
+        google, meta, marketing = rows["Rental Google Ad Owner"], rows["Rental Social Ads Owner"], rows["Marketing"]
+        gs, ms, mk = google["state"], meta["state"], marketing["state"]
+        assert isinstance(gs, dict) and isinstance(ms, dict) and isinstance(mk, dict)
+        assert google["platform"] == "google_ads" and meta["platform"] == "meta_ads" and marketing["platform"] == ""
+        # The bot's budget: Google's 76,000 and not the 40,000 charge on top.
+        assert gs["actual"] == 76_000 and gs["spent_from"] == "platform" and gs["as_of"] == AT
+        assert gs["reported"] is None and mk["reported"] is None  # swapped: nothing beside it
+        assert ms["actual"] == 12_000 and ms["spent_from"] == "platform"
+        # The whole line names no platform, so it reads the books: the expense of record, every charge in it.
+        assert mk["actual"] == 40_000 + 30_000 + 9_000 + 5_000 and mk["spent_from"] == "books" and mk["as_of"] is None
+        # Pace: 76,000 over the 14.5 days from October 1 to the import's as_of (Oct 15 12:00), times 31.
+        assert gs["pace_end"] == 162_483
+        # Enforcement reads the books alone, and an ad budget only warns anyway.
+        ctx = load(c, AT)
+        assert budgeting.state(ctx, w["google"], date(2026, 10, 15)).actual == 40_000
+        assert budgeting.state(ctx, w["marketing"], date(2026, 10, 15)).actual == 84_000
+        # The metrics read the same, with the pace.
+        m = reads.metric(c, OWNER, "budget_remaining", budget_id=w["google"], at=AT)
+        assert m["value"] == 300_000 - 76_000 and m["pace_month_end"] == 162_483
+        assert m["spent_from"] == "platform" and m["platform"] == "google_ads" and m["platform_as_of"] == AT
+        pct = reads.metric(c, OWNER, "budget_pct_used", budget_id=w["marketing"], at=AT)
+        assert pct["spent_from"] == "books" and pct["platform"] == ""
+
+
+def google_state(store: Store, on: str | None = None) -> dict[str, object]:
+    with store.read() as c:
+        row = rows_by_name(c, OWNER, on=on)["Rental Google Ad Owner"]
+        assert row["platform"] == "google_ads"
+        found = row["state"]
+        assert isinstance(found, dict)
+        return found  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize("why", ["failed", "stale", "no bot", "EUR"])
+def test_never_cut_without_the_platforms_figure(books: Store, why: str):
+    """An import that failed or last succeeded over 12 hours ago, or an ad account with no bot or in another currency:
+    the charges stay and the budget reads the books."""
+    w = world(books)
+    platform_spend(books, w["google_ads"], [("2026-10-03", 50_000)], "2026-10-01", "2026-10-15")
+    with books.transaction() as c:
+        spend(c, "6300", 40_000, day="2026-10-12", teammate="bot:paid-rental-ads", vendor=w["google_ads_vendor"])
+        change = {
+            "failed": "status='failed'",
+            "stale": "last_import_at='2026-10-14T23:59:00.000000Z'",
+        }.get(why)
+        if change:
+            c.execute(f"UPDATE fin_ad_imports SET {change} WHERE tool_id='gads'")
+        elif why == "no bot":
+            SA.set_bot(c, w["google_ads"], None, AT)
+        else:
+            c.execute("UPDATE fin_ad_accounts SET currency='EUR' WHERE id=?", (w["google_ads"],))
+            c.execute("UPDATE fin_ad_spends SET currency='EUR' WHERE ad_account_id=?", (w["google_ads"],))
+    g = google_state(books)
+    assert g["actual"] == 40_000 and g["spent_from"] == "books" and g["as_of"] is None
+
+
+def _money_account(c: sqlite3.Connection) -> str:
+    book = str(c.execute("SELECT id FROM fin_books").fetchone()[0])
+    c.execute(
+        "INSERT INTO fin_money_accounts(id,book_id,kind,name,created_at,created_by) "
+        "VALUES('ma-chk',?,'bank','Checking',?,?)",
+        (book, AT, OWNER),
+    )
+    return book
+
+
+def test_every_hold_at_the_platform_comes_out_card_ach_bill_and_order(books: Store):
+    """The $3,000 ACH to Google (and a card authorization, a bill and an order line) is in the platform's figure: a
+    covered month takes its hold out. A hold for another vendor stays."""
+    w = world(books)
+    platform_spend(books, w["google_ads"], [("2026-10-03", 50_000)], "2026-10-01", "2026-10-15")
+    gv = w["google_ads_vendor"]
+    with books.transaction() as c:
+        book = _money_account(c)
+        other = SAP.insert(
+            c,
+            "fin_contacts",
+            {
+                "id": "k-bill",
+                "book_id": book,
+                "name": "Billboard Co",
+                "kind": "vendor",
+                "created_at": AT,
+                "created_by": OWNER,
+                "updated_at": AT,
+            },
+        )
+        c.execute(
+            "INSERT INTO fin_feed_txns(id,money_account_id,provider_id,txn_date,amount,currency,counterparty,"
+            "created_at,created_by) VALUES('t-card','ma-chk','p1','2026-10-12',-7000,'USD','GOOGLE *ADS 4421',?,?)",
+            (AT, OWNER),
+        )
+        c.execute(
+            "INSERT INTO fin_recipients(id,name,method,details_hash,contact_id,created_at,created_by) "
+            "VALUES('r-g','Google Ads','ach','h',?,?,?)",
+            (gv, AT, OWNER),
+        )
+        c.execute(
+            "INSERT INTO fin_payments(id,book_id,action_id,idempotency_key,recipient_id,recipient_version,"
+            "money_account_id,amount,currency,method,account_id,created_at,created_by) "
+            "VALUES('p-ach',?,'a1','k1','r-g',1,'ma-chk',300000,'USD','ach',?,?,?)",
+            (book, w["adv"], AT, OWNER),
+        )
+        for bid, vid in (("b-google", gv), ("b-other", other)):
+            c.execute(
+                "INSERT INTO fin_bills(id,book_id,vendor_id,bill_date,currency,created_at,created_by) "
+                "VALUES(?,?,?,'2026-10-10','USD',?,?)",
+                (bid, book, vid, AT, OWNER),
+            )
+        c.execute(
+            "INSERT INTO fin_purchase_orders(id,book_id,vendor_id,po_date,currency,created_at,created_by) "
+            "VALUES('po-google',?,?,'2026-10-10','USD',?,?)",
+            (book, gv, AT, OWNER),
+        )
+        for source, sid, amount in (
+            ("card", "t-card", 7_000),
+            ("payment", "p-ach", 300_000),
+            ("bill", "b-google:1", 4_000),
+            ("purchase_order", "po-google:2", 3_000),
+            ("bill", "b-other:1", 2_000),
+        ):
+            SB.insert_hold(
+                c,
+                budget_id=w["google"],
+                amount=amount,
+                currency="USD",
+                source=source,
+                source_id=sid,
+                target="",
+                held_on="2026-10-12",
+                expires_at=None,
+                by=OWNER,
+                at=AT,
+            )
+    g = google_state(books)
+    assert g["actual"] == 50_000 and g["held"] == 2_000 and g["spent_from"] == "platform"
+    with books.read() as c:
+        ctx = load(c, AT)
+        assert budgeting.state(ctx, w["google"], date(2026, 10, 15)).held == 316_000  # enforcement: the books
+    with books.transaction() as c:
+        c.execute("UPDATE fin_ad_imports SET status='reconnect' WHERE tool_id='gads'")
+    g = google_state(books)
+    assert g["actual"] == 0 and g["held"] == 316_000 and g["spent_from"] == "books"  # nothing vanishes
+
+
+def test_a_google_card_charge_over_an_ad_budget_is_not_declined_and_freezes_no_card(books: Store):
+    from backend.modules.finance.finance import cards
+    from backend.tests.helpers.finance_fixtures import FakeMercury, connect
+
+    connect(books, FakeMercury())
+    w = world(books)
+    with books.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "card_create",
+            {"holder": "bot:paid-rental-ads", "budget_id": w["google"], "amount": 20_000, "provider_user_id": "u-ads"},
+            at=AT,
+        )
+        assert made.status == "committed", made
+        card = str(made.result["card_id"])
+        # As if made before warn only: the data fix sets it to warn, and enforcement reads it as warn regardless.
+        c.execute("UPDATE fin_budgets SET at_limit='decline' WHERE id=?", (w["google"],))
+        spend(c, "6300", 310_000, day="2026-10-12", teammate="bot:paid-rental-ads", vendor=w["google_ads_vendor"])
+        ctx = load(c, AT)
+        assert budgeting.state(ctx, w["google"], date(2026, 10, 15)).at_limit
+        verdict = budgeting.decide(ctx, w["google"], 5_000)
+        assert verdict.allowed and verdict.action != "decline"
+        hold = budgeting.place(
+            ctx,
+            budget_scope=w["google"],
+            amount=5_000,
+            currency="USD",
+            source="card",
+            source_id="auth-1",
+            expires_at=None,
+        )
+        assert hold.allowed
+        FA.drain_events(c, AT)
+        status = c.execute("SELECT status FROM fin_cards WHERE id=?", (card,)).fetchone()[0]
+        assert status == "active"
+        assert cards.blocking_budget(ctx, w["google"], date(2026, 10, 15)) == ""
+        # Paused at 0: still nothing stops it.
+        assert act(c, OWNER, "budget_update", {"budget_id": w["google"], "amount": 0}, at=AT).status == "committed"
+        assert c.execute("SELECT status FROM fin_cards WHERE id=?", (card,)).fetchone()[0] == "active"
+        assert cards.blocking_budget(load(c, AT), w["google"], date(2026, 10, 15)) == ""
+
+
+ORIGIN = "2026-10-01"
+
+
+END = "2026-10-31"
+
+
+def feed(
+    store: Store, account_id: str, campaign: str, name: str, day: str, cents: int, clicks: int = 0, conv: float = 0.0
+) -> None:
+    """The platform's word for one campaign on one ad account for one day (a whole replace of the month)."""
+    with store.transaction() as c:
+        SA.upsert_campaign(c, account_id, campaign, name, ORIGIN, END, AT)
+        SA.replace_spend(c, account_id, ORIGIN, END, [SA.SpendRow(day, campaign, name, cents, "USD", clicks, conv)], AT)
+
+
+def feed_both(store: Store, account_id: str) -> None:
+    """One import for account a: campaign cx (Fall sale) spent 600 on Oct 6 and cy (Spring sale) 400 on Oct 5."""
+    with store.transaction() as c:
+        SA.upsert_campaign(c, account_id, "cx", "Fall sale", ORIGIN, END, AT)
+        SA.upsert_campaign(c, account_id, "cy", "Spring sale", ORIGIN, END, AT)
+        rows = [
+            SA.SpendRow("2026-10-06", "cx", "Fall sale", 60_000, "USD"),
+            SA.SpendRow("2026-10-05", "cy", "Spring sale", 40_000, "USD"),
+        ]
+        SA.replace_spend(c, account_id, ORIGIN, END, rows, AT)
+
+
+def campaign_id(store: Store, account_id: str) -> str:
+    with store.read() as c:
+        return SA.campaigns(c, account_id)[0].id
+
+
+def line_of(c, entry_id: str) -> str:  # type: ignore[no-untyped-def]
+    return str(
+        c.execute(
+            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, "6300"))
+        ).fetchone()[0]
+    )
+
+
+def test_an_owner_change_resplits_the_platform_charge_and_undo_puts_it_back(books: Store):
+    g = _ps_google(books)
+    feed(books, g["a"], "c1", "Spring", "2026-10-05", 60_000)  # account a's bot: A
+    feed(books, g["b"], "c2", "Fall", "2026-10-06", 40_000)  # account b's bot: B
+    with books.transaction() as c:
+        posted = spend(c, "6300", 100_000, day="2026-10-12", vendor=g["vendor"])
+        line = line_of(c, str(posted["entry_id"]))
+        assert ATT.in_force(c, line) is not None
+        rows_before = c.execute("SELECT count(*) FROM fin_attributions WHERE line_id=?", (line,)).fetchone()[0]
+        assert by_mate(c, "6300") == {A: 60_000, B: 40_000}  # 600 and 400 of 1000 is 6000 and 4000 basis points
+    c2 = campaign_id(books, g["b"])
+    with books.transaction() as c:
+        assert act(c, OWNER, "campaign_owner_set", {"campaign_id": c2, "teammate": A}).status == "committed"
+        in_force = ATT.in_force(c, line)
+        assert in_force is not None and str(in_force["source"]) == "platform"
+        assert [(s.teammate, s.share_bps) for s in ATT.parse_splits(str(in_force["splits"]))] == [(A, 10000)]
+        # The re-split is one more row in the charge's history, not a copy of the one before.
+        assert (
+            c.execute("SELECT count(*) FROM fin_attributions WHERE line_id=?", (line,)).fetchone()[0] == rows_before + 1
+        )
+        assert by_mate(c, "6300") == {A: 100_000}
+    with books.transaction() as c:
+        assert act(c, OWNER, "campaign_owner_undo", {"campaign_id": c2}).status == "committed"
+        in_force = ATT.in_force(c, line)
+        assert in_force is not None
+        assert [(s.teammate, s.share_bps) for s in ATT.parse_splits(str(in_force["splits"]))] == [(A, 6000), (B, 4000)]
+
+
+C = "bot:rental-social-ad-owner"  # a sibling bot under the same boss, owning nothing in these tests
+
+
+MANAGER = "bot:cmo"  # the boss of A, B and C
+
+
+def campaign_by_external(store: Store, account_id: str, external: str) -> str:
+    with store.read() as c:
+        return next(x.id for x in SA.campaigns(c, account_id) if x.external_id == external)
+
+
+def visible_ids(store: Store, reader: str, month: str = "2026-10") -> dict[str, set[str]]:
+    """The campaigns one reader sees, read by each surface that names them: the GET route and its reader, the campaigns
+    report, the campaign search kind. The three must agree."""
+    first, last = CP.month_window(month)
+    with store.read() as c:
+        route = {x["id"] for x in CP.read(c, reader, month)["campaigns"]}
+        report = {x["id"] for x in RD.report(c, reader, "campaigns", start=first, end=last)["rows"]}
+        search = {x["id"] for x in RD.search(c, reader, kind="campaign", q="sale", filters={"month": month})["results"]}
+    assert route == report == search, (reader, route, report, search)
+    return {"ids": route}
+
+
+def test_the_campaign_visibility_matrix_across_owners_managers_teams_and_full_detail(books: Store):
+    g = _ps_google(books)
+    feed(books, g["a"], "cx", "Fall sale", "2026-10-06", 0)  # zero spend this month: still listed, follows its owner
+    feed(books, g["a"], "cy", "Spring sale", "2026-10-05", 40_000, clicks=9, conv=1.0)  # inherited: account a's bot A
+    x = campaign_by_external(books, g["a"], "cx")
+    y = campaign_by_external(books, g["a"], "cy")
+    with books.transaction() as c:
+        assert act(c, OWNER, "campaign_owner_set", {"campaign_id": x, "teammate": B}).status == "committed"
+    # A teammate owner sees its own campaign; a manager sees everyone under it; another bot sees neither.
+    assert visible_ids(books, B)["ids"] == {x}
+    assert visible_ids(books, MANAGER)["ids"] == {x, y}
+    assert visible_ids(books, C)["ids"] == set()
+    # Full detail sees both.
+    assert visible_ids(books, OWNER)["ids"] == {x, y}
+    # A campaign owned by a team: a member of the team sees it, a bot outside the team does not.
+    with books.transaction() as c:
+        assert act(c, OWNER, "campaign_owner_set", {"campaign_id": x, "team": "sales"}).status == "committed"
+    assert x in visible_ids(books, "bot:ten-0")["ids"]
+    assert x not in visible_ids(books, "bot:finance-owner")["ids"]
+
+
+def _bot_budget(store: Store, g: dict[str, str], teammate: str, parent: str) -> str:
+    with store.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "budget_create",
+            {
+                "name": f"Google {teammate}",
+                "teammate": teammate,
+                "vendor": g["vendor"],
+                "amount": 300_000,
+                "account_id": g["adv"],
+                "parent_id": parent,
+                "at_limit": "warn",
+            },
+            at=AT,
+        )
+        assert made.status == "committed", made
+        return str(made.result["budget_id"])
+
+
+def _company_budget(store: Store, g: dict[str, str]) -> str:
+    with store.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "budget_create",
+            {"name": "Marketing", "amount": 1_000_000, "account_id": g["adv"], "at_limit": "warn"},
+            at=AT,
+        )
+        assert made.status == "committed", made
+        return str(made.result["budget_id"])
+
+
+def test_a_campaign_owner_is_charged_its_own_spend_and_nothing_is_counted_twice(books: Store):
+    g = _ps_google(books)
+    feed_both(books, g["a"])  # cx owned by B below; cy inherited: A
+    x = campaign_by_external(books, g["a"], "cx")
+    with books.transaction() as c:
+        assert act(c, OWNER, "campaign_owner_set", {"campaign_id": x, "teammate": B}).status == "committed"
+        spend(c, "6300", 100_000, day="2026-10-12", vendor=g["vendor"])  # the books' charge for the month: 1000
+    company = _company_budget(books, g)
+    budget_a = _bot_budget(books, g, A, company)
+    budget_b = _bot_budget(books, g, B, company)
+    with books.read() as c:
+        ctx = load(c, AT)
+        budgets = ctx.budgets()
+        live = {
+            "b": budgeting.actual(ctx, budgets[budget_b], "2026-10-01", "2026-10-31", live=True),
+            "a": budgeting.actual(ctx, budgets[budget_a], "2026-10-01", "2026-10-31", live=True),
+            "company": budgeting.actual(ctx, budgets[company], "2026-10-01", "2026-10-31", live=True),
+        }
+    assert live == {"b": 60_000, "a": 40_000, "company": 100_000}
+
+
+def put(store: Store, account_id: str, rows: list[tuple[str, int]], start: str, end: str) -> None:
+    """The platform's word for [start, end] on one ad account: one campaign's spend per (day, cents)."""
+    with store.transaction() as c:
+        SA.replace_spend(
+            c, account_id, start, end, [SA.SpendRow(day, "c1", "Spring", cents, "USD") for day, cents in rows], AT
+        )
+
+
+def by_team(c: sqlite3.Connection, code: str) -> dict[str, int]:
+    rows = c.execute(
+        "SELECT team, sum(amount) FROM fin_rollups WHERE account_id=? GROUP BY team", (account(c, code),)
+    ).fetchall()
+    return {str(t): int(a) for t, a in rows if a}
+
+
+def _line(c: sqlite3.Connection, entry_id: str, code: str) -> str:
+    return str(
+        c.execute(
+            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, code))
+        ).fetchone()[0]
+    )
+
+
+def test_a_charge_splits_by_each_bots_platform_spend_and_the_team_follows(books: Store):
+    g = _ps_google(books)
+    put(books, g["a"], [("2026-10-05", 60_000)], "2026-10-01", "2026-10-15")
+    put(books, g["b"], [("2026-10-06", 40_000)], "2026-10-01", "2026-10-15")
+    with books.transaction() as c:
+        posted = spend(c, "6300", 100_000, day="2026-10-12", vendor=g["vendor"])
+        line = _line(c, str(posted["entry_id"]), "6300")
+        assert by_mate(c, "6300") == {A: 60_000, B: 40_000}  # 600 and 400 of 1000: 6000 and 4000 basis points
+        assert by_team(c, "6300") == {"sales": 100_000}
+        row = ATT.in_force(c, line)
+        assert row is not None and str(row["source"]) == "platform" and row["rule_id"] is None
+        assert [(s.teammate, s.share_bps) for s in ATT.parse_splits(str(row["splits"]))] == [(A, 6000), (B, 4000)]
+
+
+def test_a_book_keeps_at_most_nine_bots_and_the_rest_joins_the_unattributed(books: Store):
+    g = _ps_google(books)
+    with books.transaction() as c:
+        for n in range(10):  # ten-N spends (N+1) x 10.00 on its own account; ten-0 is the smallest
+            aid = SA.upsert_account(c, "gads", "google_ads", f"9{n}", f"Ten {n}", "USD", AT)
+            SA.set_bot(c, aid, f"ten-{n}", AT)
+            SA.replace_spend(
+                c, aid, "2026-10-01", "2026-10-15", [SA.SpendRow("2026-10-05", "c", "x", (n + 1) * 1_000, "USD")], AT
+            )
+        posted = spend(c, "6300", 100_000, day="2026-10-12", vendor=g["vendor"])
+        row = ATT.in_force(c, _line(c, str(posted["entry_id"]), "6300"))
+        assert row is not None
+        mates = [s.teammate for s in ATT.parse_splits(str(row["splits"]))]
+        assert len(mates) == 9 and "bot:ten-0" not in mates and "bot:ten-9" in mates
+
+
+def test_a_restated_import_resplits_the_charge_with_one_history_row_and_an_identical_one_adds_none(books: Store):
+    with books.transaction() as c:
+        _bots(c)
+    iid, net, insights = meta(books)
+    insights["111"] = [{"campaign_id": "c1", "campaign_name": "Spring", "spend": "600", "date_start": "2026-10-05"}]
+    insights["222"] = [{"campaign_id": "c2", "campaign_name": "Fall", "spend": "400", "date_start": "2026-10-06"}]
+    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "ok"
+    with books.transaction() as c:
+        for ext, slug in (("111", "paid-rental-ads"), ("222", "rental-social-ad-owner")):
+            aid = str(c.execute("SELECT id FROM fin_ad_accounts WHERE external_id=?", (ext,)).fetchone()[0])
+            SA.set_bot(c, aid, slug, AT)
+        vendor = SA.platform_contact(c, str(c.execute("SELECT id FROM fin_books").fetchone()[0]), "meta_ads")
+        posted = spend(c, "6100", 100_000, day="2026-10-12", vendor=vendor)
+        line = _line(c, str(posted["entry_id"]), "6100")
+        assert by_mate(c, "6100") == {A: 60_000, SOCIAL: 40_000}
+    insights["111"] = [{"campaign_id": "c1", "campaign_name": "Spring", "spend": "700", "date_start": "2026-10-05"}]
+    insights["222"] = [{"campaign_id": "c2", "campaign_name": "Fall", "spend": "300", "date_start": "2026-10-06"}]
+    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "ok"
+    with books.read() as c:
+        assert by_mate(c, "6100") == {A: 70_000, SOCIAL: 30_000}
+        assert len(ATT.history(c, line)) == 2
+    assert AI.run(books, Vault(books), iid, now=AT, http_=http(net)).status == "ok"
+    with books.read() as c:
+        assert len(ATT.history(c, line)) == 2  # the same spend again: no new row

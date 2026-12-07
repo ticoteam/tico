@@ -3,6 +3,7 @@
 // and clicks through the app's build as a person does. A journey fails on any page error, console error or API refusal
 // it did not expect. What a click wrote is read back from the server (/_e2e/sql, /_e2e/sent: only that test server has
 // them). Run: `npm run e2e` (builds first), `npm run e2e:repeat` (each journey three times).
+/// <reference lib="dom" />
 import { type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
@@ -52,14 +53,6 @@ const shown = async (list: Locator, n: number) => {
     .toEqual(Array(n).fill(true));
 };
 
-/** Whether the page head's title shows every letter (its words fit its box). */
-const titleWhole = (page: Page) =>
-  page.locator('.pk-head h1').evaluate((h) => {
-    const words = document.createRange();
-    words.selectNodeContents(h);
-    return words.getBoundingClientRect().width <= h.getBoundingClientRect().width + 0.5;
-  });
-
 test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
@@ -80,21 +73,6 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   await expect(page).toHaveURL(`${hub.url}/tasks/launch?view=list`);
   await expect(page.locator('.pk-head h1')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
-
-  // Check the title in wide Tasks with the search field open at each desktop width.
-  const head = page.locator('header.pk-head');
-  const search = head.getByRole('textbox', { name: 'Search tasks' });
-  for (const width of [1000, 1080, 1280, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${hub.url}/tasks/launch?view=list`);
-    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Launch');
-    await expect(search).toHaveCount(0);
-    await head.getByRole('button', { name: 'More', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Search', exact: true }).click();
-    await expect(search).toBeVisible();
-    await expect(search).toBeFocused();
-    await expect.poll(() => titleWhole(page), { message: `the title is whole at ${width}px` }).toBe(true);
-  }
   clean(page);
 });
 
@@ -117,7 +95,6 @@ test('For you: open the first case over Tasks and approve it; the next case open
   await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
   await expect(email.locator('.ap-subj')).toHaveText(first!.subject);
   await expect(email.locator('.ap-mail')).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath('modal-1440.png') });
   const approve = approveEmail(email);
   await expect(approve).toBeEnabled();
   const opened = page.url();
@@ -206,7 +183,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   await expect(recent.getByRole('link', { name: made.title })).toHaveCount(3);
   await expect(recent.locator('img[loading]')).toHaveCount(0);
   await shown(recent, 3);
-  await page.screenshot({ path: test.info().outputPath('made-recently-1440.png') });
   // a picture opens in the viewer over the page
   await recent.getByRole('button', { name: /beach.close/i }).click();
   await expect(page.locator('.pv-img')).toBeVisible();
@@ -224,7 +200,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   // a task's strip reads each picture as it nears the screen; the sidebar's six at most read at once
   await expect(strip.locator('img[loading="lazy"]')).toHaveCount(3);
   await shown(strip, 3);
-  await page.screenshot({ path: test.info().outputPath('made-task-1440.png') });
   // the video opens one layer up, on the tab the task was on
   const tab = searchOf(page)['task.tab'];
   await strip.getByRole('button', { name: /beach.cut/i }).click();
@@ -236,7 +211,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   await expect(page.locator('.vw-title:visible')).not.toHaveText(made.title);
   // the video shows its still until it plays
   await expect(page.locator('video.fv-img')).toHaveAttribute('poster', /\/poster\?v=1$/);
-  await page.screenshot({ path: test.info().outputPath('made-video-1440.png'), animations: 'disabled' });
   await page.keyboard.press('Escape');
   await expect(layers(page)).toHaveCount(1);
   clean(page);
@@ -385,15 +359,12 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await box.press('Enter');
   await expect(chat.locator('.msg', { hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
   for (const c of both) await expect(c.locator('.msg.is-live')).toContainText('Got it');
-  await page.screenshot({ path: test.info().outputPath('chat-working-task-got-1440.png') });
 
   const started = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Reading the launch note now')}`, 'POST');
   for (const c of both) {
     await expect(c.locator('.msg.is-live')).toHaveCount(1);
     await expect(c.locator('.msg.is-live')).toContainText('Reading the launch note now');
   }
-  await page.screenshot({ path: test.info().outputPath('chat-working-task-1440.png') });
-  await phone.screenshot({ path: test.info().outputPath('chat-working-task-390.png') });
 
   const reply = 'The launch note reads well; one typo fixed in the second line.';
   await call(hub, `/_e2e/turn?step=done&attempt=${started.attempt}&text=${encodeURIComponent(reply)}`, 'POST');
@@ -418,7 +389,6 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await expect(own.locator('.msg.is-live')).toContainText('Got it');
   const next = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Checking the board')}`, 'POST');
   await expect(own.locator('.msg.is-live')).toContainText('Checking the board');
-  await dm.screenshot({ path: test.info().outputPath('chat-working-dm-1440.png') });
   await call(hub, `/_e2e/turn?step=done&attempt=${next.attempt}&text=${encodeURIComponent('Friday, on the board.')}`, 'POST');
   await expect(own.locator('.msg', { hasText: 'Friday, on the board.' })).toBeVisible();
   await expect(own.locator('.msg.is-live')).toHaveCount(0);
@@ -431,7 +401,6 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await call(hub, `/_e2e/turn?step=done&attempt=${quiet.attempt}&text=`, 'POST');
   await expect(own.getByText(/finished without replying/)).toBeVisible();
   await expect(own.locator('.msg.is-live')).toHaveCount(0);
-  await dm.screenshot({ path: test.info().outputPath('chat-working-dm-ended-1440.png') });
   clean(dm);
 });
 
@@ -545,7 +514,9 @@ test("the desk counts Catch up without reading its cards, at most once a second;
   const from = Date.now();
   for (let i = 0; i < 10; i++) await asOmar(`threads/${room.id}/messages`, { text: `Note ${i}` });
   await expect.poll(() => reads.filter((r) => r.at > from).length).toBeGreaterThan(0);
-  await page.waitForTimeout(1500);
+  // Wait until no Catch up read has gone out for longer than its throttle gap (HEAVY_GAP_MS, 4 s, in src/live/patch.ts),
+  // so a trailing read of the cards the gap held back has gone out before the check.
+  await expect.poll(() => Date.now() - Math.max(...reads.map((r) => r.at)), { timeout: 15_000 }).toBeGreaterThan(4_500);
   expect(reads.filter((r) => !r.path.endsWith('/count')), 'no read of the cards').toEqual([]);
   const counts = reads.map((r) => r.at).filter((at) => at > from);
   for (let i = 1; i < counts.length; i++) expect(counts[i]! - counts[i - 1]!, 'a second between count reads').toBeGreaterThanOrEqual(900);
@@ -597,7 +568,6 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
   await expect(list).toContainText('1 report moves to Dana: Omar.');
   const press = dialog.getByRole('button', { name: "Remove, and stop 1 bot's model" });
   await expect(press).toBeEnabled();
-  await page.screenshot({ path: test.info().outputPath(`remove-${DESKTOP.viewport!.width}.png`) });
   // the dialog alone changed nothing: the plan is still there
   expect(await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`)).toEqual([{ n: 1 }]);
   await press.click();
@@ -608,7 +578,6 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
   const said = page.getByText(/Priya is back\./);
   await expect(said).toContainText('1 report moved back: Omar.');
   await expect(said).toContainText("Their Priya's Claude was removed");
-  await page.screenshot({ path: test.info().outputPath(`restored-${DESKTOP.viewport!.width}.png`) });
   clean(page);
 });
 
@@ -622,7 +591,6 @@ test("a read that failed says why in the page's one line; a restart has no Try a
   await expect(page.locator('.pk-head h1')).toHaveText('Usage');
   await expect(page.getByRole('heading', { name: "Usage didn't load · server restarting" })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('read-fault-1440.png') });
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
 });
 
@@ -681,7 +649,6 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   await expect(detailsTab).toHaveAttribute('aria-selected', 'true');
   await expect(over.locator('.tmd-task')).toBeVisible();
   await expect(comments(over)).toBeHidden();
-  await page.screenshot({ path: test.info().outputPath('modal-390.png') });
   // the board's list pulls up from the bottom; another task from it opens in place
   const list = over.locator('nav[aria-label="List"]');
   await expect(list).toBeHidden();

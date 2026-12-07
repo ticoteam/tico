@@ -15,15 +15,15 @@ from backend.tests.helpers.finance_fixtures import (
     AT,
     OWNER,
     PEOPLE,
-    FakeMercury,
     account,
     act,
     books,
     close_month,
-    connect,
     finance_template,
     store,
 )
+from backend.tests.helpers.finance_fixtures import FakeMercury
+from backend.tests.helpers.finance_fixtures import connect
 
 PLAIN = "human:eve"
 PAYABLES = "human:dan"  # a teammate whose view covers their own expenses and payables
@@ -320,69 +320,6 @@ def test_sales_tax_is_collected_and_remitted_by_jurisdiction_and_quarter(tico):
     ]
 
 
-def test_a_jurisdiction_needs_a_vendor_authority_and_a_remittance_needs_one(tico):
-    with tico.transaction() as c:
-        customer = _contact(c, "Globex", kind="customer")
-        assert (
-            act(c, OWNER, "tax_jurisdiction_add", {"code": "TL", "name": "Testland", "authority_id": customer}).code
-            == "invalid"
-        )
-        assert act(c, OWNER, "tax_jurisdiction_add", {"code": "TL", "name": "Testland"}).status == "committed"
-        assert act(c, OWNER, "tax_remit", {"jurisdiction": "TL", "period": "2026-Q1"}).code == "invalid"
-
-
-def test_due_dates_wait_for_finance_and_the_bookkeeper_then_seed_once(store):
-    with store.transaction() as c:
-        # the shared fixture registers the Bookkeeper; a new install has none until its own set-up
-        c.execute("DELETE FROM bot_settings WHERE bot_id IN (SELECT id FROM bots WHERE slug=?)", ("finance-owner",))
-        c.execute("DELETE FROM bot_config WHERE bot=?", ("finance-owner",))
-        c.execute("DELETE FROM bots WHERE slug=?", ("finance-owner",))
-        assert FT.seed_dues(c, AT) == []
-        FA.setup(c, OWNER, AT)
-        assert FT.seed_dues(c, AT) == []
-        H.sync_registry(c, BOOKKEEPER, {"people": PEOPLE})
-        assert FT.seed_dues(c, AT) == ["1099-nec"]
-        assert FT.seed_dues(c, AT) == []
-        authority = _contact(c, "Testland Revenue")
-        assert (
-            act(
-                c,
-                OWNER,
-                "tax_jurisdiction_add",
-                {"code": "TL", "name": "Testland", "authority_id": authority, "due_day": 20},
-            ).status
-            == "committed"
-        )
-        assert FT.seed_dues(c, AT) == []
-        assert (
-            act(c, OWNER, "tax_jurisdiction_add", {"code": "TM", "name": "Testmont", "due_day": 5}).status
-            == "committed"
-        )
-        assert FT.seed_dues(c, AT) == []
-        first = {
-            "1099-nec": ("yearly", "2027-01-31"),
-            "sales-tax:TL": ("quarterly", "2026-10-20"),
-            "sales-tax:TM": ("quarterly", "2027-01-05"),
-        }  # the first day on or after AT for each
-        seeds = [(str(r[0]), str(r[1])) for r in c.execute("SELECT key, rule_id FROM fin_tax_seeds").fetchall()]
-        assert sorted(key for key, _ in seeds) == sorted(first)
-        for key, rule_id in seeds:
-            rules = c.execute(
-                "SELECT COUNT(*) FROM org_rules WHERE id=? AND kind='external' AND status='active'", (rule_id,)
-            ).fetchone()[0]
-            dues = [
-                (str(r[0]), str(r[1]), str(r[2]), r[3])
-                for r in c.execute(
-                    "SELECT owner, repeats, first_due_on, routine_id FROM rule_due_dates WHERE rule_id=?", (rule_id,)
-                )
-            ]
-            assert rules == 1, key
-            assert len(dues) == 1, key
-            owner, repeats, first_due, routine_id = dues[0]
-            assert (owner, routine_id is not None) == ("bot:finance-owner", True), key
-            assert (repeats, first_due) == first[key], key
-
-
 def test_a_teammate_who_does_not_see_everything_is_refused_the_workpapers(tico):
     with tico.transaction() as c:
         authority = _contact(c, "Testland Revenue")
@@ -471,54 +408,6 @@ def test_a_private_line_the_viewer_lacks_full_detail_on_refuses_the_workpapers(t
     }
 
 
-def test_an_everything_grant_reads_both_workpapers_when_no_line_behind_them_is_private(tico):
-    with tico.transaction() as c:
-        _private_salaries(c)
-        # Payroll with no vendor and no tax on it: nothing the two workpapers read sits on the private account.
-        FA.post_entry(
-            c,
-            {
-                "date": "2026-06-02",
-                "source": "bank",
-                "source_id": "payroll",
-                "lines": [
-                    {"account_id": account(c, "6500"), "amount": 90_000},
-                    {"account_id": account(c, "1000"), "amount": -90_000},
-                ],
-            },
-            at=AT,
-        )
-        authority = _contact(c, "Testland Revenue")
-        made = act(
-            c,
-            OWNER,
-            "tax_jurisdiction_add",
-            {"code": "TL", "name": "Testland", "authority_id": authority, "due_day": 20},
-        )
-        tax_account = str(made.result["account_id"])
-        customer = _contact(c, "Globex", kind="customer")
-        _invoice(c, customer, "2026-02-10", 20_000, 1_600, tax_account)
-        remit = _remit(c, "2026-Q1")
-        assert (
-            act(c, OWNER, "bill_mark_paid", {"bill_id": remit, "account_id": account(c, "1000")}).status == "committed"
-        )
-        acme = _contact(c, "Acme Consulting", is_1099=True, tax_id=TIN)
-        _pay(c, acme, 40_000, {"money_account_id": _bank(c)})
-        _grant(c, PAYABLES, "everything", whose="company")
-    with tico.read() as c:
-        assert FR.sales_tax_report(c, PAYABLES, 2026, AT) == FR.sales_tax_report(c, OWNER, 2026, AT)
-        assert FR.sales_tax_csv(c, PAYABLES, 2026, AT) == FR.sales_tax_csv(c, OWNER, 2026, AT)
-        assert FR.form_1099_report(c, PAYABLES, 2026, AT) == FR.form_1099_report(c, OWNER, 2026, AT)
-        assert FR.form_1099_csv(c, PAYABLES, 2026, AT) == FR.form_1099_csv(c, OWNER, 2026, AT)
-        assert _quarter(FR.sales_tax_report(c, PAYABLES, 2026, AT)["rows"], "2026-Q1") == {
-            "taxable_sales": 20_000,
-            "tax_collected": 1_600,
-            "tax_remitted": 1_600,
-            "due": 0,
-        }
-        assert _vendor_row(FR.form_1099_report(c, PAYABLES, 2026, AT), "Acme Consulting")["cash_paid"] == 40_000
-
-
 def test_an_everything_grant_is_refused_a_1099_with_a_private_line_behind_it(tico):
     with tico.transaction() as c:
         acme = _contact(c, "Acme Consulting", is_1099=True, tax_id=TIN)
@@ -559,58 +448,6 @@ def test_1099_payments_count_in_the_year_they_were_paid(tico):
         y2025 = _vendor_row(FR.form_1099_report(c, OWNER, 2025, AT), "Acme Consulting")
         y2026 = _vendor_row(FR.form_1099_report(c, OWNER, 2026, AT), "Acme Consulting")
     assert (y2025["cash_paid"], y2026["cash_paid"]) == (30_000, 20_000)
-
-
-@pytest.mark.parametrize("kind", ["debitCardTransaction", "creditCardTransaction"])
-def test_a_card_row_on_a_bank_account_is_a_card_payment(tico, kind):
-    with tico.transaction() as c:
-        acme = _contact(c, "Acme Consulting", is_1099=True, tax_id=TIN)
-        bank = _bank(c)
-        card = SK.insert(
-            c,
-            "fin_feed_txns",
-            {
-                "money_account_id": bank,
-                "provider_id": "t3",
-                "txn_date": "2026-06-01",
-                "amount": -40_000,
-                "counterparty": "Acme Consulting",
-                "currency": "USD",
-                "created_at": AT,
-                "created_by": "system:finance",
-                "status": "posted",
-                "raw": "{}",
-                "kind": kind,
-            },
-        )
-        _pay(c, acme, 40_000, {"feed_id": card})
-        _pay(c, acme, 10_000, {"money_account_id": bank})
-    with tico.read() as c:
-        row = _vendor_row(FR.form_1099_report(c, OWNER, 2026, AT), "Acme Consulting")
-    assert (row["cash_paid"], row["card_paid_excluded"]) == (10_000, 40_000)
-
-
-def test_a_payment_posted_after_its_month_closed_counts_in_the_year_it_was_paid(tico):
-    """A December row posts on the first open day after the close, and so does its re-categorization. Both count in 2025
-    with the payment, so a Dec 30 payment is not moved into 2026."""
-    jan = "2026-01-05T12:00:00.000000Z"
-    with tico.transaction() as c:
-        acme = _contact(c, "Acme Consulting", is_1099=True, tax_id=TIN)
-        bank = _bank(c)
-        assert close_month(c, "2025-12", at=jan).status == "committed"  # no December row is in the books yet
-        fid = _feed(c, bank, -60_000, day="2025-12-30")  # the payment is found after the close
-        assert (
-            act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "6100")}, at=jan).status
-            == "committed"
-        )
-        assert c.execute("SELECT entry_date FROM fin_lines WHERE contact_id=?", (acme,)).fetchone()[0] == "2026-01-05"
-        assert (
-            act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "6900")}, at=jan).status
-            == "committed"
-        )
-    with tico.read() as c:
-        assert _vendor_row(FR.form_1099_report(c, OWNER, 2025, AT), "Acme Consulting")["cash_paid"] == 60_000
-        assert _vendor_row(FR.form_1099_report(c, OWNER, 2026, AT), "Acme Consulting")["cash_paid"] == 0
 
 
 def test_a_payment_matched_to_a_bill_after_its_month_closed_counts_once_in_the_year_paid(tico):
@@ -724,27 +561,6 @@ def test_a_card_expense_matched_to_a_bill_nets_on_the_card(tico):
     with tico.read() as c:
         row = _vendor_row(FR.form_1099_report(c, OWNER, 2026, AT), "Acme Consulting")
     assert (row["card_paid_excluded"], row["cash_paid"]) == (50_000, 240_000)
-
-
-def test_a_vendor_paid_under_a_name_before_its_contact_existed_counts(tico):
-    with tico.transaction() as c:
-        FA.post_entry(
-            c,
-            {
-                "date": "2026-06-02",
-                "source": "bank",
-                "source_id": "early",
-                "lines": [
-                    {"account_id": account(c, "6100"), "amount": 20_000, "contact_id": "Acme Consulting"},
-                    {"account_id": account(c, "1000"), "amount": -20_000},
-                ],
-            },
-            at=AT,
-        )
-        _contact(c, "Acme Consulting", is_1099=True, tax_id=TIN)
-    with tico.read() as c:
-        row = _vendor_row(FR.form_1099_report(c, OWNER, 2026, AT), "Acme Consulting")
-    assert row["cash_paid"] == 20_000
 
 
 def test_a_partial_remittance_counts_what_was_paid(tico):

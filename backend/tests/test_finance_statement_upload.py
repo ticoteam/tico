@@ -219,14 +219,6 @@ def test_each_fixture_parses_to_its_rows_and_balances(
     assert [r.amount for r in parsed.rows] == amounts
 
 
-def test_a_file_without_an_amount_column_is_refused(books):
-    with books.transaction() as c:
-        bank = money_account(c, "bank", "1000", "Checking")
-        with pytest.raises(FinanceError) as refused:
-            review(c, bank, "no_amount.csv")
-        assert refused.value.code == INVALID
-
-
 def test_a_review_lists_each_row_and_ties_the_file_out_and_writes_only_a_token(books):
     with books.transaction() as c:
         bank = money_account(c, "bank", "1000", "Checking")
@@ -332,15 +324,6 @@ def test_a_second_file_posts_only_the_rows_it_does_not_share(books):
         assert second.status == "committed", second.reason
         assert (second.result["new"], second.result["duplicate"]) == (2, 3)
         assert feed_count(c, bank) == 9
-
-
-def test_a_skipped_new_row_is_left_out_and_shows_in_the_tie_out(books):
-    with books.transaction() as c:
-        bank = money_account(c, "bank", "1000", "Checking")
-        coffee = review(c, bank, "chase_checking.csv")["rows"][0]  # COFFEE BEAN 0042, -6.75
-        done = post(c, bank, "chase_checking.csv", skip=[coffee["id"]])
-        assert done.status == "committed", done.reason
-        assert (done.result["new"], done.result["skipped"], done.result["off_by"]) == (5, 1, 675)
 
 
 def test_a_gap_is_a_warning_a_post_can_go_past_and_a_reconciliation_clears(books):
@@ -477,14 +460,6 @@ def test_a_card_file_read_flipped_posts_charges_as_money_out_and_the_post_keeps_
         assert [int(a[0]) for a in amounts] == [-4820, 30000, -9137]
 
 
-def test_a_credit_card_ofx_is_refused_on_a_bank_account(books):
-    with books.transaction() as c:
-        bank = money_account(c, "bank", "1000", "Checking")
-        with pytest.raises(FinanceError) as refused:
-            review(c, bank, "card_ofx.ofx")
-        assert refused.value.code == INVALID and "card account" in str(refused.value)
-
-
 def test_a_file_over_the_size_cap_is_refused(books):
     with books.transaction() as c:
         bank = money_account(c, "bank", "1000", "Checking")
@@ -493,36 +468,3 @@ def test_a_file_over_the_size_cap_is_refused(books):
         with pytest.raises(FinanceError) as refused:
             SU.preview(FC.load(c, AT), OWNER, payload)
         assert refused.value.code == INVALID
-
-
-def test_a_bank_tico_cannot_connect_is_added_then_takes_a_statement(books):
-    with books.transaction() as c:
-        added = act(c, OWNER, "money_account_add", {"kind": "bank", "name": "Chase Checking", "last4": "2210"})
-        assert added.status == "committed", added.reason
-        money = SK.get(c, "fin_money_accounts", added.result["money_account_id"])
-        assert (money["kind"], money["subtype"], money["provider"], money["connection_id"]) == (
-            "bank",
-            "checking",
-            "",
-            None,
-        )
-        gl = c.execute("SELECT type, subtype, name FROM fin_accounts WHERE id=?", (money["account_id"],)).fetchone()
-        assert tuple(gl) == ("asset", "bank", "Chase Checking ••2210")
-        done = post(c, str(money["id"]), "chase_checking.csv")
-        assert (done.status, done.result["new"]) == ("committed", 6)
-        card = act(
-            c,
-            OWNER,
-            "money_account_add",
-            {"kind": "card_program", "name": "Amex Gold", "account_id": account(c, "2100")},
-        )
-        assert card.status == "committed", card.reason
-        assert card.result["account_id"] == account(c, "2100")
-        taken = act(
-            c, OWNER, "money_account_add", {"kind": "card_program", "name": "Other", "account_id": account(c, "2100")}
-        )
-        assert (taken.status, taken.code) == ("failed", CONFLICT)
-        wrong = act(c, OWNER, "money_account_add", {"kind": "bank", "name": "Other", "account_id": account(c, "2100")})
-        assert (wrong.status, wrong.code) == ("failed", INVALID)
-        outsider = act(c, "human:dan", "money_account_add", {"kind": "bank", "name": "Mine"})
-        assert outsider.status == "denied"

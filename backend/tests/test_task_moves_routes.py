@@ -1,15 +1,31 @@
 """The task routes of the cut-over (docs/dev/pipelines-v3-cutover.md, "HTTP"): each calls one task call and answers
-the task as JSON; a refusal is flat, with what is missing, the commands allowed next and the version."""
+the task as JSON; a refusal is flat, with what is missing, the commands allowed next and the version. Tasks move to
+another pipeline one at a time or many in one write, and a stage or pipeline that holds tasks goes once they have
+somewhere to go. A move's receipt answers `moved` with its new version, and the Undo of a Done gives the same visit back
+to the person who made it, at that version, within two minutes, and to nobody else. A database from before pipelines is
+refused as it is, and the retired follower route changes nothing."""
 
+import json
+import sqlite3
+
+import pytest
+
+from backend import hubdb
+from backend import store as store_module
+from backend import task_depends
+from backend import task_engine as E
+from backend import task_requirements as R
 from backend.auth import Identity
+from backend.migrations import MigrationError
+from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
+from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401 - fixtures
 
 
 def as_bot(api, slug="ops"):
     """A token for a bot of the company, as its own command would carry: an agent's (backend/agents.py)."""
-    from backend.store import H
-
     token = slug + "-bot-test"
     with api.app.state.store.transaction() as c:
         c.execute(
@@ -446,3 +462,659 @@ def test_an_old_install_sending_an_ask_thumb_is_told_plainly_it_was_removed(api)
         said = body["error"]
         assert said["code"] == "removed" and "removed" in said["detail"] and "tico task answer" in said["detail"]
     assert show(api, made["id"])["version"] == made["version"]
+
+
+def test_the_retired_follower_route_lists_nobody_and_changes_nothing(api):
+    """Nobody follows a task: an older client's follow on create, the followers route and a new holder change nothing."""
+    made = post(api, "tasks", {"owner": "ops", "follow": True, "title": "Ops sweep", "body": "Check the queue."})
+
+    def following():
+        with api.app.state.store.read() as c:
+            room = H.task(c, made["id"])["conversation_id"]
+            return c.execute("SELECT actor FROM thread_followers WHERE thread_id=? AND following=1", (room,)).fetchall()
+
+    assert following() == [], "neither the holder nor a filer who asked to follow"
+    assert get(api, f"tasks/{made['id']}/followers")["followers"] == []
+    for body in ({"following": True, "actor": "ben", "notify": "live"}, {"following": False}):
+        r = api.put(f"/api/v2/tasks/{made['id']}/followers", json=body, headers=headers())
+        assert r.status_code == 200 and r.json()["followers"] == [], r.text
+    with api.app.state.store.transaction() as c:
+        H.task_reassign(c, "human:ana", made["id"], "human:ben", "Ben takes it", mover=True)
+    assert following() == []
+
+
+def boards(api):
+    """Dev (prefix D): Ideas, left by hand, then Build. Backlog (prefix B): On ice, then Next up."""
+    done = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    post(
+        api,
+        "pipelines/dev",
+        {
+            "name": "Dev",
+            "prefix": "D",
+            "stages": [{"id": "ideas", "name": "Ideas", "by_hand": True}, {"id": "build", "name": "Build", **done}],
+        },
+    )
+    post(
+        api,
+        "pipelines/backlog",
+        {
+            "name": "Backlog",
+            "prefix": "B",
+            "stages": [
+                {"id": "on-ice", "name": "On ice", "by_hand": True},
+                {"id": "next-up", "name": "Next up", **done},
+            ],
+        },
+    )
+
+
+def idea(api, title, owner="ben", token="ana-test", private=False):
+    body = {"title": title, "body": "From the old board.", "owner": owner, "pipeline": "dev", "private": private}
+    return post(api, "tasks", body, token=token)
+
+
+def error_code(r):
+    """A refusal's code: a route's own Problem answers {"error": {"code": ...}}, a rule's refusal the code itself."""
+    error = r.json()["error"]
+    return error["code"] if isinstance(error, dict) else error
+
+
+def running(api, task_id, bot="ops"):
+    """A bot's turn on the task, running now."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts (id, bot_id, state, lease_until, created_at, started_at, task_id) "
+            "VALUES (?,?,'running','2999-01-01T00:00:00.000000Z',?,?,?)",
+            (H.new_id(), bot, H.now(), H.now(), task_id),
+        )
+
+
+def test_one_task_moves_to_another_pipeline_keeps_its_label_and_is_found_by_it(api):
+    boards(api)
+    made = idea(api, "Old Trello idea")
+    moved = post(api, f"tasks/{made['id']}/move", {"to_pipeline": "Backlog", "to": "On ice", "why": "Parked"})
+    assert (moved["pipeline"]["id"], moved["stage"]["id"], moved["number"]) == ("backlog", "on-ice", made["number"])
+    for label in (f"D{made['number']}", f"d-{made['number']}"):
+        assert get(api, "tasks/" + label)["task"]["id"] == made["id"], label
+    r = api.get(f"/api/v2/tasks/B{made['number']}", headers=headers())
+    assert r.status_code == 404, "the label stays the one it was made with"
+    # Naming its own pipeline is the move inside it that it always was: forward, here.
+    on = post(api, f"tasks/{made['id']}/move", {"to_pipeline": "backlog", "to": "Next up"})
+    assert on["stage"]["id"] == "next-up" and get(api, f"tasks/D{made['number']}")["task"]["id"] == made["id"]
+
+
+def test_a_reader_moves_a_task_and_a_bot_says_why(api):
+    boards(api)
+    made = idea(api, "Ben's idea")
+    # Cara is on no side of it, and reads it: that is enough to re-file it.
+    moved = post(api, f"tasks/{made['id']}/move", {"to_pipeline": "backlog"}, token="cara-test")
+    assert moved["stage"]["id"] == "on-ice", "the first stage when none is named"
+    bot = as_bot(api)
+    version = moved["version"]
+    r = api.post(
+        f"/api/v2/tasks/{made['id']}/move", json={"to_pipeline": "dev", "version": version}, headers=headers(bot)
+    )
+    assert r.status_code == 409 and r.json()["error"] == "task_why", r.text
+    r = api.post("/api/v2/tasks/move", json={"ids": [made["id"]], "to_pipeline": "dev"}, headers=headers(bot))
+    assert r.status_code == 422 and r.json()["error"] == "task_why", r.text
+    back = post(
+        api, f"tasks/{made['id']}/move", {"to_pipeline": "dev", "why": "Picked up again", "version": version}, token=bot
+    )
+    assert back["pipeline"]["id"] == "dev"
+
+
+def test_many_move_in_one_write_and_what_cannot_move_is_listed_with_why(api):
+    boards(api)
+    mine = [idea(api, f"Idea {n}") for n in range(3)]
+    hidden = idea(api, "Ana's own idea", owner="ana", private=True)
+    busy = idea(api, "Being worked on")
+    running(api, busy["id"])
+    with api.app.state.store.read() as c:
+        seq = c.execute("SELECT MAX(seq) FROM changes").fetchone()[0]
+    ids = [t["id"] for t in (*mine, hidden, busy)]
+    out = post(api, "tasks/move", {"ids": ids, "to_pipeline": "Backlog", "to": "On ice"}, token="ben-test")
+    assert out["moved"] == [t["id"] for t in mine] and out["batch_id"]
+    # One the mover may not read is counted, never named.
+    assert [(s.get("id"), s["code"]) for s in out["skipped"]] == [
+        (None, "not_found"),
+        (busy["id"], "task_turn_running"),
+    ]
+    for t in mine:
+        assert get(api, "tasks/" + t["id"])["task"]["stage"]["id"] == "on-ice"
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT kind FROM changes WHERE topic='tasks' AND seq>?", (seq,)).fetchall()
+        events = c.execute(
+            "SELECT json_extract(data,'$.batch') FROM history_events WHERE subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (mine[0]["id"],),
+        ).fetchone()
+    assert [r[0] for r in rows if r[0] is not None][-1:] == ["bulk"] and len(rows) == 1, (
+        "one live change, not one a task"
+    )
+    assert events[0] == out["batch_id"]
+
+
+def test_every_open_task_of_a_stage_moves_by_naming_the_stage(api):
+    boards(api)
+    made = [idea(api, f"Idea {n}") for n in range(2)]
+    out = post(api, "tasks/move", {"from": {"pipeline": "Dev", "stage": "Ideas"}, "to_pipeline": "backlog"})
+    assert sorted(out["moved"]) == sorted(t["id"] for t in made) and out["skipped"] == []
+    r = api.post(
+        "/api/v2/tasks/move",
+        json={"from": {"pipeline": "dev", "stage": "ideas"}, "ids": [made[0]["id"]], "to_pipeline": "backlog"},
+        headers=headers(),
+    )
+    assert r.status_code == 422, "ids or from, not both"
+
+
+def test_a_stage_that_holds_tasks_is_removed_once_they_have_somewhere_to_go(api):
+    boards(api)
+    made = [idea(api, f"Idea {n}") for n in range(2)]
+    record = get(api, "pipelines/dev")["pipeline"]
+    kept = {**record, "stages": [s for s in record["stages"] if s["id"] != "ideas"]}
+    r = api.post("/api/v2/pipelines/dev", json=kept, headers=headers())
+    body = r.json()
+    assert r.status_code == 409 and body["error"]["code"] == "stage_has_tasks", r.text
+    assert body["error"]["stages"] == [{"id": "ideas", "name": "Ideas", "tasks": 2}]
+    assert body["error"]["move_to"] == {"pipeline": "dev", "stage": "build"}
+    r = api.post(
+        "/api/v2/pipelines/dev",
+        json={**kept, "move_tasks_to": {"pipeline": "dev", "stage": "ideas"}},
+        headers=headers(),
+    )
+    assert r.status_code == 409, "not to a stage that goes"
+    r = api.post("/api/v2/pipelines/dev", json={**kept, "move_tasks_to": {"stage": "build"}}, headers=headers())
+    assert r.status_code == 422, "move_tasks_to names a pipeline"
+    saved = post(api, "pipelines/dev", {**kept, "move_tasks_to": {"pipeline": "Backlog", "stage": "On ice"}})
+    assert [s["id"] for s in saved["pipeline"]["stages"]] == ["build"]
+    for t in made:
+        task = get(api, "tasks/" + t["id"])["task"]
+        assert (task["pipeline"]["id"], task["stage"]["id"]) == ("backlog", "on-ice")
+
+
+def test_a_pipeline_that_holds_tasks_retires_once_they_move_to_another(api):
+    boards(api)
+    made = [
+        idea(api, "Idea"),
+        post(api, "tasks", {"title": "Build it", "body": "x", "owner": "ben", "pipeline": "dev"}),
+    ]
+    version = get(api, "pipelines/dev")["pipeline"]["settings_version"]
+    r = api.post("/api/v2/pipelines/dev/retire", json={"settings_version": version}, headers=headers())
+    assert r.status_code == 409, "it holds open tasks"
+    r = api.post(
+        "/api/v2/pipelines/dev/retire",
+        json={"settings_version": version, "move_tasks_to": {"pipeline": "dev", "stage": "build"}},
+        headers=headers(),
+    )
+    assert r.status_code == 409, "not into itself"
+    out = post(
+        api,
+        "pipelines/dev/retire",
+        {"settings_version": version, "move_tasks_to": {"pipeline": "Backlog", "stage": "On ice"}},
+    )
+    assert out["pipeline"]["retired_at"]
+    for t in made:
+        assert get(api, "tasks/" + t["id"])["task"]["stage"]["id"] == "on-ice"
+
+
+def test_a_bot_moves_a_stage_of_tasks_without_versions_and_never_into_a_private_pipeline(api):
+    boards(api)
+    bot = as_bot(api)
+    made = [idea(api, f"Idea {n}", owner="ops", token=bot) for n in range(2)]
+    out = post(
+        api,
+        "tasks/move",
+        {"from": {"pipeline": "Dev", "stage": "Ideas"}, "to_pipeline": "Backlog", "why": "Old ideas"},
+        token=bot,
+    )
+    assert sorted(out["moved"]) == sorted(t["id"] for t in made) and out["skipped"] == []
+    post(
+        api,
+        "pipelines/vault",
+        {"name": "Vault", "private": True, "manager_id": "human:ana", "stages": [{"id": "kept", "name": "Kept"}]},
+    )
+    out = post(api, "tasks/move", {"ids": [made[0]["id"]], "to_pipeline": "vault", "why": "Secret"}, token=bot)
+    assert out["moved"] == [] and out["skipped"][0]["code"] == "task_needs_person"
+
+
+def test_a_move_to_a_place_that_is_missing_or_unnamed_is_refused_and_the_task_stays(api):
+    boards(api)
+    made = idea(api, "Stays put")
+    for body, status, error in (
+        ({}, 422, "bad_request"),  # neither to nor to_pipeline
+        ({"to_pipeline": "backlog", "let_see": ["human:cara"]}, 422, "bad_request"),  # letting see is a next move only
+        ({"to_pipeline": "nope"}, 409, "task_no_such_stage"),
+        ({"to_pipeline": "backlog", "to": "Nope"}, 409, "task_no_such_stage"),
+        ({"to_pipeline": "dev"}, 200, None),  # its own pipeline and first stage: nothing moves
+    ):
+        r = api.post(f"/api/v2/tasks/{made['id']}/move", json={"version": made["version"], **body}, headers=headers())
+        assert r.status_code == status, (body, r.text)
+        assert error is None or error_code(r) == error, r.text
+        task = get(api, "tasks/" + made["id"])["task"]
+        assert (task["pipeline"]["id"], task["stage"]["id"]) == ("dev", "ideas"), body
+
+
+def test_a_bulk_move_skips_what_it_cannot_name_refuses_a_stage_it_cannot_find_and_takes_at_most_the_cap(
+    api, monkeypatch
+):
+    boards(api)
+    made = [idea(api, f"Bulk {n}") for n in range(2)]
+    for body, status, error in (
+        ({"ids": ["nope"], "to_pipeline": "backlog"}, 200, None),  # named by nothing it can read: counted, not named
+        ({"from": {"pipeline": "Dev", "stage": "Nope"}, "to_pipeline": "backlog"}, 409, "task_no_such_stage"),
+        ({"from": {"pipeline": "Nope", "stage": "Ideas"}, "to_pipeline": "backlog"}, 409, "task_no_such_stage"),
+    ):
+        r = api.post("/api/v2/tasks/move", json=body, headers=headers())
+        assert r.status_code == status, (body, r.text)
+        assert error is None or error_code(r) == error, r.text
+        if status == 200:
+            assert r.json()["moved"] == [] and [s["code"] for s in r.json()["skipped"]] == ["not_found"]
+    monkeypatch.setattr("backend.task_moves_routes.MOVE_CAP", 1)
+    for named in ({"ids": [t["id"] for t in made]}, {"from": {"pipeline": "Dev", "stage": "Ideas"}}):
+        r = api.post("/api/v2/tasks/move", json={**named, "to_pipeline": "backlog"}, headers=headers())
+        assert r.status_code == 422 and error_code(r) == "too_many", (named, r.text)
+    assert {get(api, "tasks/" + t["id"])["task"]["pipeline"]["id"] for t in made} == {"dev"}
+
+
+def test_a_person_moves_a_task_into_a_private_pipeline_and_its_manager_reads_it(api):
+    boards(api)
+    post(
+        api,
+        "pipelines/vault",
+        {"name": "Vault", "private": True, "manager_id": "human:ana", "stages": [{"id": "kept", "name": "Kept"}]},
+    )
+    made = idea(api, "Into the vault", owner="ben")
+    moved = post(api, f"tasks/{made['id']}/move", {"to_pipeline": "vault"}, token="ana-test")
+    assert (moved["pipeline"]["id"], moved["stage"]["id"]) == ("vault", "kept")
+
+
+# ---------------------------------------------------------------- a stage's column, all at once (the board's ⋯)
+def changes_since(api, seq):
+    with api.app.state.store.read() as c:
+        return [r[0] for r in c.execute("SELECT kind FROM changes WHERE topic='tasks' AND seq>?", (seq,)).fetchall()]
+
+
+def last_seq(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()[0]
+
+
+def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_them(api):
+    boards(api)
+    # Wave 3a: MOVER_TEAMS retired; Owner/Admin (Ben) can move/close any task, while plain Member (Cara)
+    # only closes tasks she works/requested and skips Ana's.
+    mine = [idea(api, f"Cara's {n}", owner="cara", token="cara-test") for n in range(3)]
+    anas = idea(api, "Ana's", owner="ana")
+    seq = last_seq(api)
+    ids = [t["id"] for t in (*mine, anas)]
+    out = post(api, "tasks/move", {"ids": ids, "to": "closed"}, token="cara-test")
+    assert sorted(out["moved"]) == sorted(t["id"] for t in mine)
+    # Cara reads Ana's task but does not work it: it stays, and the answer says why.
+    assert [(s["id"], s["code"]) for s in out["skipped"]] == [(anas["id"], "identity")]
+    assert changes_since(api, seq) == ["bulk"], "one live change for the lot"
+    for t in mine:
+        task = get(api, "tasks/" + t["id"])["task"]
+        assert (task["status"], task["pipeline"]["id"]) == ("closed", "dev")
+    assert get(api, "tasks/" + anas["id"])["task"]["status"] == "open"
+    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "why": "Undone"}, token="cara-test")
+    assert sorted(back["moved"]) == sorted(out["moved"])
+    assert {get(api, "tasks/" + t["id"])["task"]["status"] for t in mine} == {"open"}
+
+
+def test_move_all_inside_the_pipeline_keeps_back_what_its_stage_still_needs(api):
+    boards(api)
+    made = [idea(api, f"Idea {n}") for n in range(2)]
+    out = post(api, "tasks/move", {"ids": [t["id"] for t in made], "to": "build"})
+    assert sorted(out["moved"]) == sorted(t["id"] for t in made)
+    # Build asks its owner to say done: Done is refused for each, and the result says why.
+    out = post(api, "tasks/move", {"from": {"pipeline": "Dev", "stage": "Build"}, "to": "done"})
+    assert out["moved"] == [] and {s["code"] for s in out["skipped"]} == {"task_not_met"}
+    assert {get(api, "tasks/" + t["id"])["task"]["stage"]["id"] for t in made} == {"build"}
+    r = api.post("/api/v2/tasks/move", json={"ids": [made[0]["id"]]}, headers=headers())
+    assert r.status_code == 422, "somewhere to go: to, or to_pipeline"
+
+
+def test_assign_all_gives_each_to_the_new_owner_and_skips_what_the_caller_cannot_work(api):
+    boards(api)
+    mine = [idea(api, f"Ben's {n}", token="ben-test") for n in range(2)]
+    hidden = idea(api, "Ana's own idea", owner="ana", private=True)
+    seq = last_seq(api)
+    ids = [t["id"] for t in (*mine, hidden)]
+    out = post(api, "tasks/owner", {"ids": ids, "owner": "human:cara"}, token="ben-test")
+    assert sorted(out["changed"]) == sorted(t["id"] for t in mine) and out["unchanged"] == 0
+    assert [(s.get("id"), s["code"]) for s in out["skipped"]] == [(None, "not_found")], "counted, never named"
+    assert changes_since(api, seq) == ["bulk"]
+    assert {get(api, "tasks/" + t["id"])["task"]["owner_id"] for t in mine} == {"human:cara"}
+    again = post(api, "tasks/owner", {"ids": [mine[0]["id"]], "owner": "human:cara"}, token="ben-test")
+    assert again["changed"] == [] and again["unchanged"] == 1
+
+
+def test_snooze_all_sets_each_aside_and_a_bad_date_changes_none(api):
+    boards(api)
+    made = [idea(api, f"Idea {n}") for n in range(2)]
+    ids = [t["id"] for t in made]
+    r = api.post("/api/v2/tasks/snooze", json={"ids": ids, "until": "2001-01-01"}, headers=headers())
+    assert r.status_code == 422, r.text
+    out = post(api, "tasks/snooze", {"ids": ids, "until": "2999-01-01"})
+    assert sorted(out["changed"]) == sorted(ids)
+    assert {(get(api, "tasks/" + i)["task"].get("snooze") or {}).get("until", "")[:4] for i in ids} == {"2999"}
+
+
+def test_a_bot_alone_reassigns_or_snoozes_one_task_at_a_time(api):
+    boards(api)
+    bot = as_bot(api)
+    made = idea(api, "The bot's", owner="ops", token=bot)
+    before = get(api, "tasks/" + made["id"])["task"]["owner_id"]
+    for route, body in (("tasks/owner", {"owner": "human:cara"}), ("tasks/snooze", {})):
+        r = api.post(f"/api/v2/{route}", json={"ids": [made["id"]], "why": "All of them", **body}, headers=headers(bot))
+        assert r.status_code == 403, (route, r.text)
+        task = get(api, "tasks/" + made["id"])["task"]
+        assert (task["owner_id"], task.get("snooze")) == (before, None), route
+
+
+ANA, BEN = X.ANA, "human:ben"
+SIGN = (
+    {
+        "name": "Sign",
+        "owner": "bot:builder",
+        "requirements": [
+            {"kind": "ok", "person": ANA, "line": "OK the lease"},
+            {"kind": "owner_done", "can_push_past": 0},
+        ],
+    },
+)
+WRITE = ({"name": "Write", "owner": ANA, "requirements": [{"kind": "ok", "person": ANA, "line": "OK the note"}]},)
+BY_HAND = ({"name": "Write", "owner": ANA, "by_hand": True},)
+
+
+@pytest.fixture
+def c(company):
+    """A company with builder and manager bots and the General pipeline, for the engine's own calls."""
+    with company.transaction() as conn:
+        for slug in ("builder", "manager"):
+            X.bot(conn, slug)
+        X.pipeline(conn, manager="bot:manager")
+        yield conn
+
+
+def _refused(rule):
+    return pytest.raises(H.Refused, match=rule)
+
+
+def _undo(c, task_id, by=ANA, version=None):
+    return E.move(c, task_id, E.REOPEN, by, seen_version=version, undo_close=True)
+
+
+def _done(c, stages=BY_HAND, by=ANA, why=None, pid="notes"):
+    """A task Ben asked for in a one-stage pipeline, made Done by `by`: (the task before, the task after)."""
+    X.pipeline(c, pid, pid.title(), stages, manager="bot:manager")
+    row = X.new_task(c, BEN, "Write the launch note", pid, assignee=ANA)
+    return row, E.move(c, row["id"], E.DONE, by, why, seen_version=row["version"])
+
+
+# ----------------------------------------------------------------------------- Move anyway
+def test_a_move_offers_push_only_when_every_unmet_requirement_may_be_pushed_past(c):
+    X.pipeline(c, "legal", "Legal", SIGN, manager="bot:manager")
+    row = X.new_task(c, ANA, "Sign the lease", "legal")
+    (ok, owner_done) = R.unmet(c, row)
+    assert R.can_push_past(ok.requirement) and not R.can_push_past(owner_done.requirement), "pushable comes first"
+    for by in (ANA, "bot:builder"):
+        with _refused("task_no_push_past") as refused:
+            E.move(c, row["id"], E.NEXT, by, seen_version=row["version"])
+        offered = " ".join(refused.value.extra.get("next") or ())
+        assert " next -m " not in offered, "no Move anyway is offered that would fail"
+    assert c.execute("SELECT count(*) FROM answers").fetchone()[0] == 0, "a refused move writes nothing"
+    assert E.task(c, row["id"])["version"] == row["version"]
+
+
+def test_a_bot_is_not_offered_a_push_past_a_people_only_ok(c):
+    people_only = (
+        {
+            "name": "Sign",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "ok", "person": ANA, "who_oks": "people_only"}],
+        },
+    )
+    X.pipeline(c, "legal", "Legal", people_only, manager="bot:manager")
+    row = X.new_task(c, ANA, "Sign the lease", "legal")
+    with _refused("task_not_met") as refused:
+        E.move(c, row["id"], E.NEXT, "bot:builder", seen_version=row["version"])
+    assert refused.value.extra["next"] and not any(" next -m " in line for line in refused.value.extra["next"])
+    assert E.move(c, row["id"], E.NEXT, ANA, "Signed on paper")["status"] == "done", "a person still may, with a reason"
+
+
+# ----------------------------------------------------------------------------- Undo of a Done
+def test_undoing_a_done_gives_back_the_same_visit_without_a_reason_and_wakes_nobody(c):
+    row, done = _done(c)
+    told = c.execute("SELECT id, body FROM messages WHERE wake_key=?", (f"{row['id']}:{done['visit']['id']}:told",))
+    told = told.fetchall()
+    woken = X.wakes(c, row["id"])
+    back = _undo(c, row["id"], version=done["version"])
+    assert (back["status"], back["stage"]["name"], back["visit"]["id"]) == ("open", "Write", row["visit"]["id"])
+    assert back["version"] == done["version"] + 1
+    assert X.wakes(c, row["id"]) == woken, "nobody is told the task is open again"
+    again = c.execute("SELECT id, body FROM messages WHERE wake_key=?", (f"{row['id']}:{done['visit']['id']}:told",))
+    assert told and again.fetchall() == told, "the Done: line Ben was told stays"
+    moved = E._last_move(c, row["id"])
+    assert moved["move"] == "reopen" and moved["undone_done"] == row["visit"]["id"]
+
+
+def test_undoing_a_pushed_past_done_asks_what_it_pushed_past_again(c):
+    row, done = _done(c, WRITE, why="Ana said yes in the hallway")
+    assert done["visit"]["entered_how"] == "pushed_past"
+    _undo(c, row["id"], version=done["version"])
+    (standing,) = R.standings(c, E.task(c, row["id"]))
+    assert not standing.met, "the push was the Done's: its Undo takes it back"
+
+
+def test_an_undo_of_a_done_at_an_old_version_without_one_or_by_someone_else_is_refused(c):
+    row, done = _done(c)
+    with _refused("task_changed"):
+        _undo(c, row["id"], version=done["version"] - 1)
+    with _refused("task_no_undo"):
+        _undo(c, row["id"])
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], by=BEN, version=done["version"])
+    assert E.task(c, row["id"])["status"] == "done", "a refused Undo changes nothing"
+
+
+def test_an_undo_of_a_done_past_its_window_is_refused_not_a_plain_reopen(c):
+    row, done = _done(c)
+    earlier = H.shift(done["visit"]["entered_at"], seconds=-E.UNDO_CLOSE_S - 1)
+    c.execute("UPDATE visits SET entered_at=? WHERE id=?", (earlier, done["visit"]["id"]))
+    c.execute("UPDATE visits SET left_at=? WHERE id=?", (earlier, row["visit"]["id"]))
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+    assert E.task(c, row["id"])["status"] == "done"
+
+
+def test_an_undo_of_a_done_that_woke_the_task_that_filed_it_is_refused(c):
+    X.pipeline(c, "notes", "Notes", WRITE, manager="bot:manager")
+    parent = X.new_task(c, ANA, "Launch", assignee="bot:builder")
+    sub = X.new_task(c, ANA, "Write the launch note", "notes", assignee=ANA, parent=parent["id"])
+    done = E.move(c, sub["id"], E.DONE, ANA, "Ana said yes", seen_version=sub["version"])
+    assert any(":filed:" in key for key, _ in X.wakes(c, parent["id"])), "the filing task's owner was told"
+    with _refused("task_no_undo"):
+        _undo(c, sub["id"], version=done["version"])
+
+
+# ----------------------------------------------------------------------------- what a Done reached
+def test_an_undo_of_a_done_a_webhook_heard_is_refused(c):
+    now = H.now()
+    c.execute(
+        "INSERT INTO webhooks(id,name,url,host,events,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        ("wh1", "Done feed", "https://hooks.acme.example/done", "hooks.acme.example", '["task.done"]', ANA, now, now),
+    )
+    row, done = _done(c)
+    assert c.execute("SELECT count(*) FROM webhook_sends WHERE subject=?", (row["id"],)).fetchone()[0]
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+
+
+def test_an_undo_of_a_done_a_retired_task_trigger_rule_acted_on_before_the_upgrade_is_refused(c):
+    """Task trigger rules no longer run, but a Done one fired on just before the upgrade keeps its receipt."""
+
+    def receipt(row, fired):
+        c.execute(
+            "INSERT INTO rule_task_runs(rule_id,task_id,event,revision,ran_at,fired) VALUES(?,?,?,?,?,?)",
+            ("rule_legacy", row["id"], "task.done", E._last_move(c, row["id"])["event"], H.now(), int(fired)),
+        )
+
+    row, done = _done(c)
+    receipt(row, fired=True)
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+    row, done = _done(c, pid="essays")
+    receipt(row, fired=False)  # judged, but its action never ran: nothing reached past the task
+    assert _undo(c, row["id"], version=done["version"])["status"] == "open"
+
+
+def test_an_undo_of_a_done_a_later_write_consumed_is_refused(c):
+    """The task that filed two waits for both: the second one's Done wakes it, and the first one's Undo is too late.
+    A task that waited on a Done until its release goes on later, from the release (task_depends._ship)."""
+    X.pipeline(c, "notes", "Notes", BY_HAND, manager="bot:manager")
+    parent = X.new_task(c, ANA, "Launch", assignee="bot:builder")
+    first, second = (X.new_task(c, ANA, t, "notes", assignee=ANA, parent=parent["id"]) for t in ("Note", "Post"))
+    done = E.move(c, first["id"], E.DONE, ANA, seen_version=first["version"])
+    E.move(c, second["id"], E.DONE, ANA, seen_version=second["version"])
+    with _refused("task_no_undo"):
+        _undo(c, first["id"], version=done["version"])
+    blocker = X.new_task(c, ANA, "Ship the importer", "notes", assignee=ANA)
+    waiting = X.new_task(c, ANA, "Announce the importer", "notes", assignee=ANA)
+    done = E.move(c, blocker["id"], E.DONE, ANA, seen_version=blocker["version"])
+    task_depends._off(c, [waiting["id"]], blocker["id"], E.SYSTEM, "its release runs in production")
+    with _refused("task_no_undo"):
+        _undo(c, blocker["id"], version=done["version"])
+
+
+def test_an_undo_of_a_done_at_the_version_of_a_later_edit_or_with_no_receipt_is_refused(c):
+    row, done = _done(c)
+    H.task_update(c, ANA, row["id"], note="Sent to the printer")
+    edited = E.task(c, row["id"])["version"]
+    assert edited > done["version"]
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=edited)
+    row, done = _done(c, pid="essays")
+    c.execute(
+        "UPDATE history_events SET data=json_remove(data,'$.receipt') WHERE id=?",
+        (E._last_move(c, row["id"])["event"],),
+    )
+    with _refused("task_no_undo"):
+        _undo(c, row["id"], version=done["version"])
+
+
+def test_an_undo_wakes_nobody_and_restores_its_holder_and_snooze(c):
+    X.pipeline(c, "notes", "Notes", BY_HAND, manager="bot:manager")
+    row = X.new_task(c, BEN, "Write the launch note", "notes", assignee=ANA)
+    row = E.reassign(c, row["id"], "bot:builder", ANA, "Builder drafts it", seen_version=row["version"])
+    until = H.shift(H.now(), days=2)
+    row = E.snooze(c, row["id"], ANA, "After the launch", until, seen_version=row["version"])
+    done = E.move(c, row["id"], E.DONE, ANA, seen_version=row["version"])
+    assert not done.get("snooze")
+    jobs = c.execute("SELECT count(*) FROM jobs").fetchone()[0]
+    back = _undo(c, row["id"], version=done["version"])
+    assert (back["owner_id"], back["assignee_id"]) == (row["owner_id"], row["assignee_id"]), "the same holder"
+    assert back["snooze"] and back["snooze"]["id"] == row["snooze"]["id"], "still set aside"
+    assert c.execute("SELECT count(*) FROM jobs").fetchone()[0] == jobs, "nobody is woken"
+
+
+def test_a_reasonless_undo_of_a_close_reopens_a_sub_task_that_cannot_get_its_visit_back(c):
+    made = X.pipeline(c, "eng", "Engineering", BY_HAND, manager="bot:manager")
+    c.execute("UPDATE stages SET on_enter=? WHERE id=?", (json.dumps({"act": "github.queue"}), made["stages"]["Write"]))
+    parent = X.new_task(c, ANA, "Launch", assignee=ANA)
+    sub = X.new_task(c, ANA, "Merge the importer", "eng", assignee=ANA, parent=parent["id"])
+    sub_visit = sub["visit"]["id"]
+    E.move(c, parent["id"], E.CLOSED, ANA, "Not this quarter")
+    back = _undo(c, parent["id"])
+    assert back["visit"]["id"] == parent["visit"]["id"]
+    again = E.task(c, sub["id"])
+    assert again["status"] == "open" and again["visit"]["id"] != sub_visit, "a plain reopen, with a reason given"
+
+
+def test_a_replayed_refusal_never_offers_a_bot_a_push_past_a_people_only_ok(c):
+    people_only = (
+        {
+            "name": "Sign",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "ok", "person": ANA, "who_oks": "people_only"}],
+        },
+    )
+    X.pipeline(c, "legal", "Legal", people_only, manager="bot:manager")
+    row = X.new_task(c, ANA, "Sign the lease", "legal")
+    pushed = f'tico task move {row["id"]} next -m "why" --version {row["version"]}'
+    again = {"task": row["id"], "then": ["push", "ask", "close"], "missing": True, "to": None}
+    kept = {"_refusal": {"again": again, "extra": {"next": [pushed]}}}
+    replayed = store_module.replayed_refusal(c, "bot:builder", kept)
+    offered = replayed["_refusal"]["extra"]["next"]
+    assert offered and not any(" next -m " in line for line in offered)
+    person = store_module.replayed_refusal(c, ANA, kept)["_refusal"]["extra"]
+    assert "next" not in person, "a person is told no commands, and none kept from before"
+
+
+# ----------------------------------------------------------------------------- the receipt
+def test_a_saved_move_answers_moved_and_its_version_and_a_held_one_does_not(ruled):  # noqa: F811 - fixture
+    api, _ = ruled
+    color_rule(api)
+    task = task_for_ops(api)
+    document = get(api, "openapi.json")
+    schema = document["paths"]["/api/v2/tasks/{tid}/move"]["post"]["responses"]["200"]["content"]["application/json"]
+    schema = schema["schema"]
+    shapes = [document["components"]["schemas"][o["$ref"].rsplit("/", 1)[1]] for o in _options(schema, document)]
+    assert len(shapes) == 3, "saved, unchanged or held"
+    undo = document["components"]["schemas"]["TaskMove"]["properties"]["undo"]
+    assert "task_no_undo" in undo["description"], "the Undo's rules are in the document"
+
+    def move(body, token="ops-test"):
+        r = api.post(f"/api/v2/tasks/{task['id']}/move", json=body, headers=headers(token))
+        assert r.status_code == 200, r.text
+        got = r.json()
+        matching = [shape for shape in shapes if conforms(got, shape, document) is None]
+        assert len(matching) == 1, (got.keys(), len(matching))
+        assert set(got) <= set(matching[0]["properties"]), "the answer's own fields are declared"
+        return got
+
+    held = move({"to": "done", "why": "Our favorite color is red, so done.", "version": task["version"]})
+    assert held["held"] and "moved" not in held and "version" not in held
+    assert sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"] == task["version"]
+    saved = move({"to": "done", "why": "Shipped.", "version": task["version"]})
+    (now,) = sql(api, "SELECT version, status FROM tasks WHERE id=?", (task["id"],))
+    assert (saved["moved"], saved["version"], saved["task"]["status"]) == (True, now["version"], "done")
+    assert now["version"] == task["version"] + 1
+    assert move({"to": "done", "version": now["version"]})["moved"] is False, "already there: nothing to undo"
+    undone = post(
+        api, f"tasks/{task['id']}/move", {"to": "reopen", "undo": True, "version": now["version"]}, "ops-test"
+    )
+    assert undone["status"] == "open", "the Done's own bot takes it back with the version its move answered"
+
+
+def _options(schema, document):
+    """The oneOf options of an answer, through the alias the route names."""
+    while "$ref" in schema:
+        schema = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+    return schema["oneOf"]
+
+
+STATUSES = ("open", "doing", "review", "waiting", "closed", "declined")  # the statuses of the old engine
+
+
+def test_a_database_from_before_pipelines_with_tasks_in_every_status_is_refused_and_keeps_them(tmp_path):
+    path = tmp_path / "legacy.db"
+    c = sqlite3.connect(path, isolation_level=None)
+    c.row_factory = sqlite3.Row
+    # The old engine's task table, as a Tico 0.5 file has it: no schema_migrations record of the floor.
+    c.execute("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, status TEXT, body TEXT, note TEXT)")
+    c.execute("PRAGMA user_version=13")
+    for status in STATUSES:
+        c.execute(
+            "INSERT INTO tasks(id,title,status,body,note) VALUES(?,?,?,?,?)",
+            (status, "Keep this task", status, "Keep these details", "Keep this note"),
+        )
+    before = [dict(row) for row in c.execute("SELECT * FROM tasks ORDER BY id")]
+    schema = c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+    with pytest.raises(MigrationError, match="does not carry tasks over"):
+        hubdb.migrate(c)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert [dict(row) for row in c.execute("SELECT * FROM tasks ORDER BY id")] == before
+    assert c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
+    c.close()

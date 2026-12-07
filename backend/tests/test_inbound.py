@@ -246,7 +246,8 @@ def test_company_members_share_non_consuming_reads_and_waits(api):
         assert '123456' not in listed.json()['messages'][0].keys()
         body = api.get('/api/v2/inbound/messages/ses:msg:ibx_b', headers=h).json()
         assert body['untrusted'] and '123456' in body['text']
-        assert api.get('/api/v2/inbound/messages/ses:msg:ibx_b/code', headers=h).json()['code'] == '123456'
+        code = api.get('/api/v2/inbound/messages/ses:msg:ibx_b/code', headers=h).json()
+        assert code == {'code': '123456', 'untrusted': True}
         waited = api.post(
             '/api/v2/inbound/wait', headers=h, json={'inbox_ids': ['ibx_a', 'ibx_b'], 'after': 0, 'timeout': 0}
         ).json()

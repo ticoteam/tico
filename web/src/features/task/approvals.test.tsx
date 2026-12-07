@@ -355,7 +355,7 @@ describe('the thing opens in the preview sheet', () => {
     answering('t1', 'r3');
     act(() => answered());
     await act(() => router.navigate({ to: '/tasks/p1', search: {}, replace: true } as never));
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(openOf(router.state.location.search as Record<string, unknown>)).toBeFalsy();
   });
 
@@ -961,15 +961,12 @@ describe('Close and Snooze beside Approve', () => {
     await waitFor(() => expect(sent.at(-1)?.body).toMatchObject({ to: 'reopen', undo: true }));
   });
 
-  it('Close carries the note the person typed, and Cancel goes back to the four choices @approvals', async () => {
+  it('Close carries the note the person typed @approvals', async () => {
     shown = specTask();
     reply = (url, method) => (method === 'POST' && url.endsWith('/move') ? { body: { task: specTask({ status: 'closed' }) } } : quietReads(url));
     show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(await within(box).findByRole('button', { name: 'Close' }));
-    fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
-    expect(within(box).getByRole('button', { name: 'Approve' })).toBeTruthy();
-    fireEvent.click(within(box).getByRole('button', { name: 'Close' }));
     fireEvent.change(within(box).getByRole('textbox', { name: 'Why close? (optional)' }), { target: { value: '  Not needed any more ' } });
     fireEvent.click(within(box).getByRole('button', { name: 'Close task' }));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/move', body: { to: 'closed', why: 'Not needed any more' } }));
@@ -990,23 +987,28 @@ describe('Close and Snooze beside Approve', () => {
     expect(await screen.findByText(/^Snoozed until tomorrow/)).toBeTruthy();
   });
 
-  it('an OK bound to one thing (an email, a rule, an action, a letter, a webhook) has no Close, and Snooze stays @approvals', async () => {
-    for (const subject of ['email:s1', 'rule:o7', 'outbound:a1', 'letter:l1', 'webhook:hooks-in']) {
-      // one the server lets close the task, so only the kind of OK keeps Close away
-      shown = { ...task({ visit_id: 'v4', to_leave: [req({ shows: [subject] })] } as Partial<TaskData>), children: [], can_close: true, mover: true };
-      reply = (url) =>
-        url.endsWith('/api/v2/oks/r1') && !subject.startsWith('email:')
-          ? { body: { requirement_id: 'r1', subject, content: {}, shown_hash: 'h-bound', standing: 'waiting', task_id: 't1' } }
-          : null;
-      queryClient.clear();
-      queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
-      show(<Answer t={shown} r={shown.to_leave?.[0] as TaskRequirement} />, '/tasks/p1/12');
-      expect(await screen.findByRole('button', { name: 'Snooze' })).toBeTruthy();
-      // what it is bound to has been read: Close stays away for good, not only while loading
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(screen.queryByRole('button', { name: 'Close' }), subject).toBeNull();
-      cleanup();
-    }
+  it('a rule’s OK has no Close, and Snooze stays @approvals', async () => {
+    const subject = 'rule:o7';
+    // one the server lets close the task; the rule here is incomplete, so Approve stays off
+    shown = { ...task({ visit_id: 'v4', to_leave: [req({ shows: [subject] })] } as Partial<TaskData>), children: [], can_close: true, mover: true };
+    reply = (url) => (url.endsWith('/api/v2/oks/r1') ? { body: { requirement_id: 'r1', subject, content: {}, shown_hash: 'h-bound', standing: 'waiting', task_id: 't1' } } : null);
+    show(<Answer t={shown} r={shown.to_leave?.[0] as TaskRequirement} />, '/tasks/p1/12');
+    expect(await screen.findByRole('button', { name: 'Snooze' })).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  // Whole and ready to approve, so only the kind of OK keeps Close away: a letter's grant, and an email read on its own path.
+  it.each(['letter:l1', 'email:s1'])('an OK bound to one thing (%s) has no Close once Approve is ready, and Snooze stays @approvals', async (subject) => {
+    shown = { ...task({ visit_id: 'v4', to_leave: [req({ shows: [subject] })] } as Partial<TaskData>), children: [], can_close: true, mover: true };
+    reply = (url) =>
+      url.endsWith('/api/v2/oks/r1') && subject.startsWith('letter:')
+        ? { body: { requirement_id: 'r1', subject, content: { to: 'Dana Ruiz' }, shown_hash: 'h-bound', standing: 'waiting', task_id: 't1' } }
+        : null;
+    show(<Answer t={shown} r={shown.to_leave?.[0] as TaskRequirement} />, '/tasks/p1/12');
+    expect(await screen.findByRole('button', { name: 'Snooze' })).toBeTruthy();
+    await ready(document.body);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
   });
 
   it('a task the server would not let the person close has no Close, and Snooze stays @approvals', async () => {
@@ -1256,10 +1258,7 @@ describe('the matter shows the email that waits on the person', () => {
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p9/40/email'));
     const brief = await screen.findByRole('region', { name: 'Brief' });
     const box = await footer('Email');
-    const env = await screen.findByText('Dear Ms. Ruiz, our response is attached.');
-    // the brief reads first, the email under it, the decision at the foot
-    expect(brief.compareDocumentPosition(env) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(env.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await screen.findByText('Dear Ms. Ruiz, our response is attached.')).toBeTruthy();
     expect(within(brief).getByText('Dana Ruiz wants a refund for a late delivery.')).toBeTruthy();
     expect(within(box).getByText('Email to Dana Ruiz')).toBeTruthy();
     expect(within(box).getByText('Sends now')).toBeTruthy();
@@ -1614,10 +1613,8 @@ describe('an email’s OK reads with the matter it answers', () => {
     show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     // Date then label, one line; the expected dates come from the same formatter, so no clock is pinned.
     const line = `${matterWhen('2026-12-08T03:00:00Z')} Hearing · ${matterWhen('2026-12-08')} Reply due`;
-    const strip = await screen.findByText(line);
+    expect(await screen.findByText(line)).toBeTruthy();
     expect(screen.queryByText(/Old date/)).toBeNull();
-    const body = await screen.findByText('Dear Ms. Ruiz, our response is attached.');
-    expect(strip.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

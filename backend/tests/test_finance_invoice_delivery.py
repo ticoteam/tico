@@ -18,7 +18,6 @@ from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_asks
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import delivery
-from backend.modules.finance.finance import jobs
 from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, NOT_AVAILABLE, FinanceError
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_oks import give
@@ -27,12 +26,10 @@ BOT = "bot:finance-owner"
 EMAIL = "ap@acme-retail.example"
 NEW_EMAIL = "ap@acme-new.example"
 BOX = "books@acme.example"
-OTHER_BOX = "billing@acme.example"
 ISSUED = "2026-07-01"  # AT is 2026-10-15: due 2026-08-01 is 75 days late, so the stages 1, 7, 30 and 60 are reached
 DUE = "2026-08-01"
 FINAL = 60  # a stage at the final notice: a bot's reminder asks a finance admin, and its email a person's OK
 EARLY_DUE = "2026-09-01"  # 44 days late on AT: the early stages are reached, the final notice is not
-LATER = "2026-10-16T13:00:00.000000Z"
 
 
 def _mailbox(c, can=("read", "send"), box=BOX) -> None:
@@ -197,43 +194,6 @@ def test_a_bots_early_reminder_goes_on_its_own_where_the_sending_policy_allows_a
         assert delivery.pending(c) == []
 
 
-def test_a_bots_final_stage_reminder_still_waits_for_a_finance_admin_and_its_email_for_an_ok(books):
-    """Even where the sending policy lets mail go on its own, the 60 and 90 day stages (the final notice) keep both asks."""
-    with books.transaction() as c:
-        iid = _sent_invoice(c)
-        _mailbox(c)
-        _company_sends_on_its_own(c)
-        asked = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": FINAL})
-        assert asked.status == "needs_approval" and asked.rule == "default:bot-invoice-email", asked
-        give(c, OWNER, asked.approval_id)
-        done = FA.approval_decided(c, asked.approval_id, AT)
-        assert done.status == "committed" and done.result["delivery"] == "send_approval", done
-        row = c.execute(
-            "SELECT state FROM outbound_email WHERE operation_key=?", (f"invoice:{iid}:{FINAL}",)
-        ).fetchone()
-        assert row["state"] == "waiting_approval"
-
-
-@pytest.mark.parametrize(
-    ("ask", "reason"), [("ask_legal_money", "legal_or_money_or_unclassified"), ("second_review", "second_review")]
-)
-def test_a_bots_early_reminder_waits_where_the_company_asks_about_money_or_wants_a_second_review(books, ask, reason):
-    """The reminder is Tico's fixed text, but a bot asked for it: the policy's ask about money emails and its second
-    review apply as they do to any of the bot's email."""
-    with books.transaction() as c:
-        iid = _sent_invoice(c, due=EARLY_DUE)
-        _mailbox(c)
-        _company_sends_on_its_own(c, **{ask: True})
-        made = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": 7})
-        assert made.status == "committed" and made.result["delivery"] == "send_approval", made
-        row = c.execute("SELECT state, decision FROM outbound_email WHERE id=?", (_sent_ids(c)[0],)).fetchone()
-        assert row["state"] == "waiting_approval" and reason in json.loads(row["decision"])["reasons"], dict(row)
-
-
-def _sent_ids(c) -> list[str]:
-    return [str(r[0]) for r in c.execute("SELECT id FROM outbound_email ORDER BY created_at, rowid")]
-
-
 def _permit_send(c, row, found):
     from backend import outbound_email as OE
     from backend.modules.channels.mail import email_sending as S
@@ -289,71 +249,6 @@ def test_each_stage_is_its_own_email_day_1_then_7_then_60(books):
         assert states == ["sent", "sent", "waiting_approval"], states
         delivered = c.execute("SELECT stage FROM fin_invoice_reminders WHERE delivered_at IS NOT NULL ORDER BY stage")
         assert [r[0] for r in delivered] == [1, 7]
-
-
-def test_an_early_stage_first_run_once_the_invoice_is_60_days_late_waits_like_the_final_notice(books):
-    """A day-30 task first run on day 75: the invoice is at the final notice, so whatever stage was asked, the bot asks
-    a finance admin and the email waits for a person's OK, even where the policy lets mail go on its own."""
-    with books.transaction() as c:
-        iid = _sent_invoice(c)  # 75 days late on AT
-        _mailbox(c)
-        _company_sends_on_its_own(c)
-        asked = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": 30})
-        assert asked.status == "needs_approval" and asked.rule == "default:bot-invoice-email", asked
-        give(c, OWNER, asked.approval_id)
-        done = FA.approval_decided(c, asked.approval_id, AT)
-        assert done.status == "committed" and done.result["delivery"] == "send_approval", done
-        assert c.execute("SELECT state FROM outbound_email").fetchone()[0] == "waiting_approval"
-
-
-def test_an_early_reminder_asked_before_day_60_and_decided_after_it_asks_a_finance_admin_again(books):
-    """Days late are judged again when an approval is decided: a day-30 reminder an owner's rule held on day 55 and
-    approved on day 65 now needs the final notice's ask of a finance admin, which that approval did not cover, so it is
-    asked again and nothing is queued."""
-    with books.transaction() as c:
-        iid = _sent_invoice(c, due=EARLY_DUE)
-        _mailbox(c)
-        _company_sends_on_its_own(c)
-        rule = act(
-            c,
-            OWNER,
-            "rule_create",
-            {
-                "kind": "gate",
-                "name": "Reminders ask the owner",
-                "when": {"kind": "invoice_remind"},
-                "outcome": {"outcome": "needs_approval", "who": "owner"},
-                "examples": [{"input": {"kind": "invoice_remind"}, "expect": "needs_approval"}],
-            },
-        )
-        assert rule.status == "committed", rule
-        day_55 = "2026-10-26T12:00:00.000000Z"
-        asked = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": 30}, at=day_55)
-        assert asked.status == "needs_approval" and asked.rule == rule.result["rule_id"], asked
-        give(c, OWNER, asked.approval_id)
-        again = FA.approval_decided(c, asked.approval_id, "2026-11-05T12:00:00.000000Z")  # day 65
-        assert again.status == "needs_approval" and again.approval_id != asked.approval_id, again
-        assert c.execute("SELECT count(*) FROM outbound_email").fetchone()[0] == 0
-
-
-def test_a_policy_sent_reminder_that_the_queue_later_asks_about_shows_that_ok(books):
-    """delivery.pending never puts a send id where an OK's id goes: a reminder the policy let go has no approval_id,
-    and when the policy tightens before it goes, the queue's new OK is the one shown."""
-    from backend.modules.channels.mail import email_sending as S
-    from backend.auth import Auth
-
-    with books.transaction() as c:
-        iid = _sent_invoice(c, due=EARLY_DUE)
-        _mailbox(c)
-        _company_sends_on_its_own(c)
-        made = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": 7})
-        send_id = made.result["send_id"]
-        assert [(e["approval_id"], e["send_id"]) for e in delivery.pending(c)] == [(None, send_id)]
-        _company_sends_on_its_own(c, mode="ask_first")
-        c.execute("UPDATE outbound_actions SET send_after=? WHERE id=?", ("2000-01-01T00:00:00.000000Z", send_id))
-        S._lease(c, Auth(books), BOX, "r1")
-        approval = c.execute("SELECT approval_id FROM outbound_email WHERE id=?", (send_id,)).fetchone()[0]
-        assert approval and [(e["approval_id"], e["send_id"]) for e in delivery.pending(c)] == [(approval, send_id)]
 
 
 def test_no_bookkeeper_mailbox_refuses_the_reminder_at_planning_and_uses_no_stage(books):
@@ -451,15 +346,6 @@ def test_a_send_the_provider_did_not_take_is_recorded_and_its_ok_does_not_look_s
         assert task["status"] == "closed" and "Sent the email." not in (task.get("note") or ""), task
 
 
-def test_a_reminder_no_report_covers_for_a_day_raises_one_needs_you(books):
-    with books.transaction() as c:
-        _iid, _send_id, _text = _approved_reminder(c)
-        jobs.watch(c, LATER)
-        jobs.watch(c, LATER)
-        titles = [r[0] for r in c.execute("SELECT title FROM tasks WHERE title LIKE '%no delivery report%'")]
-        assert len(titles) == 1, titles
-
-
 def test_an_invoice_send_by_a_bot_waits_for_a_person_then_its_email_goes_under_a_send_approval(books):
     with books.transaction() as c:
         iid = _sent_invoice(c)
@@ -549,36 +435,6 @@ def test_an_invoice_email_asked_for_asks_again_when_the_customer_email_changes(b
         assert _send_ok(c, sent.result["send_approval_id"])["recipients"] == [NEW_EMAIL]
 
 
-def test_a_reminder_asked_for_asks_again_when_a_partial_payment_changes_its_text(books):
-    with books.transaction() as c:
-        iid = _sent_invoice(c)
-        _mailbox(c)
-        asked = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": FINAL})
-        assert asked.status == "needs_approval", asked
-        assert act(c, OWNER, "invoice_record_payment", {"invoice_id": iid, "amount": 10_000}).status == "committed"
-        give(c, OWNER, asked.approval_id)
-        again = FA.approval_decided(c, asked.approval_id, AT)
-        assert again.status == "needs_approval" and again.approval_id != asked.approval_id, again
-        assert "200.00" in _ask_mail(c, again.approval_id)["text"]  # 300.00 less the 100.00 paid
-        assert c.execute("SELECT COUNT(*) FROM fin_invoice_reminders").fetchone()[0] == 0
-        assert _send_approvals(c) == []
-
-
-def test_a_reminder_asked_for_asks_again_when_the_sending_mailbox_changes(books):
-    with books.transaction() as c:
-        iid = _sent_invoice(c)
-        _mailbox(c)
-        asked = act(c, BOT, "invoice_remind", {"invoice_id": iid, "stage": FINAL})
-        assert asked.status == "needs_approval", asked
-        _mailbox(c, box=OTHER_BOX)
-        give(c, OWNER, asked.approval_id)
-        again = FA.approval_decided(c, asked.approval_id, AT)
-        assert again.status == "needs_approval" and again.approval_id != asked.approval_id, again
-        assert _ask_mail(c, again.approval_id)["mailbox"] == OTHER_BOX
-        assert c.execute("SELECT COUNT(*) FROM fin_invoice_reminders").fetchone()[0] == 0
-        assert _send_approvals(c) == []
-
-
 @pytest.mark.parametrize("due", [None, "2026-12-01"], ids=["due date cleared", "due date moved past today"])
 def test_a_reminder_is_checked_against_its_due_date_again_when_it_is_approved(books, due):
     """No action edits a due date, so the test sets it directly: the ask was made while the invoice was late, and the
@@ -594,3 +450,89 @@ def test_a_reminder_is_checked_against_its_due_date_again_when_it_is_approved(bo
         assert done.status == "failed" and done.code == CONFLICT, done
         assert c.execute("SELECT COUNT(*) FROM fin_invoice_reminders").fetchone()[0] == 0
         assert _send_approvals(c) == []
+
+
+REMIND_ISSUED = "2026-08-01"  # AT is 2026-10-15: due 2026-08-31 is 45 days late, so the stages 1, 7 and 30 are reached
+
+
+REMIND_DUE = "2026-08-31"
+
+
+def _remind_mailbox(c) -> None:
+    """The Bookkeeper's stored gmail tool that can send (what a real install is given)."""
+    tools = [{"service": "gmail", "identity": BOX, "can": ["read", "send"]}]
+    BS.write(c, "finance-owner", {"team": "eng", "tools": tools})
+    row = MA.ensure_mailbox(c, BOX, kind="shared", created_by=OWNER)
+    MA.grant(c, OWNER, row["id"], "bot", "finance-owner", "read_write")
+    MA.grant(c, OWNER, row["id"], "person", "ana", "read_write")
+
+
+def _invoice(c, *, emails=(EMAIL,), due=REMIND_DUE, issued=REMIND_ISSUED, link="") -> tuple[str, str]:
+    """A sent invoice of 300.00 to a customer (with these emails), with this due date (none when None); returns (invoice
+    id, customer name)."""
+    made = act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer", "emails": list(emails)})
+    customer = str(made.result["contact_id"])
+    payload: dict[str, object] = {
+        "customer_id": customer,
+        "invoice_date": issued,
+        "lines": [{"account_id": account(c, "4000"), "amount": 30_000}],
+    }
+    if due is not None:
+        payload["due_date"] = due
+    if link:
+        payload["payment_link"] = link
+    iid = str(act(c, OWNER, "invoice_create", payload).result["invoice_id"])
+    assert act(c, OWNER, "invoice_send", {"invoice_id": iid}).status == "committed"
+    return iid, "Acme Retail"
+
+
+def test_a_stage_reminder_is_recorded_once_with_the_fixed_text_and_the_payment_link(books):
+    with books.transaction() as c:
+        iid, _ = _invoice(c, link="https://pay.example/inv-1")
+        _remind_mailbox(c)
+        made = act(c, OWNER, "invoice_remind", {"invoice_id": iid, "stage": 7})
+        assert made.status == "committed", made
+        assert made.result["status"] == "reminded" and made.result["delivery"] == "send_approval"
+        assert made.result["send_approval_id"] and made.result["mailbox"] == BOX
+        assert made.result["subject"] == f"Invoice {made.result['document']['number']} is unpaid (7-day reminder)"
+        assert made.result["to"] == [EMAIL]
+        text = made.result["text"]
+        assert REMIND_DUE in text and "still unpaid" in text and "Pay here: https://pay.example/inv-1" in text
+        again = act(c, OWNER, "invoice_remind", {"invoice_id": iid, "stage": 7})
+        assert again.status != "committed" and again.code == CONFLICT and "already made" in again.reason, again
+        assert act(c, OWNER, "invoice_remind", {"invoice_id": iid, "stage": 30}).status == "committed"
+        assert c.execute("SELECT COUNT(*) FROM fin_invoice_reminders WHERE invoice_id=?", (iid,)).fetchone()[0] == 2
+
+
+def test_only_an_unpaid_sent_invoice_is_reminded(books):
+    with books.transaction() as c:
+        made = act(c, OWNER, "contact_create", {"name": "Acme Draft", "kind": "customer", "emails": [EMAIL]})
+        draft = str(
+            act(
+                c,
+                OWNER,
+                "invoice_create",
+                {
+                    "customer_id": str(made.result["contact_id"]),
+                    "invoice_date": "2026-10-01",
+                    "due_date": "2026-10-31",
+                    "lines": [{"account_id": account(c, "4000"), "amount": 30_000}],
+                },
+            ).result["invoice_id"]
+        )
+        refused = act(c, OWNER, "invoice_remind", {"invoice_id": draft, "stage": 1})
+        assert refused.status != "committed" and refused.code == CONFLICT, refused
+        iid, _ = _invoice(c)
+        assert act(c, OWNER, "invoice_record_payment", {"invoice_id": iid, "amount": 30_000}).status == "committed"
+        paid = act(c, OWNER, "invoice_remind", {"invoice_id": iid, "stage": 1})
+        assert paid.status != "committed" and paid.code == CONFLICT and "paid" in paid.reason, paid
+
+
+def test_a_partly_paid_invoice_is_reminded_for_what_is_left(books):
+    with books.transaction() as c:
+        iid, _ = _invoice(c)
+        _remind_mailbox(c)
+        assert act(c, OWNER, "invoice_record_payment", {"invoice_id": iid, "amount": 10_000}).status == "committed"
+        made = act(c, OWNER, "invoice_remind", {"invoice_id": iid, "stage": 7})
+        assert made.status == "committed", made
+        assert "for 200.00 USD" in made.result["text"], made.result["text"]

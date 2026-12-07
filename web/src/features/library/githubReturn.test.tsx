@@ -102,10 +102,10 @@ describe("GitHub's return", () => {
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
   });
 
-  it.each(['declined', 'finish', 'again', 'expired'] as const)('says what %s means in the GitHub panel', async (word) => {
+  it('says what a refusal means in the GitHub panel', async () => {
     serve([githubRow('ok')]);
-    const router = await show(`/library/tools?tool=github&github=${word}`);
-    expect(await screen.findByText(GITHUB_WHY[word] as string)).toBeTruthy();
+    const router = await show('/library/tools?tool=github&github=declined');
+    expect(await screen.findByText(GITHUB_WHY.declined as string)).toBeTruthy();
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
   });
 

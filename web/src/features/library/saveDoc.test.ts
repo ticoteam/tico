@@ -35,8 +35,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// two turns of the event loop: a save's queued send and its answer's handling both land
 const turns = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
 };
 const doc = (version: number, over: Partial<Doc> = {}): Doc =>
   ({ id: 'd1', title: 'Plan', body: 'Text', path: '', version, locked: false, archived: false, updated_at: '', updated_by_id: '', updated_by_name: '', ...over }) as Doc;
