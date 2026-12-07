@@ -39,9 +39,14 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
   if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
+  // Gone from Needs you while drawn here: answered, from here or elsewhere. Until the message links another OK, the card
+  // stays even once the chat pins it, so a refusal that brings it back still shows its reason here.
+  const [sent, setSent] = useState<string | null>(null);
+  const key = kept && `${kept.id}:${kept.ask.requirement}`;
+  if (key && !linked && sent !== key) setSent(key);
   // Only while the message still links that one task: a message that comes to link more drops it, and so does the
-  // chat pinning it after all (Tico's identity read late, its task read again).
-  const shown = ok ?? (kept && !pinned?.(kept) && linkedOk(text, [kept], location.origin));
+  // chat pinning it after all (Tico's identity read late, its task read again) unless an answer went from here.
+  const shown = ok ?? (kept && (sent === key || !pinned?.(kept)) && linkedOk(text, [kept], location.origin));
   return shown ? <OkHere ok={shown} live={!!ok} /> : null;
 }
 

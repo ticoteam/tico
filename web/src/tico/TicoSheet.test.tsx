@@ -22,8 +22,8 @@ import { TicoSheet } from './TicoSheet';
 /** The last show()'s query client. */
 let shown: QueryClient;
 
-async function show(tree: () => ReactNode, read = false, room: string | null = null, bot = 'assistant') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+/** `client`: the app's own cache, where a test needs what answers write there (they write to it, not to the sheet's). */
+async function show(tree: () => ReactNode, read = false, room: string | null = null, bot = 'assistant', client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })) {
   shown = client;
   // `read`: the power and the room come from the server (GET /api/v2/assistant/info), not the cache
   if (!read) {
@@ -256,8 +256,9 @@ describe("Tico's head", () => {
 
   /* A reply Tico queued for Ana, waiting on her OK: the send gate asks it as the person and `via` names the Assistant
      that wrote it (backend/task_calls.py). `said` is the chat's timeline (Main, room1, unless `threads` names others);
-     `held` answers a request with a promise the test settles, keyed by method and path; a path in `down` answers 503. */
-  function queuedReply({ said = [], threads, held = {}, down = new Set<string>() }: { said?: object[]; threads?: object[]; held?: Record<string, Promise<unknown>>; down?: Set<string> } = {}) {
+     `held` answers a request with a promise the test settles, keyed by method and path; a path in `down` answers 503,
+     one in `refuse` 403 with its body. */
+  function queuedReply({ said = [], threads, held = {}, down = new Set<string>(), refuse = {} }: { said?: object[]; threads?: object[]; held?: Record<string, Promise<unknown>>; down?: Set<string>; refuse?: Record<string, object> } = {}) {
     const sent: { url: string; body: unknown }[] = [];
     const reply = { requirement_id: 'rs', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s9'], asked_by: 'human:ana', via: 'bot:assistant' };
     const title = 'Send: Re: Invoice 42 → Dana Price <dana@customer.example>';
@@ -281,6 +282,8 @@ describe("Tico's head", () => {
       const method = init?.method ?? 'GET';
       if (method !== 'GET') sent.push({ url: path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       await held[`${method} ${path}`];
+      const no = refuse[path];
+      if (no) return new Response(JSON.stringify(no), { status: 403, headers: { 'Content-Type': 'application/json' } });
       if (down.has(path)) return new Response(JSON.stringify({ error: { code: 'unavailable', detail: 'try again' } }), { status: 503, headers: { 'Content-Type': 'application/json' } });
       const body = replies[path] ?? (path.endsWith('/timeline') ? { messages: said, next_cursor: null } : {});
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -395,6 +398,31 @@ describe("Tico's head", () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull());
     expect(words.isConnected).toBe(true);
     expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
+  it('keeps a refusal in the card under the message when the dock takes the OK while that answer was on its way', async () => {
+    let answer = () => {};
+    const onItsWay = new Promise<void>((done) => (answer = done));
+    const path = '/api/v2/tasks/t9/asks/rs/ok';
+    const sent = queuedReply({ said: linkingMessage(), held: { [`POST ${path}`]: onItsWay }, refuse: { [path]: { error: { code: 'not_allowed', detail: 'not_allowed' } } } });
+    // the app's cache: an answer takes its OK out of Needs you there, and puts it back there when refused
+    onTestFinished(() => queryClient.clear());
+    await show(() => <TicoSheet />, false, 'room1', '', queryClient);
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(sent.map((r) => r.url)).toContain(path));
+    // Tico becomes known while the answer is out: the dock may pin the OK once it is back in Needs you
+    act(() => {
+      shown.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    });
+    await act(async () => {
+      answer();
+      await onItsWay;
+    });
+    // refused: the OK waits again, pinned, and the card it was answered from says why
+    expect(await screen.findByText('You can’t do that on this task')).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Waiting approval' })).toBeTruthy();
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {
