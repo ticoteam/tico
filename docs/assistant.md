@@ -270,6 +270,12 @@ which opens that bot's limit for the period that holds it in Usage › Limits, u
 What waits on you is in the Inbox, not over the chat. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
 with any agent.
 
+On a wide screen the chat is one centred column, 680 px at most, and the box is as wide. Who may read the chat is a lock
+after its name; its words show when you point at it or focus it. Your own messages carry no "You" over them. A short,
+plain line the Assistant sends before you have written that day (a routine report such as "Routed six requests") is a
+quiet row with a green tick, and what follows its first ": " is faint. A past day that holds only such rows and done
+lines folds to one line, the day and "N updates", which opens in place; a day you wrote in, and today, stay open.
+
 ## Undo
 
 Say "undo" and the Assistant reverses the change it just made for you with the opposite call, as you: a task it
