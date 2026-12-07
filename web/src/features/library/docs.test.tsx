@@ -288,7 +288,7 @@ describe('a doc', () => {
     fireEvent.blur(await screen.findByRole('textbox', { name: 'Text' }));
     expect(writes(sent)).toHaveLength(1);
     // the held text is still there, for the person to take on purpose
-    fireEvent.click(await screen.findByRole('button', { name: 'Use my text' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use mine' }));
     expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' })).value).toBe('Grow fast.');
     expect(writes(sent)).toHaveLength(1);
   });

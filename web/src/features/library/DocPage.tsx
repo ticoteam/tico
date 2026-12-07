@@ -172,7 +172,7 @@ function TypeHere({ doc }: { doc: Doc }) {
           setHeld(null);
         }}
       >
-        Use my text
+        Use mine
       </Button>
       <Button variant="quiet" onClick={drop}>
         Drop it
