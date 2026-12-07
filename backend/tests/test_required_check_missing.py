@@ -41,11 +41,18 @@ def head_seen(c, minutes_ago):
     )
 
 
+def on_main(gh, draft=False):
+    """A PR whose base branch is main, as every PR webhook and read names it."""
+    head = gh.open_pr(REPO, 1, draft=draft)
+    gh.prs[(REPO, 1)]["base_ref"] = "main"
+    return head
+
+
 def test_a_head_where_only_coderabbit_ran_waits_for_the_required_check(c):
     engineering(c)
     task_id = new(c, 1)
     gh = FakeGitHub()
-    head = gh.open_pr(REPO, 1)
+    head = on_main(gh)
     gh.required[REPO] = ["checks"]
     gh.checks[(REPO, head)] = [dict(CODERABBIT)]
     seen(c, gh)
@@ -61,11 +68,69 @@ def test_a_head_where_only_coderabbit_ran_waits_for_the_required_check(c):
     assert E.task(c, task_id)["stage"]["name"] == "Merge"
 
 
+def test_a_ready_head_with_no_runs_waits_for_the_required_check(c):
+    """Review of PR 6228: the repo's first ready PR, its rules read, no check run at all. It read "none", and with no
+    other PR of the repo to say it runs checks, Checks pass was met ten minutes on as "No checks on this repo"."""
+    engineering(c)
+    task_id = new(c, 1)
+    gh = FakeGitHub()
+    on_main(gh)
+    gh.required[REPO] = ["checks"]
+    seen(c, gh)
+    assert line(c, task_id) == (R.WAITING, "github", "Waiting for the required check checks")
+    head_seen(c, 16)
+    assert line(c, task_id) == (R.NOT_MET, B, "Required check checks has not run on acme/app#1 after 15 minutes")
+    # A draft keeps its exception: CI that skips drafts runs nothing there.
+    gh.prs[(REPO, 1)]["draft"] = True
+    seen(c, gh)
+    head_seen(c, 16)
+    assert E.task(c, task_id)["stage"]["name"] == "Merge"
+
+
+def test_unread_rules_never_pass_and_are_the_owners_after_15_minutes(c):
+    """Review of PR 6228: a PR saved before its base branch's rules were read, or whose read GitHub refused, passed on
+    CodeRabbit alone. Until a read names the rules for its base, its head waits; a refusal is the owner's."""
+    engineering(c)
+    task_id = new(c, 1)
+    gh = FakeGitHub()
+    head = on_main(gh)
+    gh.required[REPO] = None
+    gh.checks[(REPO, head)] = [dict(CODERABBIT)]
+    seen(c, gh)
+    assert F.pr(c, REPO, 1)["checks_state"] == "pending"
+    assert line(c, task_id) == (R.WAITING, "github", "Reading the checks main requires")
+    head_seen(c, 16)
+    assert line(c, task_id) == (R.NOT_MET, B, "GitHub refused Tico a read of the checks main requires")
+    gh.required[REPO] = []
+    seen(c, gh)
+    assert F.pr(c, REPO, 1)["checks_state"] == "success"
+    assert E.task(c, task_id)["stage"]["name"] == "Merge"
+
+
+def test_a_retarget_reads_the_new_base_branchs_rules(c):
+    """Review of PR 6228: a retarget kept the old base's rules, so a CodeRabbit-only head read passed against a base
+    that requires `checks`. Rules belong to the base they were read for."""
+    engineering(c)
+    gh = FakeGitHub()
+    head = on_main(gh)
+    gh.checks[(REPO, head)] = [dict(CODERABBIT)]
+    seen(c, gh)
+    assert F.pr(c, REPO, 1)["checks_state"] == "success"
+    # The retarget webhook names the new base and no rules: unread for it.
+    F.save_and_settle(c, REPO, 1, {"base_ref": "release"}, F.version_now())
+    assert F.pr(c, REPO, 1)["checks_state"] == "pending" and F.required_for(F.pr(c, REPO, 1)) is None
+    gh.prs[(REPO, 1)]["base_ref"] = "release"
+    gh.required[REPO] = ["checks"]
+    seen(c, gh)
+    assert F.pr(c, REPO, 1)["checks_state"] == "pending"
+    assert F.missing_required(F.pr(c, REPO, 1)["checks"], F.required_for(F.pr(c, REPO, 1))) == ["checks"]
+
+
 def test_a_repo_that_requires_no_check_passes_as_before(c):
     engineering(c)
     task_id = new(c, 1)
     gh = FakeGitHub()
-    head = gh.open_pr(REPO, 1)
+    head = on_main(gh)
     gh.checks[(REPO, head)] = [dict(CODERABBIT)]
     seen(c, gh)
     assert F.pr(c, REPO, 1)["checks_state"] == "success"
@@ -79,6 +144,10 @@ def test_a_required_check_that_failed_is_not_missing():
     # A commit status of the required name counts as that check, as on GitHub.
     status = {"name": "checks", "app": "status", "state": "success"}
     assert F._checks_state([CODERABBIT, status], ["checks"]) == "success"
+    # The newest run of a required check decides: an older suite's pass does not hide a newer skip.
+    rerun = [CODERABBIT, CHECKS, {**CHECKS, "state": "skipped", "suite": 9, "id": 3}]
+    assert F._checks_state(rerun, ["checks"]) == "pending"
+    assert F._checks_state([CODERABBIT, {**CHECKS, "id": 3}, {**CHECKS, "state": "skipped"}], ["checks"]) == "success"
     # Tico's own gate never stands in for a required check.
     gate = {"name": "checks", "app": "example-app", "state": "success", "tico": True}
     assert F._checks_state([CODERABBIT, gate], ["checks"]) == "pending"
@@ -113,6 +182,8 @@ def test_the_app_reads_required_checks_from_rulesets_and_branch_protection():
             return "token", None
 
         def _call(self, method, path, headers=None, params=None):
+            if "/rules/branches/" in path and (params or {}).get("page", 1) > 1:
+                return answers.get("rules2", Answer([]))
             return answers["rules" if "/rules/branches/" in path else "branches"]
 
     G._required_read.clear()
@@ -121,6 +192,11 @@ def test_the_app_reads_required_checks_from_rulesets_and_branch_protection():
     G._required_read.clear()
     answers.update(branches=Answer(off), rules=Answer([]))
     assert AppGitHub(Service()).required_checks(REPO, "main") == []
+    # GitHub pages a branch's rules: the check rule can be on a later page.
+    G._required_read.clear()
+    answers.update(rules=Answer([{"type": "deletion"}] * 100), rules2=Answer(rules))
+    assert AppGitHub(Service()).required_checks(REPO, "main") == ["checks"]
+    answers.pop("rules2")
     G._required_read.clear()
     answers.update(rules=Answer({"message": "Not Found"}, 404))
     with pytest.raises(G.GitHubRefused):
@@ -129,11 +205,10 @@ def test_the_app_reads_required_checks_from_rulesets_and_branch_protection():
 
 
 def _engine_required(api, names):
-    """The engine's re-read of ticoteam/tico#412 saw its base branch require `names`."""
+    """The engine's re-read of ticoteam/tico#412 saw its base branch, main, require `names`."""
+    read = {"state": "open", "head_sha": "a" * 40, "base_ref": "main", "required_checks": names}
     with api.app.state.store.transaction() as c:
-        F.save_pr(
-            c, "ticoteam/tico", 412, {"state": "open", "head_sha": "a" * 40, "required_checks": names}, F.version_now()
-        )
+        F.save_and_settle(c, "ticoteam/tico", 412, read, F.version_now())
 
 
 def _coderabbit(api):
@@ -173,7 +248,11 @@ def test_only_coderabbit_finished_is_not_checks_passed(api):
     "Checks finished: passed" is sent; the required check passing later finishes the head."""
     _app(api)
     task = post(api, "tasks", {"owner": "cpo", "title": "Inbox rules", "body": "x", "links": [PR]})
-    hook(api, "pull_request", pr_event("opened", head={"sha": "a" * 40}, base={"ref": "main"}))
+    hook(
+        api,
+        "pull_request",
+        pr_event("opened", number=412, head={"sha": "a" * 40}, base={"ref": "main", "sha": "b" * 40}),
+    )
     _engine_required(api, ["checks"])
     _coderabbit(api)
     link = get(api, "tasks/" + task["id"] + "/links")["links"][0]
@@ -218,11 +297,49 @@ def test_only_coderabbit_finished_is_not_checks_passed(api):
     assert _burst(api, task["id"]) == [f"Checks finished on tico#412: passed {PR}/checks at {'a' * 12}"]
 
 
-def test_with_no_required_check_known_coderabbit_alone_still_finishes(api):
+def test_coderabbit_before_the_first_rules_read_waits_for_that_read(api):
+    """Review of PR 6228: the opened webhook saves a PR without its base branch's rules, and CodeRabbit can finish
+    before the first full read names them. The link waits for that read, which judges it again: a base that requires
+    nothing then passes, and says so once."""
     _app(api)
     task = post(api, "tasks", {"owner": "cpo", "title": "Inbox rules", "body": "x", "links": [PR]})
-    hook(api, "pull_request", pr_event("opened", head={"sha": "a" * 40}, base={"ref": "main"}))
+    hook(
+        api,
+        "pull_request",
+        pr_event("opened", number=412, head={"sha": "a" * 40}, base={"ref": "main", "sha": "b" * 40}),
+    )
     _coderabbit(api)
     link = get(api, "tasks/" + task["id"] + "/links")["links"][0]
-    assert link["checks"] == "passing"
+    assert link["checks"] == "pending" and _burst(api, task["id"]) == []
     assert json.loads(link["detail"])["checks"]["CodeRabbit"] == "passing"
+    with api.app.state.store.read() as c:
+        assert F.pr(c, "ticoteam/tico", 412)["due_at"]  # marked for the next pass's full read
+    _engine_required(api, [])
+    link = get(api, "tasks/" + task["id"] + "/links")["links"][0]
+    assert link["checks"] == "passing"
+    assert _burst(api, task["id"]) == [f"Checks finished on tico#412: passed {PR}/checks at {'a' * 12}"]
+
+
+def test_a_skipped_required_check_from_a_webhook_does_not_finish_the_head(api):
+    _app(api)
+    task = post(api, "tasks", {"owner": "cpo", "title": "Inbox rules", "body": "x", "links": [PR]})
+    hook(
+        api,
+        "pull_request",
+        pr_event("opened", number=412, head={"sha": "a" * 40}, base={"ref": "main", "sha": "b" * 40}),
+    )
+    _engine_required(api, ["checks"])
+    _coderabbit(api)
+    run = {
+        "name": "checks",
+        "status": "completed",
+        "conclusion": "skipped",
+        "head_sha": "a" * 40,
+        "app": {"slug": "github-actions"},
+        "check_suite": {"id": 8, "status": "completed"},
+        "pull_requests": [{"number": 412}],
+    }
+    hook(api, "check_run", {"repository": {"full_name": "ticoteam/tico"}, "check_run": run})
+    _suite(api, "github-actions", "completed", "skipped", id=8)
+    link = get(api, "tasks/" + task["id"] + "/links")["links"][0]
+    assert link["checks"] == "pending" and _burst(api, task["id"]) == []

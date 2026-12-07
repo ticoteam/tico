@@ -1215,15 +1215,43 @@ def _missing_required(checks, required):
 
 
 def _required(c, link):
-    """The check names a PR link's base branch requires, as the PR's last full read saved them
-    (item_sources.github `required_checks`, read by `AppGitHub.required_checks`); () when Tico has not read them."""
+    """The check names a PR link's base branch requires, as the PR's last full read saved them for the base it targets
+    now (item_sources.github `required_for`, read by `AppGitHub.required_checks`). None while they are unread (before
+    the PR's first full read, or after a retarget), so no head reads passing yet: the PR is marked for a full read on
+    the next pass, and that read judges the link again (`recheck_required`). () for a PR Tico keeps no copy of, and
+    when GitHub refused the read: the link is judged by its checks alone, and Checks pass holds the task."""
+    from . import item_metadata as IM
     from .item_sources import github as GS
 
     if not link.get("repo") or not link.get("number"):
         return ()
-    saved = GS.pr(c, str(link["repo"]), int(link["number"])) or {}
-    names = saved.get("required_checks")
-    return tuple(str(n) for n in names) if isinstance(names, list) else ()
+    saved = GS.pr(c, str(link["repo"]), int(link["number"]))
+    if not saved:
+        return ()
+    names = GS.required_for(saved)
+    if names is not None:
+        return tuple(names)
+    if GS.required_refused(saved):
+        return ()
+    IM.mark_due(c, GS.SOURCE, GS.PR, GS.pr_key(str(saved.get("repo") or link["repo"]), int(link["number"])))
+    return None
+
+
+def recheck_required(c, repo, number):
+    """Judge each open link of a PR again from its stored copy of the head's checks, once a full read changed the
+    rules its base branch has (`required_for`): a link held pending while they were unread passes now, with its
+    "Checks finished", and a link that read passing under rules that no longer hold waits. A copy that dropped a check
+    is left to its own fresh read (`refresh_pending_checks`)."""
+    for link in H._rows(
+        c.execute(
+            "SELECT id,detail FROM task_links WHERE kind='pr' AND state='open' AND lower(repo)=lower(?) AND number=?",
+            (repo, number),
+        )
+    ):
+        detail = H._json(link.get("detail"), {}) or {}
+        checks, head = detail.get("checks"), detail.get("head_sha")
+        if isinstance(checks, dict) and checks and head and not detail.get("checks_dropped"):
+            apply_checks(c, link["id"], head, dict(checks))
 
 
 def _overall(checks, suite_runs=None, required=()):
@@ -1232,9 +1260,12 @@ def _overall(checks, suite_runs=None, required=()):
     was cancelled with no newer run of its workflow after it (`_counted`), else passing. A head whose every check was
     skipped has not been checked (a draft pull request's run skips every job, and nothing on main requires a check), so
     it reads pending: an all-skipped head never reads green. So does a head missing a check its base branch requires
-    (`required`): PR 6218's PR checks workflow never started, CodeRabbit alone passed, and Tico said "passed"."""
+    (`required`), or whose rules are unread (`required` None): PR 6218's PR checks workflow never started, CodeRabbit
+    alone passed, and Tico said "passed"."""
     states = set(_counted(checks, suite_runs).values())
-    if not ({"failing", "approval", "pending", "cancelled"} & states) and _missing_required(checks, required):
+    if not ({"failing", "approval", "pending", "cancelled"} & states) and (
+        required is None or _missing_required(checks, required)
+    ):
         return "pending"
     return (
         "failing"
@@ -2902,7 +2933,8 @@ class AppGitHub:
         if meta["base_ref"]:
             try:
                 meta["required_checks"] = self.required_checks(repo, str(meta["base_ref"]))
-            except Exception:  # noqa: BLE001 - unread rules leave the saved ones; the PR's own read still counts
+            except Exception:  # noqa: BLE001 - None says the rules are unread; the PR's own read still counts
+                meta["required_checks"] = None
                 logging.getLogger("tico.github").warning(
                     "Reading the required checks of %s failed", repo, exc_info=True
                 )
@@ -2918,7 +2950,16 @@ class AppGitHub:
         if cached and cached[0] > time.monotonic():
             return list(cached[1])
         ref = quote(branch, safe="")
-        rules = self._get(repo, f"/rules/branches/{ref}", {"metadata": "read"}).json() or []
+        rules: list = []
+        for page in range(1, 11):  # GitHub pages a branch's rules, 30 by default: a later page can hold the check rule
+            found_rules = self._get(
+                repo, f"/rules/branches/{ref}", {"metadata": "read"}, {"per_page": 100, "page": page}
+            ).json()
+            if not isinstance(found_rules, list):
+                break
+            rules.extend(found_rules)
+            if len(found_rules) < 100:
+                break
         names = {
             str(check.get("context"))
             for rule in rules

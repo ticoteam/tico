@@ -371,7 +371,7 @@ def test_app_github_read_pr_names_the_base():
 
 def test_app_github_read_pr_names_the_checks_its_base_requires_and_keeps_going_without_them():
     """PR 6218: a head where the required `checks` never ran read as passed. The read of an open PR names what its
-    base branch requires; when GitHub refuses that read, the PR is still read and the saved names stand."""
+    base branch requires; when GitHub refuses that read, the PR is still read and says the rules are unread (None)."""
     found = {"state": "OPEN", "merged": False, "isDraft": False, "headRefOid": HEAD, "baseRefName": "main"}
     rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "checks"}]}}]
     G._required_read.clear()
@@ -385,7 +385,7 @@ def test_app_github_read_pr_names_the_checks_its_base_requires_and_keeps_going_w
     G._required_read.clear()
     refused = Service([(200, {"data": {"repository": {"pullRequest": found}}}), (403, {"message": "no"})])
     read = G.AppGitHub(refused).read_pr(REPO, 1)
-    assert read["head_sha"] == HEAD and "required_checks" not in read
+    assert read["head_sha"] == HEAD and read["required_checks"] is None
 
 
 # ----------------------------------------------------------------------------- the bounded re-read
