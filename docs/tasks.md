@@ -208,8 +208,8 @@ maximum horizon: a bot's snooze past either is refused, never shortened, and say
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 
-On a pipeline's board a snoozed task is grayed at the bottom of its stage, with the day it wakes (or "Snoozed"); its
-moon is its one button, Unsnooze.
+On a pipeline's board a stage's snoozed tasks fold at the bottom of its column as **Snoozed N**; opened, each is a
+quiet row with the day it wakes. On a phone a row swipes to Unsnooze.
 
 ### Product's Ideas
 
@@ -271,7 +271,7 @@ woken, a dependent went on, a webhook or automation heard it, a Jira close-out o
 reply queued, a stage that queues PRs). A close's Undo needs no why either: a task it closed with it that can't get its
 visit back is reopened with "Undid the close".
 
-Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
+Done and Closed tasks are a pipeline's Done and Closed columns (and its Archived view). Nothing closes by itself.
 
 A duplicate is closed by merging it into the task that stays ([Merge](#merge)):
 its details move there first, and it is closed with "Archiving this one as a duplicate of #N; its details were added
@@ -347,10 +347,19 @@ first, the deck's keys off while it shows); a narrowed view says so, with **Back
 
 **Tasks** (`/tasks`) opens the pipeline opened last, else General, else the first pipeline; All tasks only when you
 see no pipeline. The crumb switches lists: **All tasks** (`/tasks/all`: every open task you may read, grouped by pipeline in
-the pipelines' order, a page at a time), each pipeline, and **Roadmap**. A pipeline's pills are **All** (its stages,
-as the board or the list) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) ·
-**Done** · **Closed** (only while it has one), kept in the address (`?pill=snoozed|done|closed`, `?stage=<id>`) with
-the filters. A task opened from the Inbox has the Inbox (Needs you's rows, title only, in the same order) as the list
+the pipelines' order, a page at a time), each pipeline, and **Roadmap**. A pipeline's head is its name (the switcher),
+**Find**, **Filter** (its first choice **For you**: what waits on you), **+** and **⋯**; on a phone Find is an icon that
+brings the field up. There are no tabs: the columns are the board. A card is one line (title, face, date), its title
+wrapping only when long; its state is a mark, never words: the amber dot where it waits on you, the pause sign where it
+is paused or stopped, a ring on the owner's face while an agent works on it now. Queued shows nothing. Under a pointer
+a card shows **Snooze** (until tomorrow 8:00) and **Done**, each busy until the server answers; a touch screen swipes
+and long-presses instead. A column shows its first cards, then a quiet **N more**. An empty stage stays a thin column
+in lighter type. Each stage's snoozed tasks fold under its cards (**Snoozed N**). **Done** and **Closed** (Closed only
+while it holds one) are thin quiet columns at the far right, after a rule, each with its count; each opens like a
+stage. On a phone the stages stack as rows that open on tap, the open one showing its cards then its Snoozed, with
+Done and Closed last. The list view has the same order: stages, each with its Snoozed, then Done and Closed. Old
+addresses `?pill=snoozed|done|closed` and `?stage=<id>` open what they named (every stage's Snoozed, that column, that
+stage unfolded), then leave the address. A task opened from the Inbox has the Inbox (Needs you's rows, title only, in the same order) as the list
 beside it; once you approve and nothing else on it waits on you, the next task in that order opens, whatever its
 pipeline. One opened from a board, a search or a link stays open once answered.
 
