@@ -1680,7 +1680,7 @@ def cmd_uninstall(args):
     return 0
 
 
-def common(s, required_profile=False):
+def common(s):
     s.add_argument(
         "--harness", choices=HARNESSES, default="hermes", help="the agent this profile belongs to (default hermes)"
     )

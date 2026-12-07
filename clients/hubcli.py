@@ -1084,7 +1084,6 @@ def _parser(off):
     s.add_argument(
         "--delivery-batch", dest="delivery_batch_id", help="the delivery this post answers, when Tico named one"
     )
-    s.add_argument("--kind", help=argparse.SUPPRESS)  # retired daily/weekly: parsed so old playbooks run, never sent
     s.set_defaults(fn="update create")
     cli_spec.add(sub, assistant_commands.UPDATE_AFTER_CREATE, parents={("update",): upd})
     grok = sub.add_parser("grokbot", help="your Grok Bots in Tico (docs/external-agent-sync.md)").add_subparsers(
