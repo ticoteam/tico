@@ -10,9 +10,14 @@ from clients.tico import APIError, tool_mark
 from clients.commands._registry import INSTRUCTIONS, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version
 from clients.commands._requester import kind_of
 from clients.commands._access import MODULE_TOOLS, listing, module_of, offered_to
+from clients.commands._find import find_operations
+from clients.commands.admin import api_call
 
 
 BY_NAME = {t["name"]: t for t in TOOLS}
+_TOOL_FORM_KEYS = frozenset({"tool", "arguments"})
+_ROUTE_FORM_KEYS = frozenset({"method", "path", "body", "query", "on_behalf_of"})
+_NO_RECURSE = frozenset({"tico_call", "tico_find"})
 
 
 # What a task engine refusal carries beside its rule and detail (docs/dev/pipelines-v3-cutover.md, HTTP): what is
@@ -169,26 +174,36 @@ class Protocol:
         return frozenset(m for m in MODULE_TOOLS if isinstance(features, dict) and features.get(m) is False)
 
     def me(self):
-        """`GET /me`, read once; {} when it cannot be read."""
+        """`GET /me`, cached once read; {} when it cannot be read (retried next time)."""
         if self._me is None:
             try:
-                self._me = self.api.get("me") or {}
+                data = self.api.get("me")
             except Exception:
-                self._me = {}
+                return {}
+            if isinstance(data, dict) and data:
+                self._me = data
+            else:
+                return {}
         return self._me
 
     def kind(self):
-        """Who is calling: given by the server that binds this protocol, else read once from `GET /me`. None (offer
-        everything) when it cannot be told; the server still decides every call."""
+        """Who is calling: given by the server that binds this protocol, else read from `GET /me` until known.
+        None (offer everything) when it cannot be told; the server still decides every call."""
         if self._kind is None:
-            self._kind = kind_of(self.me()) or ""
+            resolved = kind_of(self.me())
+            if resolved:
+                self._kind = resolved
+            return resolved or None
         return self._kind or None
 
     def profile(self):
         """The tool list a bot's own turn is offered (`GET /me` `tool_profile`: `developer` for a code bot, `feature` for a Feature Owner), or None for
         the whole list. Only a bot has one."""
         if self._profile is None:
-            self._profile = str(self.me().get("tool_profile") or "") if self.kind() == "bot" else ""
+            kind = self.kind()
+            if kind is None:
+                return None
+            self._profile = str(self.me().get("tool_profile") or "") if kind == "bot" else ""
         return self._profile or None
 
     def handle(self, message):
@@ -225,6 +240,9 @@ class Protocol:
         name, args = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str):
             return self._error(rid, -32602, "name must be a string")
+        return self._call_tool(rid, name, args)
+
+    def _call_tool(self, rid, name, args):
         entry = BY_NAME.get(name)
         if entry and entry.get("local") and not self.local:
             return self._tool_error(
@@ -252,6 +270,15 @@ class Protocol:
             return self._tool_error(
                 rid, {"error": "forbidden", "detail": f"{name} is not available to you", "retryable": False}
             )
+        if kind is None and name in _NO_RECURSE:
+            return self._tool_error(
+                rid,
+                {
+                    "error": "unavailable",
+                    "detail": f"Could not verify caller identity for {name}; retry in a moment",
+                    "retryable": True,
+                },
+            )
         properties = entry["inputSchema"].get("properties", {})
         missing = [
             k
@@ -267,10 +294,87 @@ class Protocol:
         if error := argument_error(args, entry["inputSchema"]):
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
+        if name == "tico_call":
+            return self._call_generic(rid, entry, args)
+        if name == "tico_find":
+            return self._invoke(
+                rid,
+                name,
+                lambda api, a: find_operations(
+                    api, a, local=self.local, kind=kind, off=self.off(), api_error=self.api_error
+                ),
+                args,
+                None,
+                None,
+            )
+        return self._invoke(rid, name, entry["fn"], args, module, module_off)
+
+    def _call_generic(self, rid, entry, args):
+        """Dispatch `tico_call`: tool form reuses `_call_tool` verbatim; route form runs `api_call`."""
+        has_tool = bool(_TOOL_FORM_KEYS & args.keys())
+        has_route = bool(_ROUTE_FORM_KEYS & args.keys())
+        if has_tool and has_route:
+            return self._tool_error(
+                rid,
+                {
+                    "error": "usage",
+                    "detail": "Use either the tool form (tool, arguments) or the route form (method, path), not both",
+                    "retryable": False,
+                },
+            )
+        if not has_tool and not has_route:
+            return self._tool_error(
+                rid,
+                {
+                    "error": "usage",
+                    "detail": "Give either tool (with optional arguments) or method and path",
+                    "retryable": False,
+                },
+            )
+        properties = entry["inputSchema"].get("properties", {})
+        if has_tool:
+            target = str(args.get("tool") or "").strip()
+            if not target:
+                return self._tool_error(
+                    rid,
+                    {
+                        "error": "usage",
+                        "detail": f"tico_call needs {_described(['tool'], properties)}",
+                        "retryable": False,
+                    },
+                )
+            if target in _NO_RECURSE:
+                return self._tool_error(
+                    rid, {"error": "usage", "detail": f"tico_call cannot call {target}", "retryable": False}
+                )
+            target_args = args.get("arguments")
+            target_args = {} if target_args is None else target_args
+            target_entry = BY_NAME.get(target)
+            if (
+                args.get("operation_id") is not None
+                and target_entry is not None
+                and "operation_id" in target_entry["inputSchema"].get("properties", {})
+                and "operation_id" not in target_args
+            ):
+                target_args = {**target_args, "operation_id": args["operation_id"]}
+            return self._call_tool(rid, target, target_args)
+        missing = [k for k in ("method", "path") if not str(args.get(k) or "").strip()]
+        if missing:
+            return self._tool_error(
+                rid,
+                {
+                    "error": "usage",
+                    "detail": f"tico_call route form needs {_described(missing, properties)}",
+                    "retryable": False,
+                },
+            )
+        return self._invoke(rid, "tico_call", api_call, args, None, None)
+
+    def _invoke(self, rid, name, fn, args, module, module_off):
         mark = tool_mark(self.api, name, "local") if self.local else contextlib.nullcontext()
         try:
             with mark:
-                result = entry["fn"](self.api, args)
+                result = fn(self.api, args)
         except ValueError as exc:
             return self._tool_error(rid, {"error": "usage", "detail": str(exc), "retryable": False})
         except (self.api_error, APIError) as exc:  # a refusal the tool itself raises reads like the API's

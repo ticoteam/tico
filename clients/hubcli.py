@@ -1056,6 +1056,7 @@ def _parser(off):
     s.add_argument("file")
     s.set_defaults(fn="team icon")
     cli_spec.add(sub, admin_commands.TEAM_AFTER_ICON, parents={("team",): team})
+    cli_spec.add(sub, admin_commands.FIND)  # tico find: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.MENTION)  # tico mention: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.SEAT)  # tico seat: clients/commands/admin.py
     cli_spec.add(sub, org_commands.ORG)  # tico org: clients/commands/org.py

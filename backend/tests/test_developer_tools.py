@@ -90,5 +90,7 @@ def test_a_code_bots_own_turn_is_offered_the_developer_list_over_http(api):
 
 
 def test_a_developer_is_offered_the_automation_create_and_get_tools():
-    names = {t["name"] for t in hubtools.listing(True, "bot", hubtools.DEVELOPER)}
-    assert {"tico_automation_create", "tico_automation_get"} <= names
+    dev_names = {t["name"] for t in hubtools.listing(True, "bot", hubtools.DEVELOPER)}
+    feature_names = {t["name"] for t in hubtools.listing(True, "bot", hubtools.FEATURE)}
+    assert {"tico_automation_create", "tico_automation_get", "tico_find", "tico_call"} <= dev_names
+    assert {"tico_find", "tico_call"} <= feature_names

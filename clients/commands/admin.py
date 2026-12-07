@@ -2,7 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from clients.cli_spec import Arg, Command, Group
 from clients.tico import APIError
 
@@ -417,8 +417,20 @@ def org_order(api, args):
 
 
 def _api_path(path):
-    path = str(path or "").strip()
-    return path[len("/api/v2/") :] if path.startswith("/api/v2/") else path.lstrip("/")
+    raw = str(path or "").strip()
+    rel = raw[len("/api/v2/") :] if raw.startswith("/api/v2/") else raw.lstrip("/")
+    rel = rel.lstrip("/")
+    head = rel.split("?", 1)[0]
+    decoded = unquote(head)
+    if "\\" in head or "\\" in decoded:
+        raise ValueError("Path must stay inside /api/v2/")
+    segments = [seg for seg in head.split("/") if seg]
+    decoded_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") or unquote(seg) in (".", "..") for seg in (*segments, *decoded_segments)):
+        raise ValueError("Path must stay inside /api/v2/ (no . or .. segments)")
+    if decoded_segments and decoded_segments[0].lower() == "mcp":
+        raise ValueError("Cannot call /api/v2/mcp through the route form")
+    return rel
 
 
 @tool(
@@ -437,9 +449,53 @@ def _api_path(path):
     writes=True,
 )
 def api_call(api, args):
-    return _as_person(api, args.get("on_behalf_of")).call(
-        str(args["method"]).upper(), _api_path(args["path"]), args.get("body"), _key(args), args.get("query")
-    )
+    method = str(args["method"]).upper()
+    path = _api_path(args["path"])
+    body = args.get("body")
+    if body is None and method in ("POST", "PUT", "PATCH"):
+        body = {}
+    return _as_person(api, args.get("on_behalf_of")).call(method, path, body, _key(args), args.get("query"))
+
+
+@tool(
+    "tico_call",
+    "Run a Tico tool by name (`tool`, `arguments`) or a v2 route (`method`, `path`), with your own rights. "
+    "Agent Ops uses the requester's rights by default on a route. "
+    "Never put a secret in body; use Credentials or its chat card. Prefer a listed tool when one fits.",
+    {
+        "tool": _s("A Tico tool name, e.g. tico_task_snooze"),
+        "arguments": {"type": "object", "description": "Arguments for the tool"},
+        "method": _s("GET, POST, PUT, PATCH or DELETE", enum=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+        "path": _s("A v2 route: /api/v2/tasks or tasks"),
+        "body": {"type": "object", "description": "The JSON body for a write"},
+        "query": {"type": "object", "description": "Query parameters for a read"},
+        "on_behalf_of": ON_BEHALF_OF,
+    },
+    writes=True,
+)
+def generic_call(api, args):
+    return api_call(api, args)  # pragma: no cover - Protocol._call_tool handles tico_call with full gate context
+
+
+@tool(
+    "tico_find",
+    "Find any Tico tool or v2 route by what you want to do. Returns the best matching tools you can call "
+    "(with their input schemas) and matching v2 routes.",
+    {
+        "query": _s("What you want to do, e.g. snooze a task", maxLength=300),
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Maximum results (default 5, at most 20)",
+        },
+    },
+    required=("query",),
+)
+def find_tools(api, args):
+    from clients.commands._find import find_operations
+
+    return find_operations(api, args, resolve_context=True)
 
 
 SETTING_TARGET = {
@@ -815,6 +871,16 @@ GROUP = (
         "group access",
         "show or set who may see, read and write to a group",
         example="tico group access engineering --read everyone",
+    ),
+)
+# `tico find <query>`: discover Tico tools and v2 routes (tico_find).
+FIND = (
+    Command(
+        "find",
+        "find any Tico tool or v2 route by what you want to do",
+        args=(Arg("query", positional=True, nargs="+"),),
+        convert=lambda f: {**f, "query": " ".join(f["query"])} if isinstance(f.get("query"), list) else f,
+        example="tico find snooze a task",
     ),
 )
 # `tico mention <q>`: whom an @ list offers (tico_mention_search).

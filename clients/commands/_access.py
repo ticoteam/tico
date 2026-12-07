@@ -144,6 +144,8 @@ AUDIENCE = {
     "tico_bot_task_model": REQUESTER + ("bot", "agent"),
     # A bot asks for its own credential in the chat or task its turn is on (backend/credential_cards.py); Agent Ops for any.
     "tico_api": REQUESTER,
+    "tico_call": NOT_ASSISTANT,
+    "tico_find": NOT_ASSISTANT,
     "tico_credential_request": ("bot", "botops"),
     # The Tools page's owner bot proposes key grants in its own chat (backend/key_grants.py refuses any other caller); a
     # person grants on the card. Never the Assistant.
@@ -175,8 +177,8 @@ AUDIENCE = {
     **{name: REQUESTER + ("bot",) for name in ("tico_credential_grant", "tico_credential_revoke", "tico_tool_level")},
     "tico_credential_import": REQUESTER,
     "tico_credential_delete": REQUESTER + ("bot", "agent"),
-    # A bot registers, changes or removes its own bot.yaml tool entries; the Tools Owner any bot's (backend/bot_tools.py).
-    **{name: REQUESTER + ("bot",) for name in ("tico_tool_add", "tico_tool_update", "tico_tool_remove")},
+    # An agent registers, changes or removes its own bot.yaml tool entries; the Tools Owner any agent's (backend/bot_tools.py).
+    **{name: NOT_ASSISTANT for name in ("tico_tool_add", "tico_tool_update", "tico_tool_remove")},
     **{
         name: REQUESTER
         for name in (
@@ -208,12 +210,12 @@ AUDIENCE = {
     **{name: REQUESTER_READ for name in ("tico_credential_list", "tico_health_check")},
     "tico_computer_list": KINDS,
     "tico_health_metrics": REQUESTER,
+    "tico_doc_archive": NOT_ASSISTANT,
+    "tico_file_archive": NOT_ASSISTANT,
     **{
         name: REQUESTER
         for name in (
             "tico_bot_archive",
-            "tico_doc_archive",
-            "tico_file_archive",
             "tico_meeting_delete",
             "tico_meeting_granola_status",
             "tico_meeting_granola_sync",
@@ -247,8 +249,8 @@ AUDIENCE = {
     # and Agent Ops file as someone else, which the task route refuses here: they are not offered it.
     "tico_rules_make": PEOPLE + ("bot", "agent"),
     "tico_rules_withdraw": PEOPLE + BOTS,
-    # A bot does not unsnooze (docs/dev/pipelines-v3-cutover.md, Bot commands): a person brings a task back.
-    "tico_task_unsnooze": HUMANS_AND_ASSISTANT,
+    # An agent may unsnooze a task it owns or requested; customer waits stay person-only on the server.
+    "tico_task_unsnooze": HUMANS_AND_ASSISTANT + ("bot", "agent"),
     "tico_gateway_reconcile": PEOPLE,  # a person checks Gateway usage; an agent never clears its own wait
     "tico_run_restart": PEOPLE,
     "tico_assistant_read": PEOPLE,
@@ -599,6 +601,9 @@ DEVELOPER_TOOLS = frozenset(
         "tico_tool_mine",
         "tico_tool_mine_add",
         "tico_tool_mine_remove",
+        # Discovery and bridge to unlisted tools.
+        "tico_find",
+        "tico_call",
     }
 )
 

@@ -130,6 +130,15 @@ class InProcessApi:
         if raw is not None and body is not None:
             raise ValueError("Send either a JSON body or opaque bytes, not both")
         path = "/api/v2/" + path.replace("#", "%23")
+        resolved = httpx.URL(self.base_url).join(path).path
+        lower = resolved.lower()
+        if (
+            not resolved.startswith("/api/v2/")
+            or any(seg in (".", "..") for seg in resolved.split("/"))
+            or lower == "/api/v2/mcp"
+            or lower.startswith("/api/v2/mcp/")
+        ):
+            raise ValueError("Path must stay inside /api/v2/ and cannot call /api/v2/mcp")
         timeout = inbound_wait_timeout(method, path, body, INTERNAL_TIMEOUT_S, query=query)
         timeout = gmail_read_timeout(method, path, timeout)
         timeout = gateway_data_timeout(method, path, timeout)
