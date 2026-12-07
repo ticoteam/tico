@@ -520,6 +520,7 @@ def bot_browser_exit(api, args):
     },
     ("bot",),
     writes=True,
+    pack="code",
 )
 def bot_app_view(api, args):
     who = _as_person(api)

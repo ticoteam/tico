@@ -92,7 +92,6 @@ def tool_guide(api, args):
     },
     required=("slug",),
     writes=True,
-    pack='code',
 )
 def tool_guide_write(api, args):
     body = {k: args[k] for k in TEXT if args.get(k) is not None}
@@ -126,7 +125,6 @@ def tool_mine(api, args):
     {"slug": EXACT, "note": _s("What you use it for"), "bot": BOT},
     required=("slug",),
     writes=True,
-    pack='code',
 )
 def tool_mine_add(api, args):
     path = f"bots/{_q(_bot(api, args))}/tool-guides/{_q(args['slug'])}"
@@ -139,7 +137,6 @@ def tool_mine_add(api, args):
     {"slug": EXACT, "bot": BOT},
     required=("slug",),
     writes=True,
-    pack='code',
 )
 def tool_mine_remove(api, args):
     path = f"bots/{_q(_bot(api, args))}/tool-guides/{_q(args['slug'])}"

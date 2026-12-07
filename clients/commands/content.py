@@ -338,7 +338,6 @@ SIDEBAR_BUILTINS = ("updates", "tasks", "files", "tools")
     },
     required=("pin",),
     writes=True,
-    pack='code',
 )
 def pin_update(api, args):
     if args["pin"] in SIDEBAR_BUILTINS:

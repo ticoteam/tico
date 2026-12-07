@@ -129,9 +129,28 @@ def test_pack_definitions_and_caps():
     assert hubtools.BY_NAME["tico_api"]["pack"] == "unlisted"
     assert hubtools.BY_NAME["tico_find"]["pack"] == "core"
     assert hubtools.BY_NAME["tico_call"]["pack"] == "core"
+    # Everyday code-agent tools stay explicitly in the code pack.
+    code_tools = {t["name"] for t in hubtools.TOOLS if t["pack"] == "code"}
+    assert {
+        "tico_task_worktree_add",
+        "tico_task_worktree_attach",
+        "tico_task_queue",
+        "tico_task_release",
+        "tico_bot_app_view",
+    } <= code_tools
+    for dropped in (
+        "tico_tool_guide_write",
+        "tico_tool_mine_add",
+        "tico_tool_mine_remove",
+        "tico_pin_update",
+        "tico_tag_update",
+    ):
+        assert hubtools.BY_NAME[dropped]["pack"] == "unlisted", dropped
     # Local-only tools follow their pack like any other tool.
     assert hubtools.BY_NAME["tico_bot_app_shot"]["local"] is True
     assert hubtools.BY_NAME["tico_bot_app_shot"]["pack"] == "code"
+    assert hubtools.BY_NAME["tico_task_worktree_add"]["local"] is True
+    assert hubtools.BY_NAME["tico_task_worktree_attach"]["local"] is True
     assert hubtools.BY_NAME["tico_bot_copy"]["local"] is True
     assert hubtools.BY_NAME["tico_bot_copy"]["pack"] == "ops"
     assert hubtools.BY_NAME["tico_doc_fetch"]["local"] is True

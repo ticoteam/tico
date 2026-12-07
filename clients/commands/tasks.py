@@ -975,6 +975,7 @@ def _roles(api, args):
     {"id": TASK_ID, "version": VERSION, "on_behalf_of": ASKED},
     required=("id",),
     writes=True,
+    pack="code",
 )
 def task_queue(api, args):
     return _asked(api, args).post(f"tasks/{args['id']}/queue", {"version": _seen(args)}, key=_key(args))
@@ -994,6 +995,7 @@ def task_queue(api, args):
     },
     required=("id",),
     writes=True,
+    pack="code",
 )
 def task_release(api, args):
     body = {"version": _seen(args), **({"tag": args["tag"]} if args.get("tag") else {})}
