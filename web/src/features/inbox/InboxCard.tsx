@@ -26,7 +26,7 @@ function From({ item }: { item: InboxItem }) {
   if (!name) return null;
   const face = (
     <>
-      <Avatar kind={actor?.kind ?? 'person'} name={name} size={18} decorative />
+      <Avatar kind={actor?.kind ?? 'person'} name={name} size={22} decorative />
       <b>{name}</b>
     </>
   );
