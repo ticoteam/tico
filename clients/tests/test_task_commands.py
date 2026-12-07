@@ -627,7 +627,7 @@ def test_the_old_engines_tools_are_gone_and_a_call_by_one_is_an_unknown_tool():
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}}
         )
         assert reply["error"]["message"] == f"Unknown tool: {name}", name
-    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_task_unsnooze"])
+    assert {"bot", "agent"} <= set(hubtools.offered_to(hubtools.BY_NAME["tico_task_unsnooze"]))
 
 
 def test_task_show_text_names_people_and_bots_and_a_filed_task_by_its_title():

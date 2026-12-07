@@ -9,7 +9,7 @@ from clients.tico import APIError, tool_mark
 
 from clients.commands._registry import INSTRUCTIONS, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version
 from clients.commands._requester import kind_of
-from clients.commands._access import MODULE_TOOLS, listing, may_call_route, module_of, offered_to
+from clients.commands._access import MODULE_TOOLS, listing, module_of, offered_to
 from clients.commands._find import find_operations
 from clients.commands.admin import api_call
 
@@ -276,7 +276,7 @@ class Protocol:
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
         if name == "tico_call":
-            return self._call_generic(rid, entry, args, kind)
+            return self._call_generic(rid, entry, args)
         if name == "tico_find":
             return self._invoke(
                 rid,
@@ -290,8 +290,8 @@ class Protocol:
             )
         return self._invoke(rid, name, entry["fn"], args, module, module_off)
 
-    def _call_generic(self, rid, entry, args, kind):
-        """Dispatch `tico_call`: tool form reuses `_call_tool` verbatim; route form is restricted to REQUESTER."""
+    def _call_generic(self, rid, entry, args):
+        """Dispatch `tico_call`: tool form reuses `_call_tool` verbatim; route form runs `api_call`."""
         has_tool = bool(_TOOL_FORM_KEYS & args.keys())
         has_route = bool(_ROUTE_FORM_KEYS & args.keys())
         if has_tool and has_route:
@@ -339,15 +339,6 @@ class Protocol:
             ):
                 target_args = {**target_args, "operation_id": args["operation_id"]}
             return self._call_tool(rid, target, target_args)
-        if not may_call_route(kind):
-            return self._tool_error(
-                rid,
-                {
-                    "error": "forbidden",
-                    "detail": "Calling a v2 route directly is only available to people and Agent Ops; use the tool form instead",
-                    "retryable": False,
-                },
-            )
         missing = [k for k in ("method", "path") if not str(args.get(k) or "").strip()]
         if missing:
             return self._tool_error(

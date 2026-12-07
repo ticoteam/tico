@@ -85,8 +85,8 @@ def test_tico_call_tool_form_matches_direct_gate_refusals():
         # (kind, local, off, tool_name, arguments)
         ("bot", False, frozenset(), "tico_no_such_tool_ever", {}),
         ("bot", False, frozenset(), "tico_inbox_show", {}),
-        ("bot", False, frozenset(), "tico_task_unsnooze", {"id": "t1"}),
-        ("bot", False, frozenset(), "tico_doc_archive", {"ref": "d1"}),
+        ("bot", False, frozenset(), "tico_file_archive", {"id": "f1"}),
+        ("bot", False, frozenset(), "tico_bot_create", {"slug": "x", "name": "X"}),
         ("owner", False, frozenset(), "tico_update_create", {"body": "hi"}),
         ("owner", False, frozenset({"finance"}), "tico_finance_report", {}),
         ("bot", False, frozenset(), "tico_doc_fetch", {"url": "https://acme.example"}),
@@ -147,9 +147,9 @@ def test_tico_call_runs_unlisted_tool_and_forwards_operation_id():
     assert any(c[0] == "POST" and c[3] == "op-42" for c in api.calls)
 
 
-def test_tico_call_route_form_allows_requester_and_refuses_agents():
-    # People and Agent Ops keep the route form (including on_behalf_of for Agent Ops).
-    for kind in ("owner", "admin", "member", "botops"):
+def test_tico_call_route_form_allows_people_and_agents():
+    # Everyone offered tico_call (people, Agent Ops, regular agents, external agents) can use the route form.
+    for kind in ("owner", "admin", "member", "botops", "bot", "agent"):
         api = FakeApi(me={"kind": kind})
         protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind=kind, off=frozenset())
         args = {"method": "GET", "path": "/api/v2/tasks", "query": {"limit": 5}}
@@ -161,14 +161,11 @@ def test_tico_call_route_form_allows_requester_and_refuses_agents():
         assert out["method"] == "GET" and out["path"] == "tasks" and out["query"] == {"limit": 5}
         assert out["delegate"] == ("t1" if kind == "botops" else False)
 
-    # Regular agents, external agents, and callers whose kind cannot be read are refused the route form.
-    for kind in ("bot", "agent", None):
-        api = FakeApi(me={"kind": kind} if kind else {})
-        protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind=kind, off=frozenset())
-        reply = _rpc_call(protocol, "tico_call", {"method": "GET", "path": "me"})
-        assert reply["result"]["isError"] is True, kind
-        assert reply["result"]["structuredContent"]["error"] == "forbidden"
-        assert [c for c in api.calls if c[1] != "me"] == []
+
+def test_agent_allowed_server_routes_are_offered_to_agents():
+    for name in ("tico_task_unsnooze", "tico_doc_archive", "tico_tool_add", "tico_tool_update", "tico_tool_remove"):
+        offered = set(hubtools.offered_to(hubtools.BY_NAME[name]))
+        assert {"bot", "agent"} <= offered, name
 
 
 def test_assistant_and_counsel_are_refused_both_tools():
@@ -229,15 +226,16 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
         "owner" in hubtools.offered_to(hubtools.BY_NAME[t["name"]]) for t in r6["result"]["structuredContent"]["tools"]
     )
 
-    # 2. Bot never sees uncallable tools, never sees routes, and never reads openapi.json.
+    # 2. Bot never sees uncallable tools, and sees matching v2 routes.
     bot_api = FakeApi(me={"kind": "bot"}, openapi=openapi)
     bot = hubtools.Protocol(bot_api, api_error=APIError, local=False, kind="bot", off=frozenset())
-    rb1 = _rpc_call(bot, "tico_find", {"query": "inbox show unsnooze archive doc", "limit": 20})
+    rb1 = _rpc_call(bot, "tico_find", {"query": "inbox show archive file", "limit": 20})
     bot_out = rb1["result"]["structuredContent"]
-    assert bot_out["routes"] == []
-    assert bot_api.openapi_reads == 0
     assert all("bot" in hubtools.offered_to(hubtools.BY_NAME[t["name"]]) for t in bot_out["tools"])
-    assert not {"tico_inbox_show", "tico_task_unsnooze", "tico_doc_archive"} & {t["name"] for t in bot_out["tools"]}
+    assert not {"tico_inbox_show", "tico_file_archive"} & {t["name"] for t in bot_out["tools"]}
+    rb2 = _rpc_call(bot, "tico_find", {"query": "undo answer", "limit": 5})
+    assert any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in rb2["result"]["structuredContent"]["routes"])
+    assert bot_api.openapi_reads == 1
 
     # Limit bounds are enforced by schema validation.
     over = _rpc_call(bot, "tico_find", {"query": "task", "limit": 21})
@@ -312,16 +310,16 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     err, ops_tool = call(api, "tico_call", {"tool": "tico_whoami"}, token=botops_token)
     assert not err and ops_tool["actor"] == "bot:botops"
 
-    # Bot and external agent: tool form works; route form is refused; find returns no routes.
+    # Bot and external agent: both tool form and route form work; uncallable tools are still refused.
     for tok, expected_prefix in ((bot_token, "bot:ops"), (agent_token, "bot:")):
-        err, bf = call(api, "tico_find", {"query": "snooze a task", "limit": 5}, token=tok)
-        assert not err and bf["tools"][0]["name"] == "tico_task_snooze" and bf["routes"] == []
+        err, bf = call(api, "tico_find", {"query": "undo answer", "limit": 5}, token=tok)
+        assert not err and any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in bf["routes"])
         err, bw = call(api, "tico_call", {"tool": "tico_whoami"}, token=tok)
         assert not err and bw["actor"].startswith(expected_prefix)
         err, br = call(api, "tico_call", {"method": "GET", "path": "me"}, token=tok)
-        assert err and br["error"] == "forbidden"
-        err, bu = call(api, "tico_call", {"tool": "tico_task_unsnooze", "arguments": {"id": "t1"}}, token=tok)
-        assert err and bu["error"] == "forbidden"
+        assert not err and br["actor"].startswith(expected_prefix)
+        err, bi = call(api, "tico_call", {"tool": "tico_inbox_show"}, token=tok)
+        assert err and bi["error"] == "forbidden"
 
     # Rules Owner (counsel): neither tool is listed, and both are refused.
     counsel_on(api)

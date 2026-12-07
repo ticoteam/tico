@@ -4,7 +4,7 @@ import re
 import threading
 from clients.tico import APIError
 
-from clients.commands._access import MODULE_TOOLS, UNLISTED, may_call_route, module_of, offered_to
+from clients.commands._access import MODULE_TOOLS, UNLISTED, module_of, offered_to
 from clients.commands._registry import TOOLS
 from clients.commands._requester import kind_of
 
@@ -219,7 +219,7 @@ def find_operations(api, args, *, local=True, kind=None, off=None, api_error=API
                 )
             )
 
-    if may_call_route(kind):
+    if kind is not None:
         for op in _openapi_operations(api, api_error):
             if off and any(tag in off for tag in op["tags"]):
                 continue
