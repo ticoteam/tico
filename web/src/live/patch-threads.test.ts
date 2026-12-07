@@ -45,6 +45,19 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     expect(queryClient.getQueryData(keys.threads.view('a'))).toBe(view);
   });
 
+  it("read the Inbox's count again when Catch up moves, and never its cards", () => {
+    const moved = (kind: string) => {
+      resetPatchState();
+      queryClient.setQueryData(['inbox', 'count'], { count: 2 });
+      queryClient.setQueryData(['inbox', 'list', 'all', 'open'], { pages: [], pageParams: [] });
+      dispatch('threads', [{ thread_id: 'a', root_id: 'a', kind }]);
+      const marked = (key: readonly unknown[]) => !!queryClient.getQueryState(key)?.isInvalidated;
+      return [marked(['inbox', 'count']), marked(['inbox', 'list', 'all', 'open'])];
+    };
+    for (const kind of ['activity', 'read', 'archived', 'attention']) expect(moved(kind), kind).toEqual([true, false]);
+    for (const kind of ['renamed', 'counters', 'reactions', 'bot_status']) expect(moved(kind), kind).toEqual([false, false]);
+  });
+
   it('leave them alone for what no row holds: reactions, routing, the agents at work, a call', () => {
     for (const kind of ['reactions', 'routed', 'bot_status', 'call.ring']) expect(stale({ kind }), kind).toEqual([false, false, false]);
   });

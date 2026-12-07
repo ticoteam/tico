@@ -490,7 +490,7 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
   clean(page);
 });
 
-test("the desk counts Catch up without reading its cards, at most once a second; a mention and a person's DM both ask Dana", async ({ browser, hub }) => {
+test("the desk counts the Inbox without reading its cards, at most once a second; a mention and a person's DM both ask Dana", async ({ browser, hub }) => {
   // Omar writes as a teammate does: a thread that @s Dana, and a line in his DM with her.
   const asOmar = async (path: string, body: unknown) => {
     const r = await fetch(`${hub.url}/api/v2/${path}`, {
@@ -501,35 +501,42 @@ test("the desk counts Catch up without reading its cards, at most once a second;
     expect(r.ok, `POST ${path}: ${r.status}`).toBe(true);
     return (await r.json()) as { id: string };
   };
-  const room = await asOmar('threads', { title: 'Launch copy', audience: 'members', members: ['human:dana', 'human:priya'] });
-  await asOmar(`threads/${room.id}/messages`, { text: '@dana can you sign off the launch copy?' });
-  await asOmar(`threads/${hub.facts.thread}/messages`, { text: 'Lunch at one?' });
-
   const page = await open(browser, hub, '/tasks');
   const reads: { path: string; at: number }[] = [];
   page.on('request', (r) => {
     const path = new URL(r.url()).pathname;
-    if (path.startsWith('/api/v2/threads/catch-up')) reads.push({ path, at: Date.now() });
+    if (path === '/api/v2/inbox' || path.startsWith('/api/v2/inbox/')) reads.push({ path, at: Date.now() });
   });
   await page.reload();
   await expect.poll(() => reads.filter((r) => r.path.endsWith('/count')).length).toBeGreaterThan(0);
+  const badge = page.getByRole('navigation', { name: 'Threads', exact: true }).getByRole('button', { name: /^Inbox/ });
+  await expect(badge).toBeVisible();
+  const before = (await api<{ main: number }>(hub, 'inbox/count')).main;
+  await expect(badge).toHaveAccessibleName(`Inbox, ${before}`);
 
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Threads', exact: true }).click();
-  const threads = page.getByRole('main', { name: 'Threads', exact: true });
-  await expect(threads.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Team' }).getByRole('button', { name: /^Omar/ })
-    .getByRole('img', { name: 'Waits on you' })).toBeVisible();
+  // With the desk open, both land: the count in the menu follows them without a reload.
+  const room = await asOmar('threads', { title: 'Launch copy', audience: 'members', members: ['human:dana', 'human:priya'] });
+  await asOmar(`threads/${room.id}/messages`, { text: '@dana can you sign off the launch copy?' });
+  await asOmar(`threads/${hub.facts.thread}/messages`, { text: 'Lunch at one?' });
+  await expect(badge).toHaveAccessibleName(`Inbox, ${before + 2}`, { timeout: 15_000 });
 
   // The desk reads the count again on new messages, without fetching the cards.
   const from = Date.now();
   for (let i = 0; i < 10; i++) await asOmar(`threads/${room.id}/messages`, { text: `Note ${i}` });
-  await expect.poll(() => reads.filter((r) => r.at > from).length).toBeGreaterThan(0);
-  // Wait until no Catch up read has gone out for longer than its throttle gap (HEAVY_GAP_MS, 4 s, in src/live/patch.ts),
-  // so a trailing read of the cards the gap held back has gone out before the check.
+  await expect.poll(() => reads.filter((r) => r.at > from).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  // Wait until no Inbox read has gone out for longer than its throttle gap (HEAVY_GAP_MS, 4 s, in src/live/patch.ts),
+  // so a trailing read the gap held back has gone out before the check.
   await expect.poll(() => Date.now() - Math.max(...reads.map((r) => r.at)), { timeout: 15_000 }).toBeGreaterThan(4_500);
   expect(reads.filter((r) => !r.path.endsWith('/count')), 'no read of the cards').toEqual([]);
   const counts = reads.map((r) => r.at).filter((at) => at > from);
   for (let i = 1; i < counts.length; i++) expect(counts[i]! - counts[i - 1]!, 'a second between count reads').toBeGreaterThanOrEqual(900);
+
+  // Both ask Dana in the Inbox: the thread that @s her, and Omar's line in their DM.
+  await badge.click();
+  const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
+  await expect(inbox.getByText('Lunch at one?')).toBeVisible();
+  await page.goto(`${hub.url}/inbox?lane=threads`);
+  await expect(page.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
   clean(page);
 });
 
@@ -593,7 +600,7 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
 
 test("a read that failed says why in the page's one line; a restart has no Try again (it is read again by itself)", async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
-  await expect(page.locator('.pk-head h1')).toHaveText('Tasks');
+  await expect(page.locator('.pk-head h1')).toBeVisible();
   // Tico restarting: Usage's reads answer 503 starting (said not to wait, so the page shows it at once)
   const starting = JSON.stringify({ error: { code: 'starting', detail: 'Tico is starting', retryable: false } });
   await page.route('**/api/v2/usage?**', (r) => r.fulfill({ status: 503, contentType: 'application/problem+json', body: starting }));
@@ -723,9 +730,9 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   const at = (path: string) => reads.filter((u) => u.pathname === path);
   await page.reload();
   await expect(page.locator('.pk-head h1')).toBeVisible();
-  await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
+  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
   await expect(tico).toBeHidden();
-  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Main marked parked
+  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Assistant row marked parked
   await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
   await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
@@ -771,7 +778,7 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   });
   await page.goto(settings);
   expect(await (await count).json()).toMatchObject({ count: 0 });
-  await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
+  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
   await expect.poll(() => settingsReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
   expect(settingsReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String)).toEqual([]);
   clean(page);

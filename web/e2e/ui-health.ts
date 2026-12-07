@@ -83,7 +83,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
         // Resize with a task modal open (1000 -> 1300 px) must not leave active shell panes locked inert after close.
         await page.goto(`${hub.url}/tasks`);
         // the seeded company always has tasks waiting: the check never skips
-        const firstTask = page.locator('a.row.task').first();
+        const firstTask = page.locator('.tk-item a.card').first();
         await expect(firstTask).toBeVisible();
         {
           await page.setViewportSize({ width: 1000, height: 900 });
