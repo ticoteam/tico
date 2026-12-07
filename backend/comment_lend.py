@@ -70,6 +70,38 @@ def why_not(c: Any, who: Any, task_id: str, ref: str) -> str:
     return ""
 
 
+def open_under(c: Any, task_id: str) -> int:
+    """How many open tasks sit directly under `task_id`: a close would close them too (task_engine._close_under)."""
+    return int(
+        c.execute(
+            "SELECT count(*) FROM links l JOIN tasks t ON t.id=l.to_task_id WHERE l.from_task_id=? AND t.status='open'",
+            (task_id,),
+        ).fetchone()[0]
+    )
+
+
+def recheck(c: Any, who: Any, task_id: str, closes: bool = False) -> None:
+    """Inside the write: the comment still lends `who` (the person, lent through a bot) its rights on `task_id`. A comment
+    deleted, edited away or another task's since the request was lent refuses the write; so does a close that would carry
+    the comment past its own task to the tasks under it. Nothing to check for anyone not lent by a comment."""
+    if getattr(who, "via", None) != VIA:
+        return
+    bot = replace(who, actor=who.task_actor, role="bot", via=None)
+    msg = started_by(c, bot)
+    why = why_not(c, bot, task_id, "turn")
+    if not why and (not msg or msg["sender_id"] != who.actor):
+        why = "Only a run a person's comment on this task started acts for them"
+    if why:
+        raise Problem("on_behalf_of", why, 403)
+    if closes and (n := open_under(c, task_id)):
+        raise Problem(
+            "on_behalf_of",
+            f"This task has {n} open sub-task{'s' if n > 1 else ''} that closing it would close too, and a comment "
+            "lends rights on its own task only: ask the person to close it themselves",
+            403,
+        )
+
+
 def lend(c: Any, auth: Any, who: Any, task_id: str, ref: str) -> Any:
     """The person whose comment started this run, acting through `who` on `task_id`, with their live rights; the write
     records who made it for whom and the comment it came from. Refused (403 on_behalf_of) when the comment lends nothing."""

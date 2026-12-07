@@ -29,6 +29,17 @@ describe('a task’s history in Comments (R3)', () => {
     ]);
   });
 
+  it('names the person whose comment a bot closed or finished a task for', () => {
+    const out = lines([
+      ev('c1', 'move', 9, { from_kind: 'work', to_kind: 'closed', actor: 'human:chris', via: 'comment' }),
+      ev('c2', 'move', 10, { from_kind: 'work', to_kind: 'done', actor: 'human:me', via: 'comment' }),
+    ]);
+    expect(out.map((l) => [l.who, l.text, l.via])).toEqual([
+      ['Chris', 'Closed', 'their comment'],
+      ['you', 'Done', 'your comment'],
+    ]);
+  });
+
   it('folds an answered approval to who gave it and what, "You" for the person', () => {
     const out = lines([ev('a1', 'answer', 9, { new: 'ok', actor: 'human:me' }), ev('a2', 'answer', 10, { new: 'no', actor: 'human:chris', via: 'report_manager' })]);
     expect(out.map((l) => [l.who, l.text, l.via])).toEqual([

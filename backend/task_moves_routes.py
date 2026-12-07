@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 
+from . import comment_lend
 from . import api_routing
 from . import approval_asks
 from . import models as M
@@ -204,6 +205,8 @@ def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any,
         who = _acting(m, c, caller, body)
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
         auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        # A person's comment lent through a bot: checked again under the write's lock (backend/comment_lend.py).
+        comment_lend.recheck(c, who, task_id, closes=str(getattr(body, "to", "") or "").strip().lower() == "closed")
         more: Any = call(c, who, task_id) or {}
         return _answer(m, c, who, task_id, **more)
 

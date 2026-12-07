@@ -135,3 +135,60 @@ def test_agent_ops_closes_for_a_commenter_who_is_not_the_requester(api, agent_op
     assert _task(api, task["id"])["status"] == "closed"
     actor, detail = _close_event(api, task["id"])
     assert (actor, detail["via"], detail["delegation"]["by"]) == ("human:ben", "comment", "bot:botops")
+
+
+def test_a_comment_lends_no_sharing_of_the_task(api, agent_ops):
+    """Who may see a task changes only on the person's own tap, never through a bot their comment lent rights to."""
+    task, attempt = _commented(api, agent_ops, text="let Ben see this")
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "next", "let_see": ["ben"], "why": "Cara asked"})
+    assert tried.status_code == 403, tried.text
+    assert tried.json()["error"]["code"] == "confirm_required"
+
+
+def test_a_comment_deleted_before_the_write_lends_nothing(api, agent_ops, monkeypatch):
+    """The lend is checked again inside the write: a comment taken back after the request was lent stops it."""
+    from backend import comment_lend
+
+    task, attempt = _commented(api, agent_ops)
+    lend = comment_lend.lend
+
+    def lend_then_delete(c, auth, who, task_id, ref):
+        acting = lend(c, auth, who, task_id, ref)
+        with api.app.state.store.transaction() as w:
+            w.execute(
+                "UPDATE messages SET deleted_at=? WHERE id=(SELECT j.message_id FROM attempts a JOIN jobs j "
+                "ON j.id=a.job_id WHERE a.id=?)",
+                (H.now(), who.attempt_id),
+            )
+        return acting
+
+    monkeypatch.setattr(comment_lend, "lend", lend_then_delete)
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "x"})
+    assert tried.status_code == 403, tried.text
+    assert _task(api, task["id"])["status"] == "open"
+
+
+def test_a_comment_never_closes_the_tasks_under_its_task(api, agent_ops):
+    """Closing a task closes what is open under it: a comment lends rights on its own task only, so that close is refused."""
+    task, attempt = _commented(api, agent_ops)
+    child = post(
+        api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": task["id"]}, "cara-test"
+    )
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "x"})
+    assert tried.status_code == 403, tried.text
+    assert "sub-task" in tried.json()["error"]["detail"]
+    assert _task(api, task["id"])["status"] == "open" and _task(api, child["id"])["status"] == "open"
+
+
+def test_agent_ops_cites_the_requesters_comment_it_acted_on(api, agent_ops):
+    """The requester's own comment on their Agent Ops task goes through the same scoped lend: the write cites the comment."""
+    task = post(api, "tasks", {"owner": "botops", "title": "Tidy bot notes", "body": "Docs only."}, "cara-test")
+    finish(api, agent_ops, claim(api, agent_ops, "botops"))
+    post(api, f"tasks/{task['id']}/comments", {"text": "close this", "to": "bot:botops"}, token="cara-test")
+    attempt = claim(api, agent_ops, "botops")
+    closed = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "Cara asked to close it"})
+    assert closed.status_code == 200, closed.text
+    actor, detail = _close_event(api, task["id"])
+    assert (actor, detail["via"]) == ("human:cara", "comment")
+    with api.app.state.store.read() as c:
+        assert H.message(c, detail["delegation"]["cited"])["body"] == "close this"

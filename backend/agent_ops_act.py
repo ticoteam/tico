@@ -1433,10 +1433,27 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             H.DELEGATION_ORIGIN.reset(origin_token)
         return acting
 
+    def commented_turn(request, who):
+        """Whether this is a call a comment lends (a task-state route) on the very task whose person's comment started
+        the run."""
+        named = comment_lend.task_ref(request.method, normalize(request.url.path) or request.url.path)
+        if not named or not who.attempt_id:
+            return False
+        with store.read() as c:
+            try:
+                return not comment_lend.why_not(c, who, auth.resolve_task(c, who, named), "turn")
+            except Problem:
+                return False
+
     def act_for_requester(request, ref):
         """Apply the requester's identity before the route checks its normal permissions."""
         who = request.state.identity
-        commented = lent_by_comment(request, who, ref) if who.actor != "bot:" + AGENT_OPS else None
+        commented = None
+        if who.actor != "bot:" + AGENT_OPS:
+            commented = lent_by_comment(request, who, ref)
+        elif ref in ("turn", "default") and commented_turn(request, who):
+            # Agent Ops on the task a person's own comment started its run on: the same scoped lend, citing the comment.
+            commented = lent_by_comment(request, who, "turn")
         if commented is not None:
             return None, commented  # the route checks the change with the commenter's own rights
         if who.actor != "bot:" + AGENT_OPS:
