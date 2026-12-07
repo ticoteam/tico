@@ -245,6 +245,9 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
             or not _waiting(conn, ask["visit_id"], ask["requirement_id"])
         ):
             continue
+        target = message.get("in_reply_to")
+        if target and target != ask["message_id"] and _is_ask(conn, str(task_id), str(target)):
+            continue  # a reply to an earlier ask answers the work as it was then, never the work now
         # A named approver who still has it alone answers by a reply; once it fell to someone else, anyone who
         # could answer the OK may (task_calls.task_answer checks them).
         named = requirement.get("person_id")
@@ -260,6 +263,13 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
             (str(message["id"]), ask["id"], str(task_id), actor, now, now),
         )
         return
+
+
+def _is_ask(conn: "sqlite3.Connection", task_id: str, message_id: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM approval_asks WHERE task_id=? AND message_id=?", (task_id, message_id)).fetchone()
+        is not None
+    )
 
 
 def _task_of(message: Row) -> str | None:

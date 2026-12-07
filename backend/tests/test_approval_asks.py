@@ -72,6 +72,14 @@ def _asks(store, task_id):
         ]
 
 
+def _newest_ask(store, task_id):
+    with store.read() as c:
+        return c.execute(
+            "SELECT message_id FROM approval_asks WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()[0]
+
+
 def _say(store, by, task_id, text, reply_to=None):
     with store.transaction() as c:
         return H.task_comment(c, by, task_id, text, in_reply_to=reply_to)["id"]
@@ -256,6 +264,10 @@ def test_a_reply_to_an_earlier_round_never_answers_the_work_sent_back_and_done_a
         TC.task_answer(c, BEN, task_id, rid, "no", "The totals are off")
         TC.task_done(c, OWNER, task_id, "Fixed the totals", seen_version=E.task(c, task_id)["version"])
     assert len(_asks(store, task_id)) == 2, "asked again for the work done again"
+    newest = _newest_ask(store, task_id)
+    first_ask = next(m for _p, m in _asks(store, task_id) if m != newest)
+    _say(store, BEN, task_id, "Approved", reply_to=first_ask)
+    assert [v for _b, v in _owed(store, task_id)] == ["pending"], "a reply to the earlier ask is never judged"
     _judge(store, monkeypatch, APPROVE)
     with store.read() as c:
         assert c.execute("SELECT verdict FROM approval_replies WHERE message_id=?", (earlier,)).fetchone()[0] == "moot"

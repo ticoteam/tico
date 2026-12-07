@@ -401,6 +401,10 @@ export async function undoApproval(messageId: string): Promise<void> {
   queryClient.setQueriesData<Timeline>(timelines, (d) =>
     d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
   );
+  // a chat whose first read was still under way read the reply before Undo: it is read again
+  void queryClient.invalidateQueries({
+    predicate: (q) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && q.state.data === undefined && q.state.fetchStatus === 'fetching',
+  });
   void queryClient.invalidateQueries({ queryKey: ['flow'] });
   if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
 }
