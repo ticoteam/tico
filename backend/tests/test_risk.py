@@ -406,43 +406,6 @@ def test_a_matter_holds_several_key_dates_each_on_the_calendar_until_done(api):
         assert c.execute("SELECT count(*) FROM matter_dates WHERE task_id=?", (tid,)).fetchone()[0] == 0
 
 
-def test_the_key_dates_migration_moves_each_pair_and_runs_where_matters_is_not_there_yet(api):
-    import sqlite3
-    from importlib import import_module
-
-    migration = import_module("backend.migrations.20261120093702_matter_key_dates")
-    post(api, "risks", {"label": "Customer theft claims"})
-    paired, bare = task(api, "LAPD subpoena"), task(api, "No dates")
-    for found in (paired, bare):
-        label(api, found["id"], [RISK])
-    matter(
-        api,
-        paired["id"],
-        {"kind": "request", "starts_at": "2026-11-19T10:00", "due_at": "2026-11-18T15:00"},
-        expected=422,
-    )
-    body = {"kind": "request", "starts_at": "2026-11-19T10:00", "due_at": "2026-11-26", "dates_label": "Produce"}
-    matter(api, paired["id"], body)
-    matter(api, bare["id"], {"kind": "notice"})
-    # As a company had it before: the pair on the matter, no key dates.
-    with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM matter_dates")
-        migration.up(c)
-        migration.up(c)
-        rows = [tuple(r) for r in c.execute("SELECT task_id, label, starts_at, due_at, done_at FROM matter_dates")]
-    assert rows == [(paired["id"], "Produce", "2026-11-19T18:00:00Z", "2026-11-26", None)]
-    assert [d["primary"] for d in dates_of(api, paired["id"])] == [True]
-    # Pending files run in any order: before `matters`, or before its date columns, it makes the table alone.
-    for matters in (None, "CREATE TABLE matters (task_id TEXT PRIMARY KEY, kind TEXT)"):
-        db = sqlite3.connect(":memory:")
-        db.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY)")
-        if matters:
-            db.execute(matters)
-        migration.up(db)
-        migration.up(db)
-        assert db.execute("SELECT count(*) FROM matter_dates").fetchone()[0] == 0
-
-
 def test_the_audit_feed_shows_a_matters_facts_only_to_a_reader_of_its_task(api):
     from backend import audit_log
 
@@ -583,9 +546,7 @@ def test_a_matter_that_waits_on_a_person_makes_its_risk_live_for_them_alone(api)
     assert (risk_of(api)["level"], risk_of(api)["waits"]) == ("quiet", False)
 
 
-def test_the_answers_match_the_contract_and_the_migration_runs_again(api):
-    from importlib import import_module
-
+def test_the_answers_match_the_contract(api):
     from backend.tests.helpers.openapi_v2 import conforms
 
     made = post(api, "risks", {"label": "Customer theft claims"})
@@ -655,17 +616,6 @@ def test_the_answers_match_the_contract_and_the_migration_runs_again(api):
         )
     task_schema = document["components"]["schemas"]["Task"]
     assert conforms(get(api, "tasks/" + found["id"])["task"], task_schema, document) is None
-    # Pending files run in any order and may run on a database that has the change: running it again changes nothing.
     with api.app.state.store.transaction() as c:
         with pytest.raises(H.Refused):
             H.tag_create(c, ANA, "acme-other", kind="contract")  # a kind is '' or risk
-    for name in (
-        "20261119025516_risks_and_matters",
-        "20261119034134_rule_due_proof",
-        "20261120060550_matter_dates",
-        "20261120093702_matter_key_dates",
-    ):
-        with api.app.state.store.transaction() as c:
-            import_module("backend.migrations." + name).up(c)
-            assert c.execute("SELECT kind FROM tags WHERE key=?", (RISK,)).fetchone()[0] == "risk"
-            assert c.execute("SELECT count(*) FROM matters").fetchone()[0] == 1

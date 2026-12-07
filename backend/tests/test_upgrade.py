@@ -15,7 +15,7 @@ def test_a_foreign_database_is_refused_unchanged_but_an_empty_file_boots(tmp_pat
     with sqlite3.connect(foreign) as c:
         c.execute("CREATE TABLE tasks(id TEXT, title TEXT)")
     before = foreign.read_bytes()
-    with pytest.raises(MigrationError, match="older than 0.6.0, or not by Tico"):
+    with pytest.raises(MigrationError, match="older than 0.6.450, or not by Tico"):
         boot(foreign)
     assert foreign.read_bytes() == before
     empty = tmp_path / "empty.sqlite"

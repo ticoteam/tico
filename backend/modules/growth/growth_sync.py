@@ -100,7 +100,7 @@ def window(first: bool, at: datetime | None = None) -> tuple[str, str]:
 # ----------------------------------------------------------------------------- the source
 def sealed_as(sid: str) -> str:
     """The context a file source's signing secret was sealed under in `growth_source_secrets`, before the vault kept it
-    (backend/migrations/20261128182807_growth_source_secrets_to_vault.py moves those rows)."""
+    (backend/vault_leftovers.py moves those rows)."""
     return "growth_sources:" + sid
 
 

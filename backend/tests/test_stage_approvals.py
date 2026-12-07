@@ -1,9 +1,8 @@
 """A stage approval names a task document (task_requirements.APPROVED): the bot writing that document while the task is
 in the stage submits it, the decision model checks that version, and a person approves it with the key (visit, document
 version). A stale key is refused with the version submitted now. The decision model is a recorded verdict, never a
-model. Also the migration that names the documents of existing approvals and retires Pitch."""
+model."""
 
-import importlib
 import json
 
 import pytest
@@ -194,66 +193,6 @@ def test_a_bot_cannot_add_an_ok_on_a_stage_that_approves_a_document(api):
     _, row = _flow(api)
     with api.app.state.store.transaction() as c, pytest.raises(H.Refused, match="approve the Spec"):
         E.add_requirement(c, row["id"], OPS, "ok", ANA, "OK the spec", seen_version=row["version"])
-
-
-# ----------------------------------------------------------------------------- the migration
-MIGRATION = "backend.migrations.20261117061626_stage_approvals_documents"
-
-
-def test_the_migration_names_documents_and_retires_pitch(api):
-    migration = importlib.import_module(MIGRATION)
-    stages = (
-        {
-            "name": "Pitch",
-            "owner": OPS,
-            "requirements": [
-                {"kind": "ok", "line": "OK pitch", "who_oks": "people_only", "settings": {"body_max": 600}}
-            ],
-        },
-        {"name": "Spec", "owner": OPS, "requirements": [{"kind": "page", "line": "Spec page"}]},
-        {"name": "QA", "owner": OPS, "requirements": [{"kind": "page", "line": "QA page", "person": ANA}]},
-        {
-            "name": "Release",
-            "owner": OPS,
-            "requirements": [
-                {"kind": "ok", "line": "OK release", "who_oks": "people_only"},
-                {"kind": "ok", "line": "OK from the bot", "person": OPS},
-            ],
-        },
-    )
-    with api.app.state.store.transaction() as c:
-        made = X.pipeline(c, "legacy", "Legacy", stages)
-        row = X.new_task(c, ANA, "Old pitch", "legacy", assignee=OPS)
-        migration.up(c)
-        migration.up(c)  # again: nothing more changes
-
-        def settings(stage):
-            return [
-                (r["kind"], r["line"], R.document_of(dict(r, settings=json.loads(r["settings"]))))
-                for r in c.execute(
-                    "SELECT * FROM requirements WHERE stage_id=? AND withdrawn_at IS NULL ORDER BY position", (stage,)
-                ).fetchall()
-            ]
-
-        retired = c.execute("SELECT retired_at FROM stages WHERE id=?", (made["stages"]["Pitch"],)).fetchone()[0]
-        assert retired
-        assert settings(made["stages"]["Pitch"]) == []
-        moved = E.task(c, row["id"])
-        assert (moved["stage_id"], moved["visit"]["entered_how"]) == (made["stages"]["Spec"], "met")
-        assert settings(made["stages"]["Spec"]) == [("page", "Spec", "Spec")]
-        assert settings(made["stages"]["QA"]) == [("page", "QA report", "QA report")]
-        assert settings(made["stages"]["Release"]) == [
-            ("page", "Release report", "Release report"),
-            ("ok", "OK from the bot", None),
-        ]
-        rubric = c.execute(
-            "SELECT json_extract(settings, '$.rubric') FROM requirements WHERE stage_id=? AND kind='page'",
-            (made["stages"]["Release"],),
-        ).fetchone()[0]
-        assert rubric == migration.RUBRICS["Release report"]
-        assert not c.execute(
-            "SELECT 1 FROM requirements WHERE json_extract(settings, '$.body_max') IS NOT NULL"
-        ).fetchone()
 
 
 def _attach_second_spec(api, row, name="other.html", add=True):
@@ -671,133 +610,6 @@ def test_a_stage_approves_its_own_document_by_its_name(api, document):
     _verdict(api, row["id"], "met")
     entry = _entry(api, row["id"])
     assert (entry["line"], entry["approval"]["document"]) == (document, document)
-
-
-# ----------------------------------------------------------------------------- the names migration
-NAMES_MIGRATION = "backend.migrations.20261118000630_approval_document_names"
-
-
-def test_the_names_migration_gives_proposal_results_and_checked_in_production_their_own_documents(api):
-    migration = importlib.import_module(NAMES_MIGRATION)
-    qa = {"kind": "page", "line": "QA report", "person": ANA, "settings": {"document": "QA report", "rubric": "R"}}
-    stages = (
-        {"name": "Proposal", "owner": OPS, "requirements": [qa]},
-        {"name": "Running", "owner": OPS, "requirements": [{"kind": "page", "line": "Results page"}]},
-        {"name": "Validate", "owner": OPS, "requirements": [{"kind": "page", "line": "Checked in production"}]},
-        {"name": "QA", "owner": OPS, "requirements": [qa]},
-        {
-            "name": "Review",
-            "owner": OPS,
-            "requirements": [{"kind": "page", "line": "Results page", "settings": {"at_head": True}}],
-        },
-    )
-    with api.app.state.store.transaction() as c:
-        made = X.pipeline(c, "sales", "Sales", stages)
-        row = X.new_task(c, ANA, "Acme lights", "sales", assignee=OPS)
-    _, attempt = turn(api)
-    file_id = _write(api, row["id"], SPEC, attempt["token"], "QA report")["file_id"]  # what the old name wrote
-    with api.app.state.store.transaction() as c:
-        migration.up(c)
-        migration.up(c)  # again: nothing more changes
-
-        def named(stage):
-            return [
-                (r["line"], R.document_of(dict(r, settings=json.loads(r["settings"]))))
-                for r in c.execute(
-                    "SELECT * FROM requirements WHERE stage_id=? AND withdrawn_at IS NULL", (made["stages"][stage],)
-                ).fetchall()
-            ]
-
-        assert named("Proposal") == [("Proposal", "Proposal")]
-        assert named("Running") == [("Results", "Results")]
-        assert named("Validate") == [("Checked in production", "Checked in production")]
-        assert named("QA") == [("QA report", "QA report")]  # a real QA report stays
-        assert named("Review") == [("Results page", None)]  # a review of the newest commit is never a document
-        rubric = c.execute(
-            "SELECT json_extract(settings, '$.rubric') FROM requirements WHERE stage_id=?",
-            (made["stages"]["Proposal"],),
-        ).fetchone()[0]
-        assert rubric == "R"
-        docs = c.execute(
-            "SELECT role, page_id FROM page_links WHERE target=? AND role NOT IN ('writer', 'related')",
-            ("task:" + row["id"],),
-        ).fetchall()
-        assert [tuple(d) for d in docs] == [("Proposal", file_id)]
-
-
-def test_the_names_migration_never_gives_a_task_two_proposals_and_leaves_finished_tasks(api):
-    """A task in Proposal that already has a Proposal on another page keeps its QA report, in the page links and in
-    the older task_documents rows alike; a done task in Proposal is not touched."""
-    migration = importlib.import_module(NAMES_MIGRATION)
-    qa = {"kind": "page", "line": "QA report", "person": ANA, "settings": {"document": "QA report", "rubric": "R"}}
-    with api.app.state.store.transaction() as c:
-        X.pipeline(c, "sales", "Sales", ({"name": "Proposal", "owner": OPS, "requirements": [qa]},))
-        both = X.new_task(c, ANA, "Acme lights", "sales", assignee=OPS)
-        done = X.new_task(c, ANA, "Bolt doors", "sales", assignee=OPS)
-    _, attempt = turn(api)
-    report = _write(api, both["id"], SPEC, attempt["token"], "QA report")["file_id"]
-    proposal = _write(api, both["id"], SPEC + " Priced.", attempt["token"], "Proposal")["file_id"]
-    assert report != proposal
-    finished = _write(api, done["id"], SPEC, attempt["token"], "QA report")["file_id"]
-    with api.app.state.store.transaction() as c:
-        E.move(c, done["id"], E.DONE, ANA, "Sent the proposal by hand")
-        migration.up(c)
-
-        def roles(task_id):
-            return sorted(
-                tuple(d)
-                for d in c.execute(
-                    "SELECT role, page_id FROM page_links WHERE target=? AND role NOT IN ('writer', 'related')",
-                    ("task:" + task_id,),
-                ).fetchall()
-            )
-
-        assert roles(both["id"]) == sorted([("QA report", report), ("Proposal", proposal)])
-        assert roles(done["id"]) == [("QA report", finished)]
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_documents'").fetchone():
-            names = [
-                r[0] for r in c.execute("SELECT name FROM task_documents WHERE task_id=?", (both["id"],)).fetchall()
-            ]
-            assert names.count("Proposal") <= 1
-
-
-def test_the_names_migration_keeps_a_page_already_attached_in_validate_counted(api):
-    """A task already in Validate with its page attached: once Checked in production is a document, that page is linked
-    to the task with the document's name, so it still counts and nobody attaches it again. A done task is left."""
-    migration = importlib.import_module(NAMES_MIGRATION)
-    validate = {"name": "Validate", "owner": OPS, "requirements": [{"kind": "page", "line": "Checked in production"}]}
-    with api.app.state.store.transaction() as c:
-        made = X.pipeline(c, "ship", "Ship", (validate,))
-        live = X.new_task(c, ANA, "Acme lights", "ship", assignee=OPS)
-        done = X.new_task(c, ANA, "Bolt doors", "ship", assignee=OPS)
-    _, attempt = turn(api)
-    pages = {t["id"]: _write(api, t["id"], SPEC, attempt["token"], "Spec")["file_id"] for t in (live, done)}
-    with api.app.state.store.transaction() as c:
-        rid = c.execute("SELECT id FROM requirements WHERE stage_id=?", (made["stages"]["Validate"],)).fetchone()[0]
-        for task in (live, done):
-            visit = E.task(c, task["id"])["visit"]["id"]
-            c.execute(
-                "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, attached_by_id, "
-                "created_at) VALUES (?,?,?,?,1,?,?)",
-                (H.new_id(), visit, rid, pages[task["id"]], OPS, H.now()),
-            )
-        E.move(c, done["id"], E.DONE, ANA, "Checked by hand")
-        migration.up(c)
-        migration.up(c)  # again: nothing more changes
-
-        def linked(task_id):
-            return [
-                tuple(r)
-                for r in c.execute(
-                    "SELECT role, page_id FROM page_links WHERE target=? AND role='Checked in production'",
-                    ("task:" + task_id,),
-                ).fetchall()
-            ]
-
-        assert linked(live["id"]) == [("Checked in production", pages[live["id"]])]
-        assert linked(done["id"]) == []
-        (standing,) = R.standings(c, E.task(c, live["id"]))
-        assert "No page attached" not in standing.line, standing.line
 
 
 # FV-17 bug 4: FV-17 bug 4: a page taken off a document approval (replaced by another page, unlinked, archived or deleted) no longer counts as submitted: its `requirement_pages` row is marked replaced, so the Jev step stops judging it for the task and its rounds show it replaced (backend/task_pages.py, backend/file_library.py purge_rows). Synthetic rows only; Jev is recorded directly, never a model.

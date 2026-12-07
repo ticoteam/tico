@@ -244,7 +244,6 @@ def test_no_flight_in_hub_leaves_the_flight_file_the_shipped_migrations_and_test
     for path in (
         "backend/flight.py",
         "backend/migrations/baseline.sql",
-        "backend/migrations/20261126013526_flight_slow_parts.sql",
         "backend/tests/fixtures/schema_floor.sql",
         "backend/tests/test_flight_db.py",
         "clients/thing.py",

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 import time_machine
 
-from backend import migrations
 from backend.modules.channels.calendar import gcal_live, gcal_watch
 from backend.modules.channels.calendar import calendar_api, calendar_store
 from backend.modules.channels.calls import call_prep, calls
@@ -370,37 +369,6 @@ def test_a_company_threads_prep_task_is_public(meet, google):
     schedule(meet, made["id"], minutes=10, bots=["ops"])
     assert sweep(meet) == {"prepped": 1}
     assert _prep_tasks(meet) == [("Prepare for Acme planning", _ops(meet), 0)]
-
-
-def test_migrating_a_prepped_call_keeps_its_existing_task(meet, google):
-    cid = thread(meet)
-    call = schedule(meet, cid, minutes=10, bots=["ops"])
-    call_id = call["id"]
-    migration = next(m for m in migrations.files() if m.version.endswith("_call_bot_notes"))
-    with meet.app.state.store.transaction() as c:
-        task = H.task_create(
-            c,
-            "human:ana",
-            "Prepare for Acme planning",
-            "",
-            "bot:ops",
-            conversation_id=cid,
-            private=True,
-            instructions=(
-                f"Prepare for the call 'Acme planning' (call {call_id}) in thread {cid}: "
-                "read Tico's skills/meeting-prep/SKILL.md (under HUB_DIR) and follow it."
-            ),
-        )
-        c.execute("UPDATE calls SET prepped_at=? WHERE id=?", (H.now(), call_id))
-        c.execute("DROP TABLE call_bot_notes")
-        for statement in migrations.statements(migration.path.read_text()):
-            c.execute(statement)
-        assert (
-            c.execute("SELECT prep_task_id FROM call_bot_notes WHERE call_id=?", (call_id,)).fetchone()[0] == task["id"]
-        )
-
-    join(meet, call_id)
-    assert len(_prep_tasks(meet)) == 1
 
 
 def test_a_booker_who_cannot_read_the_thread_any_more_gives_no_prep(meet, google, monkeypatch):

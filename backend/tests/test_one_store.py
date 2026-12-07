@@ -1,24 +1,21 @@
 """D11-11: every Tico secret in one encrypted store. A subscription's value, the Tico AI Gateway key and install secret,
 and the Tico company server key are service rows of the vault (backend/credentials.py SERVICE); an older server's
-values, sealed in their own rows, move there once (backend/migrations/20261117103033_one_encrypted_store.py), or at a
-later start when the vault's key was out of reach."""
+values, sealed in their own rows, move there at a start (backend/vault_leftovers.py), or at a later start when the
+vault's key was out of reach."""
 
-import importlib
 import json
 import sqlite3
-from contextlib import closing
 
 import pytest
 
-from backend import company_server, gateway_connection, migrations
+from backend import company_server, gateway_connection
+from backend import vault_leftovers as ONE
 from backend import model_subscriptions as MS
 from backend.config import Settings
 from backend.credentials import KEPT, CredentialCipher, Vault, keep_service
 from backend.store import Problem, Store
 from scripts.benchmark_model_keys import insert
 
-MOVE = "20261117103033_one_encrypted_store"
-ONE = importlib.import_module("backend.migrations." + MOVE)
 NOW = "2026-11-01T00:00:00Z"
 TOKEN = "sk-ant-oat01-" + "c" * 24
 GATEWAY = "tgk_" + "g" * 32
@@ -53,13 +50,12 @@ def _older_server(tmp_path, cipher=None):
         server = {"key": vault.cipher.seal(c, company_server.CONTEXT, SERVER), "company": {"id": "co1"}}
         for key, record in ((gateway_connection.KEY, gateway), (company_server.KEY, server)):
             c.execute("INSERT INTO registry_metadata VALUES(?,?)", (key, json.dumps(record, sort_keys=True)))
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
     return store, vault
 
 
 def _start(store):
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
-        migrations.apply(conn)
+    """What a start does with them once the vault's key is warm: moves them in."""
+    ONE.settle(store, Vault(store).cipher)
 
 
 def _values(store, vault):
@@ -80,7 +76,7 @@ def test_an_older_servers_sealed_secrets_move_into_service_rows_once(tmp_path, c
     store, vault = _older_server(tmp_path)
     assert _values(store, vault) == SECRETS  # read where they are before the move, as before
     caplog.set_level("INFO")
-    _start(store)
+    assert ONE.settle(store, vault.cipher) == 4
     with store.read() as c:
         sub = MS.row(c, "sub1")
         assert (sub["sealed"], sub["credential_id"]) == ("", "model-subscription-sub1")
@@ -98,22 +94,18 @@ def test_an_older_servers_sealed_secrets_move_into_service_rows_once(tmp_path, c
         assert ONE.move(c, vault.cipher) == 0  # nothing left: a second run changes nothing
 
 
-def test_a_value_the_vault_cannot_open_is_left_logged_and_moved_at_a_later_start(tmp_path, monkeypatch, caplog):
+def test_a_value_the_vault_cannot_open_is_left_logged_and_moved_at_a_later_start(tmp_path, caplog):
     from backend.tests.helpers.credentials import FakeKMS
 
     class Down:
         def decrypt(self, **kwargs):
             raise RuntimeError("KMS unreachable")
 
-    kms, reach = FakeKMS(), {"kms": None}
-    monkeypatch.setenv("TICO_CREDENTIAL_KMS_KEY", "test-key")
-    monkeypatch.setattr("boto3.client", lambda name, *a, **k: reach["kms"] if name == "kms" else pytest.fail(name))
-    store, vault = _older_server(tmp_path, CredentialCipher("test-key", kms))
-    reach["kms"] = Down()
+    kms = FakeKMS()
+    store, _ = _older_server(tmp_path, CredentialCipher("test-key", kms))
     caplog.set_level("INFO")
-    _start(store)  # the start does not fail
-    assert "category=vault_unavailable id=model_subscriptions:sub1" in caplog.text
-    assert "id=gateway-connection:key" in caplog.text and "id=company-server:key" in caplog.text
+    assert ONE.settle(store, CredentialCipher("test-key", Down())) == 0  # the start does not fail
+    assert "secrets not moved into the vault: category=vault_unavailable" in caplog.text
     with store.read() as c:
         assert ONE.left(c) and MS.row(c, "sub1")["credential_id"] is None
     assert ONE.settle(store, CredentialCipher("test-key", Down())) == 0  # still down: left again
@@ -123,6 +115,45 @@ def test_a_value_the_vault_cannot_open_is_left_logged_and_moved_at_a_later_start
     with store.read() as c:
         assert not ONE.left(c)
     assert not any(s in caplog.text for s in SECRETS)
+
+
+def test_kms_is_called_once_and_never_under_the_writer_whether_it_is_down_or_back(tmp_path):
+    """The key is loaded before the store's writer is taken: KMS down defers every value after one call, and KMS back
+    moves them all with no call while the writer is held."""
+    from contextlib import contextmanager
+
+    from backend.tests.helpers.credentials import FakeKMS
+
+    kms = FakeKMS()
+    store, _ = _older_server(tmp_path, CredentialCipher("test-key", kms))
+    held, calls = [], []
+    transaction = store.transaction
+
+    @contextmanager
+    def watched():
+        held.append(1)
+        try:
+            with transaction() as c:
+                yield c
+        finally:
+            held.pop()
+
+    class Watched:
+        def __init__(self, up):
+            self.up = up
+
+        def decrypt(self, **kwargs):
+            calls.append(bool(held))
+            if not self.up:
+                raise RuntimeError("KMS unreachable")
+            return kms.decrypt(**kwargs)
+
+    store.transaction = watched
+    assert ONE.settle(store, CredentialCipher("test-key", Watched(False))) == 0
+    assert calls == [False]  # four sealed values, one call, before any write
+    calls.clear()
+    assert ONE.settle(store, CredentialCipher("test-key", Watched(True))) == 4
+    assert calls == [False]
 
 
 def test_service_rows_are_never_listed_opened_by_id_or_sent_to_a_computer(tmp_path):

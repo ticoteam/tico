@@ -280,10 +280,10 @@ def runner_support_imports(path, text):
     return imports_matching(path, text, lambda parts: parts[0] if parts[0] == "runner_support" else None)
 
 
-# The flight recorder's tables live in their own file, hub.flight.db (backend/flight.py), not in hub.sqlite. Shipped
-# migrations are never edited (scripts/check_migration_order.py), so the ones that made or changed a flight table stay.
+# The flight recorder's tables live in their own file, hub.flight.db (backend/flight.py), not in hub.sqlite. The
+# baseline is written from what the migrations made, so it is left to them.
 FLIGHT_SCHEMA = "backend/flight.py"
-FLIGHT_SHIPPED = {"backend/migrations/baseline.sql", "backend/migrations/20261126013526_flight_slow_parts.sql"}
+FLIGHT_SHIPPED = {"backend/migrations/baseline.sql"}
 _FLIGHT_TABLE = r"""(?:["'`\[]?main["'`\]]?\s*\.\s*)?["'`\[]?flight_\w"""
 # Read over the whole file, so a statement split over lines is one statement; a trigger's ON is looked for within its
 # statement (no `;`) and its first 300 characters.

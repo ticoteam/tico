@@ -169,9 +169,9 @@ def test_a_hand_run_backup_carries_the_key_files_and_restore_brings_them_back(ap
 def test_an_older_bundle_with_the_slack_row_carries_slack_key_and_a_restore_moves_the_tokens(
     api, tmp_path, monkeypatch
 ):
-    """A database whose Slack row is not moved yet (an older one, restored and not started since): its bundle still
-    carries slack.key. The restore migrates before it puts the key files back, so the row is left; the gateway's first
-    read opens it with slack.key and moves it into the vault."""
+    """A database whose Slack row the upgrade into the vault could not open (slack.key was not beside it then): its
+    bundle still carries slack.key, and the gateway's first read after a restore opens the row with it and moves it into
+    the vault."""
     import os
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -199,7 +199,6 @@ def test_an_older_bundle_with_the_slack_row_carries_slack_key_and_a_restore_move
             "INSERT INTO slack_credentials VALUES('app',?,?,'T0OLD','A0OLD','2026-11-01T00:00:00Z','human:ana')",
             (sealed, nonce),
         )
-        c.execute("DELETE FROM schema_migrations WHERE version='20261117075941_slack_tokens_into_vault'")
     s3 = ObjectStore()
     hand_run_backup(api, s3, monkeypatch)
     settings = target(tmp_path)

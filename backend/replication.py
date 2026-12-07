@@ -18,7 +18,7 @@ the database records that the key files were retired (registry_metadata 'vault:r
 the status does not ask for a copy: every secret is sealed under a fresh KMS-wrapped data key, and the copies already in
 the backup location are deleted by the cell step (delete_key_copies, run with the cell host's role). /data/slack.key is no longer copied (the Slack tokens are in the
 vault now), but an older backup's copy is still restored: the database restored with it moves its Slack tokens into the
-vault on the first start (backend/migrations/20261117075941_slack_tokens_into_vault.py), which needs it.
+vault at the gateway's first read (backend/modules/channels/slack/slack_app.py `load`), which needs it.
 /data/tico-session-secret (backend/oidc.py) is not copied: it signs only the few minutes of a sign-in round trip (the
 sessions themselves are in the database), so a new one costs nobody their session and one less secret leaves the server.
 """

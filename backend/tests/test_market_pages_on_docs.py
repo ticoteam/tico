@@ -2,25 +2,11 @@
 `market/`, with its own versions and search rows, and a `market_docs` row that keeps the Market name, category and
 seed mark. Market's routes, the company-docs routes and the ask read and write them exactly as before."""
 
-import importlib.util
-from pathlib import Path
-
 from backend.modules.market import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.market import _librarian
 from backend.tests.helpers.task_privacy_reads import sql
-
-MIGRATION = next((Path(__file__).parents[1] / "migrations").glob("*_market_pages_onto_docs.py"))
-
-
-def migration():
-    spec = importlib.util.spec_from_file_location("market_pages_onto_docs", MIGRATION)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 ANA, BEN = "ana-test", "ben-test"  # the owner and a bot administrator
 
@@ -111,9 +97,9 @@ def test_a_cited_document_must_be_a_market_page(api):
         assert M._has_page(c, "market/channels") and not M._has_page(c, "market/nowhere")
 
 
-def test_rows_an_older_release_left_in_market_pages_are_read_then_moved_into_core_docs(api):
-    """A row in the old table with no Core doc reads as before; the migration moves it, keeping its text, category,
-    seed mark and time, and a Core doc already at that path keeps it (the moved page takes the next free one)."""
+def test_rows_an_older_release_left_in_market_pages_are_read_until_the_curator_writes_them(api):
+    """A row in the old table with no Core doc reads as before, and the curator's next write makes it a Core doc, even
+    when a person's doc already holds its path."""
     _librarian(api)
     store = api.app.state.store
     with store.transaction() as c:
@@ -132,21 +118,10 @@ def test_rows_an_older_release_left_in_market_pages_are_read_then_moved_into_cor
         old = M.read_page(c, "market/channels")
         assert old and old["content"] == "Old text of market/channels" and old["seeded"] is True
         assert {p["id"] for p in M.list_pages(c)} == {"market/structure-and-size", "market/channels"}
-        before = {p["id"]: p for p in M.list_pages(c)}
-        migration().up(c)
-        migration().up(c)  # a second run moves nothing twice
-        assert c.execute("SELECT COUNT(*) FROM market_docs").fetchone()[0] == 2
-        after = {p["id"]: p for p in M.list_pages(c)}
-        assert after == before
-        moved = core_doc(c, "market/channels")
-        assert moved["path"] == "market/channels-2.md" and moved["locked"] == 1 and moved["seeded"] == 1
-        assert moved["updated_at"] == "2026-10-01T00:00:00Z"
-        assert c.execute("SELECT body FROM docs WHERE id='doc-aaaaaaaaaaaa'").fetchone()["body"] == "Theirs"
-        assert c.execute("SELECT COUNT(*) FROM doc_versions WHERE doc_id=?", (moved["id"],)).fetchone()[0] == 1
-        assert c.execute("SELECT COUNT(*) FROM market_pages").fetchone()[0] == 2  # the old table stays for now
         M.write_page(c, M.CURATOR, "market/channels", "Channels", "New text", "Market / Channels", replace=True)
         assert M.read_page(c, "market/channels")["content"] == "New text"
         assert core_doc(c, "market/channels")["seeded"] == 0
+        assert c.execute("SELECT body FROM docs WHERE id='doc-aaaaaaaaaaaa'").fetchone()["body"] == "Theirs"
 
 
 def test_a_page_archived_in_docs_is_gone_from_market_until_the_curator_writes_it_again(api):

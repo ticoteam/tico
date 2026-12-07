@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta, timezone
-from importlib import import_module
 
 import pytest
 
@@ -1100,53 +1099,6 @@ def test_only_provider_owners_and_admins_see_previews_and_refusal_details(api):
             assert email not in json.dumps(rows[plan["id"]])
             assert rows[personal_key["id"]]["preview"] == ""
             assert rows[personal_key["id"]]["status_detail"] == "The provider refused it"
-
-
-def test_the_migration_renames_legacy_login_emails_with_or_without_an_owner(api):
-    migration = import_module("backend.migrations.20261122215020_plan_display_names")
-    email = "account@acme.example"
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE humans SET name=NULL WHERE id='ben'")
-        c.executemany(
-            "INSERT INTO model_subscriptions(id,name,kind,preview,owner_id,added_by,sealed,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,'human:ana','', '2026-11-20','2026-11-21')",
-            [
-                ("a", email, "claude_login", email, "human:ana"),
-                ("b", f" {email.upper()} 2 ", "claude_login", email, "human:ana"),
-                ("c", email, "codex_login", email, "human:ben"),
-                ("custom", email + " team", "codex_login", email, "human:ana"),
-                ("taken", " ANA'S CLAUDE PLAN ", "claude_login", email, "human:ana"),
-                ("ownerless", email, "codex_login", email, ""),
-                ("token", email, "claude_token", email, ""),
-            ],
-        )
-        before = H._rows(c.execute("SELECT * FROM model_subscriptions ORDER BY id"))
-        migration.up(c)
-        names = {
-            "a": "Ana's Claude plan 2",
-            "b": "Ana's Claude plan 3",
-            "c": "ChatGPT plan",
-            "ownerless": "ChatGPT plan 2",
-        }
-        assert H._rows(c.execute("SELECT * FROM model_subscriptions ORDER BY id")) == [
-            row | {"name": names.get(row["id"], row["name"])} for row in before
-        ]
-
-
-def test_the_migration_hides_the_old_email_of_a_reconnected_plan(api):
-    setup(api)
-    company(api)
-    email, new_email = "old@acme.example", "new@acme.example"
-    plan = add(api, "codex_login", codex_file(email=email), name=f"{email} 2")
-    reconnected = post(api, f"model-subscriptions/{plan['id']}", {"secret": codex_file(email=new_email)})
-    assert reconnected["name"] == f"{email} 2" and reconnected["preview"] == new_email
-
-    migration = import_module("backend.migrations.20261122215020_plan_display_names")
-    with api.app.state.store.transaction() as c:
-        migration.up(c)
-    [member] = listed(api, "cara-test")
-    assert member["name"] == "Ana's ChatGPT plan" and member["preview"] == ""
-    assert listed(api)[0]["preview"] == new_email
 
 
 @pytest.mark.parametrize("provider", ["codex_login", "openai_key"])

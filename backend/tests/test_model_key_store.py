@@ -1,7 +1,8 @@
-"""One store for the model key (migrations 20261117061243 and 20261117085930, backend/model_subscriptions.py): keys
-kept for computers in Settings > Computers move into model_subscriptions + computer_subscriptions, seeded here as live
-installs held them, and a computer keeps signing in with what it ran on before, its own Claude or ChatGPT login
-included. The Settings > Computers key store and its jobs are gone; what is left reads the subscriptions."""
+"""One store for the model key (backend/model_subscriptions.py): a key kept for computers before keys became
+subscriptions is a model_subscriptions row that points at its vault credential, given to computers in
+computer_subscriptions, seeded here as installs hold them, and a computer keeps signing in with what it runs on, its own
+Claude or ChatGPT login included. The Settings > Computers key store and its jobs are gone; what is left reads the
+subscriptions."""
 
 import json
 import uuid
@@ -12,14 +13,11 @@ from backend import agent_subscriptions as paid_by
 from backend import model_subscriptions as MS
 from backend.store import H
 from backend.tests.helpers.model_keys import (
-    DROP,
-    MOVE,
     SHARED,
     call,
     computer,
     fetch,
-    legacy,
-    listed,
+    kept,
     setup,
     shared_before,
 )
@@ -30,7 +28,6 @@ from backend.tests.helpers.onboarding import TOKEN, as_person, environment, sign
 
 OWN = "sk-proj-own-key-0123456789"
 TEAM = "sk-ant-team-key-0123456789"
-NAMED = "sk-ant-named-key-987654321"
 
 
 def beat(api, machine, runtime, row):
@@ -48,180 +45,13 @@ def beat(api, machine, runtime, row):
     assert r.status_code == 200, r.text
 
 
-def own_key(api, machine, runtime, env, value, state="active", login="login-1"):
-    """A computer's own key as Settings > Computers kept it before: a vault credential and a computer_keys row (staged
-    for the key job `login`)."""
+def own_key(api, machine, runtime, env, value):
+    """A computer's own key as Settings > Computers kept it before, held since as a subscription given to it."""
     cid = store(api, env, value, name=f"{env} for {machine['runner_id']}")
     with api.app.state.store.transaction() as c:
-        legacy(c)
         c.execute("UPDATE credentials SET source=? WHERE id=?", ("computer:" + machine["runner_id"], cid))
-        c.execute(
-            "INSERT INTO computer_keys(credential_id,runner_id,runtime,state,login_id,created_at,created_by) "
-            "VALUES(?,?,?,?,?,?,'human:ana')",
-            (cid, machine["runner_id"], runtime, state, login if state == "staged" else None, H.now()),
-        )
+        kept(c, cid, [machine["runner_id"]], name=f"{env} · {machine['runner_id']}")
     return cid
-
-
-def granted(api, cid, subject):
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at) VALUES(?,?,?,?,?)",
-            (H.new_id(), cid, subject, "human:ana", H.now()),
-        )
-
-
-def move(api):
-    with api.app.state.store.transaction() as c:
-        MOVE.up(c)
-
-
-def given(api):
-    with api.app.state.store.read() as c:
-        return {
-            (r["runner_id"], r["runtime"]): (r["name"], r["credential_id"])
-            for r in c.execute(
-                "SELECT g.runner_id,g.runtime,s.name,s.credential_id FROM computer_subscriptions g "
-                "JOIN model_subscriptions s ON s.id=g.subscription_id"
-            )
-        }
-
-
-def snapshot(api):
-    with api.app.state.store.read() as c:
-        return [
-            sorted(tuple(r) for r in c.execute(f"SELECT * FROM {t}"))
-            for t in ("model_subscriptions", "computer_subscriptions", "computer_keys", "credential_grants")
-        ]
-
-
-def test_computer_keys_move_into_subscriptions_and_each_computer_keeps_what_it_ran_on(environment):
-    api = setup(environment)
-    alpha = computer(api, "Alpha", source="computer")  # its own OpenAI key
-    bravo = computer(api, "Bravo", source="shared", runtime="claude", name="ANTHROPIC_API_KEY")
-    charlie = computer(api, "Charlie", beat=False)  # never reported
-    login = computer(api, "Delta", beat=False)  # its own Claude login (a subscription it pays for), no key
-    beat(api, login, "claude", {"installed": True, "authenticated": "ready"})
-    terminal = computer(api, "Echo", source="terminal", runtime="claude", name="ANTHROPIC_API_KEY")
-    cleared = computer(api, "Foxtrot", beat=False)
-    named = computer(api, "Golf", source="shared", runtime="claude", name="ANTHROPIC_API_KEY")
-    held = computer(api, "Hotel", source="computer")  # given a Settings > Providers subscription already
-    failed = computer(api, "India", beat=False)  # its Claude check failed: it never said which key it ran on
-    beat(api, failed, "claude", {"installed": True, "authenticated": "failed", "detail": "timed out"})
-    alpha_key = own_key(api, alpha, "codex", "OPENAI_API_KEY", OWN)
-    hotel_key = own_key(api, held, "codex", "OPENAI_API_KEY", "sk-proj-hotel-0123456789")
-    staged = own_key(api, alpha, "claude", "ANTHROPIC_API_KEY", "sk-ant-staged-0123456789", state="staged")
-    team = store(api, "ANTHROPIC_API_KEY", TEAM, name="Team Claude key")
-    by_name = store(api, "ANTHROPIC_API_KEY", NAMED, name="Golf's Claude key")
-    granted(api, team, "computers")
-    granted(api, by_name, "computer:" + named["runner_id"])
-    revoked = store(api, "OPENAI_API_KEY", "sk-proj-revoked-0123456789", name="Revoked")
-    granted(api, revoked, "computers")
-    add_bot(api, "mailer")
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE credential_grants SET revoked_at=? WHERE credential_id=?", (H.now(), revoked))
-        c.execute(
-            "INSERT INTO model_login_cleared(runner_id,runtime,profile,cleared_at,cleared_by,clear_key) "
-            "VALUES(?,'claude','',?,'human:ana',0)",
-            (cleared["runner_id"], H.now()),
-        )
-        c.execute(
-            "INSERT INTO model_subscriptions(id,name,kind,sealed,added_by,created_at,updated_at) "
-            "VALUES('plan','Company OpenAI','openai_key','sealed-elsewhere','human:ana',?,?)",
-            (H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO computer_subscriptions(runner_id,runtime,subscription_id,set_by,updated_at) "
-            "VALUES(?,'codex','plan','human:ana',?)",
-            (held["runner_id"], H.now()),
-        )
-        bot = H.resolve_bot(c, "mailer")["id"]
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'human:ana')",
-            (bot, alpha["runner_id"], H.now()),
-        )
-        c.execute(
-            "INSERT INTO bot_sessions(bot,runtime,model,thread_id,runner_id,updated_at) VALUES(?,?,?,?,?,?)",
-            (bot, "codex", "gpt", "thread-1", alpha["runner_id"], H.now()),
-        )
-    before = snapshot(api)
-    move(api)
-    assert given(api) == {
-        # 1. Its own key, given to it, the same vault row.
-        (alpha["runner_id"], "codex"): ("OpenAI API · Alpha", alpha_key),
-        # 2. The "Every computer" key, only where the computer said it ran on it. Alpha, Charlie, Hotel and India never
-        # said (no Claude report, or a failed check): they may be on a login of their own, so they are not given it.
-        (bravo["runner_id"], "claude"): ("Team Claude key", team),
-        # The one shared with it by name comes first.
-        (named["runner_id"], "claude"): ("Golf's Claude key", by_name),
-        # A Settings > Providers subscription stays; the computer's own key is moved in but given to nothing.
-        (held["runner_id"], "codex"): ("Company OpenAI", None),
-    }
-    with api.app.state.store.read() as c:
-        moved = c.execute("SELECT * FROM model_subscriptions WHERE credential_id=?", (hotel_key,)).fetchone()
-        assert (moved["name"], moved["kind"], moved["sealed"], moved["owner_id"]) == (
-            "OpenAI API · Hotel",
-            "openai_key",
-            "",
-            "",
-        )
-        assert [r[0] for r in c.execute("SELECT credential_id FROM computer_keys")] == [staged], "checked later"
-        assert c.execute("SELECT count(*) FROM credential_grants WHERE revoked_at IS NULL").fetchone()[0] == 0
-        assert not c.execute("SELECT 1 FROM model_subscriptions WHERE credential_id=?", (revoked,)).fetchone()
-        assert c.execute("SELECT count(*) FROM credentials WHERE ciphertext IS NOT NULL").fetchone()[0] == 6
-        # 3. Codex on Alpha signs in from a home of its own now: its sessions start fresh.
-        assert c.execute("SELECT count(*) FROM bot_sessions").fetchone()[0] == 0
-        assert c.execute("SELECT epoch FROM bot_session_epochs WHERE bot=?", (bot,)).fetchone()[0] == 1
-    # Only the local computer key is exposed to a computer-wide fetch.
-    assert fetch(api, alpha) == {"credentials": [{"env": "OPENAI_API_KEY", "value": OWN, "source": "computer"}]}
-    for box in (bravo, named):
-        assert fetch(api, box, runtime="claude") == {"credentials": []}
-    assert fetch(api, cleared, runtime="claude") == {"credentials": [], "signed_out": True}
-    assert fetch(api, terminal, runtime="claude") == {"credentials": []}
-    assert fetch(api, held) == {"credentials": []}, "a Settings > Providers subscription is not sent here"
-    # Billing does not change: Delta keeps its own Claude login, Echo its terminal key, and a computer that never said
-    # which key it ran on is handed none.
-    assert fetch(api, login, runtime="claude") == {"credentials": []}
-    for unsure in (charlie, failed):
-        assert fetch(api, unsure, runtime="claude") == {"credentials": []}
-    with api.app.state.store.read() as c:
-        for box in (login, terminal, charlie, failed):
-            assert MS.in_effect(c, box["runner_id"], "claude") is None
-    # Running it again changes nothing.
-    after = snapshot(api)
-    assert after != before
-    move(api)
-    assert snapshot(api) == after
-
-
-def test_a_moved_key_reads_from_the_vault_and_a_new_computer_gets_none_by_itself(environment):
-    api = setup(environment)
-    one = computer(api, "Alpha", beat=False)
-    cursor = own_key(api, one, "cursor", "CURSOR_API_KEY", "cursor-key-0123456789")
-    team = store(api, "OPENAI_API_KEY", OWN, name="Team OpenAI")
-    granted(api, team, "computers")
-    move(api)
-    with api.app.state.store.read() as c:
-        sub = c.execute("SELECT * FROM model_subscriptions WHERE credential_id=?", (cursor,)).fetchone()
-        assert (sub["kind"], sub["name"]) == ("cursor_key", "Cursor API · Alpha")
-        assert MS.value_of(c, api.app.state.vault.cipher, sub) == "cursor-key-0123456789"
-        shared = c.execute("SELECT * FROM model_subscriptions WHERE credential_id=?", (team,)).fetchone()
-    # A computer enrolled after the upgrade is not given the shared key by itself.
-    fresh = computer(api, "Bravo", beat=False)
-    assert fetch(api, fresh) == {"credentials": []}
-    # Providers lists the portable key; the local key stays in the computer sign-in.
-    body = call(api, "GET", "model-subscriptions")
-    kinds = {item["id"]: item["kind"] for item in body["subscriptions"]}
-    assert kinds[shared["id"]] == "openai_key" and sub["id"] not in kinds
-    assert OWN not in json.dumps(body) and "cursor-key" not in json.dumps(body)
-    add_bot(api, "mailer")
-    result = pick(api, "mailer", "codex", shared["id"], kind="key", token=TOKEN)
-    assert result["subscriptions"]["codex"]["subscription_id"] == shared["id"]
-    assert fetch(api, fresh) == {"credentials": []}
-    call(api, "DELETE", f"model-subscriptions/{shared['id']}?confirm=true")
-    assert call(api, "GET", "bots/mailer/subscriptions")["subscriptions"] == {}
-    with api.app.state.store.read() as c:
-        assert not c.execute("SELECT 1 FROM credentials WHERE id=? AND ciphertext IS NOT NULL", (team,)).fetchone()
 
 
 def test_an_older_runner_polling_a_retired_runtime_reads_its_pending_clear_key(environment):
@@ -283,7 +113,7 @@ def test_a_key_saved_for_a_retired_tool_reads_as_absent(environment, kind, runti
 
 @pytest.mark.parametrize("kind, runtime", RETIRED_KINDS)
 def test_a_retired_key_on_a_computer_leaves_its_listings_and_its_credential_deletes(environment, kind, runtime):
-    """A Meta or Cursor key moved from a computer (migration 20261117061243) and the Paid by pick and grant made for its
+    """A Meta or Cursor key moved from a computer before keys became subscriptions and the Paid by pick and grant made for its
     retired tool: no Operations key line, Paid by or computer assignment shows them, the pick clears, and deleting the
     key's credential removes the retired subscription with it instead of failing on its reference."""
     api = setup(environment)
@@ -344,6 +174,7 @@ def test_a_legacy_request_can_lift_a_signout_without_restoring_the_shared_key(en
     shared_before(api)
     laptop = computer(api, "Quinn's laptop", operator="quinn")  # enrolled after the upgrade: no key
     before = given_to(api, mine)
+    assert before, "the shared key it ran on is given to it"
     cleared_here(api, mine)
     assert fetch(api, mine) == {"credentials": [], "signed_out": True}
     assert given_to(api, mine) == before, "a sign-out keeps the key given, held back"
@@ -359,49 +190,6 @@ def test_a_legacy_request_can_lift_a_signout_without_restoring_the_shared_key(en
     call(api, "POST", f"computers/{laptop['runner_id']}/shared-key", {"runtime": "codex"}, expected=409)
 
 
-def test_a_converted_bot_grant_becomes_an_exact_paid_by_key(environment):
-    from importlib import import_module
-
-    api = setup(environment)
-    box = computer(api, "Alpha", source="shared")
-    team = shared_before(api)
-    for bot in ("mailer", "writer"):
-        add_bot(api, bot)
-    with api.app.state.store.read() as c:
-        mailer = H.resolve_bot(c, "mailer")["id"]
-        writer = H.resolve_bot(c, "writer")["id"]
-    private = store(api, "OPENAI_API_KEY", "sk-proj-mailer-0123456789", name="Mailer key")
-    shared_before(api, private, subject="bot:" + mailer)
-    other = store(api, "ANTHROPIC_API_KEY", "sk-ant-writer-0123456789", name="Writer key")
-    shared_before(api, other, subject="bot:" + writer)
-    with api.app.state.store.transaction() as c:
-        migration = import_module("backend.migrations.20261122220441_agent_subscriptions")
-        c.execute(
-            "INSERT INTO bot_config(bot,owner_id) VALUES(?,'morgan'),(?,'morgan') "
-            "ON CONFLICT(bot) DO UPDATE SET owner_id=excluded.owner_id",
-            (mailer, writer),
-        )
-        c.executemany(
-            "INSERT INTO assignments VALUES(?,?,1,?,?)",
-            [(bot, box["runner_id"], H.now(), "human:owner") for bot in (mailer, writer)],
-        )
-        c.execute("DELETE FROM agent_subscriptions WHERE bot IN (?,?)", (mailer, writer))
-        had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
-        if not had_parent:
-            c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
-        people = migration.active_people(c)
-        migration.copy_bindings(c, people)
-        migration.copy_key_grants(c, people)
-        if not had_parent:
-            c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
-        providers = dict(c.execute("SELECT credential_id,id FROM model_subscriptions").fetchall())
-    assert (
-        call(api, "GET", "bots/mailer/subscriptions")["subscriptions"]["codex"]["subscription_id"] == providers[private]
-    )
-    assert call(api, "GET", "bots/writer/subscriptions")["subscriptions"]["codex"]["subscription_id"] == providers[team]
-    assert fetch(api, box) == {"credentials": []}
-
-
 def test_deleting_a_shared_codex_key_in_credentials_clears_it_on_each_computer(environment):
     """A key deleted while computers run on it tells each to clear its copy (`clear_key`): a
     v0.6.0-rc.1 runner logs Codex out of the login the key made, which it otherwise keeps in auth.json."""
@@ -414,123 +202,6 @@ def test_deleting_a_shared_codex_key_in_credentials_clears_it_on_each_computer(e
     for box in (one, two):
         assert fetch(api, box) == {"credentials": [], "signed_out": True, "clear_key": True}
         assert given_to(api, box) is None
-
-
-def login_job(api, machine, kind, state, runtime="codex"):
-    """A sign-in job for `machine`, as one was left running before the upgrade."""
-    lid = H.new_id()
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO model_logins(id,runner_id,runtime,state,created_at,updated_at,expires_at,requested_by,kind) "
-            "VALUES(?,?,?,?,?,?,?,'human:ana',?)",
-            (lid, machine["runner_id"], runtime, state, H.now(), H.now(), "2999-01-01T00:00:00Z", kind),
-        )
-    return lid
-
-
-def test_dropping_computer_keys_keeps_each_computer_on_what_it_signs_in_with(environment):
-    """Migration 20261117085930: the Settings > Computers key store goes. A key still in use moves (the move is run
-    again), a computer switched to its own subscription keeps signing in with it, a key staged for a job the runner
-    never took leaves the vault unless someone else holds it, and only those jobs are canceled."""
-    api = setup(environment)
-    alpha = computer(api, "Alpha", source="computer")
-    bravo = computer(api, "Bravo", beat=False)
-    delta = computer(api, "Delta", source="shared")  # switched to its own ChatGPT login: key off
-    golf = computer(api, "Golf", source="shared")  # still on the team key
-    with api.app.state.store.transaction() as c:
-        legacy(c)
-        MOVE.up(c)  # an install that ran the first key migration already
-    unsent = {kind: login_job(api, golf, kind, "requested") for kind in ("use_key", "clear_key", "to_key")}
-    staged = own_key(api, alpha, "claude", "ANTHROPIC_API_KEY", "sk-ant-staged-0123456789", "staged", unsent["use_key"])
-    held = own_key(api, bravo, "claude", "ANTHROPIC_API_KEY", "sk-ant-held-0123456789", "staged", unsent["to_key"])
-    free = own_key(api, golf, "codex", "OPENAI_API_KEY", "sk-proj-free-0123456789", "staged", unsent["to_key"])
-    add_bot(api, "mailer")
-    with api.app.state.store.read() as c:
-        mailer = H.resolve_bot(c, "mailer")["id"]
-    granted(api, held, "bot:" + mailer)
-    team = store(api, "OPENAI_API_KEY", SHARED, name="Team OpenAI")
-    granted(api, team, "computers")
-    with api.app.state.store.transaction() as c:
-        MOVE.up(c)
-        c.execute(
-            "INSERT INTO model_login_key_off(runner_id,runtime,profile,set_at,set_by) VALUES(?,'codex','',?,'human:ana')",
-            (delta["runner_id"], H.now()),
-        )
-    alpha_key = own_key(api, alpha, "codex", "OPENAI_API_KEY", OWN)  # kept after the move ran: moved now
-    assert {k for k, (_, cid) in given(api).items() if cid == team} == {
-        (r["runner_id"], "codex") for r in (delta, golf)
-    }
-    sign_in = login_job(api, bravo, "sign_in", "requested")
-    with api.app.state.store.transaction() as c:
-        DROP.up(c)
-    assert given(api) == {
-        (alpha["runner_id"], "codex"): ("OpenAI API · Alpha", alpha_key),
-        (golf["runner_id"], "codex"): ("Team OpenAI", team),
-    }
-    assert fetch(api, alpha)["credentials"] == [{"env": "OPENAI_API_KEY", "value": OWN, "source": "computer"}]
-    assert fetch(api, delta) == {"credentials": []}, "its own login, as before"
-    with api.app.state.store.read() as c:
-        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type IN ('table','index')")}
-        assert not tables & {"computer_keys", "computer_keys_by_runner", "model_login_key_off"}
-        assert not c.execute("SELECT 1 FROM credentials WHERE id=?", (staged,)).fetchone()
-        assert not c.execute("SELECT 1 FROM credential_grants WHERE credential_id=?", (staged,)).fetchone()
-        assert not c.execute("SELECT 1 FROM credentials WHERE id=?", (free,)).fetchone()
-        assert c.execute("SELECT 1 FROM credentials WHERE id=? AND ciphertext IS NOT NULL", (held,)).fetchone()
-        states = {r["id"]: r["state"] for r in c.execute("SELECT id,state FROM model_logins")}
-    assert [states[lid] for lid in unsent.values()] == ["canceled"] * 3
-    assert states[sign_in] == "requested", "not a key job"
-
-    def state():
-        with api.app.state.store.read() as c:
-            return [
-                sorted(tuple(r) for r in c.execute(f"SELECT * FROM {t}"))
-                for t in ("model_subscriptions", "computer_subscriptions", "credential_grants", "model_logins")
-            ]
-
-    after = state()
-    with api.app.state.store.transaction() as c:
-        DROP.up(c)
-    assert state() == after, "running it again changes nothing"
-
-
-def test_a_switch_to_an_api_key_the_runner_committed_keeps_its_key(environment):
-    """A Switch to API key (`to_key`) past its commit point when the server upgrades: the runner may have put the staged
-    key in place and signed the subscription out. The key stays in the vault and is given to the computer, so the key
-    fetch keeps handing it out."""
-    api = setup(environment)
-    box = computer(api, "Delta", source="shared")
-    with api.app.state.store.transaction() as c:
-        legacy(c)
-        c.execute(
-            "INSERT INTO model_login_key_off(runner_id,runtime,profile,set_at,set_by) VALUES(?,'codex','',?,'human:ana')",
-            (box["runner_id"], H.now()),
-        )
-    lid = login_job(api, box, "to_key", "finishing")
-    key = own_key(api, box, "codex", "OPENAI_API_KEY", OWN, "staged", lid)
-    with api.app.state.store.transaction() as c:
-        DROP.up(c)
-    assert given(api) == {(box["runner_id"], "codex"): ("OpenAI API · Delta", key)}
-    assert fetch(api, box)["credentials"] == [{"env": "OPENAI_API_KEY", "value": OWN, "source": "computer"}]
-
-
-def test_a_switch_to_a_subscription_with_a_lost_commit_keeps_the_key_it_runs_on(environment):
-    """A Switch to subscription (`to_subscription`) already `finishing` when the server upgrades: the commit's answer may
-    have been lost, or the install failed, and the runner kept or put back its key. The key stays given and the job is
-    left to the runner."""
-    api = setup(environment)
-    boxes = [computer(api, name, source="shared") for name in ("Echo", "Foxtrot")]
-    with api.app.state.store.transaction() as c:
-        legacy(c)
-    team = store(api, "OPENAI_API_KEY", SHARED, name="Team OpenAI")
-    granted(api, team, "computers")
-    jobs = [login_job(api, box, "to_subscription", "finishing") for box in boxes]
-    with api.app.state.store.transaction() as c:
-        DROP.up(c)
-    assert given(api) == {(box["runner_id"], "codex"): ("Team OpenAI", team) for box in boxes}
-    with api.app.state.store.read() as c:
-        assert [c.execute("SELECT state FROM model_logins WHERE id=?", (lid,)).fetchone()[0] for lid in jobs] == [
-            "finishing"
-        ] * 2
 
 
 def test_the_computer_key_routes_say_where_keys_are_changed_now(environment):

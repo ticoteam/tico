@@ -3,7 +3,6 @@ after the holder (waiting_on.person_for). The migration moves each Human once: t
 has none, else into the task's `human` role. Until the upgrade floor passes, `human` on create and update only sets
 that role. Acme is the fictional company: Ana owns it, Ben and Cara are people."""
 
-import importlib
 import json
 
 import pytest
@@ -17,7 +16,6 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post  # noqa: F401  (fixtures)
 
 ANA, BEN, CARA = X.ANA, "human:ben", "human:cara"
-MIGRATION = "backend.migrations.20261123231209_retire_task_human"
 OK = {"kind": "ok", "who_oks": "people_only", "line": "OK the spec"}
 # Spec is a bot's; Review a person's; Feature's first stage is its assignee's, then a bot builds it.
 SPEC = ({"name": "Spec", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}, OK]},)
@@ -64,40 +62,6 @@ def _asks(api, token):
 def _roles(api, task_id):
     with api.app.state.store.read() as c:
         return TRo.roles_of(c, task_id)
-
-
-def test_the_migration_moves_each_human_once(dev):
-    """A company task with a Human and no assignee: that person is its assignee and gets its unnamed OK. With an agent
-    assignee, or on a private task, the `human` role holds the person and the OK goes down the ladder."""
-    api = dev
-    public = _file(api, "Add CSV export", "dev", private=False)["id"]
-    agent = _file(api, "Add PDF export", "dev", private=False)["id"]
-    private = _file(api, "Payroll fix", "dev", private=True, readers=[BEN])["id"]
-    migration = importlib.import_module(MIGRATION)
-    with api.app.state.store.transaction() as c:
-        # As an older release left them: Ana named Ben each task's Human; two of them have no assignee.
-        for task_id in (public, agent, private):
-            c.execute("UPDATE tasks SET human_id=? WHERE id=?", (BEN, task_id))
-            H._task_event(c, task_id, ANA, "human_id", None, BEN, "")
-        c.execute("UPDATE tasks SET assignee_id=NULL WHERE id IN (?,?)", (public, private))
-        migration.up(c)
-        migration.up(c)  # again: nothing more moves
-        assert c.execute("SELECT count(*) FROM tasks WHERE human_id=?", (BEN,)).fetchone()[0] == 3  # left frozen
-        moved = c.execute(
-            "SELECT actor_id, new FROM history_events WHERE subject_id=? AND kind='assignee_id'", (public,)
-        ).fetchall()
-        assert [tuple(row) for row in moved] == [(ANA, BEN)]  # as Ana named him: reach.assignee_of reads it
-        assert TRo.roles_of(c, public) == {}
-        assert TRo.roles_of(c, agent) == {"human": [BEN]}
-        assert TRo.roles_of(c, private) == {"human": [BEN]}
-    task = get(api, f"tasks/{public}")["task"]
-    assert task["assignee_id"] == BEN and task["owner_id"] == "bot:builder" and "human_id" not in task
-    assert get(api, f"tasks/{agent}")["task"]["assignee_id"] == "bot:builder"
-    assert get(api, f"tasks/{private}", token="ben-test")["task"]["assignee_id"] is None
-    mine = _asks(api, "ben-test")
-    assert (public, "OK the spec") in mine
-    assert not {task_id for task_id, _ in mine} & {agent, private}
-    assert {(agent, "OK the spec"), (private, "OK the spec")} <= _asks(api, "ana-test")  # down the ladder
 
 
 def test_a_stage_a_person_holds_asks_them_not_the_assignee(dev):

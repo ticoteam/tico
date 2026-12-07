@@ -11,7 +11,7 @@ import time
 from contextlib import closing
 
 import pytest
-from backend import backup, flight, migrations
+from backend import backup, flight
 from backend.config import Settings
 from backend.store import Store
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
@@ -168,43 +168,6 @@ def test_a_new_file_takes_the_servers_recent_recorder_rows_once(store, monkeypat
     flight.record_event(store, "note", {})
     with flight.tables(store) as c:
         assert c.execute("SELECT count(*) FROM flight_requests").fetchone()[0] == 1
-
-
-def old_server_database(store, monkeypatch):
-    """The store's database as a release before the flight file left it: the drop migration not run, the seven tables
-    in it with recent rows, and no hub.flight.db beside it."""
-    monkeypatch.setattr(flight, "_now", lambda: NOW)
-    version = next(m for m in migrations.files() if m.version.endswith("_drop_hub_flight_tables")).version
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as c:
-        make_old_hub_tables(c)
-        c.execute(
-            "INSERT INTO flight_requests VALUES(?,60,'GET /api/v2/tasks','human',3,0,30,30.0,10,10,10,'{}')",
-            (NOW - 600,),
-        )
-        c.execute(
-            "INSERT INTO flight_events(created_at,kind,detail) VALUES(?,'start','{\"version\":\"0.6.0\"}')",
-            (NOW - 86400,),
-        )
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (version,))
-    flight._READY.clear()
-    return flight.path(store.settings.db_path)
-
-
-def test_an_upgrade_from_before_the_flight_file_moves_the_history_into_it_before_the_drop(store, monkeypatch):
-    """A company updating straight from a release before hub.flight.db: the boot's drop migration first makes the file
-    from the old tables (the release comparison's last hour, every start), then takes them out of hub.sqlite."""
-    target = old_server_database(store, monkeypatch)
-    assert not target.exists()
-
-    Store(Settings(db_path=store.settings.db_path, registry_dir=store.settings.registry_dir)).initialize(
-        seed_market=False
-    )
-
-    assert hub_flight_tables(store.settings.db_path) == set()
-    with flight.tables(store) as c:
-        assert [r[0] for r in c.execute("SELECT created_at FROM flight_requests")] == [NOW - 600]
-        assert [r[0] for r in c.execute("SELECT kind FROM flight_events ORDER BY id")] == ["start", "seeded"]
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
 
 
 def test_a_backup_snapshot_carries_the_servers_database_and_not_the_flight_file(store, tmp_path):

@@ -3,8 +3,6 @@
 hashes); whether it is clear and short is the built-in rule "Asks to a person", added once and judged only for a bot's ask of a person, in the one call the check already
 makes (org_rules.ensure_builtin, AC-7 to AC-9)."""
 
-import importlib
-
 import pytest
 
 from backend import org_rules as OR
@@ -160,51 +158,6 @@ def test_asks_to_a_person_is_on_once_and_a_team_that_turns_it_off_keeps_it_off(a
     assert builtin(api) == []
     [kept] = sql(api, "SELECT status, text FROM org_rules WHERE id=?", (found["id"],))
     assert kept == {"status": "retired", "text": "Edited by the team"}
-
-
-def test_the_stored_built_in_rule_stops_requiring_choices_unless_the_team_edited_it(api):
-    migration = importlib.import_module("backend.migrations.20261116234252_asks_to_a_person_choices_optional")
-    warns = importlib.import_module("backend.migrations.20261120223442_asks_to_a_person_warns")
-    assert (warns.FIRST, warns.EARLIER) == (migration.EARLIER, migration.NOW)
-    [found] = builtin(api)
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute("UPDATE org_rules SET text=? WHERE id=?", (migration.EARLIER, found["id"]))
-        edited = dict(found, id=H.new_id(), text=migration.EARLIER + " Name the customer.")
-        c.execute(
-            f"INSERT INTO org_rules ({', '.join(edited)}) VALUES ({', '.join('?' * len(edited))})",
-            tuple(edited.values()),
-        )
-        migration.up(c)
-        migration.up(c)  # again: nothing more changes
-    [now] = sql(api, "SELECT text, version FROM org_rules WHERE id=?", (found["id"],))
-    assert now == {"text": migration.NOW, "version": found["version"] + 1}
-    [kept] = sql(api, "SELECT text, version FROM org_rules WHERE id=?", (edited["id"],))
-    assert kept == {"text": edited["text"], "version": found["version"]}
-
-
-@pytest.mark.parametrize("held_as", ["block", "escalate"])
-@pytest.mark.parametrize("words", ["FIRST", "EARLIER"])
-def test_the_stored_built_in_rule_only_warns_unless_the_team_edited_its_words(api, held_as, words):
-    migration = importlib.import_module("backend.migrations.20261120223442_asks_to_a_person_warns")
-    assert migration.NOW == OR.ASKS_TO_A_PERSON, "a team set up now gets the words the migration writes"
-    [found] = builtin(api)
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute(
-            "UPDATE org_rules SET text=?, if_broken=? WHERE id=?", (getattr(migration, words), held_as, found["id"])
-        )
-        edited = dict(found, id=H.new_id(), text=migration.EARLIER + " Name the customer.", if_broken=held_as)
-        c.execute(
-            f"INSERT INTO org_rules ({', '.join(edited)}) VALUES ({', '.join('?' * len(edited))})",
-            tuple(edited.values()),
-        )
-        migration.up(c)
-        migration.up(c)  # again: nothing more changes
-    [now] = sql(api, "SELECT text, if_broken, version FROM org_rules WHERE id=?", (found["id"],))
-    assert now == {"text": OR.ASKS_TO_A_PERSON, "if_broken": "warn", "version": found["version"] + 1}
-    [kept] = sql(api, "SELECT text, if_broken, version FROM org_rules WHERE id=?", (edited["id"],))
-    assert kept == {"text": edited["text"], "if_broken": held_as, "version": found["version"]}
 
 
 def test_the_rule_judges_a_bots_ok_and_a_style_rule_never_stops_it(ruled):

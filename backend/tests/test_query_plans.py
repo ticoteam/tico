@@ -3,7 +3,6 @@ the shapes that once sent it to a scan. Each test's database is a copy of one ma
 the migrations' boot, or hubdb's migrations alone): making one is most of a plan test's time, and a plan depends only on
 the schema and the stats the test writes."""
 
-import importlib
 import json
 import re
 import sqlite3
@@ -22,7 +21,7 @@ from backend.config import Settings
 from backend.credentials import Vault
 from backend.store import EVENT_TIER_SQL, Store
 from backend.tests.helpers.migrations import boot
-from scripts.benchmark_model_keys import NOW, seed, seed_agent_payers
+from scripts.benchmark_model_keys import seed, seed_agent_payers
 
 
 def copy_of(template, path):
@@ -50,9 +49,6 @@ def migrated(tmp_path_factory):
     path = tmp_path_factory.mktemp("migrated") / "hub.db"
     H.connect(path).close()
     return path
-
-
-MIGRATION = importlib.import_module("backend.migrations.20261117104652_holds_start_failures")
 
 
 # A company with many released holds and a few open ones, bots and jobs to match (the PR's bench seed).
@@ -96,7 +92,7 @@ WAITING = f"j.state='queued' AND j.held=0 AND NOT {execution.CLAIM_WAITING_SQL}"
 class TestHoldsStartFailures:
     """Start failures read from the holds table (backend/holds.py) by its indexes, whatever sqlite_stat1 says: a run's claim
     error wait (the fold and input reads), every job's open start-failure holds, the task holds' reads, the bot's Needs-you
-    item, Health's list, and the two triggers that end the holds (migration 20261117104652_holds_start_failures) each seek
+    item, Health's list, and the two triggers that end the holds (holds_job_ends, holds_cant_start_closes) each seek
     holds_open or holds_bot, never a scan of holds or jobs."""
 
     @pytest.fixture(params=[START_BIG, START_STALE], ids=["big", "stale"])
@@ -150,9 +146,10 @@ class TestHoldsStartFailures:
         start_seeks(steps, "holds", "holds_bot", "bot_id=?")
         no_scan(steps)
 
-    @pytest.mark.parametrize("trigger", [MIGRATION.JOB_ENDS, MIGRATION.TASK_CLOSES], ids=["job_ends", "task_closes"])
+    @pytest.mark.parametrize("trigger", ["holds_job_ends", "holds_cant_start_closes"])
     def test_the_triggers_that_end_the_holds_seek_the_open_ones(self, c, trigger):
-        steps = start_plan(c, trigger_update(trigger))
+        sql = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (trigger,)).fetchone()[0]
+        steps = start_plan(c, trigger_update(sql))
         start_seeks(steps, "holds", "holds_open", "kind=? AND holdable_type=?")
         no_scan(steps)
 
@@ -627,12 +624,6 @@ class TestCredentialUse:
         assert not scans(found), scans(found)
 
 
-MOVE = importlib.import_module("backend.migrations.20261117061243_computer_keys_to_subscriptions")
-
-
-DROP = importlib.import_module("backend.migrations.20261117085930_drop_computer_keys")
-
-
 # Stats from when the install was small (analysed with a few rows): a scan looks as cheap as a seek.
 KEYS_STALE = [
     ("computer_subscriptions", None, "2"),
@@ -652,8 +643,6 @@ def hub(initialized, tmp_path, stats):
     vault = Vault(store)
     with store.transaction() as c:
         runners, bots = seed(c, vault, computers=10, subscriptions=20, bots=20)
-        MOVE.up(c, NOW)
-        DROP.up(c, NOW)
         seed_agent_payers(c, runners, bots)
     with sqlite3.connect(path) as c:
         c.execute("ANALYZE")

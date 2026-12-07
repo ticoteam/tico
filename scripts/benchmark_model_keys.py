@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
-"""Time `GET runner-model-credentials` (keys_for: backend/model_subscriptions.py since D11-5, backend/computer_keys.py
-before), the claim's subscriptions (model_subscriptions.for_claim) and the Computers page's keys (key_listing since
-D11-5; serving, listing_by_runner and shared_listing per computer before) on a seeded hub, and print each query's plan,
-so a checkout before D11-4, D11-5 and one after can be compared on the same data.
+"""Time `GET runner-model-credentials` (model_subscriptions.keys_for), the claim's subscriptions
+(model_subscriptions.for_claim) and the Computers page's keys (key_listing) on a seeded hub, and print each query's plan.
 
     python3 scripts/benchmark_model_keys.py [--repo CHECKOUT] [--computers 50] [--subscriptions 200] [--bots 200]
 
-`--repo` is the checkout whose `backend` is measured (this one by default). The data are fictional and the same for
-both: each computer's own Claude key as Settings > Computers kept it (`computer_keys`), one key shared with every
-computer, Settings > Models subscriptions given for Codex, and a key granted to each bot. A checkout with the
-D11-4 migration (20261117061243) then moves those keys into subscriptions, as an upgrade does, and one with the D11-5
-migration (20261117085930) drops the old key tables. `computer_keys` and `model_login_key_off` are made again for the seed where a checkout has
-dropped them already. B1 converts the synthetic agents' old grants and bindings into Paid by selections.
+`--repo` is the checkout whose `backend` is measured (this one by default). The data are fictional: each computer's own
+Claude key (a subscription that points at its vault credential, given to that computer), one Claude key given to the
+rest, Settings > Models plans given for Codex, and a key or a token for each bot: a Claude key is its Paid by pick, a
+GitHub token a grant.
 """
 
 import argparse
-import importlib
 import json
 from pathlib import Path
 from sqlite3 import Connection
@@ -27,17 +22,6 @@ from typing import cast
 import uuid
 
 NOW = "2026-11-17T00:00:00.000000Z"
-MOVE = "20261117061243_computer_keys_to_subscriptions"
-DROP = "20261117085930_drop_computer_keys"
-POOLS = "20261122220441_agent_subscriptions"
-LEGACY = (
-    "CREATE TABLE IF NOT EXISTS computer_keys(credential_id TEXT PRIMARY KEY REFERENCES credentials(id), "
-    "runner_id TEXT NOT NULL REFERENCES runners(id), runtime TEXT NOT NULL, state TEXT NOT NULL, login_id TEXT, "
-    "created_at TEXT NOT NULL, created_by TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS model_login_key_off(runner_id TEXT NOT NULL REFERENCES runners(id), "
-    "runtime TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', set_at TEXT NOT NULL, set_by TEXT NOT NULL, "
-    "PRIMARY KEY(runner_id,runtime,profile))",
-)
 
 
 def insert(c, table, values):
@@ -50,10 +34,7 @@ def insert(c, table, values):
 
 
 def seed(c, vault, computers, subscriptions, bots):
-    for statement in LEGACY:
-        c.execute(statement)
     insert(c, "humans", {"id": "ana", "name": "Ana", "email": "ana@example.test"})
-    columns = {r[1] for r in c.execute("PRAGMA table_info(model_subscriptions)")}
 
     def credential(env, name, source=""):
         cid = uuid.uuid4().hex
@@ -78,21 +59,33 @@ def seed(c, vault, computers, subscriptions, bots):
         )
         return cid
 
-    def grant(cid, subject):
+    def subscription(sid, name, kind, cid=None, owner=""):
         insert(
             c,
-            "credential_grants",
+            "model_subscriptions",
             {
-                "id": uuid.uuid4().hex,
-                "credential_id": cid,
-                "subject": subject,
-                "granted_by": "human:ana",
+                "id": sid,
+                "name": name,
+                "kind": kind,
+                "sealed": "" if cid else "x",
+                "added_by": "human:ana",
+                "owner_id": owner,
                 "created_at": NOW,
+                "updated_at": NOW,
+                "credential_at": NOW if cid else None,
+                "credential_id": cid,
             },
         )
+        return sid
 
-    shared = credential("ANTHROPIC_API_KEY", "Team key")
-    grant(shared, "computers")
+    def give(rid, runtime, sid):
+        insert(
+            c,
+            "computer_subscriptions",
+            {"runner_id": rid, "runtime": runtime, "subscription_id": sid, "set_by": "human:ana", "updated_at": NOW},
+        )
+
+    shared = subscription(uuid.uuid4().hex, "Team key", "anthropic_key", credential("ANTHROPIC_API_KEY", "Team key"))
     runners = []
     for i in range(computers):
         rid = f"r{i:03d}"
@@ -119,44 +112,12 @@ def seed(c, vault, computers, subscriptions, bots):
         )
         if own:
             cid = credential("ANTHROPIC_API_KEY", f"ANTHROPIC_API_KEY for {rid}", "computer:" + rid)
-            insert(
-                c,
-                "computer_keys",
-                {
-                    "credential_id": cid,
-                    "runner_id": rid,
-                    "runtime": "claude",
-                    "state": "active",
-                    "created_at": NOW,
-                    "created_by": "human:ana",
-                },
-            )
-    plans = []
-    for i in range(subscriptions):
-        sid = f"s{i:03d}"
-        plans.append(sid)
-        row = {
-            "id": sid,
-            "name": f"Plan {i:03d}",
-            "kind": "codex_login",
-            "sealed": "x",
-            "added_by": "human:ana",
-            "created_at": NOW,
-            "updated_at": NOW,
-        }
-        insert(c, "model_subscriptions", {k: v for k, v in row.items() if k in columns})
+            give(rid, "claude", subscription(uuid.uuid4().hex, f"Anthropic API · Box {i:03d}", "anthropic_key", cid))
+        else:
+            give(rid, "claude", shared)
+    plans = [subscription(f"s{i:03d}", f"Plan {i:03d}", "codex_login", owner="human:ana") for i in range(subscriptions)]
     for i, rid in enumerate(runners):
-        insert(
-            c,
-            "computer_subscriptions",
-            {
-                "runner_id": rid,
-                "runtime": "codex",
-                "subscription_id": plans[i % len(plans)],
-                "set_by": "human:ana",
-                "updated_at": NOW,
-            },
-        )
+        give(rid, "codex", plans[i % len(plans)])
     names = []
     for i in range(bots):
         bot = f"bot-{i:03d}"
@@ -164,28 +125,50 @@ def seed(c, vault, computers, subscriptions, bots):
         insert(
             c, "bots", {"id": bot, "slug": bot, "display_name": f"Bot {i:03d}", "state": "active", "created_at": NOW}
         )
-        grant(credential("ANTHROPIC_API_KEY" if i % 2 else "GITHUB_TOKEN", f"Key of {bot}"), "bot:" + bot)
+        if i % 2:
+            cid = credential("ANTHROPIC_API_KEY", f"Key of {bot}")
+            subscription(uuid.uuid4().hex[:32], f"Key of {bot}", "anthropic_key", cid, owner="human:ana")
+        else:
+            insert(
+                c,
+                "credential_grants",
+                {
+                    "id": uuid.uuid4().hex,
+                    "credential_id": credential("GITHUB_TOKEN", f"Token of {bot}"),
+                    "subject": "bot:" + bot,
+                    "granted_by": "human:ana",
+                    "created_at": NOW,
+                },
+            )
     return runners, names
 
 
 def seed_agent_payers(c, runners, bots):
-    migration = importlib.import_module("backend.migrations." + POOLS)
-    c.execute("UPDATE model_subscriptions SET owner_id='human:ana' WHERE owner_id='' AND kind='codex_login'")
+    """Each bot owned by Ana on a computer, paid for Codex by its computer's plan and, where it has a Claude key of its
+    own, for Claude by that key."""
     c.executemany("INSERT INTO bot_config(bot,owner_id) VALUES(?,'ana')", [(bot,) for bot in bots])
     c.executemany(
         "INSERT INTO assignments VALUES(?,?,1,?,'human:ana')",
         [(bot, runners[i % len(runners)], NOW) for i, bot in enumerate(bots)],
     )
-    # 20261122220441_agent_subscriptions predates the removal of credential_grants.parent_id; recreate it for the replay.
-    had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
-    if not had_parent:
-        c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
-    people = migration.active_people(c)
-    migration.copy_bindings(c, people)
-    migration.copy_key_grants(c, people)
-    migration.revoke_key_grants(c)
-    if not had_parent:
-        c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
+    picks = []
+    for i, bot in enumerate(bots):
+        plan = c.execute(
+            "SELECT subscription_id FROM computer_subscriptions WHERE runner_id=? AND runtime='codex'",
+            (runners[i % len(runners)],),
+        ).fetchone()[0]
+        picks.append((bot, "codex", "plan", plan))
+        key = c.execute(
+            "SELECT s.id FROM model_subscriptions s JOIN credentials v ON v.id=s.credential_id WHERE v.name=?",
+            (f"Key of {bot}",),
+        ).fetchone()
+        if key:
+            picks.append((bot, "claude", "key", key[0]))
+    c.executemany(
+        "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+        "VALUES(?,?,?,?,'human:ana',?)",
+        [(*pick, NOW) for pick in picks],
+    )
 
 
 def percentile(values, p):
@@ -248,19 +231,10 @@ def main():
         store = Store(Settings(db_path=path))
         store.initialize(seed_market=False)
         vault = Vault(store)
-        with store.transaction() as c:
-            runners, bots = seed(c, vault, args.computers, args.subscriptions, args.bots)
-        migrated = (args.repo / f"backend/migrations/{MOVE}.py").exists()
-        dropped = (args.repo / f"backend/migrations/{DROP}.py").exists()
-        for name, present in ((MOVE, migrated), (DROP, dropped)):
-            if present:
-                with store.transaction() as c:
-                    importlib.import_module("backend.migrations." + name).up(c, NOW)
-        pools = (args.repo / f"backend/migrations/{POOLS}.py").exists()
         with store.transaction() as connection:
             c = cast(Connection, connection)
-            if pools:
-                seed_agent_payers(c, runners, bots)
+            runners, bots = seed(c, vault, args.computers, args.subscriptions, args.bots)
+            seed_agent_payers(c, runners, bots)
             c.execute("ANALYZE")
             counts = {
                 t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
@@ -268,55 +242,34 @@ def main():
                     "runners",
                     "model_subscriptions",
                     "computer_subscriptions",
+                    "agent_subscriptions",
                     "credentials",
                     "credential_grants",
                     "bots",
                 )
             }
-        claim_bot = "bot" in model_subscriptions.for_claim.__code__.co_varnames
-        if hasattr(model_subscriptions, "key_listing"):
-            keys_for = model_subscriptions.keys_for
-            key_listing = model_subscriptions.key_listing
-        else:
-            computer_keys = importlib.import_module("backend.computer_keys")
-            keys_for = computer_keys.keys_for
-
-            def legacy_listing(c):
-                # What the Operations listing read for keys before D11-5: two passes, then one read per computer.
-                served, own = computer_keys.serving(c), computer_keys.listing_by_runner(c)
-                rows = c.execute("SELECT * FROM runners_with_state ORDER BY lower(label), id").fetchall()
-                return served, own, [computer_keys.shared_listing(c, row) for row in rows]
-
-            key_listing = legacy_listing
 
         def keys(c, i):
-            index = i % len(runners)
-            reply, _ = keys_for(c, vault, runners[index], "claude")
-            assert bool(reply["credentials"]) == (not pools or index < len(runners) * 4 // 5), reply
+            reply, _ = model_subscriptions.keys_for(c, vault, runners[i % len(runners)], "claude")
+            assert reply["credentials"], reply
 
         def listing(c, _):
-            key_listing(c)
+            model_subscriptions.key_listing(c)
 
         def claim(c, i):
-            runner = {"id": runners[i % len(runners)]}
-            if pools:
-                runner["capabilities"] = '["attempt_credentials_v1"]'
-            extra = {"bot": bots[i % len(bots)]} if claim_bot else {}
-            model_subscriptions.for_claim(c, runner, {"runtime": ("claude", "codex")[i % 2]}, **extra)
+            runner = {"id": runners[i % len(runners)], "capabilities": '["attempt_credentials_v1"]'}
+            model_subscriptions.for_claim(c, runner, {"runtime": ("claude", "codex")[i % 2]}, bot=bots[i % len(bots)])
 
         report = {
             "repo": str(args.repo),
-            "d11_4": migrated,
-            "d11_5": dropped,
-            "agent_payers": pools,
             "rows": counts,
             "keys_for": timed(store, args.rounds, keys),
             "for_claim": timed(store, args.rounds, claim),
             "key_listing": timed(store, args.rounds, listing),
             "plans": {
-                "keys_for": plans(path, lambda c: keys_for(c, vault, runners[0], "claude")),
+                "keys_for": plans(path, lambda c: model_subscriptions.keys_for(c, vault, runners[0], "claude")),
                 "for_claim": plans(path, lambda c: (claim(c, 0), claim(c, 1))),
-                "key_listing": plans(path, key_listing),
+                "key_listing": plans(path, model_subscriptions.key_listing),
             },
         }
     print(json.dumps(report, indent=1, ensure_ascii=False))

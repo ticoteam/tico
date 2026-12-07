@@ -13,10 +13,11 @@ file. Create one with `python3 scripts/new_migration.py name` (add `--py` for `u
 if a newer version has already run. A migration must not depend on another unmerged migration's schema: each stands
 alone, so parallel PRs may merge in either order. CI requires new files to use unique UTC timestamps.
 
-The compatibility floor is v0.6.0: the oldest database this code opens is one that release made or upgraded,
-which has the newest migration file that release shipped recorded. Those files are gone (`retired.txt` lists them):
+The compatibility floor is v0.6.450: the oldest database this code opens is one that release made or upgraded,
+which has every migration file that release shipped recorded. Those files are gone (`retired.txt` lists them):
 such a database recorded them, a new one has their changes in the baseline, and neither runs them again. A database below
-the floor (Tico 0.5 and older, or a file this Tico did not make) is refused before anything is written to it.
+the floor (an older 0.6 release's, Tico 0.5 and older, or a file this Tico did not make) is refused before anything is
+written to it.
 
 A `.py` migration that rebuilds a table may set `FOREIGN_KEYS_OFF = True`. Foreign keys can only be switched off
 outside a transaction, so the runner turns them off before BEGIN, runs `PRAGMA foreign_key_check` before COMMIT and
@@ -43,57 +44,12 @@ from .. import hubdb as H
 DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
-    "20261122144410_slack_outbound": ("20261122001930_outbound_actions.sql",),
-    "20261122194833_email_outbound": ("20261118234339_email_send_tasks.sql", "20261122001930_outbound_actions.sql"),
-    "20261122215020_plan_display_names": (
-        "20261117061243_computer_keys_to_subscriptions.py",
-        "20261117085930_drop_computer_keys.py",
-    ),
-    "20261122220441_agent_subscriptions": (
-        "20261118012154_credential_adders.py",
-        "20261117085930_drop_computer_keys.py",
-        "20261122215020_plan_display_names.py",
-    ),
-    # `messages` columns in one order whichever runs first: outside_intake adds four, this one adds one after them.
-    "20261123191939_messages_session_agent": ("20261122133157_outside_intake.sql",),
-    # An index on question_marks: on a company at the floor, run newest first, the table is made first.
-    "20261124054917_question_marks_cleared_message": ("20261117033356_question_marks.sql",),
-    # Needs you's indexes, one on question_marks: the same.
-    "20261201155248_needs_you_perf_indexes": ("20261117033356_question_marks.sql",),
-    # Remove the retired order table even when migrations are replayed newest first.
-    "20261206030240_drop_needs_you_orders": ("20261123211250_create_needs_you_orders.sql",),
-    # `bot_file_versions` columns in one order whichever runs first: preview_html_blob_ids adds its column before this.
-    "20261125055503_page_kit": ("20261124213459_preview_html_blob_ids.sql",),
-    # The same for page_apps' `app` column: after page_kit's (which brings preview_html_blob_ids' before its own).
-    "20261125055536_page_apps": ("20261125055503_page_kit.sql",),
-    # flight_slow_parts alters a table this drops: on a company at the floor, run newest first, the ALTER runs first.
-    "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
-    # Relationship core adds the earlier tasks columns before the routine flag is appended.
-    "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
     # `update_settings.every_hours` goes after `every_days`, whichever runs first.
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
     "20261204205528_update_queue_batch_id": ("20261204013906_update_queue_asked_at.sql",),
-    # `pages.own_permissions` goes after `pages_live`'s `live`/`live_version`, whichever runs first.
-    "20261204223000_pages_own_permissions": ("20261125060624_pages_live.sql",),
-    # Wave 3a drops `credential_grants.parent_id` and alters `credentials`/`access_requests` after earlier cutovers.
-    "20261204233500_permissions_w3a_vault_reach_requests": (
-        "20261117012717_create_access_requests.sql",
-        "20261118025617_credential_expires_source.py",
-        "20261122042140_delegated_grants_at_most_their_parent.sql",
-        "20261122220441_agent_subscriptions.py",
-    ),
-    # Wave 3b appends `tasks.delegation_origin` after `task_routine`'s column, whichever runs first.
-    "20261204235000_permissions_w3b_rules_and_delegation_origin": ("20261130232612_task_routine.sql",),
     # `tasks.origin_thread_id` goes after `delegation_origin`, whichever runs first.
     "20261206082520_task_origin_thread": ("20261204235000_permissions_w3b_rules_and_delegation_origin.py",),
-    # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
-    "20261204081402_universal_rate_limits": (
-        "20261117061834_holds_runaway.sql",
-        "20261121121953_job_card_slots.sql",
-    ),
-    # `org_rules.exact_check` exists before monitors_and_engine_cutover appends `org_rules.questions`.
-    "20261204085648_monitors_and_engine_cutover": ("20261121123745_org_rules_exact_check.sql",),
     # `stage_rules` Monitor columns exist before health_monitor seeds `builtin:health`.
     "20261204105251_health_monitor": ("20261204085648_monitors_and_engine_cutover.py",),
     # Plain Rules cutover runs after retire_while_here (reads stage_rule_marks), monitors cutover, and health_monitor.
@@ -102,42 +58,8 @@ CUTOVER_PREREQUISITES = {
         "20261204085648_monitors_and_engine_cutover.py",
         "20261204105251_health_monitor.py",
     ),
-    # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
-    "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
-    # Retires the per-stage Late rules late_stage_rules makes: on a company at the floor, run newest first, they are
-    # made first, so none is left active.
-    "20261203210802_retire_while_here": ("20261123192023_late_stage_rules.py",),
-    # Drops call_voice_options: on a company at the floor, run newest first, the table is made first, so none is left.
-    "20261204064009_drop_dead_tables_and_collect": ("20261118201928_voice_call_sessions.sql",),
-    # `conversations.entity_id`/`connection_id` and `call_follow_ups` exist before `personal_tainted` and `acl_epoch` triggers.
-    "20261204220000_acl_epoch_and_personal_taint": (
-        "20261118201937_call_follow_ups.sql",
-        "20261122133157_outside_intake.sql",
-    ),
-    # Pipeline Settings reads and writes `stages.side` and `requirements.person_ids`, and the approvals' documents are
-    # named from the lines they read ("Spec page", "Results page"): on a company at the floor, run newest first, the
-    # columns are made and the documents named before the presets' wording and QA are caught up.
-    "20261206083042_pipeline_preset_wording_and_qa": (
-        "20261117205926_side_stages.py",
-        "20261121064606_requirements_person_ids.sql",
-        "20261117061626_stage_approvals_documents.py",
-        "20261118000630_approval_document_names.py",
-    ),
-    # Drops old_questions: on a company at the floor, run newest first, no_structured_questions creates it first so it is dropped after.
-    "20261206043301_drop_old_questions": ("20261117094959_no_structured_questions.py",),
-    # Keep the docs columns in the same order when the Starred flag runs first.
-    "20261205071537_docs_starred": ("20261120012852_docs_search_parse.sql",),
-    # The Starred tag seed uses the kind column added by risks_and_matters.
-    "20261205181910_starred_tag": ("20261119025516_risks_and_matters.py",),
-    # Drops question_marks, its indexes and triggers: on a company at the floor, run newest first, every migration that
-    # makes or changes them runs first, so none is left; inbox_marks is there for its ❓ marks to go.
-    "20261206143114_retire_qmarks_batch_opinions": (
-        "20261117033356_question_marks.sql",
-        "20261123233345_question_marks_choices.py",
-        "20261124054917_question_marks_cleared_message.sql",
-        "20261201155248_needs_you_perf_indexes.sql",
-        "20261205234103_inbox_marks.py",
-    ),
+    # inbox_marks runs first, whichever order they are run in, so the `qmark:` marks it carries over from ask_snoozes go.
+    "20261206143114_retire_qmarks_batch_opinions": ("20261205234103_inbox_marks.py",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this
@@ -151,9 +73,9 @@ NAME = re.compile(r"(\d{14})_[a-z0-9_]+\.(sql|py)")
 # Tables a database may hold before Tico first writes to it: SQLite's own and Litestream's.
 NOT_TICO = re.compile(r"sqlite_|_litestream_")
 BELOW_FLOOR = (
-    "This database was made by a Tico older than 0.6.0, or not by Tico. Tico 0.6 does not carry tasks over: every "
-    "company starts on a new database. Nothing was changed. Run the release that made it on this database, or set up "
-    "a new company on 0.6."
+    "This database was made by a Tico older than 0.6.450, or not by Tico. Nothing was changed. A database Tico 0.6.0 or "
+    "later made updates in two steps: run Tico 0.6.450 on it once, then this release. Tico 0.5 and older does not carry "
+    "tasks over: set up a new company on this release."
 )
 
 
@@ -264,15 +186,15 @@ def _tables(conn):
 
 
 def _at_floor(conn, tables, directory=None):
-    """Refuse a database below the floor: it has tables, but not the floor's migration. A directory that retired no
-    files has no floor."""
+    """Refuse a database below the floor: it has tables, but not every migration the floor retired. The newest alone
+    is not enough: a file missing an older one lacks what it made, and would fail later on a table it never got. A
+    directory that retired no files has no floor."""
     gone = retired(directory)
     if not gone:
         return
-    if (
-        "schema_migrations" not in tables
-        or not conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (max(gone),)).fetchone()
-    ):
+    if "schema_migrations" not in tables or not gone <= {
+        row[0] for row in conn.execute("SELECT version FROM schema_migrations")
+    }:
         raise MigrationError(BELOW_FLOOR)
 
 

@@ -2,7 +2,7 @@
 with the rows a new database of that release starts with. A dump of a fresh hub at that tag, plus the tables and
 columns its source makes on first use.
 
-    python3 scripts/cleanup/gen_upgrade_fixture.py v0.6.0
+    python3 scripts/cleanup/gen_upgrade_fixture.py v0.6.450
 
 Run it on the release the floor names (backend/migrations/retired.txt lists the files it shipped) whenever the floor
 moves. It checks the tag out in a new folder and starts its code only against a new empty database there.
@@ -29,7 +29,11 @@ conn = sqlite3.connect(db)
 creates, columns = S.statements(".")
 S.add_lazy_tables(conn, creates, columns, skip=set(sys.argv[3].split(",")))
 conn.commit()
-print("\\n".join(conn.iterdump()))
+# A full-text table's rows are in its shadow tables, which the dump makes after the rows it writes to the table itself:
+# those would go to a table not yet whole, so they are left out.
+fts = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%USING fts5%'")]
+own = tuple('INSERT INTO "%s" ' % name for name in fts)
+print("\\n".join(line for line in conn.iterdump() if not line.startswith(own)))
 """
 # What the floor's source names only in its old numbered start-up steps, which made these on a still older file before a
 # migration dropped them again: no install at the floor has them. `tasks` is here for the columns those steps added

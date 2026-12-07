@@ -81,13 +81,11 @@ GATEWAY_IMAGE_SLOTS = 4
 
 def _vault_start(store, cipher):
     """The KMS data key, outside any request; then any secret an earlier start could not move into the vault (KMS was
-    unreachable then: backend/migrations/20261117103033_one_encrypted_store.py, and a Growth file source's signing
-    secret, backend/migrations/20261128182807_growth_source_secrets_to_vault.py)."""
-    import importlib
+    unreachable then: backend/vault_leftovers.py)."""
+    from . import vault_leftovers
 
     cipher.warm(store)
-    for move in ("20261117103033_one_encrypted_store", "20261128182807_growth_source_secrets_to_vault"):
-        importlib.import_module("backend.migrations." + move).settle(store, cipher)
+    vault_leftovers.settle(store, cipher)
 
 
 def create_app(settings=None):

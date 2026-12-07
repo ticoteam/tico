@@ -30,7 +30,7 @@ APP_TOKEN = re.compile(r"^xapp-[A-Za-z0-9-]{10,}$")
 # The two rows: `username` keeps the id pinned from each on first connect (the workspace's, the app's).
 BOT_ID, APP_ID = "slack-bot-token", "slack-app-token"
 ROWS = f"SELECT * FROM credentials WHERE id IN ('{BOT_ID}','{APP_ID}') AND kind='{SERVICE}'"
-# An older server's own table, moved by backend/migrations/20261117075941_slack_tokens_into_vault.py. One it could not
+# An older server's own table, moved by migration 20261117075941_slack_tokens_into_vault. One it could not
 # open then is still here (KMS unreachable, or an older backup restored after the migration ran, its slack.key placed
 # after it): `load` moves it. slack.key is read here alone, and only while that row is left.
 OLD_TABLE, OLD_AAD, OLD_KEY = "slack_credentials", b"tico-slack-app:v1", "slack.key"

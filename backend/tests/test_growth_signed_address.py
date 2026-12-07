@@ -4,7 +4,6 @@ company, has a script that posts its weekly sign-ups sheet, and a bot that works
 import hashlib
 import hmac
 
-import pytest
 
 from backend.modules.growth import growth_sync as GS
 from backend import hubdb as H
@@ -182,9 +181,6 @@ def test_a_bot_cost_run_clears_the_amounts_it_wrote_that_no_longer_apply(api):
     assert sum(v or 0 for v in rows.values()) == 0
 
 
-MOVE = "20261128182807_growth_source_secrets_to_vault"
-
-
 def _file_source(api, system, field):
     made = {"truth_for": field, "system": system, "sync_kind": "file", "sync_map": {"fields": {field: "signups"}}}
     return post(api, "growth/sources", made, token="ana-test")
@@ -220,11 +216,8 @@ def test_a_file_sources_signing_secret_is_a_service_row_of_the_vault(api):
     assert listed["has_address"] is True
 
 
-def test_an_address_made_before_the_vault_held_it_works_and_moves_into_the_vault_on_upgrade(api, caplog):
-    import sqlite3
-    from contextlib import closing
-
-    from backend import migrations
+def test_an_address_made_before_the_vault_held_it_works_and_moves_into_the_vault_at_a_start(api, caplog):
+    from backend import vault_leftovers
 
     sealed = setup(api)
     plain, broken = _file_source(api, "Ad sheet", "spend"), _file_source(api, "Kept sheet", "kept_d30")
@@ -238,12 +231,10 @@ def test_an_address_made_before_the_vault_held_it_works_and_moves_into_the_vault
                 (broken["id"], cipher.seal(c, "growth_sources:elsewhere", "x")),  # opens under no source's name
             ],
         )
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
     body = CSV.encode()
-    assert send(api, sealed["id"], body, sign("old-sealed", body))["ok"]  # read where it is before the upgrade
+    assert send(api, sealed["id"], body, sign("old-sealed", body))["ok"]  # read where it is before the move
     caplog.set_level("INFO")
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
-        migrations.apply(conn)
+    assert vault_leftovers.settle(store, cipher) == 2
     assert _vault_rows(api) == {"growth-source-" + s["id"]: "service" for s in (sealed, plain)}
     assert set(_legacy(api)) == {broken["id"]}  # left where it is, named in the log, never its value
     assert f"id=growth_source_secrets:{broken['id']}" in caplog.text and "old-" not in caplog.text
@@ -258,10 +249,7 @@ def test_an_address_made_before_the_vault_held_it_works_and_moves_into_the_vault
 
 
 def test_a_credential_already_holding_the_vault_rows_id_keeps_the_old_secret_where_it_is(api, caplog):
-    import sqlite3
-    from contextlib import closing
-
-    from backend import migrations
+    from backend import vault_leftovers
 
     src = setup(api)
     store, cipher = api.app.state.store, api.app.state.vault.cipher
@@ -274,9 +262,7 @@ def test_a_credential_already_holding_the_vault_rows_id_keeps_the_old_secret_whe
             "INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES (?,?)",
             (src["id"], cipher.seal(c, "growth_sources:" + src["id"], "old-sealed")),
         )
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
-        migrations.apply(conn)
+    assert vault_leftovers.settle(store, cipher) == 0
     assert set(_legacy(api)) == {src["id"]}  # the vault wrote nothing, so the only copy stays
     assert _vault_rows(api) == {"growth-source-" + src["id"]: "api_key"}
     assert f"id=growth_source_secrets:{src['id']}" in caplog.text
@@ -287,13 +273,9 @@ def test_a_credential_already_holding_the_vault_rows_id_keeps_the_old_secret_whe
     assert send(api, src["id"], body, sign("old-sealed", body))["ok"]
 
 
-def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_start(tmp_path, monkeypatch, caplog):
-    import importlib
-    import sqlite3
-    from contextlib import closing
-
+def test_a_signing_secret_the_vault_cannot_open_at_a_start_moves_at_a_later_start(tmp_path, caplog):
     from backend import app as app_module
-    from backend import migrations
+    from backend import vault_leftovers as move
     from backend.config import Settings
     from backend.credentials import CredentialCipher
     from backend.store import Store
@@ -303,9 +285,7 @@ def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_
         def decrypt(self, **kwargs):
             raise RuntimeError("KMS unreachable")
 
-    kms, reach = FakeKMS(), {"kms": None}
-    monkeypatch.setenv("TICO_CREDENTIAL_KMS_KEY", "test-key")
-    monkeypatch.setattr("boto3.client", lambda name, *a, **k: reach["kms"] if name == "kms" else pytest.fail(name))
+    kms = FakeKMS()
     store = Store(Settings(db_path=tmp_path / "hub.db", company_name="Acme"))
     store.initialize()
     with store.transaction() as c:
@@ -313,21 +293,15 @@ def test_a_signing_secret_the_vault_cannot_open_at_the_upgrade_moves_at_a_later_
         c.execute("INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES ('src1', ?)", (stored,))
         # Kept before sealing: it reads without the vault, but keeping it in the vault needs the key.
         c.execute("INSERT INTO growth_source_secrets (source_id, signing_secret) VALUES ('src2', 'plain-before')")
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
-    reach["kms"] = Down()
     caplog.set_level("INFO")
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
-        migrations.apply(conn)  # the start does not fail
-    assert "category=vault_unavailable id=growth_source_secrets:src1" in caplog.text
-    assert "category=vault_unavailable id=growth_source_secrets:src2" in caplog.text
-    move = importlib.import_module("backend.migrations." + MOVE)
+    assert move.settle(store, CredentialCipher("test-key", Down())) == 0  # the start does not fail
+    assert "Growth signing secrets not moved into the vault: category=vault_unavailable" in caplog.text
     with store.read() as c:
-        assert move.left(c)
+        assert move.growth_left(c)
     assert move.settle(store, CredentialCipher("test-key", Down())) == 0  # still down: left again
-    reach["kms"] = kms
     app_module._vault_start(store, CredentialCipher("test-key", kms))  # KMS is back: the next start moves it
     with store.read() as c:
-        assert not move.left(c)
+        assert not move.growth_left(c)
         assert GS.open_secret(c, CredentialCipher("test-key", kms), "src1") == "kept-before"
         assert GS.open_secret(c, CredentialCipher("test-key", kms), "src2") == "plain-before"
     assert "kept-before" not in caplog.text and "plain-before" not in caplog.text

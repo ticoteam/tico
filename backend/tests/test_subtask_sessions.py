@@ -8,7 +8,7 @@ import pytest
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, post, ready, runner  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES
-from backend import bot_settings as BS, delivery, execution, migrations
+from backend import bot_settings as BS, delivery, execution
 
 
 def tasks(api, *specs):
@@ -106,30 +106,6 @@ def test_a_private_subtask_or_parent_never_shares_a_session(api):
         assert H.session_root(c, "ops", public) == public
 
 
-def test_the_migration_starts_anew_an_open_private_parents_session_that_carried_a_private_subtask(api):
-    import importlib.resources
-
-    with api.app.state.store.transaction() as c:
-        parent = H.task_create(c, "human:ana", "Plan the private launch", "x", "bot:ops", private=True, lint=False)
-        H.task_create(c, "human:ana", "Draft the private copy", "x", "bot:ops", parent_id=parent["id"], private=True)
-        plain = H.task_create(c, "human:ana", "Plan the public launch", "x", "bot:ops", lint=False)
-        H.task_create(c, "human:ana", "Draft the public copy", "x", "bot:ops", parent_id=plain["id"], lint=False)
-        sql = next(
-            f.read_text()
-            for f in importlib.resources.files("backend.migrations").iterdir()
-            if f.name.endswith("_private_subtask_sessions.sql")
-        )
-        c.execute(sql)
-
-        def epoch(row):
-            found = c.execute(
-                "SELECT epoch FROM session_epochs WHERE conversation_id=?", (row["conversation_id"],)
-            ).fetchone()
-            return found[0] if found else 0
-
-        assert epoch(parent) == 1 and epoch(plain) == 0
-
-
 def roots_runner(api, mode="task"):
     with api.app.state.store.transaction() as c:
         config = BS.read(c, 'ops')
@@ -211,7 +187,7 @@ def test_only_started_moves_advance_the_fence_of_the_shared_session(api, mode):
 
 
 @pytest.mark.parametrize("mode", ["task", "bot"])
-def test_the_first_claim_after_upgrade_fences_an_older_thread_on_the_target_computer(api, mode):
+def test_a_claim_back_on_a_computer_fences_the_older_thread_it_kept_there(api, mode):
     target = roots_runner(api, mode)
     latest = runner(api, label="Second computer")
     (parent,) = tasks(api, ("bot:ops", None))
@@ -237,18 +213,13 @@ def test_the_first_claim_after_upgrade_fences_an_older_thread_on_the_target_comp
     finish(latest, "thread-latest")
 
     with api.app.state.store.transaction() as c:
-        c.execute("DROP TABLE session_computers")
-        c.execute("DROP INDEX attempts_saved_session")
-        c.execute("ALTER TABLE attempts DROP COLUMN computer_session_key")
-        migration = next(m for m in migrations.files() if m.version.endswith("_session_computers"))
-        migrations._module(migration).up(c)
         key = "task:" + parent if mode == "task" else "bot"
         plan = [r["detail"] for r in c.execute("EXPLAIN QUERY PLAN " + execution.LATEST_SESSION_RUN_SQL, ("ops", key))]
         assert len(plan) == 1 and "attempts_saved_session (bot_id=? AND computer_session_key=?)" in plan[0]
         H.task_create(c, "human:ana", "Next step", "Continue.", "bot:ops", parent_id=parent, private=False)
     assign(api, target, "ops", generation=generation)
     ready(api, target, ["ops"], RUNNER_CAPABILITIES)
-    assert claim(api, target)["session_fence"] == 1
+    assert claim(api, target)["session_fence"] == 2  # one per move: there, away, back
 
 
 @pytest.mark.parametrize("retired", [False, True])

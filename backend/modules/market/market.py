@@ -1633,7 +1633,7 @@ def sweep(conn, actor, unverified, *, today=None, owner_email=None):
 # ----------------------------------------------------------------------------- narrative pages
 # Each page is a Core doc (backend/docs.py): one locked doc at `<page id>.md`, versioned and searched like any other,
 # and a `market_docs` row with what docs have no column for (the page's Market name, its category, the seed mark).
-# Moved there by backend/migrations/20261128181238_market_pages_onto_docs.py. A row an older release left in
+# Moved there by migration 20261128181238_market_pages_onto_docs. A row an older release left in
 # `market_pages` with no Core doc is still read, and the next write moves it.
 PAGE_ROWS = (
     "SELECT m.page_id AS id, d.title, m.category, d.body, m.seeded, d.updated_at, d.id AS doc_id "

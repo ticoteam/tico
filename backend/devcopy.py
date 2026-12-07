@@ -283,9 +283,6 @@ EMPTY = (
     # A listening's sources are part of its automation (kept with it); the posts they saved never.
     "listening_sources",
     "listening_items",
-    # The run guard's holds before migration 20261117112358_holds_automation_guard moves them into `holds` (after it,
-    # prune deletes the automations' holds there): the copy's runs are gone, so nothing is held.
-    "automation_guard_holds",
     "automation_turn_answers",
     # Task cap counts are today's sends; the caps themselves are kept.
     "task_cap_log",
@@ -396,16 +393,6 @@ KEEP = frozenset(
         "blob_media",
         "blobs",
         "bot_agent_instructions",
-        # Computer keys before migration 20261117085930_drop_computer_keys moves the ones in use into subscriptions
-        # and drops both tables: a copy is pruned before its first start runs it, so emptied here they would be lost.
-        "computer_keys",
-        "model_login_key_off",
-        # Run-budget holds before migration 20261117061834_holds_runaway moves them into `holds`: a copy is pruned
-        # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
-        "bot_budget",
-        # Quarantines on one task or chat before migration 20261117072054_holds_quarantine moves them into `holds`,
-        # kept for the same reason.
-        "quarantine_holds",
         "bot_config",
         "bot_settings",
         "bot_control",
@@ -564,9 +551,6 @@ KEEP = frozenset(
         "pipeline_notes",  # a pipeline's and its stages' notes: settings, nothing in them acts
         "pipeline_note_changes",  # each note's edit history, kept with its note
         "stage_pick_turns",
-        # Failed-run holds before migration 20261117072000_holds_failing moves them into `holds`: a copy is pruned
-        # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
-        "run_backoff",
         "runners",
         "runner_states",
         "seats",

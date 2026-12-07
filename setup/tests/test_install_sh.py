@@ -58,11 +58,11 @@ def rel(tmp_path_factory):
     (src / "setup" / "support.py").write_text("")
     (src / "backend").mkdir()
     (src / "backend" / "redaction.py").write_text("")
-    for v in ("v0.6.2", "v0.6.3", "v0.6.9"):
-        release(base, src, v, tamper=v == "v0.6.9")
+    for v in ("v0.6.452", "v0.6.453", "v0.6.459"):
+        release(base, src, v, tamper=v == "v0.6.459")
     (base / "unpinned").mkdir()
     shutil.copy(SCRIPTS / "install.sh", base / "unpinned" / "install.sh")
-    (base / "latest.json").write_text('{"url": "x", "tag_name": "v0.6.3", "name": "v0.6.3"}\n')
+    (base / "latest.json").write_text('{"url": "x", "tag_name": "v0.6.453", "name": "v0.6.453"}\n')
     return base
 
 

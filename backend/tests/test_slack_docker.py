@@ -209,12 +209,9 @@ def test_the_gateway_opens_tokens_the_api_sealed_under_a_kms_key(tmp_path, monke
     assert FakeClient.instances[-1].bot == BOT and '"team_id": "T0FAKE1"' in capsys.readouterr().out
 
 
-MOVE = "20261117075941_slack_tokens_into_vault"
-
-
-def _older_server(tmp_path, key=None):
-    """A database as an older server left it, this move not run yet (as in any order: every newer migration has): the
-    tokens sealed in its own `slack_credentials` table with `key` (a slack.key file beside it when None)."""
+def _left_behind(tmp_path, key=None):
+    """A database whose Slack tokens the upgrade into the vault could not open: still sealed in its own
+    `slack_credentials` table with `key` (a slack.key file beside it when None)."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     from backend.store import Store
@@ -240,46 +237,17 @@ def _older_server(tmp_path, key=None):
             "INSERT INTO slack_credentials VALUES('app',?,?,'T0OLD','A0OLD','2026-11-01T00:00:00Z','human:ana')",
             (sealed, nonce),
         )
-        c.execute("DELETE FROM schema_migrations WHERE version=?", (MOVE,))
     return store
 
 
-def _start(store):
-    import sqlite3
-    from contextlib import closing
-
-    from backend import migrations
-
-    with closing(sqlite3.connect(store.settings.db_path, isolation_level=None)) as conn:
-        migrations.apply(conn)
-        return conn.execute("SELECT 1 FROM sqlite_master WHERE name='slack_credentials'").fetchone() is not None
-
-
-def test_an_older_servers_slack_key_tokens_move_into_the_vault_once(tmp_path, caplog):
-    store = _older_server(tmp_path)
-    caplog.set_level("INFO")
-    assert _start(store) is False  # moved, and the table dropped
-    (tmp_path / "slack.key").unlink()  # never read again
-    stored = slack_app.load(store)
-    assert (stored["bot_token"], stored["app_token"]) == (BOT, APP_TOKEN)
-    assert (stored["team_id"], stored["app_id"], stored["created_at"]) == ("T0OLD", "A0OLD", "2026-11-01T00:00:00Z")
-    raw = b"".join(p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith("hub.db"))
-    assert BOT.encode() not in raw and APP_TOKEN.encode() not in raw
-    assert BOT not in caplog.text and not (tmp_path / "slack.key").exists()
-    assert _start(store) is False and slack_app.load(store)["bot_token"] == BOT  # recorded: it does not run again
-
-
-def test_without_slack_key_the_row_is_left_logged_and_the_start_goes_on(tmp_path, caplog):
-    store = _older_server(tmp_path)
+def test_tokens_left_without_slack_key_stay_configured_and_move_once_it_is_back(tmp_path):
+    store = _left_behind(tmp_path)
     old = (tmp_path / "slack.key").read_bytes()
     (tmp_path / "slack.key").unlink()
-    caplog.set_level("INFO")
-    assert _start(store) is True
-    assert "category=cannot_open id=slack_credentials:app detail=FileNotFoundError" in caplog.text
     assert slack_app.load(store) is None
     with store.read() as c:
         assert slack_app.status(c)["configured"] is True  # still there: Disconnect forgets it
-    # A restore puts slack.key back after it migrates: the gateway's next read opens the row with it and moves it.
+    # A restore puts slack.key back: the gateway's next read opens the row with it and moves it.
     (tmp_path / "slack.key").write_bytes(old)
     stored = slack_app.load(store)
     assert stored and (stored["bot_token"], stored["team_id"]) == (BOT, "T0OLD")
@@ -290,7 +258,7 @@ def test_without_slack_key_the_row_is_left_logged_and_the_start_goes_on(tmp_path
         assert slack_app.status(c)["configured"] is False
 
 
-def test_kms_sealed_tokens_move_and_wait_for_kms_when_it_is_unreachable(tmp_path, monkeypatch, caplog):
+def test_kms_sealed_tokens_left_behind_wait_for_kms_and_move_when_it_is_back(tmp_path, caplog):
     from backend.credentials import CredentialCipher, Vault
     from backend.tests.helpers.credentials import FakeKMS
 
@@ -298,19 +266,14 @@ def test_kms_sealed_tokens_move_and_wait_for_kms_when_it_is_unreachable(tmp_path
         def decrypt(self, **kwargs):
             raise RuntimeError("KMS unreachable")
 
-    kms, reach = FakeKMS(), {"kms": None}
-    monkeypatch.setenv("TICO_CREDENTIAL_KMS_KEY", "test-key")
-    monkeypatch.setattr("boto3.client", lambda name, *a, **k: reach["kms"] if name == "kms" else pytest.fail(name))
+    kms = FakeKMS()
 
     def vault_key(store):
         with store.transaction() as c:
             return Vault(store, CredentialCipher("test-key", kms)).cipher.key(c)
 
-    store = _older_server(tmp_path, vault_key)
-    reach["kms"] = Down()
+    store = _left_behind(tmp_path, vault_key)
     caplog.set_level("INFO")
-    assert _start(store) is True  # the start does not fail
-    assert "category=vault_unavailable id=slack_credentials:app detail=Problem" in caplog.text
     assert slack_app.load(store, Vault(store, CredentialCipher("test-key", Down()))) is None
     # KMS is back: the gateway's next read opens the row with the vault's key and moves it.
     stored = slack_app.load(store, Vault(store, CredentialCipher("test-key", kms)))
@@ -318,12 +281,6 @@ def test_kms_sealed_tokens_move_and_wait_for_kms_when_it_is_unreachable(tmp_path
     assert "Moved the Slack tokens from slack_credentials into the vault" in caplog.text and BOT not in caplog.text
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM slack_credentials").fetchone()[0] == 0
-    # And a start with KMS reachable moves one at once.
-    (tmp_path / "next").mkdir()
-    other = _older_server(tmp_path / "next", vault_key)
-    reach["kms"] = kms
-    assert _start(other) is False
-    assert slack_app.load(other, Vault(other, CredentialCipher("test-key", kms)))["app_token"] == APP_TOKEN
 
 
 def test_the_gateway_reads_tokens_from_the_secret_arn_and_nowhere_else(monkeypatch):

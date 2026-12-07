@@ -264,14 +264,15 @@ What a server accepts is what the code enforces. This is the matrix the release 
 
 | Part | Accepted | Enforced by |
 |---|---|---|
-| Database | made or upgraded by v0.6.0 (the compatibility floor) or later, up to this release's migrations | `backend/migrations` `preflight`, before the first write |
-| Runner | release `MIN_RUNNER_RELEASE` (0.6.450) and newer, and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its minor line | `backend/runner_versions.py` `floor`: claims from an older runner are paused, with the reason, and it still updates |
+| Database | made or upgraded by v0.6.450 (the compatibility floor) or later, up to this release's migrations | `backend/migrations` `preflight`, before the first write |
+| Runner | release `MIN_RUNNER_RELEASE` (0.6.458) and newer, and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its minor line | `backend/runner_versions.py` `floor`: claims from an older runner are paused, with the reason, and it still updates |
 | Runner wire | the kept release copies inside the runner window (from `MIN_RUNNER_RELEASE`, at most `MAX_RUNNER_LAG` patch releases behind the newest), both directions | `scripts/check_wire_contract.py`, [runner-wire-contract.md](runner-wire-contract.md) |
 | Desktop app | the release's own version, or the previous release's files when the shell did not change | the release workflow; see [Desktop apps follow the release](#desktop-apps-follow-the-release) |
 
-A database below the floor (made by Tico 0.5 or older, or not by Tico) is refused: "This database was made by a Tico
-older than 0.6.0, or not by Tico. Tico 0.6 does not carry tasks over: every company starts on a new database. Nothing
-was changed." A newer database, one whose recorded migration this code does not know, and one whose migration file
+A database below the floor (made by an older 0.6 release, by Tico 0.5 or older, or not by Tico) is refused: "This
+database was made by a Tico older than 0.6.450, or not by Tico. Nothing was changed. A database Tico 0.6.0 or later made
+updates in two steps: run Tico 0.6.450 on it once, then this release. Tico 0.5 and older does not carry tasks over: set
+up a new company on this release." A newer database, one whose recorded migration this code does not know, and one whose migration file
 changed after it ran are all refused before anything is written.
 
 ## Migrations
@@ -289,7 +290,7 @@ failure leaves neither. Never edit a file that has run: its checksum is recorded
 it changed. Make the change in a new file, never in the baseline. Temporary views and tables (`CREATE TEMP`,
 `backend/sql.py`) are per connection and stay in code.
 
-The compatibility floor is v0.6.0. The migration files it shipped are gone: `backend/migrations/retired.txt` lists
+The compatibility floor is v0.6.450. The migration files it shipped are gone: `backend/migrations/retired.txt` lists
 them, a database at the floor recorded them and a new one has them in the baseline. When the floor moves:
 list the files the new floor release shipped in `retired.txt` and delete them, write the baseline again
 (`python3 scripts/schema_baseline.py`) and the floor's schema fixture (`python3 scripts/cleanup/gen_upgrade_fixture.py
@@ -700,7 +701,7 @@ at the same time, each with its own Docker names; the journey proceeds once thos
   and the rows survived and that a turn still answers once the harness's saved session is gone, roll back an update that migrates the database and never turns healthy (the pre-update
   snapshot is restored, with the server's real entrypoint running Litestream), and update once more to a third build
   so the replaced updater has to pull its image, refresh the bundle and replace itself again. The previous release
-  must be v0.6.0 or later; an older one is refused before anything runs.
+  must be v0.6.450 or later; an older one is refused before anything runs.
 
 It prints a phase table with each check's start offset, duration and exit code, plus total time and starting/ending
 load. It keeps the logs in a temporary directory and prints the end of any failed log. If any build fails, the

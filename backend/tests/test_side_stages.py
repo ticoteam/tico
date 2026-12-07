@@ -6,14 +6,11 @@ Synthetic rows only (backend/tests/helpers/engine.py): an Engineering pipeline w
 and a manager bot, and Ana, who files the tasks.
 """
 
-import importlib
-import shutil
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import migrations, rules
+from backend import rules
 from backend import never_stuck as NS
 from backend import pipeline_settings as PS
 from backend import stage_rules as SR
@@ -22,12 +19,10 @@ from backend import task_engine as E
 from backend import task_requirements as R
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.migrations import at_floor
 
 ANA = X.ANA
 BUILDER, REVIEWER, MANAGER = "bot:builder", "bot:reviewer", "bot:manager"
 START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
-MIGRATION = "20261117205926_side_stages"
 
 IN_PROGRESS = {"name": "In progress", "owner": BUILDER, "requirements": [{"kind": "owner_done"}]}
 REJECTED = {"name": "Rejected", "side": True, "owner": REVIEWER}
@@ -280,63 +275,6 @@ def test_a_side_stage_cannot_have_requirements(c):
     assert any("A side stage cannot have requirements" in p for p in PS.check(c, record))
     with pytest.raises(H.Refused, match="task_settings"):
         PS.save(c, ANA, record)
-
-
-def test_the_side_stages_migration_preserves_existing_visits_and_schema_objects(tmp_path):
-    directory = tmp_path / "migrations"
-    directory.mkdir()
-    for migration in migrations.files():
-        if migration.version < MIGRATION:
-            shutil.copy(migration.path, directory)
-    shutil.copy(migrations.DIRECTORY / migrations.RETIRED_LIST, directory)
-    with closing(at_floor(tmp_path / "hub.sqlite")) as conn:
-        migrations.apply(conn, directory)
-        conn.execute("PRAGMA foreign_keys=ON")
-        assert "side" not in [row[1] for row in conn.execute("PRAGMA table_info(stages)")]
-        pipe = X.pipeline(conn, "upgrade", "Upgrade", ({"name": "In progress"}, {"name": "QA"}))
-        conn.execute("INSERT INTO tasks (id, title) VALUES ('t1', 'Send the invoice')")
-        conn.execute(
-            "INSERT INTO visits (rowid, id, task_id, stage_id, entered_at, entered_how, left_at, how) "
-            "VALUES (10, 'v1', 't1', ?, '2026-11-16', 'new', '2026-11-17', 'met'), "
-            "(20, 'v2', 't1', ?, '2026-11-17', 'met', NULL, NULL)",
-            (pipe["stages"]["In progress"], pipe["stages"]["QA"]),
-        )
-        conn.execute(
-            "INSERT INTO requirements (id, visit_id, kind, created_at) VALUES ('r1', 'v1', 'ok', '2026-11-16')"
-        )
-        conn.execute("CREATE VIEW open_visits AS SELECT id FROM visits WHERE left_at IS NULL")
-        visit_sql = "SELECT rowid, * FROM visits ORDER BY rowid"
-        objects_sql = (
-            "SELECT type, name, tbl_name, sql FROM sqlite_master "
-            "WHERE type IN ('trigger', 'view') OR (type='index' AND tbl_name='visits') ORDER BY type, name"
-        )
-        visits = conn.execute(visit_sql).fetchall()
-        objects = conn.execute(objects_sql).fetchall()
-
-        shutil.copy(migrations.DIRECTORY / f"{MIGRATION}.py", directory)
-        migrations.apply(conn, directory)
-        assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
-        assert conn.execute("PRAGMA foreign_key_check(requirements)").fetchall() == []
-        assert conn.execute("SELECT DISTINCT side FROM stages").fetchall() == [(0,)]
-        assert conn.execute(visit_sql).fetchall() == visits
-        assert conn.execute(objects_sql).fetchall() == objects
-        assert conn.execute("SELECT id FROM open_visits").fetchall() == [("v2",)]
-
-        conn.execute("UPDATE visits SET left_at='2026-11-18', how='side' WHERE id='v2'")
-        conn.execute(
-            "INSERT INTO visits (id, task_id, stage_id, entered_at, entered_how) VALUES ('v3', 't1', ?, '2026-11-18', 'side')",
-            (pipe["stages"]["In progress"],),
-        )
-        assert conn.execute("SELECT last_change_attempt FROM visits WHERE id='v3'").fetchone() == (0,)
-        assert conn.execute("SELECT id FROM open_visits").fetchall() == [("v3",)]
-
-        visits = conn.execute(visit_sql).fetchall()
-        schema_version = conn.execute("PRAGMA schema_version").fetchone()
-        changes = conn.total_changes
-        importlib.import_module(f"backend.migrations.{MIGRATION}").up(conn)
-        assert conn.execute("PRAGMA schema_version").fetchone() == schema_version
-        assert conn.total_changes == changes
-        assert conn.execute(visit_sql).fetchall() == visits
 
 
 def test_never_stuck_never_picks_up_a_task_sitting_in_a_side_stage(c, later):

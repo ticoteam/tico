@@ -1,7 +1,6 @@
 """Agent Ops was called BotOps (#4863). Its slug, name, template and repository follow the new name; its id stays
-`botops`, so every actor string, permission and handoff still names it. An existing company is renamed by a migration
-on its next start, a new one is seeded under the new name, and what older computers, files and saved requests send
-still works."""
+`botops`, so every actor string, permission and handoff still names it. A new company is seeded under the new name,
+and what older computers, files and saved requests send still works."""
 
 import json
 from pathlib import Path
@@ -20,7 +19,6 @@ from clients import catalog
 from runner_support import catalog_job
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "backend/migrations/20261121173732_agent_ops_name.sql"
 
 
 def test_its_own_routes_are_its_ids_whatever_holds_the_slug():
@@ -86,62 +84,6 @@ def test_a_registered_agent_ops_takes_its_slug_and_a_second_is_refused(api):
     post(api, "bots/register", {**body, "display_name": "Ops Two"}, expected=409)
 
 
-def _migrate(c):
-    sql = "\n".join(line for line in MIGRATION.read_text().splitlines() if not line.startswith("--"))
-    for statement in filter(str.strip, sql.split(";")):
-        c.execute(statement)
-
-
-def test_an_existing_company_is_renamed_on_start(company):
-    with company.transaction() as c:
-        H.sync_registry(c, {"botops": {"display_name": "BotOps", "status": "active"}}, [])
-        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('botops','ana')")
-        BS.write(c, "botops", {"template": "botops", "runtime": "fake"})
-        c.execute(
-            "INSERT INTO registry_metadata VALUES('rules',?)",
-            ('{"botops_direct": false, "botops_manages_bots": true, "admin_sql": false}',),
-        )
-        assert H.bot(c, "botops")["slug"] == "botops"
-        _migrate(c)
-        _migrate(c)  # the next start changes nothing
-        found = H.resolve_bot(c, "agent-ops")
-        assert found == H.resolve_bot(c, "botops") == H.resolve_bot(c, "bot:botops")
-        assert (found["id"], found["slug"], found["display_name"]) == ("botops", "agent-ops", "Agent Ops")
-        assert BS.read(c, "botops")["template"] == "agent-ops"
-        rules = team_rules.load(c)
-        assert (rules["agent_ops_direct"], rules["agent_ops_manages_bots"], rules["admin_sql"]) == (False, True, False)
-        stored = c.execute(
-            "SELECT value, json_type(value,'$.agent_ops_direct') AS a, json_type(value,'$.agent_ops_manages_bots') AS b "
-            "FROM registry_metadata WHERE key='rules'"
-        ).fetchone()
-        assert "botops_direct" not in stored["value"] and (stored["a"], stored["b"]) == ("false", "true")  # still JSON
-
-
-def test_a_name_a_person_chose_stays(company):
-    with company.transaction() as c:
-        H.sync_registry(c, {"botops": {"display_name": "Fleet Fixer", "status": "active"}}, [])
-        _migrate(c)
-        assert (H.bot(c, "botops")["slug"], H.bot(c, "botops")["display_name"]) == ("agent-ops", "Fleet Fixer")
-        assert BS.read(c, "botops")["template"] == "agent-ops"  # a seed that gave it no template names its own now
-
-
-def test_the_built_in_takes_the_slug_from_a_company_bot_that_held_it(api):
-    with api.app.state.store.transaction() as c:
-        H.sync_registry(c, {"botops": {"display_name": "BotOps", "status": "active"}}, [])
-        c.execute("UPDATE bots SET slug='agent-ops', display_name='Ops Helper' WHERE id='ops'")
-        _migrate(c)
-        assert (H.bot(c, "botops")["slug"], H.bot(c, "ops")["slug"], H.bot(c, "ops")["display_name"]) == (
-            "agent-ops",
-            "agent-ops-2",
-            "Ops Helper",
-        )
-        moved = c.execute("SELECT actor, detail FROM events WHERE action='bot.renamed' AND target='ops'").fetchone()
-        assert moved["actor"] == H.TICO_ACTOR and json.loads(moved["detail"])["to"] == "agent-ops-2"
-    # The slug stays the built-in's: no other bot is renamed to it.
-    revision = get(api, "bots/ops")["revision"]
-    post(api, "bots/ops/definition", {"slug": "agent-ops", "expected_revision": revision}, expected=409)
-
-
 def test_a_new_companys_agent_ops_repository_is_one_tico_names_not_a_chosen_one(tmp_path):
     from backend.app import create_app
     from backend import repositories as R
@@ -189,28 +131,6 @@ def test_a_rules_change_retried_across_the_update_matches_its_first_request(api)
         c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(legacy)), key))
     again = api.put("/api/v2/access/rules", json=body, headers=headers("ana-test", key))
     assert again.status_code == 200, again.text
-
-
-def test_a_held_slug_moves_to_the_first_free_one_even_before_the_built_in_exists(company):
-    with company.transaction() as c:
-        for bot, slug in (("mine", "agent-ops"), ("two", "agent-ops-2"), ("agent-ops-3", "helper")):
-            c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES(?,?,?,'active')", (bot, slug, bot.title()))
-        _migrate(c)
-        assert (H.bot(c, "mine")["slug"], H.bot(c, "mine")["display_name"]) == ("agent-ops-4", "Mine")
-        moved = c.execute("SELECT detail FROM events WHERE action='bot.renamed' AND target='mine'").fetchone()
-        assert json.loads(moved["detail"])["to"] == "agent-ops-4"
-
-
-def test_a_registry_bot_whose_id_is_agent_ops_keeps_it_and_the_built_in_keeps_its_old_slug(company):
-    with company.transaction() as c:
-        H.sync_registry(c, {"botops": {"display_name": "BotOps", "status": "active"}}, [])
-        H.sync_registry(c, {"agent-ops": {"display_name": "Ops", "status": "active"}}, [])
-        _migrate(c)
-        assert H.bot(c, "agent-ops")["slug"] == "agent-ops"  # not moved for nothing
-        assert not c.execute("SELECT 1 FROM events WHERE action='bot.renamed' AND target='agent-ops'").fetchone()
-        assert H.bot(c, "botops")["slug"] == "botops"  # no slug may name another bot's id
-        kept = c.execute("SELECT detail FROM events WHERE action='bot.slug_kept' AND target='botops'").fetchone()
-        assert json.loads(kept["detail"])["slug"] == "botops"
 
 
 def test_only_the_agent_ops_template_takes_its_slug_made_or_not(api):
@@ -285,27 +205,6 @@ def test_a_setup_pick_never_turns_agent_ops_into_another_template(api):
     ):
         plan = onboarding._plan({**record, "selected": {"botops": pick}}, cards, names)
         assert (plan["botops"]["template"], plan["botops"]["display_name"]) == ("agent-ops", kept)
-
-
-def _picked(c, choice):
-    c.execute(
-        "UPDATE registry_metadata SET value=json_set(value, '$.selected.botops', json(?)) WHERE key='onboarding'",
-        (json.dumps(choice),),
-    )
-    _migrate(c)
-    return json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()[0])["selected"]
-
-
-def test_setup_completed_again_builds_it_under_the_new_name_and_keeps_a_chosen_one(api):
-    with api.app.state.store.transaction() as c:
-        H.sync_registry(c, {"botops": {"display_name": "BotOps", "status": "active"}}, [])
-        old = {"template": "botops", "display_name": "BotOps", "instructions": "Mind the fleet."}
-        assert _picked(c, old)["botops"] == {**old, "template": "agent-ops", "display_name": "Agent Ops"}
-        chosen = {"template": "botops", "display_name": "Fleet Fixer", "instructions": ""}
-        assert _picked(c, chosen)["botops"] == {**chosen, "template": "agent-ops"}
-        # Setup keeps the pick under the bot's id, and the catalog reads it there.
-        card = next(card for card in api.app.state.onboarding.catalog(c) if card["template"] == H.AGENT_OPS_SLUG)
-        assert card["name"] == "Fleet Fixer"
 
 
 def test_one_agent_ops_a_second_from_its_template_is_refused(api):

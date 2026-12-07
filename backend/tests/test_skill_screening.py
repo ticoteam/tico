@@ -175,9 +175,6 @@ def test_no_engine_is_unavailable_or_the_cap_and_nothing_is_asked(api):
     assert latest(api, pid)["reason"] == "cap"
 
 
-MIGRATION = Path(__file__).resolve().parents[2] / "backend/migrations/20261123160959_skill_oversize_rescreen.sql"
-
-
 def test_an_update_too_big_with_its_diff_is_screened_in_one_call_on_the_whole_new_skill(api):
     # The case a TIDY developer hit: an 81,000-character skill whose diff against its base is about 70,000 more.
     lines = "".join(f"line {n:05d} of the alpha steps\n" for n in range(2700))
@@ -231,7 +228,7 @@ def test_a_screen_made_without_the_diff_is_not_reused_once_the_question_set_need
     assert latest(api, pid)["reason"] == "oversize"
 
 
-def test_a_skill_too_big_even_without_a_diff_is_oversize_and_a_stuck_one_is_screened_again(api):
+def test_a_skill_too_big_even_without_a_diff_is_oversize(api):
     lines = "\u00e9" * 20 * 3000  # 60,000 characters, but six of JSON for each é
     pid = proposal(api, bundle("---\nname: triage\ndescription: Sorts the inbox by urgency\n---\n" + lines))["id"]
     engine = Engine()
@@ -241,17 +238,6 @@ def test_a_skill_too_big_even_without_a_diff_is_oversize_and_a_stuck_one_is_scre
         get(api, f"skills/proposals/{pid}", "ben-test")["proposal"]["screen_action"]
         == S_SKILLS.SCREEN_REASONS["oversize"]
     )
-
-    # One left oversize by an older release (a change that fits without its diff) is screened again once, then stays.
-    other = proposal(api, name="billing")["id"]
-    assert drain(api, engine) == ["screened"]
-    with store_of(api).transaction() as c:
-        c.execute("UPDATE skill_proposals SET screen_status='not_screened' WHERE id=?", (other,))
-        c.execute("UPDATE skill_screenings SET status='not_screened', reason='oversize' WHERE proposal_id=?", (other,))
-        c.execute(MIGRATION.read_text())
-    assert (row(api, other)["screen_status"], row(api, pid)["screen_status"]) == ("pending", "pending")
-    assert sorted(drain(api, engine)) == ["not_screened", "screened"]
-    assert latest(api, other)["status"] == "screened"
 
 
 @pytest.mark.parametrize(

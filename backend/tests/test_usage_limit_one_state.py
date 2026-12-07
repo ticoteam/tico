@@ -9,7 +9,6 @@ after it, and that turn's success lets the rest of the queue move and the bot st
 import pytest
 
 from backend import bot_settings as BS
-from backend.migrations import DIRECTORY, statements
 from backend.credentials import CredentialCipher
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, post, runner
@@ -320,45 +319,3 @@ def test_a_turn_settles_the_gateway_by_what_it_ran_not_the_model_the_bot_moved_t
         BS.write(c, "ops", {**BS.read(c, "ops"), "model": "tico-medium-1.0"})
     done(api, machine, turn)
     assert gateway_hold(api)["until"] == H.shift(HIT, seconds=600)
-
-
-def test_an_older_servers_gateway_waits_become_the_gateways_hold(api, monkeypatch):
-    # rc.1 kept the Gateway's cap and address block only in the bot's status cooldown, and an outage in a per-bot row.
-    import importlib
-    import json
-
-    from backend.store import encode
-
-    at(monkeypatch, HIT)
-    machine = runner(api)
-    assign(api, machine, "ops")
-    with api.app.state.store.transaction() as c:
-        aid = H.new_id()
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at,result) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (aid, "ops", machine["runner_id"], "failed", HIT, HIT, HIT, encode({"limited": True})),
-        )
-        c.execute(
-            "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,1,'error',?,?)",
-            (aid, json.dumps({"error": GATEWAY_CAP, "limit": True}), HIT),
-        )
-        H.status_set(c, H.TICO_ACTOR, "ops", state="limited", focus="Gateway cap reached")
-        c.execute(
-            "INSERT INTO registry_metadata VALUES('gateway-unavailable:finance',?)",
-            (json.dumps({"since": HIT, "until": H.shift(HIT, seconds=60)}),),
-        )
-        importlib.import_module("backend.migrations.20261117015737_gateway_waits_to_login_hold").up(c, H.parse_ts(HIT))
-        assert not c.execute("SELECT 1 FROM registry_metadata WHERE key LIKE 'gateway-unavailable:%'").fetchone()
-        # The upgrade's later migration then moves the login holds into `holds`.
-        for statement in statements((DIRECTORY / "20261117071838_holds_usage_limit.sql").read_text()):
-            c.execute(statement)
-    hold = gateway_hold(api)
-    # The cap's month, not the outage's minute: the later wait wins, and the month is weeks away.
-    assert hold["until"] == "2026-11-01T00:00:01.000000Z" and hold["bot"] == "ops"
-    ready(api, machine, ["ops"])
-    gateway_env(api, monkeypatch)
-    with api.app.state.store.transaction() as c:
-        BS.write(c, "ops", {**BS.read(c, "ops"), "runtime": "pi", "harness": "pi", "model": "tico-medium-1.0"})
-    post(api, "tasks", {"owner": "ops", "title": "Task", "body": "Please do it."})
-    assert claim(api, machine, "ops") is None

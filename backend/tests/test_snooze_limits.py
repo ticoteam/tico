@@ -13,7 +13,6 @@ from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import headers, post  # noqa: F401  (api is a fixture)
-from backend.tests.helpers.migrations import at_floor
 from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401  (ruled: a fixture)
 from backend.tests.helpers.tasks_board import bot_token
 
@@ -200,28 +199,6 @@ def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_
     assert len(judge.calls) == asked  # no model call
     assert sql(api, "SELECT id FROM org_rule_holds") == []  # and nothing held for a reviewer
     assert sql(api, "SELECT id FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task["id"],)) == []
-
-
-@pytest.mark.parametrize("first", ["oldest", "retire"])
-def test_the_late_rules_retire_whichever_order_the_migrations_run_in_on_a_company_at_the_floor(tmp_path, first):
-    """At the floor, late_stage_rules (20261123192023) has not run: it makes `sr_late_general-todo` from the stage's
-    expected time. Run this migration first and it runs late_stage_rules before itself (CUTOVER_PREREQUISITES), so no
-    Late rule is left active either way."""
-    from contextlib import closing
-
-    from backend import migrations
-
-    with closing(at_floor(tmp_path / "hub.sqlite")) as conn:
-        if first == "retire":
-            migrations._run(conn, migrations._migration(migrations.DIRECTORY / f"{MIGRATION}.py"))
-        migrations.apply(conn)
-        active = conn.execute(
-            "SELECT id FROM stage_rules WHERE retired_at IS NULL AND (id LIKE 'sr\\_late\\_%' ESCAPE '\\' "
-            "OR builtin='late' OR id IN ('sr_real_wait', 'sr_quiet_bot_tasks'))"
-        ).fetchall()
-        assert active == []
-        made = conn.execute("SELECT retired_at FROM stage_rules WHERE id='sr_late_general-todo'").fetchone()
-        assert made and made[0]  # it was made, and retired
 
 
 def test_a_task_that_changed_between_the_check_and_the_write_is_sent_again_not_snoozed(api, monkeypatch):
