@@ -76,8 +76,9 @@ meanwhile.
 4. **Send the first update inside the response time.** Use the template in `references/updates.md`: what is
    happening, who is affected, what we are doing, when the next update comes. Post it on the task. Send the customer
    update yourself under the sending policy when it states only those facts. When it states a cause, fault, breach or
-   compensation, publish the draft as a task page and ask the owner to approve the wording:
-   `tico task ask <id> --to <owner> --kind ok "Do you approve this wording for the incident update?" --show page:<id> --version N`.
+   compensation, publish the draft as a task page. Use the page ID and version from the publish result to show
+   the draft to the owner. Use the incident task ID and its current version for the ask:
+   `tico task ask <incident-task-id> "Do you approve this wording for the incident update?" --to <owner> --kind ok --show page:<draft-page-id>@<draft-version> --version <task-version>`.
    Once the wording is approved, follow the channel's sending policy. If the send requires approval, use the channel's
    approval flow for the exact message and destination, such as the held-send OK for email. If that flow is unavailable,
    hand the approved wording and destination to the owner to send. Send the next update at the promised time even when
