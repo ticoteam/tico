@@ -1,11 +1,12 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useAction } from '@/actions';
+import { refusal, useAction } from '@/actions';
 import { useIdentities } from '@/data/directory';
 import { stageParts, StageRuleEditor, useConfirmRemove, type StageEvent, type StageRule } from '@/features/routines/exports';
 import { leaveWords, lockedReq, rulesOnStage, stageRuleGroup, stageRulesQuery } from '@/features/routines/routing';
 import { IconButton } from '@/kit/IconButton';
-import { SidePanel } from '@/pagekinds';
+import { toast } from '@/kit/Toast';
+import { ReadFault, SidePanel } from '@/pagekinds';
 import { mayChangeLine } from './many';
 import { BlockHead, StageLine } from './MonitorList';
 import { pipelineSettingsQuery, type Pipeline } from './queries';
@@ -17,8 +18,76 @@ export function reachWords(r: Pick<StageRule, 'pipeline_id' | 'stages'>, pipelin
   return r.stages.length > 1 ? `${r.stages.length} stages` : '';
 }
 
-/** How many stages a save changes the rule on: every work stage of the pipeline, or the ones it names. */
-const stagesReached = (r: Pick<StageRule, 'pipeline_id' | 'stages'>, p: Pipeline) => (r.stages.length ? r.stages.length : p.stages.filter((s) => !s.side).length);
+/** What a save changes beyond this stage, asked before it is sent: '' when the rule is this stage's alone. A company
+    rule reaches every board, so this board's stages do not measure it. */
+export function wideWords(r: Pick<StageRule, 'pipeline_id' | 'stages'>, p: Pipeline): string {
+  if (!r.pipeline_id) return 'This changes the rule on every stage of every board.';
+  const n = r.stages.length || p.stages.filter((s) => !s.side).length;
+  return n > 1 ? `This changes the rule on ${n} stages.` : '';
+}
+
+/** A requirement in words; a decision model check says what it checks. */
+function leaveLine(q: Record<string, unknown>): string {
+  const rubric = q.kind === 'check' && !q.line ? String((q.settings as Record<string, unknown> | undefined)?.rubric ?? '').trim() : '';
+  return rubric ? `${leaveWords(q)}: ${rubric}` : leaveWords(q);
+}
+
+/** Whether Edit stage's own lists already carry a rule: its timers on this stage (When stuck, edited there) and its
+    Skip this stage when. */
+const inStageEditor = (r: StageRule) => r.then === 'skip' || (r.stages.length > 0 && r.event.split(',').includes('timer'));
+
+/**
+ * The rules of one group (On entering or While here) acting on a stage, one line each: drawn by the stage's Rules and
+ * by Edit stage, so a rule shows in both or neither. `onEdit` and `onRemove` are given only for a rule the reader may
+ * change; `only` keeps the rules a caller lists itself out.
+ */
+export function StageRuleLines({
+  p,
+  rules,
+  group,
+  only = () => true,
+  onEdit,
+  onRemove,
+}: {
+  p: Pipeline;
+  rules: readonly StageRule[];
+  group: 'entering' | 'here';
+  only?: (r: StageRule) => boolean;
+  onEdit?: (r: StageRule) => void;
+  onRemove?: (r: StageRule) => void;
+}) {
+  return rules
+    .filter((r) => stageRuleGroup(r) === group && only(r))
+    .map((r) => {
+      const company = !r.pipeline_id;
+      const can = p.mayChange && r.can_edit !== false && !r.id.startsWith('tmp:');
+      return (
+        <StageLine
+          key={r.id}
+          what={r.name || 'this rule'}
+          target={`rule:${r.id}`}
+          title={company && !can ? 'Company rule: Admins change it' : undefined}
+          locked={company && !can}
+          onEdit={can && onEdit ? () => onEdit(r) : undefined}
+          onRemove={can && onRemove ? () => onRemove(r) : undefined}
+        >
+          <RuleWords r={r} pipelineName={p.name} />
+        </StageLine>
+      );
+    });
+}
+
+/** Edit stage's part of a group: the stage's rules in it that Edit stage's own lists do not carry, opened in Rules. */
+export function MoreStageRules({ p, stageId, group, onOpenRules }: { p: Pipeline; stageId: string; group: 'entering' | 'here'; onOpenRules?: () => void }) {
+  const all = useQuery(stageRulesQuery('active'));
+  const rules = rulesOnStage(all.data?.items ?? [], p.id, stageId);
+  if (!rules.some((r) => stageRuleGroup(r) === group && !inStageEditor(r))) return null;
+  return (
+    <div className="sp-box" data-target={`more-rules:${group}`}>
+      <StageRuleLines p={p} rules={rules} group={group} only={(r) => !inStageEditor(r)} onEdit={onOpenRules && (() => onOpenRules())} />
+    </div>
+  );
+}
 
 /** One rule as a line: its name, When → If → Then in words, its cost, and how far it reaches. */
 function RuleWords({ r, pipelineName }: { r: StageRule; pipelineName: string }) {
@@ -63,6 +132,9 @@ export function StageRulesPanel({
   const manager = p.manager ? (actors.find((a) => a.id === p.manager)?.name ?? p.manager) : '';
   const remove = useConfirmRemove();
   const removeRule = useAction('rules.remove');
+  const qc = useQueryClient();
+  // Edit stage reads its timers from the scoped monitors listing, which these writes do not refresh by themselves.
+  const reread = () => void qc.invalidateQueries({ queryKey: ['monitors'] });
   const [open, setOpen] = useState<{ edit: StageRule } | { add: StageEvent } | null>(null);
   const name = stage?.name ?? '';
   const rules = rulesOnStage(all.data?.items ?? [], p.id, stageId);
@@ -70,37 +142,31 @@ export function StageRulesPanel({
 
   if (open) {
     const rule = 'edit' in open ? open.edit : undefined;
-    const n = rule ? stagesReached(rule, p) : 1;
+    const wide = rule ? wideWords(rule, p) : '';
     return (
       <StageRuleEditor
         rule={rule}
         preset={rule ? undefined : { pipeline: p.id, stage: stageId, event: 'add' in open ? open.add : 'enters' }}
         stay
-        top={n > 1 && <p className="sp-tnote">This changes the rule on {n} stages.</p>}
-        onDone={() => setOpen(null)}
+        confirm={wide || undefined}
+        top={wide && <p className="sp-tnote">{wide}</p>}
+        onDone={() => {
+          reread();
+          setOpen(null);
+        }}
         onClose={onClose}
       />
     );
   }
 
-  const line = (r: StageRule) => {
-    const skip = r.then === 'skip';
-    const company = !r.pipeline_id;
-    const can = p.mayChange && r.can_edit !== false && !r.id.startsWith('tmp:');
-    return (
-      <StageLine
-        key={r.id}
-        what={r.name || 'this rule'}
-        target={`rule:${r.id}`}
-        title={company && !can ? 'Company rule: Admins change it' : undefined}
-        locked={company && !can}
-        onEdit={can ? () => (skip ? onEditStage?.() : setOpen({ edit: r })) : undefined}
-        onRemove={can ? () => remove.confirm(r.name || 'this rule', () => void removeRule.run({ rule: r.id, kind: 'stage', stay: true })) : undefined}
-      >
-        <RuleWords r={r} pipelineName={p.name} />
-      </StageLine>
-    );
-  };
+  const edit = (r: StageRule) => (r.then === 'skip' ? onEditStage?.() : setOpen({ edit: r }));
+  const drop = (r: StageRule) =>
+    remove.confirm(r.name || 'this rule', () => {
+      void removeRule.run({ rule: r.id, kind: 'stage', stay: true }).then((done) => {
+        if (!done.ok) toast(refusal(done, "Couldn't remove the rule"));
+        reread();
+      });
+    });
 
   return (
     <SidePanel className="sp-pnl" title={`Rules · ${name}`} target={`stage-rules:${stageId}`} onClose={onClose}>
@@ -112,7 +178,15 @@ export function StageRulesPanel({
             <BlockHead title={`${g.title} ${here.length}`}>
               {p.mayChange && <IconButton icon="plus" label={`Add rule, ${g.title}`} size="sm" quiet className="sp-tb" onClick={() => setOpen({ add: g.event })} />}
             </BlockHead>
-            <div className="sp-box">{here.length ? here.map(line) : <p className="sp-tnote">{all.isPending ? 'Loading…' : 'None yet'}</p>}</div>
+            <div className="sp-box">
+              {here.length ? (
+                <StageRuleLines p={p} rules={here} group={g.key} onEdit={edit} onRemove={drop} />
+              ) : all.isError ? (
+                <ReadFault what="Rules" reads={[all]} inline />
+              ) : (
+                <p className="sp-tnote">{all.isPending ? 'Loading…' : 'None yet'}</p>
+              )}
+            </div>
           </section>
         );
       })}
@@ -128,9 +202,11 @@ export function StageRulesPanel({
           {leave.length ? (
             leave.map((q, i) => (
               <StageLine key={typeof q.id === 'string' ? q.id : i} what={leaveWords(q)} locked={lockedReq(q)}>
-                {leaveWords(q)}
+                {leaveLine(q)}
               </StageLine>
             ))
+          ) : rec.isError ? (
+            <ReadFault what="Stage" reads={[rec]} inline />
           ) : (
             <p className="sp-tnote">{rec.isPending ? 'Loading…' : 'Nothing'}</p>
           )}
@@ -141,34 +217,3 @@ export function StageRulesPanel({
   );
 }
 
-/** Whether Edit stage's own lists already carry a rule: its timers on this stage (While here, edited there) and its
-    Skip this stage when. */
-const inStageEditor = (r: StageRule) => r.then === 'skip' || (r.stages.length > 0 && r.event.split(',').includes('timer'));
-
-/**
- * Edit stage's view of the rest of the stage's rules: those acting on it as a task enters or an agent snoozes, and those
- * on the whole board or the company, so a rule never shows in the stage's Rules and not here. They are changed in Rules.
- */
-export function AlsoActingHere({ p, stageId, onOpenRules }: { p: Pipeline; stageId: string; onOpenRules?: () => void }) {
-  const all = useQuery(stageRulesQuery('active'));
-  const rest = rulesOnStage(all.data?.items ?? [], p.id, stageId).filter((r) => !inStageEditor(r));
-  if (!rest.length) return null;
-  return (
-    <section className="sp-blk" aria-label="Also acting here">
-      <BlockHead title={`Also acting here ${rest.length}`}>
-        {onOpenRules && (
-          <button type="button" className="sp-mini" onClick={onOpenRules}>
-            Rules
-          </button>
-        )}
-      </BlockHead>
-      <div className="sp-box">
-        {rest.map((r) => (
-          <StageLine key={r.id} what={r.name || 'this rule'} target={`rule:${r.id}`}>
-            <RuleWords r={r} pipelineName={p.name} />
-          </StageLine>
-        ))}
-      </div>
-    </section>
-  );
-}

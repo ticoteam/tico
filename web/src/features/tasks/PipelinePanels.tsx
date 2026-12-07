@@ -50,7 +50,7 @@ import {
 } from './queries';
 import { mayChangeLine } from './many';
 import { StagePreviewTray } from './StagePreviewTray';
-import { AlsoActingHere, StageRulesPanel } from './StageRules';
+import { MoreStageRules, StageRulesPanel } from './StageRules';
 
 type Req = Record<string, unknown>;
 type StageRow = StageDraft & { k: string };
@@ -1215,6 +1215,7 @@ function StageEditorPanel({
     .slice(0, MAX_PREVIEW_WATCH_RULES);
 
   const handleClose = () => guard(onBack ?? onClose);
+  const openRules = onOpenRules && (() => guard(onOpenRules));
 
   let body: ReactNode;
   if (!rec.data) {
@@ -1488,6 +1489,7 @@ function StageEditorPanel({
                   </StageLine>
                 ))}
             </div>
+            {p && <MoreStageRules p={p} stageId={stageId} group="entering" onOpenRules={openRules} />}
             {skipKept && (
               <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
                 {blocked}
@@ -1496,6 +1498,7 @@ function StageEditorPanel({
           </section>
 
           <MonitorList
+            extra={p && <MoreStageRules p={p} stageId={stageId} group="here" onOpenRules={openRules} />}
             saved={savedStageWatches}
             edits={watchEdits}
             loading={monitorsQ.isPending}
@@ -1509,8 +1512,6 @@ function StageEditorPanel({
               setWatchEdits(next);
             }}
           />
-
-          {p && <AlsoActingHere p={p} stageId={stageId} onOpenRules={onOpenRules && (() => guard(onOpenRules))} />}
 
           <section className="sp-blk" aria-label={exitTitle}>
             <BlockHead title={exitTitle}>

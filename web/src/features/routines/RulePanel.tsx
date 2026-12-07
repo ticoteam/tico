@@ -8,6 +8,7 @@ import { useIdentities } from '@/data/directory';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { FlowMark } from '@/kit/FlowMark';
@@ -615,12 +616,15 @@ export function useStageRuleForm({
   rule,
   preset,
   stay,
+  confirm,
   onSaved,
   onCancel,
 }: {
   rule?: StageRule;
   preset?: StageRulePreset;
   stay?: boolean;
+  /** Asked once at Save before it is sent (how far a wide rule reaches); Cancel sends nothing. */
+  confirm?: string;
   onSaved?: () => void;
   onCancel: () => void;
 }) {
@@ -645,6 +649,7 @@ export function useStageRuleForm({
   const [then, setThen] = useState<Then>(initialThen);
   const [reason, setReason] = useState(rule?.reason ?? '');
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const pipe = pipelines.find((p) => p.id === pipeline);
   // A rule watches stages: a new one names its stage. One from before on a whole pipeline or the company keeps that
   // choice while it is edited, since the server still takes it there.
@@ -659,7 +664,8 @@ export function useStageRuleForm({
     const fields = {
       ...(name.trim() ? { name: name.trim() } : {}),
       pipeline,
-      stages: stage ? [stage] : [],
+      // A rule on several stages keeps them all unless another stage is picked: the stage picker shows only its first.
+      stages: rule && stage === (rule.stages[0] ?? '') ? rule.stages : stage ? [stage] : [],
       event: rule && rule.event.includes(',') && !timer && rule.event.split(',')[0] === event ? rule.event : event,
       ...(timer ? { timerKind, timerHours: h } : {}),
       decisionModel: timer && (then === 'monitor' || then === 'tell_manager') ? ask.trim() : '',
@@ -677,12 +683,36 @@ export function useStageRuleForm({
 
   const foot = (
     <>
-      <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
+      <Button variant="primary" busy={busy} disabled={!ready} onClick={() => (confirm ? setAsking(true) : save())}>
         {rule ? 'Save' : 'Add rule'}
       </Button>
       <Button variant="quiet" onClick={onCancel}>
         Cancel
       </Button>
+      {confirm && (
+        <Dialog
+          open={asking}
+          onOpenChange={(o) => !o && setAsking(false)}
+          title={confirm}
+          alert
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setAsking(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setAsking(false);
+                  void save();
+                }}
+              >
+                {rule ? 'Save' : 'Add rule'}
+              </Button>
+            </>
+          }
+        />
+      )}
     </>
   );
 
@@ -748,6 +778,7 @@ export function StageEditor({
   rule,
   preset,
   stay,
+  confirm,
   top,
   onDone,
   onClose,
@@ -755,11 +786,12 @@ export function StageEditor({
   rule?: StageRule;
   preset?: StageRulePreset;
   stay?: boolean;
+  confirm?: string;
   top?: ReactNode;
   onDone: () => void;
   onClose: () => void;
 }) {
-  const form = useStageRuleForm({ rule, preset, stay, onSaved: rule || stay ? onDone : undefined, onCancel: onDone });
+  const form = useStageRuleForm({ rule, preset, stay, confirm, onSaved: rule || stay ? onDone : undefined, onCancel: onDone });
   return (
     <SidePanel
       className="rr"
