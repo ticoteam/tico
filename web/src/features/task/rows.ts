@@ -35,8 +35,9 @@ export function eventLine(e: StreamEvent, name: NameOf, me: string | undefined):
   const by = (actor: string | null | undefined) => (actor && actor === me ? 'you' : name(actor));
   const via = viaOf(e.via);
   if (e.field === 'move') {
-    // A bot did it for the person whose own comment asked (backend/comment_lend.py): say whose word it was.
-    const asked = e.via === 'comment' ? { who: by(e.actor), via: e.actor && e.actor === me ? 'your comment' : 'their comment' } : via;
+    // A bot did it for the person whose own comment asked (backend/comment_lend.py): say whose word it was. Short, as
+    // "via Slack" is: in the task's narrow thread column a longer via cut the name and the verb (QA, 1280 px).
+    const asked = e.via === 'comment' ? { who: by(e.actor), via: e.actor && e.actor === me ? 'your comment' : 'comment' } : via;
     if (e.to_kind === 'done') return { icon: 'check', text: 'Done', ...asked };
     if (e.to_kind === 'closed') return { icon: 'close', text: 'Closed', ...asked };
     if ((e.from_kind === 'done' || e.from_kind === 'closed') && e.to_kind === 'work') return { icon: 'refresh', text: `Reopened by ${by(e.actor)}`, ...via };

@@ -632,7 +632,7 @@ deletes): it never lets someone see the task (`let_see` needs the person's own t
 sub-tasks, since that close would close them too. The comment is checked again inside the write, so one deleted since the
 request was lent stops it. Agent Ops on the task the person's comment started its run on takes the same path. Each write
 records the person as its actor, `via: comment`, the bot, and the comment it came from, and the task's Comments say
-"Closed" or "Done" by that person via their comment.
+"Closed" or "Done" by that person "via comment".
 
 **Agent Ops' own runs manage every bot.** Only a run from Agent Ops' own schedule is its own: the daily update, and a timed routine
 of Agent Ops that the owner (or the product) set and only they changed. Its rights make it a manager of every bot that is not

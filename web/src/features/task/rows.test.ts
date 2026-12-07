@@ -35,7 +35,7 @@ describe('a task’s history in Comments (R3)', () => {
       ev('c2', 'move', 10, { from_kind: 'work', to_kind: 'done', actor: 'human:me', via: 'comment' }),
     ]);
     expect(out.map((l) => [l.who, l.text, l.via])).toEqual([
-      ['Chris', 'Closed', 'their comment'],
+      ['Chris', 'Closed', 'comment'],
       ['you', 'Done', 'your comment'],
     ]);
   });
