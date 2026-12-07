@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuItem } from '@/kit/Menu';
-import { TitleBar, type TitleBarProps } from './TitleBar';
+import { TitleBar, TitleTrail, type TitleBarProps } from './TitleBar';
 import type { Company } from './companies';
 
 const ME = { name: 'Maya Okafor', kind: 'person' as const, hue: 200, short: 'MO' };
@@ -75,6 +75,22 @@ describe('the title bar (J1c)', () => {
     expect(you.querySelector('.av.is-person')).toBeTruthy(); // round
     fireEvent.click(you);
     expect(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Sign out' })).toBeTruthy();
+  });
+
+  it('reads companies, search, then the trail and you: the companies at the start over the rail, the trail before the hairline', () => {
+    const props: TitleBarProps = { company: 'Fernhill', companies: ALL, onSearch: vi.fn(), onSwitch: vi.fn(), me: ME };
+    const { container } = render(
+      <header className="shell-title">
+        <TitleTrail value={<nav className="shell-trail" aria-label="Breadcrumb" />}>
+          <TitleBar {...props} />
+        </TitleTrail>
+      </header>,
+    );
+    const parts = [...container.querySelector('.shell-title')!.children];
+    expect(parts.map((el) => el.className)).toEqual(['shell-title-start', 'shell-search', 'shell-title-end']);
+    expect(row().closest('.shell-title-start')).toBe(parts[0]);
+    const end = [...parts[2]!.children].map((el) => el.className);
+    expect(end).toEqual(['shell-trail', 'shell-title-rule', 'shell-me']);
   });
 
   it('has no hover magnification or pop-out card: a company mark keeps its size and only a tip names it', () => {

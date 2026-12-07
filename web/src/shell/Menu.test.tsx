@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuItem } from '@/kit/Menu';
-import { Menu, type MenuNode, type MenuProps } from './Menu';
+import { MateRecent, Menu, type MenuNode, type MenuProps } from './Menu';
 import { PhoneCards } from './phone';
 import { SheetContext, type SheetControls } from './Sheet';
 
@@ -344,22 +344,36 @@ describe('Menu', () => {
 
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
      the pick at its foot; threads are the Inbox's. Search and the page owner's chat sit over it (PhoneCards). */
-  it('on a phone, ≡ is a sheet of every page (the Inbox first), then Team and Help, the pick at its foot', async () => {
+  it('on a phone, ≡ is the rail: Inbox, Tasks and Company (lit on each of its pages), then Team and Help, the pick at its foot', async () => {
+    localStorage.clear();
     const help = vi.fn();
+    // Ops was written with last, then QA Owner: Recent puts them first, the rest in the chart's order
+    const recent = (on: boolean) => new Map(on ? [['ops', 2], ['qa', 1]] : []);
     const root = createRootRoute({
-      component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} />} onSearch={() => undefined} />,
+      component: () => (
+        <MateRecent value={recent}>
+          <PhoneCards page={<h1>Rules</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} />} onSearch={() => undefined} />
+        </MateRecent>
+      ),
     });
-    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/rules'] }) })} />);
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
-    const pages = ['Inbox', 'Tasks', 'Calendar', 'Company', 'Library', 'Alignment', 'Improve', 'Rules', 'Automations', 'Permissions', 'Limits'];
     const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
-    expect(shown).toEqual([...pages, 'Team', 'Help']);
+    expect(shown).toEqual(['Inbox', 'Tasks', 'Company', 'Team', 'Help']);
+    // Company's pages are its strip over each of them, so Company is lit on Rules and opens no list of them here
+    const company = within(nav).getByRole('link', { name: 'Company' });
+    expect(company.getAttribute('aria-current')).toBe('page');
+    expect(company.getAttribute('aria-expanded')).toBeNull();
     expect(within(card).getByRole('button', { name: 'Search' })).toBeTruthy();
-    // Team opens in place, with Message and Call
+    // Team opens in place, with Org | Recent, Message and Call
     fireEvent.click(within(nav).getByRole('button', { name: 'Team' }));
-    for (const name of ['Message', 'Call']) expect(within(nav).getByRole('button', { name })).toBeTruthy();
+    for (const name of ['Message', 'Call', 'Org', 'Recent']) expect(within(nav).getByRole('button', { name })).toBeTruthy();
+    expect(within(nav).getByRole('link', { name: 'Engineering Manager' })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Recent' }));
+    const names = [...nav.querySelectorAll('.tree-org .tree-name')].map((el) => el.textContent);
+    expect(names).toEqual(['Ops', 'QA Owner', 'Engineering Manager', 'E2E Runner', 'Release Owner', 'Iris']);
     fireEvent.click(within(nav).getByRole('button', { name: 'Help' }));
     expect(help).toHaveBeenCalledOnce();
     const foot = card.querySelector<HTMLElement>('.m-foot')!;

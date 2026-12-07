@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, use, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Dock } from '@/kit/Dock';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
@@ -41,13 +42,24 @@ export interface AskCardProps {
   children?: ReactNode;
 }
 
+/** A sheet with one row of actions of its own (the Inbox): a card drawn in it is flat, its head and body in place and its
+    buttons in that row, here. Null while the row is not drawn yet; false (the default) outside such a sheet. */
+export const AskSlot = createContext<HTMLElement | null | false>(false);
+
+/** The card is drawn flat in a sheet whose row holds its buttons (AskSlot). */
+export const useFlat = () => use(AskSlot) !== false;
+
 export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, children }: AskCardProps) {
+  const slot = use(AskSlot);
+  const flat = slot !== false && !href;
   const row = !!slim && !!actions;
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current'].filter(Boolean).join(' ');
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current', flat && 'is-flat']
+    .filter(Boolean)
+    .join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
-  const where = !note || (asking && !cards) ? null : !cards && !asked && actions && !error ? 'row' : 'top';
+  const where = !note || (asking && !cards) ? null : !flat && !cards && !asked && actions && !error ? 'row' : 'top';
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
@@ -62,12 +74,14 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
         </div>
       )}
       {children}
-      {actions && (
+      {actions && flat ? (
+        slot && createPortal(<div className="an-row is-slotted">{actions}</div>, slot)
+      ) : actions ? (
         <div className="an-row">
           {!row && where === 'row' && noted}
           {actions}
         </div>
-      )}
+      ) : null}
       {error && (
         <p className="an-err" role="alert">
           {error}

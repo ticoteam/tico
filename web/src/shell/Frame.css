@@ -2,7 +2,8 @@
    function gives (from the design's tico/sheets-live.css). Only tokens; no new values. */
 .app-tico.shell-frame{display:block;position:relative;padding:0;overflow:hidden;background:var(--ground);--frame-top:var(--gap-pane)}
 /* the title bar: one thin row on the ground over the sheets (the desktop Mac app: beside the window's buttons,
-   desktop.css). The trail on the left, search in the middle, the companies and you on the right (TitleBar.tsx). */
+   desktop.css). The companies on the left, over the rail; search in the middle; the trail and you on the right
+   (TitleBar.tsx). */
 /* Its row is a control high with the sheets' gutter above and below it: search, the trail, the marks and you share one
    centre line, and the sheets start a gutter under it (48px: on the Mac app that centre is the window buttons' own). */
 .shell-frame.has-trail{--frame-top:calc(var(--ctl) + 2 * var(--gap-pane))}

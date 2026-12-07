@@ -9,6 +9,7 @@ import { C, foldOf, forwardFor, layout, modeFor, press, specOf, TICO_MARK, type 
 import { keepOne, useSheetMemory, withFold, withWidth, withoutWidth } from './memory';
 import { barFolded } from './pageOwner';
 import { OpenSheetsContext, SheetContext, type SheetControls } from './Sheet';
+import { TitleTrail } from './TitleBar';
 import { Trail, TrailContext, type TrailPart } from './Trail';
 import { Desk, type DeskParts } from './desk/Desk';
 import './Frame.css';
@@ -453,7 +454,13 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     return (
       <CardsContext value={cards}>
         <PhoneCards
-          page={p.page}
+          page={
+            <>
+              {/* Company's strip of pages over each of them, as on a computer (nothing on any other page) */}
+              {p.desk?.company}
+              {p.page}
+            </>
+          }
           tico={p.tico}
           menu={p.menu}
           chat={p.arr === 'call' ? undefined : p.chat}
@@ -542,8 +549,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     <div className={title ? 'app-tico shell-frame has-trail' : 'app-tico shell-frame'} data-arrangement={p.arr}>
       {title ? (
         <header className="shell-title">
-          {p.trail ? <Trail parts={p.trail} /> : <span />}
-          {p.titleBar}
+          {p.titleBar ? <TitleTrail value={p.trail ? <Trail parts={p.trail} /> : null}>{p.titleBar}</TitleTrail> : p.trail ? <Trail parts={p.trail} /> : <span />}
         </header>
       ) : null}
       {sheets.map((s, i) => {

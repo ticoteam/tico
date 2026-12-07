@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { createContext, Fragment, use, type ReactNode } from 'react';
 import { isMac } from '@/actions';
 import { Avatar, type AvatarKind } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
@@ -9,11 +9,15 @@ import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
 import type { Company } from './companies';
 import './TitleBar.css';
 
-/* The desktop's title bar (J1c, Dec 2), right of the trail on the row above the sheets (on the Mac app, beside the
-   window's buttons): search in the middle, then the companies and you. Every company's mark (only the desktop app
-   holds the list; a browser shows this one): this one with its name and the wheel to its settings, another switches
-   the window to it, and a faint + adds one (desktop only). After a hairline, your face opens your menu (you, the
-   theme, Sign out). Phones keep the menu's pick (Menu.tsx). */
+/* The desktop's title bar (J1c, Dec 2), the row above the rail and the stage (on the Mac app, beside the window's
+   buttons): the companies over the rail, search in the middle, and at the end where you are (the trail, with its
+   recent views) and you. Every company's mark (only the desktop app holds the list; a browser shows this one): this
+   one with its name and the wheel to its settings, another switches the window to it, and a faint + adds one
+   (desktop only). After a hairline, your face opens your menu (you, the theme, Sign out). Phones keep the menu's pick
+   (Menu.tsx). */
+
+/** The trail the frame draws (Trail), given to the title bar for its end, before you. */
+export const TitleTrail = createContext<ReactNode>(null);
 
 export interface TitleBarProps {
   /** This company's name. */
@@ -41,14 +45,10 @@ export function TitleBar(p: TitleBarProps) {
       <Avatar decorative kind="person" name={p.me.name} initials={p.me.short} hue={p.me.hue} size={22} />
     </button>
   );
+  const trail = use(TitleTrail);
   return (
     <>
-      <button type="button" className="shell-search" onClick={(e) => p.onSearch(e.detail > 0)} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
-        <Icon name="search" />
-        <span className="shell-search-text">Search {p.company}</span>
-        <kbd>{isMac() ? '⌘K' : 'Ctrl K'}</kbd>
-      </button>
-      <div className="shell-title-end">
+      <div className="shell-title-start">
         <TooltipGroup>
           <div className="shell-cos" role="group" aria-label="Companies">
             {list.map((c) =>
@@ -78,6 +78,14 @@ export function TitleBar(p: TitleBarProps) {
             ) : null}
           </div>
         </TooltipGroup>
+      </div>
+      <button type="button" className="shell-search" onClick={(e) => p.onSearch(e.detail > 0)} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
+        <Icon name="search" />
+        <span className="shell-search-text">Search {p.company}</span>
+        <kbd>{isMac() ? '⌘K' : 'Ctrl K'}</kbd>
+      </button>
+      <div className="shell-title-end">
+        {trail}
         <span className="shell-title-rule" aria-hidden="true" />
         {p.accountMenu ? (
           <Drop trigger={you} side="bottom" align="end">

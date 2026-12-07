@@ -280,11 +280,16 @@ say) is one row with each wait in `children`, each keeping its own id. With `?co
 rows and `flow_count` counts each task row once, plus each request. The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
-What waits on you is answered in the **Inbox** (`/inbox`): one feed, one card at a time, its tasks read from Needs you
-beside your threads and mail, the next page read as you near the end (a page that fails says **Couldn't load more ·
-Retry**). An approval shows what it approves (an email's subject and words, a rule, an action) with **Approve** and
-**Request changes** (a note) on the card, and **Snooze** and **Push back** (changes asked in set words: not enough
-context to act) under it; a document's approval is given where the document is read, so its card opens the task's tab
+What waits on you is answered in the **Inbox** (`/inbox`): one feed, one card at a time on one flat sheet, its tasks
+read from Needs you beside your threads and mail, the next page read as you near the end (a page that fails says
+**Couldn't load more · Retry**). The head says where you are (**‹ 1 of N ›**); **Sources** lists what feeds it (Tasks &
+Approvals, Team DMs & Threads, Email with the mailboxes connected), each with its count and a switch that leaves its
+cards out on this computer (**Filtered by Sources · Show all** while one is off), and **Add source** opens Library ›
+Tools. A card's top says where it came from (Task · its stage, Email · the mailbox, Thread), who (a teammate's name
+opens their view), when and what; a task's card shows its request and its recent activity. The sheet's foot is one
+row: what puts the card aside at its start, the card's own answers at its end. An approval shows what it approves (an
+email's subject and words, a rule, an action) with **Snooze**, **Push back** (changes asked in set words: not enough
+context to act), **Request changes** (a note) and **Approve**; a document's approval is given where the document is read, so its card opens the task's tab
 with the ask (**Review the document ↗**). A held write shows what was held and the rule it broke, with **Keep blocked**
 and **Send anyway** (**Review** where it waits when its review task is not there); a request (access, a key, a key
 proposal, a paused agent) is its own card; a task waiting on you to share it has **Snooze** and **Open task ↗**, where

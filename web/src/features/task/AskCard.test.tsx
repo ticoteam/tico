@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { onAnswered } from './answered';
-import { AnswerDone, AskCard, PageAnswers, useAnswering } from './AskCard';
+import { AnswerDone, AskCard, AskSlot, PageAnswers, useAnswering } from './AskCard';
 
 /* On a computer the note sits in the buttons' row, at its left, only while that row is the card's last line: with no
    buttons, or with what went wrong said under them, it stays in the card's top line. On a phone it is always there. */
@@ -36,6 +36,20 @@ describe('AskCard', () => {
     expect(where({ actions: approve, asking: true })).toBe('top');
   });
 
+  it('in a sheet whose one row holds its buttons (the Inbox), draws flat with its buttons in that row and the note on top', () => {
+    const row = document.body.appendChild(document.createElement('div'));
+    render(
+      <AskSlot value={row}>
+        <AskCard name="Send the letter" note="Sends now" end={<span />} actions={approve} />
+      </AskSlot>,
+    );
+    const card = screen.getByRole('region', { name: 'The decision' });
+    expect(card.classList.contains('is-flat')).toBe(true);
+    expect(card.querySelector('button')).toBeNull();
+    expect(row.querySelector('button')?.textContent).toBe('Approve');
+    expect(screen.getByText('Sends now').closest('.askcard-top')).toBeTruthy();
+    row.remove();
+  });
 });
 
 /* A card that is a row of Comments' list can go while its answer is on its way (scrolled away, or its ask settled

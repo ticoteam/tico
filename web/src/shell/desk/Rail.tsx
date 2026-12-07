@@ -88,9 +88,11 @@ export interface CompanyStripProps {
   counts?: { improve?: number };
 }
 
-/** Company's strip of pages over each of them, and Library's own pages under it on Library. */
+/** Company's strip of pages over each of them, and Library's own pages under it on Library; nothing on any other page
+    (a phone draws it over every page, Frame). */
 export function CompanyStrip({ can = () => true, counts: c = {} }: CompanyStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
+  if (!isCompany(path)) return null;
   const onOf = (t: string) => (t === '/company' ? path === '/company' || path === '/company/' : under(t)(path));
   const library = under('/library')(path)
     ? (KIDS.library ?? []).filter((k) => can(`library/${k.toLowerCase()}`)).map((k) => ({ id: k, label: k, to: `/library/${k.toLowerCase()}` }))

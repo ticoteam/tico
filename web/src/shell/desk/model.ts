@@ -1,6 +1,13 @@
 // The desktop's desk: what the address puts where. Pure: the desk (Desk.tsx) and the Team page (Team.tsx) draw from these.
 import type { MenuMate, MenuNode } from '@/shell/Menu';
 
+/** `tico-next:desk.team.sort.v1`: Team (the rail's, a phone's ≡) as the org chart, or the teammates you were last with
+    first. */
+export const TEAM_SORT_PREF = 'desk.team.sort.v1';
+export type TeamSort = 'org' | 'recent';
+/** `tico-next:desk.team.seen.v1`: when each teammate's view was last opened here, by its address. */
+export const TEAM_SEEN_PREF = 'desk.team.seen.v1';
+
 const parts = (path: string) => path.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean);
 
 /** The first part of an address: the page the stage shows; '' at the root (the Assistant). */

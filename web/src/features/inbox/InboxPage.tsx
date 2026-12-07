@@ -6,6 +6,7 @@ import { asksOf, catchUpQuery, letterQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { motionLevel } from '@/motion';
 import { FrameButtons } from '@/pagekinds';
@@ -15,6 +16,7 @@ import { InboxDeck } from './InboxDeck';
 import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
+import { Sources, useSourcesOff } from './Sources';
 import { answeredHere, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
@@ -37,11 +39,13 @@ const typing = (e: KeyboardEvent) => {
   return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 };
 
-/* The Inbox: one feed of what waits on the person, one card at a time, each answered, replied to or put aside on the
-   card and the next one shown. The head holds Refresh, the rules and a ⋯ of Snoozed, Hidden and All threads (every
-   thread, newest first, where the old Threads list was); a narrowed view says so under the head with the way back. The
-   box under the deck replies on any card ("Reply to <asker>", ReplyBar). The next page is read as the cards near the end.
-   J and K flip the cards, 1 to 3 press a card's answers, all with no motion; a card changed by a click fades in (160ms). */
+/* The Inbox: one feed of what waits on the person, one card at a time on one flat sheet, each answered, replied to or
+   put aside in the sheet's one row of actions and the next one shown. The head holds where the person is ("‹ 1 of N ›"),
+   the Sources (what feeds it, each turned on or off here), the rules, Refresh and a ⋯ of Snoozed, Hidden and All
+   threads (every thread, newest first, where the old Threads list was); a narrowed or filtered view says so under the
+   head with the way back. The box under the row replies on any card ("Reply to <asker>", ReplyBar), on a phone in the
+   bar at the foot. The next page is read as the cards near the end. J and K flip the cards, 1 to 3 press a card's
+   answers, all with no motion; a card changed by a click fades in (160ms). */
 export interface InboxProps {
   /** the lane an address narrows it to (`?lane=`: an old Threads link opens All threads) */
   lane?: Lane;
@@ -87,7 +91,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     const seen = new Set<string>();
     return (pages ?? []).flatMap((p) => p.items).filter((i) => !seen.has(i.item_ref) && !!seen.add(i.item_ref));
   }, [pages]);
-  const listed = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
+  // a source turned off leaves its cards out of the feed here, unless the address narrowed it to one
+  const [off, setSource, allOn] = useSourcesOff();
+  const filtered = lane === 'all' && !everyThread && off.size > 0;
+  const listed = useMemo(() => visible(loaded, pending, section).filter((i) => !filtered || !off.has(i.lane)), [loaded, pending, section, filtered, off]);
   // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
   // `at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may still
   // hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card that
@@ -109,6 +116,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const restart = () => {
     setAt(null);
     setLast(0);
+  };
+  const allSources = () => {
+    allOn();
+    restart();
   };
   // the whole feed again, from a narrowed view
   const everything = () => {
@@ -176,7 +187,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   };
 
   // The next page, read as the cards near the end of what is loaded: the deck goes on without a More.
-  const near = !!current && items.length - items.indexOf(current) <= READ_AHEAD;
+  // (filtered: every card loaded may be left out, so the next page is read until one shows)
+  const near = current ? items.length - items.indexOf(current) <= READ_AHEAD : filtered && !!pages;
   // A page that failed is not asked for again by itself (the person's Retry does), nor while the list is read again.
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError, isRefetching } = read;
   useEffect(() => {
@@ -242,14 +254,34 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, []);
 
   const counts = first?.counts;
-  const left = leftCount(counts?.main ?? 0, loaded, pending, section);
+  const lanes = counts?.lanes;
+  const offCount = filtered ? [...off].reduce((n, s) => n + (lanes?.[s] ?? 0), 0) : 0;
+  const left = leftCount(counts?.main ?? 0, loaded, pending, section) - offCount;
+  const of = Math.max(section === 'main' ? left : 0, items.length);
+  // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
+  const cards = useCards();
+  const reply = !everyThread && <ReplyBar item={pages ? current : undefined} onSent={replied} />;
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   const view = everyThread ? 'All threads' : section === 'snoozed' ? 'Snoozed' : lane !== 'all' ? LANE_VIEW[lane] : null;
   return (
     <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
       <header className="ibx-top">
         <h1 id="ibx-h">Inbox</h1>
+        {current && !everyThread && (
+          <span className="ibx-pager">
+            <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
+            <span aria-live="polite">
+              {index + 1} of {of}
+            </span>
+            <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
+          </span>
+        )}
         <span className="grow" />
+        {!everyThread && lane === 'all' && <Sources counts={lanes} off={off} onChange={(s, on) => {
+              setSource(s, on);
+              restart();
+            }} />}
+        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
         <IconButton
           icon="refresh"
           label="Refresh"
@@ -260,7 +292,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             void refreshInbox(lane, section).finally(() => setRefreshing(false));
           }}
         />
-        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
         <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
           <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
           <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
@@ -280,6 +311,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         <p className="ibx-view" role="status">
           {view}
           <Button variant="quiet" onClick={everything}>
+            Show all
+          </Button>
+        </p>
+      )}
+      {!view && filtered && (
+        <p className="ibx-view" role="status">
+          Filtered by Sources
+          <Button variant="quiet" onClick={allSources}>
             Show all
           </Button>
         </p>
@@ -314,7 +353,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           </p>
         ) : (
           <>
-            <InboxDeck items={items} current={current} triage={triage} onStep={step} total={section === 'main' ? left : undefined} section={section} />
+            <InboxDeck items={items} current={current} triage={triage} onStep={step} section={section} reply={cards ? undefined : reply} />
             {isFetchNextPageError && (
               <p className="ibx-status ibx-more" role="status">
                 Couldn't load more ·{' '}
@@ -326,7 +365,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           </>
         )}
       </div>
-      {!everyThread && <ReplyBar item={pages ? current : undefined} onSent={replied} />}
+      {cards && reply}
       <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={first?.rules ?? ''} previous={first?.previous_rules ?? null} canRevert={!!first?.can_revert} />
       <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
     </main>

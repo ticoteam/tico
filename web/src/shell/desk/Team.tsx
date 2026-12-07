@@ -1,14 +1,14 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
-import { createContext, use, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { use, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
 import { readPref, usePref, writePref } from '@/prefs';
-import { MateLive, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
+import { MateLive, MateRecent, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
 import { useSheet } from '@/shell/Sheet';
-import { flatOrg, recentMates, viewKey } from './model';
+import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SORT_PREF as SORT_PREF, viewKey, type TeamSort as Sort } from './model';
 
 /* The company as an org chart, every row drawn and readable: the Team page (`/team`) and the rail's Team section. The
    one live mark is a spinner on a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
@@ -47,18 +47,8 @@ export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: T
   );
 }
 
-/** When the person last wrote with each teammate, by actor id: the root reads it from their DMs, only while `on` (the
-    rail's Team shows its Recent list). Called as a hook. */
-export const MateRecent = createContext<(on: boolean) => ReadonlyMap<string, number>>(() => NO_TIMES);
-const NO_TIMES: ReadonlyMap<string, number> = new Map();
-
 /** `tico-next:desk.team.open.v1`: the rail's Team section is open (it is, at first). */
 const OPEN_PREF = 'desk.team.open.v1';
-/** `tico-next:desk.team.sort.v1`: the rail's Team as the org chart, or the teammates you were last with first. */
-const SORT_PREF = 'desk.team.sort.v1';
-/** `tico-next:desk.team.seen.v1`: when each teammate's view was last opened here, by its address. */
-const SEEN_PREF = 'desk.team.seen.v1';
-type Sort = 'org' | 'recent';
 const SEEN_KEEP = 200;
 
 /** A teammate's view opened now: their row rises to the top of the rail's Recent list. */

@@ -12,7 +12,7 @@ import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
 import { askOf, changesAskedOf, decisionName, decisionOf, effectOf, emailOf, failedToast, heldUntil, personOf, reviewOf, sendTitle } from './model';
-import { AskCard, Docked, useAnswering } from './AskCard';
+import { AskCard, Docked, useAnswering, useFlat } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
@@ -164,6 +164,8 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const busy = approve.pending || request.pending || closing.pending || snoozing;
   // in a task's Comments: Request changes aims the box below at the note
   const aimBox = useAimBox();
+  // in a sheet whose row holds the buttons (the Inbox): Close at its start, the answers at its end
+  const flat = useFlat();
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
@@ -328,6 +330,7 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                   Close
                 </Button>
               ))}
+            {flat && !slim && <span className="grow" />}
             {slim && (
               <>
                 <span className="grow" />

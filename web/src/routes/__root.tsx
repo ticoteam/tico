@@ -589,29 +589,31 @@ function AppMenu({ note }: { note: ReactNode }) {
   return (
     <>
       <MateLive.Provider value={useWorking}>
-        <Menu
-          company={{ name, mark: name.slice(0, 1).toUpperCase() }}
-          me={meMate}
-          org={org ?? []}
-          reveal={reveal}
-          teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
-          pipelines={pipelines && [
-            ...pipelines.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` })),
-            // the Features pipeline read as horizons: only a company that has one gets the line
-            ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
-          ]}
-          counts={{ inbox, support: some(support), improve: some(improving) }}
-          // a module the company runs off has no page in the menu (Company › Finance)
-          can={pageShown(modulesOff(config))}
-          note={note}
-          onHelp={press('support.open')}
-          onMessage={() => setMessaging(true)}
-          onCall={() => setCalling(true)}
-          companyMenu={<CompanyRows name={name} all={companies} />}
-          accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
-          // on a desktop the company and you are in the title bar; a phone's menu card keeps its pick
-          titleBar
-        />
+        <MateRecent value={useDmRecency}>
+          <Menu
+            company={{ name, mark: name.slice(0, 1).toUpperCase() }}
+            me={meMate}
+            org={org ?? []}
+            reveal={reveal}
+            teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
+            pipelines={pipelines && [
+              ...pipelines.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` })),
+              // the Features pipeline read as horizons: only a company that has one gets the line
+              ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
+            ]}
+            counts={{ inbox, support: some(support), improve: some(improving) }}
+            // a module the company runs off has no page in the menu (Company › Finance)
+            can={pageShown(modulesOff(config))}
+            note={note}
+            onHelp={press('support.open')}
+            onMessage={() => setMessaging(true)}
+            onCall={() => setCalling(true)}
+            companyMenu={<CompanyRows name={name} all={companies} />}
+            accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
+            // on a desktop the company and you are in the title bar; a phone's menu card keeps its pick
+            titleBar
+          />
+        </MateRecent>
       </MateLive.Provider>
       <Later on={calling}>
         <StartCall open={calling} onOpenChange={setCalling} sheet />

@@ -594,9 +594,10 @@ describe('the root', () => {
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
     expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
-    // the title bar: the trail, search, the company with its wheel, then you
+    // the title bar: the company with its wheel over the rail, search, then the trail and you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
-    expect(within(title).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
+    expect(within(title).getByRole('navigation', { name: 'Breadcrumb' }).closest('.shell-title-end')).toBeTruthy();
+    expect(within(title).getByRole('group', { name: 'Companies' }).closest('.shell-title-start')).toBeTruthy();
     // the company's name comes with the config, which may land after the menu draws
     await waitFor(() => expect(within(title).getByRole('group', { name: 'Companies' }).textContent).toContain('Fernhill'));
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
@@ -656,6 +657,24 @@ describe('the root', () => {
       expect(await screen.findByText('the call alone')).toBeTruthy();
       expect(document.querySelector('.desk-side')?.textContent).toBe('the call alone');
       expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, Company’s strip of pages heads each of them, as on a computer, and no other page', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      const router = show('/company/finance');
+      await screen.findByRole('heading', { name: 'Finance' });
+      const strip = screen.getByRole('navigation', { name: 'Company pages' });
+      expect(strip.closest('.phone > .pg')).toBeTruthy();
+      expect(within(strip).getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
+      await act(() => router.navigate({ href: '/tasks/eng' }));
+      await screen.findByRole('heading', { name: 'Board' });
+      expect(screen.queryByRole('navigation', { name: 'Company pages' })).toBeNull();
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));

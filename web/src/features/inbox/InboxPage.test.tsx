@@ -244,6 +244,25 @@ describe('the Inbox page', () => {
     expect(urls().some((u) => !u.includes('lane='))).toBe(true);
   });
 
+  it('a source turned off in Sources leaves its cards out here and says so; Show all brings them back, the server asked nothing new', async () => {
+    localStorage.clear();
+    const mail: InboxItem = { ...base, item_ref: 'mail:box:m1', lane: 'mail', kind: 'mail', mailbox: 'ana@acme.example', mail_thread_id: 'm1', title: 'Invoice', score: 0.6 };
+    answer = page([mail, item(1, 0.5)], { counts: { main: 2, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 1, mail: 1 } } });
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Invoice');
+    expect(screen.getByText('1 of 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
+    fireEvent.click(await screen.findByRole('switch', { name: /Email/ }));
+    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
+    expect(screen.getByText('1 of 1')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('Filtered by Sources');
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Invoice'));
+    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls.every((u) => !u.includes('lane='))).toBe(true);
+    localStorage.clear();
+  });
+
   it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {
     chose.mockClear();
     answer = page([item(1, 0.5), item(2, 0.4)]);

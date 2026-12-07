@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } 
 import { CardsContext } from '@/kit/Popover';
 import type { Arrangement } from '@/shell/layout';
 import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
+import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
 import { isCompany, isInbox, railPage, teammateOf } from './model';
@@ -144,9 +145,9 @@ export function Desk(p: DeskProps) {
       <OpenSheetsContext value={assistant ? 'tico' : ''}>
         <DeskContext value={desk}>
           <div className="app-tico shell-frame has-trail desk" data-arrangement={p.arr} data-center={center} data-home={assistant || undefined}>
+            {/* the companies, search, then the trail and you (TitleBar); with no title bar, the trail alone */}
             <header className="shell-title">
-              {p.trail ? <Trail parts={p.trail} /> : <span />}
-              {p.titleBar}
+              {p.titleBar ? <TitleTrail value={p.trail ? <Trail parts={p.trail} /> : null}>{p.titleBar}</TitleTrail> : p.trail ? <Trail parts={p.trail} /> : <span />}
             </header>
             <div className="desk-row">
               <nav className="desk-rail" aria-label="Main" inert={mate || undefined}>
