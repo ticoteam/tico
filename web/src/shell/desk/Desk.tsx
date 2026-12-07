@@ -1,7 +1,10 @@
 import { useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
 import { useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
+import { Icon } from '@/kit/Icon';
+import { IconButton } from '@/kit/IconButton';
 import type { Arrangement } from '@/shell/layout';
+import type { PhoneSplit } from '@/shell/phone';
 import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
 import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
@@ -40,6 +43,7 @@ export interface DeskProps {
   widgets?: ReactNode;
   side?: ReactNode;
   panel?: ReactNode;
+  split?: PhoneSplit;
   trail?: readonly TrailPart[];
   titleBar?: ReactNode;
   onCloseChat?: () => void;
@@ -194,8 +198,35 @@ export function Desk(p: DeskProps) {
                       <SheetContext value={sheet('chat')}>{p.page}</SheetContext>
                     </div>
                     {p.widgets ? (
-                      <div className="desk-matepage">
-                        <SheetContext value={sheet('page', leaveMate)}>{p.widgets}</SheetContext>
+                      <div className="desk-matepage" data-split={p.split ? '' : undefined}>
+                        {p.split && (
+                          <header className="desk-mate-head">
+                            <div className="desk-mate-seg" role="tablist" aria-label="Sidebar view">
+                              <button
+                                type="button"
+                                role="tab"
+                                className={!p.split.settings ? 'desk-mate-tab is-on' : 'desk-mate-tab'}
+                                aria-selected={!p.split.settings}
+                                onClick={p.split.onDetails}
+                              >
+                                <Icon name="panel" />
+                                <span>Details</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="tab"
+                                className={p.split.settings ? 'desk-mate-tab is-on' : 'desk-mate-tab'}
+                                aria-selected={p.split.settings}
+                                onClick={p.split.onSettings}
+                              >
+                                <Icon name="gear" />
+                                <span>Settings</span>
+                              </button>
+                            </div>
+                            <IconButton icon="close" label="Close" size="sm" quiet onClick={leaveMate} />
+                          </header>
+                        )}
+                        <SheetContext value={sheet('page', p.split ? undefined : leaveMate)}>{p.widgets}</SheetContext>
                       </div>
                     ) : null}
                   </div>

@@ -176,6 +176,7 @@ function Sheets(p: FrameProps & { arr: Arrangement }) {
         widgets={p.widgets}
         side={p.side}
         panel={p.panel}
+        split={p.split}
         trail={p.trail}
         titleBar={p.titleBar}
         onCloseChat={p.onCloseChat}
