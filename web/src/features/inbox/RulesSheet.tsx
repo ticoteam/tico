@@ -34,9 +34,9 @@ export function parseRules(text: string): RuleSections {
   for (const raw of text.split(/\r?\n/)) {
     let line = raw;
     const heading = HEADING.exec(line);
-    if (heading) {
+    if (heading?.[1] !== undefined) {
       current = heading[1].toLowerCase() as keyof RuleSections;
-      line = heading[2];
+      line = heading[2] ?? '';
       if (!line.trim()) continue;
     }
     found[current].push(line);
