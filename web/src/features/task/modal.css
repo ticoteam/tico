@@ -3,8 +3,9 @@
    pulls out over the chat; on a phone Comments (the chat) and Details (the task's column) are tabs under the task's head
    (TaskHead) and the list pulls up from the bottom. */
 .vw-body>.tmd{position:relative;display:grid;grid-template-columns:288px minmax(320px,1fr) minmax(0,1.7fr);grid-template-rows:auto minmax(0,1fr);min-height:0;min-width:0;overflow:hidden}
-/* the task's head (TaskHead) over the chat and the task; the list beside both */
-.tmd>.tmd-panes{grid-column:2/-1;grid-row:1;padding:var(--s-1) var(--s-3) var(--s-1) var(--page-x);border-bottom:1px solid var(--line)}
+/* the task's head (TaskHead) over the chat and the task, its title on the edge the chat's own head starts at; the list
+   beside both */
+.tmd>.tmd-panes{grid-column:2/-1;grid-row:1;padding:var(--s-1) var(--s-3) var(--s-1) var(--s-4);border-bottom:1px solid var(--line)}
 .tmd>.pane{border-radius:0;box-shadow:none;min-height:0;height:auto}
 .tmd>.tmd-list{grid-column:1;grid-row:1/-1;border-right:1px solid var(--line)}
 /* the split is flush: Comments on the mid sheet, Details on the sheet, one line between them, no card edges */
