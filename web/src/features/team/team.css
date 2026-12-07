@@ -208,6 +208,11 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .phone[data-split]>.pg .rec.is-col>.page-head>:is(.col-owns,.col-sub){align-self:center}
 .phone[data-split]>.pg .rec.is-col>.page-head>.col-owns{order:0;margin:0}
 .phone[data-split]>.pg .rec.is-col>.page-head>.col-runs{order:4;flex-basis:100%}
+/* the first section under that line is ruled off from it, as each later one is from the one before (parts.css) */
+.rec.is-col:has(>.pk-head>.col-runs) .pk-rec-secs>:first-child{margin-top:var(--s-1h);padding-top:var(--s-2h);border-top:1px solid var(--line)}
+/* a phone: a task on its owner's page has no face, so its title takes the face's room up to the date */
+html[data-layout="cards"] .rec.is-col .task:has(>.av-gap){grid-template-columns:20px minmax(0,1fr) 0 46px}
+html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 
 /* ---------- what an agent owns: "Owns", then a filled square per pipeline and an outlined circle per stage ---------- */
 .col-owns{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);min-width:0;margin-top:var(--s-1)}

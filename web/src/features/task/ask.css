@@ -135,8 +135,8 @@
 
 :where(html[data-layout="cards"]){
   .answer.askcard.chat-ok{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3)}
-  /* a card in a chat names the thing: on a phone it wraps rather than be cut */
-  .askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35}
+  /* a card in a chat names the thing: on a phone it wraps rather than be cut, to three lines at most */
+  .askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
   /* the thing may take two lines rather than be cut; its date and sub-line leave room for it */
   .chat-ok-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.35}
   .chat-ok-sub,.chat-ok-age{display:none}
