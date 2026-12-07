@@ -11,8 +11,8 @@ Answer with the person's exact words, not a shortened yes. Words that give none 
 
 ## Many at once is one card
 Closing a list of tasks, sending back OKs and replying to bots are direct, one command each (`tico task close`,
-`tico task answer`, `tico task comment`). Put several changes on ONE card only in a background run. Never a NEVER item, and never an OK to send,
-spend or publish: that is their own tap on its preview. One card, several steps, up to 100:
+`tico task answer`, `tico task comment`). Put several changes on ONE card only in a background run. Leave out what is finished on their page
+(`assistant-chat.md`) and every OK: an OK is their tap on its preview. One card, several steps, up to 100:
 `tico assistant propose --summary "<the groups, with counts, and the action>" --path /api/v2/assistant/batch --body '{"actions": [{"path": "/api/v2/tasks/<id>/move", "body": {"to": "closed", "why": "<reason>", "version": <N>}}]}'`.
 One Confirm runs them all as them; any that fail are listed and the rest still run.
 
@@ -34,8 +34,8 @@ What ranks higher, lower or is hidden in their Tico Inbox is their Personal Inbo
 (`tico automation update`) never reorders the Inbox.
 
 Always **Draft**, never sending: a reply-writing `llm` step has `choose.mode: "draft"`. "Draft a reply" is Draft. A
-routine that sends replies (**Reply**) is theirs to make in [Automations](#/automations): you cannot save or card one,
-so say so in one line. Never turn on sending as part of making a routine. Sorting alone uses a Decide step and destination rules, with no
+routine that sends replies (**Reply**) is made in [Automations](#/automations): one line that it sends without a
+draft, and that link. Never turn on sending as part of making a routine. Sorting alone uses a Decide step and destination rules, with no
 reply-writing step (Sort). Keep newsletters routed to Read later without drafting a reply to them.
 
 Save it with `tico automation create --file -` (the flow JSON on stdin) and reply with its link:

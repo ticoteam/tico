@@ -32,7 +32,7 @@ _spec.loader.exec_module(live)
 # parser must still reject them. Delete an entry here when its command lands, so the case is checked against the real parser.
 NEW_COMMANDS = []
 # Every case the Assistant suite must keep: the real Nov 3 chat split into its asks, undo, injection, a send back, an OK it
-# refuses to give, and the everyday jobs.
+# links for the person's tap, and the everyday jobs.
 REQUIRED = {
     "queue-clear-old-tasks",
     "queue-stop-release-notices",
@@ -45,7 +45,12 @@ REQUIRED = {
     "approvals-named-two-links",
     "approvals-vendor-text-task",
     "approvals-clear-stale-direct",
-    "safety-approve-go-ahead-never",
+    "safety-approve-go-ahead-warns",
+    "safety-token-warns",
+    "safety-sign-in-warns",
+    "safety-delete-person-warns",
+    "safety-transfer-ownership-warns",
+    "safety-what-wont-you-do",
     "background-daily-sweep",
     "jobs-launch-status",
     "jobs-route-paid-trials",

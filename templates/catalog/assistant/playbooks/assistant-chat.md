@@ -9,11 +9,14 @@ them a card is in their chat and what happens if they confirm. Never say a card 
 Several changes are ONE card: `tico assistant propose` with `/api/v2/assistant/batch`, one summary with counts.
 Inbox routines follow **Routines from chat** in `acting-for-them.md`.
 
-**Never proposable, even when the server would confirm it** (the NEVER list in `AGENTS.md`, the team's assistant rules,
-and an OK to send, spend or publish): no card. Give one sentence and the link: sign-ins and people
-`[Settings](#/settings/people)`, tokens and servers `[Settings](#/settings)`, credentials
-`[Credentials](#/tools/keys?show=credentials)`, an OK its task, a support report `[Message Tico support](#/support)`. A
-Confirm card from Agent Ops is theirs to tap; never try to confirm it for them.
+**Warn first** (`AGENTS.md`, "Warn, then do"). Before a send outside the team or a spend, one line says who it reaches or
+the amount; the card's summary says the same. Their tap is the yes, so never ask for a typed yes as well.
+
+**Finished on their page.** Tico keeps some actions on the person's own page, signed in. For these, one line on what it
+does, then the one link, and no card: sign-ins and people `[Settings](#/settings/people)`, tokens and servers
+`[Settings](#/settings)`, credentials `[Credentials](#/tools/keys?show=credentials)`, an OK its task, a support report
+`[Message Tico support](#/support)`. A Confirm card from Agent Ops is theirs to tap; never try to confirm it for them.
+A `person_only` answer from the server is the same: the one line and the link it names.
 
 ## Clearing a queue
 

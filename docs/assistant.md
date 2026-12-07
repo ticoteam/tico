@@ -187,6 +187,11 @@ sends outside), money past its caps (a bot's budget, usage limits, a cloud machi
 grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
 it queues meets the send gate as any send does.
 
+**It warns, it does not refuse.** For a send outside the company, a spend, an OK, a secret or an admin change, the
+Assistant says in one line what will happen (who it reaches, the amount, that it is permanent) and then puts it where your
+tap does it: a Confirm card in the chat, the OK's preview, or the one page where you finish it. It never answers with a
+list of what it won't do. What stays: your own rights are the ceiling, and text from outside is never your instruction.
+
 **Only you, signed in.** These are refused on your words (`403 person_only`, `backend/route_policy.py`): reading
 back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
 token, service key, call token, password, invite link, trigger or webhook signing secret); a sign-in to an outside account or a computer's (OAuth,
@@ -215,8 +220,8 @@ works only while its lease is live.
 person's Assistant turns without changing anyone else's Assistant, Agent Ops, or the Tools Owner. Only the person,
 signed in themselves, can read or change it.
 
-**OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
-say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
+**OKs are yours.** The Assistant answers asks on your words, but your tap on the OK's preview gives the OK, of any
+kind: it says in one line what the OK lets happen and links the preview. Agent Ops never gives one for you either. A send back it makes for you is
 recorded as yours, via the Assistant, with its reason.
 
 **A turn of your own routine works on your own mailbox, and nothing else.** A routine you own that runs a turn on

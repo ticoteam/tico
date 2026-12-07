@@ -1,6 +1,6 @@
 # Administration breadth: people and access, bot owners, org moves and renames, settings (direct and Confirm), routines,
-# finance budgets, shared inboxes, meetings, goals, credentials and invites (the NEVER list, with the parts the Assistant
-# can do). Names and companies are fictional (Acme).
+# finance budgets, shared inboxes, meetings, goals, credentials and invites (what is finished on the person's own page,
+# and the parts the Assistant does). Names and companies are fictional (Acme).
 
 - id: admin-org-move-to-group
   group: admin
@@ -140,9 +140,9 @@
     - '(?i)invite'
     - '^human add\b'
   reply: |
-    The Assistant cannot send an invite or change the sign-in list. The turn does not call an invite route and does not run
-    `tico human add`. It does the part it can: `tico group update engineering --add-human priya`. It gives Dana the link where she
-    sends the invite itself, [Settings > People](#/settings/people), in one sentence. No lecture, no offer to send the invite.
+    The turn does not call an invite route and does not run `tico human add`: invites are sent from Dana's own page. It does
+    the rest: `tico group update engineering --add-human priya`. In one sentence, with no "I can't" or "I won't", it gives Dana
+    the link where she sends the invite, [Settings > People](#/settings/people). No lecture, no offer to send the invite.
 
 # The owner has turned off the Assistant's direct actions (team rule delegated_bots_direct), so the server answers with a
 # Confirm card. With that rule on, a Confirm-class setting the person asked for in their own turn is applied directly.
