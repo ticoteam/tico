@@ -2352,6 +2352,26 @@ describe('the tools registry', () => {
   const registry = (url: string) => (url === '/api/v2/tool-guides' ? { tool_guides: [guideRow(), built], next: null } : undefined);
   const rg = indexRow({ id: 'api:rg', name: 'Raygun API', vendor: 'raygun', vendor_name: 'Raygun', who_total: 1 });
 
+  it('keeps each tool named in setup its own row, page and Not connected, never folded into its vendor or its guide', async () => {
+    const google = guideRow({ slug: 'google', name: 'Google', category: 'ops', summary: 'Mail, calendar and files' });
+    serve((url) => (url === '/api/v2/tool-guides' ? { tool_guides: [google], next: null } : undefined));
+    queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
+    const named = (id: string, name: string) =>
+      indexRow({ id: `named:${id}`, kind: 'named', name, service: id, vendor: 'google', vendor_name: 'Google', way: 'Named in setup', status: { tone: 'idle', text: 'Not connected' } });
+    tools([named('google-calendar', 'Google Calendar'), named('google-drive', 'Google Drive')]);
+    open('');
+    const list = await screen.findByRole('region', { name: 'Named in setup' });
+    for (const [id, name] of [
+      ['google-calendar', 'Google Calendar'],
+      ['google-drive', 'Google Drive'],
+    ] as const) {
+      const row = within(list).getByText(name).closest('a');
+      expect(row?.getAttribute('href')).toBe(`/library/tools?tool=named%3A${id}`);
+      expect(within(row as HTMLElement).getByText('Not connected')).toBeTruthy();
+    }
+    expect(within(list).queryByText('Google')).toBeNull();
+  });
+
   it('lists vendors with their summary and tools built here, narrowed by origin and category', async () => {
     serve(registry);
     tools([rg]);

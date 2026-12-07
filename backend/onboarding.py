@@ -786,6 +786,8 @@ class Onboarding:
         if record["completed"] and record["live_owed"]:
             # A setup file already made the team: the owner's finish only says they are live; nothing is laid out again.
             record["live_owed"] = False
+            # The tools the owner named in this first run still get their Connect tasks and rule (backend/setup_tools.py).
+            record = setup_tools.finish(c, self.auth, who, record)
             self._store(c, record, who.actor)
             H.event(c, who.actor, "onboarding.live", "", {})
             return self.view(c, who)

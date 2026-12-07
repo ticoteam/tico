@@ -96,8 +96,11 @@ Finishing setup makes, once each (a second finish or a reload makes nothing twic
 
 - **A Connect task** for each named tool not connected yet: "Connect HubSpot", owned and asked by the owner, so it is
   theirs and not in Needs you. Its first line links to the tool's Tools entry. It is done by itself when an API tool of
-  that vendor passes its check. A tool already connected at the finish gets none.
-- **A Tools row** under **Named in setup**, between In use and Unassigned, for the owner only: Not connected, with
+  that tool passes its check (for one product of a vendor with several, that product: a Google Drive tool never
+  connects Google Calendar), or, for Slack, when Slack's app connects. A tool already connected at the finish gets none.
+  A company a setup file made, whose owner has not finished their first run, answers the step and gets these too.
+- **A Tools row** under **Named in setup**, between In use and Unassigned, for the owner only, one a pick and never
+  grouped under its vendor: Not connected, with
   Connect (Add tool on that service). It leaves once the tool reads Working or Works (limited), or, for Slack, once
   Slack's app is connected. Jira and Microsoft Teams are not in Tico's service list: Connect opens Add tool, where a
   person connects one by its MCP address or a key.

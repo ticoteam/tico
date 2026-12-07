@@ -188,3 +188,73 @@ def test_the_connect_task_ends_itself_when_the_tools_check_passes_and_the_row_le
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "done"
     assert listed() == []
+
+
+def _setup_file_company(api):
+    """A company a setup file made before files were retired: setup complete, its owner's first run still owed."""
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
+        record = {**(json.loads(row[0]) if row else {}), "completed": True, "live_owed": True}
+        c.execute(
+            "INSERT INTO registry_metadata VALUES('onboarding',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(record),),
+        )
+
+
+def test_a_setup_file_company_answers_the_step_in_its_first_run_and_its_finish_makes_the_tasks_and_rule(environment):
+    api = environment()
+    machine(api)
+    _setup_file_company(api)
+    bots = rows(api, "SELECT count(*) AS n FROM bots")[0]["n"]
+    assert name(api, [LINEAR, HUBSPOT])["tools"]["answered"] == "done"
+    assert finish(api)["live_owed"] is False
+    assert [t["title"] for t in connect_tasks(api)] == ["Connect HubSpot", "Connect Linear"]
+    assert setup_tools.TASKS_RULE.format(tool="Linear") in rule_texts(api)
+    assert rows(api, "SELECT count(*) AS n FROM bots")[0]["n"] == bots  # the company is not laid out again
+
+
+def test_a_setup_file_company_can_skip_the_step_in_its_first_run(environment):
+    api = environment()
+    machine(api)
+    _setup_file_company(api)
+    assert name(api, [], skip=True)["tools"]["answered"] == "skipped"
+    finish(api)
+    assert connect_tasks(api) == []
+
+
+def test_connect_slack_ends_itself_when_slacks_own_app_connects(api):
+    from backend.modules.channels.slack import slack_app
+
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Connect Slack", "", "human:ana", lint=False)
+    _stored(api, [SLACK], {"slack": task["id"]})
+    slack_app.report(api.app.state.store, "waiting")
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["status"] == "open"
+    slack_app.report(api.app.state.store, "connected", team="T0SYNTH")
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["status"] == "done"
+
+
+CALENDAR = {"id": "google-calendar", "name": "Google Calendar", "row": "also"}
+DRIVE = {"id": "google-drive", "name": "Google Drive", "row": "also"}
+
+
+def test_a_working_google_drive_tool_connects_drive_and_never_google_calendar(api, monkeypatch):
+    credentials(api)
+    with api.app.state.store.transaction() as c:
+        cal = H.task_create(c, "human:ana", "Connect Google Calendar", "", "human:ana", lint=False)
+        drive = H.task_create(c, "human:ana", "Connect Google Drive", "", "human:ana", lint=False)
+    _stored(api, [CALENDAR, DRIVE], {"google-calendar": cal["id"], "google-drive": drive["id"]})
+    monkeypatch.setattr(api_tools, "send_check", lambda url, hdrs, params: api_tools.Reply(200))
+    tid = tool(
+        api, "Google Drive", service="google-drive", base_url="https://www.googleapis.com/drive/v3", check_path="/about"
+    )["id"]
+    key(api, tid, "acme-gdrive-synthetic-0011223344")
+    api.post(f"/api/v2/api-tools/{tid}/check", json={}, headers={"Authorization": "Bearer ana-test"})
+    with api.app.state.store.read() as c:
+        assert H.task(c, drive["id"])["status"] == "done"
+        assert H.task(c, cal["id"])["status"] == "open"
+        assert setup_tools.connected(c, "google-drive") and not setup_tools.connected(c, "google-calendar")
+    listed = api.get("/api/v2/tool-index", headers={"Authorization": "Bearer ana-test"}).json()["rows"]
+    assert [r["name"] for r in listed if r["kind"] == "named"] == ["Google Calendar"]

@@ -17,9 +17,13 @@ What was made is kept on the record (`made`: pick id -> task id; `rule`), so a s
 twice.
 
 Until a named tool is connected, Tools lists it under "Named in setup" (`index_rows`, kind `named`, the owner only) as
-Not connected. A pick is connected (`connected`) when an API tool of its vendor (tool_services.vendor_of) reads Working or
-Works (limited), or, for Slack, when Slack's app is connected. After each check of an API tool (`checked`, from
-api_tools.check_tool) a Connect task whose tool now reads connected is done by itself, and the row leaves Tools.
+Not connected. A pick is connected (`connected`) when an API tool of that tool (`_same`: its vendor, and for one product
+of a vendor with several, such as Google Calendar, that product) reads Working or Works (limited), or, for Slack, when
+Slack's app is connected. After each check of an API tool (`checked`, from api_tools.check_tool) and when Slack's app
+connects (slack_app.report), a Connect task whose tool now reads connected is done by itself, and the row leaves Tools.
+
+A company a setup file made before files were retired (`completed` with `live_owed`) still answers the step in its
+first run: the answer is saved and the owner's finish makes its tasks and rule, without laying the company out again.
 """
 
 import json
@@ -122,9 +126,10 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def save(record: dict[str, Any], named: list[dict[str, Any]], skip: bool) -> dict[str, Any]:
-    """The record with the step answered: Done with `named`, or Skip. Once setup is complete it changes nothing."""
+    """The record with the step answered: Done with `named`, or Skip. Once setup is complete it changes nothing, but for
+    a setup file's company whose owner has not finished their first run (`live_owed`)."""
     tools = held(record)
-    if record.get("completed"):
+    if record.get("completed") and not record.get("live_owed"):
         return record
     picks = [] if skip else clean(named)
     return {**record, "tools": {**tools, "named": picks, "answered": "skipped" if skip else "done"}}
@@ -147,11 +152,21 @@ def _working(c: Any, tool: Any) -> bool:
     return api_tools.state_of(c, tool)["text"] in FIXED
 
 
-def connected(c: Any, pick: str) -> bool:
-    """Whether a named tool is connected: an API tool of its vendor reads Working or Works (limited), or, for Slack,
-    Slack's app is connected."""
+def _same(pick: str, tool: Any) -> bool:
+    """Whether `tool` is the named tool: its vendor, and where the pick is one product of a vendor with several (Google
+    Calendar, Google Drive), a tool of that product by its service or name. A Drive tool never connects Calendar."""
     vendor = _vendor(pick)
-    if vendor == "slack":
+    if _tool_vendor(tool) != vendor:
+        return False
+    if vendor == pick:
+        return True
+    return any(pick in TS.slug(text) for text in (tool["service"] or "", tool["name"] or "") if text)
+
+
+def connected(c: Any, pick: str) -> bool:
+    """Whether a named tool is connected: an API tool of that tool (`_same`) reads Working or Works (limited), or, for
+    Slack, Slack's app is connected."""
+    if _vendor(pick) == "slack":
         from . import channel_hooks
 
         try:
@@ -160,7 +175,7 @@ def connected(c: Any, pick: str) -> bool:
         except LookupError:  # Slack's module is not registered (a test's bare store)
             pass
     for tool in c.execute("SELECT * FROM tools WHERE kind='api'").fetchall():
-        if _tool_vendor(tool) == vendor and _working(c, tool):
+        if _same(pick, tool) and _working(c, tool):
             return True
     return False
 
@@ -254,31 +269,32 @@ def index_rows(c: Any, who: Any) -> list[dict[str, Any]]:
     return out
 
 
-def settle(c: Any, tool: Any) -> list[str]:
-    """After a check of `tool`: each open Connect task whose named tool it now connects is done. Returns their ids."""
-    if not _working(c, tool):
-        return []
-    vendor = _tool_vendor(tool)
+def settle(c: Any) -> list[str]:
+    """Each open Connect task whose named tool now reads connected is done. Returns their ids."""
     tools = held(_stored(c))
     done: list[str] = []
     for pick in tools["named"]:
         task_id = tools["made"].get(pick["id"])
-        if not task_id or _vendor(pick["id"]) != vendor:
+        if not task_id:
             continue
         task = H.task(c, task_id)
-        if not task or task["status"] in ("done", "closed"):
+        if not task or task["status"] in ("done", "closed") or not connected(c, pick["id"]):
             continue
-        H.task_done(c, H.TICO_ACTOR, task_id, f"{pick['name']} is connected: its check passed.")
+        H.task_done(c, H.TICO_ACTOR, task_id, f"{pick['name']} is connected.")
         done.append(task_id)
     return done
 
 
-def checked(store: Any, tool_id: str) -> list[str]:
-    """After a check wrote its rows (api_tools.check_tool). Never fails the check."""
+def checked(store: Any, tool_id: str = "") -> list[str]:
+    """After a check wrote its rows (api_tools.check_tool), or Slack's app connected (`tool_id` empty). Never fails
+    the caller."""
     try:
         with store.transaction() as c:
-            tool = c.execute("SELECT * FROM tools WHERE id=?", (tool_id,)).fetchone()
-            return settle(c, tool) if tool else []
-    except Exception:  # the check stands either way
-        log.exception("setup tools: settling Connect tasks after a check failed")
+            if tool_id:
+                tool = c.execute("SELECT * FROM tools WHERE id=?", (tool_id,)).fetchone()
+                if not tool or not _working(c, tool):
+                    return []
+            return settle(c)
+    except Exception:  # the check or the connection stands either way
+        log.exception("setup tools: settling Connect tasks failed")
         return []
