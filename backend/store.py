@@ -1520,6 +1520,7 @@ class Store:
                 # request's: the write is not answered as done until it is on disk. Hooks marked `hold_writer=True`
                 # also stay inside the gate so in-memory state updates stay ordered with committed writes. Everything
                 # else (doorbells, notifications, push) runs below once the gate and pooled connection are released.
+                assert c is not None
                 hooks = list(c.after_commit)
                 c.after_commit.clear()
                 barriers = [after for after in hooks if getattr(after, "barrier", False)]
