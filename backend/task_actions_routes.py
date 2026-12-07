@@ -337,7 +337,7 @@ def core(
                 check_models.authors_of(c, settings, parent_id, owner if role == "review" else None),
             )
         except check_models.CheckModelError as exc:
-            raise Problem(exc.code, str(exc), 409 if exc.code == "runner_not_ready" else 422)
+            raise Problem(exc.code, str(exc), 409 if exc.code == "runner_not_ready" else 422) from exc
 
     def reads_bot(c, person, bot):
         """Whether `person` may read `bot`'s activity, so a task the bot holds is one they can open (auth.task_row)."""
@@ -803,7 +803,7 @@ def core(
             try:
                 TRo.set_roles(c, who.actor, row["id"], body.roles, mover=mover(c, who) or None)
             except ValueError as exc:
-                raise Problem("roles", str(exc), 422)
+                raise Problem("roles", str(exc), 422) from exc
         if body.human and folded:
             TRo.set_roles(c, who.actor, row["id"], {"human": folded["human"]}, checked=True)
         if close_read:

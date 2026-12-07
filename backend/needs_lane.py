@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 
 T = TypeVar("T")
 
-LANES = 2  # two at once served the most lists a second: one and four served fewer (bench/needs-you-load.py)
+LANES = 2  # two at once served the most lists a second: one and four served fewer (measured under load)
 
 
 def start(app: Any) -> ThreadPoolExecutor:

@@ -181,12 +181,12 @@ def _session_secret(settings):
     path = settings.db_path.parent / SECRET_FILE
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
+    except FileExistsError as exc:
         if stat.S_IMODE(path.stat().st_mode) & 0o077:
             raise RuntimeError(str(path) + " must be readable only by its owner (chmod 600)") from None
         value = path.read_text().strip()
         if len(value) < 32:
-            raise RuntimeError(str(path) + " is too short to sign sessions; delete it to generate a new one")
+            raise RuntimeError(str(path) + " is too short to sign sessions; delete it to generate a new one") from exc
         return value.encode()
     value = secrets.token_hex(32)
     with os.fdopen(fd, "w") as handle:

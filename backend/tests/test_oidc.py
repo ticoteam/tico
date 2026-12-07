@@ -676,3 +676,13 @@ def test_three_accounts_stay_signed_into_three_companies_sharing_one_issuer(sign
     finally:
         for client in (tico, tidy, hotmic):
             client.close()
+
+
+def test_a_saved_session_key_too_short_to_sign_is_refused_not_used(tmp_path):
+    from types import SimpleNamespace
+
+    saved = tmp_path / oidc.SECRET_FILE
+    saved.write_text("short\n")
+    saved.chmod(0o600)
+    with pytest.raises(RuntimeError, match="too short to sign sessions"):
+        oidc._session_secret(SimpleNamespace(session_secret="", db_path=tmp_path / "hub.db"))

@@ -1,5 +1,5 @@
 """A fictional company's tools, keys, settings and grants for GET /api/v2/runner-credential-grants (backend/credentials.py
-`runner_grants`), shared by its test and bench/perf-runner-grants.py, and the answer as the route gave it before it read
+`runner_grants`), for its test, and the answer as the route gave it before it read
 in one pass: each bot's `granted` and `tool_settings.names` on their own, outside a snapshot."""
 
 import json

@@ -1003,7 +1003,9 @@ def card_words(c, settings, auth, who, bot, body):
     try:
         update = RepoAccessUpdate(**(body if isinstance(body, dict) else {}))
     except ValueError as exc:
-        raise Problem('validation', 'Bot repositories takes {"mode": "own|all|chosen", ...}: ' + str(exc)[:200], 422)
+        raise Problem(
+            'validation', 'Bot repositories takes {"mode": "own|all|chosen", ...}: ' + str(exc)[:200], 422
+        ) from exc
     row = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
     org = row['org'] if row else getattr(settings, 'github_owner', '')
     found = H.bot(c, bot) or {}

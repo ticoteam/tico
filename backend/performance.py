@@ -790,6 +790,11 @@ def advice(overloads, bots):
 
 
 # ------------------------------------------------------------------------------------------------ reading
+def _weighted(n, m):
+    """The mean of two buckets' values, weighted by their point counts `n` and `m`; a missing value takes the other's."""
+    return lambda a, x: x if a is None else a if x is None else (a * n + x * m) / (n + m)
+
+
 def _window(c, runner_id, since, span):
     """Points from both resolutions at `since` or later, folded into `span`-second buckets."""
     buckets = {}
@@ -802,7 +807,7 @@ def _window(c, runner_id, since, span):
             buckets[ts] = dict(p) | {"created_at": ts}
             continue
         n, m = b["n"], p["n"]
-        mean = lambda a, x: x if a is None else a if x is None else (a * n + x * m) / (n + m)
+        mean = _weighted(n, m)
         b.update(
             cpu=mean(b["cpu"], p["cpu"]),
             cpu_max=max(b["cpu_max"], p["cpu_max"]),
@@ -1015,7 +1020,7 @@ def _roll(c, runner_id, start, end):
         ).fetchone()
         if old:  # the earlier part of the ten minutes, rolled by an earlier sweep
             n, m = old["n"], p["n"]
-            mean = lambda a, x: x if a is None else a if x is None else (a * n + x * m) / (n + m)
+            mean = _weighted(n, m)
             p.update(
                 cpu=mean(old["cpu"], p["cpu"]),
                 cpu_max=max(old["cpu_max"], p["cpu_max"]),
@@ -1083,7 +1088,7 @@ def _window_between(c, runner_id, start, end):
             buckets[ts] = dict(p) | {"created_at": ts}
             continue
         n, m = b["n"], p["n"]
-        mean = lambda a, x: x if a is None else a if x is None else (a * n + x * m) / (n + m)
+        mean = _weighted(n, m)
         b.update(
             cpu=mean(b["cpu"], p["cpu"]),
             cpu_max=max(b["cpu_max"], p["cpu_max"]),

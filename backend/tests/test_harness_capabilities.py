@@ -3,6 +3,12 @@ import pytest
 from clients import harness_manifests as manifests
 
 
+def test_a_manifest_that_is_not_toml_is_refused_by_its_file_name(tmp_path):
+    (tmp_path / "broken.toml").write_text("id = [", encoding="utf-8")
+    with pytest.raises(manifests.ManifestError, match="^broken.toml: "):
+        manifests.load(str(tmp_path))
+
+
 def test_manifests_load_and_reject_unknown_capabilities():
     rows = manifests.load()
     assert set(rows) == {"codex", "claude", "antigravity", "pi"}

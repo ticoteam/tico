@@ -195,13 +195,13 @@ def docker_run(argv, timeout, env=None, check=False, capture_output=True, text=T
     ) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             proc.wait()
-            raise Stalled(argv, timeout)
+            raise Stalled(argv, timeout) from exc
     result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     if check:
         result.check_returncode()
@@ -449,10 +449,10 @@ def check_switched(version, release, seconds=None):
                     raise Mismatch("the server reports %s, not %s" % (reported, release))
             return
         except Mismatch as exc:
-            raise RuntimeError(str(exc))
+            raise RuntimeError(str(exc)) from exc
         except (OSError, ValueError, KeyError, IndexError, AttributeError, subprocess.SubprocessError) as exc:
             if _now() >= deadline:
-                raise RuntimeError("could not check the new version (%s)" % exc)
+                raise RuntimeError("could not check the new version (%s)" % exc) from exc
         _sleep(POLL_SECONDS)
 
 
@@ -577,7 +577,7 @@ def release_of(version):
     try:
         tag = json.loads(http_get(LATEST_API, 1 << 20)).get("tag_name", "")
     except (OSError, ValueError) as exc:
-        raise BundleError("could not look up the latest release: %s" % exc)
+        raise BundleError("could not look up the latest release: %s" % exc) from exc
     if not isinstance(tag, str) or tag == "latest" or not VERSION.fullmatch(tag):
         raise BundleError("the latest release has no usable tag")
     return tag
@@ -598,7 +598,7 @@ def fetch_bundle(release, into):
         sums = http_get(base + "/SHA256SUMS", 1 << 20).decode("utf-8", "replace")
         blob = http_get(base + "/" + name)
     except OSError as exc:
-        raise BundleError("could not download the %s bundle: %s" % (release, exc))
+        raise BundleError("could not download the %s bundle: %s" % (release, exc)) from exc
     want = ""
     for line in sums.splitlines():
         fields = line.split()
@@ -996,8 +996,8 @@ def take_snapshot(previous, seconds):
             str(max(seconds - 60, seconds * 4 // 5)),
             timeout=seconds,
         )
-    except subprocess.TimeoutExpired:  # the Docker call itself outlived the snapshot's whole limit
-        raise RuntimeError("the database snapshot check exceeded %d seconds%s" % (seconds, note))
+    except subprocess.TimeoutExpired as exc:  # the Docker call itself outlived the snapshot's whole limit
+        raise RuntimeError("the database snapshot check exceeded %d seconds%s" % (seconds, note)) from exc
     return name
 
 
@@ -1451,7 +1451,7 @@ def update(version, running=""):
                     )
                     snapshot = take_snapshot(previous, snapshot_seconds(size))
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                    raise RuntimeError("could not snapshot the database first (%s)" % exc)
+                    raise RuntimeError("could not snapshot the database first (%s)" % exc) from exc
                 set_status(state="pulling", snapshot=snapshot, message="")
             if MODE == "runner":
                 # Saved, so an updater stopped during the switch settles it when it starts again (load_status); the

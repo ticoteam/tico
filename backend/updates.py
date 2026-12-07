@@ -972,8 +972,8 @@ def redo(c, day, bots=None, managers=False):
     and is sent like any request."""
     try:
         when = datetime.fromisoformat(day).date()
-    except ValueError:
-        raise Problem("day", "day is YYYY-MM-DD", 422)
+    except ValueError as exc:
+        raise Problem("day", "day is YYYY-MM-DD", 422) from exc
     if when.isoformat() > today():
         raise Problem("day", "A redo is for today or an earlier day", 422)
     rows = c.execute(

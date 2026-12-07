@@ -184,7 +184,7 @@ def load():
     try:
         config = json.loads(CONFIG.read_text())
     except (OSError, ValueError) as exc:
-        raise Stop("knowledge/rollout.json is missing or not JSON (%s); see playbooks/rollout.md" % exc)
+        raise Stop("knowledge/rollout.json is missing or not JSON (%s); see playbooks/rollout.md" % exc) from exc
     if not config.get("repository") or not config.get("installs"):
         raise Stop("knowledge/rollout.json needs a repository and at least one install")
     return config

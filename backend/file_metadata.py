@@ -159,7 +159,7 @@ def supervised(args, stdout: int | IO[bytes] = subprocess.PIPE):
                 try:
                     output, _ = child.communicate(timeout=0.1)
                     break
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     if sys.platform == "darwin":
                         usage = subprocess.run(
                             ["/bin/ps", "-o", "rss=", "-p", str(child.pid)],
@@ -168,7 +168,7 @@ def supervised(args, stdout: int | IO[bytes] = subprocess.PIPE):
                             timeout=1,
                         )
                         if usage.stdout.strip() and int(usage.stdout) > RSS_KIB:
-                            raise DecodeError("Media decoding exceeded its memory budget")
+                            raise DecodeError("Media decoding exceeded its memory budget") from exc
             if child.returncode:
                 raise DecodeError("Media decoding failed")
             return output or b""

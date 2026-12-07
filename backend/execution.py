@@ -1855,11 +1855,6 @@ class Execution:
         # for a run after the scope is released.
         scope = claim_scope(c, row["bot_id"])
         making_page = (msg.get("refs") or {}).get("make_page")
-        # A check runs on another model for one subtask: the bot's other work waits for its own turns.
-        if getattr(body, "next_run", False) and not check and not making_page and row["bot_id"] == "librarian":
-            from .docs import refresh_generated_docs
-
-            refresh_generated_docs(c)  # Also covers a Librarian enabled after the upgrade.
         # Quiet notes ride along with whatever woke the bot: every note waiting for this bot, each with when it was
         # sent, so the run can tell yesterday's from this morning's.
         notes = []

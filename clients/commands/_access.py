@@ -369,7 +369,6 @@ ASSISTANT_HIDDEN = frozenset(
         "tico_support_send",
         "tico_trigger_sign",
         "tico_message_redact",
-        "tico_task_followers",  # task show carries followers
         "tico_tool_call",
         "tico_task_readers_list",  # tico_task_show has the readers; the Assistant's listing is near its size cliff
         "tico_tool_check",  # tico_tool_index has each tool's status; Check now is on the tool's page. Same cliff.

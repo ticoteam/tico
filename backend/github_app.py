@@ -1561,7 +1561,7 @@ class GitHubApp:
             names = [name for name in names if name not in absent]
             if not names:
                 if diagnose_empty:
-                    raise self._unreachable(self.installation(), repos, 404, known_absent=absent)
+                    raise self._unreachable(self.installation(), repos, 404, known_absent=absent) from problem
                 result = (None, None, [])
                 return (*result, False, False) if include_cache_status else result
             recursive = self.mint_reachable(

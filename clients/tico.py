@@ -248,7 +248,7 @@ class Client:
                             or not {"Signature", "Expires", "Key-Pair-Id"} <= signed.keys()
                             or not re.fullmatch(r"[0-9a-f]{64}", digest)
                         ):
-                            raise APIError("file_integrity", "Tico returned an invalid file redirect")
+                            raise APIError("file_integrity", "Tico returned an invalid file redirect") from exc
                         # No bearer token, processing credential or delegation follows the redirect.
                         download = urllib.request.Request(
                             target, headers={"User-Agent": "Tico-Client/" + CLIENT_VERSION}
@@ -258,7 +258,7 @@ class Client:
                             if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
                                 raise APIError(
                                     "file_integrity", "Tico file response failed its size or integrity check"
-                                )
+                                ) from exc
                             return data
                     failure = http_failure(exc, key)
             except (urllib.error.URLError, TimeoutError, ConnectionError):

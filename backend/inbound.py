@@ -754,7 +754,11 @@ class Inbound:
                         c,
                         'inbound.received',
                         item['delivery_id'],
-                        lambda: {'message_id': item['delivery_id'], 'inbox_id': item['inbox_id'], 'kind': item['kind']},
+                        lambda item=item: {
+                            'message_id': item['delivery_id'],
+                            'inbox_id': item['inbox_id'],
+                            'kind': item['kind'],
+                        },
                         'keeper',
                         revision=0,
                     )

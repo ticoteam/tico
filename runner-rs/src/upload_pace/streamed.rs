@@ -1,7 +1,7 @@
 //! The turn's stream loop (crate::execute `stream_loop`) and `Runner::flush` against a synthetic hub that keeps
 //! events the way backend/execution.py `events` does (a resent seq with the same content is skipped, a gap or a
 //! changed one refused), behind one write lock. Holds the runtime tests for AC-3 to AC-7 of the I07 spec and the
-//! bench behind bench/perf-event-uploads.py (ignored in the normal run).
+//! upload bench (`upload_bench`, ignored in the normal run).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -773,7 +773,8 @@ async fn bench_once(bounds: Bounds, turns: usize, deltas: usize) -> Row {
     row
 }
 
-/// bench/perf-event-uploads.py runs this; TICO_BENCH_DELTAS sets the reply length (default 2,000 deltas, 20 s),
+/// Run with `cargo test --release --locked upload_pace::streamed::upload_bench -- --ignored --nocapture
+/// --test-threads=1` in runner-rs; TICO_BENCH_DELTAS sets the reply length (default 2,000 deltas, 20 s),
 /// TICO_BENCH_TURNS the sizes (default 1,10,30) and TICO_BENCH_RUNS the rounds (default 3). Each round runs both
 /// runners at every size, the first runner alternating by round and size, so a machine that slows during a round
 /// does not always count against the same one; the median of each column over the rounds closes the output.
