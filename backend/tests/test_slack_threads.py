@@ -426,29 +426,19 @@ def test_unlinking_settles_what_was_not_yet_sent_so_nothing_goes_out(world):
 
 
 # ----------------------------------------------------------------------------- uncertain sends
-def test_an_uncertain_post_that_landed_is_found_in_history_and_not_sent_again(world):
+def test_an_uncertain_post_is_sent_again_only_when_slack_history_shows_it_never_landed(world):
     activate_marketing(world)
-    send_as_ana(world, "Ship it")
-    world.slack.lose = ["after"]
-    world.bridge.outbound()
-    assert one(world, "SELECT state FROM slack_message_links WHERE direction='out'")["state"] == "uncertain"
-    world.clock.advance(130)
-    world.bridge.reconcile()
-    world.bridge.outbound()
-    assert len(world.slack.posts) == 1
-    assert one(world, "SELECT state FROM message_deliveries")["state"] == "delivered"
-
-
-def test_an_uncertain_post_that_never_landed_is_sent_once_more(world):
-    activate_marketing(world)
-    send_as_ana(world, "Ship it")
-    world.slack.lose = ["before"]
-    world.bridge.outbound()
-    world.clock.advance(130)
-    world.bridge.reconcile()
-    world.bridge.outbound()
-    assert len(world.slack.posts) == 1
-    assert one(world, "SELECT state FROM message_deliveries")["state"] == "delivered"
+    for number, (text, lost) in enumerate((("Ship it", "after"), ("Ship it again", "before")), start=1):
+        message_id = send_as_ana(world, text)
+        world.slack.lose = [lost]
+        world.bridge.outbound()
+        state = one(world, "SELECT state FROM slack_message_links WHERE direction='out' AND message_id=?", message_id)
+        assert state["state"] == "uncertain"
+        world.clock.advance(130)
+        world.bridge.reconcile()
+        world.bridge.outbound()
+        assert len(world.slack.posts) == number
+        assert one(world, "SELECT state FROM message_deliveries WHERE message_id=?", message_id)["state"] == "delivered"
 
 
 # ----------------------------------------------------------------------------- history
@@ -1180,45 +1170,6 @@ def test_a_read_only_link_catches_up_on_what_the_socket_missed(world, monkeypatc
     assert link_row(world, link_id)["read_ts"] == read_to, "a failed pass reads from the same place next time"
 
 
-def test_unread_slack_messages_before_the_migration_reach_the_readers_digest_after_it(world):
-    """The readers' pass had read #marketing up to a cursor; the new read-only link starts there, so what came after
-    is carried into the thread and counted in the reader's digest, and what was read before is not."""
-    import importlib
-
-    from backend import thread_bot_digest
-
-    base = ST._epoch(world.clock())
-    with world.hub.transaction() as c:
-        c.execute("DROP INDEX IF EXISTS slack_thread_links_ref")
-        c.execute("DROP INDEX IF EXISTS slack_thread_links_read_only")
-        c.execute("ALTER TABLE slack_thread_links DROP COLUMN read_only")
-        c.execute("ALTER TABLE slack_thread_links DROP COLUMN read_ts")
-        c.execute("ALTER TABLE slack_channels ADD COLUMN readers TEXT NOT NULL DEFAULT '[]'")
-        c.execute("ALTER TABLE slack_channels ADD COLUMN digest_hours REAL NOT NULL DEFAULT 0")
-        c.execute("CREATE TABLE slack_reads (channel TEXT, reader TEXT, last_ts TEXT, PRIMARY KEY (channel, reader))")
-        now = H.now()
-        c.execute(
-            "INSERT INTO slack_channels(key,channel_id,name,readers,post,note,digest_hours,created_at,updated_at,"
-            "updated_by) VALUES(?,?,'marketing','[\"legal\"]',1,'',0,?,?,'human:ben')",
-            (MARKETING, MARKETING, now, now),
-        )
-        c.execute("INSERT INTO slack_reads VALUES(?,?,?)", (MARKETING, "legal", f"{base - 50:.6f}"))
-        importlib.import_module("backend.migrations.20261117104315_slack_readers_to_links").up(c)
-    link = one(world, "SELECT id, read_ts FROM slack_thread_links")
-    assert link["read_ts"] == f"{base - 50:.6f}"
-    world.slack.pages[MARKETING] = [
-        {"ts": f"{base - 60:.6f}", "user": "U1", "text": "Read before"},
-        {"ts": f"{base - 40:.6f}", "user": "U1", "text": "Unread while it moved"},
-        {"ts": f"{base - 30:.6f}", "user": "U2", "text": "Also unread"},
-    ]
-    assert gate(world, link["id"]) == "active"
-    world.bridge.tick()
-    carried = [r["body"] for r in all_rows(world, "SELECT body FROM messages WHERE " + FROM_SLACK + " ORDER BY rowid")]
-    assert carried == ["Unread while it moved", "Also unread"]
-    assert thread_bot_digest.sweep(world.hub) == 1
-    assert ": 2" in one(world, "SELECT body FROM messages WHERE kind='notice' AND recipient_id='bot:legal'")["body"]
-
-
 # ----------------------------------------------------------------------------- audit 23 (Slack): a terminal refusal surfaces once
 def test_a_terminal_slack_refusal_files_one_needs_you_item_until_it_is_resolved(world, monkeypatch):
     link_id = activate_marketing(world)
@@ -1426,30 +1377,36 @@ def locked(*_args, **_kwargs):
 LOCKED = "OperationalError: database is locked (key [redacted])"
 
 
-def test_a_message_whose_carry_in_fails_stays_queued_and_the_failure_is_logged_scrubbed(world, monkeypatch, caplog):
-    activate_marketing(world)
+def test_each_loop_failure_is_logged_scrubbed_and_leaves_its_work_to_be_tried_again(world, monkeypatch, caplog):
+    """A carry-in, a queue pass, a delivery and a history import that raise each log the error class with secrets
+    scrubbed; the event stays queued, the next delivery still goes out and the import stays pending."""
+    link_id = request(world, "#marketing", history=True)
+    assert gate(world, link_id) == "active"
+    real_process, real_send_one, real_import = world.bridge._process, world.bridge.send_one, world.bridge.import_history
+    monkeypatch.setattr(world.bridge, "import_history", locked)
+    world.clock.advance(61)
+    with caplog.at_level(logging.ERROR, logger="tico.slack.threads"):
+        world.bridge.tick()
+    assert f"Slack history import failed: {LOCKED}" in caplog.text
+    assert link_row(world, link_id)["history_state"] == "pending"
+    monkeypatch.setattr(world.bridge, "import_history", real_import)
+
     monkeypatch.setattr(world.bridge, "_process", locked)
+    caplog.clear()
     with caplog.at_level(logging.ERROR, logger="tico.slack.threads"):
         assert world.bridge.receive(chan_event(ts(1), "Kickoff")) == "queued"
     assert f"Slack inbound carry failed: {LOCKED}" in caplog.text
-    assert len(all_rows(world, "SELECT seq FROM slack_inbound_events")) == 1
-
-
-def test_a_queue_pass_that_fails_for_a_link_is_logged_scrubbed_and_reports_an_error(world, monkeypatch, caplog):
-    activate_marketing(world)
-    monkeypatch.setattr(world.bridge, "_process", locked)
-    world.bridge.receive(chan_event(ts(1), "Kickoff"))  # queued: its carry-in fails too, logged on arrival
+    caplog.clear()
     with caplog.at_level(logging.ERROR, logger="tico.slack.threads"):
         assert world.bridge.drain_all() == ["error"]
     assert f"Slack queue for a link failed: {LOCKED}" in caplog.text
     assert len(all_rows(world, "SELECT seq FROM slack_inbound_events")) == 1
+    monkeypatch.setattr(world.bridge, "_process", real_process)
 
-
-def test_a_delivery_that_fails_is_logged_scrubbed_and_the_next_one_still_goes_out(world, monkeypatch, caplog):
-    activate_marketing(world)
+    world.slack.posts.clear()
     send_as_ana(world, "first")
     send_as_ana(world, "second")
-    real_send_one, tried = world.bridge.send_one, []
+    tried = []
 
     def fail_the_first(link, delivery):
         tried.append(delivery["id"])
@@ -1458,22 +1415,13 @@ def test_a_delivery_that_fails_is_logged_scrubbed_and_the_next_one_still_goes_ou
         return real_send_one(link, delivery)
 
     monkeypatch.setattr(world.bridge, "send_one", fail_the_first)
+    caplog.clear()
     with caplog.at_level(logging.ERROR, logger="tico.slack.threads"):
         out = world.bridge.outbound()
     assert f"Slack delivery {tried[0]} failed: {LOCKED}" in caplog.text
     assert {"delivery_id": tried[0], "state": "error"} in out
-    assert [p["text"] for p in world.slack.posts] == ["*Ana Rivera* · via Tico\nsecond"]
-
-
-def test_a_history_import_that_fails_is_logged_scrubbed_and_left_to_be_tried_again(world, monkeypatch, caplog):
-    link_id = request(world, "#marketing", history=True)
-    assert gate(world, link_id) == "active"
-    monkeypatch.setattr(world.bridge, "import_history", locked)
-    world.clock.advance(61)
-    with caplog.at_level(logging.ERROR, logger="tico.slack.threads"):
-        world.bridge.tick()
-    assert f"Slack history import failed: {LOCKED}" in caplog.text
-    assert link_row(world, link_id)["history_state"] == "pending"
+    assert [p["text"] for p in world.slack.posts][-1] == "*Ana Rivera* · via Tico\nsecond"
+    assert not any("first" in p["text"] for p in world.slack.posts)
 
 
 # ----------------------------------------------------------------------------- keys on a task (backend/task_text_keys.py)

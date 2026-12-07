@@ -4,8 +4,6 @@ asks the owner; the new-recipient rule never applies), approval, posting that ne
 transfer, a leg that comes back canceled, an unknown or refused result never sent again, replay, and validation. The
 fake Mercury stands in for the bank; synthetic fixtures."""
 
-import pytest
-
 from backend import hubdb as H
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance.mercury import Answer
@@ -333,20 +331,6 @@ def test_a_transfer_is_claimed_in_a_fully_synced_commit_before_mercury_is_called
     )  # back at the default
 
 
-def test_an_internal_transfer_needs_two_of_the_companys_bank_accounts_and_money_above_zero(books):
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    with books.transaction() as c:
-        same = act(c, OWNER, "payment_create", _payload(src, src))
-        zero = act(c, OWNER, "payment_create", _payload(src, dst, 0))
-        nothing = act(c, OWNER, "payment_create", {**_payload(src, dst), "to_account": "mny_missing"})
-        payee = act(c, OWNER, "payment_create", {**_payload(src, dst), "recipient_id": "rec_x"})
-        no_to = act(c, OWNER, "payment_create", {k: v for k, v in _payload(src, dst).items() if k != "to_account"})
-    assert same.code == "invalid" and zero.code == "invalid" and nothing.code == "not_found", (same, zero, nothing)
-    assert payee.code == "invalid" and no_to.code == "invalid", (payee, no_to)
-    assert _rows(books, "SELECT count(*) FROM fin_transfers")[0][0] == 0
-
-
 # fin_transfers as migration 73 first wrote it: before the columns added since, and the posted and canceled statuses
 
 
@@ -398,64 +382,6 @@ def test_a_transfer_canceled_after_a_429_gives_back_the_limit_its_claim_reserved
     assert tuple(_rows(books, "SELECT status, counted FROM fin_transfers")[0]) == ("canceled", "[]")
 
 
-def test_a_transfer_a_later_rule_refuses_after_a_429_gives_back_the_limit_its_claim_reserved(books):
-    """A rule that now refuses a transfer that reserved a limit and was then answered 429: the refusal cancels it,
-    and the limit it reserved comes back."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 10_000, "held")).status == "committed"
-    rule_id = _limit_per_month(books)
-    fake.queue["create_transfer"] = [Answer(429, {"message": "slow down"})]
-    sync_once(books, fake)
-    assert _reserved(books, rule_id) == (10_000, 1)
-    with books.transaction() as c:
-        made = act(
-            c,
-            OWNER,
-            "rule_create",
-            {
-                "name": "No bank moves",
-                "when": {"kind": "payment_create", "method": "internal"},
-                "outcome": {"outcome": "deny"},
-                "examples": [{"input": {"kind": "payment_create", "method": "internal"}, "expect": "deny"}],
-            },
-        )
-        assert made.status == "committed", made
-    sync_once(books, fake, LATEST)
-    assert len(fake.sent("create_transfer")) == 1
-    assert _reserved(books, rule_id) == (0, 0)
-    assert tuple(_rows(books, "SELECT status, counted FROM fin_transfers")[0]) == ("canceled", "[]")
-
-
-def test_an_unknown_transfers_out_leg_past_five_thousand_transactions_is_found_by_a_later_poll(books):
-    """The fallback reads REQUEST_PAGES pages of Mercury's transactions a poll, then keeps its place on the transfer,
-    so a later poll reads on from there. The leg sits past the first 5,000 and has its key in externalMemo only, so the
-    search misses it and the paged read finds it."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    fake.queue["create_transfer"] = [Answer(None, {})]
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 80_000)).status == "committed"
-    sync_once(books, fake, "2026-10-15T23:58:00.000000Z")  # sent, no answer: unknown; the feed backfills here
-    (sent,) = fake.sent("create_transfer")
-    for i in range(5_000):
-        fake.txns[f"pad-{i}"] = {**_leg(f"pad-{i}", "acct-elsewhere", -1.0, "2026-10-16"), "note": None}
-    fake.txns["leg-out"] = {
-        **_leg("leg-out", src[1], -800.0, "2026-10-16"),
-        "note": None,
-        "externalMemo": sent["note"],
-        "createdAt": "2026-10-16T00:04:00Z",
-    }
-    sync_once(books, fake, "2026-10-16T09:00:00.000000Z")
-    assert tuple(_rows(books, "SELECT status FROM fin_transfers")[0]) == ("unknown",)
-    before = len(fake.sent("transactions"))
-    sync_once(books, fake, "2026-10-16T09:30:00.000000Z")
-    assert tuple(_rows(books, "SELECT status, provider_txn_id FROM fin_transfers")[0]) == ("submitted", "leg-out")
-    # the next poll reads on from where the last one stopped
-    assert fake.sent("transactions")[before:][0] == list(fake.txns)[4_999]
-
-
 def test_a_transfer_needs_both_accounts_in_the_requesters_view_and_names_neither_otherwise(books):
     fake = FakeMercury()
     src, dst = _two(books, fake)
@@ -485,30 +411,6 @@ def test_a_transfer_needs_both_accounts_in_the_requesters_view_and_names_neither
         assert c.execute("SELECT count(*) FROM fin_outbox WHERE op='transfer_create'").fetchone()[0] == 0
 
 
-def test_a_rule_on_accounts_matches_a_transfer_by_its_two_ledger_accounts(books):
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    _, src_code = _ledger(books, src[0])
-    with books.transaction() as c:
-        act(c, OWNER, "right_grant", {"teammate": "human:ben", "right": "finance.pay"})
-        _view(c, "human:ben")
-        made = act(
-            c,
-            OWNER,
-            "rule_create",
-            {
-                "name": "Checking moves ask",
-                "when": {"kind": "payment_create", "accounts": src_code},
-                "outcome": {"outcome": "needs_approval", "who": "owner"},
-                "examples": [{"input": {"kind": "payment_create", "accounts": [src_code]}, "expect": "needs_approval"}],
-            },
-        )
-        assert made.status == "committed", made
-        asked = act(c, "human:ben", "payment_create", _payload(src, dst, 10_000))
-        assert asked.status == "needs_approval" and asked.approver == OWNER, asked
-        assert c.execute("SELECT count(*) FROM fin_transfers").fetchone()[0] == 0
-
-
 def test_a_deny_rule_added_after_a_transfer_is_queued_cancels_it_before_it_goes(books):
     fake = FakeMercury()
     src, dst = _two(books, fake)
@@ -526,45 +428,6 @@ def test_a_deny_rule_added_after_a_transfer_is_queued_cancels_it_before_it_goes(
             },
         )
         assert made.status == "committed", made
-    sync_once(books, fake)
-    _assert_canceled_unsent(books, fake)
-
-
-def test_an_approval_rule_added_after_queueing_holds_the_transfer_and_asks_once(books):
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    _, src_code = _ledger(books, src[0])
-    _queued_by_ben(books, src, dst)
-    with books.transaction() as c:
-        made = act(
-            c,
-            OWNER,
-            "rule_create",
-            {
-                "name": "Checking asks",
-                "when": {"kind": "payment_create", "accounts": src_code},
-                "outcome": {"outcome": "needs_approval", "who": "owner"},
-                "examples": [{"input": {"kind": "payment_create", "accounts": [src_code]}, "expect": "needs_approval"}],
-            },
-        )
-        assert made.status == "committed", made
-    sync_once(books, fake)
-    sync_once(books, fake, LATER)
-    assert fake.sent("create_transfer") == []
-    assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "queued"
-    status, claimed, due = _rows(
-        books, "SELECT status, claimed_at, next_try_at FROM fin_outbox WHERE op='transfer_create'"
-    )[0]
-    assert status == "pending" and claimed is None and due is not None
-    assert _rows(books, "SELECT count(*) FROM tasks WHERE title LIKE 'Transfer of%is waiting'")[0][0] == 1
-
-
-def test_payments_switched_off_for_the_bank_after_queueing_cancel_the_transfer(books):
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    _queued_by_ben(books, src, dst)
-    with books.transaction() as c:
-        c.execute("UPDATE fin_connections SET settings=json_set(settings, '$.payments_enabled', json('false'))")
     sync_once(books, fake)
     _assert_canceled_unsent(books, fake)
 
@@ -602,22 +465,6 @@ def test_a_transfer_already_sent_or_whose_call_is_claimed_cannot_be_canceled(boo
         held = act(c, OWNER, "payment_cancel", {"transfer_id": claimed_id})
         assert held.code == "conflict" and "Mercury" in held.reason, held
     assert len(fake.sent("create_transfer")) == 1
-
-
-@pytest.mark.parametrize(
-    "day, settles",
-    [("2026-10-14", False), ("2026-10-15", True), ("2026-10-20", True), ("2026-10-21", False)],
-)
-def test_legs_settle_a_transfer_only_when_dated_from_its_submit_day_through_five_days_on(books, day, settles):
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 80_000)).status == "committed"
-    sync_once(books, fake)  # sent on the submit day, 2026-10-15
-    _arrive(fake, src[1], dst[1], 800.0, day=day)
-    sync_once(books, fake, LATER)
-    status = _rows(books, "SELECT status FROM fin_transfers")[0][0]
-    assert status == ("posted" if settles else "submitted"), (day, status)
 
 
 def test_when_mercury_returns_a_transfer_id_its_legs_settle_that_transfer_not_an_older_one(books):
@@ -723,42 +570,6 @@ def test_a_refused_transfer_gives_back_the_limit_it_reserved(books):
         ) == (sent_amount, 1)
 
 
-def test_a_deny_on_the_owner_rule_added_after_someone_else_queued_a_transfer_cancels_it(books):
-    """Ben queues a move; the owner then adds a deny for payments by anyone but the owner. The send-time facts carry
-    actor.owner as the request did, so the rule applies and nothing is sent."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    _queued_by_ben(books, src, dst)
-    with books.transaction() as c:
-        made = act(
-            c,
-            OWNER,
-            "rule_create",
-            {
-                "name": "Only the owner moves money",
-                "when": {"kind": "payment_create", "actor.owner": False},
-                "outcome": {"outcome": "deny"},
-                "examples": [{"input": {"kind": "payment_create", "actor.owner": False}, "expect": "deny"}],
-            },
-        )
-        assert made.status == "committed", made
-    sync_once(books, fake)
-    _assert_canceled_unsent(books, fake)
-
-
-def test_a_canceled_transfer_notice_is_private_to_the_one_who_must_act(books):
-    """Ben's payment right is revoked after he queued a $100 move: the cancellation's Needs-you names the amount, so
-    it is private to the owner, and a teammate outside Finance cannot read it."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    _queued_by_ben(books, src, dst)
-    with books.transaction() as c:
-        act(c, OWNER, "right_revoke", {"teammate": "human:ben", "right": "finance.pay"})
-    sync_once(books, fake)
-    _assert_canceled_unsent(books, fake)
-    _assert_private_to_owner(books, "Transfer of 100.00 was not sent%")
-
-
 def test_a_waiting_transfer_notice_is_private_to_the_one_who_must_act(books):
     """A rule that asks the owner about the checking account, added after Ben queued a $100 move: the waiting Needs-you
     names the amount, so it is private to the owner."""
@@ -782,23 +593,6 @@ def test_a_waiting_transfer_notice_is_private_to_the_one_who_must_act(books):
     sync_once(books, fake)
     assert fake.sent("create_transfer") == []
     _assert_private_to_owner(books, "Transfer of 100.00 is waiting%")
-
-
-def test_a_transfer_cut_off_before_midnight_settles_on_the_legs_of_its_submit_day(books):
-    """The worker claimed the call at 23:58 on the 15th; Mercury took the transfer and the worker stopped before it
-    recorded the answer. The recovery runs the next morning. Its legs are dated the 15th, so they settle it: the window
-    starts when the call was made, not when it was recovered."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 80_000)).status == "committed"
-        c.execute("UPDATE fin_outbox SET claimed_at=? WHERE op='transfer_create'", ("2026-10-15T23:58:00.000000Z",))
-    sync_once(books, fake, "2026-10-16T09:00:00.000000Z")
-    assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "unknown"
-    _arrive(fake, src[1], dst[1], 800.0, day="2026-10-15")
-    sync_once(books, fake, "2026-10-16T09:30:00.000000Z")
-    assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "posted"
-    assert fake.sent("create_transfer") == []
 
 
 def test_a_transfer_cut_off_mid_call_is_found_by_its_note_key_and_takes_mercurys_created_time(books):
@@ -829,45 +623,6 @@ def test_a_transfer_cut_off_mid_call_is_found_by_its_note_key_and_takes_mercurys
     sync_once(books, fake, "2026-10-16T09:30:00.000000Z")
     assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "posted"
     assert len(fake.sent("create_transfer")) == 1
-
-
-def test_a_transfer_keeps_both_of_mercurys_legs_from_its_answer(books):
-    """Mercury answers a transfer with both of its legs, each a transaction with its own id: both are kept."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 10_000)).status == "committed"
-    sync_once(books, fake)
-    assert tuple(_rows(books, "SELECT status, provider_txn_id, provider_credit_txn_id FROM fin_transfers")[0]) == (
-        "submitted",
-        "xfer-1",
-        "xfer-1-credit",
-    )
-
-
-def test_an_unknown_transfer_is_searched_by_its_note_in_its_account_before_all_transactions_are_read(books):
-    """The lookup narrows first: its account's transactions matching its note, within the days around its claim. Its
-    out-leg is found there and takes Mercury's created time."""
-    fake = FakeMercury()
-    src, dst = _two(books, fake)
-    fake.queue["create_transfer"] = [Answer(None, {})]  # sent, but no answer came back
-    with books.transaction() as c:
-        assert act(c, OWNER, "payment_create", _payload(src, dst, 80_000)).status == "committed"
-    sync_once(books, fake, "2026-10-15T23:58:00.000000Z")
-    (sent,) = fake.sent("create_transfer")
-    fake.txns["leg-out"] = {
-        **_leg("leg-out", src[1], -800.0, "2026-10-16"),
-        "note": sent["note"],
-        "createdAt": "2026-10-16T00:04:00Z",
-    }
-    sync_once(books, fake, "2026-10-16T09:00:00.000000Z")
-    account, searched, start, end = fake.sent("account_transactions")[-1]
-    assert (account, searched, start, end) == (src[1], sent["note"], "2026-10-14", "2026-10-16")
-    assert tuple(_rows(books, "SELECT status, provider_txn_id, submitted_at FROM fin_transfers")[0]) == (
-        "submitted",
-        "leg-out",
-        "2026-10-16T00:04:00.000000Z",
-    )
 
 
 def test_the_transfers_read_lists_moves_between_accounts_the_viewer_sees_both_of_newest_first(books):

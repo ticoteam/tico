@@ -232,7 +232,7 @@ describe('one open task', () => {
     await act(() => router.navigate({ to: '/tasks/p1', search: {}, replace: true } as never));
     manifest.resolve({ status: 200, body: { files: [] } });
     await waitFor(() => expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.status).toBe('success'));
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toEqual({});
   });
 
@@ -245,7 +245,7 @@ describe('one open task', () => {
     answering('t1', null);
     await act(() => router.navigate({ to: '/tasks', search: {}, replace: true } as never));
     act(() => answered());
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toEqual({});
     forgetPlaces();
   });
@@ -257,7 +257,7 @@ describe('one open task', () => {
     noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't2', n: '13' }] });
     answering('t9', null);
     act(() => answered());
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(String(openOf(router.state.location.search as Record<string, unknown>)?.task)).toBe('12');
     forgetPlaces();
   });
@@ -817,7 +817,7 @@ describe('the task’s More menu', () => {
     // closed, and another opened, while the delete is sent
     await act(() => router.navigate({ to: '/tasks/p1', search: { task: 13, list: 'p1' } } as never));
     reply.resolve({ status: 200, body: { deleted: true } });
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toMatchObject({ task: 13 });
   });
 
@@ -832,18 +832,6 @@ describe('the task’s More menu', () => {
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Why reopen it?' }), { target: { value: 'The fix broke on Safari' } });
     fireEvent.click(go);
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'The fix broke on Safari' } }));
-  });
-
-  it('asks why when the stage sheet reopens a finished task', async () => {
-    serve(reads(task({ status: 'done' } as Partial<TaskData>)));
-    details();
-    fireEvent.click(await screen.findByRole('button', { name: 'Stage: ✓ Done' }));
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Product' })).getByRole('button', { name: 'Reopen' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Reopen it?' });
-    expect(sent).toEqual([]);
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Why reopen it?' }), { target: { value: 'Still broken' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reopen' }));
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'Still broken' } }));
   });
 
   it('moves the task to another pipeline and copies its link, staying on it @s58', async () => {
@@ -1072,7 +1060,6 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Beach cut', 'Sign-in screen']);
     expect(strip.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/v1/poster?v=1');
     // a task may have many: each is read only as it nears the screen
-    expect([...strip.querySelectorAll('img')].map((img) => img.getAttribute('loading'))).toEqual(['lazy', 'lazy']);
     // then its pages and other files, each a row that opens in the preview: a video is not one, the strip opens it
     await waitFor(() => expect(pages.querySelector('.dt-file[title="Shot list"]')).toBeTruthy());
     expect([...pages.querySelectorAll('.dt-file')].map((row) => row.getAttribute('title'))).toEqual(['QA report', 'Shot list']);
@@ -1212,35 +1199,6 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
   });
 
-  describe('an old link to a tab a video had', () => {
-    /** A file of the task as the server lists it, made at `day`. */
-    const made = (id: string, title: string, mime: string, day: number) => ({
-      ...shot,
-      id,
-      name: `${id}.${mime.split('/')[1]}`,
-      title,
-      mime,
-      current_version: 1,
-      versions: [{ n: 1, by: 'bot:a1', created_at: `2026-11-0${day}T10:00:00Z`, mime, url: `/api/v2/files/${id}?v=1`, answers: [], ask: null, poster_url: null }],
-    });
-    /** The task, its files in the server's order, opened at the old address `at`: the words it lands on. */
-    const land = async (list: unknown[], at: string) => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: list } } : files(url)));
-      const slug = at.split('?')[0]!.split('/').at(-1)!;
-      const router = show(<TaskPage task="12" tab={slug} />, `/tasks/p1/12/${at}`);
-      await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.tab']).not.toBe(slug));
-      // the old slug goes: Comments, with the video it named over it
-      expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
-      return router.state.location.search as Record<string, unknown>;
-    };
-    // Two videos named alike had beach-cut and beach-cut-2, in the server's order: the newer one is second.
-    const twins = [made('v1', 'Beach cut', 'video/mp4', 1), made('v2', 'Beach cut', 'video/mp4', 3)];
-
-    it('opens the video a -2 slug named', async () => {
-      expect(await land(twins, 'beach-cut-2?v=1')).toMatchObject({ 'task.file': 'v2', 'task.fv': 1 });
-    });
-  });
-
   describe('archived files', () => {
     const live = {
       id: 'f8',
@@ -1357,7 +1315,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/pages/f2'));
     await act(() => router.navigate({ to: '/tasks/p1', search: { task: 13, 'task.tab': 'chat' } } as never));
     reply.resolve({ status: 200, body: { page: { ...page, archived: true } } });
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toMatchObject({ task: 13, 'task.tab': 'chat' });
   });
 

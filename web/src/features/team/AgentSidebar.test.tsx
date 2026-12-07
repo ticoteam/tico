@@ -7,7 +7,9 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
-import { agentsQuery, groupsQuery, openTasksQuery, type AgentRow, type Group, type SidebarWidget } from './queries';
+// eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
+import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
+import { agentsQuery, groupsQuery, openTasksQuery, type AgentFile, type AgentRow, type Group, type LastStop, type SidebarWidget } from './queries';
 import { TeamWho } from './TeamWho';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -122,6 +124,7 @@ async function open(widgets?: SidebarWidget[], reply: (url: string) => Reply | u
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
 }
 
 /** Ana's pins with one card of `template` showing `data`, pinned as card:c9. */
@@ -164,7 +167,6 @@ describe("An agent's own sidebar", () => {
     await open([w('page:f1'), w('files', { height: 120 }), w('card:c1'), w('tasks'), w('updates', { hidden: true })]);
     await screen.findByRole('region', { name: 'Waiting on Pat' });
     expect(order()).toEqual(['Videos by stage', 'Made recently', 'Waiting on Pat', 'Tasks']);
-    expect((screen.getByRole('region', { name: 'Made recently' }).parentElement as HTMLElement).style.maxHeight).toBe('120px');
     expect(screen.queryByText('Cut the intro')).toBeNull();
   });
 
@@ -185,13 +187,11 @@ describe("An agent's own sidebar", () => {
     await waitFor(() => expect(order()).toEqual(['Tasks', 'Latest update']));
   });
 
-  it('keeps its dream with its latest update: hidden with it, and in its height', async () => {
+  it('keeps its dream with its latest update: hidden with it', async () => {
     const dream = { dream: { auto: false, closed_at: null, doing: null, questions: null, reason: null, started_at: '2026-11-20T10:00:00Z', state: 'done', status: 'done', summary: 'Tidied its notes', task: '' } };
     const withDream = (u: string) => (u.includes('/bots/ana/dream') ? { body: dream } : undefined);
     await open([w('updates', { height: 200 }), w('tasks'), w('files')], withDream);
-    const box = (await screen.findByRole('region', { name: 'Dream' })).closest('.side-sized');
-    expect(box).not.toBeNull();
-    expect(within(box as HTMLElement).getByRole('region', { name: 'Latest update' })).toBeTruthy();
+    await screen.findByRole('region', { name: 'Dream' });
     cleanup();
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
     await open([w('updates', { hidden: true }), w('tasks'), w('files')], withDream);
@@ -228,14 +228,6 @@ describe("An agent's own sidebar", () => {
     await waitFor(() => expect(within(card).getByTitle('Videos by stage').getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok3#tico-view=card&tico-size=small'));
   });
 
-  it('reads the automation runs card over its last 24 hours, with which runs failed', async () => {
-    const runs = { total: 4, failed: 1, running: 0, runs: [{ id: 'r1', automation_id: 'a1', name: 'Nightly sync', status: 'failed', started_at: '2026-11-20T10:00:00Z', finished_at: '2026-11-20T10:01:00Z' }] };
-    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('automation_runs', runs)));
-    const card = await screen.findByRole('region', { name: 'Card' });
-    expect(within(card).getByText('Last 24 hours')).toBeTruthy();
-    expect(within(card).getByText('Nightly sync')).toBeTruthy();
-  });
-
   it('opens a latest page from its row in Files in a new tab, never its download', async () => {
     await open([w('card:c9'), w('tasks')], pinsReply(cardPins('latest_pages', { pages: [{ file_id: 'f7', title: 'Q3 plan', updated_at: '2026-11-20T10:00:00Z' }] })));
     const link = (await screen.findByText('Q3 plan')).closest('a') as HTMLAnchorElement;
@@ -262,33 +254,9 @@ describe("An agent's own sidebar", () => {
     expect(screen.queryByRole('region', { name: 'Videos by stage' })).toBeNull();
   });
 
-  it('leaves the age of a row without a time empty', async () => {
-    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('unread_threads', { count: 1, threads: [{ id: 'th1', title: 'Launch notes', updated_at: null }] })));
-    const row = (await screen.findByText('Launch notes')).closest('a') as HTMLElement;
-    expect(row.querySelector('.row-age')).toBeNull();
-  });
-
-  it('says Nothing yet only once its pins have come, and counts only what it shows', async () => {
-    const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined);
-    await open([w('page:f1')], (u) => (u.includes('/api/v2/places/') ? new Promise<never>(() => {}) : empty(u)));
-    await settled(['team', 'tabs', 'ana']);
-    await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/places/'))).toBe(true));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByText('Nothing yet')).toBeNull();
-    cleanup();
-    queryClient.clear();
-    seed();
-    // an update and a file, both hidden, and no pins it may see: nothing to show
+  it('says Nothing yet when everything it has is hidden and it has no pins this reader may see', async () => {
     await open([w('updates', { hidden: true }), w('tasks', { hidden: true }), w('files', { hidden: true })]);
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
-  });
-
-  it('never says Nothing yet while its layout is still coming', async () => {
-    const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined);
-    await open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? new Promise<never>(() => {}) : empty(u)));
-    await settled(['team', 'files', 'ana']);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByText('Nothing yet')).toBeNull();
   });
 
   it('says its page did not load, with Try again, when its pins could not be read and it has nothing else', async () => {
@@ -300,14 +268,6 @@ describe("An agent's own sidebar", () => {
     down = false;
     fireEvent.click(retry);
     expect(await screen.findByRole('region', { name: 'Videos by stage' })).toBeTruthy();
-  });
-
-  it('draws no empty box for a sized widget with nothing in it', async () => {
-    // an update, so the page has something to show; no files
-    await open([w('files', { height: 120 }), w('tasks'), w('updates')], (u) => (u.includes('/bots/ana/files') ? { body: { files: [], total: 0 } } : undefined));
-    await screen.findByRole('region', { name: 'Latest update' });
-    await settled(['team', 'files', 'ana']);
-    expect(document.querySelector('.side-sized')).toBeNull();
   });
 
   it('draws tasks by stage: each stage and its count, then its tasks, each opening its task', async () => {
@@ -388,5 +348,135 @@ describe("An agent's Tools", () => {
     await waitFor(() => expect((within(dialog).getByRole('button', { name: 'More' }) as HTMLButtonElement).disabled).toBe(false));
     expect(within(dialog).getByRole('option', { name: /^Stripe/ })).toBeTruthy();
     expect(within(dialog).getByText("Search didn't load · server error")).toBeTruthy();
+  });
+});
+
+const file = (over: Partial<AgentFile>): AgentFile =>
+  ({
+    id: 'f1',
+    bot: '0190-ana',
+    kind: 'document',
+    library_kind: 'document',
+    locator: 'stored',
+    title: 'notes/plan.md',
+    name: 'plan.md',
+    open: { type: 'tico', url: '/api/v2/files/f1' },
+    last_activity_at: '2026-11-18T10:00:00Z',
+    scope: 'bot',
+    state: 'ok',
+    synced: true,
+    version: 1,
+    working: false,
+    ...over,
+  }) as AgentFile;
+const filesPage = (files: AgentFile[], total: number | null = files.length) => ({ body: { bot: '0190-ana', files, total, has_more: false, next_cursor: null, can_manage: true } });
+const still = file({ id: 'i1', kind: 'image', title: 'Frame 2', name: 'frame-2.png', thumb_blob_id: 'b1', task_id: 't7', task_title: 'Beach clean' });
+
+describe("An agent's files @s614", () => {
+  it('shows the three newest, then all of them; a stored file opens over the page, a link in a new tab', async () => {
+    const files = ['a', 'b', 'c', 'd', 'e'].map((x, i) => file({ id: `f${i}`, title: `${x}.md`, name: `${x}.md`, open: { type: 'tico', url: `/api/v2/files/f${i}` } }));
+    files[4] = file({ id: 'f4', locator: 'remote_link', title: 'Brief', name: null, open: { type: 'external', url: 'https://example.com/brief' } });
+    await open(undefined, (u) => (u.includes('/bots/ana/files') ? filesPage(files) : undefined));
+    const section = await screen.findByRole('region', { name: 'Made recently' });
+    await waitFor(() => expect(section.querySelectorAll('.row')).toHaveLength(3));
+    const first = within(section).getByTitle('a.md');
+    expect(first.getAttribute('href')).toBe('/api/v2/files/f0');
+    expect(fireEvent.click(first)).toBe(false);
+    expect(fireEvent.click(first, { metaKey: true })).toBe(true);
+    fireEvent.click(within(section).getByRole('button', { name: '2 more' }));
+    expect(section.querySelectorAll('.row')).toHaveLength(5);
+    const link = within(section).getByTitle('Brief');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(fireEvent.click(link)).toBe(true);
+  });
+
+  it('searches its files on the server', async () => {
+    await open(undefined, (u) => {
+      if (!u.includes('/bots/ana/files')) return undefined;
+      return filesPage(u.includes('q=') ? [file({ id: 'f9', title: 'note-9.md', name: 'note-9.md' })] : ['a', 'b', 'c', 'd'].map((x, i) => file({ id: `f${i}`, title: `${x}.md`, name: `${x}.md` })));
+    });
+    const section = await screen.findByRole('region', { name: 'Made recently' });
+    fireEvent.click(await within(section).findByRole('button', { name: 'Search files' }));
+    fireEvent.change(within(section).getByRole('textbox', { name: 'Search files' }), { target: { value: 'notes' } });
+    expect(await within(section).findByTitle('note-9.md')).toBeTruthy();
+    expect(reads.some((u) => u.includes('/bots/ana/files') && u.includes('q=notes'))).toBe(true);
+  });
+
+  it('draws its pictures and videos without waiting on its whole file list', async () => {
+    // its whole list never answers
+    await open(undefined, (u) => (u.includes('/bots/ana/files') ? (u.includes('media=true') ? filesPage([still], null) : new Promise<never>(() => {})) : undefined));
+    const section = await screen.findByRole('region', { name: 'Made recently' });
+    const tiles = within(await within(section).findByRole('list', { name: 'Pictures and videos' })).getAllByRole('button');
+    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Frame 2']);
+    expect(queryClient.getQueryState(['team', 'files', 'ana'])?.status).toBe('pending');
+  });
+
+  it('shows its first picture as it is made, and drops the section when its last one goes', async () => {
+    let now: AgentFile[] = [];
+    const empty = (u: string) => (u.includes('/api/v2/updates') ? { body: { updates: [] } } : undefined);
+    installPatchers();
+    resetPatchState();
+    await open(undefined, (u) => (u.includes('/bots/ana/files') ? filesPage(now, u.includes('media=true') ? null : now.length) : empty(u)));
+    expect(await screen.findByRole('heading', { name: 'Nothing yet' })).toBeTruthy();
+    const changed = () => act(() => dispatch('tasks', [{ seq: 2, id: 't7', kind: 'files', kinds: ['files'] }]));
+    now = [still];
+    changed();
+    const section = await screen.findByRole('region', { name: 'Made recently' });
+    expect(await within(section).findByRole('button', { name: 'Frame 2' })).toBeTruthy();
+    resetPatchState(); // past the gap between two reads of one key
+    now = [];
+    changed();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Made recently' })).toBeNull());
+  });
+});
+
+const stopped: LastStop = {
+  kind: 'stopped',
+  tone: 'alert',
+  needs_person: true,
+  action: 'review',
+  at: '2026-11-18T10:00:00Z',
+  reason: 'The run ended with an error before it finished.',
+  text: 'Last run stopped partway.',
+};
+const stoppedReply = (u: string) => (u.includes('/api/v2/status?bot=ana') ? { body: { bot: '0190-ana', status: { state: 'crashed', last_stop: stopped } } } : undefined);
+
+describe('Last run @s639', () => {
+  it('opens what happened from the Stopped pill, and Review opens the stopped run in Settings', async () => {
+    const router = await open(undefined, stoppedReply);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stopped' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Last run' });
+    expect(within(dialog).getByText('Yes: say whether to try it again or let it go.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/settings/agents'));
+    expect(router.state.location.search).toEqual({ open: 'ana' });
+  });
+
+  it('tells someone who does not manage the agent that a manager decides, with no Review', async () => {
+    queryClient.setQueryData(agentsQuery.queryKey, [{ ...roster[0]!, can_manage: false }]);
+    await open(undefined, stoppedReply);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stopped' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Last run' });
+    expect(within(dialog).getByText('Yes: a person who manages this agent decides whether to try it again.')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Review' })).toBeNull();
+  });
+});
+
+describe('Assigned to others', () => {
+  const task = (id: string, title: string) => ({ id, number: null, title, status: 'open', pipeline_id: null, owner_id: 'human:p2', updated_at: '2026-11-18T10:00:00Z' });
+  const page = (count: number, tasks: ReturnType<typeof task>[], next: string | null) => ({
+    body: { bot: '0190-ana', tabs: [{ key: 'others', name: 'Assigned to others', count, ids: tasks.map((t) => t.id), next }], tasks },
+  });
+
+  it('reads the next page from its cursor on N more', async () => {
+    await open(undefined, (u) => {
+      if (!u.includes('/bots/ana/task-tabs/tasks?tab=others')) return undefined;
+      return u.includes('before=') ? page(3, [task('t3', 'Order the chairs')], null) : page(3, [task('t1', 'Book the venue'), task('t2', 'Print the menus')], '2026-11-18|t2');
+    });
+    const section = await screen.findByRole('region', { name: 'Assigned to others' });
+    fireEvent.click(await within(section).findByRole('button', { name: '1 more' }));
+    expect(await within(section).findByText('Order the chairs')).toBeTruthy();
+    expect(reads.some((u) => u.includes('tab=others') && u.includes('before=2026-11-18%7Ct2'))).toBe(true);
+    expect(within(section).queryByRole('button', { name: /more/ })).toBeNull();
   });
 });

@@ -12,7 +12,8 @@ a card processor, or a paid model.
   6 failures                code: test_c6_* (a failed sync tells its owner once per failure run, no Agent Ops)
   7 demo identity           live: the demo serves the built Finance Owner with its default rights
 
-Support tests (backend/tests/test_bookkeeper.py, test_finance_bookkeeper_turns.py) and the static gates
+Support tests (backend/tests/test_bookkeeper.py, test_finance_tools.py: the Bookkeeper's built guards, its refused
+calls and the tico_finance_* tools) and the static gates
 (scripts/check_types.sh, scripts/finance_lint.py) must pass too. A strict xfail is a known gap and counts as not passed.
 
 Start the demo by hand first, from the repository root:
@@ -42,9 +43,8 @@ FINANCE_OWNER = "finance-owner"
 ACTOR = "bot:finance-owner"
 DEFAULT_RIGHTS = {"finance.book", "finance.ap", "finance.ar", "finance.pay", "finance.cards", "finance.rules"}
 TESTS = [
-    "backend/tests/test_finance_bookkeeper_rehearsal.py",
     "backend/tests/test_bookkeeper.py",
-    "backend/tests/test_finance_bookkeeper_turns.py",
+    "backend/tests/test_finance_tools.py",
 ]
 TITLES = {
     1: "built path and guards",

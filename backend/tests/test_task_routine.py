@@ -93,3 +93,19 @@ def test_tico_as_requester_needs_the_housekeeping_path_and_a_bot_owner(api):
         )
     row = task(api, made["id"])
     assert (row["requester_id"], row["routine"]) == (H.TICO_ACTOR, 1)
+
+
+def test_task_settings_routines_preserve_actual_state_and_do_not_run_jobs(api):
+    """The system-routines listing projects what runs without granting writes or running a job."""
+    with api.app.state.store.read() as c:
+        before = [tuple(r) for r in c.execute("SELECT * FROM system_runs")]
+    owner = get(api, "system-routines")
+    reader = get(api, "system-routines", token="cara-test")
+    by_key = lambda data: {r["key"]: r for r in data["jobs"]}
+    mine, theirs = by_key(owner), by_key(reader)
+    assert mine["heartbeat"]["task_trigger"] == "open" and mine["heartbeat"]["task_effect"] == "Wakes"
+    assert "due_reminders" not in mine
+    assert "health_scan" not in mine and "health_scan" not in theirs
+    assert not any(job.get("can_change") for job in theirs.values())
+    with api.app.state.store.read() as c:
+        assert [tuple(r) for r in c.execute("SELECT * FROM system_runs")] == before

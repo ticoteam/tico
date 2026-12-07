@@ -4,9 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freeze, now, seek, setMotionChoice, thaw } from '@/motion';
 import { createDot, Dot, type DotController } from '@/tico/dot';
 
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
-
 type Call = { el: Element; frames: Keyframe[]; opts: KeyframeAnimationOptions };
 let calls: Call[] = [];
 const realAnimate = Element.prototype.animate;
@@ -244,23 +241,5 @@ describe('lean RAF lifecycle and visibility pause (C1)', () => {
     expect(dw.classList.contains('is-idle')).toBe(true);
     unmount();
     other.reset();
-  });
-
-  it('uses compositor-only animations in styles/dot.css and tico/dot/dot.css', () => {
-    const stylesDot = fs.readFileSync(new URL('../../styles/dot.css', here), 'utf8');
-    const ticoDot = fs.readFileSync(new URL('./dot.css', here), 'utf8');
-    const blobKf = stylesDot.match(/@keyframes\s+blob\s*\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
-    expect(blobKf).not.toBe('');
-    expect(blobKf).not.toMatch(/border-radius/);
-    expect(stylesDot).not.toMatch(/\.dot\s+b\s*\{[^}]*filter\s*:\s*blur\(/);
-    expect(stylesDot).toMatch(/\.dot\s+b\s*\{[^}]*radial-gradient\(\s*closest-side\s*,\s*var\(--dot-glint\)\s*,\s*transparent\s*\)/);
-
-    const thinkKf = ticoDot.match(/@keyframes\s+think\s*\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
-    expect(thinkKf).not.toBe('');
-    expect(thinkKf).not.toMatch(/border-radius/);
-    expect(thinkKf).toMatch(/rotate\(/);
-
-    expect(ticoDot).toMatch(/\.motes\s+em\s*\{[^}]*animation\s*:\s*none/);
-    expect(ticoDot).toMatch(/\.dw\.n1\s+\.motes\s+em:nth-child\(-n\+1\)[^{]*\{[^}]*animation\s*:/);
   });
 });

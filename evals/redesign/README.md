@@ -18,7 +18,7 @@ Files
 
 Who uses it
 - `ui/tests/support/real_hub_server.py` and the browser tests on a real hub (`ui/tests/support/real-hub.cts`).
-- `backend/tests/test_automation_mail_actions.py` (the Acme org and the mail seeds).
+- `backend/tests/test_automation_mail_server.py` (the Acme org and the mail seeds).
 - `evals/screening`, which runs on the Acme org and reuses the judge replay and webhook helper.
 
 Judge and recordings

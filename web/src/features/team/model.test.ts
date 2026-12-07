@@ -3,6 +3,8 @@ import type { Actor, Directory } from '@/data';
 import {
   computerStatus,
   connectStep,
+  fileName,
+  fileOpen,
   GB,
   historyOf,
   instructionsChange,
@@ -19,7 +21,7 @@ import {
   teamSlug,
   whoHref,
 } from './model';
-import type { AgentRow, Group, PersonRow } from './queries';
+import type { AgentFile, AgentRow, Group, PersonRow } from './queries';
 
 const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana' };
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
@@ -194,5 +196,19 @@ describe('what a model picker offers', () => {
     expect(needsNewerCodex(sol, { installed: true, version: '' })).toBeUndefined();
     expect(needsNewerCodex(sol, undefined)).toBeUndefined();
     expect(needsNewerCodex({ id: 'claude-opus-5' }, { installed: true, version: 'codex-cli 0.100.0' })).toBeUndefined();
+  });
+});
+
+describe("an agent's files", () => {
+  const file = (over: Partial<AgentFile>): AgentFile =>
+    ({ id: 'f1', bot: '0190-ana', kind: 'document', locator: 'stored', title: 'notes/plan.md', name: 'plan.md', open: { type: 'tico', url: '/api/v2/files/f1' }, ...over }) as AgentFile;
+
+  it('names a stored file by its own name and opens it over the page; a link opens at its provider over https', () => {
+    expect(fileName(file({}))).toBe('plan.md');
+    expect(fileOpen(file({}))).toEqual({ href: '/api/v2/files/f1', view: true });
+    expect(fileOpen(file({ locator: 'remote_link', open: { type: 'external', url: 'https://example.com/a' } }))).toEqual({ href: 'https://example.com/a', view: false });
+    expect(fileOpen(file({ locator: 'remote_link', open: { type: 'external', url: 'https://docs.google.com/d/1' } }))?.view).toBe(true);
+    expect(fileOpen(file({ locator: 'remote_link', open: { type: 'external', url: 'http://example.com/a' } }))).toBeNull();
+    expect(fileOpen(file({ open: null }))).toBeNull();
   });
 });

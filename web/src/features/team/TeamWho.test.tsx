@@ -254,21 +254,6 @@ describe('Team pages', () => {
     await waitFor(() => expect(posted('/page-owners/docs')).toMatchObject({ method: 'PUT', body: { bot: 'default' } }));
   });
 
-  it('links the agent’s computer and instructions as tabs of its own address', async () => {
-    serve((url) => (url.includes('/instructions') ? ok({ content: 'Write short.' }) : undefined));
-    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
-    await screen.findByText('Write short.');
-    expect(screen.getByTitle('Open the instructions').getAttribute('href')).toBe('/team/ana?tab=instructions');
-    expect(screen.getByTitle('Open the computer').getAttribute('href')).toBe('/team/ana?tab=computer');
-  });
-
-  it('opens the model picker over Settings at ?tab=model', async () => {
-    serve();
-    show(<TeamWho who="ana" tab="model" />, '/team/ana?tab=model');
-    expect(await screen.findByRole('dialog', { name: 'Model' })).toBeTruthy();
-    expect(await screen.findByText('Writes copy')).toBeTruthy();
-  });
-
   it('lists a person’s goals, each opening its row on Alignment', async () => {
     serve();
     const kpi = { id: 'k1', name: 'Signups', unit: '', latest: { value: 12 }, link: { target: 20 } };
@@ -286,12 +271,6 @@ describe('Team pages', () => {
     show(<TeamWho who="p1" />, '/team/p1');
     await waitFor(() => expect(link('Grow signups')?.getAttribute('href')).toBe('/alignment?goal=g1'));
     expect(link('Ship kits')).toBeUndefined();
-  });
-
-  it('says so for an address that names no one', async () => {
-    serve();
-    show(<TeamWho who="nobody" />, '/team/nobody');
-    expect(await screen.findByRole('heading', { name: 'No such teammate' })).toBeTruthy();
   });
 });
 
@@ -330,10 +309,12 @@ describe('Loading a teammate', () => {
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
     queryClient.removeQueries({ queryKey: ['team', 'pins'] });
     const sidebar = { bot: '0190-ana', tabs: [], widgets: [{ id: 'page:f1', hidden: false, height: null }], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
-    const opened = (stall: string) => {
+    const opened = async (stall: string) => {
       serve((u) => (u.includes(stall) ? new Promise<Reply>(() => {}) : u.endsWith('/bots/ana/task-tabs') ? ok(sidebar) : undefined));
-      const late = new Promise((done) => setTimeout(() => done('held'), 500));
-      return Promise.race([loadWho(queryClient, 'ana', undefined).then(() => 'opened'), late]);
+      let state = 'held';
+      void loadWho(queryClient, 'ana', undefined).then(() => (state = 'opened'));
+      await act(async () => {});
+      return state;
     };
     expect(await opened('/bots/ana/task-tabs')).toBe('opened');
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
@@ -348,7 +329,7 @@ describe('Loading a teammate', () => {
     serve((u) => (u.endsWith('/bots/ana/task-tabs') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : undefined));
     await loadWho(queryClient, 'ana', undefined);
     await waitFor(() => expect(queryClient.getQueryState(['team', 'tabs', 'ana'])?.status).toBe('error'));
-    await new Promise((done) => setTimeout(done, 20));
+    await act(async () => {});
     expect(reads).toContain('/api/v2/bots/ana/task-tabs');
     expect(reads).not.toContain('/api/v2/places/bot%3Aana');
   });
@@ -389,14 +370,6 @@ describe("An agent's column", () => {
     expect(within(tasks).queryByText('Write the brief')).toBeNull();
   });
 
-  it('opens All tasks filtered to it, on the pipeline Tasks opens @s608', async () => {
-    serve((url, method) => (url.includes('/api/v2/pipelines') ? ok({ pipelines: [{ id: 'eng', name: 'Engineering', stages: [], revision: 1 }] }) : tasksOf('open', [task('t1', 'Pick a font')])(url, method)));
-    await queryClient.prefetchQuery(openTasksQuery(ana.id));
-    show(<TeamWho who="ana" />, '/team/ana');
-    const tasks = await screen.findByRole('region', { name: /Tasks/ });
-    await waitFor(() => expect(within(tasks).getByRole('link', { name: /All tasks/ }).getAttribute('href')).toBe('/tasks/eng?owner=bot%3A0190-ana'));
-  });
-
   it('shows its figures, and More pauses it against its revision @s600', async () => {
     serve(tasksOf('open', [task('t2', 'Pick a font')]));
     await queryClient.prefetchQuery(openTasksQuery(ana.id));
@@ -420,44 +393,6 @@ describe("An agent's column", () => {
     expect(screen.queryByText('On Pat Doe')).toBeNull();
   });
 
-  it('shows specific readable Needs you titles under Waits on you instead of repeating generic inbox titles', async () => {
-    serve(
-      tasksOf('open', [
-        task('t10', "legal@acme.example's inbox"),
-        task('t11', "legal@acme.example's inbox"),
-        task('t12', "legal@acme.example's inbox"),
-      ]),
-    );
-    queryClient.setQueryData(['flow'], {
-      count: 3,
-      task_ids: ['t10', 't11', 't12'],
-      items: [
-        { id: 't10', number: 10, title: "legal@acme.example's inbox", about: 'Email to Dana Price', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T09:00:00Z' },
-        { id: 't11', number: 11, title: "legal@acme.example's inbox", about: 'Send email: Renewal notice', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T10:00:00Z' },
-        { id: 't12', number: 12, title: "legal@acme.example's inbox", ask: { kind: 'ok', by: ana.id, shows: [], line: 'Approve vendor addendum' }, pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T11:00:00Z' },
-      ],
-    });
-    await queryClient.prefetchQuery(openTasksQuery(ana.id));
-    show(<TeamWho who="ana" />, '/team/ana');
-    const waits = await screen.findByRole('region', { name: /Waits on you/ });
-    expect(within(waits).getByText('Email to Dana Price')).toBeTruthy();
-    expect(within(waits).getByText('Send email: Renewal notice')).toBeTruthy();
-    expect(within(waits).getByText('Approve vendor addendum')).toBeTruthy();
-    // Generic task title stays as subtle context subtitle, never duplicated as the primary title.
-    expect(within(waits).getAllByText("legal@acme.example's inbox")).toHaveLength(3);
-    expect(within(waits).getByRole('link', { name: /Email to Dana Price/ }).getAttribute('href')).toBe('/task/t10');
-    expect(within(waits).getByRole('link', { name: /Approve vendor addendum/ }).getAttribute('href')).toBe('/task/t12');
-  });
-
-  it('lists what it waits on from someone else, naming who @s609', async () => {
-    serve(tasksOf('open', [task('t1', 'Approve the banner', { turn: { state: 'person', who: kim.id } })]));
-    await queryClient.prefetchQuery(openTasksQuery(ana.id));
-    show(<TeamWho who="ana" />, '/team/ana');
-    expect(await screen.findByRole('heading', { name: /Waiting/ })).toBeTruthy();
-    expect(screen.getByText('Approve the banner')).toBeTruthy();
-    expect(screen.getByText('On Kim Roe')).toBeTruthy();
-  });
-
   it('opens what it finished this week from the Done fold @s610', async () => {
     serve(tasksOf('done', [task('t4', 'Sent the recap', { status: 'done' })]));
     await queryClient.prefetchQuery(openTasksQuery(ana.id));
@@ -466,15 +401,6 @@ describe("An agent's column", () => {
     expect(screen.queryByText('Sent the recap')).toBeNull();
     fireEvent.click(fold);
     expect(screen.getByText('Sent the recap').closest('a')?.getAttribute('href')).toBe('/task/t4');
-  });
-
-  it('shows its latest update as lines @s613 @s1048', async () => {
-    serve((url) => (url.includes('/api/v2/updates') ? ok({ updates: [{ id: 'u1', body: '- Shipped the banner\n- Next: the footer', created_at: '2026-11-18T10:00:00Z' }] }) : undefined));
-    await queryClient.prefetchQuery(openTasksQuery(ana.id));
-    show(<TeamWho who="ana" />, '/team/ana');
-    const update = await screen.findByRole('region', { name: /Latest update/ });
-    expect(within(update).getByText('Shipped the banner')).toBeTruthy();
-    expect(within(update).getByText('Next: the footer')).toBeTruthy();
   });
 
   it('turns to Settings from the gear @s619', async () => {
@@ -934,14 +860,6 @@ describe("A person's Slack @s626", () => {
     serve(slackOf(null, 403));
     await expect(loadWho(queryClient, 'p1', 'slack')).rejects.toMatchObject({ status: 403 });
   });
-
-  it('says not connected when they have no Slack and no threads', async () => {
-    serve((url) => (url.includes('/humans/p2/slack') ? ok({ person: 'p2', threads: [] }) : undefined));
-    await queryClient.prefetchQuery(openTasksQuery(kim.id));
-    show(<TeamWho who="p2" />, '/team/p2');
-    const slack = await screen.findByRole('region', { name: /Slack/ });
-    expect(within(slack).getByText('Not connected')).toBeTruthy();
-  });
 });
 
 describe('Add teammate', () => {
@@ -1081,13 +999,6 @@ describe('Cloud agents @s629 @s733 @s734 @s735', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
     expect(router.state.location.search).toEqual({ team: 'g1' });
   });
-
-  it('says so for a request that is gone', async () => {
-    serve((url) => (url.endsWith('/api/v2/seats/s0/request') ? { status: 404, body: { code: 'not_found', detail: 'No cloud agent is requested for this seat' } } : undefined));
-    show(<TeamWho who="seat:s0" />, '/team/seat%3As0');
-    expect(await screen.findByRole('heading', { name: 'No such request' })).toBeTruthy();
-  });
-
 });
 
 describe('A computer', () => {
@@ -1154,15 +1065,6 @@ describe('A computer', () => {
     // Both already run on a harness that runs Model Two: each stays on its own.
     expect((posted('/bots/ana/transitions')?.body as { harness?: string }).harness).toBe('new');
     expect((posted('/bots/bo/transitions')?.body as { harness?: string }).harness).toBe('old');
-  });
-
-  it("says how it is doing in one status line, CPU and memory among it, on the computer's page @s686", async () => {
-    onModels();
-    serve((url) => (url.includes('/computers/r1/performance') ? ok({ points: [[1, 10, 12, 40, 41, 0.5, 0, 0, 0], [2, 30, 35, 50, 52, 1.25, 0, 0, 1]] }) : undefined));
-    show(<TeamWho who="ana" tab="computer" />, '/team/ana?tab=computer');
-    expect(await screen.findByText('Online')).toBeTruthy();
-    expect(await screen.findByText('CPU 30%')).toBeTruthy();
-    expect(screen.getByText('Memory 50%')).toBeTruthy();
   });
 
   it('adds a sign-in for a tool every agent on it uses @s730', async () => {

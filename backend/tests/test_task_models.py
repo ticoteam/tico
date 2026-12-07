@@ -379,14 +379,7 @@ def test_undoing_a_held_terra_save_restores_the_effort_and_context_length_it_rep
     assert get(api, "bots/ops")["task_model"] == {**terra, "compact_at": 400000}
 
 
-@pytest.mark.parametrize(
-    "body, changed",
-    [
-        # A body that leaves `task_model` out altogether names no model either: it is not an explicit null.
-        ({}, None),
-    ],
-)
-def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, body, changed, held_terra):
+def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, held_terra):
     """Dev 693 (Engineering Lead's ruling): a save that names no model keeps the saved held model, and only the field
     the save names may change. A save that changes nothing is refused as unchanged (409), a context length sent as null
     clears only the context length, and a null effort keeps the held effort. An explicit null for the whole task model
@@ -410,15 +403,10 @@ def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, body, change
         "runtime": "codex",
         "compact_at": 400000,
     }, before
-    if changed is None:
-        refused = post(api, "bots/ops/task-model", {**body, "expected_revision": revision(api)}, expected=409)
-        assert refused["error"]["code"] == "unchanged", refused
-    else:
-        saved = post(api, "bots/ops/task-model", {**body, "expected_revision": revision(api)})
-        assert saved["task_model"] == {**before, **changed}, saved
-    after = get(api, "bots/ops")["task_model"]
-    assert after == {**before, **(changed or {})}, after
-    assert after["model"] == "gpt-6.1-terra"
+    # A body that leaves `task_model` out altogether names no model either: it is not an explicit null.
+    refused = post(api, "bots/ops/task-model", {"expected_revision": revision(api)}, expected=409)
+    assert refused["error"]["code"] == "unchanged", refused
+    assert get(api, "bots/ops")["task_model"] == before
 
 
 def test_a_check_subtask_keeps_its_check_model_over_the_task_model_and_says_so(api):

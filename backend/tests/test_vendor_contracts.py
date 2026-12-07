@@ -7,7 +7,7 @@ renames a field shows up only when someone re-derives the fixture. Each assertio
 exists: a renamed key reads as zero or empty and fails here.
 
 Granola's recorded shapes are covered by test_granola_recorded_shapes.py. QuickBooks and Xero, which read
-Finance's core layer, are in test_finance_vendor_contracts.py. No network: block_outside_network is on.
+Finance's core layer, are in test_finance_qbo.py and test_finance_xero.py. No network: block_outside_network is on.
 """
 
 import contextlib

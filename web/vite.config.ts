@@ -50,7 +50,6 @@ const preloads: Plugin = {
 const domTs = [
   'src/actions/keys.test.ts',
   'src/actions/owners.test.ts',
-  'src/actions/run.test.ts',
   'src/actions/screen.test.ts',
   'src/conversation/pageKit.test.ts',
   'src/data/directory.test.ts',
@@ -66,9 +65,7 @@ const domTs = [
   'src/features/calls/session.test.ts',
   'src/features/calls/session.trace.test.ts',
   'src/features/library/search.test.ts',
-  'src/features/money/ledger.test.ts',
   'src/features/settings/signOut.test.ts',
-  'src/features/start/signOut.test.ts',
   'src/features/support/errors.test.ts',
   'src/features/task/changes.test.ts',
   'src/features/tasks/listTools.test.ts',

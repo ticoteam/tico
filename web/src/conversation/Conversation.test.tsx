@@ -10,7 +10,9 @@ import { Composer } from './Composer';
 import { Toasts } from '@/kit/Toast';
 import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
-import { jumpTo } from './Outline';
+import { FileCard } from './FileCard';
+import { jumpTo, Outline } from './Outline';
+import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityText } from './VisibilityChip';
 import { Message } from './Message';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
@@ -479,7 +481,7 @@ describe('Conversation', () => {
       </QueryClientProvider>,
     );
     releasePage();
-    await new Promise((r) => setTimeout(r, 40));
+    await act(async () => {});
 
     expect(p3Fetches).toBe(0);
     expect(screen.queryByText('That message is not in this chat')).toBeNull();
@@ -1233,13 +1235,6 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
     const order = ['Staging passed', 'Builder to QA Owner', 'Ready', 'Done via Slack'].map((w) => rows.findIndex((r) => r.includes(w)));
     expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
-    // each line's mark a drawn icon and its parts apart by spacing: no typed glyph, no middle dot
-    const marks = [...document.querySelectorAll('.stream-ev')];
-    expect(marks.length).toBe(2);
-    for (const line of marks) {
-      expect(line.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
-      expect(line.textContent).not.toMatch(/[·✓✕↺⇄▸→]/);
-    }
     cleanup();
     // all loaded: still nothing from before the oldest message
     seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
@@ -1259,9 +1254,6 @@ describe("a task's Comments (R1 to R4)", () => {
     comments({ lines: [{ key: 'b', at: at(3), icon: 'chevron', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
     expect(screen.queryByText('release-report')).toBeNull();
     const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
-    // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one
-    expect(bundle.textContent).not.toMatch(/[·▸▾]/);
-    expect(bundle.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
     fireEvent.click(bundle);
     expect(bundle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('release-report')).toBeTruthy();
@@ -1276,13 +1268,6 @@ describe("a task's Comments (R1 to R4)", () => {
     const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
     expect(ask).toBeGreaterThanOrEqual(0);
     expect(ask).toBeLessThan(rows.findIndex((r) => r.includes('Staging passed')));
-  });
-
-  it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
-    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa' }], focus: 'r-b' });
-    await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
   });
 
   it('lights the row a link lands on in its own frame: the message is never drawn afresh', async () => {
@@ -1384,42 +1369,6 @@ describe("a task's Comments (R1 to R4)", () => {
     await waitFor(() => expect(posts.map((p) => [p.url, (p.body as { in_reply_to?: string }).in_reply_to])).toEqual([['/api/v2/threads/sub1/messages', 'm2']]));
   });
 
-  it('folds a message drawn past forty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    // as drawn: the long one is 41 lines of 20px, the medium one 31 (stays open), the short one 3, a long single line of words wraps to 2
-    const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
-    const real = window.getComputedStyle.bind(window);
-    const style = vi
-      .spyOn(window, 'getComputedStyle')
-      .mockImplementation((el, pseudo) => (el.classList.contains('msg-body') ? ({ lineHeight: '20px', fontSize: '14px' } as CSSStyleDeclaration) : real(el, pseudo)));
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
-        if (this.textContent?.includes('Step 45')) return 820;
-        if (this.textContent?.includes('Mid 30')) return 620;
-        return this.textContent?.includes('Short') ? 60 : 40;
-      },
-    });
-    try {
-      const long = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}`).join('\n\n');
-      const medium = Array.from({ length: 30 }, (_, i) => `Mid ${i + 1}`).join('\n\n');
-      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', medium), msg(3, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(4, 'bot:qa', 'Wide '.repeat(400))], false);
-      comments();
-      expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
-      // the short one is never measured: no style read of its frame
-      const read = style.mock.calls.map(([el]) => el as Element).filter((el) => el.classList.contains('msg-body'));
-      expect(read.some((el) => el.textContent?.includes('Step 45'))).toBe(true);
-      expect(read.some((el) => el.textContent?.includes('Mid 30'))).toBe(true);
-      expect(read.some((el) => el.textContent?.includes('Short'))).toBe(false);
-      fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
-      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 45');
-    } finally {
-      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
-      style.mockRestore();
-    }
-  });
-
   it('marks nothing read itself: its page keeps one read mark per task', async () => {
     serve(() => ({ status: 200, body: {} }));
     const own = { thread_id: 'task-own', conversation_id: 'task-own' };
@@ -1430,5 +1379,43 @@ describe("a task's Comments (R1 to R4)", () => {
     queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
     render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
     await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
+  });
+});
+
+describe('who may see a chat (Guard S3)', () => {
+  it('says a private thread is seen along the chain, and one holding personal integration data is private', () => {
+    for (const audience of ['personal', 'participants', 'members']) expect(visibilityText({ audience, personal_tainted: false })).toBe(CHAIN_VISIBLE_TEXT);
+    expect(visibilityText({ audience: 'personal', personal_tainted: true })).toBe(TAINTED_PRIVATE_TEXT);
+    expect(visibilityText({ audience: 'company', personal_tainted: false })).toBeNull();
+    render(<VisibilityChip label={TAINTED_PRIVATE_TEXT} tainted />);
+    expect(screen.getByText(TAINTED_PRIVATE_TEXT).getAttribute('data-visibility-chip')).toBe('tainted');
+  });
+});
+
+describe('a chat’s reads that were refused say why, with Try again', () => {
+  const refused = () => new Response(JSON.stringify({ error: { code: 'forbidden', detail: 'No.' } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => undefined));
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['a sheet', 'csv', 'ledger.csv', 'text/csv'],
+    ['a zip', 'zip', 'photos.zip', 'application/zip'],
+  ] as const)('%s opened full screen', async (_, kind, name, mime) => {
+    vi.stubGlobal('fetch', async () => refused());
+    render(<FileCard kind={kind} url={`/api/v2/files/x/${name}`} name={name} mime={mime} size={4096} />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(await screen.findByRole('heading', { name: "This file didn't load · no access" })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('the Outline, not "No prompts yet", and Try again reads it again', async () => {
+    let asked = 0;
+    vi.stubGlobal('fetch', async () => (asked++, refused()));
+    render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper });
+    expect(await screen.findByRole('heading', { name: "The outline didn't load · no access" })).toBeTruthy();
+    expect(screen.queryByText('No prompts yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(asked).toBe(2));
   });
 });

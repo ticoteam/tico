@@ -326,7 +326,7 @@ def test_contract_inputs_run_even_without_a_static_dependency_and_deletions_run_
 
 
 def test_contract_job_survives_default_deselection_and_runs_slow_tests_in_parallel(tmp_path, monkeypatch):
-    # Default collection has one fast MCP test and no CLI/golden tests. The contracts job must bypass that filter.
+    # Default collection has one fast MCP test and no golden tests. The contracts job must bypass that filter.
     picked = {
         "python": list(checks.CONTRACT_TESTS),
         "caddy": True,
@@ -343,8 +343,7 @@ def test_contract_job_survives_default_deselection_and_runs_slow_tests_in_parall
     assert plan["python"] == [checks.CONTRACT_TESTS[0]]
     assert jobs == [
         {"suite": "python-1", "files": [checks.CONTRACT_TESTS[0]]},
-        # The contracts include test_e2e_cli, which reads history: that VM checks out all of it (HISTORY_TESTS).
-        {"suite": "contracts", "files": list(checks.CONTRACT_TESTS), "history": True},
+        {"suite": "contracts", "files": list(checks.CONTRACT_TESTS)},
     ]
     # Even a plan with no default tests must retain the contracts job.
     fake_collection(monkeypatch, Counter)
@@ -592,17 +591,16 @@ def test_a_route_change_selects_the_contract_tests(repo_map):
 
 
 # Release-only tests a change can break run before it merges (selection rule 7): #3301 taught a command in a playbook
-# whose refusal was not recorded, which only the release gate's every-command CLI sweep compares.
-CLI_SWEEP, TEMPLATES_SWEEP = "backend/tests/test_e2e_cli.py", "backend/tests/test_e2e_templates.py"
+# that only a release-only content sweep read.
+TEMPLATES_SWEEP = "backend/tests/test_e2e_templates.py"
+# A sweep the release gate runs with an environment of its own, standing in for one in CONTENT_SWEEPS.
+ENV_SWEEP = "backend/tests/test_e2e_sweep.py"
 
 
 def test_a_content_change_turns_on_the_slow_sweep_that_reads_it_on_a_pull_request_and_in_the_queue(repo_map):
     for changed, sweeps in (
-        (["templates/catalog/seo-owner/playbooks/find-ideas.md"], [CLI_SWEEP, TEMPLATES_SWEEP]),
-        (["skills/tico-tickets/SKILL.md"], [CLI_SWEEP]),
-        (["clients/cli_spec.py"], [CLI_SWEEP]),
-        (["clients/commands/tasks.py"], [CLI_SWEEP]),
-        (["e2e/cli/expected-refusals/task/ask.json"], [CLI_SWEEP]),
+        (["templates/catalog/seo-owner/playbooks/find-ideas.md"], [TEMPLATES_SWEEP]),
+        (["skills/tico-tickets/SKILL.md"], []),
         (["clients/catalog.py"], [TEMPLATES_SWEEP]),
         (["backend/health.py"], []),
     ):
@@ -614,45 +612,44 @@ def test_a_content_change_turns_on_the_slow_sweep_that_reads_it_on_a_pull_reques
 
 
 def test_the_contracts_job_carries_a_sweeps_environment_and_an_unswept_change_keeps_todays_job(tmp_path, monkeypatch):
+    monkeypatch.setitem(checks.CONTENT_SWEEPS, ENV_SWEEP, (("e2e/sweep/",), {"TICO_SWEEP_ALL": "1"}))
     picked = {"python": [], "caddy": True, "conformance": False, "rust": [], "contracts": True}
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
     fake_collection(monkeypatch, Counter)
     target = tmp_path / "plan.json"
     for sweeps, job in (
-        ([], {"suite": "contracts", "files": list(checks.CONTRACT_TESTS), "history": True}),
+        ([], {"suite": "contracts", "files": list(checks.CONTRACT_TESTS)}),
         (
             [TEMPLATES_SWEEP],
-            {"suite": "contracts", "files": [*checks.CONTRACT_TESTS, TEMPLATES_SWEEP], "history": True},
+            {"suite": "contracts", "files": [*checks.CONTRACT_TESTS, TEMPLATES_SWEEP]},
         ),
         (
-            [CLI_SWEEP, TEMPLATES_SWEEP],
+            [ENV_SWEEP, TEMPLATES_SWEEP],
             {
                 "suite": "contracts",
-                "files": [*checks.CONTRACT_TESTS, TEMPLATES_SWEEP],
-                "env": {"TICO_E2E_CLI_ALL": "1"},
-                "history": True,
+                "files": [*checks.CONTRACT_TESTS, ENV_SWEEP, TEMPLATES_SWEEP],
+                "env": {"TICO_SWEEP_ALL": "1"},
             },
         ),
     ):
         monkeypatch.setattr(checks, "selection", lambda *a, sweeps=sweeps, **kw: {**picked, "sweeps": sweeps})
         assert checks.prepare("pull_request", "base", target)["matrix"]["include"] == [job], sweeps
     # run() hands the job's environment to pytest; an incremental release plan's `sweeps` do the same for its lane.
-    for name in [*checks.CONTRACT_TESTS, TEMPLATES_SWEEP]:
+    for name in [*checks.CONTRACT_TESTS, ENV_SWEEP, TEMPLATES_SWEEP]:
         source(tmp_path, name, "")
     monkeypatch.setattr(checks, "ROOT", tmp_path)
-    monkeypatch.delenv("TICO_E2E_CLI_ALL", raising=False)
+    monkeypatch.delenv("TICO_SWEEP_ALL", raising=False)
     envs = []
     monkeypatch.setattr(
         checks.subprocess, "run", lambda command, **kw: envs.append(kw.get("env")) or SimpleNamespace(returncode=1)
     )
     assert checks.run(target, "contracts") == 1
     increment = tmp_path / "increment.json"
-    for sweeps in ([CLI_SWEEP], []):
-        increment.write_text(
-            json.dumps({"jobs": [{"name": "contracts", "files": list(checks.CONTRACT_TESTS)}], "sweeps": sweeps})
-        )
+    for sweeps in ([ENV_SWEEP], []):
+        files = [*checks.CONTRACT_TESTS, ENV_SWEEP]
+        increment.write_text(json.dumps({"jobs": [{"name": "contracts", "files": files}], "sweeps": sweeps}))
         assert checks.run(increment, "contracts") == 1
-    assert [(env or {}).get("TICO_E2E_CLI_ALL") for env in envs] == ["1", "1", None]
+    assert [(env or {}).get("TICO_SWEEP_ALL") for env in envs] == ["1", "1", None]
 
 
 def test_docs_plan_has_an_explicit_no_test_job_and_never_calls_pytest(tmp_path, monkeypatch, mapped):
@@ -3007,7 +3004,7 @@ def test_the_flaky_command_combines_leg_reports_and_only_the_queue_uploads_them(
     output = tmp_path / "flaky.json"
     assert checks.main() == 0 and not output.exists()
     reports = [
-        {"suite": "contracts", "tests": ["backend/tests/test_e2e_cli.py::test_b"], "commit": "b" * 40},
+        {"suite": "contracts", "tests": ["backend/tests/test_e2e_mcp.py::test_b"], "commit": "b" * 40},
         {"suite": "python-1", "tests": ["backend/tests/test_x.py::test_a"], "commit": "b" * 40},
     ]
     for report in reports:
@@ -3254,7 +3251,7 @@ def test_a_large_deletion_runs_every_script_test_slow_tests_included(repo_map):
     # both slow, still expected ui/ and failed at release (#4679, 3035ce8b). Rule 12.
     every = checks.script_tests(ROOT)
     slow = checks.with_slow(every, ROOT, repo_map)
-    assert {"scripts/tests/test_pr_checks.py", "scripts/tests/test_replay_red_main.py", RELEASE_WORKFLOW_TEST} <= slow
+    assert {"scripts/tests/test_pr_checks.py", RELEASE_WORKFLOW_TEST} <= slow
     for changed in (
         ["ui/package.json"],  # a top-level folder that is gone
         [f"scripts/gone_{i}.py" for i in range(checks.LARGE_DELETION + 1)],  # more than LARGE_DELETION gone files
@@ -3685,19 +3682,19 @@ def test_no_planned_test_job_runs_past_the_target_for_a_full_or_narrowed_selecti
 
 
 def test_a_contracts_lane_whose_measured_files_overrun_is_split_and_warned(tmp_path, monkeypatch, capsys):
-    # The three release contracts can carry measured seconds (their own slow tests). Files are whole, so each file gets
-    # its own timed VM, named contracts-N and run with -m slow; a single file past one VM's work is warned, not hidden.
+    # The release contracts can carry measured seconds (their own slow tests). Files are whole, so each file gets its
+    # own timed VM, named contracts-N and run with -m slow; a single file past one VM's work is warned, not hidden.
     picked = {"python": [], "caddy": False, "conformance": False, "rust": [], "contracts": True}
     monkeypatch.setattr(checks, "selection", lambda *a, **kw: dict(picked))
     monkeypatch.setattr(checks, "changed_files", lambda *a, **kw: [])
     fake_collection(monkeypatch, Counter)
     timings = tmp_path / "durations.json"
     budget = (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"]) * checks.WORKERS
-    fits = round(budget * 0.8, 1)  # one file fits a VM; three together need three VMs
+    fits = round(budget * 0.8, 1)  # one file fits a VM; two together need two VMs
     timings.write_text(json.dumps({name: fits for name in checks.CONTRACT_TESTS}))
     plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", timings_path=timings)
     jobs = [job for job in plan["matrix"]["include"] if job["suite"].startswith("contracts")]
-    assert [job["suite"] for job in jobs] == ["contracts-1", "contracts-2", "contracts-3"]
+    assert [job["suite"] for job in jobs] == ["contracts-1", "contracts-2"]
     assert sorted(sum((job["files"] for job in jobs), [])) == sorted(checks.CONTRACT_TESTS)
     assert "::warning::" not in capsys.readouterr().out
     assert set(plan["estimated_seconds"]) <= {0.0}  # the contracts VMs do not change the python loads
@@ -3755,7 +3752,8 @@ def test_every_test_that_reads_this_checkouts_history_gets_a_full_checkout(tmp_p
             found.add(name)
     assert found == checks.HISTORY_TESTS, "list a test that reads history in pr_checks.HISTORY_TESTS, or drop it there"
 
-    history = sorted(checks.HISTORY_TESTS)[0]
+    history = "backend/tests/test_history.py"
+    monkeypatch.setattr(checks, "HISTORY_TESTS", frozenset({history}))
     picked = {"python": [history, "backend/tests/test_other.py"], "caddy": False}
     picked |= {"conformance": False, "rust": [], "contracts": False}
     monkeypatch.setattr(checks, "selection", lambda *a, **kw: dict(picked))

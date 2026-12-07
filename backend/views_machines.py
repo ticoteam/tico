@@ -558,8 +558,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     found = [H.parse_ts(row["at"]) for row in rows if row["at"]]  # pyright: ignore[reportUnknownMemberType] - untyped H.parse_ts
                     read = [t for t in found if t is not None]
                     # Every stamp read: sort and compare datetimes. One unreadable (parse_ts gave None): sort the raw
-                    # values as main did, so its sort or subtraction raises main's own TypeError, or no time is named
-                    # (test_views_split pins each case).
+                    # values as main did, so its sort or subtraction raises main's own TypeError, or no time is named.
                     stamps = sorted(read) if len(read) == len(found) else sorted(cast("list[datetime]", found))
                     # One restart names its time; stops spread over a while (a busy evening) do not share one.
                     at = (

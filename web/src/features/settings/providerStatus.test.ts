@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { atUsageLimit, providerBadge } from './providerStatus';
+import { subscriptionsRefresh } from './queries';
 import { listedPlan } from './subscriptionFixture';
 
 const base = listedPlan({
@@ -74,5 +75,25 @@ describe('providerStatus', () => {
     });
     expect(atUsageLimit(near)).toBe(false);
     expect(providerBadge(near)).toEqual({ label: 'Near limit' });
+  });
+});
+
+describe('a plan deadline read again', () => {
+  const usage = (ends: Record<string, string>) => ({ usage: ends }) as never;
+  const at = (iso: string) => Date.parse(iso);
+
+  it('reads past a deadline once, and one a good read already came after never polls or hides a later one', () => {
+    const plans = [usage({ quota_hold_until: '2026-12-02T10:00:00Z' }), usage({ resets_at: '2026-12-02T12:00:00Z' })];
+    // read before the hold ended: wake at its end
+    expect(subscriptionsRefresh(plans, at('2026-12-02T09:00:00Z'), at('2026-12-02T09:00:00Z'))).toBe(3_600_000);
+    // read after it ended and it is still named: only the reset is waited for
+    expect(subscriptionsRefresh(plans, at('2026-12-02T10:00:01Z'), at('2026-12-02T10:00:01Z'))).toBe(7_199_000);
+    // every deadline already read past: no timer at all
+    expect(subscriptionsRefresh(plans, at('2026-12-02T12:00:01Z'), at('2026-12-02T12:30:00Z'))).toBe(false);
+  });
+
+  it('tries a read that failed after its deadline again no faster than every 5 s', () => {
+    const plans = [usage({ capacity_until: '2026-12-02T10:00:00Z' })];
+    expect(subscriptionsRefresh(plans, at('2026-12-02T09:00:00Z'), at('2026-12-02T10:00:03Z'))).toBe(5_000);
   });
 });

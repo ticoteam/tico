@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from backend import task_rules
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
@@ -254,32 +255,38 @@ def cannot_judge(monkeypatch, cause):
         monkeypatch.setattr(J, "MAX_STATE_CHARS", 200)
 
 
-@pytest.mark.parametrize("cause", ["day_cap", "busy", "too_large"])
-def test_a_bots_ask_the_check_cannot_judge_here_is_refused_to_try_again(ruled, monkeypatch, cause):
+CANNOT_JUDGE = ("day_cap", "busy", "too_large")
+
+
+def test_a_bots_ask_the_check_cannot_judge_here_is_refused_to_try_again(ruled):
     api, judge = ruled
     color_rule(api)
-    task = task_for_ops(api)
-    before = asks_on(api, task)
-    cannot_judge(monkeypatch, cause)
-    got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?", 503)
-    assert problem(got) == ("task_rule_unchecked", True), got
-    assert asks_on(api, task) == before and row(api, task["id"])["version"] == task["version"]
-    assert sql(api, "SELECT state FROM bots WHERE slug='ops'")[0]["state"] == "active"
+    for cause in CANNOT_JUDGE:
+        task = task_for_ops(api, f"Write the launch note ({cause})")
+        before = asks_on(api, task)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cannot_judge(monkeypatch, cause)
+            got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?", 503)
+        assert problem(got) == ("task_rule_unchecked", True), (cause, got)
+        assert asks_on(api, task) == before and row(api, task["id"])["version"] == task["version"], cause
+        assert sql(api, "SELECT state FROM bots WHERE slug='ops'")[0]["state"] == "active", cause
     assert judge.calls == []
 
 
-@pytest.mark.parametrize("cause", ["day_cap", "busy", "too_large"])
-def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ruled, monkeypatch, cause):
+def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ruled):
     """A Warn rule never stops a question reaching its person, checked or not."""
     api, judge = ruled
     color_rule(api, if_broken="warn")
-    task = task_for_ops(api)
-    before = asks_on(api, task)
-    cannot_judge(monkeypatch, cause)
-    got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?")
-    assert got["requirement_id"] and len(asks_on(api, task)) == len(before) + 1
-    if cause != "busy":
-        assert "could not be checked" in got["rule_warning"]["text"] or "too long" in got["rule_warning"]["text"]
+    for cause in CANNOT_JUDGE:
+        task = task_for_ops(api, f"Write the launch note ({cause})")
+        before = asks_on(api, task)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cannot_judge(monkeypatch, cause)
+            got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?")
+        assert got["requirement_id"] and len(asks_on(api, task)) == len(before) + 1, cause
+        if cause != "busy":
+            text = got["rule_warning"]["text"]
+            assert "could not be checked" in text or "too long" in text, cause
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
@@ -801,3 +808,23 @@ def test_bulk_task_move_checks_org_rules_and_keys_for_bots(ruled):
     assert warned.get("rule_warning"), warned
     assert conforms(warned, schema, document) is None and undeclared(warned, schema, document) == []
     assert row(api, task["id"])["status"] == "closed"
+
+
+def _groups(c, groups, cara_team):
+    roster = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
+    roster["org_groups"] = groups
+    next(p for p in roster["people"] if p["id"] == "cara")["team"] = cara_team
+    c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(roster),))
+
+
+def test_a_subgroup_inherits_its_department_and_a_group_only_named_like_one_grants_nothing(company):
+    """Which fixed department a teammate is in (backend/task_rules.py)."""
+    ids = {d["id"] for d in task_rules.departments(company.settings)}
+    assert {"engineering", "marketing"} <= ids
+    with company.transaction() as c:
+        _groups(c, {"engineering": {"name": "Engineering"}, "web": {"name": "Web", "parent": "engineering"}}, "web")
+        assert task_rules.department_of(c, company.settings, "human:cara") == "engineering"
+        assert task_rules.department_of(c, company.settings, "human:ben") is None
+        assert task_rules.department_of(c, company.settings, "keeper") is None
+        _groups(c, {"eng-team": {"name": "Engineering"}}, "eng-team")
+        assert task_rules.department_of(c, company.settings, "human:cara") is None

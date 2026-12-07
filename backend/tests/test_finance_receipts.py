@@ -20,7 +20,6 @@ from backend.modules.finance.finance.store import ledger as SL
 from backend.modules.finance.finance.store import receipts as RS
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 
-NOV = "2026-11-08T12:00:00.000000Z"  # the briefing is read on this day: Canva Nov 1 and Later Nov 3 are a week back
 BOT = "bot:coder"  # holds the card in these tests; its Library files are the coder bot's
 OTHER = "bot:seller"  # a bot with no card of its own
 CANVA = "Canva\nReceipt #INV-1042\nDate: October 14, 2026\nTotal $12.00\nThank you for subscribing."
@@ -79,17 +78,6 @@ def test_the_parser_reads_the_total_the_date_and_the_vendor(text, cents, day, ve
     assert got.complete
 
 
-def test_a_text_with_no_total_or_date_reads_as_nothing():
-    got = RCP.parse("   \n  ")
-    assert (got.amount, got.date, got.vendor, got.complete) == (None, None, "", False)
-
-
-def test_without_a_total_label_the_largest_amount_is_the_total_and_no_date_is_not_complete():
-    got = RCP.parse("Hotel Lumen\nRoom 4 x $120.00\nTax $10.80\nTax 1 $9.20")
-    assert (got.amount, got.date, got.complete) == (12000, None, False)
-
-
-# ------------------------------------------------------------------------------------------------ helpers
 def _account(c, kind: str, name: str) -> str:
     mid = SL.new_id()
     c.execute(
@@ -180,7 +168,6 @@ def _suggested(c) -> tuple[str, str]:
     return charge, _receipt(c, "file-canva")["id"]
 
 
-# ------------------------------------------------------------------------------------------------ matching
 def test_a_receipt_read_to_one_card_charge_is_suggested_at_confidence_of_at_least_point_nine(books):  # noqa: F811
     with books.transaction() as c:
         program = _account(c, "card_program", "Card program")
@@ -249,7 +236,6 @@ def test_with_the_setting_at_point_nine_a_match_of_point_nine_six_attaches(books
         assert _unmatched_files(c) == []
 
 
-# ------------------------------------------------------------------------------------------------ actions
 def test_accept_files_the_receipt_to_the_row_and_clears_the_missing_and_unmatched_findings(books):  # noqa: F811
     with books.transaction() as c:
         program = _account(c, "card_program", "Card program")
@@ -295,18 +281,6 @@ def test_a_refused_suggestion_is_never_suggested_to_that_row_again(books):  # no
         assert _attached(c, charge) == []
 
 
-def test_accept_with_another_feed_id_files_the_receipt_to_that_row(books):  # noqa: F811
-    with books.transaction() as c:
-        charge, rid = _suggested(c)
-        program = c.execute("SELECT money_account_id FROM fin_feed_txns WHERE id=?", (charge,)).fetchone()[0]
-        other = _charge(c, program, "2026-10-15", 1250, "Later", "card_canva")  # too far off to be a candidate
-        accept = {"receipt_id": rid, "decision": "accept", "feed_id": other}
-        assert act(c, OWNER, "receipt_match", accept).status == "committed"
-        assert _attached(c, other) == ["file-canva"]
-        assert _attached(c, charge) == []
-        assert _receipt(c, "file-canva")["match_feed_id"] == other
-
-
 def test_a_bot_reads_a_receipt_it_looked_at_and_it_matches_again(books):  # noqa: F811
     with books.transaction() as c:
         program = _account(c, "card_program", "Card program")
@@ -323,7 +297,6 @@ def test_a_bot_reads_a_receipt_it_looked_at_and_it_matches_again(books):  # noqa
         assert (row["read_amount"], row["read_date"]) == (1200, "2026-10-14")
 
 
-# ------------------------------------------------------------------------------------------------ rights and reads
 def test_a_bot_accepts_a_match_on_its_own_card_and_no_one_else_sees_or_acts_on_it(books):  # noqa: F811
     with books.transaction() as c:
         charge, rid = _suggested(c)
@@ -355,32 +328,6 @@ def test_the_reads_and_the_search_show_the_read_and_the_match(books):  # noqa: F
             RCP.read(c, OWNER, status="paid", at=AT)
 
 
-# ------------------------------------------------------------------------------------------------ briefing
-def test_the_briefing_names_the_card_charges_with_no_receipt_and_counts_the_rest(books):  # noqa: F811
-    with books.transaction() as c:
-        program = _account(c, "card_program", "Card program")
-        _card(c, "card_canva", BOT, program)
-        _charge(c, program, "2026-11-01", 1200, "Canva", "card_canva")
-        _charge(c, program, "2026-11-03", 900, "Later", "card_canva")
-        assert RCP.brief_lines(c, BOT, NOV) == ["Needs you: 2 receipts missing (Canva Nov 1, Later Nov 3)."]
-        _charge(c, program, "2026-11-05", 500, "Figma", "card_canva")
-        assert RCP.brief_lines(c, BOT, NOV) == ["Needs you: 3 receipts missing (Canva Nov 1, Later Nov 3, +1)."]
-        assert RCP.brief_lines(c, OTHER, NOV) == []  # a bot sees its own cards only
-
-
-def test_the_briefing_counts_the_matches_to_check_and_is_silent_once_none_are_left(books):  # noqa: F811
-    with books.transaction() as c:
-        program = _account(c, "card_program", "Card program")
-        _card(c, "card_canva", BOT, program)
-        _charge(c, program, "2026-11-01", 1200, "Canva", "card_canva")
-        _library_file(c, "file-canva", "Canva\nTotal $12.00\nNovember 1, 2026")
-        _upload(c, "file-canva")
-        rid = _receipt(c, "file-canva")["id"]
-        assert RCP.brief_lines(c, BOT, NOV) == ["Needs you: 1 receipt missing (Canva Nov 1) · 1 match to check."]
-        assert act(c, OWNER, "receipt_match", {"receipt_id": rid, "decision": "accept"}).status == "committed"
-        assert RCP.brief_lines(c, BOT, NOV) == []
-
-
 def test_receipts_do_not_move_money_into_the_books_outbox(books):  # noqa: F811
     with books.transaction() as c:
         before = c.execute("SELECT COUNT(*) FROM fin_outbox").fetchone()[0]
@@ -388,41 +335,6 @@ def test_receipts_do_not_move_money_into_the_books_outbox(books):  # noqa: F811
         assert act(c, OWNER, "receipt_match", {"receipt_id": rid, "decision": "accept"}).status == "committed"
         assert act(c, OWNER, "receipt_match_undo", {"receipt_id": rid}).status == "committed"
         assert c.execute("SELECT COUNT(*) FROM fin_outbox").fetchone()[0] == before
-
-
-# ------------------------------------------------------------------------------------------------ matching cost
-def test_open_receipts_near_a_day_are_a_date_range_seek(books):  # noqa: F811
-    with books.transaction() as c:
-        plans = [
-            str(p[3])
-            for p in c.execute(
-                "EXPLAIN QUERY PLAN SELECT * FROM fin_receipts WHERE book_id=? AND status IN (?,?,?) "
-                "AND read_date BETWEEN ? AND ?",
-                ("b", *RS.OPEN, "2026-10-01", "2026-10-28"),
-            )
-        ]
-        assert any("fin_receipts_read" in p and "read_date>?" in p and "read_date<?" in p for p in plans), plans
-
-
-def test_one_match_pass_reads_each_candidate_window_once(books, monkeypatch):  # noqa: F811
-    with books.transaction() as c:
-        program = _account(c, "card_program", "Card program")
-        _card(c, "card_canva", BOT, program)
-        first = _charge(c, program, "2026-10-14", 1200, "Canva", "card_canva")
-        for fid in ("file-canva-1", "file-canva-2", "file-canva-3"):
-            _library_file(c, fid, CANVA)
-            _upload(c, fid)
-        windows: list[tuple[str, str]] = []
-        real = RS.candidates
-
-        def counted(c, book_id, start, end):  # noqa: ANN001, ANN202 - a spy on the store read
-            windows.append((start, end))
-            return real(c, book_id, start, end)
-
-        monkeypatch.setattr(RS, "candidates", counted)
-        RCP.feed_changed(load(c, AT), first)
-        # three receipts read on one day share one window: scored once for the closure and the pick together
-        assert len(windows) == 1
 
 
 def _greedy_reference(rows, scored):

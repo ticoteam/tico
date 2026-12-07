@@ -49,8 +49,7 @@ def raw(message):
     return base64.urlsafe_b64encode(message.as_bytes()).decode()
 
 
-@pytest.mark.parametrize("form", ["alternative", "inline_text", "primary_text", "primary_unknown", "primary_multipart"])
-def test_unsupported_recipient_visible_bodies_always_ask(inbox, form):
+def _unsupported_recipient_visible_bodies_always_ask(inbox, form):
     autonomous(inbox, ask_attachments=False, ask_legal_money=False)
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = BOX, CONTACT, "Alternative body"
@@ -82,10 +81,14 @@ def test_unsupported_recipient_visible_bodies_always_ask(inbox, form):
     assert preview["preview_complete"] and preview["bodies"]
 
 
-@pytest.mark.parametrize(
-    "form", ["inline_enriched", "no_disposition", "inline_html", "primary_plain", "named_container"]
-)
-def test_named_inline_bodies_cannot_hide_commitments_from_classification(inbox, form):
+def test_unsupported_recipient_visible_bodies_always_ask(inbox, subtests):
+    """Each body a recipient sees that the classifier cannot read asks a person, in one app."""
+    for case in ["alternative", "inline_text", "primary_text", "primary_unknown", "primary_multipart"]:
+        with subtests.test(case=repr(case)[:60]):
+            _unsupported_recipient_visible_bodies_always_ask(inbox, case)
+
+
+def _named_inline_bodies_cannot_hide_commitments_from_classification(inbox, form):
     autonomous(inbox, ask_attachments=False, ask_legal_money=True)
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = BOX, CONTACT, "Named body " + form
@@ -115,8 +118,14 @@ def test_named_inline_bodies_cannot_hide_commitments_from_classification(inbox, 
     assert result["state"] == "waiting_approval" and dispatch(inbox) == []
 
 
-@pytest.mark.parametrize("subtype", ["plain", "html", "enriched"])
-def test_inline_text_files_are_classified_and_keep_attachment_approval_and_download(inbox, subtype):
+def test_named_inline_bodies_cannot_hide_commitments_from_classification(inbox, subtests):
+    """Each way a named inline body can carry a commitment, in one app."""
+    for case in ["inline_enriched", "no_disposition", "inline_html", "primary_plain", "named_container"]:
+        with subtests.test(case=repr(case)[:60]):
+            _named_inline_bodies_cannot_hide_commitments_from_classification(inbox, case)
+
+
+def _inline_text_files_are_classified_and_keep_attachment_approval_and_download(inbox, subtype):
     autonomous(inbox, ask_attachments=True)
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = BOX, CONTACT, "Inline text file " + subtype
@@ -143,6 +152,13 @@ def test_inline_text_files_are_classified_and_keep_attachment_approval_and_downl
     message.get_payload()[-1].set_payload("Changed notes")
     changed = S.snapshot(raw(message), BOX)
     assert changed["attachments"][0]["sha256"] != file["sha256"] and changed["content_sha256"] != snap["content_sha256"]
+
+
+def test_inline_text_files_are_classified_and_keep_attachment_approval_and_download(inbox, subtests):
+    """Each inline text file subtype, in one app."""
+    for case in ["plain", "html", "enriched"]:
+        with subtests.test(case=repr(case)[:60]):
+            _inline_text_files_are_classified_and_keep_attachment_approval_and_download(inbox, case)
 
 
 def test_an_ok_of_one_copy_cannot_authorize_an_added_internal_bcc(inbox):
@@ -285,25 +301,7 @@ def test_a_stop_always_says_why_in_words(inbox):
     assert "review_reason" not in S.classify(inbox.app, inbox.app.state.store, snap)
 
 
-@pytest.mark.parametrize(
-    "body,files,stopped",
-    [
-        ("Please find attached the records you asked for.", False, True),
-        ("The signed declaration is enclosed.", False, True),
-        ("Attachments: records.zip", False, True),
-        ("Please find attached the records you asked for.", True, False),
-        ("The files are not attached yet; they follow tomorrow.", False, False),
-        ("Thanks, see you Monday.\n\n> Please send the attached form back.", False, False),
-        (
-            "Thanks, will do.\n\nOn Mon, 16 Nov 2026 at 09:00, Dana <dana@vendor.example> wrote:\nForm attached.",
-            False,
-            False,
-        ),
-    ],
-)
-def test_an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, body, files, stopped):
-    """Whatever the model answers: a reviewed email whose own words say files are attached, with none attached, is
-    stopped with exactly that reason. Quoted lines and a negation are not a claim."""
+def _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, body, files, stopped):
     fake(inbox, legal_or_money="no", review="send", review_reason="none")
     snap = S.snapshot(mime(body=body, files=files), BOX)
     assert S.says_attached_without_files(snap) is stopped
@@ -316,6 +314,26 @@ def test_an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(
     inbox.app.state.judge.fail = __import__("clients.judge", fromlist=["JudgeError"]).JudgeError("unavailable", "x")
     found = S.classify(inbox.app, inbox.app.state.store, snap, review={"thread": "", "approver_instruction": ""})
     assert found["review_reason"] == (S.STOPPED["missing_file"] if stopped else S.UNANSWERED["unavailable"])
+
+
+def test_an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, subtests):
+    """Whatever the model answers: a reviewed email whose own words say files are attached, with none attached, is
+    stopped with exactly that reason. Quoted lines and a negation are not a claim."""
+    for case in [
+        ("Please find attached the records you asked for.", False, True),
+        ("The signed declaration is enclosed.", False, True),
+        ("Attachments: records.zip", False, True),
+        ("Please find attached the records you asked for.", True, False),
+        ("The files are not attached yet; they follow tomorrow.", False, False),
+        ("Thanks, see you Monday.\n\n> Please send the attached form back.", False, False),
+        (
+            "Thanks, will do.\n\nOn Mon, 16 Nov 2026 at 09:00, Dana <dana@vendor.example> wrote:\nForm attached.",
+            False,
+            False,
+        ),
+    ]:
+        with subtests.test(case=repr(case)[:60]):
+            _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, *case)
 
 
 def test_a_queued_send_keeps_the_reviewers_reason_for_the_person_it_asks(inbox):
@@ -535,17 +553,7 @@ def test_rehearsal_keeps_restrictions_but_discards_send_permits_and_proofs(inbox
         assert c.execute("SELECT mailbox,address FROM email_suppressed_recipients").fetchall() == [(BOX, CONTACT)]
 
 
-@pytest.mark.parametrize(
-    "html",
-    [
-        '<style>p::before { content: "We agree to pay $100000"; }</style><p>Thanks.</p>',
-        '<p style="content: \'We agree to pay $100000\'">Thanks.</p>',
-        '<link rel="stylesheet" href="https://assets.acme.example/contract.css"><p>Thanks.</p>',
-        '<!--[if mso]><p>We agree to pay $100000.</p><![endif]--><p>Thanks.</p>',
-        '<input value="We agree to pay $100000"><p>Thanks.</p>',
-    ],
-)
-def test_render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, html):
+def _render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, html):
     autonomous(inbox, ask_legal_money=False)
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = BOX, CONTACT, "Update"
@@ -565,11 +573,28 @@ def test_render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless
     assert shown["preview_complete"] and shown["bodies"] == frozen["visible_bodies"]
 
 
-@pytest.mark.parametrize(
-    "body,status", [("Thanks.", "unavailable"), ("a" * 16001 + "Pay $100000", "incomplete_content")]
-)
-def test_unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, body, status):
+def test_render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, subtests):
+    """Each body whose words depend on how it renders, in one app."""
+    for case in [
+        '<style>p::before { content: "We agree to pay $100000"; }</style><p>Thanks.</p>',
+        '<p style="content: \'We agree to pay $100000\'">Thanks.</p>',
+        '<link rel="stylesheet" href="https://assets.acme.example/contract.css"><p>Thanks.</p>',
+        '<!--[if mso]><p>We agree to pay $100000.</p><![endif]--><p>Thanks.</p>',
+        '<input value="We agree to pay $100000"><p>Thanks.</p>',
+    ]:
+        with subtests.test(case=repr(case)[:60]):
+            _render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, case)
+
+
+def _unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, body, status):
     autonomous(inbox, ask_legal_money=False)
     inbox.app.state.judge = None  # no decision model is configured on this server
     queued = post(inbox, "email/sends", {"mailbox": BOX, "raw": mime(body=body)})["send"]
     assert queued["state"] == "waiting_approval" and queued["classification"]["status"] == status
+
+
+def test_unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, subtests):
+    """No decision model, and a body too long to classify whole, both ask a person."""
+    for case in [("Thanks.", "unavailable"), ("a" * 16001 + "Pay $100000", "incomplete_content")]:
+        with subtests.test(case=repr(case)[:60]):
+            _unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, *case)

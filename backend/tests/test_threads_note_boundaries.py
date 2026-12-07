@@ -193,15 +193,11 @@ def listed(api, token, to="cpo"):
     return [n["text"] for n in answer.json()["notes"]]
 
 
-def test_notes_shows_a_private_note_to_who_reads_its_source_and_to_nobody_else(api):
+def test_notes_shows_a_private_note_to_who_reads_its_source_and_cancelling_it_asks_the_same(api):
     private_note(api)
     assert any("Zebrawire" in text for text in listed(api, "ben-test"))
     assert not any("Zebrawire" in text for text in listed(api, "cara-test"))  # cara reads cpo, not the thread
     assert not any("Zebrawire" in text for text in listed(api, "ana-test"))  # nor does the owner, who is not in it
-
-
-def test_cancelling_a_note_asks_the_same(api):
-    private_note(api)
     nid = rows(api, "SELECT id FROM notes WHERE to_actor='bot:cpo'")[0]["id"]
     answer = api.post(f"/api/v2/notes/{nid}/cancel", json={}, headers=headers("cara-test"))
     assert answer.status_code == 404

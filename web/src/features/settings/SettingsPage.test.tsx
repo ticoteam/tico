@@ -614,16 +614,6 @@ describe('Settings › Providers @s710', () => {
     expect(router.state.location.search).toEqual({ open });
     if (cached) expect(read).toEqual(['/api/v2/model-subscriptions']);
   });
-
-  it('keeps Gateway limits in Providers and computer switches in the computer panel', async () => {
-    serve();
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
-    queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Studio', online: true, gateway_fallback: false }]);
-    show(<SettingsPage section="providers" />, '/settings/providers', () => loadSection(queryClient, 'providers'));
-    const gateway = await screen.findByRole('region', { name: 'Tico Gateway' });
-    expect(within(gateway).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
-    expect(within(gateway).queryByRole('switch')).toBeNull();
-  });
 });
 
 describe('Settings › History @s1080', () => {

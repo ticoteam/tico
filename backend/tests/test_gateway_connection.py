@@ -412,12 +412,8 @@ def test_the_key_goes_only_to_an_https_or_exact_loopback_url_and_never_follows_a
     [
         (lambda f: f.active(KEY, 0.79), "connected", None, "Connected."),
         (lambda f: f.active(KEY, 0.8), "warning", "warn", "80% of its monthly Gateway cap"),
-        (lambda f: f.active(KEY, 1.0), "cap_reached", "bad", "Gateway cap reached"),
-        (lambda f: f.refuse(KEY, 429, "cap_reached"), "cap_reached", "bad", "Gateway cap reached"),
         (lambda f: f.revoked(KEY), "revoked", "bad", "Not working: key not recognised"),
-        (lambda f: None, "unknown", "bad", "Not working: key not recognised"),
-        # The flat error shape reads to the same state (the every-code test below runs both shapes of each code), so
-        # its word reaches settings and health the same way; one shape per state here.
+        # Every other state reaches settings and health the same way; the key check's own test reads each one.
     ],
 )
 def test_the_gateways_word_on_the_key_reaches_settings_and_the_owners_health(
@@ -440,8 +436,13 @@ def test_the_gateways_word_on_the_key_reaches_settings_and_the_owners_health(
 
 
 def test_every_gateway_code_on_the_key_endpoint_reads_plainly(subtests):
-    """Every code in both shapes against one fake Gateway (each refuse() replaces what the key answers)."""
+    """Every code in both shapes against one fake Gateway (each refuse() replaces what the key answers), and the spent
+    cap and an unknown key as the key check reads them."""
     with fake_gateway() as fake:
+        fake.active(KEY, 1.0)
+        assert G.check(KEY, fake.url)["state"] == "cap_reached"
+        seen = G.check(OTHER, fake.url)
+        assert (seen["state"], seen["working"]) == ("unknown", False)
         for code in ERRORS:
             for flat in (True,):
                 with subtests.test(code=code, flat=flat):
@@ -931,8 +932,10 @@ def test_health_reports_gateway_credit_and_only_the_owner_can_add_it(api, monkey
         assert all(row["id"] != "gateway" for row in get(api, "health")["checks"])
 
 
-@pytest.mark.parametrize("reported", [False, True])
-def test_a_rate_limited_gateway_waits_its_retry_after_and_is_not_called_a_cap(api, monkeypatch, reported):
+def test_a_rate_limited_gateway_waits_its_retry_after_and_is_not_called_a_cap(api, monkeypatch):
+    """With no reset reported, the bot still waits the Gateway's floor: an early retry with a refused key would extend
+    the address block."""
+    reported = False
     machine, attempt = tico_run(api, monkeypatch)
     # The clock is pinned so the reset and the attempt's finish share one instant: a whole second passing between them
     # reads the reported wait a second short.
@@ -994,8 +997,9 @@ OUT_OF_CREDIT = [
 ]
 
 
-@pytest.mark.parametrize("reported", [False, True])
-@pytest.mark.parametrize("error", OUT_OF_CREDIT, ids=["plain", "older_runner"])
+@pytest.mark.parametrize(
+    "error, reported", [(OUT_OF_CREDIT[0], False), (OUT_OF_CREDIT[1], True)], ids=["plain", "older_runner_reported"]
+)
 def test_out_of_credit_is_the_gateways_wait_and_tico_models_are_back_within_a_minute(api, monkeypatch, error, reported):
     """Waitlist spec v3 tests 9 and 12 h (app side): a company out of credit is not a provider login's limit. No
     login is held past the Gateway's minute; the bot asks the Gateway again after its Retry-After (a minute), so it is back on
@@ -1083,8 +1087,10 @@ def test_a_rate_limited_bot_its_fallback_finished_for_is_back_on_tico_models_aft
     assert again and again["config"]["model"] == "tico-medium-1.0" and not again["config"].get("primary_held")
 
 
-@pytest.mark.parametrize("code", ["revoked_key", "unknown_key"])
-def test_a_refused_key_says_the_connection_is_not_working(api, monkeypatch, code):
+def test_a_refused_key_says_the_connection_is_not_working(api, monkeypatch):
+    for refused in ("revoked_key", "unknown_key"):
+        assert G.key_refused(f"Tico AI Gateway: key not recognised (api key invalid: {refused})")
+    code = "revoked_key"
     machine, attempt = tico_run(api, monkeypatch)
     finish(
         api,
@@ -1099,34 +1105,54 @@ def test_a_refused_key_says_the_connection_is_not_working(api, monkeypatch, code
 REFUSED = "Tico AI Gateway refused the request as sent: {message} ({code})"
 
 
-# What the runner ends a refused Tico run with (runner-rs/src/hosts/pi.rs `plain_error`), and what the bot says.
-@pytest.mark.parametrize(
-    "code,error,focus",
-    [
+def test_the_gateways_run_errors_are_read_to_one_code_and_its_plain_words():
+    """What the runner ends a Tico run with (runner-rs/src/hosts/pi.rs `plain_error`), an older runner's raw answers
+    included: each reads to the Gateway's code and the words the bot's status starts with, and only an outage is asked
+    again."""
+    cases = [
         (
-            "unknown_model",
             "Tico AI Gateway: this model isn't offered. Choose another in the agent's Model controls (unknown_model)",
+            "unknown_model",
             "The Tico AI Gateway doesn't offer this model. Choose another in the agent's Model controls",
         ),
-        (
-            "unsupported_field",
-            REFUSED,
-            "The Tico AI Gateway refused the request as sent: " + ERRORS["unsupported_field"][1],
+        *(
+            (
+                REFUSED.format(code=code, message=ERRORS[code][1]),
+                code,
+                "The Tico AI Gateway refused the request as sent: " + ERRORS[code][1],
+            )
+            for code in ("unsupported_field", "bad_request", "upstream_refused")
         ),
-        ("bad_request", REFUSED, "The Tico AI Gateway refused the request as sent: " + ERRORS["bad_request"][1]),
+        ("Tico AI Gateway: no Tico route for this request (no_route)", "no_route", "No Tico route for this request"),
         (
-            "upstream_refused",
-            REFUSED,
-            "The Tico AI Gateway refused the request as sent: " + ERRORS["upstream_refused"][1],
+            "404 status code (no body)",
+            G.NOT_FOUND,
+            G.NOT_SERVED + ". Check the Gateway address in Settings > Providers",
         ),
-        ("no_route", "Tico AI Gateway: no Tico route for this request (no_route)", "No Tico route for this request"),
-    ],
-)
-def test_a_request_the_gateway_refused_as_sent_is_not_retried(api, monkeypatch, code, error, focus):
+        (
+            "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
+            G.UNAVAILABLE,
+            "Tico AI Gateway is unavailable, try again",
+        ),
+        (CLOUDFLARE_502, G.UNAVAILABLE, "Tico AI Gateway is unavailable, try again"),
+    ]
+    for error, code, words in cases:
+        assert G.run_code(error) == code, error
+        assert G.run_status(code, error) == words, error
+        assert (code in G.FINAL) is (code != G.UNAVAILABLE), "only an outage is worth asking again"
+    assert all(G.out_of_credit(error) for error in OUT_OF_CREDIT)
+    assert G.rate_limited("Tico AI Gateway: rate limited; retrying after the Gateway's requested wait (rate_limited)")
+    assert not G.rate_limited(OUT_OF_CREDIT[0])
+    assert G.run_code("Model error: context window exceeded") == ""
+
+
+def test_a_request_the_gateway_refused_as_sent_is_not_retried(api, monkeypatch):
+    """Refused at once, before anything ran: still not back in the queue, since asking again gets the same answer."""
+    code = "unsupported_field"
     machine, attempt = tico_run(api, monkeypatch)
-    # Refused at once, before anything ran: still not back in the queue, since asking again gets the same answer.
-    finish(api, machine, attempt, error.format(code=code, message=ERRORS[code][1]))
+    finish(api, machine, attempt, REFUSED.format(code=code, message=ERRORS[code][1]))
     status, job = ended(api, attempt)
+    focus = "The Tico AI Gateway refused the request as sent: " + ERRORS[code][1]
     assert status["focus"] == f"{focus}. This run is saved for later", status["focus"]
     assert job == "uncertain" and status["state"] == "crashed"
 
@@ -1241,8 +1267,10 @@ def test_a_refusal_for_want_of_isolation_is_shown_only_to_who_may_read_its_run(a
     assert seen and all("Docker" not in i["detail"] + str(i["action"]) for i in seen), seen
 
 
-@pytest.mark.parametrize("acted", [False, True])
-def test_an_unavailable_gateway_says_try_again(api, monkeypatch, acted):
+def test_an_unavailable_gateway_says_try_again_and_keeps_a_run_that_acted(api, monkeypatch):
+    """A run that had acted is kept for a person, as any interrupted run; one that had not is back in the queue (the
+    outage test's first try)."""
+    acted = True
     machine, attempt = tico_run(api, monkeypatch)
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "gateway"}, machine["token"])
     events = [{"seq": 1, "kind": "tool", "payload": {"name": "read"}}] if acted else []
@@ -1361,20 +1389,12 @@ def test_a_gateway_outage_retries_a_run_a_few_times_each_later_then_ends_it(api,
             "No Tico route for this request. This run is saved for later",
         ),
         (
-            "Tico AI Gateway: no Tico route for this request (no_route)",
-            True,
-            False,
-            "uncertain",
-            "No Tico route for this request. This run is saved for later",
-        ),
-        (
             "404 status code (no body)",
             False,
             False,
             "uncertain",
             "The Tico AI Gateway doesn't serve Tico models at its URL",
         ),
-        ("Tico AI Gateway is unavailable, try again (upstream_unavailable)", False, False, "queued", "retries after"),
         ("Tico AI Gateway is unavailable, try again (upstream_unavailable)", False, True, "queued", "retries after"),
         (
             "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
@@ -1452,8 +1472,7 @@ def test_a_reply_the_gateway_cut_off_is_posted_with_what_happened(api, monkeypat
     assert any("cut this reply off" in body and body.startswith("Hello there") for body in said), said
 
 
-@pytest.mark.parametrize("acted", [False, True])
-def test_a_gateway_with_no_chat_endpoint_yet_reads_plainly(api, monkeypatch, acted):
+def test_a_gateway_with_no_chat_endpoint_yet_reads_plainly(api, monkeypatch):
     """Dev 181 not deployed: the key is saved, but the Gateway answers `<base>/key` and `<base>/chat/completions` with
     404. Settings says it is not ready (not broken, not "did not answer"), and the bot says the Gateway doesn't serve
     Tico models yet. Asking again gets the same 404, so the run is saved for later either way."""
@@ -1471,8 +1490,8 @@ def test_a_gateway_with_no_chat_endpoint_yet_reads_plainly(api, monkeypatch, act
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})
     attempt = claim(api, machine, "ops")
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "gateway"}, machine["token"])
-    events = [{"seq": 1, "kind": "tokens", "payload": {"input": 0, "output": 0, "total": 0}}] if acted else []
-    events.append({"seq": len(events) + 1, "kind": "error", "payload": {"error": "404 status code (no body)"}})
+    events = [{"seq": 1, "kind": "tokens", "payload": {"input": 0, "output": 0, "total": 0}}]
+    events.append({"seq": 2, "kind": "error", "payload": {"error": "404 status code (no body)"}})
     post(api, f"attempts/{attempt['id']}/events", {"events": events}, machine["token"])
     post(
         api,

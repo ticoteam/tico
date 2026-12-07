@@ -245,7 +245,7 @@ describe('the banners on a synced task', () => {
   it('a task whose only linked items cannot sync never reads a sync pair', async () => {
     const pr = { id: 'l2', url: 'https://github.com/acme/app/pull/7', source: 'github', item_type: 'pull_request', connection_id: 'c9' };
     show(<SyncBanners task="t1" pipeline="eng" links={[pr]} />);
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {});
     expect(read.filter((u) => u.endsWith('/sync'))).toEqual([]);
   });
 

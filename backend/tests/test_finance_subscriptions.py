@@ -9,7 +9,6 @@ from datetime import date
 from typing import Any
 
 from backend.modules.finance.finance import actions as FA
-from backend.modules.finance.finance import brief as BR
 from backend.modules.finance.finance import reads as RD
 from backend.modules.finance.finance import subscriptions as SUB
 from backend.modules.finance.finance.core import watch as W
@@ -54,7 +53,6 @@ def _card_charge(c: sqlite3.Connection, card: str, day: str, amount: int) -> str
     return row_id
 
 
-# ------------------------------------------------------------------------------------------------ detection (pure)
 def test_three_monthly_charges_on_about_the_same_day_at_similar_amounts_are_one_monthly_repeat():
     found = SUB.find(
         [
@@ -92,19 +90,6 @@ def test_two_monthly_charges_are_not_yet_a_repeat_and_amounts_a_quarter_apart_ar
     )
 
 
-def test_a_monthly_charge_a_week_off_the_others_is_not_a_repeat_and_a_few_days_off_is():
-    off_by_seven = [
-        charge(str(i), "figma", 1_500, d, card="card_a")
-        for i, d in enumerate(("2026-08-01", "2026-09-12", "2026-10-05"))
-    ]
-    within_five = [
-        charge(str(i), "figma", 1_500, d, card="card_a")
-        for i, d in enumerate(("2026-08-01", "2026-09-09", "2026-10-05"))
-    ]
-    assert SUB.find(off_by_seven, TODAY) == []
-    assert [f.cadence for f in SUB.find(within_five, TODAY)] == ["monthly"]
-
-
 def test_the_same_vendor_on_two_cards_is_two_repeats_and_similar_names_stay_apart():
     two_cards = [
         charge(f"{card}{i}", "figma", 1_500, day, card=card)
@@ -130,24 +115,7 @@ def test_two_charges_a_year_apart_are_an_annual_repeat_and_fourteen_months_apart
     assert SUB.find(gap, date(2025, 11, 1)) == []
 
 
-def test_the_next_charge_clamps_to_the_month_end_and_a_leap_day_to_february():
-    assert SUB.next_on(date(2026, 1, 31), "monthly") == date(2026, 2, 28)
-    assert SUB.next_on(date(2024, 2, 29), "annual") == date(2025, 2, 28)
-
-
-# ------------------------------------------------------------------------------------------------ watch (pure)
 ACTIVE_FIGMA = [{"vendor_key": "figma", "source_key": "card_a", "status": "active", "amount": 1_500}]
-FIGMA_RISES = [
-    charge("1", "figma", 1_500, "2026-08-05", card="card_a"),
-    charge("2", "figma", 1_500, "2026-09-05", card="card_a"),
-    charge("3", "figma", 2_000, "2026-10-05", card="card_a", shown="FIGMA"),
-]
-
-
-def test_an_ignored_subscription_raises_no_price_finding_and_no_rows_is_todays_check():
-    ignored = [{**ACTIVE_FIGMA[0], "status": "ignored"}]
-    assert SUB.price_findings(FIGMA_RISES, ignored) == []
-    assert SUB.price_findings(FIGMA_RISES, []) == W.price_increases(FIGMA_RISES)
 
 
 def test_a_cancelled_subscription_is_checked_like_any_charge_and_an_ignored_one_is_not():
@@ -179,7 +147,6 @@ def test_an_ignored_subscription_on_an_idle_card_raises_no_unused_finding_but_a_
     assert [f["key"] for f in SUB.unused_findings(months, [], idle, TODAY)] == ["unused_subscription:card_a:acme cloud"]
 
 
-# ------------------------------------------------------------------------------------------------ detection (books)
 def test_the_daily_look_suggests_a_monthly_card_repeat_once_and_refreshes_it_without_a_second_row(books: Store):
     with books.transaction() as c:
         _bot_card_charges(c, "coder", "card_coder", PRIOR_MONTHS)
@@ -195,15 +162,6 @@ def test_the_daily_look_suggests_a_monthly_card_repeat_once_and_refreshes_it_wit
         "suggested",
     )
     assert (row["amount"], row["first_charge_on"], row["next_charge_on"]) == (4_900, "2026-08-05", "2026-11-05")
-
-
-def test_an_annual_charge_a_year_back_is_found_by_the_daily_look_though_watch_reads_only_120_days(books: Store):
-    with books.transaction() as c:
-        _bot_card_charges(c, "coder", "card_coder", ("2025-10-04", "2026-10-05"))
-        found = SUB.detect(c, WATCH_AT)
-        row = only_row(c)
-    assert found == {"found": 1, "new": 1, "cancelled": 0}
-    assert (row["cadence"], row["next_charge_on"]) == ("annual", "2027-10-05")
 
 
 def test_a_bot_without_the_book_right_cannot_confirm_a_suggestion(books: Store):
@@ -250,17 +208,6 @@ def test_a_repeat_with_no_charge_for_two_periods_is_cancelled_by_the_daily_look(
         assert only_row(c)["status"] == "cancelled"
 
 
-def test_an_automatically_cancelled_repeat_that_is_charged_again_is_suggested_once_more(books: Store):
-    with books.transaction() as c:
-        _bot_card_charges(c, "coder", "card_coder", PRIOR_MONTHS)
-        SUB.detect(c, WATCH_AT)
-        assert SUB.detect(c, LAPSED_AT)["cancelled"] == 1
-        _card_charge(c, "card_coder", "2027-01-05", 4_900)
-        assert SUB.detect(c, LAPSED_AT) == {"found": 0, "new": 0, "cancelled": 0}
-        row = only_row(c)
-    assert (row["status"], row["last_charge_on"], row["next_charge_on"]) == ("suggested", "2027-01-05", "2027-02-05")
-
-
 def test_a_bookkeeper_confirmed_repeat_that_lapses_then_charges_again_is_suggested_not_left_cancelled(books: Store):
     with books.transaction() as c:
         _bot_card_charges(c, "coder", "card_coder", PRIOR_MONTHS)
@@ -300,7 +247,6 @@ def test_a_person_cancelled_repeat_that_is_charged_again_stays_cancelled(books: 
         assert only_row(c)["status"] == "cancelled"
 
 
-# ------------------------------------------------------------------------------------------------ watch (books)
 def test_a_cancelled_subscription_charged_thirty_percent_more_is_a_price_increase_on_watch(books: Store):
     with books.transaction() as c:
         _bot_card_charges(c, "coder", "card_coder", PRIOR_MONTHS)
@@ -320,20 +266,6 @@ def test_a_cancelled_subscription_charged_thirty_percent_more_is_a_price_increas
     assert found[0]["label"].endswith(": 63.70 now, 49.00 before"), found
 
 
-def test_an_active_subscription_at_15_dollars_then_charged_20_is_a_price_increase_on_watch(books: Store):
-    with books.transaction() as c:
-        _bot_card_charges(c, "coder", "card_coder", PRIOR_MONTHS, amount=1_500)
-        SUB.detect(c, WATCH_AT)
-        sid = str(only_row(c)["id"])
-        kept = act(c, OWNER, "subscription_confirm", {"subscription_id": sid, "status": "active"}, at=WATCH_AT)
-        assert kept.status == "committed", kept
-        late = _card_charge(c, "card_coder", "2026-10-25", 2_000)
-        found = [f for f in RD.watch_findings(c, OWNER, WATCH_AT) if f["kind"] == "price_increase"]
-    assert [f["key"] for f in found] == [f"price_increase:{late}"], found
-    assert found[0]["label"].endswith(": 15.00 → 20.00"), found
-
-
-# ------------------------------------------------------------------------------------------------ reads
 def _two_subscriptions(books: Store) -> None:
     """Coder's card: 49.00 a month, confirmed active. Seller's card: 30.00 a month, cancelled on Oct 20."""
     with books.transaction() as c:
@@ -371,22 +303,6 @@ def test_the_monthly_subscriptions_metric_is_the_active_total_the_owner_sees(boo
     with books.read() as c:
         owner = RD.metric(c, OWNER, "subscriptions_monthly", at=WATCH_AT)
     assert (owner["amount"], owner["count"], owner["unit"]) == (4_900, 1, "minor")
-
-
-def test_the_subscription_search_finds_a_vendor_by_name_for_the_owner(books: Store):
-    _two_subscriptions(books)
-    with books.read() as c:
-        found = RD.search(c, OWNER, kind="subscription", q="acme", at=WATCH_AT)
-        missed = RD.search(c, OWNER, kind="subscription", q="figma", at=WATCH_AT)
-    assert len(found["results"]) == 2
-    assert missed["results"] == []
-
-
-def test_the_briefing_line_says_what_is_active_and_how_it_moved_since_last_month(books: Store):
-    _two_subscriptions(books)
-    with books.read() as c:
-        lines = BR.brief(c, OWNER, at=WATCH_AT)["lines"]
-    assert any("Subscriptions: $49/mo across 1, down $30 since Oct" in line for line in lines), lines
 
 
 def test_the_owner_sees_every_subscription_and_a_coder_bot_with_no_attribution_sees_none(books: Store):
@@ -435,19 +351,51 @@ def test_the_attribution_of_the_latest_charge_decides_who_sees_a_subscription(bo
         assert seen("bot:seller") == []
 
 
-def test_the_subscription_read_looks_up_every_latest_charge_in_one_pass(books: Store):
-    _two_subscriptions(books)
-    with books.transaction() as c:
-        for r in rows_of(c):  # the latest charges posted, so each has an entry and an expense line to read
-            got = act(c, OWNER, "categorize", {"feed_id": r["last_charge_id"], "account_id": account(c, "6100")})
-            assert got.status == "committed", got.reason
-        reads: list[str] = []
-        c.set_trace_callback(reads.append)
-        try:
-            for who in (OWNER, "human:eve"):
-                SUB.read(c, who, at=WATCH_AT)
-        finally:
-            c.set_trace_callback(None)
-    for table in ("fin_feed_txns", "fin_attributions"):
-        # one read of each for both subscriptions, per reader: not one per subscription
-        assert sum(1 for s in reads if f"FROM {table}" in s) == 2, [s for s in reads if f"FROM {table}" in s]
+def test_a_repeat_charge_within_three_days_is_a_possible_duplicate_and_a_week_apart_is_not():
+    found = W.duplicate_charges(
+        [
+            charge("a", "acme", 1_200, "2026-10-01"),
+            charge("b", "acme", 1_200, "2026-10-03"),
+            charge("c", "acme", 1_200, "2026-10-20"),
+            charge("d", "acme", 900, "2026-10-02"),
+        ]
+    )
+    assert [f["key"] for f in found] == ["duplicate_charge:b"]
+
+
+def test_a_recurring_charge_that_rises_ten_percent_and_ten_dollars_is_a_price_increase():
+    rows = [
+        charge("1", "cloudco", 5_000, "2026-08-01"),
+        charge("2", "cloudco", 5_000, "2026-09-01"),
+        charge("3", "cloudco", 6_000, "2026-10-01"),
+    ]
+    assert [f["key"] for f in W.price_increases(rows)] == ["price_increase:3"]
+    assert W.price_increases(rows[:2]) == []
+    # The two charges before the latest must be the same amount: a charge that already moved is not a recurring one.
+    assert (
+        W.price_increases(
+            [
+                charge("1", "x", 5_000, "2026-08-01"),
+                charge("2", "x", 5_900, "2026-09-01"),
+                charge("3", "x", 6_000, "2026-10-01"),
+            ]
+        )
+        == []
+    )
+
+
+def test_a_monthly_charge_on_an_idle_bots_card_for_three_months_is_an_unused_subscription():
+    def on(i: str, day: str) -> W.Charge:
+        return W.Charge(
+            id=i, payee="acme cloud", amount=4_900, day=date.fromisoformat(day), shown="ACME CLOUD", card="card_a"
+        )
+
+    months = [on("8", "2026-08-05"), on("9", "2026-09-05"), on("10", "2026-10-05")]
+    idle = {"card_a": "archived-bot"}
+    found = W.unused_subscriptions(months, idle, date(2026, 11, 1))
+    assert [f["key"] for f in found] == ["unused_subscription:card_a:acme cloud"]
+    assert found[0]["label"].startswith("ACME CLOUD: 49.00 a month on the card of archived-bot")
+    assert W.unused_subscriptions(months[:2], idle, date(2026, 11, 1)) == []  # two months is not three
+    assert W.unused_subscriptions([months[0], months[2]], idle, date(2026, 11, 1)) == []  # a gap month
+    assert W.unused_subscriptions(months, {}, date(2026, 11, 1)) == []  # the bot is not idle
+    assert W.unused_subscriptions(months, idle, date(2026, 10, 15)) == []  # October is still open

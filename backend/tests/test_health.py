@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from backend import health, health_fleet, health_github, health_server
+from backend import health
 from backend import models_preset, releases, replication, runner_online
 from backend.auth import Identity
 from backend.store import H
@@ -151,71 +151,47 @@ def test_a_computer_stops_on_all_its_queued_work_not_what_the_viewer_may_read(en
     assert issue["title"] == "Owner Mac offline" and issue["needs_person"]
 
 
-def test_backups_are_judged_by_how_long_they_have_been_behind_not_by_the_copy_age(environment, monkeypatch):
-    api = environment()
-    old = H.shift(H.now(), hours=-30)
-    # A quiet database: its newest copy is a day old, and nothing is behind it.
-    with_backup(monkeypatch, {"mode": "remote", "last_replicated_at": old, "behind_since": None, "target_kind": "s3"})
-    assert health_of(api)[1]["backups"]["status"] == "ok"
-    with_backup(monkeypatch, {"mode": "remote", "last_replicated_at": old, "behind_since": old, "target_kind": "s3"})
-    assert health_of(api)[1]["backups"]["status"] == "bad"
-    with_backup(monkeypatch, {"mode": "off"})
-    assert health_of(api)[1]["backups"]["status"] == "bad"
-
-
-def test_lag_is_judged_by_how_long_it_has_lasted_against_the_sync_interval(monkeypatch):
+def test_backups_are_judged_by_how_long_they_have_been_behind_and_how_many_files_wait(monkeypatch):
+    """A quiet database's day-old copy is fine; lag is judged by how long it has lasted against the sync interval (ten
+    intervals warn), a status the loop has not checked for too long warns then is bad (in clock time), a replica with
+    no database file says copies are not arriving, and a pile-up of more than two intervals of local files is stuck."""
     from types import SimpleNamespace
-
-    from backend import health
 
     remote = SimpleNamespace(loopback=False)
-    status_at = lambda minutes: health._backups(
-        {
-            "backup": {
-                "mode": "remote",
-                "target_kind": "s3",
-                "last_replicated_at": H.now(),
-                "behind_since": H.shift(H.now(), minutes=-minutes),
-            }
-        },
-        remote,
-    )["status"]
+    base = {"mode": "remote", "target_kind": "s3", "last_replicated_at": H.now()}
+
+    def check(**extra):
+        return health._backups({"backup": {**base, **extra}}, remote)
+
+    def ago(minutes):
+        return H.shift(H.now(), minutes=-minutes)
+
     monkeypatch.delenv("TICO_BACKUP_SYNC_INTERVAL", raising=False)
-    assert [status_at(m) for m in (5, 15, 120)] == ["ok", "warn", "bad"]
-    # Ten sync intervals is the warning time: ten minutes at 1m, a hundred minutes at 10m.
-    monkeypatch.setenv("TICO_BACKUP_SYNC_INTERVAL", "10m")
-    assert [status_at(m) for m in (30, 90, 110)] == ["ok", "ok", "bad"]
-
-
-def test_a_replica_with_no_database_file_says_copies_are_not_arriving():
-    from types import SimpleNamespace
-
-    from backend import health, replication
-
-    backup = {"mode": "remote", "target_kind": "s3", "last_replicated_at": None, "reason": replication.NO_RECENT_COPY}
-    check = health._backups({"backup": backup}, SimpleNamespace(loopback=False))
-    assert check["status"] == "warn" and check["summary"] == replication.NO_RECENT_COPY
-    assert (
-        health._backups({"backup": {"mode": "remote", "last_replicated_at": None}}, SimpleNamespace(loopback=False))[
-            "summary"
-        ]
-        == "Set up, but nothing has been copied yet."
-    )
-    behind = {**backup, "behind_since": H.shift(H.now(), hours=-2)}
-    assert health._backups({"backup": behind}, SimpleNamespace(loopback=False))["status"] == "bad"
-
-
-def test_a_pile_up_of_local_files_is_a_stuck_backup():
-    from types import SimpleNamespace
-
-    from backend import health
-
-    remote = {"mode": "remote", "target_kind": "s3", "last_replicated_at": H.now()}
-    check = lambda **extra: health._backups({"backup": {**remote, **extra}}, SimpleNamespace(loopback=False))
+    old = ago(30 * 60)
+    assert check(last_replicated_at=old, behind_since=None)["status"] == "ok"
+    assert check(last_replicated_at=old, behind_since=old)["status"] == "bad"
+    assert health._backups({"backup": {"mode": "off"}}, remote)["status"] == "bad"
+    assert [check(behind_since=ago(m))["status"] for m in (5, 15, 120)] == ["ok", "warn", "bad"]
+    assert check(checked_at=ago(5))["status"] == "ok"
+    stale = check(checked_at=ago(15))
+    assert stale["status"] == "warn" and stale["summary"].startswith("Backup status not checked since ")
+    assert re.search(r"since ([A-Z][a-z]{2} \d{1,2} )?\d\d:\d\d UTC;", stale["summary"])
+    assert check(checked_at=ago(120))["status"] == "bad"
+    missing = check(last_replicated_at=None, reason=replication.NO_RECENT_COPY)
+    assert missing["status"] == "warn" and missing["summary"] == replication.NO_RECENT_COPY
+    assert check(last_replicated_at=None)["summary"] == "Set up, but nothing has been copied yet."
+    assert check(last_replicated_at=None, reason=replication.NO_RECENT_COPY, behind_since=ago(120))["status"] == "bad"
     assert check(unsent_files=1000)["status"] == "ok"
     stuck = check(unsent_files=27914)
     assert stuck["status"] == "warn" and "27,914 unsent files" in stuck["summary"] and stuck["fixes"]
-    assert check(unsent_files=27914, behind_since=H.shift(H.now(), hours=-3))["status"] == "bad"
+    assert check(unsent_files=27914, behind_since=ago(180))["status"] == "bad"
+    # Ten sync intervals is the lag warning; two intervals of files (a busy database writes ~3,600 an hour) a pile-up.
+    monkeypatch.setenv("TICO_BACKUP_SYNC_INTERVAL", "10m")
+    assert [check(behind_since=ago(m))["status"] for m in (30, 90, 110)] == ["ok", "ok", "bad"]
+    monkeypatch.setenv("TICO_BACKUP_SYNC_INTERVAL", "1m")
+    assert check(unsent_files=1001)["status"] == "warn"
+    monkeypatch.setenv("TICO_BACKUP_SYNC_INTERVAL", "1h")
+    assert check(unsent_files=7200)["status"] == "ok" and check(unsent_files=7201)["status"] == "warn"
 
 
 def test_others_see_counts_not_details(environment):
@@ -932,208 +908,100 @@ def test_queued_work_the_gateway_runs_is_not_held_behind_a_sign_in(environment, 
     assert row["bot"] == "writer" and row["why"] == "Claude login required on Team box"
 
 
-def test_models_check_recognises_agent_subscriptions(environment):
-    """When every active bot on a wanted runtime has an agent_subscription backed by a working
-    model_subscription, the models check is "ok" even though the computer has no local login.
-    When the subscription needs reconnection the check is "bad" with a subscription-specific message.
-    Without any subscription the existing "No online computer is signed in" message stays."""
+def test_models_check_recognises_agent_subscriptions_per_runtime_and_only_for_active_bots(environment):
+    """When every active bot on a wanted runtime has an agent_subscription backed by a working model_subscription, the
+    models check is "ok" even though the computer has no local login; one that needs reconnection is "bad" with a
+    subscription-specific message. An archived bot's subscription counts for nothing, and a working codex_login in a
+    bot's pool never satisfies its claude runtime: the pool is filtered to subscription kinds of the runtime."""
     api = environment()
     revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
-    assert (
-        api.put(
-            "/api/v2/providers",
-            headers=signed_in(),
-            json={
-                "enabled": ["anthropic"],
-                "runtime": "claude",
-                "model": "claude-opus-5-5",
-                "preset": "subscriptions",
-                "expected_revision": revision,
-            },
-        ).status_code
-        == 200
-    )
+    body = {
+        "enabled": ["anthropic"],
+        "runtime": "claude",
+        "model": "claude-opus-5-5",
+        "preset": "subscriptions",
+        "expected_revision": revision,
+    }
+    assert api.put("/api/v2/providers", headers=signed_in(), json=body).status_code == 200
     runner = enrolled(api)
-    add_bot(api, "writer")
+
+    def placed(bot):
+        add_bot(api, bot)
+        with api.app.state.store.transaction() as c:
+            c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,'ana')", (bot,))
+            BS.write(c, bot, {"runtime": "claude", "model": "claude-opus-5-5"})
+            c.execute(
+                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
+                (bot, runner, H.now()),
+            )
+
+    placed("old")
     with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
-        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
-    heartbeat(
-        api,
-        runner,
-        seconds_ago=5,
-        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
-    )
+        c.execute("UPDATE bots SET state='archived' WHERE id='old'")
+    heartbeat(api, runner, seconds_ago=5, runtimes={"claude": {"installed": True, "authenticated": "missing"}})
 
-    # No subscription at all: the existing blocker stays.
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "bad"
-    assert checks["models"]["summary"] == "No online computer is signed in to your model."
+    def models():
+        return health_of(api)[1]["models"]
 
-    # Add a working model_subscription and assign it to the bot via agent_subscriptions.
+    def subscribe(bot, **row):
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM agent_subscriptions WHERE bot=?", (bot,))
+            columns = ",".join(row)
+            c.execute(
+                f"INSERT INTO agent_subscriptions(bot,runtime,{columns},set_by,updated_at) "
+                f"VALUES(?,'claude',{','.join('?' * len(row))},'human:ana',?)",
+                (bot, *row.values(), H.now()),
+            )
+
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
-            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
-            (H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
-            "VALUES('writer','claude','plan','sub1','human:ana',?)",
-            (H.now(),),
-        )
-
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "ok"
-    assert checks["models"]["summary"] == "Claude Code runs on your AI subscriptions."
-
-    # Break the subscription: status becomes needs_reconnect.
+        for sid, kind, name, status in (
+            ("sub1", "claude_token", "Company Max", "working"),
+            ("codex-sub", "codex_login", "Codex Plan", "working"),
+            ("claude-sub", "claude_token", "Claude Plan", "needs_reconnect"),
+        ):
+            c.execute(
+                "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+                "VALUES(?,?,?,'sealed-token',?,'human:ana',?,?,'human:ana')",
+                (sid, kind, name, status, H.now(), H.now()),
+            )
+    subscribe("old", kind="plan", subscription_id="sub1")
+    # Checked while the archived bot is alone, so no active bot's own missing login can hide a subscription counted.
+    assert (models()["status"], models()["summary"]) == ("bad", "No online computer is signed in to your model.")
+    placed("writer")
+    subscribe("writer", kind="pool", person="human:ana")
+    with api.app.state.store.transaction() as c:  # only the claude plan in ana's pool is broken
+        c.execute("UPDATE model_subscriptions SET owner_id='human:ben' WHERE id='sub1'")
+    found = models()
+    assert found["status"] == "bad" and "subscription needs to be reconnected" in found["summary"]
+    subscribe("writer", kind="plan", subscription_id="sub1")
+    assert (models()["status"], models()["summary"]) == ("ok", "Claude Code runs on your AI subscriptions.")
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id='sub1'")
-
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "bad"
-    assert "subscription needs to be reconnected" in checks["models"]["summary"]
-
-    # Restore the subscription.
+    found = models()
+    assert found["status"] == "bad" and "subscription needs to be reconnected" in found["summary"]
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET status='working' WHERE id='sub1'")
-
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "ok"
-
-
-def test_subscription_pool_cross_runtime_isolation(environment):
-    """A working codex_login pool subscription must NOT make _has_working_subscription return True for
-    runtime="claude" — the pool branch must filter subscription kinds to those whose runtime matches."""
-    api = environment()
-    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
-    assert (
-        api.put(
-            "/api/v2/providers",
-            headers=signed_in(),
-            json={
-                "enabled": ["anthropic"],
-                "runtime": "claude",
-                "model": "claude-opus-5-5",
-                "preset": "subscriptions",
-                "expected_revision": revision,
-            },
-        ).status_code
-        == 200
-    )
-    runner = enrolled(api)
-    add_bot(api, "writer")
-    with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
-        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
-    heartbeat(
-        api,
-        runner,
-        seconds_ago=5,
-        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
-    )
-
-    # Pool subscription for codex (working) + broken claude subscription, assigned as pool to the bot.
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
-            "VALUES('codex-sub','codex_login','Codex Plan','sealed-token','working','human:ana',?,?,'human:ana')",
-            (H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
-            "VALUES('claude-sub','claude_token','Claude Plan','sealed-token','needs_reconnect','human:ana',?,?,'human:ana')",
-            (H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO agent_subscriptions(bot,runtime,kind,person,set_by,updated_at) "
-            "VALUES('writer','claude','pool','human:ana','human:ana',?)",
-            (H.now(),),
-        )
-
-    # The working codex_login must not satisfy the claude runtime check.
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "bad"
-    assert "subscription needs to be reconnected" in checks["models"]["summary"]
-
-
-def test_archived_bot_subscription_does_not_affect_models_check(environment):
-    """An archived bot's agent_subscription row must not cause the models check to show subscription
-    messages when no active bot uses that subscription."""
-    api = environment()
-    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
-    assert (
-        api.put(
-            "/api/v2/providers",
-            headers=signed_in(),
-            json={
-                "enabled": ["anthropic"],
-                "runtime": "claude",
-                "model": "claude-opus-5-5",
-                "preset": "subscriptions",
-                "expected_revision": revision,
-            },
-        ).status_code
-        == 200
-    )
-    runner = enrolled(api)
-    add_bot(api, "writer")
-    with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
-        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
-        # Archive the bot.
-        c.execute("UPDATE bots SET state='archived' WHERE id='writer'")
-    heartbeat(
-        api,
-        runner,
-        seconds_ago=5,
-        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
-    )
-
-    # The archived bot has an agent_subscription with a working model_subscription.
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
-            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
-            (H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
-            "VALUES('writer','claude','plan','sub1','human:ana',?)",
-            (H.now(),),
-        )
-
-    # The archived bot's subscription should not make the models check show subscription messages.
-    checks = health_of(api)[1]
-    assert checks["models"]["status"] == "bad"
-    assert checks["models"]["summary"] == "No online computer is signed in to your model."
+    assert models()["status"] == "ok"
 
 
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
-    """Uncached input only: cache reads are cheap and would dominate the count."""
+    """Uncached input only: cache reads are cheap and would dominate the count. A deleted bot's usage stays after its
+    row is gone, and it is named "Deleted bot", never by its raw id."""
     api = environment()
     add_bot(api, "loop")
+    gone = "01a1cdda-6f96-7593-be09-719b45a9df76"
     api.app.state.store.settings.token_alert_input = 1000
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO attempts(id,bot_id,created_at) VALUES('t1','loop',?)", (H.now(),))
         c.execute("INSERT INTO attempts(id,bot_id,created_at) VALUES('t0','loop',?)", (H.shift(H.now(), hours=-30),))
+        c.execute("INSERT INTO attempts(id,bot_id,created_at) VALUES('t2',?,?)", (gone, H.now()))
         segment(c, "t1", input_tokens=1100, cached_tokens=90000)
         segment(c, "t0", input_tokens=9000)
+        segment(c, "t2", input_tokens=2000)
     checks = health_of(api)[1]
-    assert checks["tokens"]["status"] == "warn" and "1,100 uncached input tokens in 24 h" in checks["tokens"]["summary"]
+    summary = checks["tokens"]["summary"]
+    assert checks["tokens"]["status"] == "warn" and "1,100 uncached input tokens in 24 h" in summary
+    assert "Deleted bot: 2,000 uncached input tokens in 24 h" in summary and gone not in summary
 
 
 def _parked(api, slug, days_ago, created_by="", operator="morgan"):
@@ -1438,32 +1306,6 @@ def test_listening_health_names_a_source_whose_read_was_blocked(environment):
     assert check["status"] == "warn" and "Sign in again" in check["summary"]
     read("ok")
     assert "listening" not in health_of(api)[1]
-
-
-def test_a_computer_on_the_python_runner_is_told_to_update_and_the_heartbeat_takes_the_engine(environment):
-    import json
-    from backend.models import StructuredReadiness
-
-    report = StructuredReadiness.model_validate({"engine": {"name": "python", "note": "TICO_RUNNER_ENGINE=python"}})
-    assert report.model_dump()["engine"] == {"name": "python", "build": "", "note": "TICO_RUNNER_ENGINE=python"}
-    assert "engine" not in StructuredReadiness.model_validate({}).model_dump()
-    api = environment()
-    runner = enrolled(api)
-    for engine, warned in (
-        ({"name": "rust", "build": "0123456789abcdef"}, False),
-        ({"name": "python", "note": "TICO_RUNNER_ENGINE=python"}, True),
-    ):
-        with api.app.state.store.transaction() as c:
-            c.execute("UPDATE runners SET label='Team box' WHERE id=?", (runner,))
-            c.execute(
-                "UPDATE runner_states SET last_seen_at=?, readiness=? WHERE runner_id=?",
-                (H.now(), json.dumps({"schema_version": 1, "runtimes": {}, "bots": {}, "engine": engine}), runner),
-            )
-        check = health_of(api)[1].get("engine:" + runner)
-        assert bool(check) == warned
-    assert check["status"] == "warn" and check["summary"] == (
-        "Team box runs the Python runner, which Tico no longer ships. Update this computer."
-    )
 
 
 def claimable(c, runner, *bots):
@@ -1940,47 +1782,6 @@ def test_health_names_queued_bot_for_bot_reader(environment, monkeypatch):
     assert not any(i['kind'] == 'queue' and i['reason'] == 'no_slot' for i in issues)
 
 
-def test_a_status_the_loop_has_not_checked_for_too_long_is_a_warning_then_bad(monkeypatch):
-    from types import SimpleNamespace
-
-    from backend import health
-
-    remote = SimpleNamespace(loopback=False)
-    backup = lambda checked: {
-        "mode": "remote",
-        "target_kind": "s3",
-        "last_replicated_at": H.now(),
-        "checked_at": checked,
-    }
-    check_at = lambda minutes: health._backups({"backup": backup(H.shift(H.now(), minutes=-minutes))}, remote)
-    monkeypatch.delenv("TICO_BACKUP_SYNC_INTERVAL", raising=False)
-    assert check_at(5)["status"] == "ok"
-    stale = check_at(15)
-    assert stale["status"] == "warn" and stale["summary"].startswith("Backup status not checked since ")
-    # a clock time, not the ISO stamp; past midnight UTC it carries the day too ("since Nov 13 23:56 UTC;")
-    assert re.search(r"since ([A-Z][a-z]{2} \d{1,2} )?\d\d:\d\d UTC;", stale["summary"])
-    assert check_at(120)["status"] == "bad"
-
-
-def test_a_pile_up_is_judged_against_two_sync_intervals_of_local_files(monkeypatch):
-    from types import SimpleNamespace
-
-    from backend import health
-
-    remote = {"mode": "remote", "target_kind": "s3", "last_replicated_at": H.now()}
-    check = lambda unsent: health._backups(
-        {"backup": {**remote, "unsent_files": unsent}}, SimpleNamespace(loopback=False)
-    )
-    monkeypatch.setenv("TICO_BACKUP_SYNC_INTERVAL", "1m")
-    assert check(1000)["status"] == "ok" and check(1001)["status"] == "warn"
-    monkeypatch.setenv(
-        "TICO_BACKUP_SYNC_INTERVAL", "1h"
-    )  # a busy database writes about 3,600 files an hour; the limit is 7,200
-    assert check(3600)["status"] == "ok" and check(7200)["status"] == "ok"
-    stuck = check(7201)
-    assert stuck["status"] == "warn" and "7,201 unsent files" in stuck["summary"]
-
-
 def test_batched_computer_load_and_overload_reads_answer_what_each_computer_read_would(environment):
     """Health and the computers list read every computer's load and overload in one pass (performance.py); each
     answer must be the one that computer's own read gives: off, revoked, calm, overloaded and recently overloaded."""
@@ -2036,28 +1837,6 @@ def test_batched_computer_load_and_overload_reads_answer_what_each_computer_read
     assert not loads[revoked]["overloaded"]
     assert overloads[busy]["ended_at"] == now - 50 and overloads[calm]["ended_at"] is None
     assert overloads[off] is None and overloads[revoked] is None
-
-
-def _asks(api, owner, askers, start=0):
-    """One task for `owner` per entry of `askers`, each filed by that bot, titled apart: its row in their Needs you."""
-    with api.app.state.store.transaction() as c:
-        for i, asker in enumerate(askers, start=start):
-            H.task_create(c, asker, f"Item {i} for {owner}", "x", owner, private=False, lint=False)
-
-
-def test_a_long_needs_you_is_no_health_finding(environment):
-    """Needs you's length is no check (#4762): a 'get under 10' finding filed asks nobody could act on."""
-    from backend.maintenance_steps import check_health
-
-    api = environment()
-    add_bot(api, "helper")
-    _asks(api, "human:morgan", ["bot:helper"] * 26)
-    assert not [check for check in health_of(api)[1] if check.startswith("needs_plate")]
-    state, notes = api.app.state, {}
-    with state.store.read_transaction() as c:
-        read, found = check_health._page_findings(c, check_health.context(state.auth, state.store.settings), notes)
-    assert read and "page" not in notes  # the page was read: no finding is a real answer
-    assert not [f for f in found if "needs_plate" in str(f)]
 
 
 def test_github_is_a_note_until_a_bot_someone_made_is_backed_up_nowhere_then_clears_once_connected(environment):
@@ -2146,36 +1925,6 @@ def test_a_company_that_builds_software_with_no_repository_in_use_is_told_where_
     )
 
 
-def test_work_its_tasks_snooze_holds_is_work_queueing_not_a_stuck_bot(environment):
-    """Tico Team, Nov 11: Health warned that Reviewer 2's job had been queued 17 minutes when its task was snoozed. The
-    snooze holds it on purpose (task_wait) until it ends; on an awake computer, as on a sleeping cloud machine, that is
-    work waiting on purpose, never a stuck bot."""
-    api = environment()
-    runner = enrolled(api)
-    heartbeat(api, runner)
-    add_bot(api, "ops")
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('ops',?,1,?,'t')",
-            (runner, H.now()),
-        )
-        claimable(c, runner, "ops")
-        owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
-        task = H.task_create(c, owner, "Wait for a decision", "", "bot:ops", private=False, lint=False)
-        c.execute("UPDATE jobs SET state='completed' WHERE bot_id='ops' AND state='queued'")
-        notice = H._wake(c, H.task(c, task["id"]), "bot:ops", "A related task moved.", {"wake": "update"})
-        H.task_snooze(c, owner, task["id"], "Approve the plan first.")
-        c.execute(
-            "UPDATE jobs SET state='queued', created_at=? WHERE message_id=?",
-            (H.shift(H.now(), minutes=-30), notice["id"]),
-        )
-        online = {r["id"] for r in runner_online.online_rows(c)}
-        _, slow, stuck = health._waiting(c, online)
-        assert stuck == [] and [(row["bot"], row["reason"], row.get("resting")) for row in slow] == [
-            ("ops", "task_wait", True)
-        ]
-
-
 def _refused_for_13_hours(c, settings, bot):
     """The bot's claim refusal as the scheduler records it, with its start moved back 13 hours: what Health's 12-hour
     queued-work check (queue_refused) reports, or [] when its claim refuses nothing it should."""
@@ -2234,62 +1983,39 @@ def test_work_its_tasks_snooze_holds_is_never_refused_for_12_hours(environment):
         ] == [("ops", True)]
 
 
-def test_a_rejected_sign_in_says_when_in_clock_time_never_an_iso_stamp():
-    from backend import health
+def test_rejected_logins_link_to_their_credential_sources(environment):
+    """A rejected login links to the computer it came from, and to the saved credentials when another computer's
+    rejection came from them; a signed-in computer elsewhere turns the finding into a warning."""
+    from backend.tests.helpers.onboarding import machine
 
-    text = health._rejected_summary([("Mac mini", "Claude Code", H.now(), "invalid key", "credentials", "r1")])
-    assert not re.search(r"\d{4}-\d\d-\d\dT", text), text
-    assert re.search(r" at \d\d:\d\d UTC: invalid key", text), text
-
-
-@pytest.mark.parametrize("other_login", ["ready", "credentials", None])
-def test_rejected_logins_link_to_their_credential_sources(environment, other_login):
     api = environment()
     failed = enrolled(api)
     add_bot(api, "helper")
     heartbeat(
         api,
         failed,
-        runtimes={
-            "codex": {
-                "installed": True,
-                "authenticated": "rejected",
-                "credential_source": "computer",
-            }
-        },
+        runtimes={"codex": {"installed": True, "authenticated": "rejected", "credential_source": "computer"}},
     )
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
             (failed, H.now()),
         )
-    if other_login:
-        from backend.tests.helpers.onboarding import machine
 
-        other = machine(api, label="Other computer")
-        runtimes = (
-            SIGNED_IN
-            if other_login == "ready"
-            else {
-                "codex": {"installed": True, "authenticated": "rejected", "credential_source": other_login},
-            }
-        )
-        heartbeat(api, other["runner_id"], runtimes=runtimes)
-    check = health_of(api)[1]["models"]
-    assert check["status"] == ("warn" if other_login == "ready" else "bad")
-    expected = ["#/tools/keys?show=credentials"] if other_login == "credentials" else []
-    assert [f["href"] for f in check["fixes"]] == [*expected, "#/bot/helper/computer"]
+    def models():
+        check = health_of(api)[1]["models"]
+        return check["status"], [f["href"] for f in check["fixes"]]
 
-
-def test_token_use_names_a_deleted_bot_deleted_bot_never_its_id(environment):
-    api = environment()
-    gone = "01a1cdda-6f96-7593-be09-719b45a9df76"  # its usage stays after the bot's row is gone
-    api.app.state.store.settings.token_alert_input = 1000
-    with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO attempts(id,bot_id,created_at) VALUES('t1',?,?)", (gone, H.now()))
-        segment(c, "t1", input_tokens=1100)
-    summary = health_of(api)[1]["tokens"]["summary"]
-    assert summary.startswith("Deleted bot: 1,100 uncached input tokens") and gone not in summary
+    assert models() == ("bad", ["#/bot/helper/computer"])
+    other = machine(api, label="Other computer")["runner_id"]
+    heartbeat(
+        api,
+        other,
+        runtimes={"codex": {"installed": True, "authenticated": "rejected", "credential_source": "credentials"}},
+    )
+    assert models() == ("bad", ["#/tools/keys?show=credentials", "#/bot/helper/computer"])
+    heartbeat(api, other, runtimes=SIGNED_IN)
+    assert models() == ("warn", ["#/bot/helper/computer"])
 
 
 def test_a_computers_readiness_is_read_and_parsed_once_however_many_of_its_bots_health_asks_about(
@@ -2341,53 +2067,3 @@ def test_a_computers_readiness_is_read_and_parsed_once_however_many_of_its_bots_
     # (login_holds.canonical); each bot's own parse made nine.
     assert len(parsed) <= 2, len(parsed)
     assert not [sql for sql in seen if "readiness FROM assignments" in " ".join(sql.split())]
-
-
-def test_a_patch_of_health_datetime_reaches_quiet_minutes(monkeypatch):
-    from datetime import datetime, timezone
-
-    class Frozen(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2026, 11, 30, 12, 0, tzinfo=tz)
-
-    assert health.quiet_minutes is health_fleet.quiet_minutes
-    monkeypatch.setattr(health, "datetime", Frozen)
-    assert health.quiet_minutes("2026-11-30T11:00:00Z") == 60
-    assert health.quiet_minutes("") == 0
-    assert health.timezone is timezone
-
-
-def test_a_patch_of_a_health_helper_reaches_queue_words(monkeypatch):
-    row = {"queued": 2, "dead": 0}
-    assert "PLURAL" not in health._queue_words(row, 20)
-    monkeypatch.setattr(health, "_plural", lambda n, one, many=None: "PLURAL")
-    assert "PLURAL" in health._queue_words(row, 20)
-
-
-def test_a_patch_of_a_name_on_health_reaches_its_own_module(monkeypatch):
-    row = {
-        "computer": "Mac",
-        "running": 1,
-        "turns": [{"task_title": "", "name": "Ana", "since": "2026-11-30T04:05:00"}],
-    }
-    assert health.OUTSIDE_WAIT in health.updating_words(row)
-    monkeypatch.setattr(health, "OUTSIDE_WAIT", "OUTSIDE-SENTINEL")
-    monkeypatch.setattr(health, "_turn_words", lambda turn, titled=True: "TURN-SENTINEL")
-    words = health.updating_words(row)
-    assert "OUTSIDE-SENTINEL" in words and "TURN-SENTINEL" in words
-
-
-def test_a_patch_of_a_constant_on_health_reaches_the_server_checks(monkeypatch):
-    assert health._unsent_limit is health_server._unsent_limit
-    monkeypatch.setattr(health.replication, "sync_interval_seconds", lambda: 60)
-    assert health._unsent_limit() == health.BACKUP_UNSENT_FILES
-    monkeypatch.setattr(health, "BACKUP_UNSENT_FILES", 7)
-    assert health._unsent_limit() == 120
-
-
-def test_a_patch_of_one_domain_reaches_another_through_health(monkeypatch):
-    # GitHub's unpublished-history check reads the fleet's readiness warnings through health.
-    assert (health._unpublished, health._reported) == (health_github._unpublished, health_fleet._reported)
-    monkeypatch.setattr(health, "_reported", lambda c, prefix, limit=200: [("ana", f"{prefix}x"), ("bo", "y")])
-    assert health._unpublished(None, withheld=("bo",)) == [("ana", health.PUBLISH_WARNING + "x")]

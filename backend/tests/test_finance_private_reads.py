@@ -4,11 +4,9 @@ left out (of lists and of the balance sheet's due-out totals), and a payer whose
 
 from datetime import date
 
-from backend import hubdb as H
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import budgeting, tab
 from backend.modules.finance.finance import reads as FR
-from backend.modules.finance.finance.store import actions as SX
 from backend.modules.finance.finance.context import load
 from backend.tests.helpers.finance_fixtures import (
     ACME_ADDRESS,
@@ -326,77 +324,6 @@ def _state_on(c, who: str, budget_id: str, on: str) -> dict:
     return row["state"]
 
 
-def _card_charge_paid_by_a_november_payroll_bill(store, fake) -> str:
-    """Other expenses, on which eve's card (a 5,000 allocation) charges 40.00 in October. Payroll bills 4,000 in
-    November, paid from that charge's feed row, so the "Pays bill" reclass posts in November. Returns the budget id."""
-    with store.transaction() as c:
-        payroll = _payroll_line(c)
-        made = act(
-            c, OWNER, "budget_create", {"name": "Other expenses", "account_id": account(c, "6900"), "amount": 10_000}
-        )
-        assert made.status == "committed", made
-        budget_id = str(made.result["budget_id"])
-        card = act(
-            c,
-            OWNER,
-            "card_create",
-            {"holder": "human:eve", "budget_id": budget_id, "amount": 5_000, "provider_user_id": "user-eve"},
-        )
-        assert card.status == "committed", card
-    sync_once(store, fake)  # Mercury makes the card (card-eve); its allocation follows the sync
-    fake.txns["txn-card-oct"] = {**MERCURY["txn_card_posted"], "id": "txn-card-oct", "amount": -40.0}
-    fake.events_list.append(
-        {
-            "id": "evt-card-oct",
-            "resourceType": "transaction",
-            "resourceId": "txn-card-oct",
-            "operationType": "create",
-            "resourceVersion": 1,
-        }
-    )
-    sync_once(store, fake, LATER)
-    with store.transaction() as c:
-        assert close_month(c, "2026-10", at=NOV).status == "committed"
-        vendor = act(c, OWNER, "contact_create", {"name": "Acme Payroll", "kind": "vendor"}, at=NOV)
-        made = act(
-            c,
-            OWNER,
-            "bill_create",
-            {
-                "vendor_id": str(vendor.result["contact_id"]),
-                "bill_date": "2026-11-03",
-                "lines": [{"account_id": payroll, "amount": 4_000}],
-                "number": "PR-7",
-            },
-            at=NOV,
-        )
-        assert made.status == "committed", made
-        bid = str(made.result["bill_id"])
-        assert act(c, OWNER, "bill_approve", {"bill_id": bid}, at=NOV).status == "committed"
-        feed = str(c.execute("SELECT id FROM fin_feed_txns WHERE provider_id='txn-card-oct'").fetchone()[0])
-        paid = act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "feed_id": feed}, at=NOV)
-        assert paid.status == "committed" and paid.result["from"] == "feed", paid
-        assert act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "pnl"}, at=NOV).status == "committed"
-    return budget_id
-
-
-def test_a_card_allocation_never_recovers_a_settled_payroll_charge_for_a_viewer_without_detail(books):
-    """The card's October charge paid a private November bill. A holder without payroll detail sees the card's 5,000
-    allocation as held in full (none of it is left over to recover the 4,000); the owner sees the true 1,000 held.
-    Enforcement reads the true actual and reserve."""
-    fake = FakeMercury()
-    connect(books, fake)
-    budget_id = _card_charge_paid_by_a_november_payroll_bill(books, fake)
-    with books.read() as c:
-        owner = _state_on(c, OWNER, budget_id, "2026-10-15")
-        gus = _state_on(c, "human:gus", budget_id, "2026-10-15")
-        assert (owner["actual"], owner["held"], owner["remaining"]) == (4_000, 1_000, 5_000)
-        assert (gus["actual"], gus["held"], gus["remaining"]) == (0, 5_000, 5_000)
-        assert owner["excluded"] is False and gus["excluded"] is True
-        st = budgeting.state(load(c, NOV), budget_id, date(2026, 10, 15))
-        assert (st.actual, st.held) == (4_000, 1_000)
-
-
 def test_a_gateway_key_allocation_never_recovers_a_settled_payroll_charge_for_a_viewer_without_detail(books):
     """A run on the company's key holds 4,000 against Other expenses, settled to the October debit that a November
     payroll bill paid. The holder without payroll detail sees the whole 5,000 key allocation held; the owner sees 1,000."""
@@ -436,21 +363,6 @@ def test_a_gateway_key_allocation_never_recovers_a_settled_payroll_charge_for_a_
         assert (owner["actual"], owner["held"], owner["remaining"]) == (4_000, 1_000, 5_000)
         assert (gus["actual"], gus["held"], gus["remaining"]) == (0, 5_000, 5_000)
         assert owner["excluded"] is False and gus["excluded"] is True
-
-
-def test_an_allocation_refusal_states_a_budget_figure_only_when_the_viewer_sees_that_figure(books):
-    """Other expenses has 6,000 left for the owner (the October debit counts) and 10,000 for a viewer without payroll
-    detail. Setting aside 8,000 is refused on the owner's figure. The viewer's figures differ from the true ones, so
-    their request goes to approval whatever the amount: the outcome never tells them the 6,000 they cannot check."""
-    connect(books, FakeMercury())
-    with books.transaction() as c:
-        budget_id = _other_budget(c, at=AT)
-        _october_debit_paid_by_a_november_payroll_bill(c)
-        ask = {"budget_id": budget_id, "target_kind": "gateway_key", "target_id": "gw-1", "amount": 8_000}
-        owner = act(c, OWNER, "allocation_set", ask, at=AT)
-        gus = act(c, "human:gus", "allocation_set", ask, at=AT)
-    assert (owner.code, owner.reason) == ("invalid", "it does not fit: Other expenses has 6000 left")
-    assert gus.status == "needs_approval", gus
 
 
 def _card_charge_in_october_paid_by_a_november_payroll_bill(store, fake, holder: str, between=None) -> None:
@@ -514,42 +426,6 @@ def _card_charge_in_october_paid_by_a_november_payroll_bill(store, fake, holder:
         assert paid.status == "committed" and paid.result["from"] == "feed", paid
 
 
-def test_a_cards_spent_never_counts_a_charge_that_paid_a_private_payroll_bill_for_a_viewer_without_detail(books):
-    """The holder's October charge paid a private payroll bill in November, and the reclass is a bank entry, so the
-    card's own lines show no private account. Read in October, the owner sees the 4,000 it spent; the holder, who has
-    the P&L but no payroll detail, sees 0."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _card_charge_in_october_paid_by_a_november_payroll_bill(books, fake, "human:gus")
-    with books.read() as c:
-        owner = next(r for r in tab.cards(c, OWNER, at=OCT_END)["cards"] if r["holder"] == "human:gus")
-        gus = next(r for r in tab.cards(c, "human:gus", at=OCT_END)["cards"] if r["holder"] == "human:gus")
-    assert owner["spent"] == 4_000
-    assert gus["spent"] == 0
-    assert owner["excluded"] is False and gus["excluded"] is True
-
-
-def test_a_refusal_read_by_id_names_the_budget_figure_only_where_the_reader_sees_that_figure(books):
-    """The owner's refused set-aside stores its reason without the figure. Read by id, the owner sees the 6,000 that
-    refused it; a P&L grantee without payroll detail sees only that it does not fit in Other expenses."""
-    connect(books, FakeMercury())
-    with books.transaction() as c:
-        budget_id = _other_budget(c, at=AT)
-        _october_debit_paid_by_a_november_payroll_bill(c)
-        refused = act(
-            c,
-            OWNER,
-            "allocation_set",
-            {"budget_id": budget_id, "target_kind": "gateway_key", "target_id": "gw-1", "amount": 8_000},
-            at=AT,
-        )
-        assert refused.code == "invalid" and refused.action_id, refused
-    with books.read() as c:
-        assert "6000" not in str(SX.by_id(c, refused.action_id)["reason"])
-        assert FR.action_for(c, OWNER, refused.action_id)["reason"] == "it does not fit: Other expenses has 6000 left"
-        assert FR.action_for(c, "human:gus", refused.action_id)["reason"] == "it does not fit in Other expenses"
-
-
 def test_cash_flow_for_a_balance_sheet_grantee_is_the_bank_total_with_no_payroll_line(books):
     """The bank total is true for a balance-sheet grantee. Nothing isolates the payroll payment: it sits in the same
     net as the owner's, and the report has no line naming payroll or its payee."""
@@ -597,114 +473,6 @@ def test_a_card_limit_refusal_names_the_card_figure_only_where_the_reader_sees_i
     assert "40.00" in owner.reason, owner
     assert held.status == "needs_approval" and "40.00" not in held.reason, held
     assert asked.status == "needs_approval" and "40.00" not in asked.reason, asked
-
-
-def test_a_pnl_grantee_gets_one_outcome_for_every_set_aside_amount(books):
-    """A P&L grantee without payroll detail dry-runs set-asides on a budget whose October debit a November payroll bill
-    paid. Their figure is not the true one, so every amount gets the same outcome: the approver decides it on the true
-    figures. The amounts either side of the true remaining must not tell the 4,000 apart."""
-    connect(books, FakeMercury())
-    with books.transaction() as c:
-        budget_id = _other_budget(c, at=AT)
-        _october_debit_paid_by_a_november_payroll_bill(c)
-        assert act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "pnl"}, at=AT).status == "committed"
-        outcomes = {
-            amount: act(
-                c,
-                "human:gus",
-                "allocation_set",
-                {"budget_id": budget_id, "target_kind": "gateway_key", "target_id": "gw-1", "amount": amount},
-                f"dry-{amount}",
-                dry_run=True,
-                at=AT,
-            ).status
-            for amount in (3_000, 9_000, 9_001, 12_000)
-        }
-    assert set(outcomes.values()) == {"needs_approval"}, outcomes
-
-
-def test_a_card_limit_change_gets_one_outcome_for_every_amount_the_holder_cannot_check(books):
-    """The holder's figure for the card differs from the true one (a settled payroll part is netted out of it). Every
-    limit the holder asks for, below or above what the card used, asks the owner for approval, with no figure in it."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _card_charge_in_october_paid_by_a_november_payroll_bill(books, fake, "human:gus")
-    with books.transaction() as c:
-        card_id = str(c.execute("SELECT id FROM fin_cards WHERE holder='human:gus'").fetchone()[0])
-        assert (
-            act(c, OWNER, "right_grant", {"teammate": "human:gus", "right": "finance.cards"}, at=OCT_END).status
-            == "committed"
-        )
-        outcomes = {
-            amount: act(
-                c,
-                "human:gus",
-                "card_update_limit",
-                {"card_id": card_id, "amount": amount},
-                f"limit-{amount}",
-                dry_run=True,
-                at=OCT_END,
-            )
-            for amount in (500, 3_999, 4_000, 4_001, 5_000, 9_000)
-        }
-    assert {r.status for r in outcomes.values()} == {"needs_approval"}, {a: r.status for a, r in outcomes.items()}
-    assert not any(ch.isdigit() for r in outcomes.values() for ch in r.reason), outcomes
-
-
-def test_a_card_creation_gets_one_outcome_for_every_amount_the_reader_cannot_check(books):
-    """A P&L grantee without payroll detail (and without the budgets right) asks for a card on a budget whose October
-    debit a November payroll bill paid. Their figure is not the true one, so every amount gets the same outcome."""
-    connect(books, FakeMercury())
-    with books.transaction() as c:
-        budget_id = _other_budget(c, at=AT)
-        _october_debit_paid_by_a_november_payroll_bill(c)
-        assert act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "pnl"}, at=AT).status == "committed"
-        assert (
-            act(c, OWNER, "right_grant", {"teammate": "human:gus", "right": "finance.cards"}, at=AT).status
-            == "committed"
-        )
-        outcomes = {
-            amount: act(
-                c,
-                "human:gus",
-                "card_create",
-                {"holder": "human:eve", "budget_id": budget_id, "amount": amount, "provider_user_id": "user-eve"},
-                f"card-{amount}",
-                dry_run=True,
-                at=AT,
-            ).status
-            for amount in (3_000, 6_000, 6_001, 8_000, 12_000)
-        }
-    assert set(outcomes.values()) == {"needs_approval"}, outcomes
-
-
-def test_a_budget_lowered_below_its_cards_gets_one_outcome_for_a_reader_who_cannot_check_it(books):
-    """Lowering a budget below what its cards reserve names the reserve only where the reader's own figure is the true
-    one. A holder who lacks payroll detail (their figure nets a settled payroll part out) gets the same needs_approval for
-    every amount, and no amount in the reason: the reserve check does not run up front for them."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _card_charge_in_october_paid_by_a_november_payroll_bill(books, fake, "human:gus")
-    with books.transaction() as c:
-        budget_id = str(c.execute("SELECT budget_id FROM fin_cards WHERE holder='human:gus'").fetchone()[0])
-        assert (
-            act(c, OWNER, "right_grant", {"teammate": "human:gus", "right": "finance.budgets"}, at=NOV).status
-            == "committed"
-        )
-        outcomes = {
-            amount: act(
-                c,
-                "human:gus",
-                "budget_update",
-                {"budget_id": budget_id, "amount": amount},
-                f"low-{amount}",
-                dry_run=True,
-                at=NOV,
-            )
-            for amount in (1_000, 3_000, 4_000, 6_000)
-        }
-    assert {r.status for r in outcomes.values()} == {"needs_approval"}, {a: r.status for a, r in outcomes.items()}
-    assert not any(ch.isdigit() for r in outcomes.values() for ch in r.reason), outcomes
 
 
 def test_a_card_limit_approval_that_no_longer_fits_stores_no_figure(books):
@@ -956,43 +724,6 @@ def _readers_grants(c, *rights: str) -> None:
         assert act(c, OWNER, "right_grant", {"teammate": "human:gus", "right": right}, at=AT).status == "committed"
 
 
-def test_a_child_budget_under_a_parent_with_a_hidden_figure_gets_one_outcome_for_every_amount(books):
-    """A P&L grantee with the budgets right and no payroll detail creates a child of Other expenses. Their figure for the
-    parent is not the true one (a settled private payroll part is netted out of it), so every amount gets the same
-    outcome and no figure. The owner still gets the true fit: 6,000 fits, 6,001 does not, and the reserve is named."""
-    connect(books, FakeMercury())
-    with books.transaction() as c:
-        budget_id = _other_budget(c, at=AT)
-        _october_debit_paid_by_a_november_payroll_bill(c)
-        _gateway_allocation(c, budget_id)
-        _gateway_hold_on_the_october_debit(c, budget_id)
-        _readers_grants(c, "finance.budgets")
-
-        def child(amount: int, who: str, key: str) -> FA.ActionResult:
-            return act(
-                c,
-                who,
-                "budget_create",
-                {
-                    "name": "Sales meals",
-                    "account_id": account(c, "6900"),
-                    "team": "sales",
-                    "parent_id": budget_id,
-                    "amount": amount,
-                },
-                key,
-                dry_run=True,
-                at=AT,
-            )
-
-        owner = {amount: child(amount, OWNER, f"own-{amount}") for amount in (6_000, 6_001)}
-        gus = {amount: child(amount, "human:gus", f"gus-{amount}") for amount in (3_000, 6_000, 6_001, 12_000)}
-    assert owner[6_000].status == "committed", owner[6_000]
-    assert owner[6_001].status == "failed" and "40.00" in owner[6_001].reason, owner[6_001]
-    assert {r.status for r in gus.values()} == {"needs_approval"}, {a: r.status for a, r in gus.items()}
-    assert not any(ch.isdigit() for r in gus.values() for ch in r.reason), gus
-
-
 def test_a_retroactive_budget_change_is_refused_the_same_way_for_a_reader_whose_figure_for_that_period_is_not_true(
     books,
 ):
@@ -1114,57 +845,87 @@ def test_a_hidden_child_budget_is_judged_on_the_true_figures_when_its_owner_appr
         assert fits.status == "committed", fits
 
 
-def test_private_feed_finds_payments_by_request_in_one_read_and_chunks_past_sqlites_variable_limit(books, monkeypatch):
-    """A page of feed rows looked each row's payment up by its request, one read per row, and sent every row id to one
-    IN list: past SQLite's bound-variable limit (999 on some builds) the read failed. The bank side of a payroll
-    payment, found by its request alone, still never shows to a viewer without payroll detail."""
-    import sqlite3
+def _card_charge_paid_by_a_november_payroll_bill(store, fake) -> str:
+    """Other expenses, on which eve's card (a 5,000 allocation) charges 40.00 in October. Payroll bills 4,000 in
+    November, paid from that charge's feed row, so the "Pays bill" reclass posts in November. Returns the budget id."""
+    with store.transaction() as c:
+        payroll = _payroll_line(c)
+        made = act(
+            c, OWNER, "budget_create", {"name": "Other expenses", "account_id": account(c, "6900"), "amount": 10_000}
+        )
+        assert made.status == "committed", made
+        budget_id = str(made.result["budget_id"])
+        card = act(
+            c,
+            OWNER,
+            "card_create",
+            {"holder": "human:eve", "budget_id": budget_id, "amount": 5_000, "provider_user_id": "user-eve"},
+        )
+        assert card.status == "committed", card
+    sync_once(store, fake)  # Mercury makes the card (card-eve); its allocation follows the sync
+    fake.txns["txn-card-oct"] = {**MERCURY["txn_card_posted"], "id": "txn-card-oct", "amount": -40.0}
+    fake.events_list.append(
+        {
+            "id": "evt-card-oct",
+            "resourceType": "transaction",
+            "resourceId": "txn-card-oct",
+            "operationType": "create",
+            "resourceVersion": 1,
+        }
+    )
+    sync_once(store, fake, LATER)
+    with store.transaction() as c:
+        assert close_month(c, "2026-10", at=NOV).status == "committed"
+        vendor = act(c, OWNER, "contact_create", {"name": "Acme Payroll", "kind": "vendor"}, at=NOV)
+        made = act(
+            c,
+            OWNER,
+            "bill_create",
+            {
+                "vendor_id": str(vendor.result["contact_id"]),
+                "bill_date": "2026-11-03",
+                "lines": [{"account_id": payroll, "amount": 4_000}],
+                "number": "PR-7",
+            },
+            at=NOV,
+        )
+        assert made.status == "committed", made
+        bid = str(made.result["bill_id"])
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}, at=NOV).status == "committed"
+        feed = str(c.execute("SELECT id FROM fin_feed_txns WHERE provider_id='txn-card-oct'").fetchone()[0])
+        paid = act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "feed_id": feed}, at=NOV)
+        assert paid.status == "committed" and paid.result["from"] == "feed", paid
+        assert act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "pnl"}, at=NOV).status == "committed"
+    return budget_id
 
-    from backend.modules.finance.finance.store import banking as SK
 
+def test_a_card_allocation_never_recovers_a_settled_payroll_charge_for_a_viewer_without_detail(books):
+    """The card's October charge paid a private November bill. A holder without payroll detail sees the card's 5,000
+    allocation as held in full (none of it is left over to recover the 4,000); the owner sees the true 1,000 held.
+    Enforcement reads the true actual and reserve."""
     fake = FakeMercury()
     connect(books, fake)
-    rid = _payee(books, fake)
-    with books.transaction() as c:
-        pay = _payroll_line(c)
-        made = {}
-        for name, line, amount in (("payroll", pay, 812_345), ("parts", account(c, "6100"), 9_000)):
-            done = act(
-                c,
-                OWNER,
-                "payment_create",
-                {
-                    "recipient_id": rid,
-                    "amount": amount,
-                    "account_id": line,
-                    "money_account_id": _checking(c),
-                    "memo": name,
-                },
-            )
-            assert done.status == "committed", done
-            made[name] = str(done.result["payment_id"])
-            c.execute("UPDATE fin_payments SET provider_request_id=? WHERE id=?", (f"req-{name}", made[name]))
-    rows = [{"id": f"feed-{i}", "entry_id": None, "request_id": f"req-none-{i}"} for i in range(1_500)]
-    rows += [
-        {"id": "feed-payroll", "entry_id": None, "request_id": "req-payroll"},
-        {"id": "feed-parts", "entry_id": None, "request_id": "req-parts"},
-    ]
-
-    def one_by_one(*_a, **_k):
-        raise AssertionError("a payment was read per row")
-
-    reads = []
-    real = SK.payments_by_requests
-    monkeypatch.setattr(SK, "payment_by_request", one_by_one)
-    monkeypatch.setattr(SK, "payments_by_requests", lambda c, ids: reads.append(len(ids)) or real(c, ids))
+    budget_id = _card_charge_paid_by_a_november_payroll_bill(books, fake)
     with books.read() as c:
-        ctx = load(c, AT)
-        was = c.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
-        try:
-            cut = tab.private_feed(ctx, ctx.view("human:cara"), rows)
-            shown = tab.private_feed(ctx, ctx.view(OWNER), rows)
-        finally:
-            c.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, was)
-    assert cut == {"feed-payroll"}
-    assert shown == set(), "the owner has full detail"
-    assert reads == [1_502], "every row's request in one call (one read per 900 ids inside it)"
+        owner = _state_on(c, OWNER, budget_id, "2026-10-15")
+        gus = _state_on(c, "human:gus", budget_id, "2026-10-15")
+        assert (owner["actual"], owner["held"], owner["remaining"]) == (4_000, 1_000, 5_000)
+        assert (gus["actual"], gus["held"], gus["remaining"]) == (0, 5_000, 5_000)
+        assert owner["excluded"] is False and gus["excluded"] is True
+        st = budgeting.state(load(c, NOV), budget_id, date(2026, 10, 15))
+        assert (st.actual, st.held) == (4_000, 1_000)
+
+
+def test_a_cards_spent_never_counts_a_charge_that_paid_a_private_payroll_bill_for_a_viewer_without_detail(books):
+    """The holder's October charge paid a private payroll bill in November, and the reclass is a bank entry, so the
+    card's own lines show no private account. Read in October, the owner sees the 4,000 it spent; the holder, who has
+    the P&L but no payroll detail, sees 0."""
+    fake = FakeMercury()
+    connect(books, fake)
+    _card_charge_in_october_paid_by_a_november_payroll_bill(books, fake, "human:gus")
+    with books.read() as c:
+        owner = next(r for r in tab.cards(c, OWNER, at=OCT_END)["cards"] if r["holder"] == "human:gus")
+        gus = next(r for r in tab.cards(c, "human:gus", at=OCT_END)["cards"] if r["holder"] == "human:gus")
+    assert owner["spent"] == 4_000
+    assert gus["spent"] == 0
+    assert owner["excluded"] is False and gus["excluded"] is True

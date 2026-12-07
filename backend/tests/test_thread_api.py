@@ -8,6 +8,9 @@ import pytest
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the fixture and its helpers)
+from backend.tests.helpers.calls import PCM_EIGHT_SECONDS, SYNTHETIC_SPEECH, meet, start_call  # noqa: F401  (fixture)
+from backend.tests.helpers.calls import join as join_call, thread as call_thread
+from backend.tests.helpers.live_meetings import live, settle as settle_meeting  # noqa: F401  (meet's fixture)
 from backend.tests.helpers.org_rule_check import COLOR, bodies, hold_row, ruled  # noqa: F401  (the Judge fixture)
 from backend.tests.helpers.org_rules import rule
 from backend import org_rule_check, threads
@@ -554,3 +557,67 @@ def test_a_native_held_post_moves_its_thread_up_for_who_reads_it(ruled):
     assert quiet["id"] not in str(sidebar(api, "cara-test"))
     assert post(api, f"rule-holds/{held['id']}/keep", {}, token="ben-test")
     assert sidebar(api, limit=1)["attention"] == []
+
+
+def test_the_conversations_alias_posts_reads_and_lists_the_callers_own_and_only_the_owner_filters_by_bot(api):
+    """The `/api/v2/conversations/*` aliases clients still call (docs/dev/threads-contract.md, section 10)."""
+    created = post(api, "conversations", {"participants": ["bot:ops"], "kind": "chat"})
+    assert created["kind"] == "chat" and "bot:ops" in created["participants"]
+    mine = post(api, "chat/ops", {"text": "Ana's question"})
+    assert mine["conversation_id"] == created["id"], "opening the chat again is the bot page's own chat"
+    sent = post(api, f"conversations/{created['id']}/messages", {"text": "Second line"})["message"]
+    messages = get(api, f"conversations/{created['id']}/messages")
+    assert [m["id"] for m in messages][-2:] == [mine["id"], sent["id"]]
+    theirs = post(api, "chat/ops", {"text": "Ben's question"}, "ben-test")
+
+    def ids(token="ana-test", **params):
+        r = api.get("/api/v2/conversations", params=params, headers=headers(token))
+        assert r.status_code == 200, r.text
+        return {c["id"] for c in r.json()["conversations"]}
+
+    assert mine["conversation_id"] in ids() and theirs["conversation_id"] not in ids()
+    assert mine["conversation_id"] in ids(chat_with="ops")
+    owner_view = ids(bot="ops")
+    assert mine["conversation_id"] in owner_view
+    assert theirs["conversation_id"] not in owner_view, "a personal chat is its person's, owner or not"
+    refused = api.get("/api/v2/conversations", params={"bot": "ops"}, headers=headers("ben-test"))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden"
+
+
+def test_a_conversation_another_person_may_not_read_looks_missing_and_leaks_no_text(api):
+    secret = "Ana's private plan for the Acme renewal"
+    cid = post(api, "chat/ops", {"text": secret})["conversation_id"]
+    nowhere = "00000000-0000-4000-8000-000000000000"
+    for path in (f"conversations/{cid}/messages", f"conversations/{cid}/snapshot", f"conversations/{cid}/outline"):
+        r = api.get("/api/v2/" + path, headers=headers("ben-test"))
+        missing = api.get("/api/v2/" + path.replace(cid, nowhere), headers=headers("ben-test"))
+        assert r.status_code == 404 and r.json()["error"] == missing.json()["error"], (path, r.text[:200])
+        assert secret not in r.text, path
+    r = api.post(f"/api/v2/conversations/{cid}/messages", json={"text": "Injected"}, headers=headers("ben-test"))
+    missing = api.post(
+        f"/api/v2/conversations/{nowhere}/messages", json={"text": "Injected"}, headers=headers("ben-test")
+    )
+    assert r.status_code == 404 and r.json()["error"] == missing.json()["error"] and secret not in r.text
+    listed = api.get("/api/v2/conversations", headers=headers("ben-test")).json()["conversations"]
+    assert cid not in {c["id"] for c in listed}, "Ben's unfiltered list never shows Ana's private chat"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM messages WHERE body='Injected'").fetchone()[0] == 0
+
+
+def test_a_call_transcript_is_read_by_the_threads_members_and_by_no_one_else(meet):
+    """A Tico Meet call's transcript is one message in its thread: a member who did not join the call reads it, and an
+    outsider gets neither the thread nor its text (LiveKit and the Gateway faked)."""
+    cid = call_thread(meet)
+    call_id = start_call(meet, cid)["id"]
+    join_call(meet, call_id, "ana-test")
+    for index in range(2):
+        meet.app.state.calls.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, index * 8000)
+    settle_meeting(meet)
+    post(meet, f"calls/{call_id}/end", {}, token="ana-test")
+    member = meet.get(f"/api/v2/conversations/{cid}/messages", headers=headers("ben-test"))
+    assert member.status_code == 200, member.text
+    transcripts = [m["body"] for m in member.json()["messages"] if m["body"].startswith("Call transcript")]
+    assert len(transcripts) == 1 and SYNTHETIC_SPEECH in transcripts[0]
+    outsider = meet.get(f"/api/v2/conversations/{cid}/messages", headers=headers("cara-test"))
+    assert outsider.status_code in (403, 404), outsider.text[:200]
+    assert SYNTHETIC_SPEECH not in outsider.text

@@ -271,23 +271,23 @@ def test_the_run_a_digest_notice_starts_reads_only_the_threads_the_bot_is_still_
 
 
 # ----------------------------------------------------------------------------- what never wakes (22)
-@pytest.mark.parametrize("refs", [{"import": True}, {"replay": True}, {"origin": {"actor": "bot:ops", "id": "x@peer"}}])
-def test_an_import_a_replay_or_a_bots_own_message_never_starts_its_run_even_addressed_to_it(api, refs):
+def test_an_import_a_replay_or_a_bots_own_message_never_starts_its_run_even_addressed_to_it(api):
     store = api.app.state.store
-    with store.transaction() as c:
-        direct = threads.dm(c, "human:ana", ["bot:ops"])
-        message = H.say(c, "human:ana", "bot:ops", "Coming back", conversation_id=direct["id"], refs=refs)
-    assert rows(api, "SELECT 1 FROM jobs WHERE message_id=?", message["id"]) == []
-    assert delivery(api, message["id"], "bot:ops")["mode"] == "none"
-    assert (
-        rows(
-            api,
-            "SELECT 1 FROM messages WHERE sender_id=? AND json_extract(refs,'$.carries')=?",
-            H.TICO_ACTOR,
-            message["id"],
-        )
-        == []
-    )
+    for refs in ({"import": True}, {"replay": True}, {"origin": {"actor": "bot:ops", "id": "x@peer"}}):
+        with store.transaction() as c:
+            direct = threads.dm(c, "human:ana", ["bot:ops"])
+            message = H.say(c, "human:ana", "bot:ops", "Coming back", conversation_id=direct["id"], refs=refs)
+        assert rows(api, "SELECT 1 FROM jobs WHERE message_id=?", message["id"]) == [], refs
+        assert delivery(api, message["id"], "bot:ops")["mode"] == "none", refs
+        assert (
+            rows(
+                api,
+                "SELECT 1 FROM messages WHERE sender_id=? AND json_extract(refs,'$.carries')=?",
+                H.TICO_ACTOR,
+                message["id"],
+            )
+            == []
+        ), refs
 
 
 def test_a_bots_own_message_coming_back_does_not_reach_its_digest_or_its_mention(api):

@@ -11,15 +11,28 @@
 A company that runs Finance On serves the same paths and capabilities as before."""
 
 import json
+import shutil
 import sqlite3
 import time
 from contextlib import closing, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import area_hooks, ci_runs, custody_hooks, devcopy, hook_relay, rules, task_asks, triggers, webhook_hooks
+from backend import (
+    area_hooks,
+    backup,
+    ci_runs,
+    custody_hooks,
+    devcopy,
+    hook_relay,
+    rules,
+    task_asks,
+    triggers,
+    webhook_hooks,
+)
 from backend.app import create_app
 from backend.entities import visible
 from backend.modules.channels.mail import email_sending
@@ -95,12 +108,13 @@ def spend(client, month):
     return rows[0]["spend"] if rows else None
 
 
-@pytest.fixture
-def company(tmp_path, api_database):
+@pytest.fixture(scope="module")
+def company_base(tmp_path_factory, api_database):
     """The fictional company with Finance set up, one Meta Ads account's spend, a Growth Finance ad spend source synced
     from it, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
-    its Finance turned off. What the On start saw is kept beside its settings."""
-    settings = api_settings(tmp_path)
+    its Finance turned off. What the On start saw is kept beside its settings. Built once per module: each test gets
+    its own copy (`company`)."""
+    settings = api_settings(tmp_path_factory.mktemp("finance-off-base"))
     with closing(sqlite3.connect(api_database.as_uri() + "?mode=ro", uri=True)) as source:
         with closing(sqlite3.connect(settings.db_path)) as target:
             source.backup(target)
@@ -149,6 +163,22 @@ def company(tmp_path, api_database):
         )
         turn_off(store)
     return SimpleNamespace(settings=settings, on=was, source=src["id"], month=month, tool=tid, key=ro)
+
+
+@pytest.fixture
+def company(tmp_path, company_base):
+    """A copy of the module's company in this test's own directory, so a test that turns Finance back On or writes rows
+    leaves the next test's company as built. Any key file beside the database (backup.KEY_FILES) goes with it, as a
+    restore takes it, so a credential sealed under the file key still opens in the copy."""
+    settings = api_settings(tmp_path)
+    with closing(sqlite3.connect(company_base.settings.db_path)) as source:
+        with closing(sqlite3.connect(settings.db_path)) as target:
+            source.backup(target)
+    for name in backup.KEY_FILES:
+        key = Path(company_base.settings.db_path).parent / name
+        if key.exists():
+            shutil.copy2(key, Path(settings.db_path).parent / name)
+    return SimpleNamespace(**{**vars(company_base), "settings": settings})
 
 
 def test_a_company_that_runs_finance_off_serves_no_finance_route_and_keeps_its_books(company):

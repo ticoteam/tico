@@ -298,7 +298,7 @@ describe('One watch', () => {
     const retry = await screen.findByRole('button', { name: 'Try again' });
     expect(screen.getByText('Post 5')).toBeTruthy();
     expect(screen.getByText('Showing 100 of 150')).toBeTruthy();
-    await new Promise((r) => setTimeout(r, 50));
+    await act(async () => {});
     expect(second).toBe(1);
     fireEvent.click(retry);
     expect(await screen.findByText('Text of post 120')).toBeTruthy();

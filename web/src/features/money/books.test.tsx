@@ -9,7 +9,7 @@ import { queryClient, type Actor } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import './actions';
 import { FinancePage } from './Finance';
-import { asOfDay, compareDay } from './ledger';
+import { asOfDay, compareDay, download } from './ledger';
 import { dayOf } from './model';
 import { accessQuery, cardsQuery } from './queries';
 import { validateFinanceSearch } from './search';
@@ -569,3 +569,23 @@ describe('Money stays the person’s own press @s406 @s407 @s411', () => {
   });
 });
 
+
+describe('ledger download', () => {
+  it('revokes the file’s address after the click has had time to start the download, never at once', () => {
+    vi.useFakeTimers();
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      download('balance.csv', 'Section,Code\n');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-csv');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+});
