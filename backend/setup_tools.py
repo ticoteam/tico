@@ -88,6 +88,15 @@ def _known(row: str, pick: str) -> str | None:
     return next((name for id_, name in CHOICES.get(row, ()) if id_ == pick), None)
 
 
+def _card(slug: str) -> tuple[str, str] | None:
+    """The card tool an Other name names, by its id or its name: (id, name)."""
+    for tools in CHOICES.values():
+        for id_, name in tools:
+            if slug in (id_, TS.slug(name)):
+                return id_, name
+    return None
+
+
 def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The picks as stored: each a known tool on its own row, or an Other name with an id made from it; Tico's own and
     repeats dropped. A name that reads as a key is refused whole."""
@@ -95,8 +104,7 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     if len(named) > NAMED_MAX:
         raise Problem("validation", f"At most {NAMED_MAX} tools", 422)
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    out: dict[str, dict[str, Any]] = {}
     for item in named:
         row, pick, name = (
             str(item.get("row") or ""),
@@ -113,16 +121,20 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
             pick = TS.slug(name)[:NAME_MAX]
             if not pick:
                 raise Problem("validation", "A tool's name has a letter or a digit", 422)
+            # A card tool typed as Other ("Microsoft Teams", "linear") is that tool: one pick, one Connect task.
+            card = _card(pick)
+            if card:
+                pick, name = card
         else:
             known = _known(row, pick)
             if known is None:
                 raise Problem("validation", f"{pick or name} is not on the {row} row", 422)
             name = known
-        if pick in OWN or pick in seen:
+        if pick in OWN or (pick in out and (out[pick]["row"] != "other" or row == "other")):
             continue
-        seen.add(pick)
-        out.append({"id": pick, "name": name, "row": row})
-    return out
+        # The card's row wins over Other for one tool, whatever the order: a Tasks pick of Linear keeps its rule.
+        out[pick] = {"id": pick, "name": name, "row": row}
+    return list(out.values())
 
 
 def save(record: dict[str, Any], named: list[dict[str, Any]], skip: bool) -> dict[str, Any]:
@@ -147,20 +159,32 @@ def _tool_vendor(tool: Any) -> str:
 
 
 def _working(c: Any, tool: Any) -> bool:
+    """Whether its check passed: Working or Works (limited), a key's coming expiry aside (that warning stays on its
+    own Tools row; it does not keep a Connect task open)."""
     from . import api_tools
 
-    return api_tools.state_of(c, tool)["text"] in FIXED
+    keys = [{**dict(k), "expires_on": None} for k in api_tools._keys(c, tool["id"])]  # pyright: ignore[reportPrivateUsage] - api_tools' own key read
+    return api_tools.state_of(c, tool, keys=keys)["text"] in FIXED
+
+
+def _words(text: str) -> set[str]:
+    return set(TS.slug(text).split("-")) if text else set()
 
 
 def _same(pick: str, tool: Any) -> bool:
-    """Whether `tool` is the named tool: its vendor, and where the pick is one product of a vendor with several (Google
-    Calendar, Google Drive), a tool of that product by its service or name. A Drive tool never connects Calendar."""
+    """Whether `tool` is the named tool: by its own name or service ("Shopify Plus" is the Other pick shopify-plus), or
+    of its vendor and, where the pick is one product of a vendor with several (Google Calendar, Google Drive), naming
+    that product in its service or name ("Google Workspace Calendar"). A Drive tool never connects Calendar."""
+    service, name = str(tool["service"] or ""), str(tool["name"] or "")
+    if pick in {TS.slug(service) if service else "", TS.slug(name) if name else ""}:
+        return True
     vendor = _vendor(pick)
     if _tool_vendor(tool) != vendor:
         return False
     if vendor == pick:
         return True
-    return any(pick in TS.slug(text) for text in (tool["service"] or "", tool["name"] or "") if text)
+    product = set(pick.removeprefix(vendor + "-").split("-"))
+    return product <= _words(service) or product <= _words(name)
 
 
 def connected(c: Any, pick: str) -> bool:
@@ -280,8 +304,9 @@ def settle(c: Any) -> list[str]:
         task = H.task(c, task_id)
         if not task or task["status"] in ("done", "closed") or not connected(c, pick["id"]):
             continue
-        H.task_done(c, H.TICO_ACTOR, task_id, f"{pick['name']} is connected.")
-        done.append(task_id)
+        # One refusal (a task in a side stage) undoes that task alone; the others still end.
+        if H.attempt(c, H.task_done, H.TICO_ACTOR, task_id, f"{pick['name']} is connected.") is not None:
+            done.append(task_id)
     return done
 
 

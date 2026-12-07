@@ -3,6 +3,7 @@ only, on the setup record; finishing setup gives the owner one "Connect <tool>" 
 connected, a Tools row under "Named in setup" until it is, and one rule when the team tracks work outside Tico. A
 task ends itself once its tool's check passes. A repeat of the finish makes nothing twice."""
 
+import datetime
 import json
 
 from backend import api_tools, setup_tools
@@ -85,7 +86,7 @@ def test_a_key_typed_as_a_name_is_refused_and_nothing_is_saved(environment):
     assert done.status_code == 422, done.text
     assert done.json()["error"]["code"] == "looks_like_key"
     assert done.json()["error"]["detail"] == "Names only, no keys"
-    assert "sk_live" not in done.text.replace("sk_live_51HxQzLkY8aBcDeFgHiJkLmNo", "")  # never repeated
+    assert "sk_live" not in done.text  # never repeated, whole or in part
     assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"]["named"] == [SLACK]
 
 
@@ -258,3 +259,90 @@ def test_a_working_google_drive_tool_connects_drive_and_never_google_calendar(ap
         assert setup_tools.connected(c, "google-drive") and not setup_tools.connected(c, "google-calendar")
     listed = api.get("/api/v2/tool-index", headers={"Authorization": "Bearer ana-test"}).json()["rows"]
     assert [r["name"] for r in listed if r["kind"] == "named"] == ["Google Calendar"]
+
+
+TEAMS = {"id": "teams", "name": "Microsoft Teams", "row": "chat"}
+
+
+def test_a_card_tool_typed_under_other_is_that_tool_once_and_its_card_row_wins(environment):
+    api = environment()
+    machine(api)
+    typed = lambda text: {"id": "", "name": text, "row": "other"}  # noqa: E731
+    record = name(api, [TEAMS, typed("Microsoft Teams"), typed("Linear"), LINEAR, typed("Team Wiki")])
+    assert record["tools"]["named"] == [TEAMS, LINEAR, {"id": "team-wiki", "name": "Team Wiki", "row": "other"}]
+    finish(api)  # one Connect Microsoft Teams: a second would be refused as a duplicate and fail the finish
+    assert [t["title"] for t in connect_tasks(api)] == [
+        "Connect Linear",
+        "Connect Microsoft Teams",
+        "Connect Team Wiki",
+    ]
+    assert setup_tools.TASKS_RULE.format(tool="Linear") in rule_texts(api)
+
+
+def _checked_tool(api, monkeypatch, tool_name, service="", expires_on=None):
+    """An API tool whose check passes, checked once."""
+    monkeypatch.setattr(api_tools, "send_check", lambda url, hdrs, params: api_tools.Reply(200))
+    body = {"base_url": "https://api.example.com", "check_path": "/me", **({"service": service} if service else {})}
+    tid = tool(api, tool_name, **body)["id"]
+    key(api, tid, "acme-synthetic-0011223344")
+    if expires_on:
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE credentials SET expires_on=? WHERE tool_id=?", (expires_on, tid))
+    api.post(f"/api/v2/api-tools/{tid}/check", json={}, headers={"Authorization": "Bearer ana-test"})
+    return tid
+
+
+def _connect(api, picks):
+    made = {}
+    with api.app.state.store.transaction() as c:
+        for pick in picks:
+            made[pick["id"]] = H.task_create(c, "human:ana", "Connect " + pick["name"], "", "human:ana", lint=False)[
+                "id"
+            ]
+    _stored(api, picks, made)
+    return made
+
+
+def _status(api, task_id):
+    with api.app.state.store.read() as c:
+        return H.task(c, task_id)["status"]
+
+
+def test_a_passing_check_ends_connect_even_when_the_key_expires_soon(api, monkeypatch):
+    credentials(api)
+    made = _connect(api, [HUBSPOT])
+    soon = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    _checked_tool(api, monkeypatch, "HubSpot", service="hubspot", expires_on=soon)
+    assert _status(api, made["hubspot"]) == "done"
+
+
+def test_a_multi_word_other_tool_with_no_service_connects_by_its_name(api, monkeypatch):
+    credentials(api)
+    plus = {"id": "shopify-plus", "name": "Shopify Plus", "row": "other"}
+    made = _connect(api, [plus])
+    _checked_tool(api, monkeypatch, "Shopify Plus")
+    assert _status(api, made["shopify-plus"]) == "done"
+
+
+def test_a_google_workspace_calendar_tool_connects_calendar_and_not_drive(api, monkeypatch):
+    credentials(api)
+    made = _connect(api, [CALENDAR, DRIVE])
+    _checked_tool(api, monkeypatch, "Google Workspace Calendar", service="google-workspace")
+    assert (_status(api, made["google-calendar"]), _status(api, made["google-drive"])) == ("done", "open")
+
+
+def test_one_connect_task_refused_does_not_stop_the_others_ending(api, monkeypatch):
+    credentials(api)
+    made = _connect(api, [SLACK, HUBSPOT])
+    real = H.task_done
+
+    def done(c, actor, task_id, *rest, **kw):
+        if task_id == made["slack"]:
+            raise H.Refused("task_side_stage", "In a side stage")
+        return real(c, actor, task_id, *rest, **kw)
+
+    monkeypatch.setattr(setup_tools, "connected", lambda c, pick: True)
+    monkeypatch.setattr(setup_tools.H, "task_done", done)
+    with api.app.state.store.transaction() as c:
+        assert setup_tools.settle(c) == [made["hubspot"]]
+    assert (_status(api, made["slack"]), _status(api, made["hubspot"])) == ("open", "done")
