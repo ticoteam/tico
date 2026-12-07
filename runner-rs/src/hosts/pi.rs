@@ -909,7 +909,7 @@ impl Pool {
     }
 
     async fn keep(&self, thread: String, owner: String, proc: Arc<Proc>, held: Held) {
-        proc.token("");
+        proc.lease.lend("");
         if let Some(relay) = &held.relay {
             relay.pause().await;
         }
@@ -1019,8 +1019,8 @@ struct Proc {
     stdin: mpsc::UnboundedSender<String>,
     stopper: super::Stopper,
     exited: watch::Receiver<bool>,
-    /// Its token file's folder.
-    home: PathBuf,
+    /// Its token file, in a folder of its own that goes with it; a stop gives it STOP_GRACE once the file is blanked.
+    lease: crate::warm::LeaseToken,
     /// The leased turn user it runs as, who alone (with this runner) reads its token file.
     identity: Option<(u32, u32)>,
     /// The running turn's host's events, for the process's stderr.
@@ -1078,20 +1078,6 @@ impl Proc {
         Self::running(&live, turn) && self.send(command)
     }
 
-    fn token(&self, token: &str) {
-        crate::warm::write_token_for(&self.home.join("lease-token"), token, self.identity);
-    }
-
-    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
-    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
-    fn revoke(&self) -> bool {
-        let lease = self.home.join("lease-token");
-        crate::warm::write_token_for(&lease, "", self.identity) || {
-            let _ = std::fs::remove_file(&lease);
-            false
-        }
-    }
-
     /// `command` with an id of its own, and pi's reply to it within `wait`; with `during`, sent only while that turn is
     /// the one running here, checked under the lock a new turn starts under, so it never reaches the turn after it.
     async fn ask_within(
@@ -1140,10 +1126,9 @@ impl Proc {
     /// Blank `lease-token`, then SIGTERM (pi ends the tools it started), SIGKILL after STOP_GRACE (or immediately if
     /// blanking failed).
     async fn stop(&self) {
-        let revoked = self.revoke();
+        let grace = self.lease.revoke();
         if self.alive() {
-            self.stopper
-                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+            self.stopper.terminate(grace);
             let mut exited = self.exited.clone();
             let _ =
                 tokio::time::timeout(STOP_GRACE + Duration::from_secs(1), exited.wait_for(|e| *e))
@@ -1313,10 +1298,10 @@ impl Proc {
 impl Drop for Proc {
     fn drop(&mut self) {
         if !self.live().dead {
-            let _ = self.revoke();
+            self.lease.revoke();
             self.stopper.terminate(Duration::ZERO);
         }
-        let _ = std::fs::remove_dir_all(&self.home);
+        let _ = std::fs::remove_dir_all(self.lease.folder());
     }
 }
 
@@ -1563,7 +1548,7 @@ impl PiHost {
         settings: &Settings,
         env: &Env,
         key: String,
-        home: PathBuf,
+        lease: crate::warm::LeaseToken,
         thinking: &str,
     ) -> std::io::Result<Arc<Proc>> {
         let mut child = self.command(argv, settings, env)?.spawn()?;
@@ -1599,7 +1584,7 @@ impl PiHost {
             stdin: lines,
             stopper,
             exited: dead,
-            home,
+            lease,
             identity: settings.identity,
             sink,
             live: Mutex::new(live),
@@ -1638,7 +1623,7 @@ impl PiHost {
         if let Some(p) = held {
             if p.key == key && p.alive() {
                 self.0.allocation.mark();
-                p.token(&token);
+                p.lease.lend(&token);
                 let up = {
                     let mut inner = self.inner();
                     if inner.up {
@@ -1661,10 +1646,10 @@ impl PiHost {
             return Err("pi host is not running".into());
         }
         let home = self.0.pool.home()?;
-        let file = home.join("lease-token");
-        crate::warm::write_token_for(&file, &token, t.settings.identity);
-        env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
-        let proc = match self.spawn(&argv, &t.settings, &env, key, home.clone(), thinking) {
+        let lease = crate::warm::LeaseToken::new(home.clone(), t.settings.identity, STOP_GRACE);
+        lease.lend(&token);
+        env.insert("HUB_TOKEN".into(), lease.hub_token());
+        let proc = match self.spawn(&argv, &t.settings, &env, key, lease, thinking) {
             Ok(p) => p,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&home);
@@ -1884,9 +1869,7 @@ impl PiHost {
                 // Decided and done under the process's lock, which a next turn takes to start: never its lease.
                 let live = proc.live();
                 if live.run.as_ref().is_some_and(|r| r.turn == turn) {
-                    let revoked = proc.revoke();
-                    proc.stopper
-                        .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+                    proc.stopper.terminate(proc.lease.revoke());
                 }
                 drop(live);
             }
@@ -3430,7 +3413,7 @@ mod tests {
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(false).1,
-            home: leased.clone(),
+            lease: crate::warm::LeaseToken::new(leased.clone(), Some((10100, 10002)), STOP_GRACE),
             identity: Some((10100, 10002)),
             sink: Default::default(),
             live: Mutex::default(),
@@ -3517,7 +3500,7 @@ mod tests {
             stdin: mpsc::unbounded_channel().0,
             stopper,
             exited: watch::channel(false).1,
-            home: home.clone(),
+            lease: crate::warm::LeaseToken::new(home.clone(), None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
             live: Mutex::default(),
@@ -3565,7 +3548,7 @@ mod tests {
             stdin,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
-            home: dir,
+            lease: crate::warm::LeaseToken::new(dir, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
             live: Mutex::new(Live {
@@ -3764,7 +3747,7 @@ while True:
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
-            home,
+            lease: crate::warm::LeaseToken::new(home, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
             live: Mutex::new(Live {

@@ -1040,26 +1040,15 @@ struct Proc {
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
     /// The `lease-token` file it reads HUB_TOKEN from, blanked before terminating.
-    lease: PathBuf,
+    lease: Arc<crate::warm::LeaseToken>,
 }
 
 impl Proc {
-    /// Blank `lease-token` before signalling the process; remove it and return false if blanking failed so the caller
-    /// escalates to immediate SIGKILL.
-    fn revoke(&self) -> bool {
-        crate::warm::write_token_for(&self.lease, "", None) || {
-            let _ = std::fs::remove_file(&self.lease);
-            false
-        }
-    }
-
     /// Unless it has gone: blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if
     /// blanking failed).
     fn terminate(&self) {
         if self.exited.borrow().is_none() {
-            let revoked = self.revoke();
-            self.stopper
-                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+            self.stopper.terminate(self.lease.revoke());
         }
     }
 
@@ -1304,8 +1293,6 @@ struct Agent {
     /// Its `--gemini-dir`, and a plan's home held while it runs.
     home: String,
     _plan: Option<crate::model_subscriptions::KeptHome>,
-    /// The folder of the token file it reads HUB_TOKEN from (crate::warm).
-    tokens: PathBuf,
     /// The scope it was launched in where turns are limited (crate::turn_limits::launch_unit).
     unit: Option<String>,
     /// The conversation it holds open, and that session's config options as they now stand.
@@ -1389,7 +1376,7 @@ impl Session for Agent {
     }
 
     fn lend(&self, token: &str) -> bool {
-        crate::warm::write_token_for(&self.tokens.join("lease-token"), token, None)
+        self.proc.lease.lend(token)
     }
 
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
@@ -1409,7 +1396,7 @@ impl Session for Agent {
     fn kill(&self) -> crate::keeper::Kill {
         let proc = self.proc.clone();
         Arc::new(move || {
-            let _ = proc.revoke();
+            proc.lease.revoke();
             proc.stopper.terminate(Duration::ZERO);
             let exited = proc.exited.clone();
             Box::pin(async move {
@@ -1426,7 +1413,7 @@ impl Session for Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         self.proc.terminate();
-        let _ = std::fs::remove_dir_all(&self.tokens);
+        let _ = std::fs::remove_dir_all(self.proc.lease.folder());
     }
 }
 
@@ -2157,11 +2144,13 @@ impl AntigravityHost {
         let key = key.filter(|_| settings.plan_home.is_none() || plan.is_some());
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = super::bot_env(settings);
-        let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let started = self.command(settings, home, Some(&file)).and_then(|mut c| {
-            c.spawn()
-                .map_err(|e| failed(format!("could not start agy: {e}")))
-        });
+        let lease = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
+        let started = self
+            .command(settings, home, Some(lease.path()))
+            .and_then(|mut c| {
+                c.spawn()
+                    .map_err(|e| failed(format!("could not start agy: {e}")))
+            });
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
@@ -2189,7 +2178,7 @@ impl AntigravityHost {
             proc: Proc {
                 stopper,
                 exited,
-                lease: tokens.join("lease-token"),
+                lease: Arc::new(lease),
             },
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
@@ -2201,7 +2190,6 @@ impl AntigravityHost {
             key,
             home: home.to_string(),
             _plan: plan,
-            tokens,
             unit,
             session: None,
             options: Value::Null,
@@ -2547,7 +2535,7 @@ impl AntigravityHost {
             )),
             Err(why) => return Err(End::Closed(why)),
         }
-        let servers = servers(settings, &init, Some(&c.agent.tokens.join("lease-token")));
+        let servers = servers(settings, &init, Some(c.agent.proc.lease.path()));
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
@@ -3490,10 +3478,10 @@ async fn write(io: &Io, msg: &Value) -> Result<(), Option<String>> {
 
 /// `tokens`' lease-token file holding `token`; when it cannot be written, `tokens` goes and agy does not start, as
 /// it would have no hub credential.
-fn lease_file(tokens: &Path, token: &str) -> Result<PathBuf, HostError> {
-    let file = tokens.join("lease-token");
-    if crate::warm::write_token_for(&file, token, None) {
-        return Ok(file);
+fn lease_file(tokens: &Path, token: &str) -> Result<crate::warm::LeaseToken, HostError> {
+    let lease = crate::warm::LeaseToken::new(tokens.to_path_buf(), None, STOP_GRACE);
+    if lease.lend(token) {
+        return Ok(lease);
     }
     let _ = std::fs::remove_dir_all(tokens);
     Err(failed("could not write Antigravity's lease token"))
@@ -3940,8 +3928,8 @@ for line in sys.stdin:
             "the token folder goes with the failed start"
         );
         std::fs::create_dir_all(&tokens).unwrap();
-        let file = lease_file(&tokens, "hub-token").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hub-token");
+        let lease = lease_file(&tokens, "hub-token").unwrap();
+        assert_eq!(std::fs::read_to_string(lease.path()).unwrap(), "hub-token");
         let _ = std::fs::remove_dir_all(&tokens);
     }
 
@@ -6519,8 +6507,8 @@ for line in sys.stdin:
         let dir =
             std::env::temp_dir().join(format!("agy-revoke-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let lease = dir.join("lease-token");
-        assert!(crate::warm::write_token_for(&lease, "secret-agy-tok", None));
+        let lease = crate::warm::LeaseToken::new(dir.clone(), None, STOP_GRACE);
+        assert!(lease.lend("secret-agy-tok"));
         let script = dir.join("fake-agy");
         let ready = dir.join("ready");
         let at_term = dir.join("at-term");
@@ -6540,7 +6528,7 @@ while True:
     time.sleep(0.1)
 "#,
                 out = at_term.display().to_string(),
-                lease = lease.display().to_string(),
+                lease = lease.path().display().to_string(),
                 ready = ready.display().to_string(),
             ),
         );
@@ -6551,14 +6539,7 @@ while True:
         super::super::new_group(&mut cmd);
         let child = cmd.spawn().unwrap();
         let (stopper, exited_rx) = super::super::own(child);
-        let (done, exited) = watch::channel(None);
-        tokio::spawn(async move {
-            let code = match exited_rx.await {
-                Ok(status) => super::super::return_code(&status),
-                Err(_) => -1,
-            };
-            let _ = done.send(Some(code));
-        });
+        let exited = super::super::exit_code(exited_rx);
         let by = std::time::Instant::now() + Duration::from_secs(5);
         while !ready.exists() {
             assert!(std::time::Instant::now() < by, "fake agy did not start");
@@ -6567,7 +6548,7 @@ while True:
         let proc = Proc {
             stopper,
             exited,
-            lease,
+            lease: Arc::new(lease),
         };
         proc.reap().await;
         assert_eq!(

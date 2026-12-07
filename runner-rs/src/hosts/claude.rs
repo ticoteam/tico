@@ -362,7 +362,7 @@ struct Pipe {
     /// The id of the interrupt request a stop sent: the turn's `result`, or Claude's answer to it, closes stdin.
     interrupting: Option<String>,
     /// The token file the process reads HUB_TOKEN from, when it may be kept.
-    lease: Option<std::path::PathBuf>,
+    lease: Option<Arc<crate::warm::LeaseToken>>,
     /// The turn ended on its wait: Claude was killed so its shells run on, and these are the ones kept.
     kept: Option<Vec<Value>>,
     /// Claude runs under a reaping parent that writes its shells' exit codes here.
@@ -400,13 +400,9 @@ impl Pipe {
     /// Stops the process now: its token revoked first, so nothing it still runs reads it, then its stdin closed and it
     /// signalled; killed with its group at once when the token could not be blanked.
     fn kill(&mut self) {
-        let revoked = self.lease.as_deref().is_none_or(revoke);
+        let grace = self.lease.as_ref().map_or(STOP_TIMEOUT, |l| l.revoke());
         self.close();
-        self.stopper.terminate(if revoked {
-            STOP_TIMEOUT
-        } else {
-            Duration::ZERO
-        });
+        self.stopper.terminate(grace);
     }
 
     /// The turn is over with nothing of it left unread: a process that may be kept takes no more input and stays up
@@ -448,15 +444,6 @@ impl Pipe {
     }
 }
 
-/// Blanks the token file `lease`, or removes it when it cannot be blanked: false then, and what reads it must be killed
-/// now.
-fn revoke(lease: &std::path::Path) -> bool {
-    crate::warm::write_token_for(lease, "", None) || {
-        let _ = std::fs::remove_file(lease);
-        false
-    }
-}
-
 /// Claude's stdin, which each turn's writer shares while the process lasts.
 type Stdin = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 
@@ -486,8 +473,9 @@ struct Live {
     session: Option<String>,
     /// Claude's own count of the session's spend after its last `result` (Pipe::cost).
     cost: Option<Spent>,
-    /// The folder of the token file it reads HUB_TOKEN from (crate::warm), when it may be kept.
-    tokens: Option<std::path::PathBuf>,
+    /// The token file it reads HUB_TOKEN from (crate::warm), when it may be kept; a stop gives it STOP_TIMEOUT once
+    /// the file is blanked.
+    lease: Option<Arc<crate::warm::LeaseToken>>,
     /// The scope it was launched in where turns are limited (crate::turn_limits::launch_unit).
     unit: Option<String>,
     /// A plan login's turn home, held while it runs, and the digest of the sign-in it held when Claude started.
@@ -616,9 +604,7 @@ impl Session for Live {
         if !token.is_empty() {
             self.scrub.add(&[token.to_string()]);
         }
-        self.tokens
-            .as_ref()
-            .is_some_and(|t| crate::warm::write_token_for(&t.join("lease-token"), token, None))
+        self.lease.as_ref().is_some_and(|l| l.lend(token))
     }
 
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
@@ -631,11 +617,7 @@ impl Session for Live {
     /// token file is removed then). Then what its turns left running is stopped.
     fn stop(&self) -> crate::keeper::Stopping<'_> {
         Box::pin(async move {
-            if self
-                .tokens
-                .as_ref()
-                .is_some_and(|t| !revoke(&t.join("lease-token")))
-            {
+            if self.lease.as_ref().is_some_and(|l| l.revoke().is_zero()) {
                 self.stopper.terminate(Duration::ZERO);
             }
             if let Ok(mut stdin) = tokio::time::timeout(CLOSE_WAIT, self.stdin.lock()).await {
@@ -673,9 +655,9 @@ impl Session for Live {
 impl Drop for Live {
     fn drop(&mut self) {
         // Its token goes before it is signalled: what it runs may outlive it.
-        if let Some(tokens) = &self.tokens {
-            self.lend("");
-            let _ = std::fs::remove_dir_all(tokens);
+        if let Some(lease) = &self.lease {
+            lease.revoke();
+            let _ = std::fs::remove_dir_all(lease.folder());
         }
         if !self.spare && self.running() {
             self.stopper.terminate(Duration::ZERO);
@@ -2048,30 +2030,28 @@ impl ClaudeHost {
         let (mut command, reaping) = self.command(thread_id, t, effort, mark)?;
         // The keeper's storage serves only a later turn: without a written token file Claude starts as one that is not
         // kept, with the turn's token in its environment.
-        let tokens = match (&self.0.keeper, &key) {
-            (Some(keeper), Some(_)) => keeper.folder().ok().filter(|dir| {
-                let file = dir.join("lease-token");
-                crate::warm::write_token_for(&file, token.map_or("", String::as_str), None) || {
-                    let _ = std::fs::remove_dir_all(dir);
-                    false
+        let lease = match (&self.0.keeper, &key) {
+            (Some(keeper), Some(_)) => keeper.folder().ok().and_then(|dir| {
+                let lease = crate::warm::LeaseToken::new(dir, None, STOP_TIMEOUT);
+                if lease.lend(token.map_or("", String::as_str)) {
+                    return Some(Arc::new(lease));
                 }
+                let _ = std::fs::remove_dir_all(lease.folder());
+                None
             }),
             _ => None,
         };
-        let key = key.filter(|_| tokens.is_some());
-        if let Some(dir) = tokens.as_ref().filter(|_| token.is_some()) {
-            command.env(
-                "HUB_TOKEN",
-                format!("tico-file:{}", dir.join("lease-token").display()),
-            );
+        let key = key.filter(|_| lease.is_some());
+        if let Some(lease) = lease.as_ref().filter(|_| token.is_some()) {
+            command.env("HUB_TOKEN", lease.hub_token());
         }
         // Resolved before the start, so an update that swaps `claude` meanwhile is seen as one (`Live::replaced`).
         let program = program_of(&self.0.cmd[0], env.get("PATH").map_or("", String::as_str));
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                if let Some(dir) = &tokens {
-                    let _ = std::fs::remove_dir_all(dir);
+                if let Some(lease) = &lease {
+                    let _ = std::fs::remove_dir_all(lease.folder());
                 }
                 return Err(e);
             }
@@ -2111,7 +2091,7 @@ impl ClaudeHost {
             key,
             session: None,
             cost: None,
-            tokens,
+            lease,
             plan,
             signed,
             closed: false,
@@ -2368,8 +2348,8 @@ impl ClaudeHost {
             .get(tid)
             .and_then(|t| t.settings.background_wait);
         let reaping = inner.reaping.take();
-        let keep = live.key.is_some() && live.tokens.is_some();
-        let lease = live.tokens.as_ref().map(|t| t.join("lease-token"));
+        let keep = live.key.is_some() && live.lease.is_some();
+        let lease = live.lease.clone();
         let mut pipe = Pipe {
             lines: tx,
             open: true,
@@ -2652,15 +2632,8 @@ impl ClaudeHost {
                     Ok(code) => code,
                     Err(_) => {
                         stopped_after_eof = true;
-                        let revoked = live
-                            .tokens
-                            .as_ref()
-                            .is_none_or(|t| revoke(&t.join("lease-token")));
-                        live.stopper.terminate(if revoked {
-                            STOP_TIMEOUT
-                        } else {
-                            Duration::ZERO
-                        });
+                        let grace = live.lease.as_ref().map_or(STOP_TIMEOUT, |l| l.revoke());
+                        live.stopper.terminate(grace);
                         live.exit_code().await
                     }
                 }
