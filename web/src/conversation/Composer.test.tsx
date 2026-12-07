@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
 import { useOfflineSlot } from '@/kit/OfflineBar';
 import { Toasts } from '@/kit/Toast';
@@ -37,6 +37,21 @@ function mount(props: Partial<Parameters<typeof Composer>[0]> = {}) {
 beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData<Directory>(directoryQuery.queryKey, { actors, byId: {} });
+});
+
+describe('the box’s words', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.layout;
+  });
+
+  it('says whom it messages on a computer, and just "Message" on a phone, still read out in full', () => {
+    mount();
+    expect(box().placeholder).toBe('Message Tico');
+    cleanup();
+    document.documentElement.dataset.layout = 'cards';
+    mount();
+    expect(box().placeholder).toBe('Message');
+  });
 });
 
 describe('names after @', () => {

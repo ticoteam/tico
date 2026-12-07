@@ -18,11 +18,13 @@
 .msg.is-skeleton{padding-top:calc(var(--s-5) + var(--s-0))}
 .msg.is-skeleton .msg-main{display:grid;gap:calc(var(--s-2) + var(--s-0));padding-top:var(--s-1);justify-items:start}
 .msg.is-skeleton .msg-meta{justify-self:stretch;align-items:center}
-.msg.is-skeleton .sk-16{width:var(--av-xs);height:var(--av-xs);flex:none}
+.msg.is-skeleton .sk-16{width:calc(var(--s-4) + var(--s-0));height:calc(var(--s-4) + var(--s-0));flex:none}
 
 /* A message's face sits in its line of who and when, before the name, so the words start at the chat's own edge: centred
    on the line, a little closer to the name than the time is. A call's face wraps the avatar in a span of its own. */
 .msg .msg-meta>:is(.av,.av-dot,.face){align-self:center;margin-right:calc(-1 * var(--s-0))}
+/* 18px with its initials: a 22 face set down to the line (a 16 has no letters, a blank tile) */
+.msg .msg-meta>.av-22{width:calc(var(--s-4) + var(--s-0));height:calc(var(--s-4) + var(--s-0))}
 .msg .msg-meta>.face{display:inline-flex}
 
 .ask-said{margin-top:var(--s-1h);font-size:var(--t-xs);color:var(--muted)}

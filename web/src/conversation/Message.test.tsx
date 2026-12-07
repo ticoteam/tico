@@ -251,6 +251,19 @@ describe('Who said it, when the message names no one', () => {
     expect(await screen.findByText('Legal Owner')).toBeTruthy();
     expect(screen.queryByText(/01a1d25e/)).toBeNull();
   });
+
+  it('draws the sender’s face in its line with initials, in the colour it has everywhere', async () => {
+    serve();
+    const actors = [{ id: BOT, kind: 'agent', name: 'Finance Owner', hue: 250 }];
+    queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
+    show([msg(1, BOT, 'Cash is healthy')]);
+    await screen.findByText('Cash is healthy');
+    const face = document.querySelector<HTMLElement>('.msg-meta .av');
+    // a 16 has no letters (a blank tile): the line's face is a 22 set small, with them
+    expect(face?.textContent).toBe('FO');
+    expect(face?.classList.contains('is-agent')).toBe(true);
+    expect(face?.style.getPropertyValue('--h')).toBe('250');
+  });
 });
 
 describe('Reply with quote @s157', () => {

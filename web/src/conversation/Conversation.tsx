@@ -335,8 +335,9 @@ installConversationLive();
     cannot load, so that control stays. */
 export function SideHead({ actor, name, session, status, visibility, tainted }: { actor?: string; name: string; session?: Session; status?: ReactNode; visibility?: string; tainted?: boolean }) {
   const { data: me } = useQuery(meQuery);
-  const mateHref = teammateHref(actor, useActor(actor));
-  const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id), name }} size={28} />;
+  const mate = useActor(actor);
+  const mateHref = teammateHref(actor, mate);
+  const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id, undefined, mate?.hue), name }} size={28} />;
   const sub = session ? (
     <SessionLine session={session} />
   ) : visibility ? (

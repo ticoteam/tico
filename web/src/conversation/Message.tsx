@@ -47,8 +47,11 @@ export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSi
   return <Avatar kind="agent" name={who.name} size={size} live={live} decorative={decorative} dot={live ? <Dot size={d} state="rest" /> : <Dot size={d} still />} />;
 }
 
-/** The face in a message's line of who and when, before the name: the words start at the chat's own edge. */
-const META_FACE = 16;
+/** The face in a message's line of who and when, before the name: the words start at the chat's own edge. Drawn at 22,
+    which has initials (a 16 has none: a blank tile), and set a little smaller in its line (conversation.css). */
+const META_FACE = 22;
+/** Tico's own face, the Dot, needs no letters: it stays at 16 in the line. */
+const metaFace = (who: Who): AvatarSize => (who.kind === 'tico' ? 16 : META_FACE);
 
 const hueOf = (s: string) => {
   let h = 0;
@@ -59,16 +62,18 @@ const hueOf = (s: string) => {
 
 /**
  * Who said it. Tico's own sheet speaks as Tico. A name is what the message carries, else `known` (the directory's name
- * for the sender, which a row from the stream or a reply being written needs), else the agent's slug in words.
+ * for the sender, which a row from the stream or a reply being written needs), else the agent's slug in words. `hue`:
+ * the directory's colour for the sender, so their face here is the one they have everywhere; else one from their id.
  */
-export function whoOf(m: Pick<ChatMessage, 'sender_id' | 'sender_name'>, variant: Variant, me: string | undefined, known?: string): Who {
+export function whoOf(m: Pick<ChatMessage, 'sender_id' | 'sender_name'>, variant: Variant, me: string | undefined, known?: string, hue?: number): Who {
   const actor = m.sender_id ?? '';
-  if (actor && actor === me) return { name: 'You', kind: 'person', hue: hueOf(actor) };
+  const h = hue ?? hueOf(actor);
+  if (actor && actor === me) return { name: 'You', kind: 'person', hue: h };
   if (actor.startsWith('bot:') || actor === 'keeper') {
     if (variant === 'tico' || actor === 'keeper') return { name: 'Tico', kind: 'tico', hue: 0 };
-    return { name: m.sender_name || known || agentWords(actor), kind: 'agent', hue: hueOf(actor) };
+    return { name: m.sender_name || known || agentWords(actor), kind: 'agent', hue: h };
   }
-  return { name: m.sender_name || known || 'Person', kind: 'person', hue: hueOf(actor) };
+  return { name: m.sender_name || known || 'Person', kind: 'person', hue: h };
 }
 
 /** Who wrote a person's message for them (refs.via, backend/hubdb.py add_message): none when they wrote it themselves. */
@@ -542,7 +547,8 @@ export function ApprovalLine({ m }: { m: ChatMessage }) {
 export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
-  const known = useActor(m.sender_name ? undefined : m.sender_id)?.name;
+  const sender = useActor(m.sender_id);
+  const known = m.sender_name ? undefined : sender?.name;
   // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
   const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
   const body = m.body ?? '';
@@ -568,7 +574,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     <>
       {pics.viewer}
       {place && <SlackThread place={place} m={m} onClose={() => setReading(false)} />}
-      {full && <Reading text={text} title={whoOf(m, variant, me, known).name} onClose={() => setFull(false)} />}
+      {full && <Reading text={text} title={whoOf(m, variant, me, known, sender?.hue).name} onClose={() => setFull(false)} />}
     </>
   );
   if (m.pending || (me && m.sender_id === me)) {
@@ -619,7 +625,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
       </>
     );
   }
-  const who = whoOf(m, variant, me, known);
+  const who = whoOf(m, variant, me, known, sender?.hue);
   const aid = typeof m.refs?.action === 'string' ? m.refs.action : null;
   return (
     <>
@@ -630,7 +636,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
             {!cont && (
               <div className="msg-meta">
                 {turn && <FlowMark size={8} className="msg-turn" label="Your turn" />}
-                <Face who={who} size={META_FACE} decorative />
+                <Face who={who} size={metaFace(who)} decorative />
                 <b>{who.name}</b>
                 <time dateTime={m.created_at}>{clock(m.created_at)}</time>
                 {inline && <ReplyAt reply={reply} />}
@@ -687,7 +693,8 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
 }
 
 function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
-  const who = whoOf({ sender_id: r.bot }, variant, undefined, useActor(r.bot)?.name);
+  const bot = useActor(r.bot);
+  const who = whoOf({ sender_id: r.bot }, variant, undefined, bot?.name, bot?.hue);
   // now, again each half minute while its minutes count
   const [now, setNow] = useState(() => Date.now());
   const counts = r.doing !== 'wait' && !!r.since && !text;
@@ -709,7 +716,7 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
       <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true">
         <div className="msg-main">
           <div className="msg-meta">
-            <Face who={who} size={META_FACE} live decorative />
+            <Face who={who} size={metaFace(who)} live decorative />
             <b>{who.name}</b>
           </div>
           {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
@@ -781,7 +788,8 @@ function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: Wa
     One line, so the person is never left waiting on nothing. */
 export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
-  const who = whoOf({ sender_id: bot }, variant, undefined, useActor(bot)?.name ?? (name || undefined));
+  const said = useActor(bot);
+  const who = whoOf({ sender_id: bot }, variant, undefined, said?.name ?? (name || undefined), said?.hue);
   const [waiting, setWaiting] = useState(false);
   if (why === 'stuck') {
     if (waiting) return null;
