@@ -511,8 +511,8 @@ def plan_lines(s: Settings, zone: dnsmod.Zone | None, records: list[dnsmod.Recor
             f"       - {s.cloud_size} ({pv.sizes[s.cloud_size]}), Ubuntu 24.04, {s.cloud_location}"
             if s.cloud_size in pv.sizes
             else f"       - {s.cloud_size}, Ubuntu 24.04, {s.cloud_location}",
-            f"       - cloud-init installs Docker, downloads compose.yaml for the pinned release, writes /opt/tico/.env (0600), "
-            f"starts the stack; ufw closes everything but "
+            "       - cloud-init installs Docker, downloads compose.yaml for the pinned release, writes /opt/tico/.env (0600), "
+            "starts the stack; ufw closes everything but "
             + ("80/443 (and SSH when a key is used)" if s.front_door == "caddy" else "SSH (when a key is used)"),
             f"       - {pv.label} firewall {cloudname(s)}: inbound "
             + ("80, 443 (and 22 with an SSH key)" if s.front_door == "caddy" else "none (22 with an SSH key)"),
@@ -1354,7 +1354,7 @@ def _cloud(io: IO, args, s: Settings, deps: Deps, zone, cf, env_text: str, timeo
         deps.sleep(10)
     else:
         io.say(
-            f"The server did not answer in time. Its log is /var/log/tico-setup.log on the server (ssh in, or use the provider's console)."
+            "The server did not answer in time. Its log is /var/log/tico-setup.log on the server (ssh in, or use the provider's console)."
         )
     return None, records
 
@@ -1537,7 +1537,7 @@ def _destroy_hint(io: IO, saved: dict) -> int:
     else:
         cmds = [
             f"doctl compute droplet delete {n} --tag-name {n}   # asks first",
-            f"doctl compute firewall delete <id from: doctl compute firewall list>",
+            "doctl compute firewall delete <id from: doctl compute firewall list>",
             "doctl compute reserved-ip delete <ip from: doctl compute reserved-ip list>",
         ]
     for c in cmds:

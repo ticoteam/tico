@@ -53,8 +53,8 @@ A rename codemod passes its old-to-new map as YAML (`--rename-map PATH`):
     tables:  {old_table: new_table}      # a table renamed
 
 `scripts/cleanup/renames.yaml` is such a map, with more sections (`api_fields`, `api_kept`, `golden_fields`; see
-`renames.py`). To prove a codemod changed only names, run the goldens of the commit before it through its map:
-`python3 scripts/cleanup/check_goldens.py REF` compares them with the goldens in the working tree.
+`renames.py`). To prove a codemod changed only names, run the goldens of the commit before it through its map
+(`renames.apply_fields` and `renames.drop_added`) and compare them with the goldens in the working tree.
 
 `fields` renames the golden side before comparing, so the contract passes only when the renamed code still returns the
 same data under the new key. `columns` and `tables` do the same for the upgrade's before-state. Without a map, the

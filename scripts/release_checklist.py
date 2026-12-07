@@ -46,7 +46,7 @@ BEFORE_ROLLOUT = [
 
 
 def command(*args):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
     if result.returncode:
         # Errors can contain provider responses; don't copy credentials or payloads.
         raise freeze.GuardError(f"{args[0]} {args[1]} failed (exit {result.returncode})")

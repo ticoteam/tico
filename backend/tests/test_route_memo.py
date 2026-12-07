@@ -1,4 +1,4 @@
-"""Apps built in one process share their routes' field validators (backend/route_memo.py), never their handlers,
+"""Apps built in one process share their routes' field validators (backend/tests/route_memo.py), never their handlers,
 state or each other's types."""
 
 import subprocess
@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from backend import deps as D
-from backend import route_memo as RM
+from backend.tests import route_memo as RM
 
 # The versions whose route building route_memo's keys were checked against: what get_dependant, ModelField and
 # compile_path read. An upgrade can make them read more than a key holds.
@@ -218,7 +218,7 @@ def test_only_test_processes_patch_fastapi():
     check = (
         "import backend.app, fastapi.routing as r, fastapi.dependencies.utils as u, starlette.routing as s\n"
         "from fastapi._compat import v2\n"
-        "from backend import route_memo as RM\n"
+        "from backend.tests import route_memo as RM\n"
         "assert r.get_dependant is u.get_dependant is RM._get_dependant\n"
         "assert r.compile_path is s.compile_path is RM._compile_path\n"
         "assert v2.ModelField.__post_init__ is RM._build_adapter\n"

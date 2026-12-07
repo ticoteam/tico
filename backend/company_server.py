@@ -29,6 +29,7 @@ and must have exactly the fields the contract names. Demo and rehearsal servers 
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -531,10 +532,8 @@ def heartbeat_later(store):
     from .credentials import Vault
 
     def run():
-        try:
+        with contextlib.suppress(Exception):  # the next hour tries again
             heartbeat(store, Vault(store))
-        except Exception:
-            pass  # the next hour tries again
 
     thread = threading.Thread(target=run, name="company-heartbeat", daemon=True)
     thread.start()

@@ -18,7 +18,7 @@ never a zero. Nothing in this module writes a goal's colour; that is backend/goa
 
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from . import hubdb as H

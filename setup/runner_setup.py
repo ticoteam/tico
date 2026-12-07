@@ -375,7 +375,7 @@ def run_runner(args, io: IO, deps: Deps) -> int:
             io.say("  minted a one-time join code (valid 15 minutes)")
         elif not code:
             io.say(
-                f"\nGet a one-time code: in Tico open Settings > Computers > Add computer (or set TICO_OWNER_TOKEN and I will mint one)."
+                "\nGet a one-time code: in Tico open Settings > Computers > Add computer (or set TICO_OWNER_TOKEN and I will mint one)."
             )
             code = io.ask("One-time code (hidden)", secret=True) if io.interactive else ""
             if not code:

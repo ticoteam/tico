@@ -1,5 +1,6 @@
 """No ambient owner identity: all requests carry verified human or machine credentials."""
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -573,11 +574,9 @@ class Auth:
                 setup_handoff.place_first(self.settings, self.store)
             except Exception:
                 logging.getLogger("tico.auth").exception("the setup handoff could not be put in place")
-        try:
+        with contextlib.suppress(Exception):  # the first sign-in fetches them instead
             if self.proxy:
                 self.proxy.warm()
-        except Exception:
-            pass  # the first sign-in fetches them instead
         from . import people_mirror
 
         people_mirror.start(self)  # a Tico account sign-in keeps its install's list on the account (no-op otherwise)

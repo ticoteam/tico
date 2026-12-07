@@ -239,7 +239,7 @@ def clean_wake_url(value):
         return None
     try:
         parts = urllib.parse.urlsplit(value)
-        parts.port
+        _ = parts.port  # raises on a bad port
     except ValueError:
         parts = None
     if (

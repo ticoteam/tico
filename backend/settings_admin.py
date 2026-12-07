@@ -278,7 +278,7 @@ class SettingsAdmin:
     def _people(c, ids):
         unique = list(dict.fromkeys(ids))
         rows = [H.human(c, pid) for pid in unique]
-        missing = [pid for pid, row in zip(unique, rows) if not row]
+        missing = [pid for pid, row in zip(unique, rows, strict=True) if not row]
         if missing:
             raise Problem("not_found", "Unknown person: " + ", ".join(missing), 404)
         return unique, rows

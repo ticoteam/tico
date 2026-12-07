@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_gmail_watch.py": {
-    "timing-assert": 1
-  }
-}

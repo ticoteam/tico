@@ -346,10 +346,8 @@ class Blobs:
                 self._visual_copy(digest, size, content_type, settings, small_body, stream)
         except Exception as exc:
             if upload_id:
-                try:
+                with contextlib.suppress(Exception):
                     s3.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
-                except Exception:
-                    pass
             if getattr(exc, "response", {}).get("Error", {}).get("Code") in ("PreconditionFailed", "412"):
                 if not self._matches_s3(digest, size, settings, bucket, sources):
                     raise Problem("blob_integrity", "Stored file failed its integrity check", 503) from exc

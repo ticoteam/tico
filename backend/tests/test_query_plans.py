@@ -21,7 +21,7 @@ from backend.config import Settings
 from backend.credentials import Vault
 from backend.store import EVENT_TIER_SQL, Store
 from backend.tests.helpers.migrations import boot
-from scripts.benchmark_model_keys import seed, seed_agent_payers
+from backend.tests.helpers.model_keys_seed import seed, seed_agent_payers
 
 
 def copy_of(template, path):
@@ -671,7 +671,7 @@ class TestModelKeys:
     """Every runner polls `GET runner-model-credentials` (backend/model_subscriptions.py keys_for) and every claim reads the
     agent's selected payer (model_subscriptions.for_claim). Lookups by computer or agent must seek by key, whatever
     sqlite_stat1 says. The Computers page reads
-    every computer's key in one pass (key_listing). Timings before and after: scripts/benchmark_model_keys.py."""
+    every computer's key in one pass (key_listing)."""
 
     @pytest.mark.parametrize("stats", [None, KEYS_STALE], ids=["analysed", "stale"])
     def test_the_key_poll_seeks_the_computers_key_and_scans_nothing(self, initialized, tmp_path, stats):

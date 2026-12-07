@@ -7,6 +7,7 @@ and domain-wide delegation includes `admin.directory.user.readonly`. Otherwise t
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import time
@@ -116,12 +117,10 @@ def load(settings, email, subject=None):
     fetched = google_photo(email, subject=subject)
     if fetched:
         return store(settings, email, fetched[0], fetched[1])
-    try:
+    with contextlib.suppress(Exception):
         path = _miss_path(settings, email)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    except Exception:
-        pass
     return None
 
 
@@ -161,12 +160,10 @@ def remote_photo(settings, url, fetch=None):
         data, mime = None, None
     if data and str(mime or "").startswith("image/"):
         return store(settings, key, data, mime)
-    try:
+    with contextlib.suppress(Exception):
         path = _miss_path(settings, key)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    except Exception:
-        pass
     return None
 
 

@@ -150,7 +150,7 @@ def diagnostics():
 
     def run(*args):
         try:
-            done = subprocess.run(list(args), capture_output=True, text=True, timeout=15)
+            done = subprocess.run(list(args), capture_output=True, text=True, timeout=15, check=False)
             return done.stdout.strip() if done.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             return ""
@@ -283,7 +283,9 @@ def start_after_healthy(notes, what, name, action, *args):
 def runner_memory_default():
     """The default TICO_RUNNER_MEMORY for this host ("27g"), or "" when the host gets no cap."""
     try:
-        result = subprocess.run(["sh", RUNNER_MEMORY_RULE, MEMINFO], capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            ["sh", RUNNER_MEMORY_RULE, MEMINFO], capture_output=True, text=True, timeout=10, check=False
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     return result.stdout.strip() if result.returncode == 0 else ""

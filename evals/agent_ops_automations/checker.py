@@ -141,7 +141,7 @@ def _path(want, got):
 
 
 def _branches(wants, gots, same):
-    return len(wants or []) == len(gots or []) and all(same(w, g) for w, g in zip(wants or [], gots or []))
+    return len(wants or []) == len(gots or []) and all(same(w, g) for w, g in zip(wants or [], gots or [], strict=True))
 
 
 def _step(want, got):
@@ -183,7 +183,7 @@ def _enabled(steps):
 
 def _steps(wants, gots):
     live = _enabled(gots)
-    return len(wants or []) == len(live) and all(_step(want, got) for want, got in zip(wants or [], live))
+    return len(wants or []) == len(live) and all(_step(want, got) for want, got in zip(wants or [], live, strict=True))
 
 
 def describe(steps):

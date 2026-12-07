@@ -383,7 +383,7 @@ def scrub(exchanges):
             out["format"] = value["format"]
         names = {}
         if isinstance(value.get("properties"), dict):
-            for index, (key, spec) in enumerate(value["properties"].items()):
+            for index, key in enumerate(value["properties"]):
                 names[key] = key if key in ARGUMENTS else f"param_{index + 1}"
             out["properties"] = {names[k]: schema(v, depth + 1) for k, v in value["properties"].items()}
         if isinstance(value.get("required"), list):

@@ -2,6 +2,7 @@
 
 import collections
 import json
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -880,19 +881,44 @@ def test_fifty_mailboxes_take_one_pass_of_four_calls_each_within_the_drain_budge
             MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
     for n in range(50):
         fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
-    # The pass's work is counted: its budget's clock stands still, so the pass hears all 50 whatever the load, and each
-    # mailbox costs the same four calls (its profile, the list, the new message, the list that ends it). Its time on
-    # the real clock is held to one drain budget: a kept timing assert, the drain's own limit, not a guessed wait.
-    monkeypatch.setattr(drains, "_monotonic", lambda: 0.0)
+    # The pass's work is counted, not timed: its budget's clock moves one step on every read, so the pass reads it the
+    # same number of times whatever the load, ends because the mailboxes ran out with budget to spare, and each mailbox
+    # costs the same four calls (its profile, the list, the new message, the list that ends it).
+    step, reads, lock = 0.01, [0], threading.Lock()
+
+    def clock():
+        with lock:
+            reads[0] += 1
+            return reads[0] * step
+
+    monkeypatch.setattr(drains, "_monotonic", clock)
     before, budget = len(fake_gmail.calls), drains.Budget(drains.BUDGET)
-    started = time.monotonic()
     heard_now = gmail_watch.drain(api.app.state.store, budget=budget)
-    assert time.monotonic() - started < drains.BUDGET, "50 mailboxes take one pass within one drain budget"
     assert heard_now == 50
+    assert not budget.spent and reads[0] > 50
     calls = collections.Counter(path.split("/")[4] for path, _, _ in fake_gmail.calls[before:])
     assert calls == {f"inbox{n}@acme.example": 4 for n in range(50)}, calls
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM mailboxes WHERE checked_at IS NULL").fetchone()[0] == 0
+
+
+def test_a_spent_budget_ends_the_pass_before_the_next_mailboxes(api, fake_gmail, monkeypatch):
+    monkeypatch.setattr(google_workspace, "authority", lambda c, mailbox: "workspace")
+    with api.app.state.store.transaction() as c:
+        for n in range(50):
+            MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
+    for n in range(50):
+        fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
+    # The budget runs out as soon as the first mailbox has called Gmail: the mailboxes already taken still read their
+    # first message, and no later group starts, so the rest wait for the next pass.
+    before = len(fake_gmail.calls)
+    monkeypatch.setattr(drains, "_monotonic", lambda: 0.0 if len(fake_gmail.calls) == before else drains.BUDGET)
+    budget = drains.Budget(drains.BUDGET)
+    assert gmail_watch.drain(api.app.state.store, budget=budget) == gmail_watch.WORKERS
+    assert budget.spent
+    with api.app.state.store.read() as c:
+        unchecked = c.execute("SELECT count(*) FROM mailboxes WHERE checked_at IS NULL").fetchone()[0]
+    assert unchecked == 50 - gmail_watch.WORKERS
 
 
 def test_no_google_token_reaches_a_response_log_event_or_sql(watched, caplog, monkeypatch):

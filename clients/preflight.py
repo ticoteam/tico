@@ -76,7 +76,7 @@ def check_repo(r, d):
     if not (d / ".git").exists():
         r.fail("repo: not a git repo")
         return True
-    dirty = subprocess.run(["git", "-C", str(d), "status", "--porcelain"], capture_output=True, text=True)
+    dirty = subprocess.run(["git", "-C", str(d), "status", "--porcelain"], capture_output=True, text=True, check=False)
     if dirty.returncode != 0:
         r.fail(f"repo: git status failed: {dirty.stderr.strip()[:120]}")
     elif dirty.stdout.strip():
@@ -84,7 +84,7 @@ def check_repo(r, d):
         r.warn(f"repo: working tree not clean ({n} changed path{'s' if n != 1 else ''})")
     else:
         r.ok("repo: working tree clean")
-    remotes = subprocess.run(["git", "-C", str(d), "remote"], capture_output=True, text=True)
+    remotes = subprocess.run(["git", "-C", str(d), "remote"], capture_output=True, text=True, check=False)
     if remotes.returncode == 0 and remotes.stdout.split():
         r.ok(f"repo: remote {' '.join(remotes.stdout.split())}")
     else:
@@ -320,7 +320,7 @@ def listed_models(argv):
     The listing is one model a line: `  * acme-2 (default)`, `  - acme-1`.
     """
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if p.returncode != 0:

@@ -88,7 +88,11 @@ def rate_limit_wait():
     """Seconds until GitHub's core API limit resets: at most 15 minutes, and 60 when the reset is unknown or past (a
     secondary limit has no reset time of its own)."""
     reset = subprocess.run(
-        ['gh', 'api', 'rate_limit', '--jq', '.resources.core.reset'], cwd=ROOT, capture_output=True, text=True
+        ['gh', 'api', 'rate_limit', '--jq', '.resources.core.reset'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     ).stdout.strip()
     seconds = int(reset) - int(_now()) if reset.isdigit() else 0
     return min(seconds, 900) if seconds > 0 else 60
@@ -98,7 +102,7 @@ def gh(*args, capture=True, poll=False, failure=EX_NO_RESULT):
     """`gh`. With `poll` (a poll loop's call), a rate-limit failure waits for the reset, then retries. Any other failure
     exits with `failure`."""
     while True:
-        result = subprocess.run(['gh', *args], cwd=ROOT, capture_output=capture, text=True)
+        result = subprocess.run(['gh', *args], cwd=ROOT, capture_output=capture, text=True, check=False)
         if result.returncode == 0:
             return result.stdout
         error = (result.stderr or '').strip()
@@ -393,6 +397,7 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
                     scratch,
                 ],
                 cwd=ROOT,
+                check=False,
             ).returncode
             == 0
         )

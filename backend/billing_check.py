@@ -18,6 +18,7 @@ A clean, fresh check shows nothing, so a mismatch fixed later is gone after the 
 Nothing from HQ's answer is logged, and the key never leaves this module but in the request's header.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -177,10 +178,8 @@ def read_later(store, settings=None):
     """`read_now` on a background thread, for the hourly sweep: a tick never waits on HQ."""
 
     def run():
-        try:
+        with contextlib.suppress(Exception):  # the next hour tries again; the last answer stays
             read_now(store, settings)
-        except Exception:
-            pass  # the next hour tries again; the last answer stays
 
     thread = threading.Thread(target=run, name="billing-check", daemon=True)
     thread.start()

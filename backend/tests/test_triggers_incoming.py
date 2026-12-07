@@ -202,7 +202,7 @@ def test_each_preset_verifies_over_http_and_the_type_is_kept(api):
 
 
 def test_the_gateway_door_skips_the_address_secret_and_the_cap_but_not_the_signature(api, monkeypatch):
-    made = post(api, "triggers", {"name": "Shop"})["trigger"]
+    post(api, "triggers", {"name": "Shop"})
     aid = routine(api)
     key = post(api, "triggers/shop/signing", {})["trigger"]["signing_secret"]
     store, vault, auth = api.app.state.store, api.app.state.vault, api.app.state.auth

@@ -69,6 +69,7 @@ def add_worktree(task, env):
             capture_output=True,
             text=True,
             timeout=120,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return "failed", str(exc)

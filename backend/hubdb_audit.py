@@ -10,6 +10,7 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 moved ones too) through `_H()` when it runs, so a test that patches `H.event` patches every caller.
 """
 
+import contextlib
 import contextvars
 import logging
 from contextlib import contextmanager
@@ -372,10 +373,8 @@ def refuse(
     )
     H.event(conn, actor, "refused", rule, {"detail": recorded, "severity": severity})
     if rule != "quarantined":
-        try:
+        with contextlib.suppress(Exception):  # an escalation must never hide the refusal it came from
             H._escalate(conn, actor, rule, recorded, severity, row["created_at"], context)
-        except Exception:  # an escalation must never hide the refusal it came from
-            pass
     if H.writing_refusal(rule, detail):
         detail += ". Add the title and retry."
     refused = H.Refused(rule, detail, severity, task)

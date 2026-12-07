@@ -90,7 +90,7 @@ def replay(api, agent_ops_machine, scenario):
     assert not score.score(scenario, server, owner, [("person", scenario["prompt"])], before, 0)["done"], scenario["id"]
     person = TOKENS[scenario.get("as", "owner")]
     attempt = turn(api, agent_ops_machine, person=person, text=scenario["prompt"])
-    captured, steps, models = {}, 0, None
+    captured, steps = {}, 0
     rules = {r["when"]: r for r in scenario.get("person", [])}
     for step in scenario["script"]:
         if step.get("person") == "fill_card":

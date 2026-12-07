@@ -148,7 +148,7 @@ def test_a_member_may_not_add_someone_outside_the_company_domain(api, agent_ops)
 
 
 def test_agent_ops_keeps_bot_rights_and_refuses_assistant_messages_and_task_comments(api, agent_ops):
-    stranger = post(
+    post(
         api,
         "bots",
         {

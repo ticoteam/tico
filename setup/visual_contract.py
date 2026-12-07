@@ -123,6 +123,7 @@ def configuration(request):
         zip(
             MANAGED,
             ("https://" + request["hostname"] if request["enabled"] else "", "1" if request["enabled"] else "0", "0"),
+            strict=True,
         )
     )
 

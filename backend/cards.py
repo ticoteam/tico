@@ -320,7 +320,7 @@ def done_per_week(ctx, s):
         "AND done_at>=? GROUP BY substr(done_at,1,10)",
         (*args, starts[0]),
     ):
-        week = monday(datetime.strptime(day, "%Y-%m-%d"))
+        week = monday(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc))
         if week in out:
             out[week] += n
     return {"weeks": [{"week": w, "done": n} for w, n in out.items()]}

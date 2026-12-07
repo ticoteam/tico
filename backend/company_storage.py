@@ -11,6 +11,7 @@ with the keys given, and saves nothing when that fails. A bucket replaced or tur
 read from, with its keys, so its files keep opening.
 """
 
+import contextlib
 import hashlib
 import re
 from dataclasses import dataclass
@@ -188,10 +189,8 @@ def check(settings, bucket, prefix, region, keys):
         if data != CHECK:
             raise Problem("storage_check", "S3 storage returned different bytes than Tico wrote: check the bucket", 422)
     finally:
-        try:
+        with contextlib.suppress(Exception):
             s3.close()
-        except Exception:
-            pass
 
 
 def save(store, vault, who, body):

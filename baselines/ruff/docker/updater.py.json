@@ -1,6 +1,5 @@
 {
   "docker/updater.py": {
-    "BLE001": 3,
-    "PLW1510": 2
+    "BLE001": 3
   }
 }

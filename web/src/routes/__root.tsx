@@ -245,7 +245,7 @@ function App() {
   const panel = usePagePanelOpen();
 
   const at = {
-    path: useLocation({ select: (l) => l.pathname.replace(/^\/next(?=\/|$)/, '') || '/' }),
+    path: useLocation({ select: (l) => l.pathname }),
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open over Market is Listening's page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
@@ -496,7 +496,7 @@ function useRecentHere(trail: readonly TrailPart[], me: string | undefined) {
   const named = trail.slice(1).map((p) => p.label);
   if (open.name) named.push(open.name);
   const text = named.join('\u0000');
-  const dev = /^(?:\/next)?\/_dev(?:\/|$)/.test(path);
+  const dev = /^\/_dev(?:\/|$)/.test(path);
   const faulted = useFaultedPage();
   useEffect(() => {
     if (!who || !settled || dev || !text || (task && !open.name)) return;
@@ -937,7 +937,7 @@ function useNotePlaces() {
   const router = useRouter();
   useEffect(() => {
     const note = (l: { pathname: string; searchStr: string; search: unknown; state: unknown }) =>
-      notePlace(l.pathname.replace(/^\/next(?=\/|$)/, '') || '/', l.searchStr, l.search as Record<string, unknown>, l.state);
+      notePlace(l.pathname, l.searchStr, l.search as Record<string, unknown>, l.state);
     note(router.state.location);
     return router.subscribe('onResolved', (ev) => note(ev.toLocation));
   }, [router]);

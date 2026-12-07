@@ -17,7 +17,7 @@ rows are shown. The database role's own permissions are still the first line of 
 `docs/databases.md` says how to create a read-only one.
 """
 
-import base64
+import contextlib
 import datetime
 import decimal
 import json
@@ -428,10 +428,8 @@ def run_mysql(db, sql, args, max_rows, timeout):
             conn.rollback()
         return columns, rows
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
 def sqlite_path(url):

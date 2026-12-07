@@ -151,7 +151,7 @@ def test_private_protocol_fences_replays_stale_grants_and_lease_loss(service):
     post(service.api, f"computers/{r['runner_id']}/screen", {"mode": "control"})
     opened = service.opened(r)
     with service.websocket(opened["ws_path"]) as browser:
-        with service.websocket(service.runner_path(opened), token=r["token"]) as computer:
+        with service.websocket(service.runner_path(opened), token=r["token"]):
             remote.superseded = True
             with pytest.raises(ConnectionClosed) as closed:
                 browser.recv(timeout=9)

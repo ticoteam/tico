@@ -204,7 +204,7 @@ class _Cleaner(HTMLParser):
         body = body[: -len(end)]
         attrs, rel_link = [], lowered == "link"
         rel = ""
-        for space, key, eq, value in ATTR.findall(body):
+        for _, key, _, value in ATTR.findall(body):
             if key.lower() == "rel" and value:
                 rel = html.unescape(value.strip("\"'")).lower()
         for space, key, eq, value in ATTR.findall(body):
@@ -511,7 +511,7 @@ def check_origin(settings):
     setting, it never stops the server."""
     value = getattr(settings, "visual_origin", "")
     try:
-        urlsplit(value or "").port
+        _ = urlsplit(value or "").port  # raises on a bad port
         visual = origin_of(value)
     except ValueError:
         logging.getLogger("tico.visuals").warning(

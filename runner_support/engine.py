@@ -71,6 +71,7 @@ def build(root, env):
                 capture_output=True,
                 text=True,
                 timeout=BUILD_TIMEOUT_S,
+                check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return f"cargo build failed ({exc})"

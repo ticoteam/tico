@@ -341,7 +341,7 @@ def safe_gateway_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
-        parts.port
+        _ = parts.port  # raises on a bad port
     except ValueError:
         return None
     return url if parts.scheme == "https" and host or parts.scheme == "http" and host in LOOPBACK else None

@@ -31,7 +31,7 @@ import logging
 import re
 import threading
 import time
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urljoin, urlsplit
 
 from fastapi import Request
@@ -97,7 +97,7 @@ def normalize_url(value):
     try:
         parts = urlsplit(text)
         host = parts.hostname or ""
-        parts.port  # "acme.example:abc" raises here
+        _ = parts.port  # "acme.example:abc" raises here
     except ValueError:
         parts, host = None, ""
     if (
@@ -423,7 +423,7 @@ def finish(c, job_id, found):
     made = []
     live = [b for b in S.bets(c) if b["status"] != "retired"]
     known = {b["statement"].strip().lower() for b in live}
-    check_by = (date.today() + timedelta(days=CHECK_DAYS)).isoformat()
+    check_by = (datetime.now().astimezone().date() + timedelta(days=CHECK_DAYS)).isoformat()
     for item in found["bets"]:
         if item["statement"].lower() in known or len(live) + len(made) >= S.LIVE_MAX:
             continue

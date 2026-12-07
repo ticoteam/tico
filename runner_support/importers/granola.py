@@ -9,7 +9,6 @@ secrets/granola.env on this computer. Private notes typed by the note-taker are 
 import hashlib
 import re
 import urllib.parse
-from datetime import timedelta
 
 from .base import Importer, Item, ProviderError, Scope, email_of, https_url, moment, people, text, turns_of
 
@@ -109,7 +108,7 @@ class Granola(Importer):
         moments = [moment(t.get("start_time")) for t in items]
         origin = min((m for m in moments if m), default=started)
         rows = []
-        for t, when in zip(items, moments):
+        for t, when in zip(items, moments, strict=True):
             if not when:
                 continue
             end = moment(t.get("end_time"), when)

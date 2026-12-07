@@ -57,7 +57,8 @@ def wrap(args, kwargs):
 
 def run(args, **kwargs):
     args, kwargs = wrap(args, kwargs)
-    return subprocess.run(args, **kwargs)
+    check = kwargs.pop("check", False)
+    return subprocess.run(args, check=check, **kwargs)
 
 
 def popen(args, **kwargs):

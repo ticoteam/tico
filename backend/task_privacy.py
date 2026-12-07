@@ -492,7 +492,7 @@ def prime_messages(c, messages):
     refs = [H._json(m.get("refs"), {}) or {} for m in messages]
     # The walks read each message's parents by id, and on a long task those are mostly the page's own messages,
     # given here as views: they are read as stored with the rest of their ancestry.
-    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs)))
+    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs, strict=True)))
     # Views and joins may carry extra columns. Only rows fetched from messages seed its stored-row cache.
     stored = H.prime_messages(c, parents | {m.get("id") for m in messages})
     ancestry_rows = [dict(row) for row in H.prime_message_rows(c, stored.values())]
@@ -524,7 +524,7 @@ def prime_messages(c, messages):
         H.message_task_id(
             {**m, "refs": r}, H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None
         )
-        for m, r in zip(messages + ancestry_rows, refs + ancestry)
+        for m, r in zip(messages + ancestry_rows, refs + ancestry, strict=True)
         if isinstance(r, dict)
     }
     _task_rows(c, about - {None, ""})
@@ -1607,7 +1607,7 @@ def status_tasks(c, match, args):
     packed = c.execute(
         f"SELECT json_group_array(json_array({STATUS_TASK_COLUMNS})) FROM ({status_tasks_sql(match)})", args
     ).fetchone()[0]
-    return [dict(zip(names, values)) for values in json.loads(packed)]
+    return [dict(zip(names, values, strict=True)) for values in json.loads(packed)]
 
 
 def status_inputs(c, bots):

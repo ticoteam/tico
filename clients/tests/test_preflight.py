@@ -2,6 +2,8 @@
 
 import contextlib
 import io
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,6 +59,22 @@ class RetiredMailCli(unittest.TestCase):
             r, out, _ = lines(PF.check_stale, d)
         self.assertEqual(r.counts["WARN"], 1)
         self.assertIn("tico email", out[0])
+
+
+class RepoAndModels(unittest.TestCase):
+    def test_check_repo_reports_clean_tree_and_missing_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
+            r, out, ok = lines(PF.check_repo, d)
+        self.assertTrue(ok)
+        self.assertEqual(r.counts["FAIL"], 1)
+        self.assertTrue(any("working tree clean" in line for line in out))
+        self.assertTrue(any("no git remote" in line for line in out))
+
+    def test_listed_models_parses_cli_output(self):
+        out = PF.listed_models([sys.executable, "-c", "print('  * acme-2 (default)\\n  - acme-1')"])
+        self.assertEqual(out, {"acme-2", "acme-1"})
 
 
 if __name__ == "__main__":

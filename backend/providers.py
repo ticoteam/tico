@@ -777,15 +777,15 @@ def _estimate(model, price, input_tokens, cached_tokens, output_tokens, requests
     totals = [int(input_tokens or 0), int(cached_tokens or 0), int(output_tokens or 0)]
     long = LONG_PROMPT.get(str(model or "").strip().lower())
     if not long:
-        return sum(n * rate for n, rate in zip(totals, price)) / 1_000_000, False
+        return sum(n * rate for n, rate in zip(totals, price, strict=False)) / 1_000_000, False
     limit, high = long
     cost, rest = 0.0, totals
     for request in requests or ():
         counts = [int(n or 0) for n in request[:3]]  # a fourth, whose request it was, is not a count
-        cost += sum(n * rate for n, rate in zip(counts, high if counts[0] + counts[1] > limit else price))
-        rest = [r - n for r, n in zip(rest, counts)]
+        cost += sum(n * rate for n, rate in zip(counts, high if counts[0] + counts[1] > limit else price, strict=False))
+        rest = [r - n for r, n in zip(rest, counts, strict=False)]
     rest = [max(r, 0) for r in rest]
-    return (cost + sum(n * rate for n, rate in zip(rest, price))) / 1_000_000, any(rest)
+    return (cost + sum(n * rate for n, rate in zip(rest, price, strict=False))) / 1_000_000, any(rest)
 
 
 def estimate_cost(model, input_tokens, cached_tokens, output_tokens, requests=None):

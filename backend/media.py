@@ -760,7 +760,7 @@ def _chat_uploads(app: FastAPI, store: "Store", blobs: Blobs, files: "Files", c,
     items = [register(c, who, **upload) for upload in uploads]
     for item in items:
         c.execute("INSERT INTO message_assets VALUES(?,?)", (message["id"], item["id"]))
-    for index, (item, upload) in enumerate(zip(items, uploads)):
+    for index, (item, upload) in enumerate(zip(items, uploads, strict=True)):
         cid = message["conversation_id"]
         row, _, _ = files.add_version(
             c,

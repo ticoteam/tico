@@ -419,7 +419,7 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
     (tmp_path / "ci-results/conformance.xml").write_text("<testsuite><testcase/></testsuite>")
     calls = []
 
-    def fake(command, cwd, env=None):
+    def fake(command, cwd, env=None, check=False):
         calls.append((command, cwd, env and env["CARGO_TARGET_DIR"]))
         return SimpleNamespace(returncode=101 if cwd == tmp_path / "relay-rs" else 0)
 

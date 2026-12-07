@@ -27,7 +27,7 @@ def current(path, wanted):
     if not path.is_file() or not os.access(path, os.X_OK):
         return False
     try:
-        result = subprocess.run([str(path), "--build-id"], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([str(path), "--build-id"], capture_output=True, text=True, timeout=10, check=False)
         return result.returncode == 0 and result.stdout.strip() == wanted
     except (OSError, subprocess.SubprocessError):
         return False

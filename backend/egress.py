@@ -92,7 +92,7 @@ def check(url, allow_http=False):
     """The parts of `url` when Tico may send to it, else Blocked. Needs no network."""
     try:
         parts = urlsplit(url)
-        parts.port  # raises on a bad port
+        _ = parts.port  # raises on a bad port
     except ValueError as exc:
         raise Blocked("The address is not a valid URL") from exc
     if parts.scheme not in ("https", "http") or not parts.hostname:

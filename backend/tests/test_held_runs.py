@@ -270,7 +270,7 @@ def test_a_held_run_left_two_hours_without_a_decision_is_on_health_not_in_the_st
 def test_a_saved_choice_waiting_for_a_live_lane_is_not_counted_as_unreviewed(api):
     """A deferred resume/dismiss is already reviewed even while its job remains uncertain (Dev 545 boundary)."""
     machine, message, attempt = interrupted(api)
-    other = rival(api, machine, attempt)
+    rival(api, machine, attempt)
     result = post(
         api,
         f"jobs/{attempt['job_id']}/reconcile",

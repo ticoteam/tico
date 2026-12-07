@@ -331,7 +331,7 @@ def reply_parts(rows):
             parts.append({"kind": "tool", "text": tool_label(payload), "at": at})
     parts = [{**p, "text": p["text"].strip()} for p in parts]
     parts = [p for p in parts if p["text"]]
-    for here, after in zip(parts, parts[1:]):
+    for here, after in zip(parts, parts[1:], strict=False):
         if here["kind"] == "reply" and after["kind"] == "tool":
             here["kind"] = "progress"
     return parts

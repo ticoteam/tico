@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from setup import visual_config as control, visual_contract as wire
+from setup.envfile import parse
 
 ID = "12345678-1234-4234-8234-123456789abc"
 
@@ -70,7 +71,7 @@ class Docker:
         kwargs["on_start"]({"pid": 99999999, "start": "1"})
         service = args[-1]
         self.ids[service] = ("3" if service == "server" else "4") * 64
-        self.running = {k: control.parse((self.root / ".env").read_text()).get(k, "") for k in wire.MANAGED}
+        self.running = {k: parse((self.root / ".env").read_text()).get(k, "") for k in wire.MANAGED}
         if self.fail == service:
             raise TimeoutError()
 

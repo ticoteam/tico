@@ -215,6 +215,7 @@ def seed_database(directory, workspace, values, python=sys.executable):
         capture_output=True,
         text=True,
         env={**os.environ, **values},
+        check=False,
     )
     if result.returncode:
         raise RuntimeError("Seeding the database failed: " + (result.stderr.strip().splitlines() or [""])[-1])

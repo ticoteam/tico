@@ -1,5 +1,6 @@
 """One bounded worker derives media outside upload requests; tools are optional."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -166,6 +167,7 @@ def supervised(args, stdout: int | IO[bytes] = subprocess.PIPE):
                             stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL,
                             timeout=1,
+                            check=False,
                         )
                         if usage.stdout.strip() and int(usage.stdout) > RSS_KIB:
                             raise DecodeError("Media decoding exceeded its memory budget") from exc
@@ -477,10 +479,8 @@ class Metadata:
             pace.idle = pace.failed = False
             if pace.first:
                 pace.first = False
-                try:
+                with contextlib.suppress(Exception):
                     self.cleanup()
-                except Exception:
-                    pass
             if not self.stop.is_set():
                 pace.idle = not self.batch()
 
