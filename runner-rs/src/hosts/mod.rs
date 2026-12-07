@@ -17,7 +17,6 @@ mod hub_paths;
 #[cfg(test)]
 mod isolationtests;
 mod native;
-mod oneshot;
 pub mod pi;
 #[cfg(test)]
 mod replay;
@@ -283,6 +282,38 @@ pub fn compact_at_set(value: &Value) -> Option<i64> {
         _ => None,
     };
     n.filter(|t| *t > 0)
+}
+
+/// Python's `int(value or 0)` for a usage count: a number (a fraction cut off), a string of one with space around it,
+/// or a bool; anything else is 0.
+pub fn int_of(v: &Value) -> i64 {
+    match v {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Value::String(s) => s.trim().parse().unwrap_or(0),
+        Value::Bool(b) => *b as i64,
+        _ => 0,
+    }
+}
+
+/// The environment a turn's harness starts from: the bot's own, else this runner's (env::process_environment).
+pub fn bot_env(settings: &Settings) -> Env {
+    if settings.env.is_empty() {
+        crate::env::process_environment()
+    } else {
+        settings.env.clone()
+    }
+}
+
+/// HOME from this process when `env` has none: the harness keeps its login and sessions under it.
+pub fn fill_home(env: &mut Env) {
+    if env.get("HOME").is_none_or(|h| h.is_empty()) {
+        if let Ok(home) = std::env::var("HOME") {
+            env.insert("HOME".into(), home);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1161,6 +1192,64 @@ pub fn return_code(status: &std::io::Result<std::process::ExitStatus>) -> i32 {
     match status {
         Ok(s) => s.code().unwrap_or_else(|| -s.signal().unwrap_or(1)),
         Err(_) => -1,
+    }
+}
+
+/// The return code `status` (from `own`) gives once the process is reaped, -1 when its owner went first: None until
+/// then.
+pub fn exit_code(
+    status: tokio::sync::oneshot::Receiver<std::io::Result<std::process::ExitStatus>>,
+) -> tokio::sync::watch::Receiver<Option<i32>> {
+    let (done, exited) = tokio::sync::watch::channel(None);
+    tokio::spawn(async move {
+        let code = match status.await {
+            Ok(status) => return_code(&status),
+            Err(_) => -1,
+        };
+        let _ = done.send(Some(code));
+    });
+    exited
+}
+
+/// The return code `exited` (from `exit_code`) gets once the process has gone; None when its watch went first.
+pub async fn exit(mut exited: tokio::sync::watch::Receiver<Option<i32>>) -> Option<i32> {
+    exited.wait_for(Option::is_some).await.ok().and_then(|e| *e)
+}
+
+/// `exit`, waited for up to `wait`: None when the process has not gone by then.
+pub async fn exit_within(
+    exited: tokio::sync::watch::Receiver<Option<i32>>,
+    wait: std::time::Duration,
+) -> Option<i32> {
+    tokio::time::timeout(wait, exit(exited))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Where a harness process's stderr goes: the events of the host holding it, none while it is kept between turns.
+#[derive(Clone, Default)]
+pub struct StderrSink(std::sync::Arc<std::sync::Mutex<Option<Events>>>);
+
+impl StderrSink {
+    /// Going to `tx` from the start.
+    pub fn to(tx: Events) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(tx))))
+    }
+
+    /// From now on to `tx`, or nowhere.
+    pub fn attach(&self, tx: Option<Events>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = tx;
+    }
+
+    /// What run_diagnostics::Stderr sends each event through: to wherever the sink goes when it is said.
+    pub fn sender(&self) -> impl Fn(Value) + Send + 'static {
+        let to = self.0.clone();
+        move |value| {
+            if let Some(tx) = to.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                let _ = tx.send(value);
+            }
+        }
     }
 }
 

@@ -30,8 +30,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::oneshot::{base_env, int_of, Thread, Turn};
-use super::{event, failed, hub_mcp_server_by_name, is_limit, Events, HostError, Settings};
+use super::{event, failed, hub_mcp_server_by_name, int_of, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::util::{log, text_of, truthy};
 
@@ -616,6 +615,40 @@ fn assistant_text(message: &Value) -> String {
     }
 }
 
+/// A thread pi has run or will run: its bot and settings, and whether pi has its session.
+#[derive(Clone)]
+pub struct Thread {
+    pub bot: String,
+    pub settings: Settings,
+    /// The harness has this session (Pi's `session` event; a resumed thread).
+    pub started: bool,
+}
+
+/// What one turn's lines have said so far.
+#[derive(Default)]
+pub struct Turn {
+    pub reply: String,
+    pub error: String,
+    /// The harness said the turn is over (Pi `agent_end`).
+    pub ended: bool,
+    /// The harness confirmed its session (the thread is `started` from now on).
+    pub session: bool,
+    /// The harness compacted the session during this turn (Pi's `compaction_end` with a result).
+    pub compacted: bool,
+    /// The session's size after the turn's newest model request, when the wire says (Host::context_tokens).
+    pub context: Option<i64>,
+    /// Events to emit, as (kind, fields).
+    pub out: Vec<(&'static str, Value)>,
+    /// What the wire keeps between lines of one turn.
+    pub extra: Value,
+}
+
+impl Turn {
+    pub fn emit(&mut self, kind: &'static str, fields: Value) {
+        self.out.push((kind, fields));
+    }
+}
+
 pub struct Pi;
 
 impl Pi {
@@ -652,7 +685,8 @@ impl Pi {
     }
 
     fn env(settings: &Settings) -> Env {
-        let mut env = base_env(settings);
+        let mut env = super::bot_env(settings);
+        super::fill_home(&mut env);
         if is_gateway(settings.model.as_deref()) {
             if let Some(dir) = gateway_agent_dir(settings, &env) {
                 env.insert("PI_CODING_AGENT_DIR".into(), dir.display().to_string());
@@ -875,7 +909,7 @@ impl Pool {
     }
 
     async fn keep(&self, thread: String, owner: String, proc: Arc<Proc>, held: Held) {
-        proc.token("");
+        proc.lease.lend("");
         if let Some(relay) = &held.relay {
             relay.pause().await;
         }
@@ -985,12 +1019,12 @@ struct Proc {
     stdin: mpsc::UnboundedSender<String>,
     stopper: super::Stopper,
     exited: watch::Receiver<bool>,
-    /// Its token file's folder.
-    home: PathBuf,
+    /// Its token file, in a folder of its own that goes with it; a stop gives it STOP_GRACE once the file is blanked.
+    lease: crate::warm::LeaseToken,
     /// The leased turn user it runs as, who alone (with this runner) reads its token file.
     identity: Option<(u32, u32)>,
     /// The running turn's host's events, for the process's stderr.
-    sink: Arc<Mutex<Option<Events>>>,
+    sink: super::StderrSink,
     live: Mutex<Live>,
 }
 
@@ -1044,20 +1078,6 @@ impl Proc {
         Self::running(&live, turn) && self.send(command)
     }
 
-    fn token(&self, token: &str) {
-        crate::warm::write_token_for(&self.home.join("lease-token"), token, self.identity);
-    }
-
-    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
-    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
-    fn revoke(&self) -> bool {
-        let lease = self.home.join("lease-token");
-        crate::warm::write_token_for(&lease, "", self.identity) || {
-            let _ = std::fs::remove_file(&lease);
-            false
-        }
-    }
-
     /// `command` with an id of its own, and pi's reply to it within `wait`; with `during`, sent only while that turn is
     /// the one running here, checked under the lock a new turn starts under, so it never reaches the turn after it.
     async fn ask_within(
@@ -1106,10 +1126,9 @@ impl Proc {
     /// Blank `lease-token`, then SIGTERM (pi ends the tools it started), SIGKILL after STOP_GRACE (or immediately if
     /// blanking failed).
     async fn stop(&self) {
-        let revoked = self.revoke();
+        let grace = self.lease.revoke();
         if self.alive() {
-            self.stopper
-                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+            self.stopper.terminate(grace);
             let mut exited = self.exited.clone();
             let _ =
                 tokio::time::timeout(STOP_GRACE + Duration::from_secs(1), exited.wait_for(|e| *e))
@@ -1269,7 +1288,7 @@ impl Proc {
     fn settle(&self, mut live: std::sync::MutexGuard<'_, Live>) {
         let run = live.run.take();
         drop(live);
-        *self.sink.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.sink.attach(None);
         if let Some(run) = run {
             run.host.clone().finish(run, None);
         }
@@ -1279,10 +1298,10 @@ impl Proc {
 impl Drop for Proc {
     fn drop(&mut self) {
         if !self.live().dead {
-            let _ = self.revoke();
+            self.lease.revoke();
             self.stopper.terminate(Duration::ZERO);
         }
-        let _ = std::fs::remove_dir_all(&self.home);
+        let _ = std::fs::remove_dir_all(self.lease.folder());
     }
 }
 
@@ -1529,23 +1548,14 @@ impl PiHost {
         settings: &Settings,
         env: &Env,
         key: String,
-        home: PathBuf,
+        lease: crate::warm::LeaseToken,
         thinking: &str,
     ) -> std::io::Result<Arc<Proc>> {
         let mut child = self.command(argv, settings, env)?.spawn()?;
         self.0.allocation.mark();
         let unit = crate::turn_limits::launch_unit(env, child.id());
-        let sink: Arc<Mutex<Option<Events>>> = Arc::default();
-        let to = sink.clone();
-        let stderr = crate::run_diagnostics::Stderr::capture_with(
-            &mut child,
-            move |value| {
-                if let Some(tx) = to.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                    let _ = tx.send(value);
-                }
-            },
-            env,
-        );
+        let sink = super::StderrSink::default();
+        let stderr = crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), env);
         log(&format!(
             "pi[{}]: started pid {}",
             self.0.bot,
@@ -1574,7 +1584,7 @@ impl PiHost {
             stdin: lines,
             stopper,
             exited: dead,
-            home,
+            lease,
             identity: settings.identity,
             sink,
             live: Mutex::new(live),
@@ -1613,7 +1623,7 @@ impl PiHost {
         if let Some(p) = held {
             if p.key == key && p.alive() {
                 self.0.allocation.mark();
-                p.token(&token);
+                p.lease.lend(&token);
                 let up = {
                     let mut inner = self.inner();
                     if inner.up {
@@ -1636,10 +1646,10 @@ impl PiHost {
             return Err("pi host is not running".into());
         }
         let home = self.0.pool.home()?;
-        let file = home.join("lease-token");
-        crate::warm::write_token_for(&file, &token, t.settings.identity);
-        env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
-        let proc = match self.spawn(&argv, &t.settings, &env, key, home.clone(), thinking) {
+        let lease = crate::warm::LeaseToken::new(home.clone(), t.settings.identity, STOP_GRACE);
+        lease.lend(&token);
+        env.insert("HUB_TOKEN".into(), lease.hub_token());
+        let proc = match self.spawn(&argv, &t.settings, &env, key, lease, thinking) {
             Ok(p) => p,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&home);
@@ -1727,7 +1737,7 @@ impl PiHost {
             live.thinking = thinking.into();
         }
         let ask = uuid::Uuid::new_v4().to_string();
-        *proc.sink.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.0.tx.clone());
+        proc.sink.attach(Some(self.0.tx.clone()));
         live.queued.clear();
         let state = Turn::default();
         live.run = Some(Run {
@@ -1859,9 +1869,7 @@ impl PiHost {
                 // Decided and done under the process's lock, which a next turn takes to start: never its lease.
                 let live = proc.live();
                 if live.run.as_ref().is_some_and(|r| r.turn == turn) {
-                    let revoked = proc.revoke();
-                    proc.stopper
-                        .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+                    proc.stopper.terminate(proc.lease.revoke());
                 }
                 drop(live);
             }
@@ -2146,10 +2154,26 @@ while True:
 
 #[cfg(test)]
 mod tests {
-    use super::super::oneshot::testing::turn_events;
     use super::testing::{fake, logged};
     use super::*;
     use tokio::sync::mpsc;
+
+    /// One turn's events, without their thread and turn ids, up to the closing `status idle`.
+    async fn turn_events(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        let mut got = vec![];
+        while let Ok(Some(mut ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await
+        {
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            ev.as_object_mut()
+                .unwrap()
+                .retain(|k, _| k != "thread_id" && k != "turn_id");
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        got
+    }
 
     const OWNER: &str = "acme\nchat:c1";
 
@@ -3389,9 +3413,9 @@ mod tests {
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(false).1,
-            home: leased.clone(),
+            lease: crate::warm::LeaseToken::new(leased.clone(), Some((10100, 10002)), STOP_GRACE),
             identity: Some((10100, 10002)),
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -3476,9 +3500,9 @@ mod tests {
             stdin: mpsc::unbounded_channel().0,
             stopper,
             exited: watch::channel(false).1,
-            home: home.clone(),
+            lease: crate::warm::LeaseToken::new(home.clone(), None, STOP_GRACE),
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::default(),
         };
         drop(proc);
@@ -3524,9 +3548,9 @@ mod tests {
             stdin,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
-            home: dir,
+            lease: crate::warm::LeaseToken::new(dir, None, STOP_GRACE),
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -3723,9 +3747,9 @@ while True:
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
-            home,
+            lease: crate::warm::LeaseToken::new(home, None, STOP_GRACE),
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
