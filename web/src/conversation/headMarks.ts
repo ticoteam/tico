@@ -19,11 +19,12 @@ const PAD_PX = 16;
 const MORE_PX = 32;
 
 /** How many marks show for `n` live tasks in a head `width` wide (null: not measured yet): at most HEAD_MARKS, fewer
-    when the head is narrow (room kept for "+N"), at least one. */
-export function marksFor(n: number, width: number | null): number {
+    when the head is narrow (room kept for "+N"), at least one. `pad` is the button's side padding inside that width
+    (none for one whose padding hangs outside it, as an agent's status dots do). */
+export function marksFor(n: number, width: number | null, pad = PAD_PX): number {
   const most = Math.min(n, HEAD_MARKS);
   if (width === null) return most;
-  const room = (w: number) => Math.floor((w - PAD_PX + GAP_PX) / (MARK_PX + GAP_PX));
+  const room = (w: number) => Math.floor((w - pad + GAP_PX) / (MARK_PX + GAP_PX));
   if (n <= HEAD_MARKS && room(width) >= n) return n;
   return Math.max(1, Math.min(most, room(width - MORE_PX)));
 }

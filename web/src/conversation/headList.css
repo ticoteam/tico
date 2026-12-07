@@ -1,7 +1,8 @@
 /* The list a head's marks open over the chat (HeadList.tsx): from under the head; mark, title, face, age a row; a
-   hairline between what waits on you and the work; stale work dimmed; a quiet "N more" foot. */
-.hl-drop{--surface:var(--raised);position:absolute;left:var(--s-2);right:var(--s-2);top:100%;z-index:var(--z-pop);max-height:min(470px,60dvh);overflow:auto;margin:0;padding:var(--s-1h);list-style:none;background:var(--raised);border-radius:var(--r-pane);box-shadow:var(--lift-2)}
-.hl-drop>li.is-after-wait{margin-top:var(--s-1h);padding-top:var(--s-1h);border-top:1px solid var(--line)}
+   hairline between what waits on you and the work; stale work dimmed; a quiet "N more" foot. 420px wide at most, so on
+   a desk it stays over the chat; a phone's takes the head's width. */
+.hl-drop{--surface:var(--raised);position:absolute;left:var(--s-2);top:100%;width:min(420px,calc(100% - 2 * var(--s-2)));z-index:var(--z-pop);max-height:min(470px,60dvh);overflow:auto;margin:0;padding:var(--s-1h);list-style:none;background:var(--raised);border-radius:var(--r-pane);box-shadow:var(--lift-2)}
+.hl-drop>li.is-after-wait{margin-top:var(--s-1h);padding-top:var(--s-1h);border-top:1px solid var(--line-strong)}   /* --line is lost on a raised surface */
 .hl-row{width:100%;min-height:var(--row);display:grid;grid-template-columns:var(--s-2h) minmax(0,1fr) auto var(--s-8);gap:var(--s-2h);align-items:center;padding:0 var(--s-2h);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
 .hl-row:hover{background:var(--hover)}
 .hl-row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
@@ -12,7 +13,8 @@
 .hl-mark{display:block;justify-self:center;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
 .hl-mark.is-work{background:none;box-shadow:inset 0 0 0 1.5px var(--muted)}
 .hl-mark.is-stale{width:6px;height:6px;background:var(--faint)}
-.hl-drop>li.is-stale .hl-line,.hl-drop>li.is-stale .hl-face{opacity:.55}
+/* stale work reads quieter, still legible: its title in the muted ink (not faded), its face as it is */
+.hl-drop>li.is-stale .hl-line{color:var(--muted)}
 /* a row's Snooze and Done (kit/Swipe) take the face and age's place while they show, inside the row's padding */
 .hl-drop .sw{--sw-end:var(--s-1h)}
 .hl-drop .sw:has(:focus-visible) :is(.hl-face,.hl-age){visibility:hidden}

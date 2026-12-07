@@ -23,9 +23,10 @@ b{font-weight:var(--w-strong)}
    size to it, and the list it opens drops from under the head */
 .head-status{flex:1 1 0;min-width:0;display:flex;align-items:center}
 /* while it shows marks, room for all five and a "+N" (headMarks.ts): the title truncates first, and the marks never
-   run under the controls. A teammate's one bar (.mate-status) keeps the name whole: one mark and "+N" at least */
+   run under the controls. A teammate's one bar (.mate-status) too: room for five marks and "+N" (its button's padding
+   hangs outside the slot), so a long name ends in an ellipsis before a mark is cut */
 .head-status:has(.sd),.head-status:has(>.as-box>.as){min-width:calc(var(--s-12) * 2 + var(--s-2))}
-.head-status.mate-status:has(.sd){min-width:var(--s-12)}
+.head-status.mate-status:has(.sd){min-width:calc(var(--s-12) * 2 - var(--s-2))}
 .head-status+.grow{flex:0 0 0}
 /* under a name with its chip line (who sees it), the marks sit on the name's line, not between the two: lifted by the
    head's chip line (20px) and the gap (.head-who, .ab-chip) */

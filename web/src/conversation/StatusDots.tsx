@@ -153,7 +153,8 @@ function Dots({ who }: { who: string }) {
     };
   }, [open]);
 
-  const marks = list.slice(0, marksFor(list.length, width));
+  // the button's padding hangs outside the slot (statusDots.css: its negative margin), so none of it counts
+  const marks = list.slice(0, marksFor(list.length, width, 0));
   const more = list.length - marks.length;
   useFlyUp(box, ready, marks.map((t) => t.key).join(','));
 

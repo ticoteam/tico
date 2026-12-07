@@ -1,0 +1,4 @@
+/* Tico's asks over its box (Chips.tsx; drawn by shell/Menu.css): on a phone they stay on one row and scroll sideways
+   when they do not fit, never one a line. */
+:root[data-layout="cards"] .qchips{flex-wrap:nowrap;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+:root[data-layout="cards"] .qchips>.qchip{flex:none;white-space:nowrap}

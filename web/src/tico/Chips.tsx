@@ -6,6 +6,7 @@ import { liveQuery, timelineQuery } from '@/conversation';
 import { inboxCountQuery } from '@/features/inbox/routing';
 import { Icon, type IconName } from '@/kit/Icon';
 import { askReplay, hereKey, nowShown, subscribe } from './intros';
+import './chips.css';
 
 /* What to ask Tico, over its box (plan/threads-team.html "Catch up", widened): at most a few plain asks that follow
    the open page. A press sends the words through tico.ask, which carries the page as `refs.page`. The row hides while
