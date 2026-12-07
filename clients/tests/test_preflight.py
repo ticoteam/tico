@@ -2,9 +2,12 @@
 
 import contextlib
 import io
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from clients import preflight as PF
 
@@ -57,6 +60,29 @@ class RetiredMailCli(unittest.TestCase):
             r, out, _ = lines(PF.check_stale, d)
         self.assertEqual(r.counts["WARN"], 1)
         self.assertIn("tico email", out[0])
+
+
+class RepoAndModels(unittest.TestCase):
+    def test_check_repo_reports_clean_tree_and_missing_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".git").mkdir()
+            calls = []
+
+            def fake_run(argv, **kw):
+                calls.append((argv, kw.get("check")))
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            with mock.patch.object(PF.subprocess, "run", side_effect=fake_run):
+                r, out, ok = lines(PF.check_repo, d)
+        self.assertTrue(ok)
+        self.assertEqual([c[1] for c in calls], [False, False])
+        self.assertEqual(r.counts["FAIL"], 1)
+        self.assertTrue(any("no git remote" in line for line in out))
+
+    def test_listed_models_parses_cli_output(self):
+        out = PF.listed_models([sys.executable, "-c", "print('  * acme-2 (default)\\n  - acme-1')"])
+        self.assertEqual(out, {"acme-2", "acme-1"})
 
 
 if __name__ == "__main__":

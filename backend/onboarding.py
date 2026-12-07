@@ -268,7 +268,7 @@ def _load_yaml(text):
     """A card's YAML with the safe loader: libyaml's when the wheel has it, ten times faster on a card."""
     if hasattr(yaml, "CSafeLoader"):
         return yaml.load(text, Loader=yaml.CSafeLoader)
-    return yaml.safe_load(text)
+    return yaml.safe_load(text)  # pragma: no cover - fallback when PyYAML is built without libyaml
 
 
 def read_cards(settings):
