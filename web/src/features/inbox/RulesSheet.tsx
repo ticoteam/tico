@@ -4,6 +4,8 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { toast } from '@/kit/Toast';
 import type { InboxRules } from '@/api/schema';
+
+type SheetRules = Pick<InboxRules, 'rules' | 'previous_rules' | 'can_revert'>;
 import { saveRules } from './queries';
 
 /** What hiding does not reach: pull hiding changes this list alone. */
@@ -76,7 +78,8 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
   // loading (0) or read before the save, and a Refresh sent before the save that lands after it never replace the save;
   // a read started after it does, even when its text matches the older one (another session put those rules back), and
   // nothing older brings the save back after that.
-  const [newest, setNewest] = useState<{ answer: InboxRules; order: number } | null>(null);
+  // Only the parts a read gives: the save's answer also says why nothing is hidden, which the sheet does not show.
+  const [newest, setNewest] = useState<{ answer: SheetRules; order: number } | null>(null);
   const fromRead = readSeq > (newest?.order ?? 0) ? { answer: { rules: read, previous_rules: readPrevious, can_revert: readCanRevert }, order: readSeq } : null;
   if (fromRead) setNewest(fromRead);
   const known = fromRead ?? newest;
