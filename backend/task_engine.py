@@ -2570,6 +2570,7 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
         ids,
     )
     conn.execute(f"DELETE FROM answers WHERE visit_id IN ({every})", ids)
+    conn.execute(f"DELETE FROM requirement_pages WHERE visit_id IN ({every})", ids)  # the pages pinned on its visits
     conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({every})", ids)
     conn.execute(f"DELETE FROM snoozes WHERE task_id IN ({marks})", ids)
     conn.execute(f"UPDATE task_wait_spans SET closed_at=? WHERE closed_at IS NULL AND task_id IN ({marks})", (ts, *ids))

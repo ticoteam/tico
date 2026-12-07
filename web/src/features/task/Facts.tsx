@@ -183,22 +183,10 @@ export function SizeFact({ t }: { t: TaskData }) {
   );
 }
 
-/** Assignee, Goal, Roadmap, People, Visible to: after Tags. */
+/** Goal, Roadmap, People, Visible to: after Tags (the assignee stands by the owner, in Details' Now). */
 export function MoreFacts({ t }: { t: TaskFacts }) {
   return (
     <>
-      <Kv k="Assignee">
-        {t.assignee_id ? (
-          <>
-            <Face id={t.assignee_id} />
-            <span>
-              <NameOf id={t.assignee_id} />
-            </span>
-          </>
-        ) : (
-          none
-        )}
-      </Kv>
       {t.goal_id && <GoalFact goal={t.goal_id} />}
       <RoadmapFact t={t} />
       <PeopleFact t={t} />

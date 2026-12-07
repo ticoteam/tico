@@ -1221,6 +1221,13 @@ def readers(auth):
             value["email_send"] = sent
         if who is not None and visible_sql != "1":
             value["from_person"] = views.person_origin(c, row, visible_sql, who.actor)
+        # The Assistant thread it was made from, to the person whose own chat that is and nobody else (sql.HIDDEN).
+        if who is not None and (origin := row.get("origin_thread_id")):
+            room = c.execute(
+                "SELECT id, subject FROM conversations WHERE id=? AND owner_id=?", (origin, who.actor)
+            ).fetchone()
+            if room:
+                value["origin_thread"] = {"id": room["id"], "title": room["subject"] or ""}
         from . import task_reads
 
         value["cover"] = task_reads.covers(c, [row["id"]]).get(row["id"])

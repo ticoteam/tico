@@ -699,3 +699,38 @@ def test_snapshot_keys_follow_every_wave_in_order(monkeypatch):
     assert list(renames.current_rows({"old_reminders": [{"id": 1}]})) == ["task_reminders"]
     # a row with both an old and a new name keeps both, for the restore to refuse rather than guess
     assert renames.current_row("tasks", {"owner": "a", "owner_id": "b"}) == {"owner": "a", "owner_id": "b"}
+
+
+def test_a_task_with_a_page_pinned_on_its_visit_deletes_and_comes_back(api):
+    # A QA report pinned on the stage's visit (requirement_pages) once made the delete fail its foreign key.
+    store = api.app.state.store
+    task = post(api, "tasks", {"owner": "ben", "title": "Upgrade the grader", "body": "x"})
+    with store.transaction() as c:
+        visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (task["id"],)).fetchone()[0]
+        rid = H.new_id()
+        c.execute(
+            "INSERT INTO requirements(id, visit_id, kind, created_at) VALUES (?,?,'page',?)", (rid, visit, H.now())
+        )
+        c.execute(
+            "INSERT INTO requirement_pages(id, visit_id, requirement_id, file_id, version, attached_by_id, created_at) "
+            "VALUES (?,?,?,?,1,?,?)",
+            (H.new_id(), visit, rid, "f-qa-report", "bot:qa", H.now()),
+        )
+    assert post(api, f"tasks/{task['id']}/delete", {}) == {"deleted": task["id"]}
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM requirement_pages WHERE visit_id=?", (visit,)).fetchone()[0] == 0
+    post(api, f"tasks/{task['id']}/restore", {})
+    get(api, "tasks/" + task["id"])
+
+
+def test_every_table_that_points_at_a_visit_is_cleared_when_its_task_is_deleted(api):
+    # A new table with a key to visits(id) must be cleared in task_engine.on_delete, or deleting a task fails.
+    import inspect
+
+    from backend import task_engine as E
+
+    body = inspect.getsource(E.on_delete)
+    with api.app.state.store.read() as c:
+        tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        pointing = {t for t in tables for fk in c.execute(f"PRAGMA foreign_key_list('{t}')") if fk[2] == "visits"}
+    assert {t for t in pointing if f"FROM {t} " not in body and f"UPDATE {t} " not in body} == set()

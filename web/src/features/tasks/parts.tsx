@@ -19,6 +19,19 @@ export function Face({ actor, size = 22, live }: { actor: string | null | undefi
   return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? working} size={size} />;
 }
 
+/** Who a task's card shows: its owner (often the stage's agent), and beside it the person it is assigned to when that is
+    someone else, so a ticket the QA Owner holds for you still shows your face. */
+export function Faces({ t, live }: { t: Pick<TaskItem, 'owner_id' | 'assignee_id'>; live?: boolean }) {
+  const person = t.assignee_id?.startsWith('human:') && t.assignee_id !== t.owner_id ? t.assignee_id : null;
+  if (!person) return <Face actor={t.owner_id} live={live} />;
+  return (
+    <span className="card-faces">
+      <Face actor={t.owner_id} live={live} />
+      <Face actor={person} live={false} />
+    </span>
+  );
+}
+
 /** An agent is on the task now (starting or working): the ring on its owner's face says so. Queued shows nothing. */
 export const workingOn = (t: Pick<TaskItem, 'status_line'>) => t.status_line === 'working' || t.status_line === 'starting';
 

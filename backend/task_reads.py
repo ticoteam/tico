@@ -307,9 +307,12 @@ def _could_read(c, visible_sql, tid, ref):
         readers = None
     return (
         c.execute(
+            # every column the rule reads: an Owner's or Admin's chain read also checks the assignee and the live
+            # meeting the task came from (visibility/readable.py task_chain_sql), which no snapshot moves
             f"SELECT 1 FROM (SELECT ? AS id, ? AS owner_id, ? AS requester_id, ? AS private, ? AS readers, "
-            f"? AS pipeline_id) tasks WHERE {visible_sql}",
-            (tid, owner, requester, private, readers, pipeline_id),
+            f"? AS pipeline_id, ? AS assignee_id, (SELECT live_meeting_id FROM tasks WHERE id=?) AS live_meeting_id) "
+            f"tasks WHERE {visible_sql}",
+            (tid, owner, requester, private, readers, pipeline_id, assignee, tid),
         ).fetchone()
         is not None
     )

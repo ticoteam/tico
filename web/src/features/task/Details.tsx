@@ -17,6 +17,7 @@ import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
 import { meQuery, useActorIdentity } from '@/data';
+import { OPEN_THREAD_KEY, writePref } from '@/prefs';
 import { LinkSync, SyncBanners } from '@/features/sync/exports';
 import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
@@ -430,6 +431,26 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
               <Person id={t.requester_id} />
             )}
           </Kv>
+          {/* the person in charge: the owner is often the stage's agent (QA Owner), the assignee the human it serves */}
+          {t.assignee_id && t.assignee_id !== t.owner_id && (
+            <Kv k="Assignee" target={`task-assignee:${t.id}`}>
+              {t.assignee_id === me ? (
+                <span className="dt-person">
+                  <Face id={me} decorative />
+                  You
+                </span>
+              ) : (
+                <Person id={t.assignee_id} />
+              )}
+            </Kv>
+          )}
+          {t.origin_thread && (
+            <Kv k="From" target={`task-origin:${t.id}`}>
+              <button type="button" className="dt-act" onClick={() => writePref(OPEN_THREAD_KEY, t.origin_thread!.id)}>
+                {t.origin_thread.title || 'Your Assistant chat'}
+              </button>
+            </Kv>
+          )}
           {stage && (
             <Kv k="Stage">
               <StageButton t={t} target={!cards} />

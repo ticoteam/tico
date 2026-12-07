@@ -1108,3 +1108,16 @@ def test_messages_primed_once_a_snapshot_are_not_walked_again_until_a_write(api,
         task_privacy.prime_messages(c, rows)
         assert len(walks) == 2
     assert shown == {first["id"]} and hers == set(ids)
+
+
+def test_a_snapshot_answers_a_rule_that_reads_the_assignee_and_the_live_meeting(api):
+    """An Owner's or Admin's chain read (visibility/readable.py task_chain_sql) checks the task's assignee and the live
+    meeting it came from: the stand-in row `_could_read` judges a snapshot with carries both, not just six columns."""
+    from backend import task_reads
+
+    shared = task(api, requester="human:ben", owner="human:cara")
+    ref = json.dumps(["human:cara", "human:ben", 1, None, None, "open", "human:ben"])
+    rule = "(tasks.live_meeting_id IS NULL AND assignee_id='human:ben')"
+    with api.app.state.store.read() as c:
+        assert task_reads._could_read(c, rule, shared["id"], ref)
+        assert not task_reads._could_read(c, rule.replace("human:ben", "human:ana"), shared["id"], ref)
