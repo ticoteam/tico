@@ -74,7 +74,9 @@ export function BoardFit({ shape }: { shape: string }) {
   // them, or the arrows would come and go with each fit
   const base = useRef<{ left: number; right: number } | null>(null);
   // the last plan: what it was planned for (the board's width, the columns and their folds) and the columns it shows
-  const plan = useRef<{ key: string; from: number; end: number } | null>(null);
+  // `width` is the board's own width when planned (an arrow's gutter narrows it); `byHand` once a scroll by hand has
+  // moved the board off the plan, until the next plan
+  const plan = useRef<{ key: string; width: number; from: number; end: number; byHand: boolean } | null>(null);
   // a scroll in flight (by hand or the fit's own), and a plan that waits for it to settle
   const moving = useRef(false);
   const stale = useRef(false);
@@ -107,15 +109,18 @@ export function BoardFit({ shape }: { shape: string }) {
       taken.current = step;
       const key = `${Math.round(plain)}|${cols.map((c) => `${stageOf(c)}${isOpen(c) ? '' : '-'}`).join()}`;
       const last = plan.current;
-      if (!press && last && placed.current && (last.key === key || moving.current)) {
+      const moved = !!placed.current && Math.abs(scrolled - placed.current.x) > 1;
+      // An arrow coming or going changes the board's width by its gutter. A board the plan placed is planned again for
+      // it (whole columns to the new edge); one a hand placed is left as it is.
+      const same = !!last && last.key === key && (last.byHand || moved || last.width === board.clientWidth);
+      if (!press && last && placed.current && (same || moving.current)) {
         // nothing to plan again, or not now: count the edges where the board stands and leave the layout alone
-        stale.current = last.key !== key;
-        const moved = Math.abs(scrolled - placed.current.x) > 1;
+        stale.current = !same;
         const at = moved ? leftmost(cols, scrolled) : Math.min(last.from, Math.max(0, cols.length - 1));
         const cut = moved ? firstPast(cols, scrolled + board.clientWidth) : Math.min(last.end, cols.length);
         if (moved && cols[at]) {
           placed.current = { stage: stageOf(cols[at]), offset: scrolled - leftOf(cols, at), x: scrolled };
-          plan.current = { key: last.key, from: at, end: cut };
+          plan.current = { ...last, from: at, end: cut, byHand: true };
         }
         const counted: Edges | null = wrap.classList.contains('has-more') ? { wrap, prev: edge(cols.slice(0, at)), next: edge(cols.slice(cut)) } : null;
         return setEdges((was) => (was && counted && was.wrap === counted.wrap && sameEdge(was.prev, counted.prev) && sameEdge(was.next, counted.next) ? was : counted));
@@ -130,7 +135,9 @@ export function BoardFit({ shape }: { shape: string }) {
         const was = placed.current;
         const kept = was && Math.abs(scrolled - was.x) <= 1 ? cols.findIndex((c) => stageOf(c) === was.stage) : -1;
         const here = kept >= 0 ? kept : leftmost(cols, scrolled);
-        if (press?.to === 'next') from = Math.min(pageEnd(cols, here, avail), cols.length - 1);
+        // after a scroll by hand the page on screen is not a planned one: Next starts at the first column cut off
+        const cutAt = last?.byHand || moved ? Math.max(here + 1, firstPast(cols, scrolled + board.clientWidth)) : pageEnd(cols, here, avail);
+        if (press?.to === 'next') from = Math.min(cutAt, cols.length - 1);
         else if (press) from = Math.max(0, here - Math.max(1, pageEnd(cols, here, avail) - here));
         else if (was) {
           from = here;
@@ -151,7 +158,7 @@ export function BoardFit({ shape }: { shape: string }) {
       const x = at ? leftOf(cols, from) + offset : 0;
       if (Math.abs(board.scrollLeft - x) > 1) board.scrollLeft = x;
       placed.current = at ? { stage: stageOf(at), offset, x: board.scrollLeft } : null;
-      plan.current = at ? { key, from, end } : null;
+      plan.current = at ? { key, width: board.clientWidth, from, end, byHand: false } : null;
       const next: Edges | null = more ? { wrap, prev: edge(cols.slice(0, from)), next: edge(cols.slice(end)) } : null;
       setEdges((was) => (was && next && was.wrap === next.wrap && sameEdge(was.prev, next.prev) && sameEdge(was.next, next.next) ? was : next));
     };
