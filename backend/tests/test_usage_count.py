@@ -211,3 +211,11 @@ def test_the_owner_alone_sees_and_changes_it_and_can_reset_the_id(environment):
         before = c.payload(read, "0.2.13")["install_id"]
     after = api.post("/api/v2/system/usage-count/reset", headers=signed_in()).json()["install_id"]
     assert after != before and len(after) == 36
+    assert api.get("/api/v2/system/suggestions", headers=person).status_code == 403
+    assert api.get("/api/v2/system/suggestions", headers=signed_in()).status_code == 200
+    saved = api.put(
+        "/api/v2/system/suggestions",
+        json={"share_stats_for_suggestions": False},
+        headers=signed_in(),
+    )
+    assert saved.status_code == 200 and saved.json()["share_stats_for_suggestions"] is False
