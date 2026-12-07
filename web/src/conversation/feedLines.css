@@ -18,3 +18,13 @@
 .feed-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
 .feed-line{flex:1 1 auto;min-width:0}
 .feed-fix{flex:none;text-decoration:none}
+/* Tico's routine report: the line in ink, the rest after its ": " faint (quiet.ts) */
+.did.is-report{color:var(--ink-2)}
+.did-detail{margin-left:var(--s-2);color:var(--faint)}
+/* a past day of updates alone, folded: the chevron, the day, its count faint; it opens in place */
+.quiet-day{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;margin:var(--s-1) 0;padding:0;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
+.quiet-day:hover{color:var(--ink-2)}
+.quiet-day:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.quiet-day .feed-chev{color:var(--faint)}
+.quiet-day[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}
+.quiet-n{color:var(--faint)}
