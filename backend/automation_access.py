@@ -303,7 +303,7 @@ def _checked(
     try:
         flow = AU.F.check(flow)
     except AU.F.Invalid as exc:
-        raise AU.Problem("invalid", str(exc), 422)
+        raise AU.Problem("invalid", str(exc), 422) from exc
     flow = AU._bot_ids(c, flow)
     AU._chooser_fits(flow)
     if end := flow.get("ends_at"):
@@ -523,7 +523,7 @@ def _checked_run_models(flow: Any, kept: Any = frozenset()):
         try:
             AU.task_models.choice_of(step["model"], step.get("effort"), step.get("harness"))
         except AU.Problem as exc:
-            raise AU.Problem("invalid", f"{where}: {exc.detail}", 422)
+            raise AU.Problem("invalid", f"{where}: {exc.detail}", 422) from exc
 
 
 def _finds(steps: Any):

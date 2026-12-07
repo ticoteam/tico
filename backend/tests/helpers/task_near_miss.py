@@ -1,5 +1,5 @@
 """The task-id resolver as it was before its near-miss search was prefiltered in SQL (backend/auth.py near_task_sql),
-kept as the oracle for test_task_near_miss.py and bench/perf-task-near-miss.py, and the fictional tasks both seed."""
+kept as the oracle for test_task_near_miss.py, and the fictional tasks it seeds."""
 
 import re
 import uuid

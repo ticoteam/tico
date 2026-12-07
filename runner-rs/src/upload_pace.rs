@@ -150,7 +150,7 @@ pub const ADAPTIVE: Bounds = Bounds {
 };
 
 /// The runner before adaptive pacing: the first event at once, then at most one upload per fixed 50 ms, whatever
-/// the event or the load. Kept for tests and the bench (bench/perf-event-uploads.py) as the baseline.
+/// the event or the load. Kept for tests and the bench (`upload_bench`) as the baseline.
 #[cfg(test)]
 pub const FIXED: Bounds = Bounds {
     min_window: Duration::from_millis(50),

@@ -892,15 +892,15 @@ def judge(client, args):
                 raise APIError("usage", f"{qid} is a dynamic choice: complete it with --option {qid}=<file>")
         state = json.loads(sys.stdin.read() if args.state_file == "-" else Path(args.state_file).read_text())
     except J.JudgeError as exc:
-        raise APIError(exc.code, exc.detail)
+        raise APIError(exc.code, exc.detail) from exc
     except OSError as exc:
-        raise APIError("usage", f"cannot read {exc.filename}: {exc.strerror}")
+        raise APIError("usage", f"cannot read {exc.filename}: {exc.strerror}") from exc
     except ValueError as exc:
-        raise APIError("usage", f"not JSON: {exc}")
+        raise APIError("usage", f"not JSON: {exc}") from exc
     try:
         return J.through_hub(client)(state, questions, args.label or label)
     except J.JudgeError as exc:
-        raise APIError(exc.code, exc.detail, exc.status, exc.retryable)
+        raise APIError(exc.code, exc.detail, exc.status, exc.retryable) from exc
 
 
 def sql_params(pairs):

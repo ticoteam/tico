@@ -1,4 +1,4 @@
-"""Shared by test_step_briefs.py and bench/perf-status-line.py: a synthetic run's events in a bare SQLite file, and the
+"""For test_step_briefs.py: a synthetic run's events in a bare SQLite file, and the
 status line as it was made before step briefs (backend/step_briefs.py)."""
 
 import json

@@ -88,23 +88,13 @@ has a strict check with no baseline, `python3 scripts/check_node_types.py`: each
 `tsconfig.node.json`, and every such TypeScript file must be in one. The web app (`web/`) and the desktop app
 (`desktop/`) check their own TypeScript with `npm run typecheck`.
 
-## Profiling API test setup
+## API test setup
 
 Each API test creates a fresh app, store, authentication state, registry and database. The database is a copy of a
 worker-local schema snapshot (`--api-database-snapshots`, on by default in `pytest.ini`), restored with SQLite's
 backup API before normal lifespan initialization: on a whole suite that halves the time of a migration per test.
 `--fresh-api-databases` forces empty database paths, and direct Store/migration fixtures always initialize from
 empty paths.
-
-Compare the same tests and dependencies with alternating fresh/snapshot runs:
-
-```bash
-python scripts/benchmark_test_setup.py --output /tmp/tico-setup-benchmark --workers 2 4 6 auto --rounds 3
-```
-
-Use a new output directory each time. The JSON and logs preserve every result, worker count,
-dependency hash, command and system load. A targeted worker-count result does not establish the
-best count for the whole suite; keep explicit `-n N` for a measured selection.
 
 ## Updating dependency locks
 

@@ -473,7 +473,7 @@ def check_wakes(flow, c=None, saved=None, aid=None):
     try:
         rows = wake_rules_of(aid or "check", flow)
     except ValueError as exc:
-        raise Problem("invalid", f"A What wakes automation holds wake rules: {exc}", 422)
+        raise Problem("invalid", f"A What wakes automation holds wake rules: {exc}", 422) from exc
     if c is None:
         return
     kept, had = set(), set()

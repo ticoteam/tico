@@ -66,6 +66,22 @@ class Contract(unittest.TestCase):
         J.validate({"subject": "hi"}, QUESTIONS, label="mail-triage@1")
 
 
+class Paid(unittest.TestCase):
+    def test_an_unusable_answer_is_still_paid_for_and_raised_as_itself(self):
+        """An answer that came back but fails its shape keeps what it cost on the error, raised without a cause loop."""
+        reply = json.dumps({"model": "m-1", "answers": {}, "usage": {"input_tokens": 3}}).encode()
+        opener = lambda request, timeout: Response(reply)
+        for engine in (
+            J.direct("key", opener=opener, retries=0),
+            J.gateway("key", "https://gateway.acme.example/v1/decide", opener=opener),
+        ):
+            with self.assertRaises(J.JudgeError) as caught:
+                engine({"subject": "hi"}, QUESTIONS)
+            self.assertEqual(caught.exception.code, "shape")
+            self.assertEqual(len(caught.exception.paid), 1)
+            self.assertIsNot(caught.exception.__cause__, caught.exception)
+
+
 class Sets(unittest.TestCase):
     def test_registry_overrides_are_validated_and_explicit_roots_stay_authoritative(self):
         import tempfile

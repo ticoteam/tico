@@ -1,6 +1,6 @@
 """A synthetic meeting archive for meeting search: every access path, dates and realistic transcripts.
 
-Shared by backend/tests/test_meeting_search_bounds.py and bench/perf-meeting-search.py. All names are fictional.
+Used by backend/tests/test_meeting_search_bounds.py. All names are fictional.
 """
 
 import contextlib

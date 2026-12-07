@@ -2189,7 +2189,7 @@ def reconcile_worktree_prs(service):
                                 service,
                                 repo,
                                 key,
-                                lambda detail: detail.update(
+                                lambda detail, ahead=ahead, known=known: detail.update(
                                     remote={"ahead": ahead or 0, "absent": ahead is None, "heads": known, "at": H.now()}
                                 ),
                             )
@@ -2455,13 +2455,7 @@ def refresh_deployed_tasks(service):
                             and (data.get("base_commit") or {}).get("sha") == key[1]
                             and (data.get("merge_base_commit") or {}).get("sha") == key[1]
                         )
-                    if (
-                        verified
-                        and change_kept(
-                            lambda path, **params: _read(service, token, path, params), repo, key[1], commit
-                        )
-                        is False
-                    ):
+                    if verified and change_kept(_reader(service, token), repo, key[1], commit) is False:
                         # Both commits are fixed, so the answer is too: never asked again for this release.
                         verified, reverted = False, True
                         logging.getLogger("tico.github").info(
@@ -2522,6 +2516,11 @@ def _contains(lines, block):
     """`block` appears in `lines` as a run of consecutive lines."""
     n = len(block)
     return any(lines[i : i + n] == block for i in range(len(lines) - n + 1) if lines[i] == block[0])
+
+
+def _reader(service, token):
+    """`change_kept`'s get(path, **params): one GitHub read with this token."""
+    return lambda path, **params: _read(service, token, path, params)
 
 
 def _read(service, token, path, params):
@@ -2685,8 +2684,8 @@ def _handle(headers, body, app: FastAPI, settings, store):
         raise Problem("forbidden", "Bad signature", 403 if settings.github_webhook_secret else 404)
     try:
         payload = json.loads(body or b"{}")
-    except ValueError:
-        raise Problem("payload", "Send JSON", 400)
+    except ValueError as exc:
+        raise Problem("payload", "Send JSON", 400) from exc
     event = str(headers.get("x-github-event") or "")
     if event == "ping":
         return {"ok": True}

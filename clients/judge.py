@@ -420,8 +420,8 @@ def validate(state, questions, label=None):
                 raise JudgeError("invalid", f"{qid}: a noul's true/false description is a string, structure, or null")
     try:
         size = len(json.dumps(state, default=str))
-    except (TypeError, ValueError):
-        raise JudgeError("invalid", "state must be JSON")
+    except (TypeError, ValueError) as exc:
+        raise JudgeError("invalid", "state must be JSON") from exc
     if size > MAX_STATE_CHARS:
         raise JudgeError("invalid", f"state is {size} characters; the limit is {MAX_STATE_CHARS}")
     if len(questions) > MAX_QUESTIONS:
@@ -651,29 +651,32 @@ def direct(api_key, model=MODEL, timeout=TIMEOUT, opener=None, sleep=time.sleep,
                     except ValueError:
                         detail = {}
                     if status in (401, 403):
-                        raise JudgeError("auth", f"TypeSafe refused the key ({status})", status)
+                        raise JudgeError("auth", f"TypeSafe refused the key ({status})", status) from exc
                     if status == 422:
                         raise JudgeError(
                             "invalid", str(detail.get("detail") or detail or "TypeSafe refused the request"), 422
-                        )
+                        ) from exc
                     if status in (429, 529) or status >= 500:
                         if attempt < retries:
                             sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
                             continue
-                        raise JudgeError("unavailable", f"TypeSafe answered {status}", status, retryable=True)
-                    raise JudgeError("http", f"TypeSafe answered {status}", status)
+                        raise JudgeError("unavailable", f"TypeSafe answered {status}", status, retryable=True) from exc
+                    raise JudgeError("http", f"TypeSafe answered {status}", status) from exc
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
                 if attempt < retries:
                     sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
                     continue
-                raise JudgeError("unavailable", f"TypeSafe did not answer: {type(exc).__name__}", retryable=True)
+                raise JudgeError(
+                    "unavailable", f"TypeSafe did not answer: {type(exc).__name__}", retryable=True
+                ) from exc
         ms = round((time.monotonic() - started) * 1000)
         if not isinstance(payload, dict):
             raise JudgeError("shape", "TypeSafe answered with something other than an object")
         try:
             answers = check_answers(payload.get("answers"), questions)
         except JudgeError as exc:
-            raise _paid(exc, str(payload.get("model") or model), payload.get("usage"))
+            _paid(exc, str(payload.get("model") or model), payload.get("usage"))
+            raise
         return {
             "model": str(payload.get("model") or model),
             "answers": answers,
@@ -727,16 +730,22 @@ def gateway(api_key, url, model=GATEWAY_MODEL, timeout=GATEWAY_TIMEOUT, opener=N
             with exc:
                 status = exc.code
                 if 300 <= status < 400:  # not the Gateway's own answer: its key went no further
-                    raise JudgeError("http", f"the Tico AI Gateway answered with a redirect ({status})", status)
+                    raise JudgeError(
+                        "http", f"the Tico AI Gateway answered with a redirect ({status})", status
+                    ) from exc
                 if status in (401, 403):  # unknown or revoked key
-                    raise JudgeError("auth", f"the Tico AI Gateway refused the key ({status})", status)
+                    raise JudgeError("auth", f"the Tico AI Gateway refused the key ({status})", status) from exc
                 if status in (402, 429, 529) or status >= 500:  # the Gateway's cap, a rate limit, or down
-                    raise JudgeError("unavailable", f"the Tico AI Gateway answered {status}", status, retryable=True)
+                    raise JudgeError(
+                        "unavailable", f"the Tico AI Gateway answered {status}", status, retryable=True
+                    ) from exc
                 # A 422 too: the request passed `validate` here, so the Gateway disagreeing is its problem, not the
                 # caller's, and the next provider is asked.
-                raise JudgeError("http", f"the Tico AI Gateway answered {status}", status)
+                raise JudgeError("http", f"the Tico AI Gateway answered {status}", status) from exc
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
-            raise JudgeError("unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True)
+            raise JudgeError(
+                "unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True
+            ) from exc
         ms = round((time.monotonic() - started) * 1000)
         if not isinstance(payload, dict):
             raise JudgeError("shape", "the Tico AI Gateway answered with something other than an object")
@@ -747,7 +756,8 @@ def gateway(api_key, url, model=GATEWAY_MODEL, timeout=GATEWAY_TIMEOUT, opener=N
             answers = check_answers(payload.get("answers"), questions)
             checked = check_evidence(payload.get("evidence")) if wants_evidence else None
         except JudgeError as exc:
-            raise _paid(exc, answered, usage)
+            _paid(exc, answered, usage)
+            raise
         return {
             "model": answered,
             "answers": answers,
@@ -839,8 +849,8 @@ def _written(text, model, usage):
         text = text.strip("`").removeprefix("json").strip()
     try:
         parsed = json.loads(text)
-    except ValueError:
-        raise _paid(JudgeError("shape", "the model did not answer with JSON"), model, usage)
+    except ValueError as exc:
+        raise _paid(JudgeError("shape", "the model did not answer with JSON"), model, usage) from exc
     if not isinstance(parsed, dict):
         raise _paid(JudgeError("shape", "the model did not answer with an object"), model, usage)
     return Written(parsed, usage)
@@ -882,7 +892,9 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
             with exc:
-                raise JudgeError("unavailable", f"the Tico AI Gateway answered {exc.code}", exc.code, retryable=True)
+                raise JudgeError(
+                    "unavailable", f"the Tico AI Gateway answered {exc.code}", exc.code, retryable=True
+                ) from exc
         except (
             urllib.error.URLError,
             http.client.HTTPException,
@@ -893,7 +905,9 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
             IndexError,
             TypeError,
         ) as exc:
-            raise JudgeError("unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True)
+            raise JudgeError(
+                "unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True
+            ) from exc
         usage = _usage(payload)
         try:
             text = llm_text("openai", payload).strip()
@@ -902,7 +916,7 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
                 JudgeError("unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True),
                 model,
                 usage,
-            )
+            ) from exc
         return _written(text, model, usage)
 
     write.model = model
@@ -926,7 +940,7 @@ def llm_writer(provider, api_key, model, timeout=TIMEOUT, opener=None):
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
             with exc:
-                raise JudgeError("unavailable", f"{provider} answered {exc.code}", exc.code, retryable=True)
+                raise JudgeError("unavailable", f"{provider} answered {exc.code}", exc.code, retryable=True) from exc
         except (
             urllib.error.URLError,
             http.client.HTTPException,  # the attempt's watch cut an answer short (IncompleteRead)
@@ -937,7 +951,7 @@ def llm_writer(provider, api_key, model, timeout=TIMEOUT, opener=None):
             IndexError,
             TypeError,
         ) as exc:
-            raise JudgeError("unavailable", f"{provider} did not answer: {type(exc).__name__}", retryable=True)
+            raise JudgeError("unavailable", f"{provider} did not answer: {type(exc).__name__}", retryable=True) from exc
         usage = _usage(payload)
         try:
             text = llm_text(provider, payload).strip()
@@ -946,7 +960,7 @@ def llm_writer(provider, api_key, model, timeout=TIMEOUT, opener=None):
                 JudgeError("unavailable", f"{provider} did not answer: {type(exc).__name__}", retryable=True),
                 model,
                 usage,
-            )
+            ) from exc
         return _written(text, model, usage)
 
     write.model = model
@@ -970,7 +984,7 @@ def through_hub(client):
                 getattr(exc, "detail", str(exc)),
                 getattr(exc, "status", 0),
                 bool(getattr(exc, "retryable", False)),
-            )
+            ) from exc
         answers = check_answers(result.get("answers") if isinstance(result, dict) else None, questions)
         # `ref` names the call for `tico decision outcome`; an older server sends none.
         return {
@@ -1100,10 +1114,10 @@ def load_set(name, root=None, *, registry_dir=None):
             path = next((d / (name + ".json") for d in question_dirs() if (d / (name + ".json")).is_file()), path)
     try:
         data = json.loads(path.read_text())
-    except OSError:
-        raise JudgeError("not_found", f"no question set {name} ({path})")
+    except OSError as err:
+        raise JudgeError("not_found", f"no question set {name} ({path})") from err
     except ValueError as exc:
-        raise JudgeError("invalid", f"{path.name}: {exc}")
+        raise JudgeError("invalid", f"{path.name}: {exc}") from exc
     return check_set(data, name)
 
 

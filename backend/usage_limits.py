@@ -772,7 +772,7 @@ def after_run(c, bot, owner_email="", at=None):
                 continue
             key, start, end = when[name]
             amounts = by_bot(c, start, end, default["count_subscription"], default)
-            amount = total(lambda b: amounts.get(b, 0.0))
+            amount = total(lambda b, amounts=amounts: amounts.get(b, 0.0))
             level = 100 if amount >= cap else WARN if amount >= cap * WARN / 100 else 0
             if not level:
                 continue

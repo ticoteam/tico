@@ -267,8 +267,6 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "depends-release-running",
         "docs_migrated",
         "inbox-only-runners",
-        "librarian_wording35",
-        "librarian_wording36",
         "message_links.ready",
         "onboarding",
         "owner",

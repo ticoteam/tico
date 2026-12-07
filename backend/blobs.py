@@ -416,10 +416,10 @@ class Blobs:
                 os.fsync(out.fileno())
             try:
                 os.link(temporary, path)
-            except FileExistsError:
+            except FileExistsError as exc:
                 with path.open("rb") as existing:
                     if hashlib.file_digest(existing, "sha256").hexdigest() != digest:
-                        raise Problem("blob_integrity", "Stored file failed its integrity check", 503)
+                        raise Problem("blob_integrity", "Stored file failed its integrity check", 503) from exc
             directory = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory)

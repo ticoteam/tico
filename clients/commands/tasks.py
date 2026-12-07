@@ -1010,11 +1010,6 @@ def task_after(api, args):
     )
 
 
-@tool("tico_task_followers", "Who follows a task, at what level.", {"id": TASK_ID}, required=("id",))
-def task_followers(api, args):
-    return api.get(f"tasks/{args['id']}/followers")
-
-
 @tool(
     "tico_task_relate",
     "Relate another task to this one, read as `id kind task`: related (they belong together, the default), "
@@ -1371,7 +1366,6 @@ TASK = (
         args=(Arg("readers", action="store", nargs="+"),),
         example="tico task readers remove T1 human:ana",
     ),
-    Command("task followers", "who follows a task, each at their level", example="tico task followers T1"),
     Command(
         "task follow",
         "follow a task, or set your level",
