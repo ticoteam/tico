@@ -1806,10 +1806,34 @@ MIGRATION_SQL = "backend/migrations/20261207000000_sample.sql"
             '"""Never add CREATE TRIGGER."""\ndef up(c):\n    # CREATE TRIGGER t_x\n    c.execute("DROP TRIGGER IF EXISTS t_x")\n',
         ),
         (
+            "no-new-db-trigger",
+            MIGRATION_SQL,
+            'CREATE TRIGGER "t_quoted" AFTER INSERT ON tasks BEGIN SELECT 1; END;\n',
+            'CREATE TABLE "CREATE TRIGGER" ("CREATE TRIGGER" TEXT);\nSELECT "foo""CREATE TRIGGER" FROM t;\n',
+        ),
+        (
+            "no-new-db-trigger",
+            MIGRATION_PY,
+            'def up(c, name):\n    c.execute("CREATE " + "TRIGGER " + name + " AFTER INSERT ON tasks BEGIN SELECT 1; END")\n',
+            'def up(c):\n    c.execute("CREATE TABLE " + \'"CREATE TRIGGER"\' + " (id INT)")\n',
+        ),
+        (
+            "no-new-db-trigger",
+            MIGRATION_PY,
+            'def up(c, name):\n    c.execute("CREATE " + f"TEMP TRIGGER {name} AFTER DELETE ON tasks BEGIN SELECT 1; END")\n',
+            "def up(a, b):\n    return a + b\n",
+        ),
+        (
             "no-sqlite-on-event-loop",
             SQL,
-            "async def handle(store):\n    with store.read() as c:\n        return c\n",
+            "async  def handle(store):\n    with store.read() as c:\n        return c\n",
             "async def handle(store):\n    def work():\n        with store.read() as c:\n            return c\n    return await asyncio.to_thread(work)\n",
+        ),
+        (
+            "no-sqlite-on-event-loop",
+            SQL,
+            "async def handle(store):\n    class Local:\n        row = store.read()\n",
+            "async def handle(store):\n    class Local:\n        def method(self):\n            with store.read() as c:\n                return c\n",
         ),
         (
             "no-sqlite-on-event-loop",
@@ -1865,9 +1889,15 @@ def test_architecture_ratchet_scopes_and_no_install_closure_ban():
     bad_async = "async def f(store):\n    with store.read() as c:\n        return c\n"
     for path in ("backend/tests/test_x.py", "clients/x.py", "scripts/x.py"):
         assert "no-sqlite-on-event-loop" not in hits(path, bad_async), path
-    # no-duplicate-visibility-helper exempts backend/visibility/ and backend/auth.py and tests
+    # no-duplicate-visibility-helper exempts backend/visibility/, backend/auth.py, backend/teammate_access.py, and tests
     bad_vis = "class Viewer:\n    pass\ndef is_admin(w):\n    pass\ndef is_direct_human(w):\n    pass\n"
-    for path in ("backend/visibility/viewer.py", "backend/auth.py", "backend/tests/test_vis.py", "clients/x.py"):
+    for path in (
+        "backend/visibility/viewer.py",
+        "backend/auth.py",
+        "backend/teammate_access.py",
+        "backend/tests/test_vis.py",
+        "clients/x.py",
+    ):
         assert "no-duplicate-visibility-helper" not in hits(path, bad_vis), path
     assert hits(SQL, bad_vis).get("no-duplicate-visibility-helper") == 3
 

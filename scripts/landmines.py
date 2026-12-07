@@ -781,17 +781,22 @@ def _without_subqueries(clause):
     return "".join(out)
 
 
-def _blank_sql_comments(sql):
+def _blank_sql_comments(sql, double_quotes=False):
     """`sql` as code alone, line breaks kept: each comment outside quoted text turned to spaces, and the text of each
     '...' literal too (its quotes kept), so a `--`, `;`, `(` or WHERE in a literal is text. 'queued' stays: the guard
-    reads it."""
+    reads it. With `double_quotes`, double-quoted identifiers (`"..."`) are blanked too."""
     out, i, quote = list(sql), 0, None
     while i < len(sql):
         ch = sql[i]
         if quote:
             if ch == quote:
+                if i + 1 < len(sql) and sql[i + 1] == quote:
+                    if (quote == "'" or double_quotes) and ch != "\n":
+                        out[i] = out[i + 1] = " "
+                    i += 2
+                    continue
                 quote = None
-            elif quote == "'" and ch != "\n":
+            elif (quote == "'" or double_quotes) and ch != "\n":
                 out[i] = " "
         elif ch == "'" and sql.startswith("'queued'", i):
             i += len("'queued'")
@@ -1189,17 +1194,85 @@ def migration_schema(path):
     return path.startswith("backend/migrations/") and "/tests/" not in f"/{path}" and path.endswith((".sql", ".py"))
 
 
+def _flatten_sql_concat(node):
+    """Flatten a `+` chain of string constants / f-strings (with non-string operands as `?`), returning
+    `(text, dynamic_nodes)` if the chain contains at least one string literal, else None."""
+    parts, dynamic, has_str = [], [], False
+
+    def collect(cur):
+        nonlocal has_str
+        if isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Add):
+            collect(cur.left)
+            collect(cur.right)
+        elif isinstance(cur, ast.Constant) and isinstance(cur.value, str):
+            has_str = True
+            parts.append(cur.value)
+        elif isinstance(cur, ast.JoinedStr):
+            has_str = True
+            for value in cur.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                else:
+                    parts.append("?")
+                    dynamic.append(value)
+        else:
+            parts.append("?")
+            dynamic.append(cur)
+
+    collect(node)
+    return ("".join(parts), dynamic) if has_str else None
+
+
+def _trigger_sql_strings(tree):
+    """(line, text) for each non-docstring string, f-string, or `+` string concatenation in `tree`."""
+    docs = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
+            first = body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docs.add(id(first.value))
+    out = []
+
+    def walk(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            flat = _flatten_sql_concat(node)
+            if flat is not None:
+                text, dynamic = flat
+                out.append((node.lineno, text))
+                for child in dynamic:
+                    walk(child)
+                return
+        elif isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "?" for v in node.values)
+            out.append((node.lineno, text))
+            for value in node.values:
+                if not isinstance(value, ast.Constant):
+                    walk(value)
+            return
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docs:
+                out.append((node.lineno, node.value))
+            return
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    walk(tree)
+    return out
+
+
 def db_triggers(path, text):
-    """The line each CREATE [TEMP|TEMPORARY] TRIGGER statement starts on, outside comments and string literals."""
+    """The line each CREATE [TEMP|TEMPORARY] TRIGGER statement starts on, outside comments, string literals, and
+    double-quoted SQL identifiers."""
     if path.endswith(".sql"):
-        sql = _blank_sql_comments(text)
+        sql = _blank_sql_comments(text, double_quotes=True)
         return [sql.count("\n", 0, m.start()) + 1 for m in DB_TRIGGER.finditer(sql)]
     tree = parsed(text)
     if tree is None:
         return []
     lines = []
-    for line, value in _sql_strings(tree):
-        sql = _blank_sql_comments(value)
+    for line, value in _trigger_sql_strings(tree):
+        sql = _blank_sql_comments(value, double_quotes=True)
         for match in DB_TRIGGER.finditer(sql):
             lines.append(line + sql.count("\n", 0, match.start()))
     return sorted(lines)
@@ -1208,6 +1281,7 @@ def db_triggers(path, text):
 # Blocking SQLite store calls directly inside an async def stall the asyncio event loop. Wrap them in a sync helper
 # and run it via asyncio.to_thread(...) or anyio.to_thread.run_sync(...).
 SQLITE_STORE_CALLS = frozenset({"read", "read_transaction", "transaction", "mutate"})
+ASYNC_DEF = re.compile(r"\basync\s+def\b")
 
 
 def sqlite_event_loop_scope(path):
@@ -1226,9 +1300,10 @@ def _is_store_call(node):
 
 
 def sqlite_on_event_loop(path, text):
-    """The line of each store.read/read_transaction/transaction/mutate call directly inside an async def body.
-    Calls inside a nested sync def or lambda (e.g. passed to asyncio.to_thread) are off-loop and not counted."""
-    if "async def" not in text:
+    """The line of each store.read/read_transaction/transaction/mutate call directly inside an async def body
+    (including local class bodies, which execute synchronously on the event loop). Calls inside a nested sync def or
+    lambda (e.g. passed to asyncio.to_thread) are off-loop and not counted."""
+    if not ASYNC_DEF.search(text):
         return []
     tree = parsed(text)
     if tree is None:
@@ -1256,12 +1331,6 @@ def sqlite_on_event_loop(path, text):
                     walk(part, in_async)
             walk(node.body, False)
             return
-        if isinstance(node, ast.ClassDef):
-            for part in (*node.decorator_list, *node.bases, *node.keywords):
-                walk(part, in_async)
-            for stmt in node.body:
-                walk(stmt, False)
-            return
         if in_async and _is_store_call(node):
             lines.append(node.lineno)
         for child in ast.iter_child_nodes(node):
@@ -1271,9 +1340,10 @@ def sqlite_on_event_loop(path, text):
     return sorted(lines)
 
 
-# Visibility primitives live in backend/visibility/ (and backend/auth.py): do not redefine Viewer, is_admin, or
-# is_direct_human elsewhere.
+# Visibility primitives live in backend/visibility/ (and backend/auth.py, backend/teammate_access.py): do not redefine
+# Viewer, is_admin, or is_direct_human elsewhere.
 DUPLICATE_VISIBILITY_DEFS = frozenset({"is_admin", "is_direct_human"})
+VISIBILITY_OWNERS = frozenset({"backend/auth.py", "backend/teammate_access.py"})
 
 
 def visibility_helper_scope(path):
@@ -1281,13 +1351,13 @@ def visibility_helper_scope(path):
         path.startswith("backend/")
         and py_prod(path)
         and not path.startswith("backend/visibility/")
-        and path != "backend/auth.py"
+        and path not in VISIBILITY_OWNERS
     )
 
 
 def duplicate_visibility_helpers(path, text):
-    """The line of each `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/ and
-    backend/auth.py."""
+    """The line of each `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/,
+    backend/auth.py, and backend/teammate_access.py."""
     if "Viewer" not in text and "is_admin" not in text and "is_direct_human" not in text:
         return []
     tree = parsed(text)
@@ -1629,8 +1699,10 @@ RULES = [
         "ratchet",
         visibility_helper_scope,
         [],
-        "Do not redefine `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/ and "
-        "backend/auth.py. Import the canonical helper from backend/visibility/ instead.",
+        "Do not redefine `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/, "
+        "backend/auth.py, and backend/teammate_access.py. Import general visibility/admin checks from "
+        "backend/visibility/ or backend/teammate_access.py; give domain-specific permission helpers a "
+        "domain-qualified name (e.g. `is_finance_admin`) instead of shadowing `is_admin`.",
         find=duplicate_visibility_helpers,
     ),
 ]

@@ -11,7 +11,6 @@ notification such as `notifications/initialized` is accepted with 202 and no bod
 
 import asyncio
 import base64
-import contextlib
 import hashlib
 import json
 import logging
@@ -396,7 +395,7 @@ def record_call(app, request, message, reply, seconds):
     call."""
     from . import hubdb as H
 
-    with contextlib.suppress(Exception):
+    try:
         who = getattr(request.state, "identity", None)
         if not who:
             return
@@ -416,6 +415,8 @@ def record_call(app, request, message, reply, seconds):
         }
         with app.state.store.transaction() as c:
             H.event(c, who.actor, "mcp.call", detail["tool"], detail)
+    except Exception:
+        pass
 
 
 def local_tool_header(request):
