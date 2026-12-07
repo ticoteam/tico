@@ -19,9 +19,9 @@ import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimCh
 import { MessageBones } from './Bones';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
-import { dayKey, dayLabel } from './dates';
+import { clock, dayKey, dayLabel } from './dates';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
-import { foldQuietDays, reportsQuiet, type QuietDay, type Report } from './quiet';
+import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
@@ -234,6 +234,8 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     while (left.length && left[0]!.at <= before) out.push(left.shift()!.item);
   };
   let day = '';
+  // a day met again (rows out of time order: the list reads by sequence) gets a key of its own, as every row must
+  const met = new Map<string, number>();
   let newShown = false;
   let last: ChatMessage | null = null;
   let prevMsg: string | undefined;
@@ -266,7 +268,9 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     const d = dayKey(m.created_at);
     if (d && d !== day) {
       day = d;
-      out.push({ k: 'day', key: `day:${d}`, label: dayLabel(m.created_at), isNew: false });
+      const n = (met.get(d) ?? 0) + 1;
+      met.set(d, n);
+      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at), isNew: false });
       last = null;
     }
     if (isNew(m)) {
@@ -455,7 +459,15 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // and the oldest leaves the lists (its first row, and so its own key, changes); and Tico's quiet days, by their own
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
   // Tico's own chat: its routine lines as quiet rows, and a past day of only those folded (quiet.ts); a link opens its day
-  const items: Item[] = foldDone ? foldDoneRuns(listed) : variant === 'tico' ? foldQuietDays(reportsQuiet(listed, myId), (key) => openRows.has(key), focus) : listed;
+  const reported = !foldDone && variant === 'tico' ? reportsQuiet(listed, myId) : null;
+  const items: Item[] = foldDone ? foldDoneRuns(listed) : reported ? foldQuietDays(reported, (key) => openRows.has(key), focus) : listed;
+  // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
+  const openDayOf = useEffectEvent((row: string) => {
+    const day = reported && quietDayOf(reported, row);
+    if (!day || openRows.has(day)) return false;
+    setOpenRows((was) => new Set(was).add(day));
+    return true;
+  });
   const toggleDay = (key: string) => {
     const open = openRows.has(key);
     setOpenRows((was) => {
@@ -649,19 +661,25 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       const g = go();
       const active = () => live && g === nav.current;
       void (async () => {
+        // the row, brought into view; one inside a folded day of Tico's chat opens its day first
+        const reach = async () => {
+          if (openDayOf(message)) await frame();
+          return active() && !!scroller.current?.scrollToKey(message);
+        };
         for (let n = 0; n <= JUMP_PAGES; n++) {
           if (!active()) return;
-          if (scroller.current?.scrollToKey(message)) return setLit(message);
+          if (await reach()) return setLit(message);
+          if (!active()) return;
           if (n === JUMP_PAGES) break;
           const r = await fetchNextPage();
           if (!active() || faultHides(r)) return;
           await frame();
           if (!active()) return;
-          if (!r.hasNextPage && !scroller.current?.scrollToKey(message)) break;
+          if (!r.hasNextPage && !(await reach())) break;
         }
         if (!active()) return;
-        if (scroller.current?.scrollToKey(message)) setLit(message);
-        else toast({ text: 'That message is not in this chat', kind: 'failed' });
+        if (await reach()) setLit(message);
+        else if (active()) toast({ text: 'That message is not in this chat', kind: 'failed' });
       })();
     });
     return () => {
@@ -829,7 +847,18 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </div>
             );
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
-          if (it.k === 'report') return <ReportLine id={it.m.id} text={it.text} detail={it.detail} />;
+          if (it.k === 'report') {
+            // the first of a run says who and when, as a message's own line does
+            const who = whoOf(it.m, variant, myId);
+            const lead = it.lead ? (
+              <div className="report-who">
+                <Face who={who} size={16} decorative />
+                <b>{who.name}</b>
+                {it.m.created_at && <time dateTime={it.m.created_at}>{clock(it.m.created_at)}</time>}
+              </div>
+            ) : undefined;
+            return <ReportLine id={it.m.id} text={it.text} detail={it.detail} who={lead} />;
+          }
           if (it.k === 'quiet-day') return <QuietDayLine day={it.label} n={it.n} open={it.open} onToggle={() => toggleDay(it.key)} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'done-run')

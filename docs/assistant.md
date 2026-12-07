@@ -277,8 +277,14 @@ with any agent.
 On a wide screen the chat is one centred column, 680 px at most, and the box is as wide. Who may read the chat is a lock
 after its name; its words show when you point at it or focus it. Your own messages carry no "You" over them. A short,
 plain line the Assistant sends before you have written that day (a routine report such as "Routed six requests") is a
-quiet row with a green tick, and what follows its first ": " is faint. A past day that holds only such rows and done
-lines folds to one line, the day and "N updates", which opens in place; a day you wrote in, and today, stay open.
+quiet row with a green tick, and what follows its first ": " is faint. The first row of a run has the Assistant's
+name and the time over it, and a long row wraps. The rule errs to the message: a line that asks or tells you something
+(a question, "you", "please", an @ name, a failure, a warning, something held, late or waiting), a line with a link, a
+page, a file, a card, a reply or more than one line of text, and the answer to a message of yours it had not yet
+answered the day before, all stay full messages. A past day that holds only such rows and done lines folds to one
+line, the day and "N updates", which opens in place (a button, so Enter and Space open it too); a day you wrote in, a
+day with a message, a notice or a step that went wrong, and today, stay open. A link to a message in a folded day
+opens that day. Messages are listed in the order they were sent, so a day met a second time gets its own day line.
 
 ## Undo
 
