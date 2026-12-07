@@ -683,7 +683,7 @@ tico task reassign --from "Dev/Ideas" <owner>                      # a person's:
 tico task snooze --from "Dev/Ideas" [--until date]                 # a person's: every open task in a stage
 tico task close <id> -m "why" --version N
 tico task reassign <id> <owner> -m "why" --version N
-tico task ask <id> --to <person> "line" [--kind ok] [--show page:12] --version N
+tico task ask <id> --to <person> "line" --kind ok --show page:12 --version N
 tico task ask <id> --withdraw                   # your open OK
 tico task comment <id> "@<person> <question>"   # a question: their Reply wakes you
 tico task answer <id> <requirement> ok|no [-m "note"] --version N
