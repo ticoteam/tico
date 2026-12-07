@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { onJump, ticoRoomQuery, waitsQuery } from '@/conversation';
@@ -249,6 +249,47 @@ describe("Tico's head", () => {
     // 100 px: four marks beside "+7"; never none
     expect(marksFor(11, 100)).toBe(4);
     expect(marksFor(11, 20)).toBe(1);
+  });
+
+  it('shows a reply it queued for the person in its own chat, naming who it reaches, and sends it on their OK there', async () => {
+    // The send gate asks the OK as the person; `via` names the Assistant that wrote it (backend/task_calls.py). No
+    // message of the chat links its task.
+    const sent: { url: string; body: unknown }[] = [];
+    const reply = { requirement_id: 'rs', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s9'], asked_by: 'human:ana', via: 'bot:assistant' };
+    const title = 'Send: Re: Invoice 42 → Dana Price <dana@customer.example>';
+    const task = { id: 't9', number: 90, title, status: 'open', version: 2, pipeline_id: 'general', owner_id: 'human:ana', children: [], relations: {}, to_leave: [reply], email_send: { id: 's9', state: 'waiting_approval' } };
+    const item = { id: 't9:rs', kind: 'ask', task_id: 't9', requirement_id: 'rs', line: 'Send this email?', since: new Date().toISOString(), task: { id: 't9', number: 90, title, pipeline_id: 'general', stage_id: 'todo', owner_id: 'human:ana' }, ask: reply };
+    const send = { id: 's9', subject: 'Re: Invoice 42', mailbox: 'ana@acme.example', task_id: 't9', state: 'waiting_approval', recipients: ['Dana Price <dana@customer.example>'], attachments: [] };
+    const preview = { send, to: ['Dana Price <dana@customer.example>'], cc: [], bcc: [], body: 'Thanks, the contract comes Friday.', bodies: [], preview_complete: true, shown_hash: 'h-s9' };
+    const grant = { requirement_id: 'rs', subject: 'email_send:s9', content: {}, shown_hash: 'h-grant-rs', standing: 'waiting', task_id: 't9' };
+    const replies: Record<string, unknown> = {
+      '/api/v2/needs-you': { items: [item], next: null },
+      '/api/v2/tasks/t9': { task },
+      '/api/v2/oks/rs': grant,
+      '/api/v2/email/sends/s9': preview,
+      '/api/v2/tasks/t9/asks/rs/ok': { answer_id: 'a1', task: { ...task, to_leave: [{ ...reply, met: true, may: [] }] } },
+      '/api/v2/assistant/feed': { tz: 'UTC', days: [], blockers: [] },
+      '/api/v2/tasks': { tasks: [], next_after: null },
+    };
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url), 'http://x').pathname;
+      if ((init?.method ?? 'GET') !== 'GET') sent.push({ url: path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const body = replies[path] ?? (path.endsWith('/timeline') ? { messages: [], next_cursor: null } : {});
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    await show(() => <TicoSheet />, false, 'room1');
+    const dock = await screen.findByRole('region', { name: 'Waiting approval' });
+    expect(dock.textContent).toContain('Send email to Dana Price');
+    fireEvent.click(within(dock).getByRole('button', { name: 'Review & send' }));
+    const shownEmail = await screen.findByRole('region', { name: 'Email approval preview' });
+    expect(await within(shownEmail).findByText('Dana Price <dana@customer.example>')).toBeTruthy();
+    const ok = within(shownEmail).getByRole('button', { name: /OK.*Send email/ });
+    await waitFor(() => expect((ok as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(ok);
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/tasks/t9/asks/rs/ok', body: { shown_hash: 'h-s9' } }));
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {

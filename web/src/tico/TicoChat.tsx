@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { Composer, Conversation, sendMessage, type ConversationProps } from '@/conversation';
 import { meQuery } from '@/data';
+import { ChatApprovals } from '@/features/task/exports';
 import { toast } from '@/kit/Toast';
 import { TicoChips } from './Chips';
 import { okCard } from './OkCard';
+import { ticoPowerQuery } from './queries';
 import { startThread, useBusy, useStarting } from './threads';
 
 /* Tico's chat as its sheet draws it once opened: the chat with its Markdown, the asks over its box and the card under a
@@ -17,7 +19,19 @@ export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> &
 
 export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
   const archiving = useBusy(room);
-  return <Conversation id={room} variant="tico" from={from} foot={main ? <TicoChips room={room} /> : undefined} below={okCard} extra={extra} feed={feed} canSend={!archiving} />;
+  // An email Tico queued for the person waits on their own OK, which names Tico as `via` (backend/task_calls.py): its
+  // send card is pinned over the box in every Tico thread, and Review & send shows the frozen email and sends it there.
+  const bot = useQuery({ ...ticoPowerQuery, enabled: false }).data?.bot;
+  const sends = bot ? <ChatApprovals agent={`bot:${bot}`} /> : null;
+  const foot = main ? (
+    <>
+      {sends}
+      <TicoChips room={room} />
+    </>
+  ) : (
+    sends
+  );
+  return <Conversation id={room} variant="tico" from={from} foot={foot ?? undefined} below={okCard} extra={extra} feed={feed} canSend={!archiving} />;
 }
 
 const DRAFT = 'tico:new';
