@@ -15,6 +15,30 @@ def unlink(api, fid, tid):
     assert api.delete(f"/api/v2/pages/{fid}/links", params=params, headers=headers()).status_code == 200
 
 
+def test_posting_a_comment_after_a_link_to_an_unreadable_page(api):
+    tid = task(api, "human:ben", "Review the plan")
+    _, attempt = turn(api, who="cara-test")
+    fid = page(api, attempt, title="Private plan").json()["page"]["file_id"]
+    comments_path = f"tasks/{tid}/comments"
+    private_text = f"#/page/{fid}"
+    linked = post(api, comments_path, {"text": private_text}, "cara-test")["comment"]
+    assert linked["body"] == private_text
+    assert read(api, fid, "ben-test").status_code == 404
+
+    hidden = {"removed": True, "label": "A page you can't open"}
+    assert hidden in get(api, comments_path, "ben-test")["comments"]
+
+    text = "I can review the remaining items."
+    posted = post(api, comments_path, {"text": text}, "ben-test")
+    assert posted["comment"]["body"] == text
+    assert posted["comment"]["sender_id"] == "human:ben"
+    assert hidden in posted["comments"]
+    assert fid not in str(posted)
+    assert linked["id"] not in str(posted)
+    saved = get(api, comments_path, "ben-test")["comments"]
+    assert [row["id"] for row in saved if row.get("body") == text] == [posted["comment"]["id"]]
+
+
 def test_task_read_access_is_required_for_listing_pinned_pages(api):
     tid = task(api, "bot:ops", "Restricted work")
     fid = seeded_page(api, "cpo")
