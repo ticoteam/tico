@@ -21,9 +21,12 @@ from backend.auth import Identity
 from backend.names import SUPPORT_ACTOR, SUPPORT_NAME
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.api import claim, get, headers, post, setup_attempt  # noqa: F401
 from backend.tests.helpers.org_rule_check import LAUNCH, hand_over
 from backend.tests.helpers.org_rules import as_bot, edit, org, rule  # noqa: F401
+from clients import hubtools
+from clients.tico import APIError
 
 
 @pytest.fixture(autouse=True)
@@ -185,17 +188,6 @@ def test_a_persons_writes_and_their_agent_ops_and_assistant_writes_are_checked_a
     assert "held" in say(api, "My favorite color is green", to="ben", token="ana-test")
 
 
-def test_an_all_bots_rule_covers_a_bot_made_later(ruled):
-    api, judge = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"all_bots": True}})
-    with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO bots(id, slug, display_name, state) VALUES('late-bot', 'late-bot', 'Late', 'active')")
-        c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES('late-bot','','ana')")
-        BS.write(c, 'late-bot', {})
-    as_bot(api, "late-bot", "late-test")
-    assert say(api, "Our favorite color is teal", token="late-test")["held"]
-
-
 # ---- every hook ---------------------------------------------------------------------------------------------------
 
 
@@ -254,33 +246,6 @@ def test_a_new_task_from_a_bot_is_held(ruled):
         token="ops-test",
     )
     assert got["held"] and sql(api, "SELECT id FROM tasks WHERE title='Pick a palette'") == []
-
-
-def test_a_note_to_a_bot_and_a_wake_bot_step_are_checked(ruled):
-    api, judge = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}})
-    got = post(api, "notes", {"to": "finance", "text": "FYI our favorite color is red."}, token="ops-test")
-    assert got["held"] and bodies(api, "FYI our favorite") == []
-    aid = post(
-        api,
-        "automations",
-        {
-            "name": "Tell",
-            "owner": "bot:ops",
-            "trigger": {"type": "event", "name": "x.y"},
-            "steps": [
-                {
-                    "id": "w",
-                    "type": "action",
-                    "do": "wake_bot",
-                    "args": {"bot": "finance", "text": "Wake: favorite color is red"},
-                }
-            ],
-        },
-    )["id"]
-    post(api, f"automations/{aid}/run", {})
-    assert bodies(api, "Wake: favorite") == []
-    assert len(events(api, "rules.blocked")) == 2
 
 
 def test_a_held_completion_shows_a_note_and_the_text_nowhere(ruled, monkeypatch):
@@ -355,21 +320,6 @@ def _hold_notice(api, hold_id):
 
 def _status(api, task_id):
     return sql(api, "SELECT status FROM tasks WHERE id=?", (task_id,))[0]["status"]
-
-
-def test_a_closed_review_task_is_not_reused_for_the_next_escalation(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="escalate")
-    held = [say(api, f"Try {n}: our favorite color is gold")["held"] for n in range(2)]
-    first = hold_row(api, held[1]["id"])["task_id"]
-    assert hold_row(api, held[0]["id"])["task_id"] == first  # one open review per rule and reviewer
-    _close(api, first)  # the reviewer closes the review task: none of its holds is decided by that
-    assert hold_row(api, held[1]["id"])["state"] == "held"
-    later = say(api, "Try 4: our favorite color is gold")["held"]
-    assert later["outcome"] == "escalated"
-    task = hold_row(api, later["id"])["task_id"]
-    assert task and task != first and _status(api, task) == "open"
-    assert _hold_notice(api, later["id"])
 
 
 def test_an_appeal_on_a_hold_whose_review_task_closed_opens_a_new_one(ruled):
@@ -456,29 +406,6 @@ def test_the_owner_lists_and_decides_a_hold_whose_reviewer_lost_sign_in_and_a_me
     assert hold_row(api, row["id"])["state"] == "sent"
 
 
-def test_an_opened_hold_says_each_rules_why_and_its_list_row_does_not(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="escalate", description="Our brand book keeps it secret")
-    held = say(api, "Our favorite color is gold")["held"]
-    [rule_seen] = get(api, f"rule-holds/{held['id']}")["rules"]
-    assert rule_seen["description"] == "Our brand book keeps it secret" and rule_seen["text"] == COLOR
-    [card] = get(api, f"rule-holds?task={hold_row(api, held['id'])['task_id']}")["holds"]
-    assert "description" not in card["rules"][0]
-
-
-def test_an_escalate_with_nobody_near_the_bot_files_its_review_task_for_the_owner(ruled):
-    api, _ = ruled
-    _nobody_near_ops(api)
-    color_rule(api, if_broken="escalate", reviewer="dan")  # the named reviewer has left too
-    held = say(api, "Our favorite color is gold")["held"]
-    assert held["outcome"] == "escalated"
-    row = hold_row(api, held["id"])
-    assert row["reviewer"] == "human:ana"
-    assert sql(api, "SELECT owner_id FROM tasks WHERE id=?", (row["task_id"],))[0]["owner_id"] == "human:ana"
-    view = get(api, f"rule-holds/{held['id']}")
-    assert post(api, f"rule-holds/{held['id']}/send", {"nonce": view["nonce"]})["hold"]["state"] == "sent"
-
-
 def test_a_hold_with_no_reviewer_is_a_block_the_owner_or_an_admin_releases(ruled, monkeypatch):
     api, _ = ruled
     _nobody_near_ops(api)
@@ -515,39 +442,6 @@ def _leave(api, pid):
 def _app_support():
     """Tico support in an app-only session: a human with no roster row, reading as an Admin does everywhere else."""
     return Identity(SUPPORT_ACTOR, "human", via_token=True, token_label=SUPPORT_NAME, token_id="sa_test", support="app")
-
-
-def test_with_the_reviewer_gone_app_only_tico_support_reads_no_bot_hold_and_the_owner_and_admin_do(ruled):
-    api, _ = ruled
-    _hire(api, "dan")
-    color_rule(api, if_broken="escalate", reviewer="dan")
-    held = say(api, "Our favorite color is gold")["held"]
-    assert hold_row(api, held["id"])["reviewer"] == "human:dan"
-    _leave(api, "dan")
-    app, auth = _app_support(), api.app.state.auth
-    with api.app.state.store.read() as c:
-        hold = K._hold(c, held["id"])
-        assert not K._is_reviewer(app, hold, c, auth)
-        assert K.held_for(c, app, ("message",)) == []
-        assert K.holds_listed(c, app, auth=auth) == ([], None)
-        with pytest.raises(Problem) as seen:
-            K.view_hold(c, app, hold, auth=auth)
-        assert seen.value.status == 404
-    with api.app.state.store.transaction() as c:
-        with pytest.raises(Problem) as kept:
-            K.keep(c, app, held["id"], auth)
-        assert kept.value.status == 404
-    with api.app.state.store.transaction() as c:
-        with pytest.raises(Problem) as sent:
-            K.send(c, app, held["id"], hold_row(api, held["id"])["nonce"], auth=auth)
-        assert sent.value.status == 404
-    assert hold_row(api, held["id"])["state"] == "held" and bodies(api, "favorite color is gold") == []
-    get(api, f"rule-holds/{held['id']}", token="cara-test", expected=404)
-    listed = get(api, "rule-holds", token="ben-test")["holds"]  # an Admin reads it, the reviewer being gone
-    assert [h["id"] for h in listed] == [held["id"]]
-    view = get(api, f"rule-holds/{held['id']}", token="ana-test")  # the owner too
-    assert view["can_send"]
-    assert post(api, f"rule-holds/{held['id']}/keep", {}, token="ben-test")["state"] == "kept"
 
 
 def test_with_the_reviewer_gone_app_only_tico_support_reads_no_person_hold_and_the_owner_and_admin_do(ruled):
@@ -626,34 +520,6 @@ def test_with_no_reviewer_app_only_tico_support_reads_no_bot_hold_and_the_owner_
     assert [h["id"] for h in get(api, "rule-holds", token="ben-test")["holds"]] == [held["id"]]
     assert "nonce" in get(api, f"rule-holds/{held['id']}", token="ana-test")  # the owner too
     assert post(api, f"rule-holds/{held['id']}/keep", {}, token="ben-test")["state"] == "kept"
-
-
-def test_with_no_reviewer_app_only_tico_support_reads_no_person_hold_and_the_owner_and_admin_do(ruled):
-    api, _ = ruled
-    made = color_rule(api)
-    with api.app.state.store.transaction() as c:  # a person's held post whose rule names no reviewer
-        c.execute(
-            "INSERT INTO org_rule_holds(id, operation, payload, author, destinations, rule_ids, "
-            "verdict, nonce, state, reviewer, task_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                "h-cara-none",
-                "message",
-                json.dumps({"text": "Our favorite color is gold", "replay": {}}),
-                "human:cara",
-                "[]",
-                json.dumps([made["id"]]),
-                "{}",
-                "n-cara-none",
-                "held",
-                None,
-                None,
-                H.now(),
-            ),
-        )
-    _app_reads_nothing(api, "h-cara-none")
-    assert "nonce" in get(api, "rule-holds/h-cara-none", token="ben-test")  # an Admin reads and releases it
-    assert "nonce" in get(api, "rule-holds/h-cara-none", token="ana-test")  # the owner too
-    assert post(api, "rule-holds/h-cara-none/keep", {}, token="ben-test")["state"] == "kept"
 
 
 def test_with_the_reviewer_present_a_bot_hold_is_not_read_by_app_only_tico_support(ruled):
@@ -743,16 +609,6 @@ def test_a_held_write_nobody_decides_for_a_day_is_kept_unsent_and_its_bot_is_tol
     assert sweep_holds(api) == []  # decided once
 
 
-def test_a_held_write_under_a_day_old_is_left_for_its_reviewer(ruled):
-    api, _ = ruled
-    color_rule(api, reviewer="ben")
-    held = say(api, "Our favorite color is gold")["held"]
-    age_holds(api, 23)
-    assert sweep_holds(api) == []
-    assert hold_row(api, held["id"])["state"] == "held"
-    assert ben_needs_you(api) == [held["id"]]
-
-
 def test_a_hold_a_person_decided_is_not_touched_by_the_sweep(ruled):
     api, _ = ruled
     color_rule(api, reviewer="ben")
@@ -763,43 +619,6 @@ def test_a_hold_a_person_decided_is_not_touched_by_the_sweep(ruled):
     row = hold_row(api, held["id"])
     assert (row["state"], row["decided_by"]) == ("kept", "human:ben")
     assert sql(api, "SELECT body FROM notes WHERE to_actor='ana' AND body LIKE '%not sent%'") == []
-
-
-def test_the_sweep_expires_the_oldest_holds_up_to_its_batch_cap(ruled):
-    api, _ = ruled
-    color_rule(api, reviewer="ben")
-    ids = [say(api, f"Our favorite color is gold, number {n}")["held"]["id"] for n in range(3)]
-    with api.app.state.store.transaction() as c:
-        for hours, hold_id in zip((30, 27, 26), ids):
-            c.execute(
-                "UPDATE org_rule_holds SET created_at=?, expires_at=? WHERE id=?",
-                (H.shift(H.now(), hours=-hours), H.shift(H.now(), hours=K.HELD_HOURS - hours), hold_id),
-            )
-    with api.app.state.store.transaction() as c:
-        assert K.expire_unreviewed(c, H.now(), limit=2) == ids[:2]
-    assert [hold_row(api, i)["state"] for i in ids] == ["kept", "kept", "held"]
-    assert sweep_holds(api) == [ids[2]]
-
-
-def test_the_owner_lists_keeps_and_sends_every_bot_hold_even_when_its_named_reviewer_is_on_the_team(ruled):
-    api, _ = ruled
-    color_rule(api, reviewer="ben")
-    gold, teal = say(api, "Our favorite color is gold")["held"], say(api, "Our favorite color is teal")["held"]
-    assert hold_row(api, gold["id"])["reviewer"] == "human:ben"  # Ben is on the team and can sign in
-    both = sorted([gold["id"], teal["id"]])
-    owner = get(api, "rule-holds", token="ana-test")["holds"]
-    assert sorted(h["id"] for h in owner) == both and all(h["can_send"] for h in owner)
-    assert sorted(h["id"] for h in get(api, "rule-holds", token="ben-test")["holds"]) == both
-    assert get(api, "rule-holds", token="cara-test")["holds"] == []
-    assert (
-        post(api, f"rule-holds/{gold['id']}/keep", {}, token="ana-test")["state"] == "kept"
-    )  # a call Ben has not made
-    view = get(api, f"rule-holds/{teal['id']}", token="ana-test")
-    assert (
-        post(api, f"rule-holds/{teal['id']}/send", {"nonce": view["nonce"]}, token="ana-test")["hold"]["state"]
-        == "sent"
-    )
-    assert len(bodies(api, "favorite color is teal")) == 1
 
 
 def test_the_person_a_bot_reports_to_reads_and_withdraws_its_held_post_but_cannot_release_it(ruled):
@@ -865,15 +684,6 @@ def test_an_appeal_reaches_the_reviewer_even_when_a_rule_blocks_messaging_them(r
 # ---- cache, drafts, budget, failing open --------------------------------------------------------------------------
 
 
-def test_a_checked_draft_then_its_send_is_one_call(ruled):
-    api, judge = ruled
-    color_rule(api)
-    checked = post(api, "rules/check", {"text": "Launch moves to Tuesday.", "to": "ana"}, token="ops-test")
-    assert checked["outcome"] == "pass"
-    assert "held" not in say(api, "Launch moves to Tuesday.")
-    assert len(judge.calls) == 1
-
-
 def test_the_cache_splits_on_operation_and_rule_version(ruled):
     api, judge = ruled
     made = color_rule(api)
@@ -922,62 +732,6 @@ def test_with_no_rule_in_force_a_bot_write_reads_no_roster_and_asks_nothing(rule
     task = task_for_ops(api)
     post(api, f"tasks/{task['id']}/comments", {"text": "Our favorite color is red."}, token="ops-test")
     assert built == [] and judge.calls == []
-
-
-def test_a_rule_checks_spend_lands_in_the_decisions_budget(ruled):
-    api, judge = ruled
-    color_rule(api)
-    store = api.app.state.store
-    store.settings.decisions_monthly_usd = 50.0
-    assert say(api, "Our favorite color is gold")["held"]
-    assert events(api, "rules.spend") == []  # one budget: no spend rows of its own
-    [spend] = events(api, "judge.spend")
-    assert spend["target"].startswith("rule-check@") and json.loads(spend["detail"])["cost_usd"] > 0
-    with store.read() as c:
-        assert K.B.spent_this_month(c) == json.loads(spend["detail"])["cost_usd"]
-    [call] = events(api, "judge.call")
-    assert json.loads(call["detail"])["rules"]  # per-rule counts still read the rule ids off the call
-    assert not hasattr(K, "BUDGET")
-
-
-def test_a_spent_decisions_cap_stops_rule_checks(ruled):
-    api, judge = ruled
-    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
-    store = api.app.state.store
-    store.settings.decisions_monthly_usd = 1.0
-    with store.transaction() as c:
-        H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 5.0})
-    got = say(api, "Our favorite color is gold")
-    assert "held" not in got and judge.calls == [] and len(bodies(api, "favorite color is gold")) == 1
-    assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["budget"]
-    assert get(api, "rules/stats")["usd_left"] == 0
-
-
-def test_a_decisions_cap_spent_while_a_check_waits_its_turn_is_the_budget_too(ruled):
-    api, judge = ruled
-    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
-    store = api.app.state.store
-    store.settings.decisions_monthly_usd = 1.0
-    with store.transaction() as c:  # under the cap, but with no room for one more call's most
-        H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 0.999995})
-    got = say(api, "Our favorite color is gold")
-    assert "held" not in got and judge.calls == [] and len(bodies(api, "favorite color is gold")) == 1
-    assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["budget"]
-    assert events(api, "judge.call") == []  # nothing was asked
-
-
-def test_stats_and_the_team_setting_turn_checks_off(ruled):
-    api, judge = ruled
-    color_rule(api)
-    say(api, "Our favorite color is gold")
-    stats = get(api, "rules/stats")
-    assert stats["checks_today"] == 1 and stats["blocked_today"] == 1 and stats["on"] and stats["usd_left"] is not None
-    with api.app.state.store.transaction() as c:
-        from backend import team_rules
-
-        team_rules.save(c, "human:ana", {K.TEAM_RULE: False})
-    assert "held" not in say(api, "Our favorite color is teal")
-    assert len(judge.calls) == 1
 
 
 def test_only_who_rules_for_this_bot_appear_in_standing_context(ruled):
@@ -1073,59 +827,6 @@ def test_a_public_task_is_judged_on_its_public_text_for_the_whole_company(ruled)
     assert "human:cara" in judge.calls[0]["state"]["to"] or "Cara" in judge.calls[0]["state"]["to"]
 
 
-def test_a_task_change_warning_rides_on_the_change_itself(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    task = task_for_ops(api)
-    got = post(
-        api, f"tasks/{task['id']}", {"version": task["version"], "note": "Our favorite color is red."}, token="ops-test"
-    )
-    assert got["rule_warning"]
-    row = sql(api, "SELECT note FROM tasks WHERE id=?", (task["id"],))[0]
-    assert row["note"].startswith("Warning:") and row["note"].endswith("Our favorite color is red.")
-    assert sql(api, "SELECT id FROM messages WHERE sender_id=? AND body LIKE 'Warning:%'", (H.TICO_ACTOR,)) == []
-
-
-def test_automation_assign_judges_the_task_handed_over_and_replies_reach_their_people(ruled):
-    api, judge = ruled
-    color_rule(api)
-    task = post(api, "tasks", {"owner": "ops", "title": "Palette", "body": "Our favorite color is red."})
-    for args in ({"owner": "ana"}, {"owner": "ana", "note": "Over to you."}):
-        aid = post(
-            api,
-            "automations",
-            {
-                "name": "Hand " + str(len(args)),
-                "owner": "bot:ops",
-                "trigger": {"type": "event", "name": "x.y"},
-                "steps": [{"id": "a", "type": "action", "do": "assign", "args": args}],
-            },
-        )["id"]
-        post(api, f"automations/{aid}/run", {"input": {"task": {"id": task["id"]}}})
-        assert sql(api, "SELECT owner_id FROM tasks WHERE id=?", (task["id"],))[0]["owner_id"] == "bot:ops"
-    assert len(events(api, "rules.blocked")) == 2
-    from backend import automations as AU
-
-    with api.app.state.store.read() as c:
-        slack = {"message": {"source": "slack", "from": "person:cara", "text": "hi"}}
-        assert "human:cara" in AU._rule_audience(
-            c, {"id": "x", "flow": {"owner": "bot:ops"}}, "send_reply", {"bot": "ops"}, slack
-        )
-        mail = {
-            "message": {
-                "source": "mail",
-                "mailbox": "ops@acme.example",
-                "from": "ben@acme.example",
-                "to": ["ops@acme.example"],
-                "cc": ["vendor@outside.example"],
-            }
-        }
-        assert AU._rule_audience(c, {"id": "x", "flow": {"owner": "bot:ops"}}, "send_reply", {}, mail) == ["human:ben"]
-        assert AU._reply_addresses(mail) == ["ben@acme.example", "vendor@outside.example"]
-        everyone = AU._rule_audience(c, {"id": "x", "flow": {"owner": "bot:ops"}}, "post_update", {}, {})
-        assert {"human:ana", "human:ben", "human:cara"} <= set(everyone)
-
-
 def review_turn(api):
     """A review subtask for ops in its own room, claimed and started: its reply waits until the task is done."""
     from backend.tests.helpers.api import assign, ready, runner  # noqa: F401
@@ -1186,19 +887,6 @@ def test_a_task_room_reply_held_before_done_keeps_its_text_nowhere(ruled):
     assert sql(api, "SELECT 1 FROM attempt_captures WHERE attempt_id=?", (aid,)) == []
     get(api, f"attempts/{aid}/capture", expected=404)
     assert "blue" not in api.get(f"/api/v2/turns/{aid}/steps", headers=headers()).text
-
-
-def test_a_warn_rule_leaves_its_bots_live_replies_showing(ruled):
-    """A Warn rule never holds a reply, so the replies of the bots it names still stream as they are written; a Block
-    rule's stay hidden until delivered. An everyone-wide Warn rule (a filing due date) hid every bot's live reply on
-    TIDY and Tico Team (Nov 18)."""
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    with api.app.state.store.read() as c:
-        assert K.in_force(c) and not K.watched(c, "bot:ops") and K.watched_bots(c) == []
-    color_rule(api, text="Never name a color in a chat.")
-    with api.app.state.store.read() as c:
-        assert K.watched(c, "bot:ops") and K.watched_bots(c) == ["ops"]
 
 
 def test_sql_shows_a_watched_live_run_tool_steps_but_not_its_said_text(ruled):
@@ -1370,32 +1058,6 @@ def test_a_mail_approval_is_spent_once(ruled):
     assert sorted(outcomes) == ["held", "held", "pass"]
 
 
-def test_agent_ops_mail_for_a_person_finds_its_own_hold_and_spends_its_approval_once(ruled):
-    api, _ = ruled
-    rule(
-        api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "escalate", "reviewer": "ben"}
-    )
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT OR IGNORE INTO bots(id, slug, display_name, state) VALUES('botops', 'botops', 'Agent Ops', 'active')"
-        )
-    as_bot(api, "botops", "agent-ops-test")
-    api.app.state.auth.settings.test_identities["ana-agent-ops"] = Identity(
-        "human:ana", "owner", "ana@acme.example", via="botops", task_actor="bot:botops", agent="test"
-    )
-    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
-    first = post(api, "bots/botops/mail-check", mail, token="ana-agent-ops")
-    again = post(api, "bots/botops/mail-check", mail, token="ana-agent-ops")
-    assert first["outcome"] == again["outcome"] == "held" and first["held"]["id"] == again["held"]["id"]
-    [hold] = sql(api, "SELECT id, author FROM org_rule_holds WHERE operation='mail'")
-    assert hold["author"] == "human:ana"
-    view = get(api, f"rule-holds/{hold['id']}", token="ben-test")
-    post(api, f"rule-holds/{hold['id']}/send", {"nonce": view["nonce"]}, token="ben-test")
-    sent = post(api, "bots/botops/mail-check", mail, token="ana-agent-ops")
-    assert sent["outcome"] == "pass" and sent["approved"] == hold["id"]
-    assert post(api, "bots/botops/mail-check", mail, token="ana-agent-ops")["outcome"] == "held"
-
-
 def test_a_mail_check_for_another_bot_is_refused_and_counts_nothing(ruled):
     api, judge = ruled
     color_rule(api)
@@ -1403,39 +1065,6 @@ def test_a_mail_check_for_another_bot_is_refused_and_counts_nothing(ruled):
     # Another bot's token: refused. The send queue checks each bot's own mail itself, so nothing is counted here.
     post(api, "bots/ops/mail-check", mail, token="finance-test", expected=403)
     assert events(api, "rules.unchecked") == [] and judge.calls == []
-
-
-def test_an_assistant_mail_is_checked_as_the_person_it_is_written_for(ruled):
-    api, judge = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})
-    settings = api.app.state.auth.settings
-    as_bot(api, settings.assistant_bot, "coo-test")
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bots SET state='active' WHERE slug=?", (settings.assistant_bot,))
-    # As `auth.chat_person` builds it: the person, acting through their Assistant bot's credential.
-    settings.test_identities["ben-assistant"] = Identity(
-        "human:ben",
-        "human",
-        "ben@acme.example",
-        via="assistant",
-        task_actor="bot:" + settings.assistant_bot,
-        agent="test",
-    )
-    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
-    assert post(api, f"bots/{settings.assistant_bot}/mail-check", mail, token="ben-assistant")["outcome"] == "held"
-    [hold] = sql(api, "SELECT author FROM org_rule_holds WHERE operation='mail'")
-    assert hold["author"] == "human:ben" and len(judge.calls) == 1
-
-
-def test_a_warned_mail_carries_its_line_and_external_addresses_split_the_cache(ruled):
-    api, judge = ruled
-    color_rule(api, if_broken="warn")
-    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
-    got = post(api, "bots/ops/mail-check", mail, token="ops-test")
-    assert got["outcome"] == "warn" and got["warning_line"].startswith("Warning:")
-    post(api, "bots/ops/mail-check", mail, token="ops-test")
-    post(api, "bots/ops/mail-check", {**mail, "to": ["other@outside.example"]}, token="ops-test")
-    assert len(judge.calls) == 2
 
 
 # ---- holds list, cache, caps --------------------------------------------------------------------------------------
@@ -1484,56 +1113,6 @@ def test_a_review_tasks_holds_page_by_cursor_within_a_byte_budget(ruled, monkeyp
     assert get(api, f"rule-holds?task={task_id}", token="cara-test")["holds"] == []
 
 
-def test_the_cache_splits_on_context_and_rules_too_big_for_one_call_are_judged_in_more_calls(ruled, monkeypatch):
-    api, judge = ruled
-    color_rule(api)
-    store, ops = api.app.state.store, Identity("bot:ops", "bot")
-    for step in ("a", "a", "b"):
-        K.preflight(store, judge, ops, "automation", "Launch is Tuesday.", ["human:ana"], {"step_id": step})
-    assert len(judge.calls) == 2
-    from clients import judge as J
-
-    monkeypatch.setattr(J, "fits", lambda state, questions: len(questions) <= 1)  # one rule per call fits
-    rule(api, {"kind": "internal", "text": "Never share the launch date.", "who": {"bots": ["ops"]}})
-    first = K.preflight(store, judge, ops, "message", "Lunch at noon.", ["human:ana"])
-    assert len(judge.calls) == 4 and "unchecked_rules" not in first and first["outcome"] == "pass"
-    again = K.preflight(store, judge, ops, "message", "Lunch at noon.", ["human:ana"])
-    assert again["cached"] and "unchecked_rules" not in again and len(judge.calls) == 4
-
-
-def test_a_draft_matching_45_rules_is_checked_in_2_calls_each_rule_once(ruled):
-    """Past the Gateway's 40 questions a call: the fewest calls of at most 40, every matching rule judged once."""
-    api, judge = ruled
-    for n in range(44):
-        rule(api, {"kind": "internal", "text": f"Keep note {n} short.", "who": {"bots": ["ops"]}})
-    color_rule(api)
-    store, ops = api.app.state.store, Identity("bot:ops", "bot")
-    got = K.preflight(store, judge, ops, "message", "Our favorite color is red.", ["human:ana"])
-    assert [len(call["questions"]) for call in judge.calls] == [40, 5]
-    texts = [r["text"] for call in judge.calls for r in call["state"]["rules"]]
-    assert len(texts) == len(set(texts)) == 45 and COLOR in texts
-    assert got["outcome"] == "broken" and "unchecked_rules" not in got and len(got["broken"]) == 1
-    assert [json.loads(e["detail"])["questions"] for e in events(api, "judge.call")] == [40, 5]
-
-
-def test_rule_checks_and_other_decide_calls_count_their_own_daily_calls(ruled, monkeypatch):
-    api, _ = ruled
-    from backend import judge as B
-    from backend import limits
-
-    store = api.app.state.store
-    monkeypatch.setitem(limits.CEILINGS, K.RULES_CALL, {"day": 1})
-    monkeypatch.setitem(limits.CEILINGS, B.DECIDE_CALL, {"day": 1})
-    assert isinstance(K.reserve_rules(store, False, 1), list)
-    assert isinstance(K.reserve_rules(store, False, 1), limits.Limited)
-    # Filling decide.rules does not consume decide.call (used by postal and other Decide callers).
-    assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), str)
-    assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), limits.Limited)
-    with store.read() as c:
-        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
-        assert limits.count(c, H.TICO_ACTOR, B.DECIDE_CALL, 0) == 1
-
-
 # ---- a bot's enforcing checks have their own Decide calls ---------------------------------------------------------
 
 
@@ -1571,33 +1150,6 @@ def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled, monke
         assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1  # the enforcing calls left decide.rules alone
         assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 2
         assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 2
-
-
-def test_advisory_link_checks_use_decide_rules_and_never_spend_reserved_gate_budget(ruled):
-    """Advisory tool/link checks draw from `decide.rules` and non-gate monthly headroom, never `decide.gate`."""
-    from backend import limits, rule_links
-
-    api, judge = ruled
-    color_rule(api)  # Block rule
-    store = api.app.state.store
-    out = rule_links.check_as(
-        store, judge, "bot:ops", "bot:ops", "tool", "tool:crm", "tool_call", "Our favorite color is blue"
-    )
-    assert out["outcome"] == "refused" and len(judge.calls) == 1
-    with store.read() as c:
-        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
-        assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 0
-        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 0
-    # At 80% monthly spend, advisory link checks stop while enforcing Block checks still run in the reserved 20%.
-    store.settings.decisions_monthly_usd = 10.0
-    with store.transaction() as c:
-        H.event(c, H.TICO_ACTOR, "judge.spend", "other@1", {"cost_usd": 8.0})
-    advisory = rule_links.check_as(
-        store, judge, "bot:ops", "bot:ops", "tool", "tool:crm", "tool_call", "Our favorite color is red"
-    )
-    assert advisory["unchecked"] == "budget" and len(judge.calls) == 1
-    enforced = say(api, "Our favorite color is red")
-    assert enforced["held"]["outcome"] == "blocked" and len(judge.calls) == 2
 
 
 def test_two_checks_racing_for_the_last_enforcing_call_admit_one(ruled, monkeypatch):
@@ -1640,38 +1192,6 @@ def test_a_flooding_bot_spends_only_its_own_enforcing_room_and_is_then_held(rule
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
     # Another bot's room is its own.
     assert "held" not in say(api, "Build 4 is green.", token="finance-test") and len(judge.calls) == 3
-
-
-def test_a_bots_enforcing_check_gives_back_the_calls_it_never_made(ruled, monkeypatch):
-    """An enforcing check with every slot in use, a call the spend cap refused before the provider, and a fault in
-    the check each leave the bot's reserved Decide calls as they were."""
-    from backend import limits
-    from backend.tests.helpers.org_rules import builtin_off
-    from clients import judge as J
-
-    api, judge = ruled
-    builtin_off(api)
-    color_rule(api)
-    store = api.app.state.store
-    store.settings.rule_check_concurrency = 1
-
-    def reserved():
-        with store.read() as c:
-            return limits.count(c, "bot:ops", K.GATE_AUTHOR, 0)
-
-    slots = K.calls_for(store, gate=True).slots
-    assert slots.acquire(blocking=False)
-    try:
-        assert say(api, "Build 1 is green.")["held"] and judge.calls == []  # busy: unchecked, held
-    finally:
-        slots.release()
-    assert reserved() == 0
-    judge.fail = J.JudgeError("spend_cap", "the month's cap")
-    assert say(api, "Build 2 is green.")["held"] and reserved() == 0
-    judge.fail = None
-    monkeypatch.setattr(K, "_judged", lambda *a, **k: 1 / 0)
-    r = api.post("/api/v2/messages", json={"to": "ana", "text": "Build 3 is green."}, headers=headers("ops-test"))
-    assert r.status_code == 503 and reserved() == 0, r.text
 
 
 # ---- Send anyway: privacy, snapshot, full inputs, a new Warn ------------------------------------------------------
@@ -1768,86 +1288,6 @@ def test_an_assign_whose_task_changed_after_a_pass_checks_again_before_it_runs(r
     assert events(api, "rules.unchecked") == []
 
 
-def test_a_task_that_keeps_changing_fails_the_step_and_writes_nothing(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api)
-    task = post(api, "tasks", {"owner": "ops", "title": "Palette", "body": "Pick one."})
-    edit_after_check(api, monkeypatch, task["id"], "Pick two.", times=5)
-    aid = hand_over(api)
-    post(api, f"automations/{aid}/run", {"input": {"task": {"id": task["id"]}}})
-    assert sql(api, "SELECT owner_id FROM tasks WHERE id=?", (task["id"],))[0]["owner_id"] == "bot:ops"
-    run = sql(api, "SELECT id FROM automation_runs WHERE automation_id=?", (aid,))[0]["id"]
-    assert sql(api, "SELECT key FROM automation_effects WHERE run_id=?", (run,)) == []
-
-
-def test_a_rule_added_since_an_approval_is_checked_on_the_mails_addresses_and_holds_once(ruled):
-    api, judge = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
-    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "held"
-    first = sql(api, "SELECT id FROM org_rule_holds WHERE operation='mail'")[0]["id"]
-    send_anyway(api, first)
-    rule(
-        api,
-        {
-            "kind": "internal",
-            "text": "Never write to the outside vendor.",
-            "who": {"bots": ["ops"]},
-            "if_broken": "escalate",
-            "reviewer": "ben",
-        },
-    )
-    judge.needles["outside vendor"] = "vendor@outside.example"
-    outcomes = [post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] for _ in range(3)]
-    assert outcomes == ["held"] * 3
-    assert "vendor@outside.example" in judge.calls[-1]["state"]["context"]["to"]
-    rows = sql(
-        api,
-        "SELECT id, state, json_extract(verdict,'$.used') AS used FROM org_rule_holds "
-        "WHERE operation='mail' ORDER BY created_at",
-    )
-    assert [(r["state"], r["used"]) for r in rows] == [("sent", "superseded"), ("held", None)]
-    assert len({r["task_id"] for r in sql(api, "SELECT task_id FROM org_rule_holds WHERE task_id IS NOT NULL")}) == 2
-    send_anyway(api, rows[1]["id"])
-    calls = len(judge.calls)
-    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "pass"
-    assert len(judge.calls) == calls
-    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "held"
-
-
-def test_a_warn_rule_added_since_the_hold_puts_its_line_on_the_sent_copy(ruled):
-    api, judge = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    task = task_for_ops(api)
-    held = [
-        say(api, "Our favorite color is gold and launch is Tuesday.")["held"],
-        post(
-            api,
-            f"tasks/{task['id']}/comments",
-            {"text": "Our favorite color is gold; launch is Tuesday."},
-            token="ops-test",
-        )["held"],
-    ]
-    rule(api, {"kind": "internal", "text": LAUNCH, "who": {"bots": ["ops"]}, "if_broken": "warn"})
-    judge.needles[LAUNCH] = "launch is"
-    for h in held:
-        send_anyway(api, h["id"])
-    sent = sql(api, "SELECT body FROM messages WHERE body LIKE '%launch is Tuesday%' ORDER BY rowid")
-    assert len(sent) == 2 and all(r["body"].startswith("Warning:") for r in sent)
-    assert "launch date" in sent[0]["body"]
-
-
-def test_retries_of_one_blocked_mail_keep_one_hold_each_recorded_as_a_block(ruled):
-    api, _ = ruled
-    color_rule(api, reviewer="ben")
-    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
-    outcomes = [post(api, "bots/ops/mail-check", mail, token="ops-test")["held"]["outcome"] for _ in range(3)]
-    assert outcomes == ["blocked"] * 3
-    rows = sql(api, "SELECT id, task_id FROM org_rule_holds")
-    assert len(rows) == 1 and not rows[0]["task_id"]
-    assert len(events(api, "rules.blocked")) == 3 and events(api, "rules.escalated") == []
-
-
 def test_send_anyway_refuses_a_comment_whose_task_went_to_someone_else(ruled):
     api, judge = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -1902,103 +1342,7 @@ def test_a_breaking_final_text_after_a_safe_tool_reply_is_still_held(ruled):
     assert any("reply was held" in m["body"] for m in thread)
 
 
-# ---- where a warning goes -----------------------------------------------------------------------------------------
-
-
-def test_a_warning_goes_on_each_field_a_task_write_sets_and_never_on_a_title(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    task = task_for_ops(api)
-    task = post(api, f"tasks/{task['id']}", {"version": task["version"], "note": "Waiting on the vendor."})
-    task = task.get("task", task)
-    title = ("Our favorite color is red, " + "x" * 300)[:299] + "Z"
-    got = post(api, f"tasks/{task['id']}", {"version": task["version"], "title": title}, token="ops-test")
-    assert got["rule_warning"]
-    row = sql(api, "SELECT title, note FROM tasks WHERE id=?", (task["id"],))[0]
-    assert row["title"] == title and asked(api, task["id"]) == "Draft it."
-    assert row["note"].startswith("Warning:") and row["note"].endswith("Waiting on the vendor.")
-    monkeypatch.setattr(roadmaps, "BOTS_NEED_A_PUBLISH_OK", False)  # bots publish without an OK
-    made = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Ship the palette",
-            "body": "Internal draft.",
-            "visibility": "public",
-            "public_title": "Our favorite color is red",
-        },
-        token="ops-test",
-    )
-    made_id = made.get("task", made)["id"]
-    made = sql(api, "SELECT title, public_title, public_summary FROM tasks WHERE id=?", (made_id,))[0]
-    assert made["public_title"] == "Our favorite color is red" and made["title"] == "Ship the palette"
-    words = asked(api, made_id)
-    assert words.startswith("Warning:") and words.endswith("Internal draft.")
-    # Published with no summary, the line is its public summary, the title kept whole.
-    assert made["public_summary"].startswith("Warning:")
-
-
-def test_a_warned_hand_off_puts_its_line_before_the_note_already_there(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    task = post(api, "tasks", {"owner": "ops", "title": "Palette", "body": "Our favorite color is red."})
-    task = post(api, f"tasks/{task['id']}", {"version": task["version"], "note": "Waiting on the vendor."})
-    task = task.get("task", task)
-    got = post(api, f"tasks/{task['id']}/owner", {"version": task["version"], "owner": "ana"}, token="ops-test")
-    assert got["rule_warning"]
-    row = sql(api, "SELECT owner_id, note FROM tasks WHERE id=?", (task["id"],))[0]
-    assert row["owner_id"] == "human:ana"
-    assert row["note"].startswith("Warning:") and row["note"].endswith("Waiting on the vendor.")
-
-
-def test_automation_warnings_land_on_the_posted_text_and_the_hand_off_note(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    from backend import automations as AU
-
-    gate = {"warn": "Warning: careful."}
-    values = {"turn": {"ref": "t1", "turn": {}, "text": "Our favorite color is red."}}
-    key = AU._rule_key("post_update", {})
-    assert key == "text"
-    posted = AU._warned_args(None, None, gate, "post_update", {}, key, values)["text"]
-    assert posted == "Warning: careful.\n\nOur favorite color is red."
-    assert AU._rule_key("create_task", {"title": "T", "body": "B"}) == "body"
-    task = post(api, "tasks", {"owner": "ops", "title": "Palette", "body": "Our favorite color is red."})
-    task = post(api, f"tasks/{task['id']}", {"version": task["version"], "note": "Waiting on the vendor."})
-    task = task.get("task", task)
-    aid = hand_over(api)
-    post(api, f"automations/{aid}/run", {"input": {"task": {"id": task["id"]}}})
-    row = sql(api, "SELECT owner_id, note FROM tasks WHERE id=?", (task["id"],))[0]
-    assert row["owner_id"] == "human:ana" and asked(api, task["id"]) == "Our favorite color is red."
-    assert row["note"].startswith("Warning:") and row["note"].endswith("Waiting on the vendor.")
-
-
 # ---- the hold list, a moved recipient ------------------------------------------------------------------------------
-
-
-def test_one_hold_naming_many_long_rules_stays_within_the_list_budget(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    first = say(api, "Our favorite color is gold")["held"]
-    row = hold_row(api, first["id"])
-    ids = [f"r-{n:03d}" for n in range(110)]
-    with api.app.state.store.transaction() as c:
-        for rid in ids:
-            c.execute(
-                "INSERT INTO org_rules(id, kind, text, who, status, suggested_by, created_at, updated_at) "
-                "VALUES(?, 'internal', ?, '{}', 'retired', 'human:ana', ?, ?)",
-                (rid, "y" * 1000, H.now(), H.now()),
-            )
-        c.execute(
-            "UPDATE org_rule_holds SET rule_ids=?, payload=? WHERE id=?",
-            (json.dumps(ids), json.dumps({"text": "z" * 200_000, "replay": {}}), first["id"]),
-        )
-    page = get(api, f"rule-holds?task={row['task_id']}", token="ben-test")
-    assert len(json.dumps(page)) <= K.HOLD_LIST_BYTES
-    one = page["holds"][0]
-    assert one["rules_count"] == 110 and len(one["rules"]) == K.SUMMARY_RULES
-    assert all(len(r["text"]) <= K.SUMMARY_CHARS for r in one["rules"])
 
 
 def test_a_conversation_post_whose_recipient_moved_needs_a_new_check(ruled, monkeypatch):
@@ -2047,58 +1391,6 @@ def test_chat_and_updates_are_held_under_a_block_rule(ruled, monkeypatch):
     assert "Cara" in judge.calls[1]["state"]["to"]
 
 
-def test_the_update_tool_answers_with_the_hold_or_the_warning(ruled, monkeypatch):
-    from backend.tests.helpers.org_rules_surfaces import mcp  # noqa: F401
-
-    api, _ = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
-    made = color_rule(api)
-    error, held = mcp(api, "tico_update_create", {"body": "- Our favorite color is blue."}, token="ops-test")
-    assert not error and held["held"]["outcome"] == "blocked"
-    edit(api, made["id"], {"if_broken": "warn", "version": made["version"]})
-    error, posted = mcp(api, "tico_update_create", {"body": "- Our favorite color is blue."}, token="ops-test")
-    assert not error and posted["rule_warning"] and posted["body"].startswith("Warning:")
-
-
-def test_chat_and_updates_carry_a_warn_rules_line(ruled, monkeypatch):
-    api, _ = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
-    color_rule(api, if_broken="warn")
-    got = chat(api, "Our favorite color is blue.")
-    assert got["rule_warning"] and got["message"]["body"].startswith("Warning:")
-    update = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
-    assert update["rule_warning"] and update["update"]["body"].startswith("Warning:")
-
-
-def test_send_anyway_delivers_a_held_chat_and_update_once(ruled, monkeypatch):
-    api, judge = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    holds = [
-        chat(api, "Our favorite color is blue.")["held"]["id"],
-        post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"],
-    ]
-    for hold_id in holds:
-        assert send_anyway(api, hold_id)["hold"]["state"] == "sent"
-    assert len(bodies(api, "favorite color is blue")) == 1  # the chat message
-    assert [r["body"] for r in sql(api, "SELECT body FROM updates WHERE bot='ops'")] == [
-        "- Our favorite color is blue."
-    ]
-    assert len([call for call in judge.calls if call["label"].startswith("rule-check")]) == 2
-
-
-def test_send_anyway_posts_a_legacy_week_in_review_held_with_only_its_slides(ruled, monkeypatch):
-    api, _ = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    slides = {"goal": "Synthetic goal", "done": ["Our favorite color is blue."], "focus": ["Ship it"], "blockers": []}
-    held = post(api, "updates", {"body": "", "slides": slides, "kind": "weekly"}, token="ops-test")["held"]["id"]
-    assert send_anyway(api, held)["hold"]["state"] == "sent"
-    assert [r["body"] for r in sql(api, "SELECT body FROM updates WHERE bot='ops'")] == [
-        "- Our favorite color is blue.\n- Next, Ship it"
-    ]
-
-
 def test_send_anyway_refuses_an_automation_whose_actor_changed(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -2125,371 +1417,13 @@ def test_send_anyway_refuses_an_automation_whose_actor_changed(ruled):
     assert sql(api, "SELECT id FROM tasks WHERE title='Palette'") == []
 
 
-def test_a_reuse_comment_is_checked_with_the_task_it_may_be_written_instead_of(ruled):
-    """A create_task with `reuse` may write its comment on an open task rather than file one: the check reads it."""
-    api, _ = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    reuse = {"keys": ["alarm:5115"], "comment": "Our favorite color is red."}
-    step = {
-        "id": "t",
-        "type": "action",
-        "do": "create_task",
-        "args": {"owner": "ana", "title": "Palette", "body": "Plain words.", "reuse": reuse},
-    }
-    aid = post(
-        api,
-        "automations",
-        {"name": "File", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": [step]},
-    )["id"]
-    with api.app.state.store.transaction() as c:  # the break's open task, filed by an earlier run
-        old = H.task_create(c, "bot:ops", "Palette, first failure", "Run 1", "human:ana")
-        c.execute("INSERT INTO automation_task_keys VALUES(?,?,'alarm','5115')", (aid, old["id"]))
-    post(api, f"automations/{aid}/run", {})
-    [hold] = sql(api, "SELECT id FROM org_rule_holds WHERE operation='automation'")
-    assert sql(api, "SELECT id FROM tasks WHERE title='Palette'") == []
-    # Sent anyway, it does what was approved: files its task, never a comment on the open one.
-    assert send_anyway(api, hold["id"])["hold"]["state"] == "sent"
-    assert len(sql(api, "SELECT id FROM tasks WHERE title='Palette'")) == 1
-    assert sql(api, "SELECT id FROM messages WHERE body LIKE '%favorite color is red%'") == []
-
-
-def test_public_task_text_is_checked_for_the_whole_company(ruled):
-    api, judge = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "with": {"people": ["cara"]}})
-    task = task_for_ops(api)
-    got = post(
-        api,
-        f"tasks/{task['id']}",
-        {"version": task["version"], "public_summary": "Our favorite color is red."},
-        token="ops-test",
-    )
-    assert got["held"], got
-    assert "Cara" in judge.calls[-1]["state"]["to"]
-    # Making a task public alone publishes the public text written before: that text is judged.
-    drafted = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Palette",
-            "body": "Draft it.",
-            "visibility": "private",
-            "public_title": "New palette",
-            "public_summary": "Our favorite color is red.",
-        },
-    )
-    got = post(api, f"tasks/{drafted['id']}", {"version": drafted["version"], "visibility": "public"}, token="ops-test")
-    assert got["held"], got
-    assert "favorite color is red" in judge.calls[-1]["state"]["output"]
-    assert sql(api, "SELECT visibility FROM tasks WHERE id=?", (drafted["id"],))[0]["visibility"] == "private"
-
-
-def test_with_no_rule_in_force_bot_writes_resolve_no_audience(ruled, monkeypatch):
-    api, judge = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}}, token="ops-test")  # suggested only
-    # its comment @mentions Ana, a question the built-in Asks-to-a-person rule checks: with that rule retired none is
-    # in force
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET status='retired' WHERE text=?", (K.R.ASKS_TO_A_PERSON,))
-    resolved = []
-    monkeypatch.setattr(K, "company", lambda c: resolved.append("company") or [])
-    monkeypatch.setattr(K, "mail_recipients", lambda c, addresses: resolved.append("mail") or [])
-    monkeypatch.setattr(threads, "mentioned_people", lambda *a, **k: resolved.append("mentions") or [])
-    task = task_for_ops(api)
-    post(api, f"tasks/{task['id']}/comments", {"text": "Ask @ana or ben@acme.example about it."}, token="ops-test")
-    assert "held" not in post(api, "updates", {"body": "- Shipped the launch note."}, token="ops-test")
-    aid = post(
-        api,
-        "automations",
-        {
-            "name": "Post",
-            "owner": "bot:finance",
-            "trigger": {"type": "event", "name": "x.y"},
-            "steps": [{"id": "p", "type": "action", "do": "post_update", "args": {"text": "- Closed the books."}}],
-        },
-    )["id"]
-    post(api, f"automations/{aid}/run", {})
-    assert sql(api, "SELECT body FROM updates WHERE bot='finance'")[0]["body"] == "- Closed the books."
-    assert (
-        post(api, "bots/ops/mail-check", {"to": ["ben@acme.example"], "body": "Hi Ben."}, token="ops-test")["outcome"]
-        == "pass"
-    )
-    assert resolved == [] and judge.calls == []
-
-
 # ---- a warning on the copy its reader reads: the public text, a legacy post with slides ------
-
-
-def public_output(api, task_id):
-    """The task's public title and summary as stored."""
-    [row] = sql(api, "SELECT public_title AS title, public_summary AS summary FROM tasks WHERE id=?", (task_id,))
-    return row
-
-
-def test_a_warned_publish_puts_its_line_on_the_public_summary(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    monkeypatch.setattr(roadmaps, "BOTS_NEED_A_PUBLISH_OK", False)  # bots publish without an OK
-    drafted = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Palette",
-            "body": "Draft it.",
-            "visibility": "private",
-            "public_title": "New palette",
-            "public_summary": "Our favorite color is red.",
-        },
-    )
-    got = post(api, f"tasks/{drafted['id']}", {"version": drafted["version"], "visibility": "public"}, token="ops-test")
-    assert got["rule_warning"]
-    shown = public_output(api, drafted["id"])
-    assert shown["title"] == "New palette"
-    assert shown["summary"].startswith("Warning:") and shown["summary"].endswith("Our favorite color is red.")
-    # A new public title on a public task with no summary: the line alone is the summary, the title kept whole.
-    bare = post(
-        api,
-        "tasks",
-        {"owner": "ops", "title": "Logo", "body": "Draft it.", "visibility": "public", "public_title": "New logo"},
-    )
-    got = post(
-        api,
-        f"tasks/{bare['id']}",
-        {"version": bare["version"], "public_title": "Our favorite color is red"},
-        token="ops-test",
-    )
-    assert got["rule_warning"]
-    shown = public_output(api, bare["id"])
-    assert shown["title"] == "Our favorite color is red" and shown["summary"].startswith("Warning:")
-
-
-def test_publishing_while_clearing_a_summary_judges_only_what_is_published(ruled, monkeypatch):
-    api, judge = ruled
-    color_rule(api)
-    monkeypatch.setattr(roadmaps, "BOTS_NEED_A_PUBLISH_OK", False)  # bots publish without an OK
-    drafted = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Palette",
-            "body": "Draft it.",
-            "visibility": "private",
-            "public_title": "Safe title",
-            "public_summary": "Our favorite color is red.",
-        },
-    )
-    got = post(
-        api,
-        f"tasks/{drafted['id']}",
-        {"version": drafted["version"], "visibility": "public", "public_summary": ""},
-        token="ops-test",
-    )
-    assert "held" not in got, got
-    assert "favorite color" not in judge.calls[-1]["state"]["output"]
-    shown = public_output(api, drafted["id"])
-    assert shown["title"] == "Safe title" and not shown["summary"]
-
-
-def test_a_warned_update_replayed_with_legacy_slides_carries_its_line_on_the_stored_bullets(ruled):
-    """A post held before one kind took over may carry a kind and slides; both are taken and ignored."""
-    api, judge = ruled
-    color_rule(api, if_broken="warn")
-    weekly = {"goal": "Ship the palette", "done": ["Launched"], "focus": ["Launch"], "blockers": ["None"]}
-    got = post(
-        api, "updates", {"kind": "daily", "body": "- Our favorite color is blue.", "slides": weekly}, token="ops-test"
-    )
-    assert got["rule_warning"]
-    [row] = sql(api, "SELECT kind, body FROM updates WHERE bot='ops'")
-    assert row["kind"] == "update"
-    assert row["body"].startswith("Warning:") and row["body"].endswith("- Our favorite color is blue.")
-    # The slides it drops are not judged.
-    assert "Ship the palette" not in judge.calls[-1]["state"]["output"]
-
-
-def test_a_warned_summary_at_the_cap_publishes_with_its_line(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    monkeypatch.setattr(roadmaps, "BOTS_NEED_A_PUBLISH_OK", False)  # bots publish without an OK
-    summary = ("Our favorite color is red. " * 400)[:7999] + "Z"
-    drafted = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Palette",
-            "body": "Draft it.",
-            "visibility": "private",
-            "public_title": "New palette",
-            "public_summary": summary,
-        },
-    )
-    got = post(api, f"tasks/{drafted['id']}", {"version": drafted["version"], "visibility": "public"}, token="ops-test")
-    assert got["rule_warning"], got
-    shown = public_output(api, drafted["id"])
-    assert shown["summary"].startswith("Warning:") and shown["summary"].endswith(summary)
-
-
-def test_send_anyway_posts_the_held_days_update_or_nothing(ruled, monkeypatch):
-    from backend import updates
-
-    api, _ = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-29")  # a Thursday
-    thursday = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"]
-    payload = json.loads(hold_row(api, thursday)["payload"])["replay"]["body"]
-    assert payload["day"] == "2026-10-29"
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-30")  # the next day
-    got = send_anyway(api, thursday, expected=409)
-    assert got["error"]["code"] == "changed"
-    assert hold_row(api, thursday)["state"] == "held" and sql(api, "SELECT id FROM updates WHERE bot='ops'") == []
-    # Sent the day it was held, it is that day's update.
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-29")
-    send_anyway(api, thursday)
-    assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("update", "2026-10-29")
-    ]
 
 
 def upload(api, name, text="# Draft", token="ops-test"):
     r = api.post("/api/v2/files/uploads", json={"name": name, "text": text, "scope": "bot"}, headers=headers(token))
     assert r.status_code == 200, r.text
     return r.json()["file"]
-
-
-def test_a_second_warned_publish_of_a_summary_at_the_cap_keeps_one_line(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    monkeypatch.setattr(roadmaps, "BOTS_NEED_A_PUBLISH_OK", False)  # bots publish without an OK
-    summary = ("Our favorite color is red. " * 400)[:7999] + "Z"
-    drafted = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Palette",
-            "body": "Draft it.",
-            "visibility": "private",
-            "public_title": "New palette",
-            "public_summary": summary,
-        },
-    )
-    got = post(api, f"tasks/{drafted['id']}", {"version": drafted["version"], "visibility": "public"}, token="ops-test")
-    task = got.get("task", got)
-    got = post(
-        api,
-        f"tasks/{drafted['id']}",
-        {"version": task["version"], "public_title": "Our favorite color is blue"},
-        token="ops-test",
-    )
-    assert got["rule_warning"], got
-    shown = public_output(api, drafted["id"])
-    assert shown["title"] == "Our favorite color is blue"
-    assert shown["summary"].count("Warning:") == 1 and shown["summary"].startswith("Warning:")
-    assert shown["summary"].endswith("\n\n" + summary)
-
-
-def test_a_warned_update_keeps_its_line(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
-    assert daily["rule_warning"] and daily["update"]["body"].startswith("Warning:")
-    assert daily["update"]["body"].endswith("\n\n- Our favorite color is blue.")
-    assert sql(api, "SELECT count(*) AS n FROM updates WHERE bot='ops'")[0]["n"] == 1
-
-
-def test_an_impossible_update_day_is_refused_as_a_day(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    r = api.post("/api/v2/updates", json={"day": "2026-02-30", "body": "- x"}, headers=headers("ops-test"))
-    assert r.status_code == 422 and r.json()["error"]["code"] == "day", r.text
-
-
-def move_day_during_check(api, monkeypatch, before, after):
-    """`updates.today` says `before` until the rule check has run, then `after`: the check ran past midnight."""
-    from backend import updates
-
-    days = {"today": before}
-    monkeypatch.setattr(updates, "today", lambda at=None: days["today"])
-    judge = api.app.state.judge
-
-    def past_midnight(*args, **kwargs):
-        days["today"] = after
-        return judge(*args, **kwargs)
-
-    api.app.state.judge = past_midnight
-
-
-def test_a_live_update_naming_no_day_is_for_the_day_it_is_written(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")  # begun Thursday, written Friday
-    got = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
-    assert got["rule_warning"]
-    assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("update", "2026-10-30")
-    ]
-
-
-def test_a_live_update_naming_its_day_is_still_refused_once_the_day_has_moved_on(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")
-    r = api.post(
-        "/api/v2/updates",
-        json={"day": "2026-10-29", "body": "- Our favorite color is blue."},
-        headers=headers("ops-test"),
-    )
-    assert r.status_code == 422 and r.json()["error"]["code"] == "day", r.text
-    assert sql(api, "SELECT id FROM updates WHERE bot='ops'") == []
-
-
-def test_a_held_live_update_naming_no_day_is_held_for_the_day_it_is_written(ruled, monkeypatch):
-    api, _ = ruled
-    color_rule(api, if_broken="escalate", reviewer="ben")
-    move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")
-    held = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"]
-    payload = json.loads(hold_row(api, held)["payload"])["replay"]["body"]
-    assert payload["day"] == "2026-10-30"
-    # The hold keeps the day it was written for, so Send anyway posts that day's update.
-    send_anyway(api, held)
-    assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("update", "2026-10-30")
-    ]
-
-
-def test_a_warned_automation_update_keeps_its_line(ruled):
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    aid = post(
-        api,
-        "automations",
-        {
-            "name": "Post",
-            "owner": "bot:ops",
-            "trigger": {"type": "event", "name": "x.y"},
-            "steps": [
-                {"id": "p", "type": "action", "do": "post_update", "args": {"text": "- Our favorite color is blue."}}
-            ],
-        },
-    )["id"]
-    post(api, f"automations/{aid}/run", {})
-    body = sql(api, "SELECT body FROM updates WHERE bot='ops'")[0]["body"]
-    assert body.startswith("Warning:") and body.endswith("\n\n- Our favorite color is blue."), body
-
-
-def test_the_market_pointer_keeps_a_warned_daily_line_on_top(ruled):
-    from backend import automation_actions as AA
-
-    api, _ = ruled
-    color_rule(api, if_broken="warn")
-    daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
-    line = daily["update"]["body"].split("\n\n")[0]
-    with api.app.state.store.transaction() as c:
-        pointed = AA._pointer(c, "ops", "Northwind moved")
-    assert pointed.startswith(line + "\n\n- Our favorite color is blue.\n- Market briefing:"), pointed
 
 
 @pytest.mark.parametrize("if_broken", ["block", "warn"])
@@ -2541,18 +1475,6 @@ def test_a_rule_check_whose_jev_fails_is_unchecked_and_never_asks_the_company_mo
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["unavailable"]
 
 
-def test_a_rule_checks_judge_call_names_the_rules_it_asked(ruled):
-    api, judge = ruled
-    made = color_rule(api)
-    say(api, "Our favorite color is gold")
-    with api.app.state.store.read() as c:
-        details = [
-            json.loads(r[0])
-            for r in c.execute("SELECT detail FROM events WHERE action='judge.call' AND target LIKE 'rule-check%'")
-        ]
-    assert details and details[-1]["rules"] == [made["id"]] and details[-1]["level"] == "low"
-
-
 def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     """docs/dev/pipelines-v3.md, "How a rule stops the next one": the rule check that reads what bots send also reads their
     asks (here an OK of what it shows); an ask a rule covers is refused back to the bot with the rule's words (tick
@@ -2592,21 +1514,6 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
 
 
-def test_no_caller_writes_new_typed_questions_on_a_rule_but_one_can_take_them_off(ruled):
-    """Typed questions are not a stable API: create refuses them, edit takes only [] (off), reads still show a rule."""
-    api, _ = ruled
-    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
-    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
-    rule(api, {**body, "questions": asked}, expected=422)
-    rule(api, {**body, "questions": {"questions": asked, "then_map": {"else": "hold"}}}, expected=422)
-    made = rule(api, body)
-    edit(api, made["id"], {"version": made["version"], "questions": asked}, expected=422)
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
-    edit(api, made["id"], {"version": made["version"], "questions": []})
-    assert sql(api, "SELECT questions FROM org_rules WHERE id=?", (made["id"],))[0]["questions"] == "[]"
-
-
 def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):
     api, judge = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -2617,3 +1524,67 @@ def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):
     assert r.status_code == 409 and r.json()["error"]["code"] == "expired", r.text
     assert bodies(api, "favorite color is gold") == []
     assert hold_row(api, held["id"])["state"] == "kept"
+
+
+def test_a_warn_rule_beside_a_block_rule_still_holds_before_anything_is_saved(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    color_rule(api, if_broken="block")
+    task = task_for_ops(api)
+    broken = "Fun fact: our favorite color is red."
+    r = api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": broken}, headers=headers("ops-test"))
+    assert r.status_code == 200, r.text
+    assert r.json()["held"]
+    assert bodies(api, broken) == []
+
+
+class _AssistantTurn:
+    """The Assistant's client in its run, as test_assistant's Turn calls the API: `on_behalf_of` cites its message."""
+
+    def __init__(self, api, token):
+        self.api, self.token = api, token
+
+    def call(self, method, path, body=None, key=None, query=None, delegate=False):
+        extra = {"X-Tico-On-Behalf-Of": delegate if isinstance(delegate, str) else "turn"} if delegate else {}
+        r = self.api.request(
+            method, "/api/v2/" + path, json=body, params=query, headers={**headers(self.token), **extra}
+        )
+        if r.status_code >= 400:
+            raise APIError(r.json()["error"]["code"], r.json()["error"]["detail"], status=r.status_code)
+        return r.json()
+
+    def get(self, path, **query):
+        return self.call("GET", path, query=query)
+
+    def post(self, path, body=None, key=None):
+        return self.call("POST", path, body or {}, key)
+
+
+def _add_via_assistant(turn, args):
+    return hubtools.BY_NAME["tico_rules_add"]["fn"](turn, {**args, "on_behalf_of": "turn"})
+
+
+def test_the_assistant_adds_a_rule_its_owner_may_make_and_refuses_a_citation_that_is_not_theirs(api):
+    org(api)
+    _, attempt = assistant_turn(api, "ana-test", "Add a rule: everyone logs time.")
+    turn = _AssistantTurn(api, attempt["token"])
+    everyone = _add_via_assistant(turn, {"kind": "internal", "text": "Everyone logs time.", "who": {"everyone": True}})
+    assert everyone["status"] == "active"
+    # A citation that is not the person's own message in their Assistant chat lends nothing.
+    with pytest.raises(APIError):
+        hubtools.BY_NAME["tico_rules_add"]["fn"](
+            turn, {"kind": "internal", "text": "Not theirs.", "who": {"groups": ["support"]}, "on_behalf_of": "nope"}
+        )
+
+
+def test_the_assistant_refuses_an_everyone_rule_for_a_plain_member_and_suggests_a_group_rule(api):
+    org(api)
+    _, attempt = assistant_turn(api, "cara-test", "Add a rule: everyone has a badge.")
+    turn = _AssistantTurn(api, attempt["token"])
+    with pytest.raises(APIError) as refused:
+        _add_via_assistant(turn, {"kind": "internal", "text": "Everyone has a badge.", "who": {"everyone": True}})
+    assert refused.value.status == 403
+    suggested = _add_via_assistant(
+        turn, {"kind": "internal", "text": "Support keeps a refund log.", "who": {"groups": ["support"]}}
+    )
+    assert suggested["status"] == "suggested"

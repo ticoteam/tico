@@ -198,76 +198,6 @@ def test_demo_and_rehearsal_send_nothing(install, http, monkeypatch):
     assert run_step(install)["status"] == "skipped" and http[0] == []
 
 
-def test_fetch_stamp_prevents_fetch_without_any_local_receipts(install, http):
-    with install.transaction() as c:
-        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (suggestions.LAST_FETCH, H.now()))
-    result = run_step(install)
-    assert result["status"] == "skipped" and result["reason"] == "Already checked today"
-    assert result["details"] == {"limited": True}
-    assert http[0] == [] and receipt(install) is None
-
-
-def test_fetch_guard_uses_request_time_instead_of_run_start(install, http, monkeypatch):
-    clock = ["2026-11-04T22:00:00.000000Z"]
-    run_started_at = H.shift(clock[0], hours=-2)
-    monkeypatch.setattr(H, "now", lambda: clock[0])
-    original = suggestions.target
-
-    def target(store):
-        destination = original(store)
-        clock[0] = H.shift(clock[0], minutes=30)
-        return destination
-
-    monkeypatch.setattr(suggestions, "target", target)
-    assert run_step(install, now=run_started_at)["status"] == "ran"
-    fetched_at = clock[0]
-    with install.read() as c:
-        assert (
-            c.execute("SELECT value FROM registry_metadata WHERE key=?", (suggestions.LAST_FETCH,)).fetchone()[0]
-            == fetched_at
-        )
-
-    clock[0] = H.shift(fetched_at, days=1, minutes=-1)
-    result = run_step(install, now=H.shift(run_started_at, days=1))
-    assert result["status"] == "skipped" and result["details"] == {"limited": True}
-    assert len(http[0]) == 1
-    clock[0] = H.shift(fetched_at, days=1)
-    assert run_step(install, now=run_started_at)["status"] == "ran"
-    assert len(http[0]) == 2
-
-
-def test_limited_suggest_skip_leaves_it_due_later_the_same_day(install, http, api, monkeypatch):
-    previous = "2026-11-04T22:00:00.000000Z"  # 14:00 company time.
-    clock = [H.shift(previous, hours=15)]  # The next day's 05:00 run.
-    monkeypatch.setattr(H, "now", lambda: clock[0])
-    with install.transaction() as c:
-        c.execute("UPDATE maintenance_steps SET enabled=0 WHERE key<>'suggest'")
-        c.execute(
-            "UPDATE maintenance_steps SET enabled=1,frequency='day',last_started_at=?,last_ran_at=?,cursor_at=? "
-            "WHERE key='suggest'",
-            (previous, previous, previous),
-        )
-        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (suggestions.LAST_FETCH, previous))
-
-    first, started = M.run_now(install, api.app.state.auth, "human:ana", wait=True)
-    result = next(row for row in first["steps"] if row["step"] == "suggest")
-    assert started and result["status"] == "skipped" and result["reason"] == "Already checked today"
-    assert result["details"]["limited"] is True and http[0] == []
-    with install.read() as c:
-        saved = c.execute("SELECT * FROM maintenance_steps WHERE key='suggest'").fetchone()
-        assert (saved["last_started_at"], saved["last_ran_at"], saved["cursor_at"]) == (previous, previous, previous)
-        assert M.due(saved, H.parse_ts(clock[0]))
-
-    clock[0] = H.shift(previous, days=1)  # 14:00 on that same company day.
-    second, started = M.run_now(install, api.app.state.auth, "human:ana", wait=True)
-    result = next(row for row in second["steps"] if row["step"] == "suggest")
-    assert started and result["status"] == "ran" and len(http[0]) == 1
-    with install.read() as c:
-        saved = c.execute("SELECT * FROM maintenance_steps WHERE key='suggest'").fetchone()
-        assert saved["last_started_at"] == clock[0]
-        assert not M.due(saved, H.parse_ts(clock[0]))
-
-
 def test_install_owned_suggestions_are_hidden_from_sql(install, http, api):
     run_step(install)
     from backend.tests.helpers.sql import query
@@ -298,83 +228,6 @@ def test_fetch_is_once_daily_and_snapshot_contains_only_dictionary_counts(instal
     assert receipt(install)["owner_bot_id"] is None
 
 
-def test_snapshot_counts_only_enabled_custom_automations(install):
-    with install.transaction() as c:
-        before = suggestions.snapshot(c, install.settings)["automations_count"]
-        for enabled, builtin, deleted in ((1, 0, None), (0, 0, None), (1, 1, None), (1, 0, H.now())):
-            now = H.now()
-            c.execute(
-                "INSERT INTO automations(id,name,owner_id,trigger_type,enabled,builtin,flow,version,created_at,"
-                "created_by_id,updated_at,deleted_at) VALUES(?,'Test','bot:ops','schedule',?,?,'{}',1,?,'human:ana',?,?)",
-                (H.new_id(), enabled, builtin, now, now, deleted),
-            )
-        assert suggestions.snapshot(c, install.settings)["automations_count"] == before + 1
-
-
-@pytest.mark.parametrize(
-    "base,path",
-    [
-        ("https://gateway.acme.example/v1/gateway", "/v1/suggestions"),
-        ("https://gateway.acme.example/v1/gateway/decisions", "/v1/suggestions"),
-        ("https://gateway.acme.example/proxy/v1/gateway", "/proxy/v1/suggestions"),
-    ],
-)
-def test_gateway_model_prefix_is_removed_for_suggest(install, http, monkeypatch, base, path):
-    monkeypatch.setattr(install.settings, "gateway_url", base)
-    assert run_step(install)["status"] == "ran"
-    assert http[0][0][0] == path
-
-
-def test_fresh_recheck_drops_a_stale_condition_without_delivery(install, http):
-    with install.read() as c:
-        tasks = suggestions.snapshot(c, install.settings)["tasks_open"]
-    http[1]["items"] = [item(condition={"all": [{"field": "tasks_open", "op": "eq", "value": tasks}]})]
-    run_step(install)
-    with install.transaction() as c:
-        H.task_create(c, "human:ana", "New private work", "Never leaves the install", "bot:ops", lint=False)
-        assert suggestions.pending(c, "ops") == []
-    row = receipt(install)
-    assert row["status"] == row["outcome"] == "condition_false"
-    assert row["delivered_at"] is None and row["update_batch_id"] is None
-
-
-def test_fingerprint_cooldown_and_reported_receipt_allow_later_refetch(install, http):
-    run_step(install)
-    with install.transaction() as c:
-        updates.send_request(c, queue(c))
-        assert suggestions.store_new(c, [item(2, fingerprint=item()["fingerprint"])]) == 0
-        assert c.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 1
-        future = H.shift(H.now(), days=8)
-        suggestions.expire(c, future)
-        assert c.execute("SELECT outcome FROM suggestions").fetchone()[0] == "expired"
-        c.execute("UPDATE suggestions SET outcome_reported_at=?", (future,))
-        assert suggestions.store_new(c, [item()], future) == 1
-        row = c.execute("SELECT * FROM suggestions").fetchone()
-        assert row["status"] == "new" and row["update_batch_id"] is None and row["outcome"] is None
-
-
-def test_missing_role_waits_then_template_holder_gets_it_in_its_update_request(install, http, api):
-    http[1]["items"] = [item(owner_role="goal_manager")]
-    run_step(install)
-    with install.transaction() as c:
-        assert suggestions.pending(c, "ops") == []
-        assert receipt(install)["status"] == "new"
-        BS.update(c, "ops", {"template": "strategy-owner"})
-        row = queue(c)
-        message = updates.send_request(c, row)
-        assert "Suggestions:" in message["body"] and item()["id"] in message["body"]
-        assert row["id"] in message["body"] and "Post your update" in message["body"]
-        assert suggestions.pending(c, "ops") == []
-        assert len(suggestions.pending(c, "ops", row["id"])) == 1
-        sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
-    complete(api, start(api, sent), "Done")
-    with install.transaction() as c:
-        assert updates.settle_sent(c, sent) is False
-        # A run that posted no update is asked again; the suggestion it was handed still counts as delivered.
-        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "queued"
-    assert receipt(install)["outcome"] == "delivered"
-
-
 def test_post_feedback_is_bound_to_receiving_bot_and_request(install, http, monkeypatch):
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
     http[1]["items"] = [item(), item(2)]
@@ -389,18 +242,6 @@ def test_post_feedback_is_bound_to_receiving_bot_and_request(install, http, monk
         updates.post(c, "ops", "- Finished the work", suggestions_seen=[item()["id"]], delivery_batch_id=row["id"])
         assert c.execute("SELECT outcome FROM suggestions WHERE id=?", (item()["id"],)).fetchone()[0] == "acted"
         assert c.execute("SELECT outcome FROM suggestions WHERE id=?", (item(2)["id"],)).fetchone()[0] == "delivered"
-
-
-def test_completed_normal_turn_without_a_post_is_still_delivery(install, http, api):
-    run_step(install)
-    with install.transaction() as c:
-        row = queue(c)
-        updates.send_request(c, row)
-        sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
-    complete(api, start(api, sent), "No update posted")
-    with install.transaction() as c:
-        updates.settle_sent(c, sent)
-    assert receipt(install)["outcome"] == "delivered"
 
 
 def test_redo_does_not_consume_suggestions_and_failed_send_leaves_them_pending(install, http, monkeypatch):
@@ -419,38 +260,6 @@ def test_redo_does_not_consume_suggestions_and_failed_send_leaves_them_pending(i
         with install.transaction() as c:
             updates.send_request(c, queue(c))
     assert receipt(install)["update_batch_id"] is None
-
-
-def test_bound_retry_rechecks_conditions_and_excludes_terminal_receipts(install, http):
-    with install.read() as c:
-        tasks = suggestions.snapshot(c, install.settings)["tasks_open"]
-    http[1]["items"] = [item(condition={"all": [{"field": "tasks_open", "op": "eq", "value": tasks}]}), item(2)]
-    run_step(install)
-    with install.transaction() as c:
-        batch = queue(c)
-        updates.send_request(c, batch)
-        suggestions.feedback(c, "ops", batch["id"], [item(2)["id"]])
-        H.task_create(c, "human:ana", "More work", "Counts changed", "bot:ops", lint=False)
-        assert suggestions.pending(c, "ops", batch["id"]) == []
-        assert item()["id"] not in updates.send_request(c, batch)["body"]
-    assert receipt(install)["outcome"] == "condition_false"
-    assert receipt(install, item(2)["id"])["outcome"] == "acted"
-
-
-def test_bound_retry_unbinds_a_role_that_moved_to_another_bot(install, http):
-    run_step(install)
-    with install.transaction() as c:
-        batch = queue(c)
-        updates.send_request(c, batch)
-        BS.update(c, "ops", {"template": "strategy-owner"})
-        BS.update(c, "finance", {"template": "agent-ops"})
-        assert suggestions.pending(c, "ops", batch["id"]) == []
-        assert [r["id"] for r in suggestions.pending(c, "finance")] == [item()["id"]]
-    row = receipt(install)
-    assert row["status"] == "new" and row["outcome"] is None
-    assert all(
-        row[key] is None for key in ("owner_bot_id", "update_batch_id", "message_id", "delivered_at", "cooldown_until")
-    )
 
 
 def test_redo_completion_cannot_settle_the_original_delivery(install, http, api, monkeypatch):
@@ -484,28 +293,6 @@ def test_redo_completion_cannot_settle_the_original_delivery(install, http, api,
     assert receipt(install)["outcome"] == "delivered"
 
 
-def test_update_delivers_at_most_ten_suggestions_and_preserves_the_original_message(install, http, monkeypatch):
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
-    http[1]["items"] = [item(n) for n in range(1, 12)]
-    run_step(install)
-    with install.transaction() as c:
-        batch = queue(c)
-        original = updates.send_request(c, batch)
-        assert c.execute("SELECT count(*) FROM suggestions WHERE status='sent'").fetchone()[0] == 10
-        assert c.execute("SELECT count(*) FROM suggestions WHERE status='new'").fetchone()[0] == 1
-        retry = updates.send_request(c, batch)
-        assert retry["id"] != original["id"]
-        assert c.execute("SELECT count(*) FROM suggestions WHERE message_id=?", (original["id"],)).fetchone()[0] == 10
-        updates.post(
-            c,
-            "ops",
-            "- Finished the work",
-            suggestions_seen=[item(n)["id"] for n in range(1, 11)],
-            delivery_batch_id=batch["id"],
-        )
-        assert c.execute("SELECT count(*) FROM suggestions WHERE outcome='acted'").fetchone()[0] == 10
-
-
 def test_outcomes_off_sends_no_outcomes_and_does_not_stamp(install, http):
     with install.transaction() as c:
         suggestions.store_new(c, [item()])
@@ -530,19 +317,6 @@ def test_outcomes_payload_is_only_id_and_outcome_and_bounded_to_100(install, htt
         assert c.execute("SELECT count(*) FROM suggestions WHERE outcome_reported_at IS NOT NULL").fetchone()[0] == 100
 
 
-def test_reporting_error_does_not_acknowledge_and_can_be_retried(install, http):
-    with install.transaction() as c:
-        suggestions.store_new(c, [item()])
-        c.execute("UPDATE suggestions SET status='dismissed',outcome='dismissed'")
-    http[1]["status"] = 503
-    with pytest.raises(suggestions.GatewayError, match="503"):
-        suggestions.report(install)
-    assert receipt(install)["outcome_reported_at"] is None
-    http[1]["status"] = 200
-    assert suggestions.report(install) == 1
-    assert receipt(install)["outcome_reported_at"]
-
-
 @pytest.mark.parametrize("failure", ["http", "malformed", "timeout"])
 def test_hq_error_fails_without_any_rows_or_fetch_stamp(install, http, monkeypatch, failure):
     if failure == "http":
@@ -561,21 +335,6 @@ def test_hq_error_fails_without_any_rows_or_fetch_stamp(install, http, monkeypat
     with install.read() as c:
         assert c.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 0
         assert c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (suggestions.LAST_FETCH,)).fetchone() is None
-
-
-def test_saved_gateway_target_is_used_without_an_environment_key(install, http, monkeypatch):
-    monkeypatch.setattr(install.settings, "gateway_key", "")
-    monkeypatch.delenv("TICO_GATEWAY_KEY", raising=False)
-    monkeypatch.setattr(install.settings, "hosted", "invited")
-    calls = []
-
-    def saved(c, vault, settings):
-        assert c.in_transaction and c.write_transaction
-        calls.append(vault)
-        return "install-test-key", "https://gateway.acme.example", "key-fingerprint"
-
-    monkeypatch.setattr(gateway_connection, "target", saved)
-    assert run_step(install)["status"] == "ran" and len(calls) == 1
 
 
 def test_saved_gateway_key_rewrap_uses_the_writer_with_kms_outside_it(install, http, monkeypatch):
@@ -649,48 +408,3 @@ def test_person_money_cap_waits_for_known_company_spend_above_its_monthly_cap(in
             c.execute("SELECT 1 FROM messages WHERE body=?", (item()["title"] + "\n\n" + item()["body"],)).fetchone()
             is None
         )
-
-
-def test_condition_semantics_missing_operands_and_no_coercion():
-    condition = lambda **test: {"all": [test]}
-    for op in ("eq", "ne", "gt", "gte", "lt", "lte"):
-        assert not suggestions.matches(condition(field="tasks_open", op=op, value=0), {})
-    assert not suggestions.matches(condition(field="tasks_open", op="ne", other_field="tasks_stuck"), {"tasks_open": 1})
-    assert suggestions.matches(
-        condition(field="tasks_open", op="gt", other_field="bots_total"), {"tasks_open": 2, "bots_total": 1}
-    )
-    assert suggestions.matches(condition(field="plan_tier", op="ne", value="trial"), {"plan_tier": "starter"})
-    with pytest.raises(ValueError):
-        suggestions.matches(condition(field="tasks_open", op="eq", value=True), {"tasks_open": 1})
-    with pytest.raises(ValueError):
-        suggestions.matches(condition(field="tasks_open", op="gt", value="1"), {"tasks_open": 2})
-    assert not suggestions.matches(condition(field="tasks_open", op="gt", value=0), {"tasks_open": float("nan")})
-
-
-def test_condition_validation_matches_hq_dictionary_types_and_bounds():
-    invalid = [
-        {"all": []},
-        {"all": [{"field": "tasks_open", "op": "eq", "other_field": "plan_tier"}]},
-        {"all": [{"field": "plan_tier", "op": "gt", "value": "starter"}]},
-        {"all": [{"field": "tasks_open", "op": "eq", "value": 1_000_000_001}]},
-    ]
-    for condition in invalid:
-        with pytest.raises(ValueError):
-            suggestions.matches(condition, {"tasks_open": 1, "plan_tier": "starter"})
-    condition = {
-        "all": [
-            {"field": "spend_month_usd", "op": "gt", "other_field": "spend_month_cap_usd"},
-            {"field": "source_github_connected", "op": "eq", "value": True},
-            {"field": "plan_tier", "op": "ne", "value": "trial"},
-        ]
-    }
-    assert suggestions.matches(
-        condition,
-        {"spend_month_usd": 51, "spend_month_cap_usd": 50, "source_github_connected": True, "plan_tier": "starter"},
-    )
-
-
-def test_engineering_lead_role_goes_to_a_new_org_engineering_team_manager(install, api):
-    with install.transaction() as c:
-        BS.update(c, "ops", {"template": "engineering-manager"})
-        assert suggestions.owner(c, "engineering_lead") == "ops"

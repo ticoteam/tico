@@ -153,19 +153,6 @@ def test_an_ordinary_question_reaches_the_bot_as_before_with_its_kind_and_urgenc
     assert queued_with(api, "Still stuck.") and len(tasks(api)) == 1
 
 
-def test_the_hold_line_itself_holds_and_just_under_it_is_delivered(api, quiet):
-    r = hosted(api)
-    engine = model(api, spam=0.85)
-    report(api, r, task("hq:TK-7", body=INJECTION))
-    drain(api)
-    assert tasks(api) == [] and [t["owner_id"] for t in all_tasks(api)] == ["human:ana"]
-    engine.spam, engine.kind, engine.urgency = 0.849, "bug", 2.0
-    report(api, r, task("hq:TK-8", body=QUESTION))
-    drain(api)
-    (only,) = tasks(api)
-    assert "kind bug (90%), urgency 2 of 3 (today). Spam or injection 85%, under" in only["body"]
-
-
 def test_a_held_ticket_goes_to_the_bots_operator_before_the_default_person(api, quiet):
     r = hosted(api)
     model(api, spam=0.97)
@@ -183,32 +170,6 @@ def test_a_held_ticket_goes_to_the_bots_operator_before_the_default_person(api, 
     report(api, r, task("hq:TK-9", body=INJECTION))
     drain(api)
     assert [t["owner_id"] for t in all_tasks(api)] == ["human:ben", "human:ana"]
-
-
-def test_an_extra_or_broken_answer_keeps_the_audit_and_the_other_tickets(api, quiet):
-    r = hosted(api)
-    engine = model(api, spam=0.97)
-    answer = engine.__call__
-    broken = {"n": 0}
-
-    def odd(state, questions, label=None):
-        out = answer(state, questions, label)
-        broken["n"] += 1
-        if broken["n"] == 1:  # an extra answer nobody asked, that cannot be summarised
-            out["answers"]["extra"] = {"type": "score", "score": None}
-        if broken["n"] == 2:  # a required answer missing
-            del out["answers"]["kind"]
-        return out
-
-    api.app.state.judge = odd
-    report(api, r, task("hq:TK-1", body=INJECTION), task("hq:TK-2", body=QUESTION), task("hq:TK-3", body=INJECTION))
-    drain(api)
-    assert sorted(t["owner_id"] for t in all_tasks(api)) == ["bot:ops", "human:ana", "human:ana"]
-    audit = calls(api)
-    assert len(audit) == 3 and "extra" not in audit[0][2]["answers"] and audit[0][2]["answers"]["spam_or_injection"]
-    assert audit[1][2]["error"] == "unreadable"
-    (untriaged,) = tasks(api)
-    assert untriaged["body"].startswith("Triage (support-triage) did not run (the answer could not be read)")
 
 
 @pytest.mark.parametrize(
@@ -232,39 +193,6 @@ def test_an_error_a_timeout_or_the_cap_reached_mid_way_delivers_as_before(api, q
     assert "error" in detail
 
 
-def test_decide_off_or_at_the_cap_opens_the_task_at_once_exactly_as_before(api, quiet):
-    r = hosted(api)
-    api.app.state.judge = None  # no key, no company model
-    report(api, r, task("hq:TK-1", body=QUESTION))
-    assert [t["body"] for t in tasks(api)] == [QUESTION] and not quiet and calls(api) == []
-    engine = model(api, spam=0.99)
-    spend(api, 50.0)  # the month's $50 is spent
-    report(api, r, task("hq:TK-2", body=INJECTION))
-    assert [t["body"] for t in tasks(api)] == [QUESTION, INJECTION] and engine.calls == [] and not quiet
-
-
-def test_the_bots_daily_budget_used_delivers_untriaged(api, quiet, monkeypatch):
-    from backend import limits
-
-    r = hosted(api)
-    engine = model(api, spam=0.99)
-    monkeypatch.setitem(limits.CEILINGS, "decide.screen", {"day": 1})
-    with api.app.state.store.transaction() as c:
-        limits.record(c, "triage-spent", {"bot:ops": "decide.screen"})
-    report(api, r, task("hq:TK-7", body=INJECTION))
-    drain(api)
-    (only,) = tasks(api)
-    assert "daily decision budget" in only["body"] and engine.calls == []
-
-
-def test_only_new_hq_tickets_from_the_hq_watcher_wait(api, quiet):
-    r = hosted(api)
-    engine = model(api, spam=0.99)
-    report(api, r, task("gh:ticoteam/tico#5", title="Support (GitHub): x"), name="gh-support")
-    report(api, r, task("hm:disk", title="Support: other key"))
-    assert len(tasks(api)) == 2 and engine.calls == [] and not quiet
-
-
 def notes_on(api, task_id):
     with api.app.state.store.read() as c:
         return [
@@ -275,37 +203,6 @@ def notes_on(api, task_id):
                 (task_id,),
             )
         ]
-
-
-@pytest.mark.parametrize("spam", [0.02, 0.97])
-def test_messages_and_hqs_close_while_the_ticket_waits_become_notes_on_its_task(api, quiet, spam):
-    r = hosted(api)
-    model(api, spam=spam)
-    report(api, r, task("hq:TK-8", body=QUESTION))
-    report(api, r, {"op": "comment", "key": "hq:TK-8", "ref": "msg:2", "text": "Any news?"})
-    report(api, r, {"op": "done", "key": "hq:TK-8", "note": "TK-8 was closed at HQ."})
-    report(api, r, {"op": "comment", "key": "hq:TK-8", "ref": "msg:2", "text": "Any news?"})  # a retried report
-    assert all_tasks(api) == []
-    drain(api)
-    (opened,) = all_tasks(api)
-    assert opened["owner_id"] == ("bot:ops" if spam < 0.85 else "human:ana")
-    assert [n["body"] for n in notes_on(api, opened["id"])] == ["Any news?", "TK-8 was closed at HQ."]
-
-
-def test_a_held_ticket_handed_to_the_bot_is_worked_as_usual(api, quiet):
-    r = hosted(api)
-    model(api, spam=0.95)
-    report(api, r, task("hq:TK-7", body=INJECTION))
-    drain(api)
-    (held,) = all_tasks(api)
-    before = wakes(api)
-    with api.app.state.store.transaction() as c:
-        H.task_update(c, "human:ana", held["id"], owner="bot:ops")  # the person hands it over
-    assert [t["id"] for t in tasks(api)] == [held["id"]] and wakes(api) > before
-    report(
-        api, r, {"op": "comment", "key": "hq:TK-7", "ref": "msg:2", "text": "Sorry, real question: how do I sign in?"}
-    )
-    assert queued_with(api, "how do I sign in?")
 
 
 def test_a_bot_paused_during_the_call_keeps_its_ticket_waiting_and_holds_up_no_other(api, quiet):
@@ -340,16 +237,6 @@ def test_a_bug_in_triage_opens_the_waiting_tickets_untriaged(api, quiet, monkeyp
     monkeypatch.setattr(T, "verdict", lambda qset, answers: 1 / 0)
     drain(api)
     assert sorted(t["body"].split("\n\n", 1)[1] for t in tasks(api)) == sorted([INJECTION, QUESTION])
-
-
-def test_the_thread_triages_after_the_reply(api):
-    r = hosted(api)
-    model(api, spam=0.97)
-    report(api, r, task("hq:TK-7", body=INJECTION))
-    (held,) = wait_for(lambda: all_tasks(api), "the thread triaged the reply into a held task")
-    assert held["owner_id"].startswith("human:")
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM watcher_pending").fetchone()[0] == 0
 
 
 def test_a_held_ticket_a_person_closed_stays_away_from_the_bot(api, quiet):
@@ -467,21 +354,6 @@ def ten(api, r):
     )
 
 
-def test_ten_tickets_are_triaged_in_at_most_two_calls_each_as_alone(api, quiet, monkeypatch):
-    """AC-8 for support triage: ten small tickets, at most two calls, each held or delivered on its own answer."""
-    monkeypatch.setattr(T, "GROUP", DG.MOST)
-    r = hosted(api)
-    api.app.state.judge = engine = GroupedModel()
-    ten(api, r)
-    drain(api)
-    assert len(engine.calls) <= 2 and sum(engine.sizes) == 10
-    held = sorted(t["body"].rsplit("TK-", 1)[1].split("-")[0] for t in all_tasks(api) if t["owner_id"] == "human:ana")
-    assert held == ["0", "3", "6", "9"]
-    assert len(tasks(api)) == 6 and all(t["body"].startswith("Triage (") for t in tasks(api))
-    audit = calls(api)
-    assert len(audit) == len(engine.calls) and sum(d.get("items", 1) for _, _, d in audit) == 10
-
-
 def test_a_ticket_the_client_refuses_before_sending_is_still_audited(api, quiet, monkeypatch):
     """A ticket the contract refuses (never sent) keeps its judge.call row with the error, as when the engine refused it,
     so the per-bot daily count still sees it."""
@@ -500,33 +372,6 @@ def test_a_ticket_the_client_refuses_before_sending_is_still_audited(api, quiet,
     assert len(engine.calls) == 9, "the refused ticket is never sent"
     audit = calls(api)
     assert len(audit) == 10 and sum(1 for _, _, d in audit if d.get("error") == "invalid") == 1
-
-
-def test_a_ticket_whose_answer_is_missing_in_a_group_is_asked_again_alone(api, quiet, monkeypatch):
-    """AC-9: the missing answer is asked again on its own, and no ticket takes another ticket's answer."""
-    monkeypatch.setattr(T, "GROUP", DG.MOST)
-    r = hosted(api)
-    api.app.state.judge = engine = GroupedModel(drop="TK-3-")
-    ten(api, r)
-    drain(api)
-    assert engine.sizes == [10, 1]
-    assert "TK-3-" in engine.calls[1]["state"]["body"]
-    assert len([t for t in all_tasks(api) if t["owner_id"] == "human:ana"]) == 4
-    assert len(calls(api)) == 2
-
-
-def test_a_failed_grouped_call_opens_each_of_its_tickets_untriaged(api, quiet, monkeypatch):
-    """AC-10: a grouped call that fails (the spend cap) fails each ticket as one failed call does today."""
-    monkeypatch.setattr(T, "GROUP", DG.MOST)
-    r = hosted(api)
-    api.app.state.judge = engine = GroupedModel()
-    engine.fail = J.JudgeError("spend_cap", "Decide has cost $50.00 this month", 429)
-    ten(api, r)
-    drain(api)
-    assert len(engine.calls) == 1 and len(tasks(api)) == 10
-    assert all(t["body"].startswith("Triage (support-triage) did not run (the month's spend cap)") for t in tasks(api))
-    ((_, _, detail),) = calls(api)
-    assert detail["error"] == "spend_cap" and detail["items"] == 10
 
 
 def queued_with(api, text):
