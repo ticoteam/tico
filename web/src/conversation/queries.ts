@@ -391,8 +391,10 @@ export async function undoRuleBreak(id: string): Promise<RuleBreak> {
     on you again. A task that already left that stage rejects with the server's words, and nothing moves back. */
 export async function undoApproval(messageId: string): Promise<void> {
   const r = await operation('POST /api/v2/approvals/{message_id}/undo', { path: { message_id: messageId }, body: {} }, { idempotencyKey: newId() });
+  // only the chats whose read holds this reply: another chat's read, still loading, is left to finish
+  const holds = (d: unknown) => !!(d as Timeline | undefined)?.pages?.some((p) => p.messages?.some((m) => m.id === messageId));
   const timelines = {
-    predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline',
+    predicate: (q: { queryKey: readonly unknown[]; state: { data: unknown } }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && holds(q.state.data),
   };
   await queryClient.cancelQueries(timelines);
   const swap = (m: ChatMessage) => (m.id === messageId && m.approval ? { ...m, approval: { ...m.approval, state: 'undone' as const, line: 'Taken back', can_undo: false } } : m);
