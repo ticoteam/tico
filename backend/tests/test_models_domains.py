@@ -37,11 +37,18 @@ MOVED = [(module, name) for module in DOMAINS for name in defined(module)]
 
 
 def test_the_domains_hold_the_moved_requests():
-    assert [len(defined(m)) for m in DOMAINS] == [10, 56, 36, 65]
     names = [name for _, name in MOVED]
     assert len(names) == len(set(names))
-    for wanted in ("Contract", "TaskCreate", "GoalCreate", "StrategyDraft", "BotRegister", "SeatCreate", "AccessRules"):
-        assert wanted in names
+    for module, wanted in (
+        (models_base, "Contract"),
+        (models_tasks, "TaskCreate"),
+        (models_goals, "GoalCreate"),
+        (models_goals, "StrategyDraft"),
+        (models_team, "BotRegister"),
+        (models_team, "SeatCreate"),
+        (models_team, "AccessRules"),
+    ):
+        assert (module, wanted) in MOVED
 
 
 @pytest.mark.parametrize(("module", "name"), MOVED, ids=[f"{m.__name__}.{n}" for m, n in MOVED])

@@ -40,7 +40,9 @@ Ask when a vendor has no guide and you must connect or fix it, when a guide prov
 which of two ways the company uses. One question, to the person who added that tool's key (`added_by` in
 `tico tool activity <id>`), else the person whose request you are working on:
 
-    tico task ask <your task> "How does Acme sign in to Peec: an API key, or Google sign-in? I connect it the way it works and stop guessing." --to <their id>
+    tico task comment <id> "@<person> Does Acme sign in to Peec with an API key or with Google? I need the sign-in method to connect Peec."
+
+On your own task, put the @mention and question in your final reply.
 
 Work from a task (your own if none: `tico task create --owner me --title "<vendor>: how its login works"`). One open
 question per vendor: check your open tasks first. When their reply wakes you, record it as above, then do the work.
