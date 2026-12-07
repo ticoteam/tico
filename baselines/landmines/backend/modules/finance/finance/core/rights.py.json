@@ -1,0 +1,5 @@
+{
+  "backend/modules/finance/finance/core/rights.py": {
+    "no-duplicate-visibility-helper": 1
+  }
+}

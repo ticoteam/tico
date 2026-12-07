@@ -2,15 +2,21 @@
 without sign-in, and a body larger than 2 MB. What a route declares holds at its own path and methods alone; an
 unknown path or another method signs in and may send 2 MB. The app's own routes keep their exact limits and exemptions."""
 
+import asyncio
+from contextlib import contextmanager
+import threading
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from backend import api_routing, request_guard
+from backend import api_routing, hubdb as H, request_guard
+from backend.onboarding import AGENT_OPS
 from backend.store import Problem
-from backend.tests.helpers.api import headers, runner
+from backend.tests.helpers.api import get, headers, runner
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.strategy_bot import as_bot
 
 
@@ -298,3 +304,54 @@ def test_the_relays_authorization_needs_its_private_key_and_a_bounded_body(api):
     too_big = api.post(path, content=b"x" * (request_guard.RELAY_AUTHORIZE_BYTES + 1), headers=keyed)
     assert too_big.status_code == 413 and too_big.json()["error"]["detail"] == "Relay authorization exceeds its limit"
     assert api.post(path, json={"kind": "browser"}, headers=keyed).json() == {"allowed": True}  # no sign-in
+
+
+def test_assistant_direct_and_agent_ops_owns_task_run_off_the_event_loop(api, monkeypatch):
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,state) VALUES(?,?,?,?)",
+            (AGENT_OPS, AGENT_OPS, "Agent Ops", "active"),
+        )
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,?)", (AGENT_OPS, "ana"))
+        ben_task = H.task_create(c, "bot:ops", "Send the invoice", "Monday.", "human:ben")["id"]
+        ops_task = H.task_create(c, "human:ana", "Check server health", "Now.", "bot:" + AGENT_OPS)["id"]
+    _, attempt = assistant_turn(api, "ben-test")
+    assistant_token = attempt["token"]
+    current = get(api, "tasks/" + ben_task, assistant_token)
+    version = current.get("task", current)["version"]
+    agent_ops_headers = {**as_bot(api, AGENT_OPS), "X-Tico-On-Behalf-Of": "default"}
+
+    orig_read = store.read
+    read_threads: list[int | None] = []
+
+    @contextmanager
+    def tracked_read():
+        read_threads.append(threading.current_thread().ident)
+        with orig_read() as c:
+            yield c
+
+    monkeypatch.setattr(store, "read", tracked_read)
+
+    async def run():
+        loop_thread = threading.current_thread().ident
+        transport = httpx.ASGITransport(app=api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            done = await client.post(
+                f"/api/v2/tasks/{ben_task}/done",
+                json={"version": version},
+                headers=headers(assistant_token),
+            )
+            assert done.status_code == 200, done.text
+
+            commented = await client.post(
+                f"/api/v2/tasks/{ops_task}/comments",
+                json={"text": "All green."},
+                headers=agent_ops_headers,
+            )
+            assert commented.status_code == 200, commented.text
+        return loop_thread
+
+    loop_thread = asyncio.run(run())
+    assert len(read_threads) >= 2
+    assert loop_thread not in read_threads, f"SQLite read ran on event loop thread {loop_thread}: {read_threads}"

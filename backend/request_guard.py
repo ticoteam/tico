@@ -843,7 +843,10 @@ class _Guard:
         # change itself (only its usage event), and each tool call in it meets this guard as its own request.
         if not goal_no and (
             verdict != assistant.RUN
-            or not (self.assistant_direct() or assistant.relays_calls(request.method, request.url.path))
+            or not (
+                assistant.relays_calls(request.method, request.url.path)
+                or await asyncio.to_thread(self.assistant_direct)
+            )
         ):
             raise Problem("confirm_required", self.assistant_confirm_hint(), 403)
 
@@ -953,7 +956,9 @@ class _Guard:
             on_behalf
             and caller is not None
             and caller.actor == "bot:" + AGENT_OPS
-            and self.agent_ops_owns_task(request.url.path, acting.parse_body(getattr(request, "_body", b"")))
+            and await asyncio.to_thread(
+                self.agent_ops_owns_task, request.url.path, acting.parse_body(getattr(request, "_body", b""))
+            )
         ):
             on_behalf = None  # Agent Ops' own task: its own words, with its own rights
         if getattr(caller, "view", None):

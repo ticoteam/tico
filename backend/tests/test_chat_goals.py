@@ -327,3 +327,10 @@ def test_a_bot_dm_or_home_thread_takes_a_harness_command_and_shows_its_run(api, 
     execution = get(api, f'conversations/{tid}/snapshot?limit=1')['execution']
     assert execution['state'] == 'running' and execution['run_id'] == attempt['id']
     assert post(api, 'bots/ops/stop', {'run_id': execution['run_id']})['stopping'] is True
+
+
+def test_attempt_goal_reads_the_attempts_conversation_goal(api):
+    machine, cid = setup(api)
+    goal = action(api, cid, objective='Check attempt goal route')['goal']
+    attempt = claim(api, machine)
+    assert get(api, f"attempts/{attempt['id']}/goal", machine['token']) == {'goal': goal}
