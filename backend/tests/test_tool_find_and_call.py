@@ -1,5 +1,7 @@
 """`tico_find` and `tico_call`: discovery over callable tools and tool-less v2 routes, with full gate parity."""
 
+import json
+
 from backend.tests.helpers.agents import credential, hermes_bot
 from backend.tests.helpers.api import post, setup_attempt
 from backend.tests.helpers.assistant import assistant_turn
@@ -53,16 +55,6 @@ def _rpc_call(protocol, name, arguments=None):
 def _sample_openapi():
     return {
         "paths": {
-            # Covered by `tico_whoami`: must be deduplicated when searching routes with no tool.
-            "/api/v2/me": {
-                "get": {
-                    "operationId": "getMe",
-                    "summary": "The caller's own identity",
-                    "tags": ["Session"],
-                    "parameters": [],
-                }
-            },
-            # Route with no tool: must appear for callers with route access.
             "/api/v2/answers/{answer_id}/undo": {
                 "post": {
                     "operationId": "undoAnswer",
@@ -221,14 +213,13 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
     ]
     assert owner_api.openapi_reads == 1  # cached for the process
 
-    # Covered route (/api/v2/me) is never duplicated in routes; module-off finance route and tools are excluded.
+    # Module-off finance route and tools are excluded; tico_find, tico_call, and UNLISTED are excluded.
     r3 = _rpc_call(owner, "tico_find", {"query": "reconcile finance ledger", "limit": 10})
     out3 = r3["result"]["structuredContent"]
     assert all(not t["name"].startswith("tico_finance_") for t in out3["tools"])
     assert all("finance" not in rt["path"] for rt in out3["routes"])
     r4 = _rpc_call(owner, "tico_find", {"query": "whoami identity", "limit": 20})
     out4 = r4["result"]["structuredContent"]
-    assert all(rt["path"] != "/api/v2/me" for rt in out4["routes"])
     assert all(t["name"] not in ("tico_find", "tico_call", "tico_finance_card_fill") for t in out4["tools"])
     # Owner is never shown bot-only tools or local-only tools on the server door.
     r5 = _rpc_call(owner, "tico_find", {"query": "fetch web doc", "limit": 20})
@@ -261,6 +252,19 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
     assert ro["result"]["isError"] is False
     assert ro["result"]["structuredContent"]["tools"][0]["name"] == "tico_task_snooze"
     assert ro["result"]["structuredContent"]["routes"] == []
+
+
+def test_tico_find_default_answer_stays_small():
+    """A default-limit search on realistic queries stays under ~8 KB so discovery saves context."""
+    api = FakeApi(me={"kind": "bot"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", off=frozenset())
+    for query in ("snooze a task", "create a task", "publish a page", "send email"):
+        reply = _rpc_call(protocol, "tico_find", {"query": query})
+        assert reply["result"]["isError"] is False
+        out = reply["result"]["structuredContent"]
+        assert len(out["tools"]) <= 5
+        size = len(json.dumps(out))
+        assert size <= 8192, f"{query!r} answer was {size} bytes"
 
 
 def test_tico_find_cli_command_parses_and_runs():

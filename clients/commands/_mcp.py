@@ -8,8 +8,8 @@ import re
 from clients.tico import APIError, tool_mark
 
 from clients.commands._registry import INSTRUCTIONS, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version
-from clients.commands._requester import REQUESTER, kind_of
-from clients.commands._access import MODULE_TOOLS, listing, module_of, offered_to
+from clients.commands._requester import kind_of
+from clients.commands._access import MODULE_TOOLS, listing, may_call_route, module_of, offered_to
 from clients.commands._find import find_operations
 from clients.commands.admin import api_call
 
@@ -339,7 +339,7 @@ class Protocol:
             ):
                 target_args = {**target_args, "operation_id": args["operation_id"]}
             return self._call_tool(rid, target, target_args)
-        if kind and kind not in REQUESTER:
+        if not may_call_route(kind):
             return self._tool_error(
                 rid,
                 {

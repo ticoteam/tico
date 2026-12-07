@@ -468,7 +468,7 @@ def generic_call(api, args):
 @tool(
     "tico_find",
     "Find any Tico tool or v2 route by what you want to do. Returns the best matching tools you can call "
-    "(with their input schemas) and, for callers with route access, matching v2 routes with no tool.",
+    "(with their input schemas) and, for callers with route access, matching v2 routes.",
     {
         "query": _s("What you want to do, e.g. snooze a task"),
         "limit": {

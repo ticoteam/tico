@@ -627,6 +627,11 @@ FEATURE_TOOLS = DEVELOPER_TOOLS | frozenset(
 PROFILES = {DEVELOPER: DEVELOPER_TOOLS, FEATURE: FEATURE_TOOLS}
 
 
+def may_call_route(kind):
+    """Whether `kind` may call v2 routes directly through `tico_call` and see v2 routes in `tico_find`."""
+    return kind is None or kind in REQUESTER
+
+
 def offered_to(tool_):
     """The kinds a tool is offered to. The Assistant's turn is offered the tools it is told to run (ASSISTANT_TOOLS) and
     what its audience already names, minus ASSISTANT_HIDDEN; the gate and the route decide what it may do. It is listed
