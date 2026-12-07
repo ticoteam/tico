@@ -3456,7 +3456,13 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
                 prepared = prepare[hold["operation"]](store, ident, stored.get("replay") or {})
             except Exception as exc:  # noqa: BLE001 - the write's own preflight never stops the send
                 LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
-    return mutate(request, body, lambda c: send(c, who, hold_id, body.nonce, prepared, table, check, auth, audience))
+    try:
+        return mutate(
+            request, body, lambda c: send(c, who, hold_id, body.nonce, prepared, table, check, auth, audience)
+        )
+    finally:
+        if hasattr(prepared, "release_uncommitted"):
+            prepared.release_uncommitted(store)
 
 
 @router.post(

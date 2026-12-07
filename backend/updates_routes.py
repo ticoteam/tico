@@ -10,6 +10,7 @@ from .store import Problem
 from fastapi import Request
 from . import api_routing
 from . import org_rule_check
+from . import visuals
 from . import updates
 from . import views
 from .api_contract import ASK_REFUSED, api_v2
@@ -389,7 +390,7 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
     # The same checks as `/messages`: a bot's message to this conversation is one message, however it is posted.
     rc = message_checks(who, message) if target else None
 
-    def work(c):
+    def work(c, prepared):
         sent = message.model_copy(update={"to": _conversation_target(c, auth, who, cid)})
         check = rc
         if sent.to != target:
@@ -398,10 +399,20 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
             recipients = rule_message_audience(c, who, sent)
             place = org_rule_check.place_for(c, author, recipients, sent.conversation_id or "") if author else None
             check = org_rule_check.changed(c, rc, author, "message", recipients, place=place)
-        out = message_write(c, who, sent, check)
+        out = message_write(c, who, sent, check, prepared=prepared)
         if out.get("held"):
             return out
         extra = {k: out.pop(k) for k in ("rule_warning",) if k in out}
         return {"message": out, **extra}
 
-    return mutate(request, body, work)
+    with visuals.preparing(
+        store,
+        who,
+        request.app.state.files,
+        request.app.state.blobs,
+        message.attachments,
+        conversation_id=cid,
+        request=request,
+        skip=bool(rc and org_rule_check.holds(rc)),
+    ) as prepared:
+        return mutate(request, body, lambda c: work(c, prepared))
