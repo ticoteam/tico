@@ -317,6 +317,119 @@ describe('Settings › Health @s1082', () => {
   });
 });
 
+/* jsdom lays nothing out, so these read the Health row's grid from settings.css the way a browser's cascade picks it:
+   of the rules whose selector matches, the most specific wins, and the later one on a tie (as desktop.test.tsx does). */
+// Read with node's fs: web's types leave node out, and `?raw` CSS is empty under vitest.
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+const SETTINGS_CSS = fs.readFileSync(new URL('./settings.css', here), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/@container[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, ''); // the fleet's and computers' narrow cards only
+
+/** Drops each `:where(…)`, which counts for nothing, matching its brackets however deep they go. */
+function dropWhere(sel: string): string {
+  for (let at = sel.indexOf(':where('); at >= 0; at = sel.indexOf(':where(')) {
+    let depth = 0;
+    let end = at + 6;
+    for (; end < sel.length; end++) {
+      if (sel[end] === '(') depth++;
+      else if (sel[end] === ')' && --depth === 0) break;
+    }
+    sel = sel.slice(0, at) + sel.slice(end + 1);
+  }
+  return sel;
+}
+
+/** A selector's specificity as one number: ids, then classes, attributes and pseudo-classes, then elements. */
+function specificity(sel: string): number {
+  const s = dropWhere(sel.replace(/"[^"]*"/g, '""')).replace(/:(?:has|not|is)\(/g, ' (');
+  const ids = (s.match(/#[\w-]+/g) ?? []).length;
+  const classes = (s.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length;
+  const elements = (s.replace(/\[[^\]]*\]/g, '').match(/(?:^|[\s>+~(])[a-z][\w-]*/gi) ?? []).length;
+  return ids * 10000 + classes * 100 + elements;
+}
+
+const CSS_RULES = SETTINGS_CSS.split('}')
+  .map((r) => r.split('{'))
+  .filter((r): r is [string, string] => r.length === 2)
+  .flatMap(([sel, body], order) => sel.split(/,(?![^(]*\))/).map((s) => ({ sel: s.trim(), body, order })));
+
+/** The value settings.css gives `prop` on `el`, or undefined when no rule there sets it. */
+function cascaded(el: Element, prop: string): string | undefined {
+  const own = new RegExp(`(?:^|;)\\s*${prop.replace(/[-]/g, '\\-')}\\s*:\\s*([^;]+)`);
+  let best: { spec: number; order: number; value: string } | undefined;
+  for (const r of CSS_RULES) {
+    const m = own.exec(r.body);
+    if (!m || !el.matches(r.sel)) continue;
+    const spec = specificity(r.sel);
+    if (!best || spec > best.spec || (spec === best.spec && r.order >= best.order)) best = { spec, order: r.order, value: m[1]!.trim() };
+  }
+  return best?.value;
+}
+
+describe('Settings › Health on a desktop: a check with a fix keeps its reason readable @s1082', () => {
+  const HEALTH = {
+    checked: new Date().toISOString(),
+    attention: 1,
+    checks: [
+      { id: 'turns', label: 'Turns', status: 'bad', summary: 'Since 09:12, checkout is on Shared cloud machine', fixes: [{ label: 'Open Shared cloud machine', href: '#/bot/alpha/computer' }] },
+      { id: 'mail', label: 'Mail', status: 'bad', summary: 'Nothing received today', fixes: [{ label: 'Read how', href: 'https://example.test/mail' }, { label: 'Open Keys', href: '#/tools/keys' }] },
+      { id: 'db', label: 'Database', status: 'ok', summary: 'Answers in 12 ms' },
+    ],
+  };
+
+  async function rows() {
+    serve((url) => (url === '/api/v2/health' ? ok(HEALTH) : undefined));
+    queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
+    show(<SettingsPage section="health" />, '/settings/health');
+    const bad = await screen.findByRole('region', { name: 'Needs a look' });
+    return { turns: within(bad).getByTitle('Turns'), mail: within(bad).getByTitle('Mail'), db: within(screen.getByRole('region', { name: 'Fine' })).getByTitle('Database') };
+  }
+  const sub = (row: HTMLElement) => row.querySelector('.row-sub')!;
+  const fixes = (row: HTMLElement) => row.querySelector('.hl-act')!;
+  afterEach(() => delete document.documentElement.dataset.layout);
+
+  it('puts the reason on its own wrapping line under the name and the one fix below it, never beside it', async () => {
+    const { turns } = await rows();
+    expect(sub(turns).textContent).toBe('Since 09:12, checkout is on Shared cloud machine');
+    expect(cascaded(turns, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+    expect(cascaded(turns, '--g')).toBe('minmax(0,1fr) auto');
+    expect(cascaded(turns, 'height')).toBe('auto');
+    expect(cascaded(sub(turns), 'white-space')).toBe('normal');
+    expect(cascaded(fixes(turns), 'justify-content')).toBe('flex-start');
+    // a computer's name may be 100 characters with no space: the reason and its fix break it rather than overflow
+    expect(cascaded(sub(turns), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
+  });
+
+  it('lays a check with two fixes out the same way, and leaves a Fine row with no fix on its one line', async () => {
+    const { mail, db } = await rows();
+    expect(cascaded(mail, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+    expect(cascaded(sub(mail), 'white-space')).toBe('normal');
+    expect(cascaded(db, 'grid-template-areas')).toBe('"name sub fixes word"');
+    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto 92px');
+    expect(cascaded(sub(db), 'white-space')).toBe('nowrap');
+  });
+
+  it('on a phone, every row keeps the stacked layout it has today', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    const { turns, mail, db } = await rows();
+    for (const row of [turns, mail]) {
+      expect(cascaded(row, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+      expect(cascaded(row, '--g')).toBe('minmax(0,1fr) auto');
+      expect(cascaded(sub(row), 'white-space')).toBe('normal');
+      expect(cascaded(sub(row), 'line-height')).toBe('1.35');
+    }
+    expect(cascaded(db, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    // the desktop's long-name breaks stay off the phone: its rows look as they did
+    expect(cascaded(sub(turns), 'overflow-wrap')).toBeUndefined();
+    expect(cascaded(fixes(turns), 'min-width')).toBeUndefined();
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBeUndefined();
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBeUndefined();
+  });
+});
+
 describe('Settings › Account', () => {
   it('reads the people list where the server keeps it', async () => {
     const asked: string[] = [];
