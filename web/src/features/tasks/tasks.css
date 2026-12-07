@@ -251,6 +251,8 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 .card.is-line{grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
 .card.is-line>.card-title{line-height:var(--av-sm)}
 .card.is-line>.card-end{margin-left:0;min-height:var(--av-sm)}
+/* the owner and, beside it, the person it is assigned to (parts.tsx Faces) */
+.card-faces{display:inline-flex;align-items:center;gap:var(--s-0)}
 .card.is-line>.card-marks{grid-column:1/-1;min-height:0}
 .card.is-line .row-age{width:38px;min-width:0;text-align:right;line-height:var(--av-sm)}
 .card-mark{display:inline-flex;align-items:center;height:var(--av-sm);margin-right:var(--s-2);vertical-align:top}

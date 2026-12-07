@@ -45,6 +45,8 @@ export type TaskData = TaskDetail['task'] & {
   own_thread?: boolean;
   /** The conversation `own_thread` was said of: the read's own. A copy whose conversation moved since holds no word. */
   own_thread_of?: string | null;
+  /** The reader's own Assistant thread the task was made from (its From row): the read names it to that person alone. */
+  origin_thread?: { id: string; title: string } | null;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */

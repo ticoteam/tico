@@ -28,7 +28,7 @@ import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
-import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
+import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
 import {
   isFiltered,
   listParams,
@@ -567,7 +567,7 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
         {stripTitleTags(t.title)}
       </span>
       <span className="card-end">
-        <Face actor={t.owner_id} live={workingOn(t)} />
+        <Faces t={t} live={workingOn(t)} />
         <Ago at={t.stage_since ?? t.updated_at} className="row-age" />
       </span>
       {pills && (
@@ -821,7 +821,7 @@ export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick
             <Blocks t={t} />
           </>
         }
-        avatar={<Face actor={t.owner_id} live={workingOn(t)} />}
+        avatar={<Faces t={t} live={workingOn(t)} />}
         at={t.stage_since ?? t.updated_at}
       />
     </Movable>

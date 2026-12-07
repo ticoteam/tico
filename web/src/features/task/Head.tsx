@@ -325,7 +325,7 @@ export function OwnerMenu({
 
 type Asking = "move" | "reopen" | "delete" | "rules" | null;
 
-/** "⋯": snooze, done (the due date and tags edit in Details). Then the rest:
+/** "⋯": snooze, done, close (the due date and tags edit in Details). Then the rest:
     watch the agent's session, copy the link, move to another pipeline, reopen with a reason, delete. Reopen and Delete
     ask first. */
 export function MoreMenu({
@@ -357,7 +357,22 @@ export function MoreMenu({
     const r = await run(id, { task: t.id, ...input }, { via: "click" });
     setBusy(false);
     if (r.ok) setAsking(null);
-    else setError(reasonOf(r.error));
+    else setError(r.why ?? reasonOf(r.error)); // the server's own reason (it has work, who may) over "Not saved"
+  };
+  /** Close it as it stands, with Undo: Mark done says the work is finished, Close that it ends without it. */
+  const closeIt = async () => {
+    const r = await run("task.move", { task: t.id, to: "closed" }, { via: "click" });
+    if (!r.ok) return failed(r);
+    toast({
+      text: "Closed",
+      action: {
+        label: "Undo",
+        run: () =>
+          void run("task.move", { task: t.id, to: "reopen", why: "Undid the close", undo: true }, { via: "click" }).then(
+            (u) => (u.ok ? undefined : failed(u)),
+          ),
+      },
+    });
   };
   const snooze = async (until: string | null) => {
     const r = await run("task.snooze", { task: t.id, until }, { via: "click" });
@@ -418,6 +433,7 @@ export function MoreMenu({
                 )
               }
             />
+            <MenuItem label="Close" icon="archive" onSelect={() => void closeIt()} />
           </>
         )}
         <MenuRule />

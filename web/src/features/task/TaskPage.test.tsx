@@ -12,6 +12,7 @@ import { pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
 import { loadTask } from './routing';
 import { TaskChat, TaskPage } from './TaskPage';
 import { plainTaskUrl } from '@/test/taskReads';
+import { OPEN_THREAD_KEY, readPref } from '@/prefs';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -821,6 +822,24 @@ describe('the task’s More menu', () => {
     expect(router.state.location.search).toMatchObject({ task: 13 });
   });
 
+  it('says why a delete was refused, in the server\'s words', async () => {
+    serve((url) => (url.endsWith('/delete') ? { status: 403, body: { error: { code: 'forbidden', detail: 'Only who asked for it, or a mover, may delete it.' } } } : undefined));
+    details();
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const ask = await screen.findByRole('alertdialog');
+    fireEvent.click(within(ask).getByRole('button', { name: 'Delete' }));
+    expect(await within(ask).findByText('Only who asked for it, or a mover, may delete it.')).toBeTruthy();
+  });
+
+  it('closes an open task from the menu, with Undo', async () => {
+    serve((url) => (url.endsWith('/move') ? { status: 200, body: { task: task({ status: 'closed' } as Partial<TaskData>) } } : undefined));
+    details();
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close' }));
+    await waitFor(() => expect(sent.at(-1)).toMatchObject({ method: 'POST', url: '/api/v2/tasks/t1/move', body: { to: 'closed' } }));
+  });
+
   it('reopens a finished task only with a reason @s58', async () => {
     serve(reads(task({ status: 'done' } as Partial<TaskData>)));
     details();
@@ -945,12 +964,28 @@ describe('Details: the facts @s58', () => {
     expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'Undid the close', undo: true } });
   });
 
+  it('names who it is assigned to beside its agent owner, and opens the Assistant thread it came from', async () => {
+    serve(reads(task({ assignee_id: 'human:me', origin_thread: { id: 'th9', title: 'Launch plan' } } as Partial<TaskData>)));
+    details();
+    expect(await screen.findByText('Assignee')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch plan' }));
+    expect(readPref(OPEN_THREAD_KEY, null)).toBe('th9');
+  });
+
+  it('shows no Assignee row when the owner is the one it is assigned to', async () => {
+    serve(reads(task({ assignee_id: 'bot:a1' } as Partial<TaskData>)));
+    details();
+    await screen.findByText('Requester');
+    expect(screen.queryByText('Assignee')).toBeNull();
+    expect(screen.queryByText('From')).toBeNull();
+  });
+
   it('has no Follow, and puts someone in a role', async () => {
     // an older server still answers with followers: the facts show none of them
     serve(reads(task({ followers: [{ actor: 'human:bo', notify: 'live' }] } as Partial<TaskData>)));
     details();
     await facts();
-    expect(await screen.findByText('Assignee')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Add someone' })).toBeTruthy();
     expect(screen.queryByText('Followers')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Follow' })).toBeNull();
 

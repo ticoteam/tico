@@ -1108,3 +1108,38 @@ def test_messages_primed_once_a_snapshot_are_not_walked_again_until_a_write(api,
         task_privacy.prime_messages(c, rows)
         assert len(walks) == 2
     assert shown == {first["id"]} and hers == set(ids)
+
+
+def test_a_snapshot_answers_a_rule_that_reads_the_assignee_and_the_live_meeting(api):
+    """An Owner's or Admin's chain read (visibility/readable.py task_chain_sql) checks the task's assignee and the live
+    meeting it came from: the stand-in row `_could_read` judges a snapshot with carries both, not just six columns."""
+    from backend import task_reads
+
+    shared = task(api, requester="human:ben", owner="human:cara")
+    ref = json.dumps(["human:cara", "human:ben", 1, None, None, "open", "human:ben"])
+    rule = "(tasks.live_meeting_id IS NULL AND assignee_id='human:ben')"
+    with api.app.state.store.read() as c:
+        assert task_reads._could_read(c, rule, shared["id"], ref)
+        assert not task_reads._could_read(c, rule.replace("human:ben", "human:ana"), shared["id"], ref)
+
+
+def test_a_snapshot_of_a_meetings_task_stays_unreadable_once_the_task_is_deleted(api):
+    """The live meeting a task came from is read from its row, else from its copy in the trash, so a deleted meeting's
+    task stays out of a rule that keeps meeting tasks from it."""
+    from backend import task_reads
+    from backend.task_delete import delete_tasks
+
+    t = task(api, requester="human:ben", owner="human:cara")
+    ref = json.dumps(["human:cara", "human:ben", 1, None, None, "open", None])
+    rule = "(tasks.live_meeting_id IS NULL)"
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET live_meeting_id='lm-1' WHERE id=?", (t["id"],))
+    with store.read() as c:
+        assert not task_reads._could_read(c, rule, t["id"], ref)
+    with store.transaction() as c:
+        delete_tasks(c, [t["id"]], apply=True, actor="human:ana", keep_work=True)
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM tasks WHERE id=?", (t["id"],)).fetchone()[0] == 0
+        assert not task_reads._could_read(c, rule, t["id"], ref)  # the trash copy still names the meeting
+        assert task_reads._could_read(c, "(tasks.owner_id='human:cara')", t["id"], ref)  # a rule that never asks
