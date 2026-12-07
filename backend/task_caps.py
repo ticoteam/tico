@@ -252,11 +252,19 @@ def for_sender(c, sender):
     return sorted(by_receiver.items())
 
 
+def _archived_actors(c):
+    from . import groups as G
+
+    return {H.bot_actor(slug) for slug in G._archived(c)}
+
+
 def all_pairs(c):
     """All active task caps and task blocks, sorted as `(sender, receiver, per_day)` (matching `_listing`)."""
+    archived = _archived_actors(c)
     by_pair = {
         (row["sender"], row["receiver"]): int(row["per_day"])
         for row in c.execute("SELECT sender, receiver, per_day FROM task_caps")
+        if row["sender"] not in archived
     }
     above_cache = {}
     for row in c.execute("SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1"):
@@ -371,13 +379,13 @@ def apply_approved(c, actor_, rid, change):
 def prune_stale(c):
     """Drop caps, task blocks, and pending cap proposals whose receiver is no longer a manager above the sender.
 
-    Archived senders keep their restrictions until restored, so archiving and restoring a bot under the same
-    manager never silently strips its caps or blocks.
+    Archived senders keep their caps and blocks until restored, so archiving and restoring a bot under the same
+    manager never silently strips its restrictions; pending cap proposals for archived senders are withdrawn so
+    un-approvable cards do not linger.
     """
-    from . import groups as G
     from . import proposals, task_asks
 
-    archived = {H.bot_actor(slug) for slug in G._archived(c)}
+    archived = _archived_actors(c)
     above_cache = {}
 
     def _managers(sender):
@@ -399,7 +407,7 @@ def prune_stale(c):
             apply(c, H.TICO_ACTOR, snd, rcv, None, via="reparent")
     for found, change in proposals.waiting(c, "task_cap"):
         snd, rcv = actor(change.get("sender")), actor(change.get("receiver"))
-        if snd and rcv and snd not in archived and rcv not in _managers(snd):
+        if snd and rcv and rcv not in _managers(snd):
             task_asks.withdraw(c, found["requirement_id"], "A teammate in it moved in the org chart.")
 
 
@@ -468,9 +476,12 @@ def tally(c, sender, receiver):
 
 
 def _listing(c, auth, who):
+    archived = _archived_actors(c)
     caps = []
     seen = set()
     for r in c.execute("SELECT * FROM task_caps ORDER BY sender, receiver"):
+        if r["sender"] in archived:
+            continue
         seen.add((r["sender"], r["receiver"]))
         count, closed = tally(c, r["sender"], r["receiver"])
         caps.append(

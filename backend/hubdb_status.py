@@ -110,8 +110,13 @@ def status_set(
             )
             live = "paused" if paused else "idle"
         else:
+            was_archived = (H.bot(conn, slug) or {}).get("state") == "archived"
             company_pause.resume_bot(conn, actor, slug)
             conn.execute("UPDATE bots SET state='active' WHERE id=?", (slug,))
+            if was_archived:
+                from . import task_caps
+
+                task_caps.prune_stale(conn)
             live = "idle"
     elif state == "quarantined":
         conn.execute("UPDATE bots SET state=? WHERE id=?", (state, slug))

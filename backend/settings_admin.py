@@ -1272,7 +1272,9 @@ class SettingsAdmin:
         from . import groups
 
         groups.leads_follow(c, "bot:" + bot)  # a new manager can take a bot out of the group it leads
-        if (values.get("reports_to") or None) != (before.get("reports_to") or None):
+        if (values.get("reports_to") or None) != (before.get("reports_to") or None) or (
+            before.get("status") == "archived" and values.get("status") != "archived"
+        ):
             from . import task_caps
 
             task_caps.prune_stale(c)
