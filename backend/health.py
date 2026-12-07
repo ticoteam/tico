@@ -9,6 +9,7 @@ counts plus which computers are up and the day's failed runs, so it can check th
 
 import json
 import posixpath
+import re
 import os as os  # read by the moved checks (health_server) through health
 import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
@@ -146,8 +147,10 @@ from .health_server import (
     storage_view as storage_view,
 )
 
-# How the runner's restore names a folder it found at a checkout's path and kept (restore_source).
-KEPT_BY_RESTORE = 'Kept earlier files in '
+# How the runner's restore names a folder it found at a checkout's path and kept (restore_source): the kept path
+# runs to the time `move_aside` writes (and the number a second move in that second takes), whatever the folder's name
+# holds before it, `;` included.
+KEPT_BY_RESTORE = re.compile(r'Kept earlier files in (\.left-behind/.+?-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?)(?:;|$)')
 QUEUE_MINUTES = 15  # work that has waited this long on a computer that is up is stuck
 PERSON_QUEUE_MINUTES = 2  # a person's own message, sooner: someone is sitting there waiting for the reply
 QUEUE_WAITS = (
@@ -1497,10 +1500,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             elif row['state'] == 'present' and detail.get('backup_error'):
                 failing.append((bot, str(detail['backup_error'])))  # still usable, but only on this disk
             # A restore that found a folder at the checkout's path moved it beside it (runner-rs move_aside).
-            source = str(detail.get('restore_source') or '')
-            if source.startswith(KEPT_BY_RESTORE):
-                where = source[len(KEPT_BY_RESTORE) :].split(';')[0].strip()
-                kept.append((bot, posixpath.join(posixpath.dirname(row['path'] or ''), where)))
+            if found := KEPT_BY_RESTORE.match(str(detail.get('restore_source') or '')):
+                kept.append((bot, posixpath.join(posixpath.dirname(row['path'] or ''), found[1])))
         names = _bot_names(c, [bot for bot, _ in failing + kept])  # one read for the bots named, not one a worktree
         errors = [names[bot] + ': ' + error for bot, error in failing]
         notes = [f'{names[bot]}: kept earlier files of a task in {where}' for bot, where in kept]
