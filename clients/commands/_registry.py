@@ -35,6 +35,7 @@ INSTRUCTIONS = (
 
 
 TOOLS = []
+PACKS = frozenset({"core", "code", "feature", "ops", "people", "unlisted"})
 
 
 CLI_TOOL_ALIASES = {
@@ -60,10 +61,12 @@ CLI_TOOL_ALIASES = {
 }
 
 
-def tool(name, description, properties, required=(), *, writes=False, local=False):
+def tool(name, description, properties, required=(), *, writes=False, local=False, pack="unlisted"):
     """Register one tool; the decorated function is `fn(api, args) -> result`. A `local` tool runs on the
     computer that runs the bot and is served only by the local MCP server (`clients/hubmcp.py`), never by
     the Tico server's own endpoint (backend/mcp.py): it reaches out to the internet, and the server must not."""
+    if pack not in PACKS:
+        raise ValueError(f"Unknown tool pack {pack!r} for {name}; expected one of {', '.join(sorted(PACKS))}")
     schema = {"type": "object", "properties": dict(properties), "additionalProperties": False}
     if required:
         schema["required"] = list(required)
@@ -80,6 +83,7 @@ def tool(name, description, properties, required=(), *, writes=False, local=Fals
                 "inputSchema": schema,
                 "writes": writes,
                 "local": local,
+                "pack": pack,
                 "fn": fn,
             }
         )

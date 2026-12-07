@@ -156,9 +156,11 @@ class Protocol:
     is a bug and surfaces as a JSON-RPC error.
     """
 
-    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None, off=None):
+    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None, off=None, packs=None):
         self.api, self.api_error, self.local = api, api_error, local
         self._kind, self._profile, self._me, self._off = kind, profile, None, off
+        self._packs = tuple(packs) if packs is not None else None
+        self._packs_loaded = packs is not None or kind is not None
 
     def off(self):
         """The optional modules this company runs off (MODULE_TOOLS): given by the server that binds this protocol to
@@ -206,6 +208,18 @@ class Protocol:
             self._profile = str(self.me().get("tool_profile") or "") if kind == "bot" else ""
         return self._profile or None
 
+    def packs(self):
+        """Tool packs for this caller (`GET /me` `tool_packs`), or None for the full listing.
+        Cached once `/me` succeeds so a session's list stays fixed; not cached on `/me` failure."""
+        if not self._packs_loaded:
+            data = self.me()
+            if not data:
+                return None
+            raw = data.get("tool_packs")
+            self._packs = tuple(raw) if isinstance(raw, list) and all(isinstance(p, str) for p in raw) else None
+            self._packs_loaded = True
+        return self._packs
+
     def handle(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return self._error(None, -32600, "Invalid Request")
@@ -231,7 +245,14 @@ class Protocol:
         if method == "ping":
             return self._result(rid, {})
         if method == "tools/list":
-            return self._result(rid, {"tools": listing(self.local, self.kind(), self.profile(), self.off())})
+            kind = self.kind()
+            profile = self.profile()
+            packs = self.packs()
+            if kind is None and self._me is not None:
+                kind = self.kind()
+                if profile is None:
+                    profile = self.profile()
+            return self._result(rid, {"tools": listing(self.local, kind, profile, self.off(), packs=packs)})
         if method == "tools/call":
             return self._call(rid, params)
         return self._error(rid, -32601, f"Method not found: {method}")

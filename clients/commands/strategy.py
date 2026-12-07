@@ -108,6 +108,7 @@ def _bet_body(args):
             "now: Why now; how: How we sell)",
         }
     },
+    pack='feature',
 )
 def strategy_show(api, args):
     strategy = _as_person(api).get("strategy")

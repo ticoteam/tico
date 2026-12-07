@@ -95,6 +95,7 @@ _AUTO_FIELDS = {
         "limit": {"type": "integer", "default": 50},
         "cursor": {"type": "integer", "description": "`next` from the page before"},
     },
+    pack='core',
 )
 def automation_list(api, args):
     query = "&".join(f"{k}={args[k]}" for k in ("owner", "limit", "cursor") if args.get(k) not in (None, ""))
@@ -106,6 +107,7 @@ def automation_list(api, args):
     "One automation: its trigger, steps, version, today's counts, next run and `problems` (wake rules naming a missing step or a task event).",
     {"id": _s("auto_...")},
     required=("id",),
+    pack='core',
 )
 def automation_get(api, args):
     return _as_person(api).get(f"automations/{args['id']}")
@@ -172,6 +174,7 @@ def automation_template(api, args):
     {k: v for k, v in _AUTO_FIELDS.items()},
     required=("name", "owner", "trigger"),
     writes=True,
+    pack='core',
 )
 def automation_create(api, args):
     body = {k: args[k] for k in _AUTO_FIELDS if k in args}
@@ -186,6 +189,7 @@ def automation_create(api, args):
     {"id": _s("auto_..."), **_AUTO_FIELDS, "summary": _s("A few words on the change")},
     required=("id",),
     writes=True,
+    pack='core',
 )
 def automation_update(api, args):
     body = {k: args[k] for k in (*_AUTO_FIELDS, "summary") if k in args}

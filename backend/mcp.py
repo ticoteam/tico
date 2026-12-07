@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from email.message import Message
 from pathlib import PurePosixPath
+from typing import Literal
 from urllib.parse import parse_qsl
 
 import httpx
@@ -38,6 +39,9 @@ from clients.tico import (
     inbound_wait_timeout,
 )
 from . import api_routing
+from .api_contract import api_v2, error
+from .deps import Injected
+from .models import Contract
 from .store import Problem
 
 PATH = "/api/v2/mcp"
@@ -324,9 +328,80 @@ def tool_profile(c, auth, who):
     return hubtools.DEVELOPER if who.actor in {seats.get(role) for role in roles} else ""
 
 
-def _profile_of(app, who):
+TOOL_LISTING_KEY = "tool_listing"
+TOOL_LISTING_MODES = ("full", "short")
+
+
+class ToolListingMode(Contract):
+    mode: Literal["full", "short"]
+
+
+def tool_listing_mode(c):
+    """Company MCP tool listing mode (`full` or `short`) in `registry_metadata`.
+    Missing or unknown values read as `full`, and reading never writes."""
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (TOOL_LISTING_KEY,)).fetchone()
+    value = row[0] if row is not None else None
+    if value in TOOL_LISTING_MODES:
+        return value
+    if value is not None:
+        logging.getLogger("tico.mcp").warning(
+            "registry_metadata %r has invalid value %r; using full", TOOL_LISTING_KEY, value
+        )
+    return "full"
+
+
+def set_tool_listing_mode(c, mode, actor):
+    """Write the company MCP tool listing mode and record an audit event in the caller's transaction."""
+    from . import hubdb as H
+
+    if mode not in TOOL_LISTING_MODES:
+        raise ValueError(f"Unknown tool listing mode {mode!r}")
+    before = tool_listing_mode(c)
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (TOOL_LISTING_KEY, mode),
+    )
+    H.event(c, actor, "settings.tool_listing", TOOL_LISTING_KEY, {"before": before, "after": mode})
+    return mode
+
+
+def packs_for_caller(kind, profile=""):
+    """Short-mode tool packs for a caller kind and profile, or None for callers that keep their full listing."""
+    if kind in (None, "assistant", "counsel"):
+        return None
+    if kind in ("owner", "admin", "member"):
+        return ["core", "people"]
+    if kind == "botops":
+        return ["core", "ops"]
+    if kind == "bot":
+        if profile == hubtools.FEATURE:
+            return ["core", "code", "feature"]
+        if profile == hubtools.DEVELOPER:
+            return ["core", "code"]
+    return ["core"]
+
+
+def tool_packs(c, auth, who, *, profile=None):
+    """Tool packs for this caller when the company uses short tool listing, or None for the full listing."""
+    kind = caller_kind(auth, who)
+    if kind in (None, "assistant", "counsel") or tool_listing_mode(c) != "short":
+        return None
+    resolved = (tool_profile(c, auth, who) if profile is None else profile) if kind == "bot" else ""
+    return packs_for_caller(kind, resolved)
+
+
+def _listing_scope(app, who, kind):
     with app.state.store.read() as c:
-        return tool_profile(c, app.state.auth, who)
+        profile = tool_profile(c, app.state.auth, who) if kind == "bot" else ""
+        packs = tool_packs(c, app.state.auth, who, profile=profile)
+        return profile, packs
+
+
+def _tool_listing_admin(auth, identity, what):
+    """Owners and admins directly; a member, an agent or a delegated turn (Agent Ops, Assistant) is refused."""
+    auth.domain(identity)
+    if identity.via or not auth.bot_admin(identity):
+        raise Problem("forbidden", "Only an owner or an admin " + what, 403)
 
 
 def operation_key(method, raw, key):
@@ -385,10 +460,11 @@ async def mcp(request: Request):
     who = getattr(request.state, "identity", None)
     kind = caller_kind(app.state.auth, who) if who else None
     profile = None
-    if kind == "bot" and message.get("method") == "tools/list":
-        profile = await asyncio.to_thread(_profile_of, app, who)
+    packs = None
+    if who and kind not in (None, "assistant", "counsel") and message.get("method") == "tools/list":
+        profile, packs = await asyncio.to_thread(_listing_scope, app, who, kind)
     off = frozenset(m for m, mode in (getattr(app.state, "module_boot", None) or {}).items() if mode == "off")
-    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off)
+    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off, packs=packs)
     started = time.monotonic()
     reply = await asyncio.to_thread(protocol.handle, message)
     if reply is None:
@@ -396,6 +472,47 @@ async def mcp(request: Request):
     if message.get("method") == "tools/call":
         await asyncio.to_thread(record_call, app, request, message, reply, time.monotonic() - started)
     return JSONResponse(reply)
+
+
+@router.get(
+    "/api/v2/settings/tool-listing",
+    **api_v2(
+        "Team",
+        "getToolListing",
+        "Read whether this company uses the full or short MCP tool listing. Owners and admins.",
+        ToolListingMode,
+        responses={"403": error("forbidden: only an owner or an admin reads the tool listing setting.")},
+    ),
+)
+def get_tool_listing(request: Request, deps: Injected):
+    _tool_listing_admin(deps.auth, request.state.identity, "reads the tool listing setting")
+    with deps.store.read() as c:
+        return {"mode": tool_listing_mode(c)}
+
+
+@router.put(
+    "/api/v2/settings/tool-listing",
+    **api_v2(
+        "Team",
+        "setToolListing",
+        "Set this company's MCP tool listing mode (`full` or `short`). Owners and admins.",
+        ToolListingMode,
+        responses={"403": error("forbidden: only an owner or an admin changes the tool listing setting.")},
+    ),
+)
+def put_tool_listing(request: Request, body: ToolListingMode, deps: Injected):
+    who = request.state.identity
+    auth = deps.auth
+
+    def admin(identity):
+        _tool_listing_admin(auth, identity, "changes the tool listing setting")
+
+    admin(who)
+
+    def work(c):
+        return {"mode": set_tool_listing_mode(c, body.mode, who.actor)}
+
+    return deps.mutate(request, body, work, check=lambda c: admin(auth.fresh_identity(c, who)))
 
 
 def record_call(app, request, message, reply, seconds):
