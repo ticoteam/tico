@@ -134,6 +134,25 @@ describe('RulesSheet, the newest rules', () => {
     expect(box('Hide').value).toBe(SAVED);
   });
 
+  it('fills the boxes when the rules arrive after the person typed and deleted while the Inbox was loading', () => {
+    const { rerender } = render(at(true, '', 0));
+    type('a');
+    type('');
+    rerender(at(true, hide(SAVED), 1));
+    expect(box('Hide').value).toBe(SAVED);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('fills the boxes when the person deletes what they typed after the rules arrived under it', () => {
+    const { rerender } = render(at(true, '', 0));
+    type('a');
+    rerender(at(true, hide(SAVED), 1));
+    expect(box('Hide').value).toBe('a');
+    type('');
+    expect(box('Hide').value).toBe(SAVED);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('shows the rules just saved, and offers Revert, when reopened before the Inbox reads them again', async () => {
     // No rules yet, and the Inbox's read after the save has not landed: the page still passes the old answer.
     const { rerender } = await saveOver('', null);
