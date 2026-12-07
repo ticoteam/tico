@@ -10,6 +10,7 @@ from clients.commands._requester import kind_of
 
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
+MAX_QUERY_CHARS = 300
 _SKIP_TOOLS = frozenset({"tico_call", "tico_find"})
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _STOP_WORDS = frozenset(
@@ -174,6 +175,8 @@ def find_operations(api, args, *, local=True, kind=None, off=None, api_error=API
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("Give a query describing what you want to do")
+    if len(query) > MAX_QUERY_CHARS:
+        raise ValueError(f"query must be at most {MAX_QUERY_CHARS} characters")
     limit = args.get("limit")
     if limit is None:
         limit = DEFAULT_LIMIT

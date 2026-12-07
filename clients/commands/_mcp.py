@@ -174,19 +174,26 @@ class Protocol:
         return frozenset(m for m in MODULE_TOOLS if isinstance(features, dict) and features.get(m) is False)
 
     def me(self):
-        """`GET /me`, read once; {} when it cannot be read."""
+        """`GET /me`, cached once read; {} when it cannot be read (retried next time)."""
         if self._me is None:
             try:
-                self._me = self.api.get("me") or {}
+                data = self.api.get("me")
             except Exception:
-                self._me = {}
+                return {}
+            if isinstance(data, dict) and data:
+                self._me = data
+            else:
+                return {}
         return self._me
 
     def kind(self):
-        """Who is calling: given by the server that binds this protocol, else read once from `GET /me`. None (offer
-        everything) when it cannot be told; the server still decides every call."""
+        """Who is calling: given by the server that binds this protocol, else read from `GET /me` until known.
+        None (offer everything) when it cannot be told; the server still decides every call."""
         if self._kind is None:
-            self._kind = kind_of(self.me()) or ""
+            resolved = kind_of(self.me())
+            if resolved:
+                self._kind = resolved
+            return resolved or None
         return self._kind or None
 
     def profile(self):
@@ -259,6 +266,15 @@ class Protocol:
         if kind and kind not in offered_to(entry):
             return self._tool_error(
                 rid, {"error": "forbidden", "detail": f"{name} is not available to you", "retryable": False}
+            )
+        if kind is None and name in _NO_RECURSE:
+            return self._tool_error(
+                rid,
+                {
+                    "error": "unavailable",
+                    "detail": f"Could not verify caller identity for {name}; retry in a moment",
+                    "retryable": True,
+                },
             )
         properties = entry["inputSchema"].get("properties", {})
         missing = [

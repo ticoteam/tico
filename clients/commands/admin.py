@@ -2,7 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from clients.cli_spec import Arg, Command, Group
 from clients.tico import APIError
 
@@ -417,8 +417,20 @@ def org_order(api, args):
 
 
 def _api_path(path):
-    path = str(path or "").strip()
-    return path[len("/api/v2/") :] if path.startswith("/api/v2/") else path.lstrip("/")
+    raw = str(path or "").strip()
+    rel = raw[len("/api/v2/") :] if raw.startswith("/api/v2/") else raw.lstrip("/")
+    rel = rel.lstrip("/")
+    head = rel.split("?", 1)[0].split("#", 1)[0]
+    decoded = unquote(head)
+    if "\\" in head or "\\" in decoded:
+        raise ValueError("Path must stay inside /api/v2/")
+    segments = [seg for seg in head.split("/") if seg]
+    decoded_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") or unquote(seg) in (".", "..") for seg in (*segments, *decoded_segments)):
+        raise ValueError("Path must stay inside /api/v2/ (no . or .. segments)")
+    if decoded_segments and decoded_segments[0].lower() == "mcp":
+        raise ValueError("Cannot call /api/v2/mcp through the route form")
+    return rel
 
 
 @tool(
@@ -437,9 +449,12 @@ def _api_path(path):
     writes=True,
 )
 def api_call(api, args):
-    return _as_person(api, args.get("on_behalf_of")).call(
-        str(args["method"]).upper(), _api_path(args["path"]), args.get("body"), _key(args), args.get("query")
-    )
+    method = str(args["method"]).upper()
+    path = _api_path(args["path"])
+    body = args.get("body")
+    if body is None and method in ("POST", "PUT", "PATCH"):
+        body = {}
+    return _as_person(api, args.get("on_behalf_of")).call(method, path, body, _key(args), args.get("query"))
 
 
 @tool(
@@ -467,7 +482,7 @@ def generic_call(api, args):
     "Find any Tico tool or v2 route by what you want to do. Returns the best matching tools you can call "
     "(with their input schemas) and matching v2 routes.",
     {
-        "query": _s("What you want to do, e.g. snooze a task"),
+        "query": _s("What you want to do, e.g. snooze a task", maxLength=300),
         "limit": {
             "type": "integer",
             "minimum": 1,

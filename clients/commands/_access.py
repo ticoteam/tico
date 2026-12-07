@@ -211,11 +211,11 @@ AUDIENCE = {
     "tico_computer_list": KINDS,
     "tico_health_metrics": REQUESTER,
     "tico_doc_archive": NOT_ASSISTANT,
+    "tico_file_archive": NOT_ASSISTANT,
     **{
         name: REQUESTER
         for name in (
             "tico_bot_archive",
-            "tico_file_archive",
             "tico_meeting_delete",
             "tico_meeting_granola_status",
             "tico_meeting_granola_sync",

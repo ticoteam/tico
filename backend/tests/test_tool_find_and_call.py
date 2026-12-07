@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from backend.tests.helpers.agents import credential, hermes_bot
 from backend.tests.helpers.api import post, setup_attempt
 from backend.tests.helpers.assistant import assistant_turn
@@ -9,7 +11,7 @@ from backend.tests.helpers.counsel import counsel_on, counsel_run
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401
 from clients import cli_spec, hubcli, hubtools
-from clients.commands._find import forget_openapi_cache
+from clients.commands._find import find_operations, forget_openapi_cache
 from clients.tico import APIError
 
 
@@ -85,7 +87,7 @@ def test_tico_call_tool_form_matches_direct_gate_refusals():
         # (kind, local, off, tool_name, arguments)
         ("bot", False, frozenset(), "tico_no_such_tool_ever", {}),
         ("bot", False, frozenset(), "tico_inbox_show", {}),
-        ("bot", False, frozenset(), "tico_file_archive", {"id": "f1"}),
+        ("bot", False, frozenset(), "tico_bot_archive", {"bot": "ops"}),
         ("bot", False, frozenset(), "tico_bot_create", {"slug": "x", "name": "X"}),
         ("owner", False, frozenset(), "tico_update_create", {"body": "hi"}),
         ("owner", False, frozenset({"finance"}), "tico_finance_report", {}),
@@ -163,9 +165,83 @@ def test_tico_call_route_form_allows_people_and_agents():
 
 
 def test_agent_allowed_server_routes_are_offered_to_agents():
-    for name in ("tico_task_unsnooze", "tico_doc_archive", "tico_tool_add", "tico_tool_update", "tico_tool_remove"):
+    for name in (
+        "tico_task_unsnooze",
+        "tico_doc_archive",
+        "tico_file_archive",
+        "tico_tool_add",
+        "tico_tool_update",
+        "tico_tool_remove",
+    ):
         offered = set(hubtools.offered_to(hubtools.BY_NAME[name]))
         assert {"bot", "agent"} <= offered, name
+
+
+def test_route_form_and_tico_api_refuse_mcp_reentry_and_path_traversal():
+    api = FakeApi(me={"kind": "owner"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind="owner", off=frozenset())
+
+    for tool_name in ("tico_call", "tico_api"):
+        for bad_path in ("mcp", "/api/v2/mcp", "mcp/sub", "/api/v2/%6dcp", "MCP?x=1"):
+            reply = _rpc_call(protocol, tool_name, {"method": "POST", "path": bad_path, "body": {}})
+            assert reply["result"]["isError"] is True, (tool_name, bad_path)
+            assert reply["result"]["structuredContent"]["error"] == "usage"
+            assert "mcp" in reply["result"]["structuredContent"]["detail"].lower()
+
+        for bad_path in (
+            "../healthz",
+            "tasks/../../healthz",
+            "%2e%2e/healthz",
+            "%2E%2e%2fhealthz",
+            "./tasks",
+            "%2e/tasks",
+        ):
+            reply = _rpc_call(protocol, tool_name, {"method": "GET", "path": bad_path})
+            assert reply["result"]["isError"] is True, (tool_name, bad_path)
+            assert reply["result"]["structuredContent"]["error"] == "usage"
+            assert "/api/v2/" in reply["result"]["structuredContent"]["detail"]
+    assert api.calls == []
+
+    # Empty body defaults to {} on POST/PUT/PATCH and stays None on DELETE/GET.
+    for method, expected_body in (("POST", {}), ("PUT", {}), ("PATCH", {}), ("DELETE", None), ("GET", None)):
+        reply = _rpc_call(protocol, "tico_call", {"method": method, "path": "tasks/t1"})
+        assert reply["result"]["isError"] is False
+        assert reply["result"]["structuredContent"]["body"] == expected_body
+
+
+def test_unknown_kind_refuses_find_and_call_retryably_and_recovers_after_transient_me_503():
+    class FlakyMeApi(FakeApi):
+        def __init__(self):
+            super().__init__(me={"kind": "bot"})
+            self.fail_me = True
+
+        def get(self, path, /, **query):
+            if path == "me" and self.fail_me:
+                self.calls.append(("GET", "me", query))
+                raise APIError("unavailable", "Service Unavailable", status=503, retryable=True)
+            return super().get(path, **query)
+
+    api = FlakyMeApi()
+    protocol = hubtools.Protocol(api, api_error=APIError, local=True)
+
+    # While /me fails, tico_find and tico_call refuse with a retryable error; other tools keep existing pass-through.
+    for name, args in (("tico_find", {"query": "snooze"}), ("tico_call", {"tool": "tico_whoami"})):
+        reply = _rpc_call(protocol, name, args)
+        assert reply["result"]["isError"] is True, name
+        err = reply["result"]["structuredContent"]
+        assert err["error"] == "unavailable" and err["retryable"] is True
+
+    other = _rpc_call(protocol, "tico_goal_list", {})
+    assert other["result"]["isError"] is False
+
+    # Once /me recovers, the failed lookup was not cached and both tools succeed.
+    api.fail_me = False
+    r_find = _rpc_call(protocol, "tico_find", {"query": "snooze a task"})
+    assert r_find["result"]["isError"] is False
+    assert r_find["result"]["structuredContent"]["tools"][0]["name"] == "tico_task_snooze"
+    r_call = _rpc_call(protocol, "tico_call", {"tool": "tico_whoami"})
+    assert r_call["result"]["isError"] is False
+    assert r_call["result"]["structuredContent"]["kind"] == "bot"
 
 
 def test_assistant_and_counsel_are_refused_both_tools():
@@ -229,26 +305,28 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
     # 2. Bot never sees uncallable tools, and sees matching v2 routes.
     bot_api = FakeApi(me={"kind": "bot"}, openapi=openapi)
     bot = hubtools.Protocol(bot_api, api_error=APIError, local=False, kind="bot", off=frozenset())
-    rb1 = _rpc_call(bot, "tico_find", {"query": "inbox show archive file", "limit": 20})
+    rb1 = _rpc_call(bot, "tico_find", {"query": "inbox show archive bot", "limit": 20})
     bot_out = rb1["result"]["structuredContent"]
     assert all("bot" in hubtools.offered_to(hubtools.BY_NAME[t["name"]]) for t in bot_out["tools"])
-    assert not {"tico_inbox_show", "tico_file_archive"} & {t["name"] for t in bot_out["tools"]}
+    assert not {"tico_inbox_show", "tico_bot_archive"} & {t["name"] for t in bot_out["tools"]}
     rb2 = _rpc_call(bot, "tico_find", {"query": "undo answer", "limit": 5})
     assert any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in rb2["result"]["structuredContent"]["routes"])
     assert bot_api.openapi_reads == 1
 
-    # Limit bounds are enforced by schema validation.
+    # Limit and query length bounds are enforced.
     over = _rpc_call(bot, "tico_find", {"query": "task", "limit": 21})
     assert over["result"]["isError"] is True and over["result"]["structuredContent"]["error"] == "validation"
+    too_long = _rpc_call(bot, "tico_find", {"query": "x" * 301})
+    assert too_long["result"]["isError"] is True and too_long["result"]["structuredContent"]["error"] == "validation"
+    with pytest.raises(ValueError, match="300"):
+        find_operations(bot_api, {"query": "x" * 301}, kind="bot")
     exact_two = _rpc_call(bot, "tico_find", {"query": "task", "limit": 2})
     assert len(exact_two["result"]["structuredContent"]["tools"]) == 2
 
-    # Unknown kind (unreadable /me) gets tools only and never reads openapi.json.
+    # Direct find_operations with unknown kind (e.g. CLI when /me fails) returns tools only and never reads openapi.json.
     unknown_api = FakeApi(me={}, openapi=openapi)
-    unknown = hubtools.Protocol(unknown_api, api_error=APIError, local=True, kind=None, off=frozenset())
-    ru = _rpc_call(unknown, "tico_find", {"query": "undo answer", "limit": 5})
-    assert ru["result"]["isError"] is False
-    assert ru["result"]["structuredContent"]["routes"] == []
+    ru = find_operations(unknown_api, {"query": "undo answer", "limit": 5}, kind=None)
+    assert ru["routes"] == []
     assert unknown_api.openapi_reads == 0
 
     # OpenAPI read failure degrades cleanly to tools only without crashing or caching failure.
@@ -303,6 +381,9 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     assert not err and route_who["actor"] == "human:ana"
     err, legacy_api = call(api, "tico_api", {"method": "GET", "path": "me"}, token="ana-test")
     assert not err and legacy_api["actor"] == "human:ana"
+    # Bodyless POST sends {} on the server door (same as stdio), avoiding 422 on empty-model routes.
+    err, turned_on = call(api, "tico_call", {"method": "POST", "path": "assistant/turn-on"}, token="ana-test")
+    assert not err and isinstance(turned_on, dict), turned_on
 
     # Agent Ops: route form delegates to requester (matching tico_api), tool form runs as Agent Ops.
     err, ops_route = call(api, "tico_call", {"method": "GET", "path": "me"}, token=botops_token)
