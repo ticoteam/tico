@@ -374,8 +374,9 @@ class Client:
 
 
 def tool_mark(client, name, door="local"):
-    """Context manager marking the first request of a tool call when `client` is a real `Client`."""
-    return client.tool_call(name, door) if isinstance(client, Client) else contextlib.nullcontext()
+    """Context manager marking the first request of a tool call when `client`'s class defines `tool_call`."""
+    mark = getattr(type(client), "tool_call", None)
+    return client.tool_call(name, door) if mark is not None else contextlib.nullcontext()
 
 
 class MultipartBody:
