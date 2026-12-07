@@ -234,10 +234,6 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   });
 }
 
-/** One stage's open tasks under the filters (`GET /api/v2/tasks?stage=<id>`), its pill's list: paged on its own
-    (`loadMore` of its params), its count the server's for that same read (`counts`, stageCount). */
-export const stageTasksParams = (pipeline: string, stage: string, f: Filters): TaskListParams => ({ ...listParams(pipeline, f), stage });
-
 /** The server's most rows per stage in a board read (backend/task_list_routes.py `per_stage_limit`). */
 const STAGE_MOST = 200;
 
@@ -270,8 +266,6 @@ const listQuery = (params: TaskListParams) =>
       return page.counts ? { ...page, counted: perStage(page.tasks) } : page;
     },
   });
-
-export const stageTasksQuery = (pipeline: string, stage: string, f: Filters) => listQuery(stageTasksParams(pipeline, stage, f));
 
 /** All tasks: every open task the person may read, in every pipeline, under the filters; keyset-paged (`loadMoreOf`). */
 export function allTasksParams(f: Filters): TaskListParams {
