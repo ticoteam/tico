@@ -16,7 +16,7 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
-import { FiguresStrip, PageMore, Record as RecordPage, Section } from '@/pagekinds';
+import { PageMore, Record as RecordPage, Section } from '@/pagekinds';
 import { questionLine } from '@/features/task/exports';
 import { flowQuery, pipelinesQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
@@ -112,16 +112,16 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
 const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-/** Enrich a Waits on you row from Needs you: prefer its specific `about` (e.g. "Email to Dana Price" or "Send email: …")
-    or ask line over a generic inbox task title, keeping the task's title as a quiet subtitle when they differ. */
-function waitsRowCopy(taskTitle: string | null | undefined, item: FlowItem | undefined): { title?: string; sub?: string } {
+/** A Waits on you row's title from Needs you: its specific `about` (e.g. "Email to Dana Price" or "Send email: …") or ask
+    line in place of a generic inbox task title; undefined keeps the task's own title. A row is its title and date. */
+function waitsRowTitle(taskTitle: string | null | undefined, item: FlowItem | undefined): string | undefined {
   const raw = (taskTitle ?? '').trim();
-  if (!item) return {};
+  if (!item) return undefined;
   const about = item.about?.trim() || item.entries?.[0]?.about?.trim() || '';
-  if (about && about !== raw) return { title: about, sub: raw || undefined };
+  if (about && about !== raw) return about;
   const line = questionLine(item.ask?.line || item.entries?.[0]?.line || item.reason || '').trim();
-  if (line && line !== raw) return { title: line, sub: raw || undefined };
-  return {};
+  if (line && line !== raw) return line;
+  return undefined;
 }
 
 interface Head {
@@ -369,18 +369,16 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   return (
     <RecordPage
       {...head}
+      // its turns and spend, one quiet line under what it owns
+      after={
+        <>
+          {head.after}
+          <p className="col-runs">{`${turns} ${turns === 1 ? 'turn' : 'turns'} today · ${fmtMoney(spend, { cents: true })} this month`}</p>
+        </>
+      }
       state={quiet ? (pinsFailed ? 'fault' : 'empty') : 'ready'}
       empty={{ title: 'Nothing yet' }}
       reads={[pins]}
-      figures={
-        <FiguresStrip
-          label={`${actor.name} at a glance`}
-          figures={[
-            { label: 'Turns today', value: turns },
-            { label: 'Spend this month', value: fmtMoney(spend, { cents: true }) },
-          ]}
-        />
-      }
       sections={
         <>
           {actor.working && (
@@ -402,10 +400,9 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
           )}
           {waits.length > 0 && (
             <Section name="Waits on you" count={waits.length}>
-              {waits.map((t) => {
-                const { title, sub } = waitsRowCopy(t.title, flowById.get(t.id));
-                return <OwnRow key={t.id} task={t} title={title} sub={sub} waits />;
-              })}
+              {waits.map((t) => (
+                <OwnRow key={t.id} task={t} title={waitsRowTitle(t.title, flowById.get(t.id))} waits />
+              ))}
             </Section>
           )}
           {waiting.length > 0 && (

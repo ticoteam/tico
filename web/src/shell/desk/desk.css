@@ -97,7 +97,10 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-sub{order:1;margin:0}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-marks{order:2}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.ib{order:3;margin-left:auto}
-.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.owns{order:4;flex-basis:100%;margin:0}
+/* what it owns, then its model, on one line; its turns and spend, one quiet line under them (team.css .col-runs) */
+.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-owns{order:0;margin:0;align-self:center}
+.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-sub{align-self:center}
+.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-runs{order:4;flex-basis:100%}
 
 /* the Team page */
 .desk-team{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}

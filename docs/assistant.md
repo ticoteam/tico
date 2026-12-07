@@ -18,8 +18,11 @@ the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip
 Library, Alignment, Improve, Automations, Permissions, Limits and the company modules); the ones that fit show and the
 rest are under More at the strip's end, and on a phone the strip scrolls sideways, fading at the edge. A support or team thread opens
 across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
-chat beside their page; ×, Esc or a click outside it goes back. A page opened from a chat takes the stage, its × back
-to the chat.
+chat beside their page; ×, Esc or a click outside it goes back. An agent's page starts with what it owns and its model
+on one line, then its turns today and spend this month as one quiet line; its rows are a title and a date. What it asks
+you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review** (on a
+phone the line may wrap, and the box just says "Message"). A page opened from a chat takes the stage, its × back to
+the chat.
 
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
