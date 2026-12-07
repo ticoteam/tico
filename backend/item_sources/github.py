@@ -68,7 +68,9 @@ class GitHub(Protocol):
 
     def read_pr(self, repo: str, number: int) -> Row | None:
         """{state: open|closed|merged, draft, head_sha, merged_sha, merged_at, queue_state, removed_reason,
-        failing_check, failing_check_url}, or None when the PR does not exist (deleted, or no access). `queue_state` is
+        failing_check, failing_check_url}, or None when the PR does not exist (deleted, or no access). An open PR with a
+        base branch also has `required_checks`: the check names that branch requires (rulesets and branch protection),
+        or None when GitHub refused that read. `queue_state` is
         `removed` when GitHub took it out of the queue (or turned its auto-merge off) without merging; `removed_reason`
         is GitHub's reason and `failing_check` / `failing_check_url` the check that failed in the queue, when one did."""
         ...
@@ -240,7 +242,15 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     checks: list[Row] = (
         metadata["checks"] if "checks" in metadata else ([] if moved else list((old or {}).get("checks") or []))
     )
-    state = _checks_state(checks)
+    required: Row = {"base_ref": merged.get("base_ref")}
+    if "required_checks" in metadata:
+        # A full read: the rules it found for the base it read them for, or that it could not read them (None).
+        names = metadata["required_checks"]
+        required.update(required_checks=list(names) if isinstance(names, list) else None)
+        required.update(required_base=merged.get("base_ref"))
+    elif old:
+        required.update({k: old[k] for k in ("required_checks", "required_base") if k in old})
+    state = _checks_state(checks, required_for(required))
     was_running = bool(old) and not moved and (old or {}).get("checks_state") == "pending"
     queue = str(merged.get("queue_state") or "none")
     was_queued = queue in QUEUED and (old or {}).get("queue_state") in QUEUED
@@ -268,17 +278,68 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     values.update({name: old[name] for name in GF.KEPT if old and name in old})
     # The base branch and its commit, once GitHub named them: what the saved paths are keyed by (github_facts).
     values.update({name: merged[name] for name in ("base_ref", "base_sha") if merged.get(name)})
+    # The checks the base branch requires, as its last read saw them, and the base they were read for: a retarget
+    # leaves them unread until the next read (`required_for`).
+    values.update({k: required[k] for k in ("required_checks", "required_base") if k in required})
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
     return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
 
 
-def _checks_state(checks: list[Row]) -> str:
+def required_for(metadata: Row) -> list[str] | None:
+    """The check names a PR's base branch requires, as a full read saw them for the base the PR targets now. None
+    while Tico has not read them for that base: before the PR's first full read (a webhook saves a PR without them),
+    after GitHub refused the read, or after a retarget to another base, whose rules can differ. [] while no base is
+    named: rules are a base branch's, and every PR webhook and read names one."""
+    if not metadata.get("base_ref"):
+        return []
+    names = metadata.get("required_checks")
+    if not isinstance(names, list) or metadata.get("required_base") != metadata.get("base_ref"):
+        return None
+    return [str(name) for name in names]
+
+
+def required_refused(metadata: Row) -> bool:
+    """Whether the PR's last full read, for the base it targets now, could not read the base branch's rules."""
+    return (
+        "required_checks" in metadata
+        and metadata.get("required_checks") is None
+        and metadata.get("required_base") == metadata.get("base_ref")
+    )
+
+
+def missing_required(checks: list[Row], required: object) -> list[str]:
+    """The names in `required` (the base branch's required checks) whose newest check run or commit status on the head
+    (by GitHub id) is missing or skipped: a skipped required check never ran (PR 6228: a late run with a draft payload
+    skipped `checks` at a ready head), even when an older suite's run of it passed. Tico's own check runs never stand
+    in for one. Tico's `tico/merge-ok` is never missing: a ruleset may require it, and it is the Merge stage's gate,
+    posted only once the stage queues the head (`answer_merge_group`)."""
+    newest: dict[str, Row] = {}
+    for check in checks:
+        name = str(check.get("name") or "")
+        if check.get("tico") or not name:
+            continue
+        if name not in newest or int(check.get("id") or 0) >= int(newest[name].get("id") or 0):
+            newest[name] = check
+    names = required if isinstance(required, list) else []
+    return [
+        str(name)
+        for name in names
+        if str(name) != MERGE_OK and (str(name) not in newest or newest[str(name)].get("state") == "skipped")
+    ]
+
+
+ALONE: Any = object()  # `_checks_state`'s default `required`: the checks judged alone, whatever the rules
+
+
+def _checks_state(checks: list[Row], required: object = ALONE) -> str:
     """failure if any of the checks that count failed, else approval if one waits for someone to approve it (it never
     finishes by itself), else pending if any runs, else cancelled if one's newest run was
-    cancelled (`latest_checks` already left out a cancel a newer run superseded), else success if at least one passed;
-    skipped when every one was skipped (or neutral): nothing ran and passed, so that is not passing. none when there
-    are none. Tico's own check runs (`tico`) never count."""
+    cancelled (`latest_checks` already left out a cancel a newer run superseded), else success if at least one passed
+    and every check the base branch requires (`required`) is there, pending while one is not (PR 6218: GitHub started
+    no PR checks run and CodeRabbit alone passed) or while the rules are unread (`required` None); skipped when every
+    one was skipped (or neutral): nothing ran and passed, so that is not passing. none when there are none. Tico's own
+    check runs (`tico`) never count. `required` left out (ALONE) judges the checks alone."""
     states = [str(check.get("state") or "") for check in checks if not check.get("tico")]
     if not states:
         return "none"
@@ -291,7 +352,9 @@ def _checks_state(checks: list[Row]) -> str:
     if "cancelled" in states:
         return "cancelled"
     if "success" in states:
-        return "success"
+        if required is ALONE:
+            return "success"
+        return "pending" if required is None or missing_required(checks, required) else "success"
     return "skipped"
 
 
@@ -648,6 +711,12 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
         return 0
     if after["queue_state"] == "removed" and (not before or before.get("removed_at") != after["removed_at"]):
         removed(conn, after)
+    if required_for(before or {}) != required_for(after):
+        # The base branch's rules were read for the first time, changed, or went unread by a retarget: the PR's links
+        # are judged again, so a link held pending while they were unread can pass (and say so).
+        from .. import github as G
+
+        G.recheck_required(conn, repo, number, after)
     tasks = linked_tasks(conn, repo, number)
     metadata_changed(conn, tasks, after, before)
     checks_news(conn, tasks, after, before)
@@ -2533,6 +2602,33 @@ def _checks_one(conn: "sqlite3.Connection", task: Row, requirement: Row, link: R
         return Standing(requirement, NOT_MET, task.get("owner_id"), f"No checks ran on {ref}: every check was skipped")
     if state == "approval":
         return Standing(requirement, NOT_MET, task.get("owner_id"), approval_line(metadata, ref))
+    checks, required = list(metadata.get("checks") or []), required_for(metadata)
+    missing = missing_required(checks, required) if required is not None else []
+    # Every check on the head finished (or a ready head has none), but the base branch's rules are unread or name a
+    # check that never ran: the workflow that runs it did not start. Nothing is running, so it is the owner's after 15
+    # minutes, as no checks at all would be (PR 6218, PR 6228).
+    unproven = (state == "pending" and _checks_state(checks) == "success") or (
+        state == "none" and not metadata.get("draft")
+    )
+    if unproven and (required is None or missing):
+        seen = _seconds_since(metadata.get("head_seen_at"))
+        late = seen is not None and seen >= NO_CHECKS_STARTED_S
+        base = str(metadata.get("base_ref") or "the base branch")
+        owner = task.get("owner_id")
+        if required is not None:
+            names = ", ".join(missing)
+            if late:
+                return Standing(
+                    requirement, NOT_MET, owner, f"Required check {names} has not run on {ref} after 15 minutes"
+                )
+            return Standing(requirement, WAITING, SOURCE, f"Waiting for the required check {names}")
+        if late and required_refused(metadata):
+            return Standing(requirement, NOT_MET, owner, f"GitHub refused Tico a read of the checks {base} requires")
+        if late:
+            return Standing(
+                requirement, NOT_MET, owner, f"Tico has not read the checks {base} requires after 15 minutes"
+            )
+        return Standing(requirement, WAITING, SOURCE, f"Reading the checks {base} requires")
     if state == "pending":
         running = _seconds_since(metadata.get("checks_started_at"))
         if running is not None and running >= CHECKS_TOO_LONG_S:

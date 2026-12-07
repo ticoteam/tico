@@ -25,6 +25,7 @@ class FakeGitHub:
         self.published = {}  # repo -> [{tag, commit_sha, prerelease, published_at}], newest first
         self.calls = []
         self.merge_ok_required = set()  # repos whose ruleset requires tico/merge-ok
+        self.required = {}  # repo -> the check names its base branch requires (read_pr's `required_checks`), None: refused
         self.merge_ok = {}  # (repo, sha) -> [(ok, summary)] Tico posted, oldest first; the newest one counts
         self.checks_write = True  # the App has Checks: write; without it post_check posts nothing
         self.groups = {}  # (repo, merge group head sha) -> [PR numbers], first in the queue first
@@ -168,7 +169,11 @@ class FakeGitHub:
     def read_pr(self, repo, number):
         self._call("read_pr", repo, number)
         found = self.prs.get((repo, number))
-        return dict(found) if found else None
+        if not found:
+            return None
+        # A full read reads the base branch's rules too: none unless a test set them; None when GitHub refused them.
+        names = self.required.get(repo, [])
+        return {**found, "required_checks": list(names) if names is not None else None}
 
     def read_checks(self, repo, sha):
         self._call("read_checks", repo, sha)
