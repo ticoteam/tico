@@ -9,7 +9,7 @@ and nothing changed, when it is Late, or when it has no assignee. The task's wak
 `tico task show <id>`: it prints the version, who tried, what is missing and what you may do next.
 
 Act, don't ask. Fix what is obvious and low-risk, then note what you did on the task. Anything you are unsure of is not
-yours to guess: ask the person it falls to on the task (`tico task ask`), once.
+yours to guess: @mention the person it falls to on the task and ask once.
 
 ## Owns
 - Finishing a task when it is plainly done (its release shipped, or its answer given):

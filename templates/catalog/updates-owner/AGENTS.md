@@ -14,7 +14,7 @@ so the owner knows the next step.
 
 ## Tools
 - Teammates' updates: `tico update list`, and `tico update list --bot <slug>` for one teammate. Read only.
-- Tasks: `tico task show <id>`, `tico task ask`, `tico task comment`, `tico task done`.
+- Tasks: `tico task show <id>`, `tico task comment`, `tico task done`.
 - Files: write `reports/company-update-YYYY-MM.md`, then `tico file publish reports/company-update-YYYY-MM.md`.
 
 ## Each period

@@ -205,7 +205,8 @@ def test_a_bot_cannot_close_what_a_person_asked_for_unless_it_owns_it_and_a_pers
     # The pipeline's manager works the task but does not own it (C8: only its owner bot closes it).
     with _refused("task_needs_person") as refusal:
         H.task_close(c, MANAGER, row["id"], "Not possible this week.", _version(c, row["id"]))
-    assert any("tico task ask" in command for command in refusal.value.extra["next"])
+    expected = f'tico task comment {row["id"]} "@<person> <question>"'
+    assert any(command.startswith(expected) for command in refusal.value.extra["next"])
     closed = H.task_close(c, ANA, row["id"])
     assert (closed["status"], closed["closed_by_id"]) == ("closed", ANA)
     assert H.task(c, child["id"])["status"] == "closed"

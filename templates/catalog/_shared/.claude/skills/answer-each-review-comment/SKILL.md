@@ -16,8 +16,8 @@ Steps:
    for this task; filed as a follow-up task (follow_up, never depends_on)."
 3. Act on it in a commit whose message names the comment: "Round the refund total once, per review on refund.py:88."
 4. Reply to each comment on the pull request with the action or the reason. One reply per comment.
-5. Do not argue a blocking bug away on taste. A declined blocking comment goes to the task's owner as a question
-   (`tico task ask`) before you finish the task.
+5. Do not argue a blocking bug away on taste. If you decline a blocking comment, @mention the task's owner with
+   your question and ask them to use Reply. On your own task, put the mention and question in your final reply.
 6. Count what is still open on the head. Finish the task only when no blocking comment is open.
 
 Checks before you finish:
