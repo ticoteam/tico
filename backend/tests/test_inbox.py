@@ -351,7 +351,11 @@ def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_ow
     post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ana-test", expected=404)
     assert inbox(api)["rules"] == ""
 
-    done = post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ben-test")["action"]
+    # A client that never showed the rules (a page opened before this release) cannot confirm them: told to reload.
+    old = post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ben-test", expected=409)
+    assert old["error"]["code"] == "reload", old
+    assert inbox(api)["rules"] == ""
+    done = post(api, f"assistant/actions/{card['id']}/confirm", SHOWN, token="ben-test")["action"]
     assert done["status"] == "done" and done["result"]["status_code"] == 200, done["result"]
     assert inbox(api)["rules"] == rules and inbox(api, "ana-test")["rules"] == "", "Ben's own rules only"
 
@@ -377,6 +381,58 @@ def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_ow
     gone = post(api, f"assistant/actions/{pending['id']}/withdraw", {}, token="ana-test")["action"]
     assert gone["status"] == "withdrawn" and "Customers" not in json.dumps(gone), gone
     assert inbox(api)["rules"] == rules
+
+
+SHOWN = {"shown": ["inbox_rules"]}
+
+
+def test_the_assistants_own_propose_command_puts_the_whole_rules_text_on_a_card(api):
+    """The command the playbook gives the Assistant (`tico assistant propose`) makes the card from a JSON body whose
+    text has line breaks, quotes and apostrophes, word for word; a body that is not JSON (a raw line break) makes no
+    card, so there is no card to say is waiting."""
+    from backend.tests.helpers.automation_cli import Client
+    from clients import cli_spec, hubcli
+    from clients.tico import APIError
+
+    put(api, "access/rules", {"delegated_bots_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Put customers first in my Inbox.")
+    rules = 'Prioritize:\nCustomers\' mail, "VIP" first.\nHide:\nReceipts \\ invoices.'
+
+    def propose(body):
+        argv = ["assistant", "propose", "--summary", "s", "--method", "PUT", "--path", "/api/v2/inbox/rules"]
+        args = hubcli.parser().parse_args([*argv, "--body", body])
+        return cli_spec.of(args).call(Client(api, attempt["token"]), args)
+
+    try:
+        propose('{"rules": "Hide:\nReceipts."}')
+        raise AssertionError("a raw line break in --body made a card")
+    except APIError as refused:
+        assert "must be JSON" in str(refused)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM assistant_actions").fetchone()[0] == 0, "no card"
+
+    card = propose(json.dumps({"rules": rules}))["action"]
+    assert card["status"] == "pending" and card["diff"] == [{"field": "rules", "new": rules}], card
+    done = post(api, f"assistant/actions/{card['id']}/confirm", SHOWN, token="ben-test")["action"]
+    assert done["status"] == "done" and inbox(api)["rules"] == rules
+
+
+def test_a_rules_card_written_before_the_person_changed_their_rules_never_overwrites_them(api):
+    """A card carries the rules it was written against: when the person saved others since, confirming it saves
+    nothing and the card ends as out of date, so the newer rules are never lost to an old card."""
+    put(api, "access/rules", {"delegated_bots_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Put customers first in my Inbox.")
+    operation = {"summary": "s", "method": "PUT", "path": "/api/v2/inbox/rules", "body": {"rules": "Customers first."}}
+    card = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
+    assert [d["field"] for d in card["diff"]] == ["rules"], "the guard is no line on the card"
+
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    ended = post(api, f"assistant/actions/{card['id']}/confirm", SHOWN, token="ben-test", expected=409)
+    assert ended["error"]["code"] == "version_conflict", ended
+    assert inbox(api)["rules"] == "Hide newsletters."
+    # The route itself refuses a save written against other rules, for any caller that sends the guard.
+    stale = put(api, "inbox/rules", {"rules": "x", "expected_revision": "0" * 64}, token="ben-test", expected=409)
+    assert stale["error"]["code"] == "revision" and inbox(api)["rules"] == "Hide newsletters."
 
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):

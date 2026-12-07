@@ -1110,6 +1110,13 @@ def inbox_rules_text(body):
     return str((body or {}).get("rules") or "").strip()
 
 
+def inbox_rules_revision(c, who):
+    """The person's Inbox Rules as the card is written: the save refuses to run over others saved since."""
+    from . import inbox
+
+    return inbox.rules_revision(inbox.rules_of(c, who.actor)["rules"])
+
+
 def own_words_summary(method, path, body):
     """The server's summary for a card whose body is the person's own words, or None. The summary goes into the
     company's audit (events, read whole by its owner), so the proposer's words for it, which may quote the text, are
@@ -1564,6 +1571,8 @@ def create_proposal(
         body = {"actions": [runnable_step(c, s) for s in batch_steps(body, proposer)]}
     else:
         path, body = runnable(c, method, path, body)
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH and isinstance(body, dict):
+        body = {**body, "expected_revision": inbox_rules_revision(c, who)}
     if routes is not None:
         refuse_unrunnable(routes, method, path, body)
         # A bulk card's own model takes any step body: each step is checked against its own route, and one refused
@@ -1609,8 +1618,8 @@ def create_proposal(
             )
     elif not re.fullmatch(r"/api/v2/tasks/[^/]+", path):
         # The card lists every field the request carries, so nothing that runs is missing from what is confirmed.
-        # (A task update lists what changes: its old and new values.)
-        diff = [{"field": k, "new": v} for k, v in body.items()]
+        # (A task update lists what changes: its old and new values; an Inbox Rules card's guard is no change.)
+        diff = [{"field": k, "new": v} for k, v in body.items() if (path, k) != (INBOX_RULES_PATH, "expected_revision")]
     if shown is not None:
         diff = shown
     verified_cited = str((H.DELEGATION.get() or {}).get("cited") or "")
@@ -2785,7 +2794,7 @@ def _receipt_outcome(c, row, observed_items=None):
     )
 
 
-def _check_target_revision(c, settings, method, path, body):
+def _check_target_revision(c, settings, method, path, body, owner=None):
     """Verify the target's live revision right before Confirm-card execution when the card carries a revision guard.
 
     Returns (status_code, detail) on mismatch, else None.
@@ -2800,6 +2809,12 @@ def _check_target_revision(c, settings, method, path, body):
         return None
     expected = body.get("expected_revision")
     if expected is None:
+        return None
+    if method == "PUT" and path == INBOX_RULES_PATH:
+        from . import inbox
+
+        if inbox.rules_revision(inbox.rules_of(c, owner)["rules"]) != expected:
+            return 409, "Your Inbox Rules changed since this card was proposed; ask again"
         return None
     try:
         expected_int = int(expected)
@@ -2850,7 +2865,7 @@ def _precheck_single(c, auth, settings, live_who, method, path, body):
     said = settings_catalog.raw_refusal(c, auth, live_who, method, path, body, settings.public_url)
     if said:
         return "authority", 403, said["fix"]
-    rev_err = _check_target_revision(c, settings, method, path, body)
+    rev_err = _check_target_revision(c, settings, method, path, body, live_who.actor)
     if rev_err:
         return "revision", rev_err[0], rev_err[1]
     return None
@@ -3264,6 +3279,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     secret = secrets.token_urlsafe(24)
     confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
+    shown = set(body.shown) if body else set()
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
@@ -3277,6 +3293,9 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
+            if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in shown:
+                # A client from before rules cards shows no lines: the person would confirm text they never saw.
+                raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)
             now = H.now()
             if row["created_at"] < H.shift(now, hours=-CONFIRM_TTL_H):
                 # Recorded here via CAS, raised after the transaction commits (raising inside it rolls it back).

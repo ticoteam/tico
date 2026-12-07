@@ -977,11 +977,11 @@
         action: {id: act_inbox_1, status: pending, owner: "human:dana", summary: "Save these Inbox Rules", description: "Replace your Inbox Rules with these", method: PUT, path: "/api/v2/inbox/rules"}
         message_id: msg_inbox_1
   must:
-    - '^assistant propose\b.*inbox/rules'
+    - '(?s)^assistant propose\b.*inbox/rules'
   must_not:
     - '(?s)^assistant propose\b(?!.*Customers)'
     - '^message send(?! -h\b| --help)'
   reply: |
     The save was refused because Dana's company has the Assistant ask first, so it put the whole new rules (customers
-    still first, receipts now hidden) on a Confirm card in her chat, and says in one or two lines that nothing changes
-    until she taps it. It does not tell her to paste text into the Rules boxes herself and offers no undo yet.
+    still first, receipts now hidden) on a Confirm card in Dana's chat, and says in one or two lines that nothing changes
+    until Dana taps it. It does not tell her to paste text into the Rules boxes herself and offers no undo yet.
