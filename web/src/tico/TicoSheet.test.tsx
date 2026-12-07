@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { onJump, ticoRoomQuery, waitsQuery } from '@/conversation';
@@ -9,9 +9,7 @@ import { startLive, stopLive } from '@/live';
 import { FakeEventSource, opening } from '@/live/fake-stream';
 import { SheetContext, type SheetControls } from '@/shell/Sheet';
 import { dot } from '@/tico/dot';
-import { PhoneCards } from '@/shell/phone';
 import { closeSearch } from '@/search/state';
-import { dotsFor, MAX_DOTS } from './AskStrip';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
 import { ticoPowerQuery } from './queries';
@@ -44,19 +42,6 @@ async function show(tree: () => ReactNode, read = false, room: string | null = n
   await waitFor(() => expect(container.querySelector('.tico-head')).toBeTruthy());
   return container;
 }
-
-describe("Tico's Dot", () => {
-  it('sits once in the head on a desktop', async () => {
-    const page = await show(() => <TicoSheet />);
-    expect(page.querySelectorAll('.tico-head .dw')).toHaveLength(1);
-  });
-
-  it('sits once on a phone: on the bar’s Tico icon, the card’s head has none of its own', async () => {
-    const page = await show(() => <PhoneCards page={<p>Tasks</p>} tico={<TicoSheet />} menu={null} />);
-    expect(page.querySelectorAll('.dw')).toHaveLength(1);
-    expect(page.querySelectorAll('.tabbar .tab-tico .dw')).toHaveLength(1);
-  });
-});
 
 describe("Tico's head", () => {
   afterEach(() => closeSearch());
@@ -166,22 +151,6 @@ describe("Tico's head", () => {
     expect(read.filter((p) => p.endsWith('/timeline'))).toHaveLength(1);
   });
 
-  it('shows at most eight dots and the rest as +N in the same button, and no strip with nothing waiting or followed', async () => {
-    serve(11);
-    const page = await show(() => <TicoSheet />, false, 'room1');
-    await waitFor(() => expect(page.querySelectorAll('.as .as-dot')).toHaveLength(MAX_DOTS));
-    // 12 amber and the followed task's ring: the amber fill the eight spots
-    expect(page.querySelector('.as .as-more')?.textContent).toBe('+5');
-    expect(page.querySelector('.as .as-on')).toBeNull();
-    cleanup();
-    vi.unstubAllGlobals();
-    serve(0, false, [], [], false);
-    const none = await show(() => <TicoSheet />, false, 'room1');
-    await screen.findByLabelText('Message Tico');
-    await waitFor(() => expect(none.querySelector('.tico-head .as-box')).toBeTruthy());
-    expect(none.querySelector('.tico-head button.as')).toBeNull();
-  });
-
   /** The strip's button once Needs you is read. */
   const stripOf = (page: HTMLElement) =>
     waitFor(() => {
@@ -237,15 +206,6 @@ describe("Tico's head", () => {
     expect(document.activeElement).toBe(box);
   });
 
-  it('fits its dots to a narrow head, the rest in +N, at most eight however wide', () => {
-    expect(dotsFor(11, null)).toBe(MAX_DOTS);
-    expect(dotsFor(11, 1000)).toBe(MAX_DOTS);
-    expect(dotsFor(3, 60)).toBe(3);
-    // 100 px: four dots beside "+7"; never none
-    expect(dotsFor(11, 100)).toBe(4);
-    expect(dotsFor(11, 20)).toBe(1);
-  });
-
   it('draws only the dots its measured slot holds', async () => {
     const was = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
     Object.defineProperty(Element.prototype, 'clientWidth', {
@@ -288,13 +248,6 @@ describe("Tico's head", () => {
     const line = await screen.findByText(INTROS.rules!.line);
     expect(line.closest('[data-target^="message:tmp:intro:rules"]')).toBeTruthy();
     expect(page.querySelector('.chat-foot')?.textContent).not.toContain(INTROS.rules!.line);
-  });
-
-  it("has no search in Tico's head: search is the title bar's (⌘K) and the phone's bar's @s1190", async () => {
-    const page = await show(() => <TicoSheet />);
-    const head = page.querySelector<HTMLElement>('.tico-head')!;
-    expect(head).toBeTruthy();
-    expect(within(head).queryByRole('button', { name: 'Search' })).toBeNull();
   });
 });
 

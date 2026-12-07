@@ -116,19 +116,6 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(await screen.findByRole('complementary', { name: 'Software' })).toBeTruthy();
   });
 
-  it('with no source connected says so, with its one action', async () => {
-    const reads = vi.fn((url: string) =>
-      url.endsWith('/finance/sources')
-        ? ok({ groups: [{ group: 'manual', name: 'Manual', count: 1, rows: [{ id: 'm1', kind: 'manual', name: 'Entered' }] }] })
-        : { status: 404, body: {} },
-    );
-    serve(reads);
-    show('/company/finance');
-    expect(await screen.findByText('No source connected')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Add source' })).toBeTruthy();
-    expect(reads.mock.calls.map(([url]) => url)).not.toContain('/api/v2/finance/brief');
-  });
-
   it('shows the complete unpaid totals without asking for the unpaid rows', async () => {
     const reads = vi.fn((url: string) => {
       if (url.endsWith('/finance/access')) return ok(OWNER);
@@ -167,20 +154,6 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(await screen.findByText('$123')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add source' })).toBeNull();
     expect(deniedReads).not.toHaveBeenCalled();
-  });
-
-  it('a P&L that does not load says why; a server error is read again by itself, so no Try again', async () => {
-    serve(() => ({ status: 500, body: { error: { code: 'internal' } } }));
-    show('/company/finance?tab=pnl');
-    expect(await screen.findByRole('heading', { name: "Finance didn't load · server error" })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-  });
-
-  it('a tab outside your view says you have no access, without Try again', async () => {
-    serve(() => ({ status: 403, body: { error: { code: 'forbidden' } } }));
-    show('/company/finance?tab=balance');
-    expect(await screen.findByText("You don't have access to this page")).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });
 

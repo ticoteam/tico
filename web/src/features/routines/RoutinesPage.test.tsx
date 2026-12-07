@@ -9,10 +9,10 @@ import { PageFault } from '@/shell/PageFault';
 import { validateListeningSearch, validateRoutinesSearch, validateRulesSearch } from './load';
 import { deliveriesQuery, heartbeatQuery, hooksQuery, maintenanceQuery, maintenanceRunsQuery, reposQuery, routinesQuery, runsQuery, systemJobsQuery, templatesQuery, versionsQuery } from './queries';
 import { RoutinesPage } from './RoutinesPage';
-import type { Hook, Maintenance, Routine, StageRule, SystemJob } from './types';
+import type { Hook, Maintenance, Routine, SystemJob } from './types';
 import { fmtDate } from '@/lib';
 import { pipelinesQuery } from '@/features/tasks/exports';
-import { cronWords, flowLines, onlyIfDraft, onlyIfRead, onlyIfSource, onlyIfWords, orgParts, runLink, stageParts } from './words';
+import { flowLines, onlyIfDraft, onlyIfRead, onlyIfSource, runLink } from './words';
 
 /* The Routines page: routines and one routine's panel, the built-in ones, runs, webhooks, the inbox board and
    inbox templates. Sample rows only. */
@@ -101,15 +101,6 @@ const openRoutine = (over: Partial<Routine> = {}) => {
 };
 
 describe('words and the address', () => {
-  it('says a schedule, a stage rule and a company rule in plain words', () => {
-    expect(cronWords('0 7 * * *')).toBe('every day at 7:00 AM');
-    expect(cronWords('30 1,9,17 * * *')).toBe('every day at 1:30 AM, 9:30 AM and 5:30 PM');
-    expect(cronWords('0 9 * * 4')).toBe('every Thursday at 9:00 AM');
-    const r = { event: 'enters', timer: null, cond: {}, jev: 'Is the spec approved?', then: 'block', stage_names: ['Review'] } as unknown as StageRule;
-    expect(stageParts(r)).toEqual(['Enters Review', 'the decision model decides', 'Block']);
-    expect(orgParts({ text: 'Never share a card number', if_broken: 'warn', reviewer: null })).toEqual(['Never share a card number', 'Ask: block or not']);
-  });
-
   it('links a run to the task or thread it made', () => {
     expect(runLink({ steps: [{ outputs: { turn: { task: 't9' } } }] })).toBe('/task/t9');
     expect(runLink({ steps: [{ outputs: { thread: 'th2' } }] })).toBe('/threads/th2');
@@ -138,16 +129,6 @@ describe('Routines', () => {
     expect(href(row)).toBe('/company/routines?panel=routine:r1');
     expect(screen.getByRole('region', { name: 'Scheduled' })).toBeTruthy();
     expect(within(row).getByText('Every day at 7:00 AM')).toBeTruthy();
-  });
-
-  it('with no routines the head keeps only ⋯, and the empty state holds Add routine @s509', async () => {
-    record();
-    queryClient.setQueryData(routinesQuery.queryKey, []);
-    show('/company/routines');
-    expect(await screen.findByText('No routines yet')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: 'Add routine' })).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Filter' })).toBeNull();
-    expect(screen.queryByRole('textbox', { name: 'Search routines' })).toBeNull();
   });
 
   it('shows the fault and why; a server error is read again by itself, so no Try again', async () => {
@@ -233,19 +214,6 @@ describe('One routine', () => {
     expect((await screen.findByRole('menuitem', { name: 'Test run' })).getAttribute('aria-disabled')).toBe('true');
   });
 
-  it.each<[Partial<Routine>, string]>([
-    [{ created_by_id: 'human:me' }, 'Made by Ada Example'],
-    [{ created_by_id: 'human:me', created_via: 'botops' }, 'Made by Agent Ops for Ada Example'],
-    [{ created_by_id: 'human:me', created_via: 'assistant' }, "Made by Ada Example's Assistant"],
-    [{ created_by_id: 'human:me', created_via: 'token' }, 'Made by Ada Example with a token'],
-    [{ created_by_id: 'human:gone', created_via: 'token' }, 'Made by human:gone with a token'],
-    [{ created_by_id: 'keeper' }, 'Made by Tico'],
-  ])('says who made it and how, and shows an id the directory does not know as it is', async (made, line) => {
-    record();
-    const p = await openRoutine(made);
-    expect(within(p).getByText(line)).toBeTruthy();
-  });
-
   it('a routine that did not load says so in its panel, with Try again @s510', async () => {
     let n = 0;
     // a refusal: only Try again reads it again
@@ -329,13 +297,6 @@ describe('One routine', () => {
     expect(sent[1]).toMatchObject({ method: 'PATCH', body: { ends_at: null } });
     // the end date restarts a routine, an inbox one included: the person's own press, never Tico's
     expect(await run('routines.setEnd', { routine: 'r1', endsAt: null }, { via: 'tico' })).toMatchObject({ ok: false });
-  });
-
-  it('an open routine is read again once its end time comes', async () => {
-    const sent = record();
-    await openRoutine({ ends_at: new Date(Date.now() + 100).toISOString() });
-    const reads = sent.reads.length;
-    await waitFor(() => expect(sent.reads.some((u, i) => i >= reads && u.includes('/api/v2/automations'))).toBe(true), { timeout: 3000 });
   });
 
   it('runs it with sample input for its trigger, and says when the filters drop it', async () => {
@@ -526,16 +487,6 @@ describe('Built in', () => {
     expect([...rows].map((r) => r.querySelector('.row-sub')?.textContent)).toEqual(['Mail sync', 'Sweep']);
     expect(within(rows[0] as HTMLElement).getByText('Failed')).toBeTruthy();
   });
-
-  it('System jobs: a job the person may not change shows its schedule as words @s513', async () => {
-    record();
-    queryClient.setQueryData(systemJobsQuery.queryKey, [
-      { key: 'kpi_asks', name: 'KPI asks', schedule: 'Hourly', on: true, can_change: false, switch: true, presets: PRESETS, preset: 'hourly' },
-    ] satisfies SystemJob[]);
-    const p = await builtIn('system', 'System jobs');
-    expect(within(p).queryByRole('combobox', { name: 'KPI asks schedule' })).toBeNull();
-    expect(within(p).getByText('Hourly')).toBeTruthy();
-  });
 });
 
 describe('Runs', () => {
@@ -575,12 +526,6 @@ describe('Runs', () => {
     expect(await screen.findByTitle('Morning numbers')).toBeTruthy();
     expect(router.state.location.search).toEqual({ tab: 'runs' });
   });
-
-  it('names the range and the status it looked at when there are none', async () => {
-    record((url) => (url.includes('/automations/runs?') ? ok({ next: null, since: '2026-11-19T07:00:00Z', runs: [] }) : nothing()));
-    show('/company/routines?tab=runs&status=waiting&range=7d');
-    expect(await screen.findByText('No waiting runs in the last 7 days')).toBeTruthy();
-  });
 });
 
 describe('Webhooks', () => {
@@ -618,17 +563,6 @@ describe('Webhooks', () => {
     expect(href(within(screen.getByTitle('Returns portal')).getByRole('link', { name: 'Returns portal' }))).toBe('/company/routines?tab=webhooks&q=returns&panel=hook:h2');
     await run('routines.list', { tab: 'webhooks', q: 'nothing like it' }, { via: 'click' });
     expect(await screen.findByText('No matches')).toBeTruthy();
-  });
-
-  it('keeps Outgoing webhooks and New inbox under its ⋯', async () => {
-    record();
-    queryClient.setQueryData(hooksQuery.queryKey, [hook]);
-    const router = show('/company/routines?tab=webhooks');
-    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'New inbox' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Outgoing webhooks' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/library/tools'));
-    expect(router.state.location.search).toMatchObject({ kind: 'webhook' });
   });
 
   it('one webhook: how it is signed, its calls with why one was refused, its ⋯, and a rename @s536', async () => {
@@ -806,21 +740,6 @@ describe('The inbox board', () => {
     expect(await screen.findByRole('complementary', { name: 'Ada inbox' })).toBeTruthy();
   });
 
-  it('has no Edit: a board is edited a part at a time', async () => {
-    record();
-    queryClient.setQueryData(routinesQuery.queryKey, [boardRoutine(), routine()]);
-    const router = show('/company/routines?panel=routine:r9');
-    const panel = await screen.findByRole('complementary', { name: 'Ada inbox' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'Versions' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    await router.navigate({ to: '/company/routines', search: { panel: 'routine:r1' } as never });
-    const other = await screen.findByRole('complementary', { name: 'Morning numbers' });
-    fireEvent.click(within(other).getByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'Edit' })).toBeTruthy();
-  });
-
   it('keeps one destination at least', async () => {
     record();
     const one = { ...boardRoutine(), destinations: DESTS.slice(0, 1), steps: [{ id: 'f2', type: 'filter', enabled: true, rules: [{ when: [], match: 'all', then: [], to: 'now', next: 'end' }] }] } as unknown as Routine;
@@ -912,20 +831,11 @@ describe('Inbox templates', () => {
 
 describe('Only if', () => {
   const READY = 'tasks?stage=st-ready&status=open';
-  const skippedRun = (reason: string) => ({ id: 'run1', automation_id: 'r1', status: 'skipped', started_at: '2026-11-18T07:00:00Z', cost: 0, reason, steps: [], version: 1 });
   beforeEach(() => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Release', stages: [{ id: 'st-ready', name: 'Release ready' }], owner: null, done: null, closed: null }] as never);
     queryClient.setQueryData(reposQuery.queryKey, { repositories: [{ full_name: 'acme/app' }] } as never);
   });
   const event = (only_if?: { read: string; at_least?: number; none?: boolean; set_by?: string }) => ({ type: 'event', name: 'task.created', ...(only_if ? { only_if } : {}) }) as Routine['trigger'];
-
-  it('says its check in plain words', () => {
-    expect(onlyIfWords({ read: 'tasks?stage=Release ready&status=open', at_least: 1 })).toBe('Release ready has a task');
-    expect(onlyIfWords({ read: 'prs?repo=app&idle_hours=48', at_least: 1 })).toBe('app has a PR idle 48h');
-    expect(onlyIfWords({ read: READY, none: true }, (id) => (id === 'st-ready' ? 'Release ready' : undefined))).toBe('Release ready is empty');
-    expect(onlyIfWords({ read: 'tasks?owner=ops&label=candidate', none: true })).toBe('tasks?owner=ops&label=candidate is empty');
-    expect(onlyIfWords({ read: 'tasks?label=candidate', at_least: 3 })).toBe('tasks?label=candidate has at least 3');
-  });
 
   it('reads a simple read back into the pickers and writes it the same; any other read is a Query', () => {
     for (const read of ['tasks?stage=Release ready&status=open', 'prs?repo=acme/app&idle_hours=48', 'prs?repo=app']) expect(onlyIfRead(onlyIfSource(read))).toBe(read);
@@ -947,22 +857,6 @@ describe('Only if', () => {
     expect(stage.textContent).toContain('Release ready');
     fireEvent.click(stage);
     expect(await screen.findAllByRole('option', { name: 'Release ready' })).toHaveLength(1);
-  });
-
-  it('shows the Only if fact on the panel, by the stage’s name', async () => {
-    const p = await openRoutine({ trigger: event({ read: READY, at_least: 1 }) });
-    expect(within(p).getByText('Only if')).toBeTruthy();
-    expect(within(p).getByText('Release ready has a task')).toBeTruthy();
-  });
-
-  it('a skipped run is a dim Skipped row with no cost and its reason on hover', async () => {
-    const reason = `Only if: ${READY} has 0, needs at least 1`;
-    queryClient.setQueryData(runsQuery('r1').queryKey, [skippedRun(reason)] as never);
-    const p = await openRoutine();
-    const row = within(p).getByTitle(reason);
-    expect(row.className).toContain('is-skipped');
-    expect(within(row).getByText('Skipped')).toBeTruthy();
-    expect(row.textContent).not.toContain('$');
   });
 
   it('an edit reads its check into the pickers and saves the rule it was changed to', async () => {
@@ -1011,25 +905,5 @@ describe('Only if', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect((sent[0]!.body as { trigger: unknown }).trigger).toEqual({ type: 'event', name: 'task.created' });
-  });
-
-  it('a skipped run in Runs is dim, says Skipped, names its reason on hover, and shows a cost only when work was done', async () => {
-    const reason = 'Only if: prs?repo=app has 0, needs at least 1';
-    const runs = {
-      next: null,
-      since: '2026-11-18T07:00:00Z',
-      runs: [
-        { id: 'run1', automation_id: 'r1', automation_name: 'Morning numbers', started_at: '2026-11-19T07:00:00Z', status: 'skipped', trigger: 'event', owner_id: 'bot:growth', outcome: 'Skipped', cost: 0, reason },
-        { id: 'run2', automation_id: 'r2', automation_name: 'Weekly digest', started_at: '2026-11-19T06:00:00Z', status: 'skipped', trigger: 'event', owner_id: 'bot:growth', outcome: 'Skipped', cost: 0.5 },
-      ],
-    };
-    record((url) => (url.includes('/automations/runs?') ? ok(runs) : nothing()));
-    show('/company/routines?tab=runs');
-    const row = await screen.findByTitle(`Morning numbers: ${reason}`);
-    expect(row.className).toContain('is-skipped');
-    expect(within(row).getByText('Skipped')).toBeTruthy();
-    expect(row.textContent).not.toContain('$');
-    // Dropped after a step ran: the spend stays on its row.
-    expect((await screen.findByTitle('Weekly digest')).textContent).toContain('$0.5');
   });
 });

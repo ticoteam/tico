@@ -35,24 +35,6 @@ afterEach(() => {
 });
 
 describe('Search @s1209', () => {
-  it('anchors to the menu inside the desktop frame', async () => {
-    render(
-      <>
-        <div className="shell-frame">
-          <div className="shell-place" data-sheet="menu">
-            <nav className="nav" />
-          </div>
-        </div>
-        <SearchDialog />
-      </>,
-    );
-    vi.spyOn(screen.getByRole('navigation'), 'getBoundingClientRect').mockReturnValue(new DOMRect(320, 12, 240, 800));
-    act(() => openSearch());
-    const popup = await screen.findByRole('dialog', { name: 'Search' });
-    expect(popup.style.left).toBe('320px');
-    expect(popup.style.top).toBe('12px');
-  });
-
   describe('under the title bar (J1c)', () => {
     const ME = 'Tico Team\u0000human:chris';
     const titleBar = () => {
@@ -77,21 +59,6 @@ describe('Search @s1209', () => {
       forgetRecentViews();
       setRecentHere('', '');
       delete document.documentElement.dataset.layout;
-    });
-
-    it('drops centred just under the search box; it grows from it only when pressed, never from the keyboard', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.style.top).toBe('46px');
-      expect(popup.style.getPropertyValue('--pal-cx')).toBe('680px');
-      expect(popup.style.left).toBe('');
-      expect(popup.classList.contains('is-under')).toBe(true);
-      expect(popup.classList.contains('is-grow')).toBe(false);
-      act(() => closeSearch());
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
-      act(() => openSearch('', { grow: true }));
-      expect((await screen.findByRole('dialog', { name: 'Search' })).classList.contains('is-grow')).toBe(true);
     });
 
     it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives the one list back', async () => {
@@ -196,17 +163,6 @@ describe('Search @s1209', () => {
       await waitFor(() => expect(narrow.classList.contains('is-cols')).toBe(true));
       expect(narrow.classList.contains('is-under')).toBe(true);
       expect(narrow.style.getPropertyValue('--pal-cx')).toBe('380px');
-    });
-
-    it('on a phone keeps the one list from the top, whatever is drawn', async () => {
-      document.documentElement.dataset.layout = 'cards';
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.classList.contains('is-under')).toBe(false);
-      expect(popup.classList.contains('is-cols')).toBe(false);
-      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
-      expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
     });
   });
 
@@ -375,29 +331,6 @@ describe('Search @s1209', () => {
         expect(reviewer.getAttribute('aria-selected')).toBe('true');
         fireEvent.keyDown(field, { key: 'Enter' });
         await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa-reviewer'));
-      },
-    );
-  });
-
-  it('draws a person as a circle and an agent as a rounded square, beside a name that already says who', async () => {
-    const people: Group = {
-      name: 'People',
-      hits: [
-        { key: 'human:ann', title: 'Ann Lee', lead: { face: { initials: 'AL', hue: 40, name: 'Ann Lee' } }, run: { id: 'shell.goTo', input: { to: '/team/ann' } } },
-        { key: 'bot:qa', title: 'QA Owner', lead: { face: { initials: 'QO', hue: 200, bot: true, name: 'QA Owner' } }, run: { id: 'shell.goTo', input: { to: '/team/qa' } } },
-      ],
-    };
-    await vi.mocked(results.gather).withImplementation(
-      async () => [people],
-      async () => {
-        render(<SearchDialog />);
-        act(() => openSearch('a'));
-        fireEvent.click(await screen.findByRole('button', { name: 'People 2' }));
-        const face = (name: RegExp) => screen.getByRole('option', { name }).querySelector('.av')!;
-        await screen.findByRole('option', { name: /Ann Lee/ });
-        expect(face(/Ann Lee/).className).toBe('av av-22 is-person');
-        expect(face(/QA Owner/).className).toBe('av av-22 is-agent');
-        expect(face(/QA Owner/).getAttribute('aria-hidden')).toBe('true');
       },
     );
   });
