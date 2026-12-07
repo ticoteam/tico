@@ -2012,6 +2012,12 @@ class PersonalTokenCreate(Contract):
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
+class MyAssistantSettingsUpdate(Contract):
+    """A person's own Assistant preference (PUT /api/v2/me/assistant)."""
+
+    ask_first: StrictBool
+
+
 class SetupHandoff(Contract):
     """The one-time secret of the setup handoff (backend/setup_handoff.py). It is checked against the pattern a secret
     has in the handler, so a wrong one is refused like a spent one, and no validation message repeats it."""

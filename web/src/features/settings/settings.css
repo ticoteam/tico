@@ -16,6 +16,7 @@
 .set-sw .opt>.switch{margin-left:0}
 .set-sw .opt>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
 .set-sw.is-wrap .opt>span:first-child{white-space:normal;overflow:visible;line-height:18px}
+.set-sw-detail{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 /* the section list: 30px lines, the open one on a grey wash (settings.css .set-link.is-selected) */
 .row.set-link{height:30px;min-height:30px}
 .row.set-link[aria-current="page"]{background:var(--selected)}

@@ -33,6 +33,7 @@ import {
   type AccessFull,
   directorySyncQuery,
   humansQuery,
+  myAssistantQuery,
   pageOwnersQuery,
   screeningQuery,
   supportQuery,
@@ -757,10 +758,21 @@ export function Account() {
   const me = useQuery(meQuery);
   const actor = useActorIdentity(me.data?.id);
   const humans = useQuery(humansQuery);
+  const myAssistant = useQuery({ ...myAssistantQuery, retry: false });
+  const [savingAskFirst, setSavingAskFirst] = useState(false);
   const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');
   const mine = humans.data?.find((p) => me.data && p.id === bare(me.data.id));
+  const askFirst = typeof myAssistant.data?.ask_first === 'boolean' ? myAssistant.data.ask_first : undefined;
   const name = actor?.name ?? me.data?.email ?? '';
+  const toggleAskFirst = async (on: boolean) => {
+    setSavingAskFirst(true);
+    try {
+      await act('settings.assistantAskFirst', { askFirst: on });
+    } finally {
+      setSavingAskFirst(false);
+    }
+  };
   return (
     <>
       <Section name="You" target="setting:you">
@@ -779,6 +791,16 @@ export function Account() {
             />
           )}
           {mine && <NoticeSwitch on={mine.notify_browser === true} />}
+          {askFirst !== undefined && (
+            <SwitchLine
+              label="Ask before acting"
+              detail="Your Assistant shows a Confirm card first."
+              target="setting:assistant_ask_first"
+              checked={askFirst}
+              disabled={savingAskFirst}
+              onChange={(on) => void toggleAskFirst(on)}
+            />
+          )}
         </Facts>
         <Foot>
           <Verb onClick={() => void run('settings.signOut', {}, { via: 'click' })}>Sign out</Verb>
