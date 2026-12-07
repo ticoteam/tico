@@ -13,7 +13,9 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from email.message import Message
@@ -25,11 +27,20 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from clients import hubtools
-from clients.tico import STREAM_WAIT, MultipartBody, gateway_data_timeout, gmail_read_timeout, inbound_wait_timeout
+from clients.tico import (
+    STREAM_WAIT,
+    TOOL_HEADER,
+    MultipartBody,
+    gateway_data_timeout,
+    gmail_read_timeout,
+    inbound_wait_timeout,
+)
 from . import api_routing
 from .store import Problem
 
 PATH = "/api/v2/mcp"
+IN_PROCESS_SCOPE = "tico_mcp_in_process"
+LOCAL_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
 INTERNAL_TIMEOUT_S = 60
 FUTURE_MARGIN_S = 5
 MAX_CONTENT_BYTES = 1024 * 1024
@@ -127,7 +138,10 @@ class InProcessApi:
         key = operation_key(method, raw, key)
 
         async def go():
-            transport = httpx.ASGITransport(app=self.app)
+            async def in_process(scope, receive, send):
+                await self.app({**scope, IN_PROCESS_SCOPE: True}, receive, send)
+
+            transport = httpx.ASGITransport(app=in_process)
             async with httpx.AsyncClient(transport=transport, base_url=self.base_url, timeout=timeout) as client:
                 headers = {**self.headers, **raw_headers}
                 if delegate:
@@ -403,6 +417,37 @@ def record_call(app, request, message, reply, seconds):
             H.event(c, who.actor, "mcp.call", detail["tool"], detail)
     except Exception:
         pass
+
+
+def local_tool_header(request):
+    """The validated tool name from `X-Tico-Tool`, or None when absent, invalid, or on the server MCP door."""
+    if request.url.path == PATH or request.scope.get(IN_PROCESS_SCOPE):
+        return None
+    value = request.headers.get(TOOL_HEADER)
+    if not value or not LOCAL_TOOL_NAME.fullmatch(value):
+        return None
+    return value
+
+
+def record_local_call(store, who, tool, seconds, error):
+    """One `mcp.call` event for a tool run through the local stdio MCP server (`X-Tico-Tool`).
+
+    Holds the writer only for the single event insert; a failure never fails the request.
+    """
+    from . import hubdb as H
+
+    try:
+        detail = {
+            "tool": tool,
+            "door": "local",
+            "ms": round(seconds * 1000),
+            "via": getattr(who, "token_label", "") or getattr(who, "agent", "") or getattr(who, "via", "") or "",
+            "error": bool(error),
+        }
+        with store.transaction() as c:
+            H.event(c, who.actor, "mcp.call", tool, detail)
+    except Exception:  # noqa: BLE001 - recording must never fail the request
+        logging.getLogger("tico.mcp").debug("local mcp.call record failed", exc_info=True)
 
 
 GENERAL = "general"  # the pipeline a task goes to when none is named (backend/pipeline_settings.py PRESETS)

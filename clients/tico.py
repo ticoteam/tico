@@ -1,5 +1,6 @@
 """Small stdlib HTTP client usable by existing bot environments."""
 
+import contextlib
 import os
 import mimetypes
 import json
@@ -23,6 +24,7 @@ def _sleep(seconds):
 
 
 CLIENT_VERSION = "0.2.1"
+TOOL_HEADER = "X-Tico-Tool"
 
 
 def gmail_read_timeout(method, path, default):
@@ -154,6 +156,17 @@ class Client:
         if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
             raise ValueError("Use the Tico origin URL without credentials, path, query, or fragment")
         self.opener = urllib.request.build_opener(NoRedirect())
+        self._next_tool = None
+
+    @contextlib.contextmanager
+    def tool_call(self, name):
+        """Mark only the first API request inside this block with `X-Tico-Tool`."""
+        previous = self._next_tool
+        self._next_tool = name
+        try:
+            yield
+        finally:
+            self._next_tool = previous
 
     def request(
         self,
@@ -184,6 +197,10 @@ class Client:
             "Accept": "application/json",
             "User-Agent": "Tico-Client/" + CLIENT_VERSION,
         }
+        tool = self._next_tool
+        if tool:
+            self._next_tool = None
+            headers[TOOL_HEADER] = tool
         if delegate:
             # Agent Ops doing what the person who asked it could do: the server answers as them, or with a Confirm card.
             headers["X-Tico-On-Behalf-Of"] = delegate if isinstance(delegate, str) else "turn"

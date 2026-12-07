@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import contextlib
 import json
 import re
 from clients.tico import APIError
@@ -266,8 +267,10 @@ class Protocol:
         if error := argument_error(args, entry["inputSchema"]):
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
+        mark = self.api.tool_call(name) if self.local and hasattr(self.api, "tool_call") else contextlib.nullcontext()
         try:
-            result = entry["fn"](self.api, args)
+            with mark:
+                result = entry["fn"](self.api, args)
         except ValueError as exc:
             return self._tool_error(rid, {"error": "usage", "detail": str(exc), "retryable": False})
         except (self.api_error, APIError) as exc:  # a refusal the tool itself raises reads like the API's

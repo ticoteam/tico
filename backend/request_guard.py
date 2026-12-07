@@ -539,6 +539,8 @@ def install(
     @app.middleware("http")
     async def request_guard(request, call_next):
         held = _Held()
+        caller = local_tool = response = None
+        started = 0.0
         try:
             refuse_unsafe(request, settings)
             route = matched_route(app, request)
@@ -549,6 +551,13 @@ def install(
                 answer = await guard.authenticate_and_gate(request, call_next, held)
                 if answer is not None:
                     return answer
+                if request.headers.get("x-tico-tool"):
+                    from . import mcp
+
+                    local_tool = mcp.local_tool_header(request)
+                    if local_tool is not None:
+                        caller = getattr(request.state, "identity", None)
+                        started = time.monotonic()
             if request.method not in READS:
                 await guard.enforce_write_gates(request, route, held)
             early = await guard.delegate(request, held)
@@ -559,9 +568,9 @@ def install(
                 request_failure(request, response.status_code)
             if response.status_code >= 500 and not getattr(request.state, "telemetry_captured", False):
                 telemetry.capture("request", status=response.status_code, route=error_route(request))
-            return harden(request, response, settings)
+            response = harden(request, response, settings)
         except Problem as exc:
-            return await guard.refused(request, exc, problem_handler)
+            response = await guard.refused(request, exc, problem_handler)
         except ClientDisconnect:
             # The caller hung up while its request body was read (a closed tab, a canceled call): nothing failed here.
             # It ends as 499, client closed request, which the flight recorder and Sentry don't count as a server error.
@@ -583,6 +592,18 @@ def install(
         finally:
             app.state.fair_share.done(held.share)
             held.reset()
+        if local_tool is not None and caller is not None and response is not None:
+            from . import mcp
+
+            await asyncio.to_thread(
+                mcp.record_local_call,
+                store,
+                caller,
+                local_tool,
+                time.monotonic() - started,
+                response.status_code >= 400,
+            )
+        return response
 
     return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal
 
