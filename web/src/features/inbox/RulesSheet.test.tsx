@@ -33,6 +33,18 @@ describe('parseRules / composeRules', () => {
     expect(composed).toBe('Keep it short.\n\nPrioritize:\ncustomers\ninvestors\n\nDeprioritize:\nvendor FYIs\n\nHide:\nNewsletters.');
     expect(parseRules(composed)).toEqual(parseRules(written));
   });
+
+  it('keeps a first line that looks like a heading in the Other box through a save, which the server trims', () => {
+    // The server stores the text trimmed (backend/inbox.py put_inbox_rules), so each save goes through that here.
+    const saved = (sections: Parameters<typeof composeRules>[0]) => parseRules(composeRules(sections).trim());
+    const typed = { prioritize: 'customers', deprioritize: '', hide: '', other: 'Hide: receipts\nKeep it short.' };
+    expect(saved(typed)).toEqual(typed);
+    expect(saved(saved(typed))).toEqual(typed);
+    const alone = { prioritize: '', deprioritize: '', hide: '', other: 'hide: receipts' };
+    expect(saved(alone)).toEqual(alone);
+    // A real heading at the start is still a heading.
+    expect(composeRules({ prioritize: 'customers', deprioritize: '', hide: '', other: '' })).toBe('Prioritize:\ncustomers');
+  });
 });
 
 describe('RulesSheet', () => {
