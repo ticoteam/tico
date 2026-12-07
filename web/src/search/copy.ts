@@ -6,6 +6,8 @@ export const ask = 'Ask Tico about';
 export const askShort = 'Ask Tico';
 export const add = '＋ New';
 export const kinds = 'Kinds';
+// the pill none picked is: the columns on a computer, every hit best first on a phone
+export const all = 'All';
 export const finding = 'Searching';
 // what Enter does, beside ↵ in the foot
 export const open = 'Open';

@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAction } from '@/actions';
-import { useActors } from '@/data';
+import { meQuery, useActors } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
-import { MenuItem, MenuSub, Menu } from '@/kit/Menu';
+import { MenuItem, MenuRule, MenuSub, Menu } from '@/kit/Menu';
 import { isFiltered, tagsQuery, type Due, type Filters, type Sort } from './queries';
 
 /** Due's choices, as the menu and the chip say them (backend/task_match.py DUE). */
@@ -12,8 +12,8 @@ export const DUE_NAMES: Record<Due, string> = { overdue: 'Overdue', week: 'Due t
 type Who = 'owner' | 'waiting' | 'asked';
 
 /**
- * Filter: Owner ›, Waiting on ›, Asked by ›, Tag ›, Due › (list.js filterMenu). Each choice is `tasks.filter`,
- * so it lands in the address.
+ * Filter: For you, then Owner ›, Waiting on ›, Asked by ›, Tag ›, Due › (list.js filterMenu). Each choice is
+ * `tasks.filter`, so it lands in the address.
  */
 export function FilterMenu({ phone, filters }: { filters: Filters; phone?: boolean }) {
   return (
@@ -32,6 +32,8 @@ export function FilterItems({ filters }: { filters: Filters }) {
   const filter = useAction('tasks.filter');
   const actors = useActors();
   const tags = useQuery(tagsQuery).data ?? [];
+  const me = useQuery(meQuery).data?.id;
+  const mine = !!me && filters.waiting === me;
   const people = (key: Who, label: string) => (
     <MenuSub label={label}>
       {actors.map((a) => (
@@ -47,6 +49,13 @@ export function FilterItems({ filters }: { filters: Filters }) {
   );
   return (
     <>
+      {/* For you: the tasks whose turn is yours (Waiting on you) */}
+      {me && (
+        <>
+          <MenuItem label="For you" on={mine} onSelect={() => void filter.run({ waiting: mine ? null : me })} />
+          <MenuRule />
+        </>
+      )}
       {people('owner', 'Owner')}
       {people('waiting', 'Waiting on')}
       {people('asked', 'Asked by')}

@@ -58,6 +58,11 @@ export interface SendOptions {
 /** Read the Inbox again; resolves once the fresh read is in, so a card held out of view is let go only then. */
 export const rereadInbox = () => queryClient.invalidateQueries({ queryKey: inboxKeys.root });
 
+/** A comment on a task, from the box under a Tasks card, sent under the reply's identity (the same again for a Retry). */
+export function commentOnTask(task: string, text: string, id: string) {
+  return operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text } }, { idempotencyKey: id });
+}
+
 /** Mark one of the person's own items: snooze, Done (a thread, with its read marks in the same write), clear, pin. */
 export function markItem(body: InboxMark, opts: SendOptions = {}) {
   return operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId(), ...opts });

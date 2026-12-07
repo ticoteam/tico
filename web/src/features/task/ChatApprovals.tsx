@@ -13,7 +13,7 @@ import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
 import { besideThread } from '@/lib';
 import { ReadFault } from '@/pagekinds';
-import { askOf, heldUntil, personOf, sendTitle, tabAddress, tabsOf, targetOf } from './model';
+import { askOf, heldUntil, personOf, reviewHref, sendTitle } from './model';
 import {
   addressesOf,
   answerAsk,
@@ -113,17 +113,14 @@ function collapsedCopy(entry: ApprovalEntry): { title: string; sub: string } {
       (item.about && item.about.trim() !== title ? item.about.trim() : '');
     return { title, sub: subject };
   }
-  const base = item.about?.trim() || task.title || item.title;
-  const title = /^approve:/i.test(base) ? base : `Approve: ${base}`;
+  // the thing itself, as the card in the chat names it; its ask line only when it says more than the title
+  const raw = item.about?.trim() || task.title || item.title;
+  const bare = (s: string) => s.replace(/^approve:\s*/i, '').trim();
+  const title = bare(raw) || raw;
   const line = item.ask?.line?.trim() || '';
-  const sub = line && line !== base ? line : '';
+  // dropped only when it is the title again, never when it merely mentions it
+  const sub = line && bare(line).toLowerCase() !== title.toLowerCase() ? line : '';
   return { title, sub };
-}
-
-function reviewHrefFor(sub: TaskData, req: TaskRequirement, chat?: string): string {
-  const target = targetOf(req);
-  const tab = target ? tabsOf(sub, undefined, req).find((x) => (x.doc?.file_id ?? x.other) === target.id) : undefined;
-  return besideThread(`${tabAddress(sub, tab?.slug)}?ask=${encodeURIComponent(req.requirement_id)}`, chat);
 }
 
 export interface ChatApprovalsProps {
@@ -292,12 +289,11 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
     <section className="answer askcard chat-ok" aria-label="Waiting approval" data-target={`chat-approval:${active.key}`}>
       <div className="chat-ok-row">
         <FlowMark />
+        {/* one line: the thing, what else its ask says, when it was asked */}
         <div className="chat-ok-info">
           <b className="chat-ok-title">{copy.title}</b>
-          <span className="chat-ok-meta">
-            {copy.sub && <span className="chat-ok-sub">{copy.sub}</span>}
-            {active.item.since && <Ago at={active.item.since} className="chat-ok-age" />}
-          </span>
+          {copy.sub && <span className="chat-ok-sub">{copy.sub}</span>}
+          {active.item.since && <Ago at={active.item.since} className="chat-ok-age" />}
         </div>
         <div className="chat-ok-acts">
           {more > 0 && (
@@ -315,7 +311,7 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
               Review &amp; send
             </button>
           ) : (
-            <Link className="btn btn-fill chat-ok-go" href={reviewHrefFor(active.sub, active.req, chat)}>
+            <Link className="btn btn-fill chat-ok-go" href={besideThread(reviewHref(active.sub, active.req), chat)}>
               <span>Review</span>
               <Icon name="chevron" />
             </Link>

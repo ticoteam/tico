@@ -52,13 +52,18 @@ list|add|update|remove` and `tico pin add|update|remove`, the `tico_card_*` and 
 
 ## Floor
 
-The **Floor**, on Company, draws the work as it stands: every live pipeline you may see, one row each, in the order
-they were made, an empty one included. A row is the pipeline's name, the tasks that came in over the last day, its work
-stages on one line, and the tasks that reached Done over the last day, as `3/day`. Each stage stands a small stack per
-teammate holding its tasks (the twelve most loaded), one bar a task up to seven, fading at the top when there are more;
-a stage with nothing in it keeps its spot as an outline. Flow's mark stands over a stage that holds something waiting on you. A
-stage opens its tasks in a panel beside the Floor (`?panel=stage:<pipeline>:<stage>`), the ones that wait on you first;
-on a phone it opens as a page over the Floor, its back arrow closing it. **Open in Tasks** opens the pipeline there.
+The **Floor**, on Company, draws the work as it stands: every live pipeline you may see, in the order they were made,
+an empty one included. The page has no title of its own (the trail names it); its head holds the figures, Revenue this
+week and Agent spend over 30 days, on one quiet line, a zero drawn faint. On a computer the pipelines sit two to a row
+(one in a narrower sheet). Each is its name, with the tasks it took in over the last day at the right as `3/day` (the
+tasks that reached Done when none came in; nothing when nothing moved), then its work stages on a track ending in an
+arrow: each stage a pile of its tasks, one bar a task up to seven, fading at the top when there are more, with its count
+over it; a stage with nothing in it is an empty node with its name in faint ink. Where something in a stage waits on
+you, its node is amber and an amber mark beside the pile counts only those tasks, never the whole pile. On a phone each
+pipeline is one line: its name (which opens the pipeline in Tasks), then one bubble a stage holding its count, a small
+ring for an empty stage and an amber ring where something waits on you, with no stage names. A stage (or its bubble)
+opens its tasks in a panel beside the Floor (`?panel=stage:<pipeline>:<stage>`), the ones that wait on you first; on a
+phone it opens as a page over the Floor, its back arrow closing it. **Open in Tasks** opens the pipeline there.
 
 A private pipeline shows only to its manager, its owner, the company's person and whoever reads one of its tasks, and
 every count is of tasks you may read; a person you may not see is counted but not named. Retired pipelines are left

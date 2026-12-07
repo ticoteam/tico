@@ -9,7 +9,7 @@ import { usePhoneCards } from '@/shell/phone';
 import { useThreadPings } from './TicoDock';
 
 /* The phone's faces under the thread's title (tico-chat-first-t1.html, "Tap a face"): the teammates the thread pings
-   (the desk's Team column lights the same ones, useThreadPings), each with its mark: a spinner while their task is
+   (useThreadPings), each with its mark: a spinner while their task is
    open, amber when one waits on you, a check when all are done. A face opens your one chat with them (`?chat=`), which
    lies over Tico's card as a sheet (shell/phone). */
 export function ThreadFaces() {

@@ -23,8 +23,21 @@ export function snoozeTimes(now = new Date()): { label: string; until: string }[
   ];
 }
 
-/** What the primary button of a Tasks item says: it is answered, approved or reviewed where it waits, never Done. */
-export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : item.kind === 'approval' || item.kind === 'ok' ? 'Approve' : 'Answer');
+/** What the primary button of a Tasks item answered on its task says: a held write reviewed, a task opened (a share
+    waits there, on its own control: never marked done from the Inbox), anything else answered where it waits. */
+export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : item.kind === 'task' ? 'Open task ↗' : 'Answer');
+
+const REQUESTS = new Set(['access', 'key', 'key_drop', 'paused']);
+
+/** How a Tasks item is answered on its own card: an ask (an approval among them) by its task's decision, a held write
+    by its review, a request by its card. Null: it is answered where it waits (a task's share, on its task). */
+export function inlineOf(item: InboxItem): 'ask' | 'hold' | 'request' | null {
+  if (item.lane !== 'tasks') return null;
+  if (item.kind === 'hold' && item.hold_id) return 'hold';
+  if (REQUESTS.has(item.kind) && item.needs_id) return 'request';
+  if (item.kind === 'ask' && item.task_id && item.requirement_id) return 'ask';
+  return null;
+}
 
 /** What a pending triage does to its card: a read leaves every view; a snooze leaves all but Snoozed. */
 export type Pending = 'read' | 'snooze';
@@ -57,7 +70,7 @@ export interface Triage {
 
 /** The newest message of each thread the card showed, by its seq: what Mark read reads up to, never further, so a
     reply that comes while the Undo waits stays unread. */
-export function shownReads(root: string): { thread_id: string; seq: number }[] {
+export function shownReads(root: string): ReadMark[] {
   const top = new Map<string, number>();
   for (const [, data] of queryClient.getQueriesData<{ pages?: { messages?: ChatMessage[] }[] }>({ queryKey: timelineKey(root) }))
     for (const page of data?.pages ?? [])
@@ -67,6 +80,16 @@ export function shownReads(root: string): { thread_id: string; seq: number }[] {
         top.set(id, Math.max(top.get(id) ?? 0, m.seq));
       }
   return [...top].slice(0, READ_MARKS_MAX).map(([thread_id, seq]) => ({ thread_id, seq }));
+}
+
+export type ReadMark = { thread_id: string; seq: number };
+
+/** `reads` with `mark` in it: its thread read up to the later of the two. */
+function withRead(reads: ReadMark[], mark?: ReadMark): ReadMark[] {
+  if (!mark) return reads;
+  const has = reads.some((r) => r.thread_id === mark.thread_id);
+  const out = reads.map((r) => (r.thread_id === mark.thread_id ? { ...r, seq: Math.max(r.seq, mark.seq) } : r));
+  return has ? out : [...out, mark].slice(0, READ_MARKS_MAX);
 }
 
 const failed = (e: unknown, what: string) =>
@@ -102,6 +125,42 @@ export function markRead(t: Triage, item: InboxItem, archive = false) {
   t.commits.schedule(pendingKey(item), archive ? 'Read and archived' : 'Marked read', run, () => t.release(item, true));
 }
 
+/** A thread replied to from the box: read up to the newest message the card holds now (the reply sent among them),
+    with no Done and no version, so a reply that moved the item on never makes the write a conflict. The card leaves
+    at once and is let go once the Inbox is read again. */
+export async function readAfterReply(t: Triage, item: InboxItem, sent?: ReadMark) {
+  const reads = withRead(item.thread_id ? shownReads(item.thread_id) : [], sent);
+  t.hold(item, 'read');
+  try {
+    if (reads.length) await markItem({ item_ref: item.item_ref, read_marks: reads });
+  } catch (e) {
+    failed(e, 'mark it read');
+  } finally {
+    try {
+      await rereadInbox();
+    } finally {
+      t.release(item);
+    }
+  }
+}
+
+/** A card answered in place (Approve, Request changes, a hold's decision, a request's), once the server
+    answered: taken, it leaves at once and is let go once the Inbox is read again without it; refused, the card is shown
+    again, saying why, and a toast says so too. */
+export async function answeredHere(t: Triage, item: InboxItem, ok: boolean) {
+  if (!ok) {
+    t.release(item, true);
+    toast({ text: "Couldn't save that answer", kind: 'failed' });
+    return;
+  }
+  t.hold(item, 'read');
+  try {
+    await rereadInbox();
+  } finally {
+    t.release(item);
+  }
+}
+
 /** Snooze until `until`: written at once at the version the person saw; Undo brings it back. */
 export async function snooze(t: Triage, item: InboxItem, until: string) {
   t.hold(item, 'snooze');
@@ -124,6 +183,23 @@ export async function snooze(t: Triage, item: InboxItem, until: string) {
     void rereadInbox();
   } finally {
     t.release(item);
+  }
+}
+
+/** Out of Snoozed and back in the person's main list now (the Snoozed view's Unsnooze): the next snoozed card shows. */
+export async function unsnooze(t: Triage, item: InboxItem) {
+  t.hold(item, 'read');
+  try {
+    await markItem({ item_ref: item.item_ref, clear_state: true });
+    toast({ text: 'Back in your Inbox' });
+  } catch (e) {
+    failed(e, 'bring it back');
+  } finally {
+    try {
+      await rereadInbox();
+    } finally {
+      t.release(item);
+    }
   }
 }
 

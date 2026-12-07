@@ -3,17 +3,19 @@ import { useEffect } from 'react';
 import { landing } from '@/features/start/routing';
 import { modeFor } from '@/shell';
 
-// The landing address. Signed in on a computer: Tico's chat alone (the chat-first desk, shell/desk); on a phone, Tasks
-// (Needs you on top). While setup is owed, Tico's chat holds it. Not signed in, nothing here: the root's gate sends the
-// person to sign in and back to this address. A team the address names (`?team=`, where old team links land) and Add
-// teammate (`?add=`) come along to Tasks.
+// The landing address. Signed in on a computer: the Assistant, Tico's chat, across the stage (shell/desk); on a phone,
+// Tasks. A team the address names (`?team=`, where old team links land) goes to Team with it, Add teammate (`?add=`)
+// kept. While setup is owed, Tico's chat holds it. Not signed in, nothing here: the root's gate sends the person to
+// sign in and back to this address.
 export const Route = createFileRoute('/')({
   beforeLoad: async ({ context: { queryClient }, search }) => {
+    const { team, add } = search as { team?: unknown; add?: unknown };
+    const kept = { ...(team ? { team } : {}), ...(add ? { add } : {}) };
     const land = await landing(queryClient);
     if (!land) return;
-    const { team, add } = search as { team?: unknown; add?: unknown };
-    if (modeFor(window.innerWidth) === 'sheets' && !team && !add) return;
-    throw redirect({ to: '/tasks', search: { ...(team ? { team } : {}), ...(add ? { add } : {}) }, replace: true } as never);
+    if (team) throw redirect({ to: '/team', search: kept, replace: true } as never);
+    if (modeFor(window.innerWidth) === 'sheets') return;
+    throw redirect({ to: '/tasks', search: kept, replace: true } as never);
   },
   component: Landing,
 });

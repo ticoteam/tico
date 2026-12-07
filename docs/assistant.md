@@ -11,6 +11,19 @@ the rail: you ask the Assistant, and it hands its helpers what needs them (below
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
 
+On a computer the desk is a rail on the left and one stage beside it. The rail holds Search (⌘K), the Inbox with what
+waits in it, the Assistant with your threads listed under it (+ starts one, Archived brings one back), then Tasks,
+Company and Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J goes there from anywhere),
+the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip of them (Overview, Rules, Calendar,
+Library, Alignment, Improve, Automations, Permissions, Limits and the company modules); the ones that fit show and the
+rest are under More at the strip's end, and on a phone the strip scrolls sideways, fading at the edge. A support or team thread opens
+across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
+chat beside their page; ×, Esc or a click outside it goes back. An agent's page starts with what it owns and its model
+on one line, then its turns today and spend this month as one quiet line; its rows are a title and a date. What it asks
+you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review** (on a
+phone the line may wrap, and the box just says "Message"). A page opened from a chat takes the stage, its × back to
+the chat.
+
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
 turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
@@ -257,10 +270,21 @@ finished: the day's first three get a line each ("<title> — done"), the rest a
 today"). Housekeeping you never asked for (a routine's own task, or a task labelled `dream`) never shows. Notices sent
 where there is no chat (a spending limit, a stuck setup, GitHub) are one line a day that opens to them ("3 notices
 today"), except a hold you can lift now, such as a bot of yours stopped by its own spending limit: that shows with Fix,
-which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in For you too. The
-dots by Tico's name are what waits on you, the same items in the same order as For you, up to eight with "+N" for the
-rest; tapping them opens the list. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
+which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in your Inbox too.
+The marks right after Tico's name are your live work, at most five: an amber dot for each thing that waits on you, first and in the Inbox's order, then a hollow ring for each open task you asked for that someone else is on, then a quiet "+N" for the rest. Nothing waits and nothing is followed: no marks. Tapping them drops the list over the chat: each row has its mark, what is needed (or the task's title), who is on it and how long since it changed; what waits on you comes first, then a hairline, then the work, newest first, with work past the company's stale time (`task_stale_hours`) last and dimmed. Ten rows show, then "N more". A row opens its task, the Inbox (an ask with no task), the message a Confirm card waits at, or the limit that holds an agent. A task's row has Done, and an ask you may snooze has Snooze (until tomorrow 8:00, for you alone): on a computer as two buttons on the hovered row, on a phone as its swipe. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
 with any agent.
+
+On a wide screen the chat is one centred column, 680 px at most, and the box is as wide. Who may read the chat is a lock
+after its name; its words show when you point at it or focus it. Your own messages carry no "You" over them. A short,
+plain line the Assistant sends before you have written that day (a routine report such as "Routed six requests") is a
+quiet row with a green tick, and what follows its first ": " is faint. The first row of a run has the Assistant's
+name and the time over it, and a long row wraps. The rule errs to the message: a line that asks or tells you something
+(a question, "you", "please", an @ name, a failure, a warning, something held, late or waiting), a line with a link, a
+page, a file, a card, a reply or more than one line of text, and the answer to a message of yours it had not yet
+answered the day before, all stay full messages. A past day that holds only such rows and done lines folds to one
+line, the day and "N updates", which opens in place (a button, so Enter and Space open it too); a day you wrote in, a
+day with a message, a notice or a step that went wrong, and today, stay open. A link to a message in a folded day
+opens that day. Messages are listed in the order they were sent, so a day met a second time gets its own day line.
 
 ## Undo
 

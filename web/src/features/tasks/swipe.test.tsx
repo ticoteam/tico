@@ -4,9 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { keys, queryClient } from '@/data';
 import { Swipe } from '@/kit/Swipe';
 import { Toasts } from '@/kit/Toast';
-import type { ForYouRow } from './needs';
 import type { Pipeline, TaskItem, TaskPage } from './queries';
-import { snoozeSide, StepSwipe, stepsOf, tomorrowMorning, unsnoozeAskSide, unsnoozeTaskSide } from './swipe';
+import { StepSwipe, stepsOf, tomorrowMorning, unsnoozeTaskSide } from './swipe';
 
 /* Swipe on lists (P10): a linear pipeline's work-stage pill moves a task one stage on or back, past the last to Done;
    the Undo bar shows only for a move the server saved, and takes it back at the version that move answered. A refusal
@@ -312,88 +311,5 @@ describe('a pipeline’s Snoozed pill', () => {
     const toast = await bar('Unsnoozed');
     expect(within(toast).queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(posts).toHaveLength(1);
-  });
-});
-
-describe('For you and Snoozed', () => {
-  const askRow = (snoozable: boolean): ForYouRow => ({
-    key: 'v1:r1',
-    id: 't7',
-    task: { id: 't7', number: 7, title: 'Ship the export', pipeline_id: 'dev', stage_id: 's2', owner_id: null, stuck: false, since: '2026-11-29T09:00:00Z' },
-    entry: { id: 'v1:r1', wait: 'r1', line: 'Ship it?', snoozable },
-    entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?', snoozable }],
-  });
-
-  function forYou(row: ForYouRow) {
-    const left = snoozeSide(row);
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Toasts />
-        <Swipe left={left}>
-          <a href="#t7">Ship it?</a>
-        </Swipe>
-      </QueryClientProvider>,
-    );
-    return left;
-  }
-
-  // the item's version, from the Inbox's Tasks lane, which a snooze holds
-  const inboxHas = () => answer('GET /api/v2/inbox', { body: { items: [{ item_ref: 'ask:v1:r1', item_version: 'iv1' }], next_cursor: null } });
-
-  it('snoozes an ask until tomorrow once the server takes it, and Undo brings it back', async () => {
-    inboxHas();
-    forYou(askRow(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze until tomorrow' }));
-    const toast = await bar('Snoozed until tomorrow');
-    expect(marks[0]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: tomorrowMorning(), expected_version: 'iv1' });
-    fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', clear_state: true }));
-  });
-
-  it('a row the server says may not be snoozed does not swipe', () => {
-    expect(forYou(askRow(false))).toBeUndefined();
-    expect(screen.queryByRole('button')).toBeNull();
-  });
-
-  it('a row without a task snoozes as the server allows it (snoozable), and not before it says so', () => {
-    const request = (extra: object) => ({ key: 'access:r1', id: 'access:r1', request: { id: 'access:r1', kind: 'access', line: 'Read access', since: '2026-11-29T09:00:00Z', ...extra } }) as unknown as ForYouRow;
-    expect(snoozeSide(request({}))).toBeUndefined();
-    expect(snoozeSide(request({ snoozable: true }))).toBeDefined();
-    expect(snoozeSide(request({ snoozable: false }))).toBeUndefined();
-  });
-
-  it('Snoozed: unsnoozes, and Undo snoozes it again until it would have ended', async () => {
-    const right = unsnoozeAskSide('v1:r1', '2026-12-04T08:00:00.000Z');
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Toasts />
-        <Swipe right={right}>
-          <a href="#t7">Ship it?</a>
-        </Swipe>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
-    const toast = await bar('Unsnoozed');
-    expect(marks[0]).toEqual({ item_ref: 'ask:v1:r1', clear_state: true });
-    inboxHas();
-    await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
-    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv1' }));
-  });
-
-  it('Snoozed: Undo snoozes again at the version the row was drawn at, with no read of the Inbox', async () => {
-    const right = unsnoozeAskSide('v1:r1', '2026-12-04T08:00:00.000Z', 'iv-drawn');
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Toasts />
-        <Swipe right={right}>
-          <a href="#t7">Ship it?</a>
-        </Swipe>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Unsnooze' }));
-    const toast = await bar('Unsnoozed');
-    await act(async () => fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })));
-    await waitFor(() => expect(marks[1]).toEqual({ item_ref: 'ask:v1:r1', state: 'snoozed', until: '2026-12-04T08:00:00.000Z', expected_version: 'iv-drawn' }));
-    expect(calls).not.toContain('GET /api/v2/inbox');
   });
 });

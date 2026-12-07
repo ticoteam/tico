@@ -1,5 +1,5 @@
 // The shared pieces every page kind is made of. Page builders use these to fill slots; the kinds use them for layout.
-export { PageHead, type PageHeadProps } from './PageHead';
+export { FrameButtons, PageHead, type PageHeadProps } from './PageHead';
 export { EditableTitle, type EditableTitleProps } from './EditableTitle';
 export { PageTabs, type PageTabsProps } from './PageTabs';
 export { FilterRow, type FilterRowProps, type FilterChip } from './FilterRow';

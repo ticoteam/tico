@@ -1382,13 +1382,73 @@ describe("a task's Comments (R1 to R4)", () => {
   });
 });
 
+describe("Tico's quiet days (quiet.ts)", () => {
+  // noon, `days` back
+  const past = (days: number) => new Date(new Date().setHours(12, 0, 0, 0) - days * 86_400_000).toISOString();
+  const tico = () =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T} variant="tico" />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+
+  it('folds a past day of updates to a named line that opens in place, and a jump to a row in one opens its day', async () => {
+    seed([
+      msg(1, 'bot:assistant', 'Routed four requests.', { kind: 'say', created_at: past(3) }),
+      msg(2, 'bot:assistant', 'Briefed Ben on his inbox: 4 need him.', { kind: 'say', created_at: past(2) }),
+      msg(3, ME, 'Hi', { created_at: past(0) }),
+    ]);
+    serve(() => ({ status: 200, body: {} }));
+    tico();
+    // a button (Enter and Space press it), named by its day and its count
+    const folds = await screen.findAllByRole('button', { name: /^\w{3}, \w{3} \d+(, \d{4})?, 1 update$/ });
+    expect(folds).toHaveLength(2);
+    expect(folds.map((f) => f.getAttribute('aria-expanded'))).toEqual(['false', 'false']);
+    expect(screen.queryByText('Routed four requests')).toBeNull();
+    fireEvent.click(folds[0]!);
+    expect(await screen.findByText('Routed four requests')).toBeTruthy();
+    expect(folds[0]!.getAttribute('aria-expanded')).toBe('true');
+    // the first report of a run says who and when
+    expect(document.querySelector('.report-who time')?.getAttribute('datetime')).toBe(past(3));
+    // a jump to a row inside the other day opens it, and lands
+    act(() => jumpTo(T, 'm2'));
+    expect(await screen.findByText('Briefed Ben on his inbox')).toBeTruthy();
+    expect(screen.getByText('4 need him')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.vl-item.is-lit')?.textContent).toContain('Briefed Ben'));
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it('keeps a line that wants an answer a message, and its day open', async () => {
+    seed([msg(1, 'bot:assistant', 'Should I send the quote?', { kind: 'say', created_at: past(3) }), msg(2, ME, 'Hi', { created_at: past(0) })]);
+    serve(() => ({ status: 200, body: {} }));
+    tico();
+    expect(await screen.findByText('Should I send the quote?')).toBeTruthy();
+    expect(document.querySelector('.quiet-day, .did.is-report')).toBeNull();
+  });
+
+  it('draws a day met again (rows out of time order) under a line of its own', async () => {
+    seed([msg(1, ME, 'First', { created_at: past(0) }), msg(2, ME, 'Earlier', { created_at: past(2) }), msg(3, ME, 'Last', { created_at: past(0) })]);
+    serve(() => ({ status: 200, body: {} }));
+    tico();
+    await screen.findByText('Last');
+    expect(screen.getAllByText('Today')).toHaveLength(2);
+    // each row has a key of its own: two rows of one key are laid over each other
+    const rows = [...document.querySelectorAll('.vl-item')].map((el) => el.getAttribute('data-key'));
+    expect(new Set(rows).size).toBe(rows.length);
+  });
+});
+
 describe('who may see a chat (Guard S3)', () => {
   it('says a private thread is seen along the chain, and one holding personal integration data is private', () => {
     for (const audience of ['personal', 'participants', 'members']) expect(visibilityText({ audience, personal_tainted: false })).toBe(CHAIN_VISIBLE_TEXT);
     expect(visibilityText({ audience: 'personal', personal_tainted: true })).toBe(TAINTED_PRIVATE_TEXT);
     expect(visibilityText({ audience: 'company', personal_tainted: false })).toBeNull();
     render(<VisibilityChip label={TAINTED_PRIVATE_TEXT} tainted />);
-    expect(screen.getByText(TAINTED_PRIVATE_TEXT).getAttribute('data-visibility-chip')).toBe('tainted');
+    // a lock, the words its tip and its name
+    const lock = screen.getByRole('img', { name: TAINTED_PRIVATE_TEXT });
+    expect(lock.getAttribute('data-visibility-chip')).toBe('tainted');
+    expect(screen.queryByText(TAINTED_PRIVATE_TEXT)).toBeNull();
   });
 });
 

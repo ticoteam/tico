@@ -60,7 +60,7 @@ export const ICONS = {
   pr: [['circle', { cx: '7', cy: '6', r: '2' }], ['circle', { cx: '7', cy: '18', r: '2' }], ['circle', { cx: '17', cy: '18', r: '2' }], ['path', { d: 'M7 8v8M17 16V9.5A2.5 2.5 0 0014.5 7H11M13 5l-2 2 2 2' }]],
   refresh: [['path', { d: 'M18.5 12a6.5 6.5 0 11-2.2-4.88' }], ['path', { d: 'M16.8 3.8v3.7h-3.7' }]],
   reply: [['path', { d: 'M9 7l-5 5 5 5M4 12h10a6 6 0 016 6v1' }]],
-  rules: [['path', { d: 'M6 4h9l3 3v13H6zM9 10h6M9 14h6' }]],
+  rules: [['path', { d: 'M11.8 3.8l2.4 2.4-8 8-2.4-2.4zM10.2 10.2l7.8 7.8M12.5 20.5h8' }]],
   search: [['circle', { cx: '11', cy: '11', r: '6.5' }], ['path', { d: 'M16 16l4.5 4.5' }]],
   send: [['path', { d: 'M12 19V5M6 11l6-6 6 6' }]],
   share: [['rect', { x: '3.5', y: '4.5', width: '17', height: '12', rx: '2.5' }], ['path', { d: 'M12 13.5V8M9.5 10.5L12 8l2.5 2.5M8.5 20h7' }]],

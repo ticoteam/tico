@@ -1,16 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { useContext, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS, useCommits } from './commits';
 import { InboxCard } from './InboxCard';
-import { InboxDeck } from './InboxDeck';
+import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
-import { leftCount, markRead, pendingKey, visible, type Pending, type Triage } from './triage';
+import type * as TaskExports from '@/features/task/exports';
+import { leftCount, markRead, pendingKey, readAfterReply, visible, type Pending, type Triage } from './triage';
 
 /* The Inbox's cards: a thread is read in place without being marked read by it (only Mark read does that, after its
    Undo window, as one write up to what the card showed), and a task's ask is answered, never marked Done. The chat
@@ -24,6 +25,27 @@ vi.mock('@/conversation', async (actual) => ({
   },
 }));
 
+// The task's own decision (its tests are the task's): Approve tells the card its answer was taken, Refused that it was not.
+vi.mock('@/features/task/exports', async (actual) => {
+  const real = await actual<typeof TaskExports>();
+  return {
+    ...real,
+    Decision: ({ requirement }: { requirement: string }) => {
+      const done = useContext(real.AnswerDone);
+      return (
+        <div aria-label={`decision ${requirement}`}>
+          <button type="button" onClick={() => done?.(true)}>
+            Approve
+          </button>
+          <button type="button" onClick={() => done?.(false)}>
+            Refused
+          </button>
+        </div>
+      );
+    },
+  };
+});
+
 interface Sent {
   method: string;
   url: string;
@@ -32,15 +54,22 @@ interface Sent {
 }
 const sent: Sent[] = [];
 let answer: () => Response = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+/** What a GET answers, by its address: unset, `{}`; null, never (still loading). */
+let reads: (url: string) => unknown = () => ({});
 beforeEach(() => {
   chats.length = 0;
   sent.length = 0;
+  reads = () => ({});
   answer = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   queryClient.clear();
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? 'GET';
-    if (method === 'GET') return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (method === 'GET') {
+      const body = reads(url);
+      if (body === null) return new Promise<Response>(() => undefined);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null, keepalive: !!init?.keepalive });
     return answer();
   });
@@ -88,9 +117,10 @@ function shown(root: string, seqs: number[]) {
   });
 }
 
-function draw(ui: ReactNode) {
+function draw(ui: ReactNode, task: Record<string, unknown> | null = { id: 'k1', version: 3 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(keys.directory(), { actors: [], byId: {} });
+  if (task) client.setQueryData(keys.tasks.detail('k1'), task);
   client.setQueryData(['flow'], { items: [], requests: [], order: [], waits: {} });
   const root = createRootRoute({
     component: () => (
@@ -101,12 +131,15 @@ function draw(ui: ReactNode) {
     ),
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+  drawn.router = router;
   return render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
 }
+
+const drawn: { router?: { state: { location: { pathname: string } } } } = {};
 
 function triage(commits = new Commits()) {
   const held: string[] = [];
@@ -117,7 +150,7 @@ function triage(commits = new Commits()) {
 
 describe('an Inbox card', () => {
   it('reads a thread in place without marking it read: the chat is the page’s reader and nothing is sent', async () => {
-    draw(<InboxCard item={THREAD} />);
+    draw(<InboxCard item={THREAD} triage={triage()} />);
     await screen.findByTestId('chat');
     expect(chats.at(-1)).toMatchObject({ id: 'th1', pageReads: true });
     expect(sent).toEqual([]);
@@ -133,6 +166,121 @@ describe('an Inbox card', () => {
   it('reviews a held write where it waits', async () => {
     draw(<InboxDeck items={[HOLD]} current={HOLD} triage={triage()} onStep={() => undefined} />);
     expect((await screen.findByRole('button', { name: 'Review' })).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('a held write whose review task is not there is reviewed where it waits, never a blank card', async () => {
+    const held: InboxItem = { ...HOLD, hold_id: 'w1', href: '/threads/th1' };
+    reads = (url) => (url.endsWith('/rule-holds/w1') ? { id: 'w1', state: 'held', rules: [] } : {});
+    draw(<InboxDeck items={[held]} current={held} triage={triage()} onStep={() => undefined} />);
+    const review = await screen.findByRole('button', { name: 'Review' });
+    fireEvent.click(review);
+    await waitFor(() => expect(drawn.router?.state.location.pathname).toBe('/threads/th1'));
+  });
+
+  it('in the Snoozed view a card is brought back: Unsnooze clears its snooze and the next shows', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[THREAD, MAIL]} current={THREAD} triage={t} onStep={() => undefined} section="snoozed" />);
+    const bar = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Unsnooze']);
+    fireEvent.click(bar.getByRole('button', { name: 'Unsnooze' }));
+    expect(t.held).toEqual(['thread:th1']);
+    await waitFor(() => expect(t.release).toHaveBeenCalledWith(THREAD));
+    expect(sent).toEqual([{ method: 'PUT', url: expect.stringMatching(/\/api\/v2\/inbox\/marks$/), body: { item_ref: 'thread:th1', clear_state: true }, keepalive: false }]);
+  });
+});
+
+describe('a task’s card', () => {
+  it('says its kind and stage quietly, its title with the ↗ that opens it, who asks in the ask’s block, and its request once', async () => {
+    const task = { id: 'k1', version: 3, title: 'Write the launch note', stage: { id: 's1', name: 'To do' }, request: { text: 'Draft it for the owners.' }, conversation_id: 'c1' };
+    draw(<InboxCard item={{ ...ASK, sender: 'human:ana' }} triage={triage()} />, task);
+    expect(await screen.findByText('Draft it for the owners.')).toBeTruthy();
+    expect(screen.getByText('Task')).toBeTruthy();
+    expect(screen.getByText('To do')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Write the launch note' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
+    // who asks heads the ask's block, not the top line; the task's comments are on the task, never repeated here
+    const block = document.querySelector('.ibx-askb');
+    expect(block?.querySelector('.ibx-from')).toBeTruthy();
+    expect(document.querySelector('.ibx-head .ibx-from')).toBeNull();
+    expect(screen.getAllByText('Draft it for the owners.')).toHaveLength(1);
+    expect(screen.queryByText('Recent activity')).toBeNull();
+    expect(chats).toEqual([]);
+  });
+});
+
+describe('answered on the card', () => {
+  const APPROVAL: InboxItem = { ...ASK, item_ref: 'ask:v1:r2', needs_id: 'v1:r2', requirement_id: 'r2', title: 'Approve the launch note' };
+  const TASK: InboxItem = { ...base, item_ref: 'k1', lane: 'tasks', kind: 'task', needs_id: 'k1', task_id: 'k1', task_number: 7, title: 'Ship the launch note' };
+
+  it('an approval is decided on the card: once taken the card leaves (the next shows) and is let go after the read', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL, THREAD]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    expect(await screen.findByLabelText('decision r2')).toBeTruthy();
+    // its bar puts it aside or pushes it back, Approve is the card's; the ↗ beside the title opens the task
+    const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
+    expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(t.held).toEqual(['ask:v1:r2']);
+    await waitFor(() => expect(t.release).toHaveBeenCalledWith(APPROVAL));
+    expect(t.release).not.toHaveBeenCalledWith(APPROVAL, true);
+  });
+
+  it('Push back sends the ask back as changes asked, in its set words, and the card leaves', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL, THREAD]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Push back' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/asks/r2/answer'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/asks/r2/answer'))?.body).toMatchObject({ value: 'no', note: PUSH_BACK });
+    await waitFor(() => expect(t.held).toEqual(['ask:v1:r2']));
+  });
+
+  it('a refused answer keeps the card on screen, never taken out, and a toast says so', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Refused' }));
+    expect(t.held).toEqual([]);
+    expect(t.release).toHaveBeenCalledWith(APPROVAL, true);
+    expect(await screen.findByText("Couldn't save that answer")).toBeTruthy();
+  });
+
+  it('a task waiting on a share is never marked done from the Inbox: its button opens the task', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[TASK]} current={TASK} triage={t} onStep={() => undefined} />);
+    const bar = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    expect(screen.queryByRole('button', { name: /done/i })).toBeNull();
+    fireEvent.click(bar.getByRole('button', { name: 'Open task ↗' }));
+    await waitFor(() => expect(drawn.router?.state.location.pathname).toBe('/task/7'));
+    expect(sent).toEqual([]);
+    expect(t.held).toEqual([]);
+  });
+
+  it('Push back waits for the task, then answers the version of the page the person was shown', async () => {
+    const t = triage();
+    reads = (url) => (url.includes('/api/v2/tasks/k1') ? null : {});
+    const { unmount } = draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t} onStep={() => undefined} />, null);
+    expect((await screen.findByRole('button', { name: 'Push back' })).hasAttribute('disabled')).toBe(true);
+    unmount();
+    const ask = { requirement_id: 'r2', met: false, may: ['ok', 'no'], shows: ['email:e1'], page: { file_id: 'f1', version: 4 } };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t} onStep={() => undefined} />, { id: 'k1', version: 3, visit_id: 'vis1', to_leave: [ask] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Push back' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/asks/r2/answer'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/asks/r2/answer'))?.body).toEqual({ value: 'no', note: PUSH_BACK, page_version: 'f1@4', visit_id: 'vis1' });
+  });
+
+  it('a document’s approval is given where the document is read: the card opens its tab with the ask, never approves blind', async () => {
+    const ask = { requirement_id: 'r2', met: false, may: ['ok', 'no'], approval: { file_id: 'f1', version: 2 } };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={triage()} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      pipeline_id: 'eng',
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
+    });
+    const review = await screen.findByRole('link', { name: 'Review the document ↗' });
+    expect(review.getAttribute('href')).toMatch(/^\/tasks\/eng\/7\/[\w-]+\?ask=r2$/);
+    expect(screen.queryByLabelText('decision r2')).toBeNull();
   });
 });
 
@@ -165,6 +313,17 @@ describe('Mark read', () => {
         body: { item_ref: 'thread:th1', read_marks: [{ thread_id: 'th1', seq: 3 }], state: 'done', expected_version: '41' },
         keepalive: false,
       },
+    ]);
+  });
+
+  it('a thread replied to is read up to the reply, with no Done and no version (never a conflict), and the card leaves', async () => {
+    shown('th1', [1, 2]);
+    const t = triage();
+    await readAfterReply(t, THREAD, { thread_id: 'th1', seq: 3 });
+    expect(t.held).toEqual(['thread:th1']);
+    expect(t.release).toHaveBeenCalledWith(THREAD);
+    expect(sent).toEqual([
+      { method: 'PUT', url: expect.stringMatching(/\/api\/v2\/inbox\/marks$/), body: { item_ref: 'thread:th1', read_marks: [{ thread_id: 'th1', seq: 3 }] }, keepalive: false },
     ]);
   });
 

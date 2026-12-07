@@ -24,6 +24,12 @@ its owner, all changed only by the engine. Every change raises the task's `versi
 it was last shown, and a move made against an old one is refused: "changed since you looked".
 
 Details shows the stage's **Owner** and adds a **Developer** row when the task's assignee is someone else.
+
+An open task's head is its title, with ⋯ and ✕; on a phone the crumb "General › To do ⌄" sits over the title, which
+wraps to two lines, and Comments | Details are tabs under it. Details lists one fact a row: Owner, Requester, Stage (its
+⌄ opens the stage sheet, which moves the task), Due, Sessions and Opened. **Done when** is what the task needs to leave
+its stage: a checklist with a thin progress bar and its count ("0 of 1"), each row a circle (checked once met) and the
+face of who must do it; its + asks someone. The foot is the task's number and **Facts ›**.
 A stage move keeps the task's rank. The owner changes at each stage; the assignee (who the task is for) does not, so
 "my tasks" is `GET /api/v2/tasks?assignee=me` (`tico task list --assignee me`, `tico_task_list` with `assignee`), not
 `owner=me`. An assignee that names nobody, or an empty one, answers 422.
@@ -215,8 +221,8 @@ maximum horizon: a bot's snooze past either is refused, never shortened, and say
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 
-On a pipeline's board a snoozed task is grayed at the bottom of its stage, with the day it wakes (or "Snoozed"); its
-moon is its one button, Unsnooze.
+On a pipeline's board a stage's snoozed tasks fold at the bottom of its column as **Snoozed N**; opened, each is a
+quiet row with the day it wakes. On a phone a row swipes to Unsnooze.
 
 ### Product's Ideas
 
@@ -237,9 +243,14 @@ Type a task's number in the Tasks search (`556`, `#556` or its label, `P556`) an
 pipeline and whether it is open, snoozed, done or closed, if you may read it. Enter opens it. A search with words in it
 looks in the view on screen only. Bots and the CLI take `#556` wherever they take a task.
 
-Search (⌘K) shows Tasks first among its pills: open tasks, then done and closed ones under a line. Enter opens the top
-row when the words are its whole title or its number, or a row picked with the arrows; any other words open New task
-with them as its title. Ask Tico, at the foot, is the one way the words go to Tico.
+Search (⌘K) opens on All. On a computer, All puts the kinds that found something side by side: People first when a
+teammate is found (an agent ahead of a person who matches as well), then the other kinds by their best match, and past
+three kinds the rest stack in the third column. On a phone, All is one list, best match first, each row saying its
+kind; a teammate found by name comes high and a finished task after an open one. A pill (People, Tasks, Comments,
+Files, and any other kind found) shows that kind alone, open tasks then done and closed ones under a line; pressed again
+it goes back to All. Enter opens the best match when the words are its whole title or its number, or a row picked with
+the arrows; any other words open New task with them as its title. Ask Tico, at the foot, is the one way the words go to
+Tico.
 
 ## Done, closed and reopen
 
@@ -273,7 +284,7 @@ woken, a dependent went on, a webhook or automation heard it, a Jira close-out o
 reply queued, a stage that queues PRs). A close's Undo needs no why either: a task it closed with it that can't get its
 visit back is reopened with "Undid the close".
 
-Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
+Done and Closed tasks are a pipeline's Done and Closed columns (and its Archived view). Nothing closes by itself.
 
 A duplicate is closed by merging it into the task that stays ([Merge](#merge)):
 its details move there first, and it is closed with "Archiving this one as a duplicate of #N; its details were added
@@ -326,37 +337,60 @@ say) is one row with each wait in `children`, each keeping its own id. With `?co
 rows and `flow_count` counts each task row once, plus each request. The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
-**Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
-then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
-you is one list, oldest first, requests' cards and one card for each task that waits on you, with each of its waits
-on it, each answered on its own. A row says what it asks (what it is about, else its line), else the task's title. Each row carries
-its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. A row opens the task at its own address, with Needs
-you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
-(another approval), the next task in that order opens, whatever its pipeline; after the last, Tasks
-again. Only a task opened from Needs you goes on like this: one opened from a board, a search or a link stays open
-once answered. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
-The order holds on a phone, with the list tucked away, and past the list's cap.
+What waits on you is answered in the **Inbox** (`/inbox`): one feed, one card at a time on one flat sheet, its tasks
+read from Needs you beside your threads and mail, the next page read as you near the end (a page that fails says
+**Couldn't load more · Retry**). The head says where you are (**‹ 1 of N ›**); **Sources** lists what feeds it (Tasks &
+Approvals, Team DMs & Threads, Email with the mailboxes connected), each with its count and a switch that leaves its
+cards out on this computer (**Filtered by Sources · Show all** while one is off), and **Add source** opens Library ›
+Tools. The sheet has no box of its own and its text is capped at chat's width (720px). A card's quiet top line says what
+it is (a chip: Task, Email or Thread), where it stands (a task's stage, a mailbox) and when; under it the title, and on a
+task a small ↗ beside the title opens the task. What a task asks is one block with the ask's amber line at its left:
+who asks (their face and name, which opens their view), then the ask; the task's request shows once under it. The
+sheet's foot is one row: what puts the card aside at its start, the card's own answers at its end; on a phone the row
+sits at the thumb above the reply box, Snooze, Push back and Close as icons. An approval shows what it approves (an
+email's subject and words, a rule, an action) with **Snooze**, **Push back** (changes asked in set words: not enough
+context to act), **Request changes** (a note) and **Approve**; a document's approval is given where the document is read, so its card opens the task's tab
+with the ask (**Review the document ↗**). A held write shows what was held and the rule it broke, with **Keep blocked**
+and **Send anyway** (**Review** where it waits when its review task is not there); a request (access, a key, a key
+proposal, a paused agent) is its own card; a task waiting on you to share it has **Snooze** and **Open task ↗**, where
+its sharing is decided. Push back and a reply on an ask answer the version of
+the page you were shown. Once the server takes an answer the card leaves and the next one shows; a refused one stays,
+saying why. The box under any card replies: on an ask your words are the changes asked, on any other task a comment
+(the task stays, and the next card shows; one a company rule holds says **Held**), on a thread a reply that reads the
+thread up to it, on a letter a reply that marks it read; Undo brings a read card back, never takes the reply back. The
+head's **⋯** opens **Snoozed** (each card with **Unsnooze**), **Hidden** and **All threads** (every thread, newest
+first, the deck's keys off while it shows); a narrowed view says so, with **Back to Inbox**.
 
-An approval is a row that opens the task, where what it approves is shown and Approve opens the next one. Requests
-(access, keys, key proposals) are cards of their own. The row's title always opens the task.
+**Tasks** (`/tasks`) opens the pipeline opened last, else General, else the first pipeline; All tasks only when you
+see no pipeline. The crumb switches lists: **All tasks** (`/tasks/all`: every open task you may read, grouped by pipeline in
+the pipelines' order, a page at a time), each pipeline, and **Roadmap**. A pipeline's head is its name (the switcher),
+**Find**, **Filter** (its first choice **For you**: what waits on you), **+** and **⋯**; on a phone Find is an icon that
+brings the field up. There are no tabs: the columns are the board. A card is one line (title, face, date), its title
+wrapping only when long; its state is a mark, never words: the amber dot where it waits on you, the pause sign where it
+is paused or stopped, a ring on the owner's face while an agent works on it now. Queued shows nothing. Under a pointer
+a card shows **Snooze** (until tomorrow 8:00) and **Done**, each busy until the server answers; a touch screen swipes
+and long-presses instead. A column shows its first cards, then a quiet **N more**. An empty stage stays a thin column
+in lighter type. Each stage's snoozed tasks fold under its cards (**Snoozed N**). **Done** and **Closed** (Closed only
+while it holds one) are thin quiet columns at the far right, after a rule, each with its count; each opens like a
+stage, and each stays when the pipeline has nothing open. On a phone the stages stack as rows that open on tap, the open one showing its cards then its Snoozed, with
+Done and Closed last. The list view has the same order: stages, each with its Snoozed, then Done and Closed. Old
+addresses `?pill=snoozed|done|closed` and `?stage=<id>` open what they named (every stage's Snoozed, that column, that
+stage unfolded), then leave the address. A task opened from the Inbox has the Inbox (Needs you's rows, title only, in the same order) as the list
+beside it; once you approve and nothing else on it waits on you, the next task in that order opens, whatever its
+pipeline. One opened from a board, a search or a link stays open once answered.
+
+Old addresses still open: `/tasks?pill=for-you`, `/needs-you` and `/flow` open the Inbox, `/tasks?pill=snoozed` its
+Snoozed, `?pill=thread` the last list, `/threads` the Inbox's **All threads**, `/inbox?lane=tasks|threads|mail` the
+feed narrowed to one kind, and
+`/flow/<n>` the task. A snooze or Unsnooze is your Inbox mark (`PUT /api/v2/inbox/marks`); an ask returns when its
+snooze ends, or sooner if you choose Unsnooze. Task changes follow the usual permissions.
 
 The Dot means one thing everywhere: Needs you names the task. A board's cards and column counts, the list beside a
 task, a task's own status line, Roadmap, Tags, a teammate's tasks, the Company floor's stage and Tico's tracker all read
 the same set (a paused agent's row names each of its tasks). A task that is your turn with nothing asked of you has no
 Dot.
 
-Tasks' **Snoozed** pill (`/tasks?pill=snoozed`) lists the asks you snoozed: your Inbox's snoozed Tasks
-(`GET /api/v2/inbox?lane=tasks&section=snoozed`). A snooze or Unsnooze is your Inbox mark on it
-(`PUT /api/v2/inbox/marks`). An ask returns when its snooze ends, or sooner if you choose Unsnooze. Tasks has no Done pill: done work is each pipeline's
-**Done** pill, and Search's. A pipeline's pills are **All** (its stages, as the board or the list) · **For you** (your
-rows on that pipeline) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) · **Done** ·
-**Closed** (only while it has one), kept in the address (`?pill=for-you|snoozed|done|closed`, `?stage=<id>`) with the
-filters. Needs you's old views still open at their addresses (`/needs-you?view=all|snoozed|done`): **All** shows your
-team's open work and public Support tasks with no assignee or an assignee who is off; **Snoozed** and **Done** show your
-own tasks. Plain `/needs-you` and old `/flow` links open Tasks (`/flow?view=all` opens All), and `/flow/<n>` the task.
-Task changes follow the usual permissions.
-
-The same All scope is available via `GET /api/v2/tasks?status=open&claimable=true`, `tico task list --status open
+Your team's open work that anyone may pick up (public Support tasks with no assignee, or one who is off) is available via `GET /api/v2/tasks?status=open&claimable=true`, `tico task list --status open
 --claimable`, or `tico_task_list` with `claimable: true` and `status: ["open"]`.
 Needs you reads group names separately from Contacts for the entity IDs on its pages. Use `POST /api/v2/entities/names`
 with up to 100 IDs in `ids`, `tico contacts names <id>...`, or `tico_contacts_names` with `ids`.

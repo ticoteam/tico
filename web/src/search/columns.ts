@@ -5,11 +5,12 @@ import type { IconName } from '@/kit/Icon';
 import * as copy from './copy';
 import type { SearchHit } from './define';
 import { faceOf } from './helpers';
-import { empty, readRecent, type Group } from './results';
+import { empty, PEOPLE, readRecent, type Group, type Pill } from './results';
 
-/* Search with nothing typed on a computer (under the title bar's search): three columns to click through, not one
-   list. Recent (Recent views, then Search's own Recent, each view once), Go to (the menu's pages, a section's pages
-   under it) and Team (people, then agents, by their faces). A phone keeps the one list (results.ts empty). */
+/* Search on a computer (under the title bar's search) shows columns to click through, not one list. With nothing
+   typed: Recent (Recent views, then Search's own Recent, each view once), Go to (the menu's pages, a section's pages
+   under it) and Team (people, then agents, by their faces). With words typed, under All: the kinds that found
+   something side by side (resultColumns). A phone keeps the one list (results.ts empty and bestFirst). */
 
 export const RECENT_COL = copy.recentCol;
 export const GO_TO = copy.goTo;
@@ -64,6 +65,30 @@ export function columnsOf(c: ColumnsInput): Group[] {
     { name: GO_TO, hits: go },
     { name: TEAM, hits: teamOf(c.actors) },
   ].filter((g) => g.hits.length);
+}
+
+/** A column: its rows top to bottom, in one or more parts, each under its own name. */
+export interface Column {
+  name: string;
+  hits: SearchHit[];
+  parts: Group[];
+}
+
+/** The most columns side by side. */
+const MAX_COLS = 3;
+
+/** With words typed, under All: People first when a teammate is found, then the other kinds by their best answer. Up
+    to three kinds get a column each; past that, the first two keep theirs and the rest stack in the third, each under
+    its name, so every kind that found something is in sight. */
+export function resultColumns(pills: readonly Pill[], groups: readonly Group[]): Column[] {
+  const by = new Map(pills.filter((p) => p.hits.length).map((p) => [p.group, p]));
+  const order = [...(by.has(PEOPLE) ? [PEOPLE] : []), ...groups.map((g) => g.name).filter((n) => n !== PEOPLE && by.has(n))];
+  const part = (n: string): Group => ({ name: by.get(n)!.label, hits: by.get(n)!.hits });
+  const own = order.length > MAX_COLS ? order.slice(0, MAX_COLS - 1) : order;
+  const cols: Column[] = own.map((n) => ({ ...part(n), parts: [part(n)] }));
+  const rest = order.slice(own.length).map(part);
+  if (rest.length) cols.push({ name: rest.map((r) => r.name).join(', '), hits: rest.flatMap((r) => r.hits), parts: rest });
+  return cols;
 }
 
 const teams = new WeakMap<readonly Actor[], SearchHit[]>();

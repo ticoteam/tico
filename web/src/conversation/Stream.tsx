@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from 'react';
-import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { clock } from './dates';
@@ -72,19 +71,5 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
         </ul>
       )}
     </div>
-  );
-}
-
-/** Over the box while an open ask is out of view: the mark, how many wait on the person, and the way up to them. */
-export function YourTurn({ n, onGo }: { n: number; onGo: () => void }) {
-  return (
-    <button type="button" className="your-turn" aria-label={`Your turn (${n})`} onClick={onGo}>
-      <span aria-hidden>
-        <FlowMark size={8} />
-      </span>
-      Your turn
-      <span className="your-turn-n">{n}</span>
-      <Icon name="chevdown" className="flip" />
-    </button>
   );
 }

@@ -10,6 +10,7 @@ import { FakeEventSource, opening } from '@/live/fake-stream';
 import { SheetContext, type SheetControls } from '@/shell/Sheet';
 import { dot } from '@/tico/dot';
 import { closeSearch } from '@/search/state';
+import { HEAD_MARKS, marksFor } from '@/conversation/headMarks';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
 import { ticoPowerQuery } from './queries';
@@ -82,7 +83,7 @@ describe("Tico's head", () => {
     });
   }
 
-  it('has an amber dot for each thing that waits on the person, then a green ring for a task someone else is on, one button opening them', async () => {
+  it('has an amber dot for each thing that waits on the person, then a hollow ring for a task someone else is on, one button opening them', async () => {
     serve(2);
     const page = await show(() => <TicoSheet />, false, 'room1');
     const strip = await waitFor(() => {
@@ -90,18 +91,20 @@ describe("Tico's head", () => {
       expect(b).toBeTruthy();
       return b!;
     });
-    // the two asks and the Confirm card amber; the open task Ana asked for that QA is on, a green ring after them
+    // the two asks and the Confirm card amber; the open task Ana asked for that QA is on, a hollow ring after them
     expect(strip.querySelectorAll('.as-dot')).toHaveLength(3);
     expect([...strip.querySelectorAll('i')].map((d) => d.className)).toEqual(['as-dot', 'as-dot', 'as-dot', 'as-on']);
     expect(page.querySelector('.sd-dot')).toBeNull();
     expect(page.querySelector('.tracker')).toBeNull();
     fireEvent.click(strip);
-    const rows = [...page.querySelectorAll('.as-drop .as-row')];
-    // each ask's row says what is needed, not the task's title, and opens its task; the followed task's, its title
-    expect(rows.map((r) => r.querySelector('.as-line')?.textContent)).toEqual(['Approve release 0?', 'Approve release 1?', 'Make a change in Tico', 'Fix the login bug']);
+    const rows = [...page.querySelectorAll('.hl-drop .hl-row')];
+    // each ask's row says what is needed, not the task's title, and opens its task; the followed task's, its title,
+    // after a hairline
+    expect(rows.map((r) => r.querySelector('.hl-line')?.textContent)).toEqual(['Approve release 0?', 'Approve release 1?', 'Make a change in Tico', 'Fix the login bug']);
     expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/100', '/task/101', null, '/task/1']);
+    expect([...page.querySelectorAll('.hl-drop > li')].map((li) => li.className)).toEqual(['', '', '', 'is-after-wait']);
     fireEvent.pointerDown(document.body);
-    expect(page.querySelector('.as-drop')).toBeNull();
+    expect(page.querySelector('.hl-drop')).toBeNull();
   });
 
   it('folded, reads neither its feed nor the asks for its strip; open, it reads both', async () => {
@@ -116,7 +119,8 @@ describe("Tico's head", () => {
     expect(folded.querySelector('.head-status button.as')).toBeNull();
     cleanup();
     const open = await show(() => <SheetContext value={at('open')}><TicoSheet /></SheetContext>, false, 'room1');
-    await waitFor(() => expect(open.querySelector('.tico-head > .head-status button.as')).toBeTruthy());
+    // the chat's own chunk loads at the first open, then the strip draws
+    await waitFor(() => expect(open.querySelector('.tico-head > .head-status button.as')).toBeTruthy(), { timeout: 5_000 });
     expect(read).toContain('/api/v2/assistant/feed');
     expect(read).toContain('/api/v2/needs-you');
     expect(read.some((p) => p.endsWith('/timeline'))).toBe(true);
@@ -170,8 +174,8 @@ describe("Tico's head", () => {
     onTestFinished(onJump('dm1', (m) => jumps.push(`dm1:${m}`)));
     const page = await show(() => <TicoSheet />, false, 'room1');
     fireEvent.click(await stripOf(page));
-    const rows = () => [...page.querySelectorAll<HTMLElement>('.as-drop .as-row')];
-    expect(rows().map((r) => [r.querySelector('.as-line')?.textContent, r.getAttribute('href')])).toEqual([
+    const rows = () => [...page.querySelectorAll<HTMLElement>('.hl-drop .hl-row')];
+    expect(rows().map((r) => [r.querySelector('.hl-line')?.textContent, r.getAttribute('href')])).toEqual([
       ['Make a change in Tico', null],
       ['Which DSN for production?', '/threads/dm1'],
       ['Ops: over its daily limit', '/limits?scope=bot%3Aops&period=daily'],
@@ -189,21 +193,62 @@ describe("Tico's head", () => {
     const page = await show(() => <TicoSheet />, false, 'room1');
     const strip = await stripOf(page);
     fireEvent.click(strip);
-    const row = page.querySelector<HTMLElement>('.as-drop .as-row')!;
+    const row = page.querySelector<HTMLElement>('.hl-drop .hl-row')!;
     row.focus();
     expect(fireEvent.keyDown(row, { key: 'Escape' })).toBe(false); // taken: it goes no further
-    expect(page.querySelector('.as-drop')).toBeNull();
+    expect(page.querySelector('.hl-drop')).toBeNull();
     expect(document.activeElement).toBe(strip);
     // closed, an Escape is anyone else's
     expect(fireEvent.keyDown(strip, { key: 'Escape' })).toBe(true);
     fireEvent.click(strip);
     const box = screen.getByLabelText('Message Tico');
-    fireEvent.blur(page.querySelector('.as-drop .as-row')!, { relatedTarget: box });
-    expect(page.querySelector('.as-drop')).toBeNull();
+    fireEvent.blur(page.querySelector('.hl-drop .hl-row')!, { relatedTarget: box });
+    expect(page.querySelector('.hl-drop')).toBeNull();
     // Escape in the box is the box's: the strip is not open, and does not take focus
     box.focus();
     expect(fireEvent.keyDown(box, { key: 'Escape' })).toBe(true);
     expect(document.activeElement).toBe(box);
+  });
+
+  it('shows at most five marks and the rest as +N in the same button, and no strip with nothing waiting or followed', async () => {
+    serve(11);
+    const page = await show(() => <TicoSheet />, false, 'room1');
+    await waitFor(() => expect(page.querySelectorAll('.as .as-dot')).toHaveLength(HEAD_MARKS), { timeout: 5_000 });
+    // 12 amber and the followed task's ring: the amber fill the five spots, "+N" counts the other eight
+    expect(page.querySelector('.as .as-more')?.textContent).toBe('+8');
+    expect(page.querySelector('.as .as-on')).toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+    serve(0, false, [], [], false);
+    const none = await show(() => <TicoSheet />, false, 'room1');
+    await screen.findByLabelText('Message Tico');
+    await waitFor(() => expect(none.querySelector('.tico-head .as-box')).toBeTruthy());
+    expect(none.querySelector('.tico-head button.as')).toBeNull();
+  });
+
+  it('keeps the call after the strip where Tico Meet is set up: the dots, then the phone', async () => {
+    serve(2);
+    const served = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url), 'http://x').pathname;
+      const body = path === '/api/v2/config' ? { features: { tico_meet: true } } : path === '/api/v2/calls/live' ? { calls: [] } : null;
+      return body ? new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }) : served(url, init);
+    });
+    const page = await show(() => <TicoSheet />, false, 'room1');
+    const call = await screen.findByRole('button', { name: 'Call' }, { timeout: 5_000 });
+    const strip = await stripOf(page);
+    expect(call.closest('.tico-head')).toBe(strip.closest('.tico-head'));
+    expect(strip.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('fits its marks to a narrow head, the rest in +N, at most five however wide', () => {
+    expect(marksFor(11, null)).toBe(HEAD_MARKS);
+    expect(marksFor(11, 1000)).toBe(HEAD_MARKS);
+    expect(marksFor(5, 76)).toBe(5);
+    expect(marksFor(3, 60)).toBe(3);
+    // 100 px: four marks beside "+7"; never none
+    expect(marksFor(11, 100)).toBe(4);
+    expect(marksFor(11, 20)).toBe(1);
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {

@@ -221,7 +221,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   const whoList = [...people].map(([subject, name]) => ({ subject, name })).sort((a, b) => a.name.localeCompare(b.name));
   const whoName = who && (who.startsWith('group:') ? teams.find((g) => `group:${g.id}` === who)?.name : (people.get(same(who)) ?? known?.[who]?.name));
   const filters = [
-    ...(search.needs ? [{ label: 'Needs you', onClear: () => filter({ needs: false }) }] : []),
+    ...(search.needs ? [{ label: 'Needs setup', onClear: () => filter({ needs: false }) }] : []),
     ...(search.origin ? [{ label: search.origin === 'built' ? 'Built here' : 'Vendors', onClear: () => filter({ origin: undefined }) }] : []),
     ...(search.category ? [{ label: functionLabel(search.category), onClear: () => filter({ category: undefined }) }] : []),
     ...(search.kind ? [{ label: KIND[search.kind] ?? search.kind, onClear: () => filter({ kind: undefined }) }] : []),
@@ -270,7 +270,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
                   if (who) filterWho();
                 }}
               />
-              <MenuItem label="Needs you" on={!!search.needs} onSelect={() => filter({ needs: !search.needs })} />
+              <MenuItem label="Needs setup" on={!!search.needs} onSelect={() => filter({ needs: !search.needs })} />
               <MenuRule />
               <MenuItem label="Vendors" on={search.origin === 'vendor'} onSelect={() => filter({ origin: search.origin === 'vendor' ? undefined : 'vendor' })} />
               <MenuItem label="Built here" on={search.origin === 'built'} onSelect={() => filter({ origin: search.origin === 'built' ? undefined : 'built' })} />

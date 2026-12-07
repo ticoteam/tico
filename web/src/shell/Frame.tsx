@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { motionLevel } from '@/motion';
-import { PhoneCards, foldPhoneCard, type PhoneCard } from '@/shell/phone';
+import { PhoneCards, foldPhoneCard, type PhoneCard, type PhoneSplit } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
 import { useArrangement } from './arrangement';
 import { Icon } from '@/kit/Icon';
@@ -9,6 +9,7 @@ import { C, foldOf, forwardFor, layout, modeFor, press, specOf, TICO_MARK, type 
 import { keepOne, useSheetMemory, withFold, withWidth, withoutWidth } from './memory';
 import { barFolded } from './pageOwner';
 import { OpenSheetsContext, SheetContext, type SheetControls } from './Sheet';
+import { TitleTrail } from './TitleBar';
 import { Trail, TrailContext, type TrailPart } from './Trail';
 import { Desk, type DeskParts } from './desk/Desk';
 import './Frame.css';
@@ -48,8 +49,6 @@ export interface FrameProps {
   onSearch?: () => void;
   /* the Inbox is the page: on the phone the mark is its tray and its reply box the bar's */
   inbox?: boolean;
-  /* on a desktop: under Tico's Dot on its bar, what waits on you (tico/YourTurn) */
-  turns?: ReactNode;
   /* the trail (Trail.tsx): on the ground over the sheets; a page's head reads it too (on a phone, only that) */
   trail?: readonly TrailPart[];
   /* on a desktop: the title bar's middle and end, right of the trail (shell/TitleBar: search, the companies, you) */
@@ -62,11 +61,13 @@ export interface FrameProps {
      and name instead of closing. `fold`: the person's choice for this page; `ask`: an ask from the owner waits on them,
      which opens it on a computer; a phone keeps the page up. */
   bar?: AgentBar;
-  /* On a desktop, the chat-first layout (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's
-     chat the largest column, the Team column, the strip of pages. The page's Agent bar has no place there. */
+  /* On a desktop, the desk (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's chat, one
+     Workspace and the rail of pages. The page's Agent bar has no place there. */
   desk?: DeskParts;
-  /* the second chat's address (`?chat=`): the desk's Team column marks whose chat it is */
+  /* the second chat's address (`?chat=`): on the desk a thread's opens in the Workspace */
   chatKey?: string;
+  /* phone teammate top bar: name + Chat / Details / Settings icon buttons */
+  split?: PhoneSplit;
 }
 
 export interface AgentBar {
@@ -175,6 +176,7 @@ function Sheets(p: FrameProps & { arr: Arrangement }) {
         widgets={p.widgets}
         side={p.side}
         panel={p.panel}
+        split={p.split}
         trail={p.trail}
         titleBar={p.titleBar}
         onCloseChat={p.onCloseChat}
@@ -435,7 +437,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     if (p.arr === 'agent' && p.widgets)
       return (
         <CardsContext value={cards}>
-          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} {...bar} />
+          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} split={p.split} {...bar} />
         </CardsContext>
       );
     // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a
@@ -455,7 +457,13 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     return (
       <CardsContext value={cards}>
         <PhoneCards
-          page={p.page}
+          page={
+            <>
+              {/* Company's strip of pages over each of them, as on a computer (nothing on any other page) */}
+              {p.desk?.company}
+              {p.page}
+            </>
+          }
           tico={p.tico}
           menu={p.menu}
           chat={p.arr === 'call' ? undefined : p.chat}
@@ -525,7 +533,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
             <button className="shell-bar-dot" type="button" data-edge="tico" aria-label="Open Tico" title="Open Tico" onClick={openTico}>
               <Dot size={TICO_MARK} />
             </button>
-            {p.turns ? <div className="shell-bar-turns">{p.turns}</div> : null}
           </div>
         ) : null}
         {menu && s.id === 'tico' ? <hr className="shell-bar-rule" /> : null}
@@ -545,8 +552,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     <div className={title ? 'app-tico shell-frame has-trail' : 'app-tico shell-frame'} data-arrangement={p.arr}>
       {title ? (
         <header className="shell-title">
-          {p.trail ? <Trail parts={p.trail} /> : <span />}
-          {p.titleBar}
+          {p.titleBar ? <TitleTrail value={p.trail ? <Trail parts={p.trail} /> : null}>{p.titleBar}</TitleTrail> : p.trail ? <Trail parts={p.trail} /> : <span />}
         </header>
       ) : null}
       {sheets.map((s, i) => {

@@ -168,7 +168,7 @@ describe('a list that is gone', () => {
     const item = { id: 't3', number: 3, title: 'Approve the note', pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', stuck: false, since: '2026-11-18T09:00:00Z' };
     queryClient.setQueryData(['flow'], { count: 1, items: [item] });
     show({ list: 'retired-pipe', open: '3' });
-    await waitFor(() => expect(head().textContent).toBe('Needs you'));
+    await waitFor(() => expect(head().textContent).toBe('Inbox'));
     expect(titles()).toEqual(['Approve the note']);
     expect(screen.getByRole('link', { name: /Approve the note/ }).closest('[data-list]')?.getAttribute('data-list')).toBe('');
   });
@@ -186,7 +186,7 @@ describe("a list a page drew (an agent's own list, its done tasks)", () => {
 
   it('not drawn since the app loaded (a link, a reload): Needs you', async () => {
     show({ list: 'rows:qa:launch', open: '4' });
-    await waitFor(() => expect(head().textContent).toBe('Needs you'));
+    await waitFor(() => expect(head().textContent).toBe('Inbox'));
   });
 });
 
@@ -196,7 +196,7 @@ describe('Needs you', () => {
     queryClient.setQueryData(['flow'], { count: 2, items: [item(3, 'Approve the note'), item(4, '(B) (SHIP ASAP) - Pick the date')] });
     show({ list: undefined, open: '3' });
     await waitFor(() => expect(titles()).toEqual(['Approve the note', 'Pick the date']));
-    expect(head().textContent).toBe('Needs you');
+    expect(head().textContent).toBe('Inbox');
     // every row is the person's: no dot on any; a row shows its title without leading tags, the whole one on hover
     expect(screen.queryByRole('img', { name: 'Waits on you' })).toBeNull();
     expect(screen.getByRole('link', { name: /Pick the date/ }).getAttribute('title')).toBe('(B) (SHIP ASAP) - Pick the date');
@@ -236,7 +236,7 @@ describe("a teammate's list", () => {
     it('one the roster does not know is Needs you, never every task, and their list is never read', async () => {
     queryClient.setQueryData(['flow'], { count: 0, items: [] });
     show({ list: 'bot:gone', open: '12' });
-    await waitFor(() => expect(head().textContent).toBe('Needs you'));
+    await waitFor(() => expect(head().textContent).toBe('Inbox'));
     expect(calls.some((c) => c.includes('owner='))).toBe(false);
   });
 });

@@ -1,13 +1,13 @@
 import { useQuery, type QueryKey } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
-import { hearPlaces, heldRow, holdRow, keepTop, keptOrder, type ListRow } from '@/lib';
-import { flowCountQuery, flowCountStatusQuery, flowQuery, snoozableOf, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
+import { hearPlaces, heldRow, holdRow, keptOrder, type ListRow } from '@/lib';
+import { flowCountQuery, flowCountStatusQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
    list, the list beside an open task, Roadmap, Tags, a task's own status line, a teammate's tasks, the Company floor's
-   stage and the status dots in a chat's head. The menu's count is For you's own rows, one per item (useForYouCount). */
+   stage and the status dots in a chat's head. The Inbox counts what waits on the person (inboxCountQuery). */
 
 /** Every task Needs you names: each row's task, and each task a grouped row names (a paused agent's `task_ids`). An
     array, so a read that names the same tasks keeps the same one (the query's structural sharing) and nothing redraws. */
@@ -28,7 +28,7 @@ const flowListInvalidated = () => !!queryClient.getQueryState(flowQuery.queryKey
 const countedIds = (d: { taskIds?: string[] }) => d.taskIds;
 
 /** Needs you's tasks: from the list while something on screen keeps it read, or while it is current (read no earlier
-    than the count and not marked for a read again), as useForYouCount takes its count; else from the count's own read
+    than the count and not marked for a read again),  else from the count's own read
     (`task_ids`), which `read` reads when nothing keeps the list read. The whole list is read only where its rows are
     drawn, never for a Dot. */
 function useNeedsYouIds(read: boolean): readonly string[] | undefined {
@@ -66,17 +66,12 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
   ...list.filter((t) => !waitsOnMe(t, needs)),
 ];
 
-/** One row of For you: a request's card, or a task with every item that waits on the person there (`entries`, in
+/** One row of Needs you: a request's card, or a task with every item that waits on the person there (`entries`, in
     order; `entry` the first, which places the row). `key` is that first item's own id; `id` is the row's place in
     the server's order (the request's id, the task's). */
 export type ForYouRow =
   | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined; entries?: undefined }
   | { key: string; id: string; task: FlowItem; entry: FlowEntry; entries: FlowEntry[]; request?: undefined };
-
-/** A row's React key: a request's own, a task's row by its task (`task:<id>`), so answering or snoozing the item that
-    leads it never draws the row anew (a note typed in its card stays). Each item keeps its own id for its
-    actions (`entry.id`). */
-export const rowKeyOf = (row: ForYouRow): string => (row.task ? `task:${row.task.id}` : row.key);
 
 /** A task row read before its entries were kept stands for one item: the one its line names. */
 const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }) }];
@@ -87,7 +82,7 @@ const latestOf = (flow: Pick<Flow, 'items' | 'requests' | 'order'>): string[] =>
 
 type ForYouRead = Pick<Flow, 'items' | 'requests' | 'order' | 'itemOrder'>;
 
-/** Every For you row by its key: each request, and each item on each task. */
+/** Every Needs you row by its key: each request, and each item on each task. */
 function rowsByKey(flow: ForYouRead): Map<string, ForYouRow> {
   const rows = new Map<string, ForYouRow>();
   for (const request of flow.requests ?? []) rows.set(request.id, { key: request.id, id: request.id, request });
@@ -95,9 +90,9 @@ function rowsByKey(flow: ForYouRead): Map<string, ForYouRow> {
   return rows;
 }
 
-/** For you's keys in the server's order, item by item (`itemOrder`: a task's second ask in its own place, after
+/** Needs you's keys in the server's order, item by item (`itemOrder`: a task's second ask in its own place, after
     whatever came between); a row the read does not place (a read kept without it) after them, in Tico's task order. */
-export function forYouKeys(flow: ForYouRead): string[] {
+function forYouKeys(flow: ForYouRead): string[] {
   const rows = rowsByKey(flow);
   const listed = (flow.itemOrder ?? []).filter((key) => rows.has(key));
   const seen = new Set(listed);
@@ -106,14 +101,10 @@ export function forYouKeys(flow: ForYouRead): string[] {
   return [...listed, ...latestOf(flow).flatMap((id) => byPlace.get(id) ?? [])];
 }
 
-/** The person may snooze this For you row for themselves (an ask, or a row the server says may be). A task's
-    row is snoozed item by item (`entry`: the one its swipe or button is on). */
-export const snoozableRow = (row: ForYouRow): boolean => (row.request ? snoozableOf(row.request) : row.entry.snoozable === true);
-
-/** For you's rows in `keys` (forYouKeys, or the order drawn, useForYouDrawn): a request is one row, a task one row,
+/** Needs you's rows in `keys` (forYouKeys): a request is one row, a task one row,
     at its first item's place, with each item that waits on the person there in `entries`, each answered and snoozed
     on its own (as the server lists one row per task, backend/views_needs.py group_tasks). `pipeline` keeps the tasks
-    on that one. Every For you count is this list's length, so a count never disagrees with the rows it stands for. */
+    on that one. Every Needs you count is this list's length, so a count never disagrees with the rows it stands for. */
 export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKeys(flow), pipeline?: string): ForYouRow[] {
   const rows = rowsByKey(flow);
   const out: ForYouRow[] = [];
@@ -137,44 +128,8 @@ export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKey
   return out;
 }
 
-/** Each item For you's rows stand for, one by one: a request, and each item on a task as a row of its own (`entry`).
-    The Agent bar lists each. */
-export const forYouItems = (rows: readonly ForYouRow[]): ForYouRow[] =>
-  rows.flatMap<ForYouRow>((row) => (row.task ? row.entries.map((entry) => ({ ...row, key: entry.id, entry, entries: [entry] })) : [row]));
-
-/** How many rows For you draws, on one pipeline when `pipeline` is named. */
-export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
-
-/** What waits on the person, counted as For you draws it (one row per item): from the list while something on screen
-    keeps it read (useFlowListLive: Tico's ask strip does on every page), with no count read of its own; else from the
-    list while it is current (read no earlier than the count and not marked for a read again, as where it is drawn), so
-    the two never differ; else the server's count of its items (`count=true`, read again at a snooze's end). A list
-    kept from a page left behind goes stale without being read again, and never stands over a newer count. The menu's
-    Tasks row, the company mark's Dot and the desktop's badge read it. */
-export function useForYouCount(enabled = true): number | undefined {
-  const live = useFlowListLive();
-  const server = useQuery({ ...flowCountQuery, enabled: enabled && !live });
-  const listed = useQuery({ ...flowQuery, enabled: false, select: (flow) => forYouCount(flow) });
-  const invalidated = useSyncExternalStore(hearFlowList, flowListInvalidated);
-  // a live list marked for a read again is being read: its rows stand until the answer, as where it is drawn
-  const current = listed.data !== undefined && (live || (!invalidated && listed.dataUpdatedAt >= server.dataUpdatedAt));
-  return current ? listed.data : server.data;
-}
-
-/** For you's keys in the order drawn: the server's, item by item (forYouKeys), with the rows down to the one the
-    person is on kept where they were, as Needs you's task order keeps them (useNeedsYouDrawn). The person is on a
-    place, a request or a task, and so on its last row drawn. */
-export function useForYouDrawn(flow: ForYouRead): string[] {
-  const held = useSyncExternalStore(hearPlaces, heldRow);
-  const [drawn, setDrawn] = useState<{ from: ForYouRead | null; held: string | null; order: string[]; latest: string[] }>({ from: null, held: null, order: [], latest: [] });
-  if (drawn.from === flow && drawn.held === held) return drawn.order;
-  const rows = rowsByKey(flow);
-  const heldKey = held ? (drawn.order.findLast((key) => rows.get(key)?.id === held) ?? null) : null;
-  const latest = drawn.from === flow ? drawn.latest : forYouKeys(flow);
-  const order = heldKey ? keepTop(drawn.order, latest, heldKey) : latest;
-  setDrawn({ from: flow, held, order, latest });
-  return order;
-}
+/** How many rows Needs you holds, on one pipeline when `pipeline` is named. */
+const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
 
 /** Needs you's rows (requests and tasks, by id) in the order drawn: Tico's, with the rows down to the one the person is
     on kept where they were (a sort that lands meanwhile moves only the rows below it). The same order wherever it is
@@ -236,7 +191,7 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
       const items = f.items.map((w) => {
         if (w.id !== task) return w;
         // the row stood for that approval: it shows the next one, else what else waits there; the answered item's own
-        // For you row goes with it
+        // Needs you row goes with it
         const base = w.ask?.requirement === wait ? (next ?? { ...w, ask: undefined, about: undefined }) : w;
         return { ...base, ...(w.entries && { entries: w.entries.filter((e) => e.wait !== wait) }) };
       });
@@ -259,7 +214,7 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
   return (cur) => {
     if (!isNeedsYouRead(cur)) return cur;
     if ('wakeAt' in (cur as object)) {
-      // the menu's count is one per item (useForYouCount): the list's own once it is read, so a count a live read
+      // the count is one per item: the list's own once it is read, so a count a live read
       // already brought down never falls twice; else one less, for the item answered. Its Dot (`taskIds`) leaves the
       // task with its last item.
       const c = cur as { count?: unknown; taskIds?: string[] };
@@ -288,7 +243,7 @@ export function leaveNeedsYou(task: string, wait: string | null = null): () => v
   return () => READS.forEach((key, i) => queryClient.getQueryData(key) === now[i] && queryClient.setQueryData(key, was[i]));
 }
 
-/** A row without a task (a request) gone from For you, the server having taken it (a snooze): out of the list now,
+/** A row without a task (a request) gone from Needs you, the server having taken it (a snooze): out of the list now,
     then Needs you's reads are read again (settleNeedsYou). */
 export function settleRequestGone(id: string): void {
   stop();

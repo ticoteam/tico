@@ -52,7 +52,7 @@ export function otherLines(v: Leaving, name: string): string[] {
     lines.push(`${count(v.reports.length, 'report moves', 'reports move')} to ${v.to?.name ?? 'the top of the chart'}: ${names}.`);
   }
   const waits = [v.tasks ? count(v.tasks, 'open task', 'open tasks') : '', v.asks ? count(v.asks, 'ask', 'asks') : ''].filter(Boolean);
-  if (waits.length) lines.push(`${waits.join(' and ')} ${v.tasks + v.asks === 1 ? 'waits' : 'wait'} on ${name}; they will show in your Needs you.`);
+  if (waits.length) lines.push(`${waits.join(' and ')} ${v.tasks + v.asks === 1 ? 'waits' : 'wait'} on ${name}; they will show in your Inbox.`);
   if (v.message_bot) lines.push(`${v.message_bot.name} stops reading ${v.message_bot.address || 'their mailbox'}.`);
   if (v.groups.length) lines.push(`${andList(v.groups.map((g) => g.name))} ${v.groups.length === 1 ? 'has' : 'have'} no lead after this.`);
   return lines;

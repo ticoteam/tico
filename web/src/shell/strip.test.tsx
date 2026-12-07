@@ -61,19 +61,10 @@ describe('Tico drawn in to its edge', () => {
     expect(place.hasAttribute('inert')).toBe(false);
   });
 
-  it('keeps what waits on you under its Dot, beside the Dot rather than inside it: a face opens its own thing, not Tico', () => {
-    const task = vi.fn();
-    render(<Frame {...slots} arrangement="page" turns={<button type="button" onClick={task}>Bulk edit stock</button>} />);
-    expect(screen.queryByRole('button', { name: 'Bulk edit stock' })).toBeNull(); // open, Tico's own head lists them
+  it('a press on the bar itself, off the Dot, opens Tico as its edge does', () => {
+    render(<Frame {...slots} arrangement="page" />);
     act(() => foldSheet('tico', true));
-    const dot = screen.getByRole('button', { name: 'Open Tico' });
-    const face = screen.getByRole('button', { name: 'Bulk edit stock' });
-    expect(dot.contains(face)).toBe(false);
-    expect(dot.compareDocumentPosition(face) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under the Dot
-    fireEvent.click(face);
-    expect(task).toHaveBeenCalledOnce();
-    expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy(); // Tico stays folded
-    // a press on the bar itself, off the Dot and the faces, opens Tico as its edge did
+    expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy();
     fireEvent.click(document.querySelector('.shell-bar-tico')!);
     expect(ticoWidth()).toBe('450');
   });

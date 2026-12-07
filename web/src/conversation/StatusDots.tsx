@@ -1,27 +1,26 @@
-import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useActor } from '@/data';
-import { flowQuery, needsYouIds } from '@/features/tasks/routing';
+import { flowQuery, needsYouIds, type Flow } from '@/features/tasks/routing';
 import { Fault } from '@/kit/Fault';
-import { Link } from '@/kit/Link';
 import { passing, useFollow, useReadFault } from '@/live';
 import { motionLevel } from '@/motion';
-import { doneTasksQuery, dotRoles, latestQuery, openTasksQuery, type DotTask } from './queries';
-import { stripTitleTags } from '@/lib/titleTags';
-import { ageOf, doneLines, fit, openOf, yourTurn } from './taskDots';
+import { HeadList, useStaleMs, type HeadRow } from './HeadList';
+import { headOrder, marksFor, moreText } from './headMarks';
+import { doneTasksQuery, dotRoles, openTasksQuery, type DotTask } from './queries';
+import { doneLines, openOf, yourTurn } from './taskDots';
 import type { ChatMessage } from './types';
 import './statusDots.css';
 
-/* An agent's tasks as dots in its chat's head, right after its name (Tico's: the tasks the person asked for that
-   someone else holds). One amber dot per open task that waits on the viewer, and nothing else: running, stale and
-   someone else's turn show only inside the task. Nothing waiting, no strip. Tapping them drops the list over the chat,
-   each row with its newest comment. One stream filter keeps it live: party=<who>. */
+/* An agent's tasks as marks in its chat's head, right after its name ("Tidy dots", headMarks.ts): an amber dot per
+   open task that waits on the viewer, first, then a hollow ring per other open task it has in progress, at most
+   HEAD_MARKS, then a quiet "+N" for the rest. Nothing open, no marks. Tapping them drops the list over the chat
+   (HeadList.tsx), where a row opens its task. One stream filter keeps it live: party=<who>. */
 
 /** The Assistant is a shared bot: its own tasks are everyone's, so it shows none. */
 const isAssistant = (who: string, template: string | undefined) => who === 'bot:assistant' || template === 'assistant';
 
-/** The open tasks `who` has, one row per task; null until every role's list is read. Tico's tracker reads a person's
-    (tico/AskStrip.tsx): the ones they asked for that someone else holds. */
+/** The open tasks `who` has, one row per task; null until every role's list is read. */
 export function useOpenTasks(who: string | null) {
   const reads = useQueries({ queries: (who ? dotRoles(who) : []).map((r) => openTasksQuery(r, who!)) });
   const rows = who && reads.every((r) => r.data) ? openOf(reads.map((r) => r.data!.tasks), who) : null;
@@ -66,19 +65,41 @@ export function StatusDots({ who }: { who: string }) {
   return <Dots key={who} who={who} />;
 }
 
+
+const words = (wait: number, work: number) =>
+  [wait && `${wait} ${wait === 1 ? 'task waits' : 'tasks wait'} on you`, work && `${work} in progress`].filter(Boolean).join(', ');
+
+/** A task as a row of the list: the viewer's turn, or the agent's work. A task with one ask the viewer may snooze
+    snoozes it (Needs you's own); every row has Done. */
+function rowOf(t: DotTask, kind: HeadRow['kind'], flow: Flow | undefined): HeadRow {
+  const entries = kind === 'wait' ? (flow?.items.find((i) => i.id === t.id)?.entries ?? []) : [];
+  const ask = entries.length === 1 && entries[0]!.snoozable ? entries[0]! : null;
+  return {
+    key: t.id,
+    kind,
+    line: t.title,
+    who: t.owner_id ?? null,
+    at: t.updated_at,
+    href: `/task/${t.number ?? encodeURIComponent(t.id)}`,
+    task: t.id,
+    ...(t.turn?.running && { running: true }),
+    ...(ask && { snooze: { id: ask.id, ...(ask.version && { version: ask.version }), gone: { task: t.id, wait: ask.wait } } }),
+  };
+}
+
 function Dots({ who }: { who: string }) {
   useFollow({ party: who });
   const { rows, reads } = useOpenTasks(who);
   // what waits on the viewer is what Needs you names: the board's Dot and the menu's count read the same list
-  const flow = useQuery({ ...flowQuery, select: needsYouIds });
-  // Nothing draws until the lists and Needs you are read: a dot that shows and goes a moment later says the wrong thing.
-  const needs = flow.data ? new Set(flow.data) : null;
+  const flow = useQuery(flowQuery);
+  // Nothing draws until the lists and Needs you are read: a mark that shows and goes a moment later says the wrong thing.
+  const needs = flow.data ? new Set(needsYouIds(flow.data)) : null;
   const ready = !!rows && !!needs;
   const failed = [...reads, flow].filter((r) => r.isError && r.data === undefined);
   const fault = useReadFault('Tasks', ready ? [] : failed, ready);
 
-  // The time the list's ages count from: now when drawn, then again when the page shows again (a hidden tab's timers
-  // sleep) and when the list opens.
+  // The time the list's ages (and stale work) count from: now when drawn, then again when the page shows again (a
+  // hidden tab's timers sleep) and when the list opens.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const seen = () => {
@@ -88,28 +109,32 @@ function Dots({ who }: { who: string }) {
     return () => document.removeEventListener('visibilitychange', seen);
   }, []);
 
-  // The head's free width: one line of dots, then two; null until measured.
+  // The head's free width, so the marks never run under its controls; null until measured.
   const box = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth || null));
     ro.observe(el);
-    setWidth(el.clientWidth);
+    setWidth(el.clientWidth || null);
     return () => ro.disconnect();
   }, [ready]);
 
-  const list = rows && needs ? yourTurn(rows, needs) : [];
+  // the viewer's turn first, then the agent's other open work (a snoozed task is out until its snooze ends)
+  const wait = rows && needs ? yourTurn(rows, needs) : [];
+  const work = rows && needs ? rows.filter((t) => !needs.has(t.id) && !t.snoozed) : [];
+  const stale = useStaleMs();
+  const list = headOrder([...wait.map((t) => rowOf(t, 'wait', flow.data)), ...work.map((t) => rowOf(t, 'work', flow.data))], now, stale);
   const [picked, setOpen] = useState(false);
   // the list is open only while it has rows: emptied while open, it shuts and stays shut when a task comes
   const open = picked && list.length > 0;
   if (picked && !list.length) setOpen(false);
   useEffect(() => {
     if (!open) return;
-    // tapping the chat (anywhere off the dots and the list) closes it, and so does Escape, which goes no further (a
-    // phone's card would tuck on it) and leaves focus on the dots
+    // tapping the chat (anywhere off the marks and the list) closes it, and so does Escape, which goes no further (a
+    // phone's card would tuck on it) and leaves focus on the marks
     const off = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !box.current?.contains(e.target)) setOpen(false);
     };
@@ -128,9 +153,10 @@ function Dots({ who }: { who: string }) {
     };
   }, [open]);
 
-  const layout = fit(list.length, width);
-  const shown = list.slice(0, layout.shown);
-  useFlyUp(box, ready, shown.map((t) => t.id).join(','));
+  // the button's padding hangs outside the slot (statusDots.css: its negative margin), so none of it counts
+  const marks = list.slice(0, marksFor(list.length, width, 0));
+  const more = list.length - marks.length;
+  useFlyUp(box, ready, marks.map((t) => t.key).join(','));
 
   if (fault)
     return (
@@ -148,6 +174,7 @@ function Dots({ who }: { who: string }) {
       </span>
     );
   if (!needs || !list.length) return <span className="sd-box" ref={box} />;
+  const made = new Map((rows ?? []).map((t) => [t.id, t.created_at]));
   return (
     <span className="sd-box" ref={box}>
       <button
@@ -155,26 +182,26 @@ function Dots({ who }: { who: string }) {
         type="button"
         className="sd"
         aria-expanded={open}
-        aria-label={`${list.length} ${list.length === 1 ? 'task waits' : 'tasks wait'} on you`}
+        aria-label={words(wait.length, work.length)}
         onClick={() => {
           if (!open) setNow(Date.now());
           setOpen(!open);
         }}
       >
-        <span className="sd-g" style={{ gridTemplateRows: `repeat(${layout.lines}, var(--sd-dot))` }}>
-          {shown.map((t) => (
-            <i key={t.id} data-id={t.id} data-made={t.created_at} className="sd-dot" />
+        <span className="sd-g">
+          {marks.map((r) => (
+            <i key={r.key} data-id={r.key} data-made={made.get(r.key)} className={r.kind === 'wait' ? 'sd-dot' : 'sd-ring'} />
           ))}
         </span>
-        {layout.more > 0 && <span className="sd-more">+{layout.more}</span>}
+        {more > 0 && <span className="sd-more">{moreText(more)}</span>}
       </button>
-      {open && <DotList rows={list} who={who} now={now} onOpen={() => setOpen(false)} />}
+      {open && <HeadList rows={list} now={now} onGo={() => setOpen(false)} />}
     </span>
   );
 }
 
 /**
- * A dot flies up from the chat's bottom edge when its task is new: its id first shows after the first draw and the
+ * A mark flies up from the chat's bottom edge when its task is new: its id first shows after the first draw and the
  * task was made after that draw (a reassignment, an unsnooze or a reconnect stays quiet). Not with motion off.
  */
 function useFlyUp(box: RefObject<HTMLSpanElement | null>, ready: boolean, ids: string) {
@@ -193,76 +220,7 @@ function useFlyUp(box: RefObject<HTMLSpanElement | null>, ready: boolean, ids: s
       const made = Date.parse(dot.dataset.made ?? '');
       if (drawn === null || !(made > drawn) || motionLevel() === 'off' || !sheet || typeof dot.animate !== 'function') continue;
       const rise = sheet.getBoundingClientRect().bottom - dot.getBoundingClientRect().top;
-      dot.animate([{ transform: `translateY(${rise}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 700, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      dot.animate([{ transform: `translateY(${rise}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 280, easing: 'cubic-bezier(.23,1,.32,1)' });
     }
   }, [box, ready, ids]);
-}
-
-function OwnerName({ id }: { id: string }) {
-  return <>{useActor(id)?.name ?? 'Someone'}</>;
-}
-
-/** The list over the chat: a row per task, its newest comment read only while the list is open. Every row waits on
-    the viewer, so none carries a dot. */
-function DotList({ rows, who, now, onOpen }: { rows: DotTask[]; who: string; now: number; onOpen: () => void }) {
-  const byId = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  // a shown row's change reads its line again
-  const latest = useQuery({
-    ...latestQuery(
-      byId.map((t) => t.id),
-      1,
-      byId.map((t) => t.updated_at).join(','),
-    ),
-    placeholderData: keepPreviousData,
-  });
-  const [picked, setPicked] = useState<string | null>(null);
-  return (
-    <ul className="sd-drop">
-      {rows.map((t) => {
-        const line = latest.data?.[t.id]?.[0]?.line;
-        const isPicked = picked === t.id;
-        return (
-          <li key={t.id} className={isPicked ? 'sd-row is-picked' : 'sd-row'}>
-            <button type="button" className="sd-row-main" aria-expanded={isPicked} onClick={() => setPicked(isPicked ? null : t.id)}>
-              <span className="sd-t1" title={t.title}>
-                {stripTitleTags(t.title)}
-              </span>
-              <span className="sd-age">{ageOf(t.updated_at, now)}</span>
-              <span className="sd-t2">
-                {t.owner_id !== who && (
-                  <span className="sd-owner">
-                    {t.owner_id ? <OwnerName id={t.owner_id} /> : 'No owner'}
-                    {line ? ' · ' : ''}
-                  </span>
-                )}
-                {line}
-              </span>
-            </button>
-            {isPicked && <Picked t={t} now={now} onOpen={onOpen} />}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-/** A tapped row: its last 3 comments, each with its author and age, and the way to the task (its modal, over the chat). */
-function Picked({ t, now, onOpen }: { t: DotTask; now: number; onOpen: () => void }) {
-  const lines = useQuery(latestQuery([t.id], 3, t.updated_at)).data?.[t.id] ?? [];
-  const n = t.number ?? null;
-  return (
-    <div className="sd-det">
-      {lines.map((l, i) => (
-        <p key={i} className="sd-h">
-          {l.line}
-          <span>
-            {l.by ? <OwnerName id={l.by} /> : 'Someone'} · {ageOf(l.at, now)}
-          </span>
-        </p>
-      ))}
-      <Link className="btn" href={`/task/${n ?? encodeURIComponent(t.id)}`} onClick={onOpen}>
-        {n != null ? `Open #${n}` : 'Open'}
-      </Link>
-    </div>
-  );
 }

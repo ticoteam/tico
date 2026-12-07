@@ -18,3 +18,19 @@
 .feed-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
 .feed-line{flex:1 1 auto;min-width:0}
 .feed-fix{flex:none;text-decoration:none}
+/* Tico's routine report: the line in ink, the rest after its ": " faint (quiet.ts). Its words wrap: none is cut */
+.did.is-report{align-items:flex-start;color:var(--ink-2)}
+.did.is-report>span:last-child{padding:var(--s-0) 0;white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.did.is-report .did-detail{margin-left:var(--s-2);color:var(--faint);white-space:normal}
+/* who and when over the first report of a run, as over a message: Tico's face, its name, the time faint */
+.report-who{display:flex;align-items:center;gap:var(--s-1h);margin:var(--s-3) 0 var(--s-0)}
+.report-who b{font-weight:var(--w-strong)}
+.report-who time{font-size:var(--t-xs);color:var(--faint)}
+.chat-body .vl-item:has(>.report-who)>.report-who+.did.is-report{margin-top:var(--s-0)}
+/* a past day of updates alone, folded: the chevron, the day, its count faint; it opens in place */
+.quiet-day{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;margin:0;padding:0;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
+.quiet-day:hover{color:var(--ink-2)}
+.quiet-day:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.quiet-day .feed-chev{color:var(--faint)}
+.quiet-day[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}
+.quiet-n{color:var(--faint)}

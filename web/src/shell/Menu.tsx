@@ -1,12 +1,12 @@
-import { Tabs } from '@base-ui/react/tabs';
 import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
-import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, use, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { FlowMark } from '@/kit/FlowMark';
 import { ContextMenu, Menu as Drop, MenuGroup, MenuItem, MenuRule } from '@/kit/Menu';
 import { usePref } from '@/prefs';
+import { isCompany, recentMates, TEAM_SEEN_PREF, TEAM_SORT_PREF, type TeamSort } from './desk/model';
 import { revealTeam } from './orgTree';
 import { usePhoneCards } from './phone';
 import { useSheet } from './Sheet';
@@ -14,12 +14,10 @@ import './Menu.css';
 
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes.
    Calendar holds Meetings, so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
-   the conversation area (plan/threads-team.html): two small tabs, Team | Threads, with Message and Call beside them.
-   Team is the org chart and your DMs; Threads every other conversation. No counts there: bold is new, and the Dot on
-   a row marks a conversation that asks you (never on a tab or a folded row). */
+   Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
+   No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
 export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
-export type MenuTalk = 'team' | 'threads';
 
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
@@ -40,8 +38,6 @@ export interface MenuMate {
   kind: 'person' | 'agent';
   to: string;
   live?: boolean;
-  /* their chat with you asks you something */
-  needs?: boolean;
 }
 export interface MenuTeam {
   id: string;
@@ -98,12 +94,8 @@ export interface MenuProps {
      and its fold, and the folded rail has no head. A phone's menu card keeps its pick. */
   titleBar?: boolean;
   onHelp?: () => void;
-  /* the Threads tab's list: every conversation but your DMs, newest first, Archived folded at its foot */
-  threads?: ReactNode;
   onMessage?: () => void;
   onCall?: () => void;
-  /* the Threads tab's ⋯: its one item, Automations (filters are automations, in Routines) */
-  onAutomations?: () => void;
 }
 
 const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
@@ -118,9 +110,9 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'company', label: 'Company', icon: 'company' },
   { id: 'library', label: 'Library', icon: 'library' },
 ];
-/* ≡'s order on a phone: the Inbox (the mark's too, but the mark needs Tico's chat), what Tico hands work to, then the
-   company's pages */
-const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'calendar', 'company', 'library', 'alignment', 'improve', 'rules', 'permissions', 'limits'];
+/* ≡'s order on a phone, as the desk's rail: the Inbox (the mark's too, but the mark needs Tico's chat), Tasks, then
+   Company, whose pages are its strip over each of them (desk/CompanyStrip.tsx) */
+const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'company'];
 export const KIDS: Partial<Record<MenuRowId, string[]>> = {
   company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
@@ -136,13 +128,24 @@ const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
    starting or ending redraws its face alone, never the tree. Without one, a mate's own `live`. */
 export const MateLive = createContext<(id: string) => boolean>(() => false);
 
+/** When the person last wrote with each teammate, by actor id: the root reads it from their DMs, only while `on` (Team's
+    Recent list shows, on the rail or in a phone's ≡). Called as a hook. */
+export const MateRecent = createContext<(on: boolean) => ReadonlyMap<string, number>>(() => NO_TIMES);
+const NO_TIMES: ReadonlyMap<string, number> = new Map();
+
 /* the row or link already says the name */
 function Face({ m, size }: { m: MenuMate; size: 16 | 22 }) {
   const useLive = useContext(MateLive);
   const live = useLive(m.id) || m.live;
   return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={live} />;
 }
-const Asks = () => <FlowMark label="Asks you" />;
+/* a busy teammate's face, ringed, or nothing: Team's row on a phone shows these before it is opened (read by each face,
+   so a turn starting or ending redraws that face alone) */
+function BusyFace({ m }: { m: MenuMate }) {
+  const useLive = useContext(MateLive);
+  const live = useLive(m.id) || m.live;
+  return live ? <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={22} live /> : null;
+}
 /* a folded row's hint: a person mark and how many are underneath */
 function Under({ n }: { n: number }) {
   return (
@@ -156,10 +159,6 @@ function Under({ n }: { n: number }) {
 function shownMates(nodes: readonly MenuNode[], open: (key: string) => boolean): MenuMate[] {
   return nodes.flatMap(n => [...(n.kind === 'mate' ? [n.mate] : []), ...(open(n.key) ? shownMates(n.kids, open) : [])]);
 }
-const TALK = [
-  { id: 'team', label: 'Team' },
-  { id: 'threads', label: 'Threads' },
-] as const;
 
 /* a control that opens a kit menu of the given rows, or the bare control when there are none */
 function dropIf(rows: ReactNode, trigger: ReactElement, side: 'top' | 'bottom' | 'right', align: 'start' | 'end') {
@@ -193,15 +192,9 @@ export function Menu(p: MenuProps) {
   useEffect(() => {
     if (keepSections) setSections({ [topOf(first)]: true });
   }, [keepSections, first, setSections]);
-  // Your last tab stays; the Threads page with no thread open says its list is here, so it shows that tab.
-  const [talk, setTalk] = usePref<MenuTalk>('menu.talk.v1', 'team');
-  const onThreads = path === '/threads' || path === '/threads/';
-  useEffect(() => {
-    if (onThreads) setTalk('threads');
-  }, [onThreads, setTalk]);
   const isOpen = (key: string) => rowsShown[key] === true;
   const flip = (key: string) => setRowsShown({ ...rowsShown, [key]: !isOpen(key) });
-  // `?team=`: once the tree is read, open down to the team, show the Team tab (on a phone, the menu card) and bring
+  // `?team=`: once the tree is read, open down to the team (on a phone, the menu card's Team section) and bring
   // its first row into view. A team named is opened once while the address names it; then its rows are the person's.
   const reveal = p.reveal ? revealTeam(p.org, p.reveal) : null;
   const revealing = reveal?.first ? p.reveal : undefined;
@@ -211,17 +204,28 @@ export function Menu(p: MenuProps) {
     if (!revealing || !reveal?.first || revealed.current === revealing) return;
     revealed.current = revealing;
     setRowsShown({ ...rowsShown, ...Object.fromEntries(reveal.open.map(k => [k, true])) });
-    setTalk('team');
     // on a phone the Team section of ≡ opens too, so the row is there to bring into view
     if (phone) setSections({ ...(sections ?? { [topOf(first)]: true }), 'talk:team': true });
     phone?.raise('menu');
     const row = reveal.first;
     requestAnimationFrame(() => document.querySelector(`[data-row="${CSS.escape(row)}"]`)?.scrollIntoView?.({ block: 'center' }));
-  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, setTalk, phone, sections, first, setSections]);
+  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, phone, sections, first, setSections]);
+  // Team on a phone, as on the rail: the org chart, or every teammate with the ones you were last with on top
+  const [sort, setSort] = usePref<TeamSort>(TEAM_SORT_PREF, 'org');
+  const [seen] = usePref<Record<string, number>>(TEAM_SEEN_PREF, {});
+  const useRecent = use(MateRecent);
+  const recentOn = !!phone && shownSections['talk:team'] === true && sort === 'recent';
+  const dms = useRecent(recentOn);
+  const recent = useMemo(() => (recentOn ? recentMates(p.org, dms, seen) : []), [recentOn, p.org, dms, seen]);
+  // every teammate once, in the chart's order: the busy ones' faces on a phone's closed Team row
+  const everyone = useMemo(() => (phone ? recentMates(p.org, NO_TIMES, {}) : []), [phone, p.org]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
   const kidsOf = (id: MenuRowId) =>
-    id === 'tasks'
+    // on a phone Company's pages are its strip, over each of them
+    phone && id === 'company'
+      ? []
+      : id === 'tasks'
       ? (p.pipelines ?? []).map(x => ({ key: x.id, label: x.name, to: x.to }))
       : (KIDS[id] ?? []).filter(k => can(`${id}/${slug(k)}`)).map(k => ({ key: k, label: k, to: `/${id}/${slug(k)}` }));
 
@@ -322,7 +326,6 @@ export function Menu(p: MenuProps) {
               {faces.map(m => (
                 <Link key={m.id} className="tree-row" to={to(m.to)} activeProps={ACTIVE} aria-label={m.name} title={m.name}>
                   <Face m={m} size={22} />
-                  {m.needs ? <Asks /> : null}
                 </Link>
               ))}
             </div>
@@ -340,7 +343,7 @@ export function Menu(p: MenuProps) {
 
   const right = (id: MenuRowId, hasKids: boolean, expanded: boolean) => {
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
-    if (id === 'inbox' && c.inbox) return <span className="nav-next">{c.inbox}</span>;
+    if (id === 'inbox' && c.inbox) return <span className="nav-n">{c.inbox}</span>;
     if (id === 'improve' && c.improve) return <span className="nav-pill">{c.improve}</span>;
     if (hasKids)
       return (
@@ -380,11 +383,13 @@ export function Menu(p: MenuProps) {
         const hasKids = kids.length > 0;
         const canToggle = hasKids && top === r.id && !!KIDS[r.id];
         const expanded = hasKids && shownSections[r.id] === true;
-        // shut, the section marks the page inside it, which changes nothing else
-        const here = path === `/${r.id}` || (!expanded && top === r.id);
+        // shut, the section marks the page inside it, which changes nothing else; on a phone Company marks each of its
+        // pages (Rules, Calendar, Library…)
+        const inside = !!phone && r.id === 'company' && path !== '/company' && isCompany(path);
+        const here = path === `/${r.id}` || (!expanded && top === r.id) || inside;
         const content = (
           <>
-            <Icon name={r.icon} />
+            <Icon name={r.icon} className={r.id === 'inbox' && c.inbox ? 'is-ask' : undefined} />
             <span className="nav-label">{r.label}</span>
             {right(r.id, hasKids, expanded)}
           </>
@@ -407,8 +412,8 @@ export function Menu(p: MenuProps) {
             <Link
               key={r.id}
               data-section={r.id}
-              className={here && at !== path ? 'nav-item is-active' : 'nav-item'}
-              aria-current={here && at !== path ? 'page' : undefined}
+              className={here && (at !== path || inside) ? 'nav-item is-active' : 'nav-item'}
+              aria-current={here && (at !== path || inside) ? 'page' : undefined}
               to={to(`/${r.id}`)}
               activeProps={ACTIVE}
               activeOptions={{ exact: expanded }}
@@ -434,21 +439,10 @@ export function Menu(p: MenuProps) {
   const items = itemsOf(rows);
   const tabs = (
     <div className="cat">
-      <Tabs.List className="cat-tabs" aria-label="Conversations" activateOnFocus>
-        {TALK.map(x => (
-          <Tabs.Tab key={x.id} value={x.id} className={talk === x.id ? 'is-on' : undefined}>
-            {x.label}
-          </Tabs.Tab>
-        ))}
-      </Tabs.List>
+      <b className="cat-title">Team</b>
       <span className="acts">
         <IconButton icon="message" label="Message" size="sm" quiet onClick={p.onMessage} />
         <IconButton icon="call" label="Call" size="sm" quiet onClick={p.onCall} />
-        {talk === 'threads' && p.onAutomations && can('company/routines') ? (
-          <Drop trigger={<IconButton icon="more" label="More" size="sm" quiet />} side="bottom" align="end">
-            <MenuItem label="Automations" icon="refresh" onSelect={p.onAutomations} />
-          </Drop>
-        ) : null}
       </span>
     </div>
   );
@@ -505,7 +499,6 @@ export function Menu(p: MenuProps) {
               <Face m={n.mate} size={22} />
               <span className="tree-name">{n.mate.name}</span>
               {n.label ? <span className="tree-label">{n.label}</span> : null}
-              {n.mate.needs ? <Asks /> : null}
             </Link>,
           )}
           {more}
@@ -533,33 +526,26 @@ export function Menu(p: MenuProps) {
       </div>
     );
   };
-  const team = (
-    <Tabs.Panel className="ca-list tree-org" value="team" tabIndex={-1}>
-      {p.org.map(row)}
-    </Tabs.Panel>
-  );
   const tree = (
-    <Tabs.Root className="ca" value={talk} onValueChange={value => setTalk(value as MenuTalk)}>
+    <section className="ca" aria-label="Team">
       {tabs}
-      {team}
-      <Tabs.Panel className="ca-panel" value="threads" tabIndex={-1}>
-        {p.threads}
-      </Tabs.Panel>
-    </Tabs.Root>
+      <div className="ca-list tree-org">{p.org.map(row)}</div>
+    </section>
   );
-  /* On the phone the menu is ≡'s sheet (tico-chat-first-t1.html, pass four): every page (Inbox, Tasks, Calendar, Company,
-     Library, Alignment, Improve, Rules, Automations, Permissions, Limits), then Team and
-     Threads, each opening in place as Company does (Team with Message and Call), then Help, and at the foot the pick:
-     the companies, this one's settings, you. Search and the page owner's chat sit over it (PhoneCards). */
+  /* On the phone the menu is ≡'s sheet, as the desk's rail: Inbox (with what waits in it), Tasks and Company (its pages
+     are its strip over each of them), then Team, opening in place with Org | Recent, Message and Call, then Help, and
+     at the foot the pick: the companies, this one's settings, you. Search and the page owner's chat sit over it
+     (PhoneCards). */
   if (phone) {
-    const talkOpen = (id: MenuTalk) => shownSections[`talk:${id}`] === true;
-    const talk = (id: MenuTalk, label: string, icon: IconName, body: ReactNode) => {
+    const talkOpen = (id: string) => shownSections[`talk:${id}`] === true;
+    const talk = (id: string, label: string, icon: IconName, body: ReactNode, shut?: ReactNode) => {
       const open = talkOpen(id);
       return (
         <>
           <button type="button" className="nav-item" aria-expanded={open} onClick={() => setSections({ ...shownSections, [`talk:${id}`]: !open })}>
             <Icon name={icon} />
             <span className="nav-label">{label}</span>
+            {open ? null : shut}
             <span className={`nav-chev${open ? ' is-open' : ''}`}>
               <Icon name="chevron" />
             </span>
@@ -568,18 +554,12 @@ export function Menu(p: MenuProps) {
         </>
       );
     };
-    const auto = can('company/routines') ? (
-      <Link key="automations" className="nav-item" to={to('/company/routines')} activeProps={ACTIVE}>
-        <Icon name="refresh" />
-        <span className="nav-label">Automations</span>
-      </Link>
-    ) : null;
     const order = PHONE_ROWS.map(id => rows.find(r => r.id === id)).filter(r => !!r);
     const foot = dropIf(pickRows, pickButton, 'top', 'start');
     return (
       <>
         <nav className="m-scroll" aria-label="Main">
-          {itemsOf(order, { rules: auto })}
+          {itemsOf(order)}
           <div className="nav-items">
             {talk(
               'team',
@@ -587,13 +567,36 @@ export function Menu(p: MenuProps) {
               'people',
               <>
                 <div className="m-acts">
+                  <div className="desk-tm-sort" role="group" aria-label="Order the team">
+                    {(['org', 'recent'] as const).map(s => (
+                      <button key={s} type="button" aria-pressed={sort === s} onClick={() => setSort(s)}>
+                        {s === 'org' ? 'Org' : 'Recent'}
+                      </button>
+                    ))}
+                  </div>
                   <IconButton icon="message" label="Message" size="sm" quiet onClick={p.onMessage} />
                   <IconButton icon="call" label="Call" size="sm" quiet onClick={p.onCall} />
                 </div>
-                <div className="tree-org">{p.org.map(row)}</div>
+                <div className="tree-org">
+                  {sort === 'org'
+                    ? p.org.map(row)
+                    : recent.map(m => (
+                        <div key={m.id} className="tree-line" data-row={m.id}>
+                          <Link className="tree-row" to={to(m.to)} activeProps={ACTIVE} title={m.name}>
+                            <Face m={m} size={22} />
+                            <span className="tree-name">{m.name}</span>
+                          </Link>
+                        </div>
+                      ))}
+                </div>
               </>,
+              // closed, the faces of who is busy now (a few at most, CSS)
+              <span className="m-busy" aria-hidden="true">
+                {everyone.map(m => (
+                  <BusyFace key={m.id} m={m} />
+                ))}
+              </span>,
             )}
-            {talk('threads', 'Threads', 'threads', p.threads)}
             <hr className="m-rule" />
             <button type="button" className="nav-item" onClick={p.onHelp}>
               <Icon name="help" />

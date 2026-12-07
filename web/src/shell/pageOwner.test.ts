@@ -26,7 +26,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.strategy.tsx': ['/company/strategy', 'strategy', 'page'],
   'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'strategy', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
-  // old Flow links: they only pass on, to the task and to Needs you
+  // old Flow links: they only pass on, to the task and to the Inbox
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
   'flow.index.tsx': ['/flow', 'flow', null],
   'improve.tsx': ['/improve', 'improve', 'tico'],
@@ -41,7 +41,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'library.index.tsx': ['/library', 'docs', 'page'],
   'library.skills.tsx': ['/library/skills', 'skills', 'page'],
   'library.tools.tsx': ['/library/tools', 'tools', 'page'],
-  'needs-you.tsx': ['/needs-you', 'needs-you', 'tico'],
+  'needs-you.tsx': ['/needs-you', 'inbox', 'tico'],
   'permissions.tsx': ['/permissions', 'settings', 'page'],
   'roadmap.tsx': ['/roadmap', 'roadmap', 'page'],
   'rules.tsx': ['/rules', 'rules', 'page'],
@@ -56,8 +56,10 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'tasks.$pipeline.$task.index.tsx': ['/tasks/eng/7', 'task', null],
   'tasks.$pipeline.edit.tsx': ['/tasks/eng/edit', 'tasks', 'page'],
   'tasks.$pipeline.index.tsx': ['/tasks/eng', 'tasks', 'page'],
+  'tasks.all.tsx': ['/tasks/all', 'tasks', 'page'],
   'tasks.index.tsx': ['/tasks', 'tasks', 'page'],
   'team.$who.tsx': ['/team/scout', 'teammate', null],
+  'team.index.tsx': ['/team', 'teammate', null],
   'threads.$thread.tsx': ['/threads/th1', 'thread', null],
   'threads.catch-up.tsx': ['/threads/catch-up', 'threads', 'tico'],
   'threads.index.tsx': ['/threads', 'threads', 'tico'],

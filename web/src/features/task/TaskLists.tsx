@@ -104,7 +104,7 @@ function OtherLists({ list }: { list: string | undefined }) {
   const to = useToList();
   return (
     <>
-      <MenuItem label="Needs you" on={!list} onSelect={() => to(null)} />
+      <MenuItem label="Inbox" on={!list} onSelect={() => to(null)} />
       <MenuSub label="Pipelines">
         {(pipes ?? []).map((x) => (
           <MenuItem key={x.id} label={x.name} on={x.id === list} onSelect={() => to(x.id)} />
@@ -330,11 +330,11 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
   const row = (it: FlowItem) => <Row key={it.id} to={taskTo(it.pipeline_id, numberOf(it))} n={numberOf(it)} on={isOpen(it, open)} title={it.about || it.title} who={it.owner_id} at={it.since} />;
   return (
     <>
-      <Head list={undefined} end={end} title={<span className="li-stage-name">Needs you</span>} />
+      <Head list={undefined} end={end} title={<span className="li-stage-name">Inbox</span>} />
       {/* its rows open with Needs you, though it stands in for another list */}
       <div className="nav-scroll li-body" data-list="">
         {items && !items.length ? <Empty title="Nothing waits on you" /> : null}
-        {hide ? <ReadFault what="Needs you" reads={[read]} /> : !items ? null : many ? (
+        {hide ? <ReadFault what="Inbox" reads={[read]} /> : !items ? null : many ? (
           <VirtualList ref={long} items={items} getKey={(it) => it.id} estimateSize={SIDE_ROW_H} measure scrollParent=".li-body" renderItem={row} />
         ) : (
           items.map(row)

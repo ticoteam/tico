@@ -8,10 +8,10 @@ import { useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
-import { columnsNow, GO_TO, isSubPage, moveIn } from './columns';
+import { columnsNow, GO_TO, isSubPage, moveIn, resultColumns, type Column } from './columns';
 import * as copy from './copy';
 import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
-import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
+import { bestFirst, gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, type Group } from './results';
 import './search.css';
 import { caught, clearSearchOpener, closeSearch, released, searchOpener, useSearchState } from './state';
 
@@ -103,7 +103,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   });
   // the row the pointer or the arrows are on; only one the arrows moved to is Enter's
   const [selected, setSelected] = useState<{ key: string; keys: boolean }>();
-  // the pill picked; none follows the results (Tasks first)
+  // the pill picked; none is All
   const [picked, setPicked] = useState<string>();
   // Enter pressed while the results for these words were still on their way: it acts once they are in
   const waiting = useRef<string>(undefined);
@@ -186,14 +186,18 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const loading = !ready || !actions || results.query !== q || results.from !== from || results.actions !== actions || !results.done;
   const ask = words && actions?.has('tico.ask') ? words : '';
 
-  // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the
-  // first pill that found something, unless one was picked. Nothing typed: Recent views and Recent, by their names.
+  // Words typed: All, then one pill a kind. All is the kinds that found something side by side on a computer
+  // (resultColumns), and every hit best first with its kind on a phone; a pill picked is that kind alone. Nothing
+  // typed: Recent views and Recent, by their names.
   const pills = words ? pillsOf(groups) : [];
-  const tasksHits = pills.find((p) => p.group === TASKS)?.hits.length ?? 0;
-  const auto = loading || tasksHits ? TASKS : (pills.find((p) => p.hits.length)?.group ?? TASKS);
-  const pill = pills.find((p) => p.group === picked) ?? pills.find((p) => p.group === auto);
-  const columned = !words && !!cols?.length;
-  const lists: { name: string; hits: SearchHit[] }[] = words ? (pill ? [{ name: pill.label, hits: pill.hits }] : []) : columned ? cols! : groups;
+  const pill = pills.find((p) => p.group === picked);
+  const best = words && !pill ? bestFirst(groups, q) : [];
+  const typed = words && under && !pill ? resultColumns(pills, groups) : [];
+  const shown: Column[] | null = words ? (typed.length > 1 ? typed : null) : cols?.length ? cols.map((g) => ({ ...g, parts: [g] })) : null;
+  const columned = !!shown;
+  const lists: { name: string; hits: SearchHit[] }[] = shown ?? (words ? [{ name: pill?.label ?? copy.all, hits: pill ? pill.hits : best.map((b) => b.hit) }] : groups);
+  // a row's kind, said on it in the one best-first list
+  const tags = pill || columned ? null : new Map(best.map((b) => [b.hit, b.tag]));
   // Enter and the arrows move over these alone: the foot's buttons are buttons of their own, so words typed into the
   // field never reach Tico, and never add a task from there, unless one is pressed
   const hits = lists.flatMap((g) => g.hits);
@@ -202,12 +206,13 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const count = hits.length;
   const starts = lists.map((_, g) => lists.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
   const shared = sharedTitles(hits, q);
-  const top = hits[0];
+  // the best answer to the words: the pill's first row, or the first of every hit best first
+  const top = pill ? pill.hits[0] : best[0]?.hit;
   // what Enter does with nothing picked by the arrows: open an exact match, else add a task with these words
-  const opens = !!top && isExact(top, q);
+  const opens = !!words && !!top && isExact(top, q);
   // the row lit: the one the pointer or the arrows are on, else the exact match Enter opens, else none
   const at = selected ? ids.indexOf(selected.key) : -1;
-  const on = at >= 0 ? at : opens ? 0 : -1;
+  const on = at >= 0 ? at : opens ? hits.indexOf(top!) : -1;
 
   const changeQuery = (value: string) => {
     setQ(value);
@@ -290,6 +295,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
 
   const row = (hit: SearchHit, i: number) => {
     const shown = shownTitle(hit, q);
+    const tag = tags?.get(hit);
     const cls = ['sr', i === on && 'is-on', hit.ended && `is-${hit.ended}`].filter(Boolean).join(' ');
     return (
       <div key={hit.key} className={cls} {...option(i)}>
@@ -300,7 +306,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
           {highlight(shown.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}
           {showsAside(hit, q, shared) && <span className="pal-aside"> {hit.aside}</span>}
         </span>
-        <em>{hit.meta ?? ''}</em>
+        <em>{tag ? [tag, hit.meta].filter(Boolean).join(' · ') : (hit.meta ?? '')}</em>
       </div>
     );
   };
@@ -327,7 +333,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
       ref={popup}
       className={['pal is-drop', under && 'is-under', under && grow && 'is-grow', columned && 'is-cols'].filter(Boolean).join(' ')}
       aria-label={copy.label}
-      style={drop.under && cards ? undefined : drop.style}
+      style={drop.under && cards ? undefined : ({ ...drop.style, ...(columned && { '--cols': lists.length }) } as CSSProperties)}
       initialFocus={field}
       finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
     >
@@ -353,24 +359,28 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
       </label>
       {words && (
         <div className="pal-pills" role="group" aria-label={copy.kinds}>
-          {pills.map((p) => (
-            <button
-              key={p.group}
-              type="button"
-              className="pal-pill"
-              aria-pressed={p === pill}
-              aria-label={p.hits.length ? `${p.label} ${p.hits.length}` : p.label}
-              // the cursor stays in the field, so a phone's keyboard stays up
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setPicked(p.group);
-                setSelected(undefined);
-              }}
-            >
-              {p.label}
-              {p.hits.length > 0 && <i>{p.hits.length}</i>}
-            </button>
-          ))}
+          {[undefined, ...pills].map((p) => {
+            const n = p?.hits.length ?? 0;
+            return (
+              <button
+                key={p?.group ?? copy.all}
+                type="button"
+                className="pal-pill"
+                aria-pressed={p === pill}
+                aria-label={n ? `${p!.label} ${n}` : (p?.label ?? copy.all)}
+                // the cursor stays in the field, so a phone's keyboard stays up
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  // the pill shown pressed again is All again
+                  setPicked(p && p !== pill ? p.group : undefined);
+                  setSelected(undefined);
+                }}
+              >
+                {p?.label ?? copy.all}
+                {n > 0 && <i>{n}</i>}
+              </button>
+            );
+          })}
         </div>
       )}
       <div className="pal-body">
@@ -378,25 +388,37 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
           className={columned ? 'pal-list is-cols' : 'pal-list'}
           id="pal-list"
           role="listbox"
-          aria-label={pill?.label ?? copy.label}
-          style={columned ? ({ '--cols': lists.length } as CSSProperties) : undefined}
+          aria-label={words ? (pill?.label ?? copy.all) : copy.label}
         >
-          {columned
-            ? lists.map((g, gi) => (
-                <div key={g.name} role="group" aria-label={g.name} className="pal-col">
-                  <div className="pal-group t-label">{g.name}</div>
-                  {g.hits.map((h, k) => (g.name === GO_TO ? goRow(h, (starts[gi] ?? 0) + k) : row(h, (starts[gi] ?? 0) + k)))}
-                </div>
-              ))
+          {shown
+            ? shown.map((c, ci) => {
+                let next = starts[ci] ?? 0;
+                return (
+                  <div key={c.name} className="pal-col">
+                    {c.parts.map((g) => {
+                      const from = next;
+                      next += g.hits.length;
+                      return (
+                        <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+                          <div className="pal-group t-label">{g.name}</div>
+                          {words ? rows(g.hits, from) : g.hits.map((h, k) => (g.name === GO_TO ? goRow(h, from + k) : row(h, from + k)))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })
             : words
-            ? rows(hits, 0)
+            ? pill
+              ? rows(hits, 0)
+              : hits.map((h, k) => row(h, k))
             : lists.map((g, gi) => (
                 <div key={g.name} role="group" aria-label={g.name} className="pal-set">
                   <div className="pal-group t-label">{g.name}</div>
                   {rows(g.hits, starts[gi] ?? 0)}
                 </div>
               ))}
-          {words && !count && loading && (
+          {words && !columned && loading && (!count || !pill) && (
             <div className="sr pal-wait" role="status" aria-label={copy.finding}>
               <Skeleton className="sk-av" />
               <Skeleton width={62} />

@@ -1,5 +1,5 @@
 /* The phone (tico-chat-first-t1.html, pass four): the page, three cards that can stand over it (Tico, the menu, an open
-   chat) and one bar at the bottom: Tico's mark (what waits in the Inbox on it), the message box, ≡.
+   chat) and one bar at the bottom: Tico's mark, the message box, ≡.
    - The mark brings Tico's card up with the sheet of its threads (tico/threads), where Inbox, Main and search are.
      With the Inbox open (`inbox`) it is the Inbox's tray, amber.
    - The box is the box of what is up: Tico's own (its card reaches down into the bar), an open chat's, the Inbox's
@@ -19,7 +19,6 @@ import { setOfflineSlot } from '@/kit/OfflineBar';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
-import { TICO_MARK } from '@/shell/layout';
 import './phone.css';
 
 /** A link that opens a task over the page (`?task=`, or a task's own address), not a page of its own. */
@@ -31,6 +30,14 @@ const opensTask = (a: HTMLAnchorElement): boolean => {
 export type PhoneCard = 'none' | 'tico' | 'menu' | 'chat';
 type Slot = Exclude<PhoneCard, 'none'>;
 
+export interface PhoneSplit {
+  face?: ReactNode;
+  name: string;
+  settings: boolean;
+  onDetails: () => void;
+  onSettings: () => void;
+}
+
 export interface PhoneCardsProps {
   /** The page that fills the screen above the bar. */
   page: ReactNode;
@@ -40,7 +47,8 @@ export interface PhoneCardsProps {
   menu: ReactNode;
   /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
-  /** What the bar shows: on Tico's mark, what waits in the Inbox (a count); the page owner's face, at the top of ≡. */
+  /** What the bar shows: with the Inbox open, what waits in it (a count) on its tray; the page owner's face, at the top
+      of ≡. Tico's own mark never carries the count. */
   faces?: { count?: ReactNode; chat?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
@@ -62,6 +70,8 @@ export interface PhoneCardsProps {
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
   front?: string;
+  /** Teammate view on a phone: single top bar with name + Chat / Details / Settings icon buttons. */
+  split?: PhoneSplit;
 }
 
 export interface PhoneCardsControls {
@@ -71,6 +81,9 @@ export interface PhoneCardsControls {
   /** A face under Tico's thread title: the chat it opens lies on Tico's card as a sheet. */
   overTico: () => void;
 }
+
+/** Tico's mark on the bar (the desktop's is TICO_MARK, 22). */
+const PHONE_MARK = 20;
 
 const Ctx = createContext<PhoneCardsControls | null>(null);
 /** Inside the phone cards: which card is up, and a way to raise or tuck one (a close button, Tico dropping its card
@@ -113,7 +126,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -138,6 +151,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
   const [wasFront, setWasFront] = useState(front);
+  const [stayPage, setStayPage] = useState(false);
   if (seen !== second) {
     setSeen(second);
     if (comesUp()) {
@@ -149,9 +163,10 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       setUnder(null);
     }
   } else if ((wasTucked !== tucked || wasKey !== chatKey) && second) {
-    // a page's own chat follows its page both ways: one that stops waiting behind its icon comes up (its fold is open,
-    // an ask opened it on a narrow computer, the address names it), and one that waits again goes down
-    if (comesUp()) {
+    // a page's own chat follows its page both ways, unless the Details toggle just cleared ?tab=settings on this teammate
+    if (stayPage) {
+      setStayPage(false);
+    } else if (comesUp()) {
       setCard('chat');
       // a face's chat taking the place of the one in its sheet stays a sheet over Tico
       setUnder(card === 'chat' && under === 'tico' ? 'tico' : null);
@@ -360,10 +375,70 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   };
 
   const ownChat = !!chat && chatKey !== undefined;
+  const showSplit = !!split && !!chat;
+  const onChat = card === 'chat' || under === 'chat';
+  const onSettings = !onChat && !!split?.settings;
+  const onDetails = !onChat && !split?.settings;
   return (
     <Ctx value={{ card, raise, tuck, overTico }}>
       <DockSlot value={dock}>
-        <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} onKeyDown={onKeyDown}>
+        <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} data-split={showSplit ? '' : undefined} onKeyDown={onKeyDown}>
+          {showSplit && split && (
+            <header className="ph-split" inert={card === 'tico' || card === 'menu' || undefined}>
+              <div className="ph-split-who">
+                {split.face}
+                <b className="ph-split-name">{split.name}</b>
+              </div>
+              <div className="ph-split-seg" role="tablist" aria-label="Teammate view">
+                <button
+                  type="button"
+                  role="tab"
+                  className={onChat ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Chat"
+                  title="Chat"
+                  aria-selected={onChat}
+                  onClick={() => {
+                    setStayPage(false);
+                    raise('chat');
+                  }}
+                >
+                  <Icon name="message" />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={onDetails ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Details"
+                  title="Details"
+                  aria-selected={onDetails}
+                  onClick={() => {
+                    if (split.settings) {
+                      setStayPage(true);
+                      split.onDetails();
+                    }
+                    tuck();
+                  }}
+                >
+                  <Icon name="panel" />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={onSettings ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Settings"
+                  title="Settings"
+                  aria-selected={onSettings}
+                  onClick={() => {
+                    setStayPage(false);
+                    if (!split.settings) split.onSettings();
+                    tuck();
+                  }}
+                >
+                  <Icon name="gear" />
+                </button>
+              </div>
+            </header>
+          )}
           <div className="pg" inert={card !== 'none'}>
             {page}
           </div>
@@ -432,8 +507,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
               </Tab>
             ) : (
               <Tab name="tico" label="Tico" on={card === 'tico' && threadsUp} onClick={toThreads}>
-                <Dot size={TICO_MARK} />
-                {faces.count ? <span className="tab-n">{faces.count}</span> : null}
+                {/* a little smaller than the desktop's mark, and no count on it: the Inbox has its own */}
+                <Dot size={PHONE_MARK} />
               </Tab>
             )}
             {/* Tico's box while what is up has none of its own: a tap brings Tico up, typing */}

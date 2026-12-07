@@ -1,0 +1,6 @@
+/* Who may read a chat: a lock right after its name in the head (VisibilityChip), the words in its tip. */
+.head-who:has(>.vis-lock){flex-direction:row;align-items:center;gap:var(--s-1h)}
+.vis-lock{flex:none;display:inline-grid;place-items:center;width:18px;height:18px;border-radius:var(--r-chip);color:var(--faint)}
+.vis-lock>.ico{width:14px;height:14px}
+.vis-lock:hover{color:var(--muted)}
+.vis-lock:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}

@@ -17,10 +17,11 @@ import { usePageName } from '@/tico/pageName';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
-import { BlockerLine, DoneRunLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
+import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
-import { dayKey, dayLabel } from './dates';
+import { clock, dayKey, dayLabel } from './dates';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
+import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
@@ -30,7 +31,7 @@ import { SessionLine, type Session } from './Session';
 import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
-import { StreamLineRow, YourTurn } from './Stream';
+import { StreamLineRow } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
 import { dotFor, useDot } from './TicoDot';
@@ -144,9 +145,11 @@ type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
   | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; at?: string; task?: boolean }
   | DoneRun<Item>
+  | Report
+  | QuietDay
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
-  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk }
+  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; prev?: string; ask?: StreamAsk }
   | Answering
   | { k: 'reply'; key: string; m: ChatMessage }
   | { k: 'line'; key: string; line: StreamLine }
@@ -231,8 +234,11 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     while (left.length && left[0]!.at <= before) out.push(left.shift()!.item);
   };
   let day = '';
+  // a day met again (rows out of time order: the list reads by sequence) gets a key of its own, as every row must
+  const met = new Map<string, number>();
   let newShown = false;
   let last: ChatMessage | null = null;
+  let prevMsg: string | undefined;
   const ordered = nested ? nest(rows) : rows.map((m) => ({ m, under: undefined }));
   // the "New" line, once: before the first message past the read mark as the list reads, a reply under an older
   // comment included
@@ -248,7 +254,8 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
           newShown = true;
           out.push({ k: 'day', key: 'new', label: 'New', isNew: true });
         }
-        out.push({ k: 'msg', key: m.id, m, cont: false, under });
+        out.push({ k: 'msg', key: m.id, m, cont: false, under, prev: prevMsg });
+        prevMsg = m.id;
       }
       last = null;
       continue;
@@ -261,7 +268,9 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     const d = dayKey(m.created_at);
     if (d && d !== day) {
       day = d;
-      out.push({ k: 'day', key: `day:${d}`, label: dayLabel(m.created_at), isNew: false });
+      const n = (met.get(d) ?? 0) + 1;
+      met.set(d, n);
+      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at), isNew: false });
       last = null;
     }
     if (isNew(m)) {
@@ -278,9 +287,10 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
     const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
     const ask = attached.get(m.id);
-    out.push({ k: 'msg', key: m.id, m, cont, ...(ask && { ask }) });
+    out.push({ k: 'msg', key: m.id, m, cont, prev: prevMsg, ...(ask && { ask }) });
     if (ask?.node) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
     last = m;
+    prevMsg = m.id;
   }
   flush(Infinity);
   out.push(...answering);
@@ -332,8 +342,9 @@ installConversationLive();
     cannot load, so that control stays. */
 export function SideHead({ actor, name, session, status, visibility, tainted }: { actor?: string; name: string; session?: Session; status?: ReactNode; visibility?: string; tainted?: boolean }) {
   const { data: me } = useQuery(meQuery);
-  const mateHref = teammateHref(actor, useActor(actor));
-  const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id), name }} size={28} />;
+  const mate = useActor(actor);
+  const mateHref = teammateHref(actor, mate);
+  const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id, undefined, mate?.hue), name }} size={28} />;
   const sub = session ? (
     <SessionLine session={session} />
   ) : visibility ? (
@@ -444,10 +455,44 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     ...feedIn(feed, own, !!timeline.hasNextPage),
   ].sort((a, b) => a.at - b.at);
   const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
-  const items: Item[] = foldDone ? foldDoneRuns(listed) : listed;
   // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
-  // and the oldest leaves the lists (its first row, and so its own key, changes)
+  // and the oldest leaves the lists (its first row, and so its own key, changes); and Tico's quiet days, by their own
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  // Tico's own chat: its routine lines as quiet rows, and a past day of only those folded (quiet.ts); a link opens its day
+  const reported = !foldDone && variant === 'tico' ? reportsQuiet(listed, myId) : null;
+  // a day the linked row opened stays open only until it is shut by hand
+  const [shutDays, setShutDays] = useState<ReadonlySet<string>>(() => new Set());
+  const items: Item[] = foldDone
+    ? foldDoneRuns(listed)
+    : reported
+      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus) ?? '') ? focus : null)
+      : listed;
+  // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
+  const openDayOf = useEffectEvent((row: string) => {
+    const day = reported && quietDayOf(reported, row);
+    if (!day || openRows.has(day)) return false;
+    setOpenRows((was) => new Set(was).add(day));
+    return true;
+  });
+  const toggleDay = (key: string, open: boolean) => {
+    setOpenRows((was) => {
+      const next = new Set(was);
+      if (open) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    setShutDays((was) => {
+      if (open === was.has(key)) return was;
+      const next = new Set(was);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+    if (open) return;
+    // as a run opens (below): the chat stops following its end, and the day comes into view
+    scroller.current?.unpin();
+    requestAnimationFrame(() => scroller.current?.reveal(key));
+  };
   const runOpen = (run: DoneRun<Item>) => run.rows.some((r) => openRows.has(r.key));
   const toggleRun = (run: DoneRun<Item>) => {
     const open = runOpen(run);
@@ -628,19 +673,25 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       const g = go();
       const active = () => live && g === nav.current;
       void (async () => {
+        // the row, brought into view; one inside a folded day of Tico's chat opens its day first
+        const reach = async () => {
+          if (openDayOf(message)) await frame();
+          return active() && !!scroller.current?.scrollToKey(message);
+        };
         for (let n = 0; n <= JUMP_PAGES; n++) {
           if (!active()) return;
-          if (scroller.current?.scrollToKey(message)) return setLit(message);
+          if (await reach()) return setLit(message);
+          if (!active()) return;
           if (n === JUMP_PAGES) break;
           const r = await fetchNextPage();
           if (!active() || faultHides(r)) return;
           await frame();
           if (!active()) return;
-          if (!r.hasNextPage && !scroller.current?.scrollToKey(message)) break;
+          if (!r.hasNextPage && !(await reach())) break;
         }
         if (!active()) return;
-        if (scroller.current?.scrollToKey(message)) setLit(message);
-        else toast({ text: 'That message is not in this chat', kind: 'failed' });
+        if (await reach()) setLit(message);
+        else if (active()) toast({ text: 'That message is not in this chat', kind: 'failed' });
       })();
     });
     return () => {
@@ -721,22 +772,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   });
   useEffect(() => land(), [drawn, focusKey, items.length]);
 
-  /* ---- Your turn and its count over the box while an open ask is out of view (N: every open ask on it) */
-  const askKeys = (asks ?? []).map(askItem);
-  const askSig = askKeys.join(' ');
-  const [away, setAway] = useState(false);
-  const lookForAsks = () => {
-    const out = askKeys.some((k) => !scroller.current?.inView(k));
-    if (out !== away) setAway(out);
-  };
-  const lookNow = useEffectEvent(lookForAsks);
-  useEffect(() => lookNow(), [askSig, items.length]);
-  const toAsk = () => {
-    go();
-    const key = askKeys.findLast((k) => !scroller.current?.inView(k)) ?? askKeys.at(-1);
-    if (key && scroller.current?.scrollToKey(key)) setLit(key);
-  };
-
   /* ---- the Dot, for Tico's own chat only */
   useDot(!hide && variant === 'tico' ? dotFor(rows, answering) : null);
 
@@ -812,7 +847,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
         onScroll={() => {
           readAtEnd();
           followPlace();
-          if (askKeys.length) lookForAsks();
         }}
         onReachStart={() => {
           if (timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
@@ -825,6 +859,19 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </div>
             );
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
+          if (it.k === 'report') {
+            // the first of a run says who and when, as a message's own line does
+            const who = whoOf(it.m, variant, myId);
+            const lead = it.lead ? (
+              <div className="report-who">
+                <Face who={who} size={16} decorative />
+                <b>{who.name}</b>
+                {it.m.created_at && <time dateTime={it.m.created_at}>{clock(it.m.created_at)}</time>}
+              </div>
+            ) : undefined;
+            return <ReportLine id={it.m.id} text={it.text} detail={it.detail} who={lead} />;
+          }
+          if (it.k === 'quiet-day') return <QuietDayLine day={it.label} n={it.n} open={it.open} onToggle={() => toggleDay(it.key, it.open)} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'done-run')
             return (
@@ -871,8 +918,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
-              // a reply under the comment it answers needs no quote of it
-              quote={it.under && it.m.in_reply_to === it.under ? null : quoteOf(it.m, byId)}
+              // Assistant threads never draw automatic reply quotes; a reply nested under its parent or an automatic
+              // bot reply to the message immediately above needs no quote either (explicit human replies and replies
+              // to older messages still quote what they answer)
+              quote={
+                variant === 'tico' ||
+                (it.under && it.m.in_reply_to === it.under) ||
+                (!!it.m.sender_id?.startsWith('bot:') && !!it.prev && (it.m.in_reply_to === it.prev || it.m.reply_to?.id === it.prev))
+                  ? null
+                  : quoteOf(it.m, byId)
+              }
               onQuote={toQuoted}
             />
           );
@@ -902,7 +957,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           </i>
         )}
       </div>
-      {!hide && away && askKeys.length > 0 && <YourTurn n={askKeys.length} onGo={toAsk} />}
       {foot}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
       {myId && canPost && empty && (

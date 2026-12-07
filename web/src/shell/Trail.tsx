@@ -68,10 +68,6 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       if (b === 'edit') add('Edit', at('tasks', a!, 'edit'));
       break;
     case 'needs-you':
-      // Needs you is the top of Tasks; its views (All, Snoozed, Done) are under it, by their own name
-      add('Tasks', '/tasks');
-      add('Needs you', '/tasks');
-      break;
     case 'inbox':
       add('Inbox', '/inbox');
       break;

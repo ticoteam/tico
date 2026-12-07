@@ -7,7 +7,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
-const forYouTasks = (page: Page) => page.locator('.tasks-home .ny-list a.row.task');
 const taskLink = (number: number) => `/task/${number}`;
 
 /** A call to the test server as Dana (her bearer): the API, or the test routes under /_e2e. */
@@ -76,49 +75,37 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   clean(page);
 });
 
-test('For you: open the first case over Tasks and approve it; the next case opens, and after the last the task closes', async ({ browser, hub }) => {
+/** The Inbox's card on top, the email case it shows by its subject; Approve is in the sheet's row of actions under it. */
+const inboxCard = (page: Page) => page.locator('.ibx-deck .ibx-card');
+const inboxActs = (page: Page) => page.locator('.ibx-deck .ibx-act');
+const okAt = async (hub: Seeded, approval: string) => (await sql(hub, `SELECT ok_at FROM ok_grants WHERE requirement_id='${approval}'`))[0]?.ok_at ?? null;
+
+test('Inbox: approve the email case on its card; the next card shows, and after the last nothing waits', async ({ browser, hub }) => {
   const { mail } = hub.facts;
-  const page = await open(browser, hub, '/tasks');
-  const rows = forYouTasks(page);
-  await expect(rows).toHaveCount(2);
-  const top = await rows.first().getAttribute('href');
-  const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
-  await rows.first().click();
-  const over = modal(page);
-  const email = preview(page);
-  expect(new URL(page.url()).pathname).toBe('/tasks');
-  const list = over.locator('nav[aria-label="List"]');
-  await expect(list.locator('.li-head')).toContainText('Needs you');
-  await expect(list.locator('a.li')).toHaveCount(2);
-  await expect(comments(over)).toBeVisible();
-  await expect(over.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
-  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
-  await expect(email.locator('.ap-subj')).toHaveText(first!.subject);
-  await expect(email.locator('.ap-mail')).toBeVisible();
-  const approve = approveEmail(email);
+  const page = await open(browser, hub, '/inbox?lane=tasks');
+  const card = inboxCard(page);
+  const subject = card.locator('.ap-subj');
+  await expect(subject).toHaveText(/\S/);
+  const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
+  // the email Approve sends is on the card, and the task a quiet link away
+  await expect(card.getByRole('region', { name: 'Email body' })).toBeVisible();
+  await expect(card.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', taskLink(first!.number));
+  await page.screenshot({ path: test.info().outputPath('inbox-approval-1440.png') });
+  const approve = approveEmail(inboxActs(page));
   await expect(approve).toBeEnabled();
-  const opened = page.url();
   await approve.click();
-  // nothing else on it waits on Dana: the next case of Needs you opens in place, its row left the list
-  await expect(email).toHaveCount(0);
-  await expect.poll(() => searchOf(page).task).toBe(String(second!.number));
-  expect(page.url()).not.toBe(opened);
-  await expect(list.locator('a.li')).toHaveCount(1);
+  // taken: the next case's card shows in its place, on the same page
+  await expect(subject).toHaveText(second!.subject);
+  expect(new URL(page.url()).pathname).toBe('/inbox');
   // The OK is Dana's own, bound to the copy she was shown; the other still waits
-  const okAt = async (approval: string) => (await sql(hub, `SELECT ok_at FROM ok_grants WHERE requirement_id='${approval}'`))[0]?.ok_at ?? null;
-  await expect.poll(() => okAt(first!.approval)).not.toBeNull();
-  expect(await okAt(second!.approval)).toBeNull();
-  // the last case: approved, the list is done and the task closes, back on Tasks as it was
-  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
-  await expect(email.locator('.ap-subj')).toHaveText(second!.subject);
+  await expect.poll(() => okAt(hub, first!.approval)).not.toBeNull();
+  expect(await okAt(hub, second!.approval)).toBeNull();
   await expect(approve).toBeEnabled();
   await approve.click();
-  await expect(over).toHaveCount(0);
-  await expect(page).toHaveURL(`${hub.url}/tasks`);
+  await expect(page.getByText('Nothing waiting on you')).toBeVisible();
   // the send's toast stays, with its Undo
   await expect(page.getByRole('button', { name: 'Undo' }).first()).toBeVisible();
-  await expect.poll(() => okAt(second!.approval)).not.toBeNull();
-  await expect(rows).toHaveCount(0);
+  await expect.poll(() => okAt(hub, second!.approval)).not.toBeNull();
   // and the server's sender takes them from the queue: each reaches the (fake) mail provider once
   expect(await call(hub, '/_e2e/drain', 'POST')).toEqual({ sent: 2 });
   const sent = await call<{ mime: string }[]>(hub, '/_e2e/sent');
@@ -126,29 +113,22 @@ test('For you: open the first case over Tasks and approve it; the next case open
   clean(page);
 });
 
-test('For you: Undo on the sent case, with the next one open over Tasks, takes the OK back', async ({ browser, hub }) => {
+test('Inbox: Undo on the sent case, with the next card showing, takes the OK back', async ({ browser, hub }) => {
   const { mail } = hub.facts;
-  const page = await open(browser, hub, '/tasks');
-  const rows = forYouTasks(page);
-  await expect(rows).toHaveCount(2);
-  const top = await rows.first().getAttribute('href');
-  const [first, second] = top === taskLink(mail.next.number) ? [mail.next, mail] : [mail, mail.next];
-  await rows.first().click();
-  const over = modal(page);
-  const email = preview(page);
-  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
-  await expect(email.locator('.ap-subj')).toHaveText(first!.subject);
-  await approveEmail(email).click();
-  await expect(email).toHaveCount(0);
-  await expect.poll(() => searchOf(page).task).toBe(String(second!.number));
+  const page = await open(browser, hub, '/inbox?lane=tasks');
+  const card = inboxCard(page);
+  const subject = card.locator('.ap-subj');
+  await expect(subject).toHaveText(/\S/);
+  const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
+  await expect(approveEmail(inboxActs(page))).toBeEnabled();
+  await approveEmail(inboxActs(page)).click();
+  await expect(subject).toHaveText(second!.subject);
   const grant = async () => (await sql<{ ok_at: string | null; revoked_at: string | null }>(hub, `SELECT ok_at, revoked_at FROM ok_grants WHERE requirement_id='${first!.approval}'`))[0];
   await expect.poll(async () => (await grant())?.ok_at ?? null).not.toBeNull();
-  // the send's toast is in the task's layer, its Undo in reach while the next case is open
-  await over.getByRole('button', { name: 'Undo' }).click();
+  // the send's toast keeps its Undo in reach while the next card shows
+  await page.getByRole('button', { name: 'Undo' }).first().click();
   // the OK taken back is revoked for good (answers.undo)
   await expect.poll(async () => (await grant())?.revoked_at ?? null).not.toBeNull();
-  await comments(over).getByRole('button', { name: 'Review ›', exact: true }).click();
-  await expect(email.locator('.ap-subj')).toHaveText(second!.subject);
   clean(page);
 });
 
@@ -216,16 +196,16 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   clean(page);
 });
 
-test("a task's link from outside opens it over Tasks with Needs you as its list; a file opens one layer up and Esc closes it first", async ({ browser, hub }) => {
+test("a task's link from outside opens it over Tasks' list with the Inbox as its list; a file opens one layer up and Esc closes it first", async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, `/task/${draft!.number}`);
-  await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${draft!.number}$`));
+  await expect(page).toHaveURL(new RegExp(`/tasks/[^/?]+\\?task=${draft!.number}$`));
   const over = modal(page, draft!.title);
-  await expect(over.locator('nav[aria-label="List"] .li-head')).toContainText('Needs you');
+  await expect(over.locator('nav[aria-label="List"] .li-head')).toContainText('Inbox');
   // Back from a link opened cold goes nowhere in the app: Close takes the task away and leaves Tasks
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(over).toHaveCount(0);
-  await expect(page).toHaveURL(`${hub.url}/tasks`);
+  await expect(page).toHaveURL(new RegExp(`^${hub.url}/tasks/[^/?]+$`));
 
   // a file on the task, opened from its link: the task, and the file a layer over it
   const form = new FormData();
@@ -627,8 +607,7 @@ test("a read that failed says why in the page's one line; a restart has no Try a
 test('phone: a case shows its page while it loads; Review in Comments opens the email with its Approve button', async ({ browser, hub }) => {
   const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);
-  const row = forYouTasks(page).and(page.locator(`[href="${taskLink(number)}"]`));
-  const href = (await row.getAttribute('href'))!;
+  const href = taskLink(number);
   // the task's reads held until it is seen loading: its page's column shows, never a blank sheet
   let release = () => {};
   const held = new Promise<void>((go) => (release = go));
@@ -726,11 +705,11 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
   clean(page);
 });
 
-test('startup: parked Tico defers chat reads, Learned shows what waits, and the board answers 304 to its own tag', async ({ browser, hub }) => {
+test('startup: parked Tico defers chat reads, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   const dock = page.getByRole('navigation', { name: 'Threads', exact: true });
   const tico = page.getByRole('complementary', { name: 'Tico', exact: true });
-  await expect(forYouTasks(page)).toHaveCount(2);
+  await expect(page.locator('.pk-head h1')).toBeVisible();
 
   const reads: URL[] = [];
   const settings = `${hub.url}/settings/general`;
@@ -743,11 +722,10 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   });
   const at = (path: string) => reads.filter((u) => u.pathname === path);
   await page.reload();
-  await expect(forYouTasks(page)).toHaveCount(2);
+  await expect(page.locator('.pk-head h1')).toBeVisible();
   await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
   await expect(tico).toBeHidden();
-  // wide: Tasks in Tico's place, Tico's card kept but hidden, the dock's Main marked parked
-  await expect(page.locator('.desk')).toHaveAttribute('data-center', 'wide');
+  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Main marked parked
   await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
   await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
@@ -761,12 +739,9 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   const learned = `${hub.url}/learned`;
   await page.goto(learned);
   await expect(page.locator('.pk-head h1')).toHaveText('Learned');
-  const waits = tico.getByRole('button', { name: '2 things wait on you' });
-  await waits.click();
+  // every page has the whole stage: Tico stays parked on Learned too
+  await expect(tico).toBeHidden();
   const { mail } = hub.facts;
-  for (const pending of [mail, mail.next]) {
-    await expect(tico.locator(`a[href="${taskLink(pending.number)}"]`)).toBeVisible();
-  }
 
   // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
   // so a read the stream asks for again costs nothing while the list is unchanged.
@@ -785,7 +760,7 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   expect(again, `GET ${new URL(list.url()).search} with its own tag`).toBe(304);
   await expect(page.getByText(hub.facts.board.tasks[0]!.title)).toBeVisible();
 
-  // Settings parks Tico and has no Needs you list of its own.
+  // Settings has no Needs you list of its own.
   for (const pending of [mail, mail.next]) {
     await post(hub, `email/sends/${pending.send}/cancel`, {});
   }

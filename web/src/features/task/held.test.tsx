@@ -9,7 +9,9 @@ import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { forgetPlaces, notePlace, openOf, openTasksOver } from '@/lib';
 import { pressRow } from '@/test/pressRow';
-import { holdName } from './Held';
+import { AnswerDone } from './AskCard';
+import { HeldBox, holdName } from './Held';
+import { taskHoldsQuery } from './holds';
 import type { Hold } from './holds';
 import type { TaskData } from './queries';
 import { TaskChat, TaskPage } from './TaskPage';
@@ -223,6 +225,24 @@ describe('a held message on its review task', () => {
     const next = await loaded();
     fireEvent.click(within(next).getByRole('button', { name: 'Send anyway' }));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/rule-holds/h2/send', body: { nonce: 'n-2' } }));
+  });
+
+  it('decided on an Inbox card with another hold of the rule waiting, the card is told it was taken', async () => {
+    const second = summary({ id: 'h2', operation: 'mail', to: ['dana@example.test'] });
+    holds = [summary(), second];
+    queryClient.setQueryData(taskHoldsQuery('t1').queryKey, holds);
+    reply = (url, method) => (method === 'POST' && url.endsWith('/rule-holds/h1/keep') ? { body: opened({ state: 'kept' }) } : null);
+    const done = vi.fn();
+    show(
+      <AnswerDone value={done}>
+        <HeldBox task="t1" summary={summary()} />
+      </AnswerDone>,
+      '/inbox',
+    );
+    await screen.findByLabelText('What was held');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep blocked' }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+    expect(done).toHaveBeenCalledOnce();
   });
 
 });

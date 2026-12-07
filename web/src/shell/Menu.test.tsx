@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuItem } from '@/kit/Menu';
-import { Menu, type MenuNode, type MenuProps } from './Menu';
+import { MateLive, MateRecent, Menu, type MenuNode, type MenuProps } from './Menu';
 import { PhoneCards } from './phone';
 import { SheetContext, type SheetControls } from './Sheet';
 
@@ -209,10 +209,11 @@ describe('Menu', () => {
     });
   });
 
-  it('the Team tab: your direct reports, each folded with how many are under it; a name opens your DM @s1200', async () => {
+  it('Team: your direct reports, each folded with how many are under it; a name opens their view @s1200', async () => {
     localStorage.clear();
     const nav = within(await show({}, '/calendar'));
-    expect(nav.getByRole('tab', { name: 'Team' }).getAttribute('aria-selected')).toBe('true');
+    expect(nav.getByRole('region', { name: 'Team' })).toBeTruthy();
+    expect(nav.queryByRole('tab')).toBeNull();
     const em = nav.getByRole('link', { name: 'Engineering Manager' });
     expect(em.getAttribute('href')).toBe('/team/em');
     // folded: a person mark and the count of everyone underneath, on the chevron that opens it
@@ -278,12 +279,10 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
-  it('a team the address names (an old team link) opens down to the rows that head it, on the Team tab', async () => {
+  it('a team the address names (an old team link) opens down to the rows that head it', async () => {
     localStorage.clear();
-    localStorage.setItem('tico-next:menu.talk.v1', JSON.stringify('threads'));
     const deep: MenuNode[] = [row('gm', 'Growth Manager', [row('sm', 'Sales Manager', [row('rep', 'Sales Rep')], { team: { id: 'sales', name: 'Sales' } })]), ...ORG];
-    const nav = within(await show({ org: deep, reveal: 'sales', threads: <p>threads</p> }, '/calendar'));
-    await waitFor(() => expect(nav.getByRole('tab', { name: 'Team' }).getAttribute('aria-selected')).toBe('true'));
+    const nav = within(await show({ org: deep, reveal: 'sales' }, '/calendar'));
     expect(await nav.findByRole('link', { name: 'Sales Rep' })).toBeTruthy();
     expect(nav.getByRole('link', { name: 'Sales Manager' }).closest('.tree-line')?.className).toContain('is-hl');
     // the rest stays as the person left it
@@ -291,80 +290,54 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
-  it('Team | Threads: no counts; the last tab stays; the Dot only on a row, never a tab or a folded team; Message and Call', async () => {
+  it('Team: no counts, dots or asks; Message and Call beside it', async () => {
     localStorage.clear();
     const message = vi.fn();
     const call = vi.fn();
-    const automations = vi.fn();
-    const asking: MenuNode[] = [row('em', 'Engineering Manager', [row('qa', 'QA Owner', [], { mate: { ...mate('qa', 'QA Owner'), needs: true } })], { team: ENG })];
-    let nav = within(
-      await show({ org: asking, threads: <a href="/threads/t1">Refund policy</a>, onMessage: message, onCall: call, onAutomations: automations }),
-    );
-    // folded, the row above shows no Dot; neither tab does; the tabs have no ⋯
-    expect(nav.getByRole('link', { name: 'Engineering Manager' }).closest('.tree-line')?.querySelector('.dot')).toBeNull();
-    expect(document.querySelector('.cat .dot')).toBeNull();
-    expect(nav.queryByRole('button', { name: 'More' })).toBeNull();
-    // open, the teammate who asks carries it on their row
-    fireEvent.click(nav.getByRole('button', { name: '1 under Engineering Manager' }));
-    expect(nav.getByRole('link', { name: /QA Owner/ }).querySelector('.dot')).toBeTruthy();
-    fireEvent.click(nav.getByRole('tab', { name: /Threads/ }));
-    expect(nav.getByRole('link', { name: 'Refund policy' })).toBeTruthy();
-    expect(document.querySelector('.cat .dot')).toBeNull();
+    const nav = within(await show({ onMessage: message, onCall: call }));
+    fireEvent.click(nav.getByRole('button', { name: '3 under Engineering Manager' }));
+    expect(nav.getByRole('link', { name: 'QA Owner' })).toBeTruthy();
+    expect(document.querySelector('.ca .dot, .ca .count, .ca .slot-n')).toBeNull();
+    expect(nav.queryByRole('img', { name: 'Asks you' })).toBeNull();
     fireEvent.click(nav.getByRole('button', { name: 'Message' }));
     fireEvent.click(nav.getByRole('button', { name: 'Call' }));
     expect(message).toHaveBeenCalledOnce();
     expect(call).toHaveBeenCalledOnce();
-    // Threads' ⋯ has one item, Automations
-    fireEvent.click(nav.getByRole('button', { name: 'More' }));
-    const items = await screen.findAllByRole('menuitem');
-    expect(items.map((i) => i.textContent)).toEqual(['Automations']);
-    fireEvent.click(items[0]!);
-    expect(automations).toHaveBeenCalledOnce();
-    expect(document.querySelector('.ca .count, .ca .slot-n')).toBeNull();
-    document.body.innerHTML = '';
-    nav = within(await show({ threads: <a href="/threads/t1">Refund policy</a> }));
-    expect(nav.getByRole('tab', { name: 'Threads' }).getAttribute('aria-selected')).toBe('true');
     localStorage.clear();
   });
 
-  it('switches conversation tabs with arrow keys and leaves one tab in the keyboard order', async () => {
+  /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
+     the pick at its foot; threads are the Inbox's. Search and the page owner's chat sit over it (PhoneCards). */
+  it('on a phone, ≡ is the rail: Inbox, Tasks and Company (lit on each of its pages), then Team and Help, the pick at its foot', async () => {
     localStorage.clear();
-    const nav = within(await show({ threads: <a href="/threads/t1">Refund policy</a> }));
-    const team = nav.getByRole('tab', { name: 'Team' });
-    const threads = nav.getByRole('tab', { name: 'Threads' });
-    expect(team.tabIndex).toBe(0);
-    expect(threads.tabIndex).toBe(-1);
-    act(() => team.focus());
-    fireEvent.keyDown(team, { key: 'ArrowRight' });
-    await waitFor(() => expect(document.activeElement).toBe(threads));
-    expect(threads.getAttribute('aria-selected')).toBe('true');
-    expect(nav.getByRole('tabpanel', { name: 'Threads' }).contains(nav.getByRole('link', { name: 'Refund policy' }))).toBe(true);
-    expect(team.tabIndex).toBe(-1);
-    localStorage.clear();
-  });
-
-  /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team and Threads opening in place,
-     Help, then the pick at its foot. Search and the page owner's chat sit over it (PhoneCards). */
-  it('on a phone, ≡ is a sheet of every page (the Inbox first), then Team, Threads and Help, the pick at its foot', async () => {
     const help = vi.fn();
+    // Ops was written with last, then QA Owner: Recent puts them first, the rest in the chart's order
+    const recent = (on: boolean) => new Map(on ? [['ops', 2], ['qa', 1]] : []);
     const root = createRootRoute({
-      component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} threads={<a href="/threads/t1">Refund policy</a>} />} onSearch={() => undefined} />,
+      component: () => (
+        <MateRecent value={recent}>
+          <PhoneCards page={<h1>Rules</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} onHelp={help} />} onSearch={() => undefined} />
+        </MateRecent>
+      ),
     });
-    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/rules'] }) })} />);
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
-    const pages = ['Inbox', 'Tasks', 'Calendar', 'Company', 'Library', 'Alignment', 'Improve', 'Rules', 'Automations', 'Permissions', 'Limits'];
     const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
-    expect(shown).toEqual([...pages, 'Team', 'Threads', 'Help']);
+    expect(shown).toEqual(['Inbox', 'Tasks', 'Company', 'Team', 'Help']);
+    // Company's pages are its strip over each of them, so Company is lit on Rules and opens no list of them here
+    const company = within(nav).getByRole('link', { name: 'Company' });
+    expect(company.getAttribute('aria-current')).toBe('page');
+    expect(company.getAttribute('aria-expanded')).toBeNull();
     expect(within(card).getByRole('button', { name: 'Search' })).toBeTruthy();
-    // Threads opens in place
-    expect(within(nav).queryByRole('link', { name: 'Refund policy' })).toBeNull();
-    fireEvent.click(within(nav).getByRole('button', { name: 'Threads' }));
-    expect(within(nav).getByRole('link', { name: 'Refund policy' })).toBeTruthy();
-    // Team opens in place, with Message and Call
+    // Team opens in place, with Org | Recent, Message and Call
     fireEvent.click(within(nav).getByRole('button', { name: 'Team' }));
-    for (const name of ['Message', 'Call']) expect(within(nav).getByRole('button', { name })).toBeTruthy();
+    for (const name of ['Message', 'Call', 'Org', 'Recent']) expect(within(nav).getByRole('button', { name })).toBeTruthy();
+    expect(within(nav).getByRole('link', { name: 'Engineering Manager' })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: 'Recent' }));
+    const names = [...nav.querySelectorAll('.tree-org .tree-name')].map((el) => el.textContent);
+    expect(names).toEqual(['Ops', 'QA Owner', 'Engineering Manager', 'E2E Runner', 'Release Owner', 'Iris']);
     fireEvent.click(within(nav).getByRole('button', { name: 'Help' }));
     expect(help).toHaveBeenCalledOnce();
     const foot = card.querySelector<HTMLElement>('.m-foot')!;
@@ -373,6 +346,29 @@ describe('Menu', () => {
   });
 
   /* J1c (Dec 2): on a desktop the company and you live in the title bar (TitleBar.tsx). */
+
+  it('on a phone, the Inbox count is the amber pill, and Team shows who is busy, ringed, until it is opened', async () => {
+    localStorage.clear();
+    const busy = new Set(['qa', 'iris']);
+    const root = createRootRoute({
+      component: () => (
+        <MateLive value={(id) => busy.has(id)}>
+          <PhoneCards page={<h1>Tasks</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} counts={{ inbox: '30' }} />} />
+        </MateLive>
+      ),
+    });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    const nav = within(screen.getByRole('dialog', { name: 'Menu' })).getByRole('navigation', { name: 'Main' });
+    const inbox = within(nav).getByRole('link', { name: /Inbox/ });
+    expect(inbox.querySelector('.nav-n')?.textContent).toBe('30');
+    expect(inbox.querySelector('.ico.is-ask')).toBeTruthy();
+    const team = within(nav).getByRole('button', { name: 'Team' });
+    expect(team.querySelectorAll('.m-busy .av.is-live')).toHaveLength(2);
+    fireEvent.click(team);
+    expect(team.querySelector('.m-busy')).toBeNull();
+    localStorage.clear();
+  });
 
   it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
     localStorage.clear();

@@ -164,9 +164,8 @@ describe('Frame', () => {
 
   it("opens Tico from the merged bar's Dot, leaving the menu its own bar", () => {
     resize(800);
-    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
+    render(<Frame {...slots} arrangement="page" />);
     expect(bars()).toEqual(['tico menu']);
-    expect(screen.getByText('turns').closest('.shell-bar-tico')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }));
     const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
     expect(place('tico').dataset.shut).toBeUndefined();
@@ -187,19 +186,12 @@ describe('Frame', () => {
     expect(document.querySelector('nav[aria-label="Main"]')!.closest('[data-sheet="menu"]')).toBe(document.querySelector('[data-sheet="menu"]'));
   });
 
-  it('wraps what waits on you in the part of the bar that scrolls', () => {
-    resize(800);
-    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
-    expect(screen.getByText('turns').parentElement?.className).toBe('shell-bar-turns');
-    expect(screen.getByRole('button', { name: 'Open Tico' }).parentElement?.className).toBe('shell-bar-tico');
-  });
-
-  it('draws the title bar over the sheets: the trail first (root.test.tsx), then what the root puts beside it', () => {
+  it('draws the title bar over the sheets: the root’s bar alone, which draws the trail at its end (TitleBar)', () => {
     resize(1440);
     render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);
     const title = document.querySelector('.shell-frame.has-trail > .shell-title')!;
-    expect(title.children).toHaveLength(2);
-    expect(title.lastElementChild?.textContent).toBe('Search Fernhill');
+    expect(title.children).toHaveLength(1);
+    expect(title.firstElementChild?.textContent).toBe('Search Fernhill');
   });
 
   it('draws no title bar on a phone', () => {

@@ -1,5 +1,5 @@
 {
   "web/src/conversation/StatusDots.tsx": {
-    "no-volatile-use-actor": 3
+    "no-volatile-use-actor": 2
   }
 }

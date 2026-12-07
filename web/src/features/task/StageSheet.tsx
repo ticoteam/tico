@@ -18,10 +18,24 @@ import { singleStage, stageSlot, stepsOf } from './shell';
    Close, Reopen with a reason once done or closed, Unsnooze while snoozed, and another pipeline. A move a stage holds
    for what is missing asks "Move anyway" with a reason (Head's dialog); one that can't be pushed past stays blocked. */
 
-/** "Dev › Human QA ▾": the pipeline, then the stage slot (or the task's state) opening the stage sheet. */
-export function StageCrumb({ t }: { t: TaskData }) {
+/** "Human QA ▾": the stage slot (or the task's state) opening the stage sheet; in the crumb, and as Details' Stage.
+    `target`: the one Tico's flights point at, where both are drawn. */
+export function StageButton({ t, target = true }: { t: TaskData; target?: boolean }) {
   const [open, setOpen] = useState(false);
   const slot = stageSlot(t);
+  return (
+    <>
+      <button type="button" className="th-stage" aria-haspopup="dialog" aria-label={`Stage: ${slot}`} data-target={target ? `task-stage:${t.id}` : undefined} onClick={() => setOpen(true)}>
+        <span>{slot}</span>
+        <Icon name="chevdown" />
+      </button>
+      {open && <StageSheet t={t} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** "Dev › Human QA ▾": the pipeline, then the stage slot (or the task's state) opening the stage sheet. */
+export function StageCrumb({ t }: { t: TaskData }) {
   return (
     <span className="th-crumb">
       {t.pipeline?.name && t.pipeline_id ? (
@@ -30,11 +44,7 @@ export function StageCrumb({ t }: { t: TaskData }) {
         </Link>
       ) : null}
       {t.pipeline?.name && <span className="th-sep" aria-hidden>›</span>}
-      <button type="button" className="th-stage" aria-haspopup="dialog" aria-label={`Stage: ${slot}`} data-target={`task-stage:${t.id}`} onClick={() => setOpen(true)}>
-        <span>{slot}</span>
-        <Icon name="chevdown" />
-      </button>
-      {open && <StageSheet t={t} onClose={() => setOpen(false)} />}
+      <StageButton t={t} />
     </span>
   );
 }

@@ -251,6 +251,19 @@ describe('Who said it, when the message names no one', () => {
     expect(await screen.findByText('Legal Owner')).toBeTruthy();
     expect(screen.queryByText(/01a1d25e/)).toBeNull();
   });
+
+  it('draws the sender’s face in its line with initials, in the colour it has everywhere', async () => {
+    serve();
+    const actors = [{ id: BOT, kind: 'agent', name: 'Finance Owner', hue: 250 }];
+    queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
+    show([msg(1, BOT, 'Cash is healthy')]);
+    await screen.findByText('Cash is healthy');
+    const face = document.querySelector<HTMLElement>('.msg-meta .av');
+    // a 16 has no letters (a blank tile): the line's face is a 22 set small, with them
+    expect(face?.textContent).toBe('FO');
+    expect(face?.classList.contains('is-agent')).toBe(true);
+    expect(face?.style.getPropertyValue('--h')).toBe('250');
+  });
 });
 
 describe('Reply with quote @s157', () => {
@@ -285,24 +298,34 @@ describe('Reply with quote @s157', () => {
     expect(within(mine as HTMLElement).getByRole('button', { name: /Ana Lima/ }).textContent).toContain('Can we ship Friday?');
   });
 
-  it('pressing a quote goes to the original when it is loaded', async () => {
+  it('pressing a quote goes to the original when it is loaded; a bot reply right after its target hides the redundant quote', async () => {
     serve();
     show([
       msg(1, ANA, 'Can we ship Friday?'),
-      msg(2, 'bot:qa', 'Yes', { in_reply_to: 'm1' }),
-      msg(3, 'bot:qa', 'And the beds', { reply_to: { id: 'm0', author: ANA, author_name: 'Ana Lima', excerpt: 'An older one' } }),
+      msg(2, 'bot:qa', 'Checking now', { in_reply_to: 'm1' }),
+      msg(3, 'bot:ops', 'Yes, looks good', { in_reply_to: 'm1' }),
+      msg(4, 'bot:qa', 'And the beds', { reply_to: { id: 'm0', author: ANA, author_name: 'Ana Lima', excerpt: 'An older one' } }),
     ]);
-    fireEvent.click(await screen.findByRole('button', { name: /Can we ship Friday\?/ }));
+    // m2 answered m1 immediately after it (no redundant quote); m3 answered m1 across m2 (quote shown)
+    expect(await screen.findAllByRole('button', { name: /Can we ship Friday\?/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Can we ship Friday\?/ }));
     expect(toast).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /An older one/ }));
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: 'That message is not loaded' }));
   });
 
-  it("Tico's own chat offers no Reply", async () => {
+  it("Tico's own chat offers no Reply and hides automatic reply quotes", async () => {
     serve();
-    show([msg(2, 'bot:tico', 'Done')], { variant: 'tico' });
+    show(
+      [
+        msg(1, ME, 'How fast are your responses?'),
+        msg(2, 'bot:tico', 'Done', { in_reply_to: 'm1', reply_to: { id: 'm1', author: ME, excerpt: 'How fast are your responses?' } }),
+      ],
+      { variant: 'tico' },
+    );
     await screen.findByText('Done');
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /How fast are your responses\?/ })).toBeNull();
   });
 });
 

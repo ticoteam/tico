@@ -2,18 +2,19 @@ import { useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useAction } from '@/actions';
 import { Button } from '@/kit/Button';
-import { Sparkline } from '@/kit/Chart';
 import { FlowMark } from '@/kit/FlowMark';
 import { MenuItem } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { fmtAge } from '@/lib';
-import { Dashboard, type Figure, FiguresStrip, PageMore, ReadFault, SidePanel } from '@/pagekinds';
+import { Dashboard, PageMore, ReadFault, SidePanel } from '@/pagekinds';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
 import { floorQuery, loadMoreStageTasks, revenueQuery, spendQuery, stageTasksQuery, type Pipeline, type Stage } from './queries';
 import './company.css';
 import { useNeedsYou, waitsOnMe } from '@/features/tasks/routing';
 
-/* Company (pages/3-company/company.js companyPage): a Dashboard, Floor variant. Figures across the top, each from its
-   own area and linking to its page; then every live pipeline, every stage a stack of tasks per owner.
+/* Company (pages/3-company/company.js companyPage): a Dashboard, Floor variant. No title (the trail names it): its
+   figures on one line at the head, each from its own area and linking to its page; then every live pipeline, two to a
+   row, every stage a pile of its tasks.
    A stage opens its tasks in a panel (`?panel=stage:<pipeline>:<stage>`). */
 
 export interface CompanySearch {
@@ -25,6 +26,8 @@ const CAP = 7;
 export function CompanyPage({ search }: { search: CompanySearch }) {
   const { data: floor } = useSuspenseQuery(floorQuery);
   const navigate = useNavigate();
+  // a phone draws each pipeline on one line, a computer the whole track
+  const cards = useCards();
   const open = parseStage(search.panel);
   const close = () => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, panel: undefined }) as never });
   // Set up (setup.open): Tico's sheet on the first run while it is owed, else Tico takes the setup over in its chat.
@@ -36,7 +39,8 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
     <Dashboard
       title="Company"
       path="/company"
-      className="co"
+      className="co co-floor"
+      after={<CompanyFigures />}
       more={
         setup.can && (
           <PageMore target="company:more">
@@ -53,13 +57,13 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
           </Button>
         ),
       }}
-      figures={<CompanyFigures />}
       chart={
         <div className="floor">
-          <div className="pipes">
-            {pipelines.map((p) => (
-              <Pipe key={p.id} pipe={p} open={open?.pipeline === p.id ? open.stage : null} />
-            ))}
+          <div className={cards ? 'pls' : 'pipes'}>
+            {pipelines.map((p) => {
+              const at = open?.pipeline === p.id ? open.stage : null;
+              return cards ? <PipeLine key={p.id} pipe={p} open={at} /> : <Pipe key={p.id} pipe={p} open={at} />;
+            })}
           </div>
         </div>
       }
@@ -73,71 +77,103 @@ function parseStage(panel: string | undefined) {
   return pipeline && stage ? { pipeline, stage } : null;
 }
 
-/** The mock's figures, each read from its own area and opening that area's page: Revenue and Agent spend. One a
-    person may not read is left out; Orders and First reply are left out until the server has them. */
+/** The mock's figures, each read from its own area and opening that area's page: Revenue and Agent spend, on one quiet
+    line at the head. A zero is drawn faint. One a person may not read is left out; Orders and First reply are left out
+    until the server has them. */
 function CompanyFigures() {
   const revenue = useQuery(revenueQuery).data;
   const spend = useQuery(spendQuery).data;
-  const figures: Figure[] = [];
+  const figures: { label: string; value: number; sub: string; to: string; target: string }[] = [];
   if (typeof revenue?.value === 'number')
-    figures.push({ label: 'Revenue', value: <Go to="/company/finance">{usd(revenue.unit === 'minor' ? revenue.value / 100 : revenue.value)}</Go>, sub: 'this week', target: 'figure:revenue' });
-  if (spend) {
-    const days = (spend.rows ?? []).map((r) => Number((r as { est_cost_usd?: number | null }).est_cost_usd ?? 0));
-    figures.push({
-      label: 'Agent spend',
-      value: <Go to="/company/usage">{usd(spend.totals.est_cost_usd ?? 0)}</Go>,
-      sub: 'last 30 days',
-      spark: days.length > 1 ? <Sparkline points={days} /> : undefined,
-      target: 'figure:spend',
-    });
-  }
-  return figures.length ? <FiguresStrip figures={figures} label="Company figures" /> : null;
-}
-
-/** A pipeline: its name, tasks in a day, its stages on one line, tasks out a day. */
-function Pipe({ pipe, open }: { pipe: Pipeline; open: string | null }) {
+    figures.push({ label: 'Revenue', value: revenue.unit === 'minor' ? revenue.value / 100 : revenue.value, sub: 'this week', to: '/company/finance', target: 'figure:revenue' });
+  if (spend) figures.push({ label: 'Agent spend', value: spend.totals.est_cost_usd ?? 0, sub: '30 days', to: '/company/usage', target: 'figure:spend' });
+  if (!figures.length) return null;
   return (
-    <div className="pipe">
-      <span className="pipe-name" title={pipe.name}>
-        {pipe.name}
-      </span>
-      <span className="rate" title="In a day">
-        {pipe.in.day}/day
-      </span>
-      <div className="line">
-        {pipe.stages.map((st) => (
-          <PanelLink
-            key={st.id}
-            panel={`stage:${pipe.id}:${st.id}`}
-            className={['st', st.needs_you ? 'needs' : '', st.id === open ? 'is-open' : ''].filter(Boolean).join(' ')}
-            aria-label={`${st.name}: ${st.count}${st.needs_you ? ', waits on you' : ''}`}
-            title={`${st.name}: ${st.count}`}
-            data-target={`stage:${st.id}`}
-          >
-            {st.needs_you > 0 && <FlowMark size={12} className="st-flow" />}
-            <span className="decks">
-              {st.owners.length ? st.owners.map((o) => <Deck key={o.actor} actor={o.actor} n={o.count} />) : <span className="deck-none" />}
-            </span>
-            <span className="node" />
-            <span className="st-name">{st.name}</span>
-          </PanelLink>
-        ))}
-      </div>
-      <span className="rate rate-out" title="Out a day">
-        {pipe.out.day}/day
-      </span>
+    <div className="co-figs" role="group" aria-label="Company figures">
+      {figures.map((f) => (
+        <span key={f.label} className="co-fig" data-target={f.target}>
+          {f.label}
+          <Go to={f.to} className={Math.round(f.value) === 0 ? 'co-fig-v is-zero' : 'co-fig-v'}>
+            {usd(f.value)}
+          </Go>
+          <span className="co-fig-sub">{f.sub}</span>
+        </span>
+      ))}
     </div>
   );
 }
 
-function Deck({ actor, n }: { actor: string; n: number }) {
+const stageClass = (st: Stage, open: string | null, base: string) =>
+  [base, st.count ? '' : 'is-zero', st.needs_you ? 'needs' : '', st.id === open ? 'is-open' : ''].filter(Boolean).join(' ');
+const stageLabel = (st: Stage) => `${st.name}: ${st.count}${st.needs_you ? ', waits on you' : ''}`;
+
+/** The tasks a pipeline moves in a day: in, else out; nothing when nothing moves. */
+function rateOf(pipe: Pipeline) {
+  if (pipe.in.day > 0) return { n: pipe.in.day, title: 'In a day' };
+  if (pipe.out.day > 0) return { n: pipe.out.day, title: 'Out a day' };
+  return null;
+}
+
+/** A pipeline: its name and rate on one line, then its stages on a track, each a pile of its tasks with the count over
+    it, and the ones that wait on you counted in amber beside it. */
+function Pipe({ pipe, open }: { pipe: Pipeline; open: string | null }) {
+  const rate = rateOf(pipe);
   return (
-    <span className={n > CAP ? 'deck is-capped' : 'deck'} aria-hidden="true">
-      {Array.from({ length: Math.min(n, CAP) }, (_, i) => (
-        <i key={i} />
-      ))}
-      <span hidden>{actor}</span>
-    </span>
+    <div className="pipe">
+      <div className="pipe-hd">
+        <span className="pipe-name" title={pipe.name}>
+          {pipe.name}
+        </span>
+        {rate && (
+          <span className="rate" title={rate.title}>
+            {rate.n}/day
+          </span>
+        )}
+      </div>
+      <div className="line">
+        {pipe.stages.map((st) => (
+          <PanelLink key={st.id} panel={`stage:${pipe.id}:${st.id}`} className={stageClass(st, open, 'st')} aria-label={stageLabel(st)} title={`${st.name}: ${st.count}`} data-target={`stage:${st.id}`}>
+            <span className={st.count > CAP ? 'pile is-capped' : 'pile'} aria-hidden="true">
+              {st.count > 0 && (
+                <>
+                  {Array.from({ length: Math.min(st.count, CAP) }, (_, i) => (
+                    <i key={i} />
+                  ))}
+                  <span className="pile-n">{st.count}</span>
+                </>
+              )}
+            </span>
+            <span className="node" />
+            <span className="st-name">{st.name}</span>
+            {st.needs_you > 0 && (
+              <span className="st-wait">
+                <FlowMark size={7} />
+                {st.needs_you}
+              </span>
+            )}
+          </PanelLink>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A pipeline on a phone, on one line: its name (which opens it in Tasks), then a bubble a stage holding its count, a
+    small ring for an empty one, an amber ring where something waits on you. No stage names; a bubble opens its stage. */
+function PipeLine({ pipe, open }: { pipe: Pipeline; open: string | null }) {
+  return (
+    <div className="pl">
+      <Go to={`/tasks/${encodeURIComponent(pipe.id)}`} className="pl-name" title={pipe.name}>
+        {pipe.name}
+      </Go>
+      <div className="pl-track">
+        {pipe.stages.map((st) => (
+          <PanelLink key={st.id} panel={`stage:${pipe.id}:${st.id}`} className={stageClass(st, open, 'pl-st')} aria-label={stageLabel(st)} title={`${st.name}: ${st.count}`} data-target={`stage:${st.id}`}>
+            <span className="pl-n">{st.count > 0 ? st.count : ''}</span>
+          </PanelLink>
+        ))}
+      </div>
+    </div>
   );
 }
 

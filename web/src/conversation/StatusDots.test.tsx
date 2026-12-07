@@ -6,7 +6,8 @@ import { queryClient } from '@/data';
 import { useFollow } from '@/live/follow';
 import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { StatusDots, useDoneLines } from './StatusDots';
-import { fit, openOf } from './taskDots';
+import { LIST_ROWS } from './headMarks';
+import { openOf } from './taskDots';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 
@@ -16,22 +17,19 @@ const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 type Row = { id: string; number?: number; title: string; status: string; owner_id?: string | null; requester_id?: string | null; assignee_id?: string | null; created_at?: string; updated_at: string; done_at?: string; snoozed?: boolean; turn?: { running?: boolean } | null };
 const task = (id: string, extra: Partial<Row> = {}): Row => ({ id, number: Number(id.slice(1)), title: `Task ${id}`, status: 'open', owner_id: QA, created_at: ago(600), updated_at: ago(10), ...extra });
 
-/* What the server answers: each list by its role and status; Needs you; the latest lines. */
+/* What the server answers: each list by its role and status, and Needs you. */
 let lists: Record<string, Row[]> = {};
 let needs: unknown[] = [];
 let needsHeld: Promise<void> | null = null;
-let latest: Record<string, { line: string; by: string | null; at: string }[]> = {};
 let needsRefused = false;
 let gets: string[] = [];
 const askOn = (id: string) => ({ id: `v1:${id}`, kind: 'ask', task_id: id, task: { id, number: 1, title: `Task ${id}` } });
 const tasksRead = (status: string) => gets.filter((u) => u.startsWith('/api/v2/tasks?') && new URL(u, 'http://x').searchParams.get('status') === status);
-const latestReads = () => gets.filter((u) => u.startsWith('/api/v2/tasks/latest'));
 
 beforeEach(() => {
   lists = {};
   needs = [];
   needsHeld = null;
-  latest = {};
   needsRefused = false;
   gets = [];
   vi.stubGlobal('fetch', async (url: string) => {
@@ -39,8 +37,7 @@ beforeEach(() => {
     gets.push(u);
     const q = new URL(u, 'http://x').searchParams;
     let body: unknown = {};
-    if (u.startsWith('/api/v2/tasks/latest')) body = { latest: Object.fromEntries((q.get('ids') ?? '').split(',').filter((id) => latest[id]).map((id) => [id, latest[id]!.slice(0, Number(q.get('n')))])) };
-    else if (u.startsWith('/api/v2/tasks?')) {
+    if (u.startsWith('/api/v2/tasks?')) {
       const role = ['owner', 'assignee', 'requester'].find((r) => q.has(r))!;
       body = { tasks: lists[`${role}:${q.get('status')}`] ?? [], next_after: null };
     } else if (u.startsWith('/api/v2/needs-you')) {
@@ -68,6 +65,8 @@ afterEach(() => {
 
 const wrap = (ui: ReactNode) => render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 const dots = () => [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot')].map((d) => d.dataset.id);
+/** Every mark in the head, in order: `dot:<id>` amber, `ring:<id>` in progress. */
+const marks = () => [...document.querySelectorAll<HTMLElement>('.sd-g > i')].map((d) => `${d.className === 'sd-dot' ? 'dot' : 'ring'}:${d.dataset.id}`);
 const asking = (...ids: string[]) => (needs = ids.map(askOn));
 const tasksEvent = (seq: number, row: Row) => act(() => dispatch('tasks', [{ seq, id: row.id, kind: 'update', task: row }]));
 
@@ -104,15 +103,15 @@ describe("an agent's status dots", () => {
     expect(vi.mocked(useFollow)).toHaveBeenLastCalledWith({ party: QA });
   });
 
-  it('draw one amber dot per task that waits on the viewer, newest change first, and nothing before Needs you is read', async () => {
+  it('draw an amber dot per task that waits on the viewer, newest first, then a ring per other open task, and nothing before Needs you is read', async () => {
     let answer = () => {};
     needsHeld = new Promise((done) => (answer = done));
     asking('t4', 't1');
     lists = {
       'owner:open': [
         task('t1', { updated_at: ago(30) }),
-        task('t2', { updated_at: ago(60 * 9), turn: { running: true } }), // the agent is on it: shown inside the task only
-        task('t3', { updated_at: ago(60 * 7) }), // untouched for hours: no grey ring
+        task('t2', { updated_at: ago(60 * 9), turn: { running: true } }), // the agent is on it: a ring
+        task('t3', { updated_at: ago(60 * 7) }), // its own work, newer: the ring before t2's
         task('t4', { updated_at: ago(60 * 20) }),
       ],
     };
@@ -123,19 +122,22 @@ describe("an agent's status dots", () => {
     expect(dots()).toEqual([]);
     answer();
     await waitFor(() => expect(dots()).toEqual(['t1', 't4']));
-    // one kind of dot: no running, stale or open dots beside it
-    expect([...document.querySelectorAll('.sd-dot')].map((d) => d.className)).toEqual(['sd-dot', 'sd-dot']);
-    expect(screen.getByRole('button', { name: '2 tasks wait on you' })).toBeTruthy();
+    expect(marks()).toEqual(['dot:t1', 'dot:t4', 'ring:t3', 'ring:t2']);
+    expect(document.querySelector('.sd-more')).toBeNull();
+    expect(screen.getByRole('button', { name: '2 tasks wait on you, 2 in progress' })).toBeTruthy();
   });
 
-  it("drop the dot, and the strip with it, when a flow event says the ask left the viewer's Needs you", async () => {
+  it("turn the dot to a ring when a flow event says the ask left the viewer's Needs you, and show nothing with no open task", async () => {
     asking('t1');
     lists = { 'owner:open': [task('t1')] };
     wrap(<StatusDots who={QA} />);
-    await waitFor(() => expect(dots()).toEqual(['t1']));
+    await waitFor(() => expect(marks()).toEqual(['dot:t1']));
     needs = [];
     act(() => dispatch('needs', [{ seq: 9, count: 0, changed: [], removed: ['v1:t1'] }]));
-    await waitFor(() => expect(dots()).toEqual([]));
+    await waitFor(() => expect(marks()).toEqual(['ring:t1']));
+    lists = { 'owner:open': [] };
+    tasksEvent(12, task('t1', { status: 'done', done_at: ago(0) }));
+    await waitFor(() => expect(marks()).toEqual([]));
     expect(screen.queryByRole('button')).toBeNull();
   });
 
@@ -207,27 +209,27 @@ describe("an agent's status dots", () => {
 });
 
 describe("Tico's status dots", () => {
-  it('are the open tasks the person asked for that someone else holds, unowned ones included as "No owner"', async () => {
+  it('are the open tasks the person asked for that someone else holds, unowned ones included with no face', async () => {
     asking('t1', 't2', 't3');
     lists = { 'requester:open': [task('t1', { owner_id: ANA }), task('t2', { owner_id: 'bot:ops' }), task('t3', { owner_id: null })] };
     wrap(<StatusDots who={ANA} />);
     await waitFor(() => expect(dots().sort()).toEqual(['t2', 't3']));
     expect(tasksRead('open').map((u) => Object.fromEntries(new URL(u, 'http://x').searchParams))).toEqual([expect.objectContaining({ requester: ANA, status: 'open' })]);
     fireEvent.click(screen.getByRole('button', { name: '2 tasks wait on you' }));
-    expect(screen.getByText('No owner', { exact: false })).toBeTruthy();
-    expect(screen.getByText('Ops', { exact: false })).toBeTruthy();
+    const faces = [...document.querySelectorAll('.hl-drop .hl-face')].map((f) => f.querySelector('.sr-only')?.textContent ?? '');
+    expect(faces).toEqual([', Ops', '']);
   });
 });
 
 describe('the list under the dots', () => {
-  it('reads the newest lines only while open, again when a shown task changes, and a tapped row its last 3 and the way to it', async () => {
-    asking('t1', 't2');
-    lists = { 'owner:open': [task('t1', { title: 'Fix the login bug' }), task('t2', { title: '(B) (SHIP ASAP) - Ship the report', owner_id: 'bot:ops' })] };
-    latest = {
-      t1: [
-        { line: 'Pushed the fix', by: QA, at: ago(2) },
-        { line: 'Found it', by: QA, at: ago(30) },
-        { line: 'Looking', by: ANA, at: ago(90) },
+  it('drops a row per open task over the chat: waits first, a hairline, work newest first, stale last; a row opens its task', async () => {
+    asking('t1');
+    lists = {
+      'owner:open': [
+        task('t1', { title: 'Fix the login bug' }),
+        task('t2', { title: '(B) (SHIP ASAP) - Ship the report', owner_id: 'bot:ops', updated_at: ago(5) }),
+        task('t3', { title: 'Old cleanup', updated_at: ago(60 * 24 * 4) }),
+        task('t4', { title: 'Write the notes', updated_at: ago(2) }),
       ],
     };
     wrap(
@@ -236,33 +238,19 @@ describe('the list under the dots', () => {
         <p>the chat</p>
       </>,
     );
-    const button = await screen.findByRole('button', { name: '2 tasks wait on you' });
-    expect(latestReads()).toEqual([]);
-    fireEvent.click(button);
-    expect(await screen.findByText('Pushed the fix')).toBeTruthy();
-    // every row waits on the viewer: none carries a dot, and a row's title drops its leading tags
-    expect(document.querySelector('.sd-drop .sd-dot')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: '1 task waits on you, 3 in progress' }));
+    const items = () => [...document.querySelectorAll<HTMLElement>('.hl-drop > li')];
+    expect(items().map((li) => li.querySelector('.hl-line')?.textContent)).toEqual(['Fix the login bug', 'Write the notes', 'Ship the report', 'Old cleanup']);
+    expect(items().map((li) => li.className)).toEqual(['', 'is-after-wait', '', 'is-stale']);
+    expect(items().map((li) => li.querySelector('.hl-mark')?.className)).toEqual(['hl-mark is-wait', 'hl-mark is-work', 'hl-mark is-work', 'hl-mark is-stale']);
+    // a row's title drops its leading tags, keeps them on hover; it opens its task, and Done is its hover button
     expect(screen.getByText('Ship the report').getAttribute('title')).toBe('(B) (SHIP ASAP) - Ship the report');
-    expect(latestReads()).toHaveLength(1);
-    expect(new URL(latestReads()[0]!, 'http://x').searchParams.get('n')).toBe('1');
-    // the owner shows only when it is not this agent
-    const row = (title: string) => screen.getByText(title).closest('li')!;
-    expect(within(row('Ship the report')).getByText('Ops', { exact: false })).toBeTruthy();
-    expect(within(row('Fix the login bug')).queryByText('QA Owner', { exact: false })).toBeNull();
-    // a shown task changed: its line is read again
-    latest.t1 = [{ line: 'Merged', by: QA, at: ago(0) }, ...latest.t1!];
-    lists['owner:open'] = [task('t1', { title: 'Fix the login bug', updated_at: ago(0) }), lists['owner:open']![1]!];
-    tasksEvent(30, task('t1', { title: 'Fix the login bug', updated_at: ago(0) }));
-    expect(await screen.findByText('Merged')).toBeTruthy();
-    // tapped: its last 3 lines, who wrote each, and the task over the chat
-    fireEvent.click(within(row('Fix the login bug')).getByRole('button'));
-    expect(await screen.findByText('Found it')).toBeTruthy();
-    expect(screen.getByText('Pushed the fix')).toBeTruthy();
-    expect(screen.queryByText('Looking')).toBeNull();
-    expect(screen.getByRole('link', { name: 'Open #1' }).getAttribute('href')).toBe('/task/1');
+    const link = screen.getByText('Fix the login bug').closest('a')!;
+    expect(link.getAttribute('href')).toBe('/task/1');
+    expect(within(items()[0]!).getByRole('button', { name: 'Done' })).toBeTruthy();
     // tapping the chat closes it
     fireEvent.pointerDown(screen.getByText('the chat'));
-    await waitFor(() => expect(document.querySelector('.sd-drop')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.hl-drop')).toBeNull());
   });
 
   it('closes on Escape, which goes no further (a phone card would tuck on it), focus back on the dots', async () => {
@@ -276,43 +264,31 @@ describe('the list under the dots', () => {
     );
     const button = await screen.findByRole('button', { name: '1 task waits on you' });
     fireEvent.click(button);
-    fireEvent.click(await screen.findByRole('button', { name: /Fix the login bug/ }));
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    await waitFor(() => expect(document.querySelector('.sd-drop')).toBeNull());
+    const row = await screen.findByRole('link', { name: /Fix the login bug/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.hl-drop')).toBeNull());
     expect(outer).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button);
   });
 
-  it('fills one line, then two, sized to the head; when both are full the last spot is "+N"', async () => {
-    expect(fit(8, 116)).toEqual({ lines: 1, shown: 8, more: 0 });
-    expect(fit(14, 116)).toEqual({ lines: 2, shown: 14, more: 0 });
-    // 10 spots a line; with room kept for "+N", 7 a line, the last spot giving way
-    expect(fit(25, 116)).toEqual({ lines: 2, shown: 13, more: 12 });
-    // not measured yet: 10 a line
-    expect(fit(14, null)).toEqual({ lines: 2, shown: 14, more: 0 });
-    // no room, or next to none: a dot or two, else one dot and "+N", never the unmeasured 10
-    expect(fit(2, 0)).toEqual({ lines: 2, shown: 2, more: 0 });
-    expect(fit(5, 0)).toEqual({ lines: 2, shown: 1, more: 4 });
-    expect(fit(5, 20)).toEqual({ lines: 2, shown: 1, more: 4 });
-    // the slot's least width while dots show (48px): 3 dots and "+N"
-    expect(fit(9, 48)).toEqual({ lines: 2, shown: 3, more: 6 });
-    // drawn: a head 116px wide
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(116);
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(private fn: () => void) {}
-        observe() {
-          this.fn();
-        }
-        disconnect() {}
-      },
-    );
+  it('show five marks at most, what waits on you first, then "+N" for the rest; the list ten rows and "N more"', async () => {
     asking(...Array.from({ length: 25 }, (_, i) => `t${i + 1}`));
-    lists = { 'owner:open': Array.from({ length: 25 }, (_, i) => task(`t${i + 1}`, { updated_at: ago(i) })) };
+    lists = { 'owner:open': [...Array.from({ length: 25 }, (_, i) => task(`t${i + 1}`, { updated_at: ago(i) })), task('w1'), task('w2')] };
     wrap(<StatusDots who={QA} />);
-    await waitFor(() => expect(dots()).toHaveLength(13));
-    expect(screen.getByText('+12')).toBeTruthy();
+    await waitFor(() => expect(marks()).toEqual(['dot:t1', 'dot:t2', 'dot:t3', 'dot:t4', 'dot:t5']));
+    expect(screen.getByText('+22')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '25 tasks wait on you, 2 in progress' }));
+    expect(document.querySelectorAll('.hl-drop .hl-row')).toHaveLength(LIST_ROWS);
+    expect(document.querySelector('.hl-foot')?.textContent).toBe('17 more');
+  });
+
+  it('show one amber and four rings for one ask and four tasks, with no "+N"', async () => {
+    asking('t1');
+    lists = { 'owner:open': ['t1', 't2', 't3', 't4', 't5'].map((id, i) => task(id, { updated_at: ago(i) })) };
+    wrap(<StatusDots who={QA} />);
+    await waitFor(() => expect(marks()).toEqual(['dot:t1', 'ring:t2', 'ring:t3', 'ring:t4', 'ring:t5']));
+    expect(document.querySelector('.sd-more')).toBeNull();
   });
 });
 

@@ -8,17 +8,16 @@ import { useMe, useTitle } from './people';
 import { threadQuery } from './queries';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
-import { ThreadPane, ThreadsIndex } from './ThreadPane';
+import { ThreadPane } from './ThreadPane';
 
 export interface ThreadsPageProps {
-  /** What the page holds: the thread `thread`, or nothing open yet. */
-  pane: 'thread' | 'none';
-  thread?: string;
+  /** What the page holds: the thread `thread` (the list of every thread is the Inbox's All threads). */
+  pane: 'thread';
+  thread: string;
 }
 
-/** Threads: one open conversation. Its list is anchored in the menu's Threads tab (plan/threads-team.html). */
-export function ThreadsPage({ pane, thread }: ThreadsPageProps) {
-  if (pane === 'none' || !thread) return <ThreadsIndex />;
+/** Threads: one open conversation; every thread is listed in the Inbox's All threads (`/threads` lands there). */
+export function ThreadsPage({ thread }: ThreadsPageProps) {
   return (
     <ThreadPane>
       <ThreadHead key={thread} id={thread} />

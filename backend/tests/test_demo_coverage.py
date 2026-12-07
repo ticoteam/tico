@@ -85,6 +85,8 @@ PAGES = {
     "floor": page("company/floor", "pipelines"),
     "updates": page("updates", "updates"),
     "tasks": page("tasks", "tasks"),
+    # All tasks (web/src/routes/tasks.all.tsx): every open task across the pipelines, as its page reads them.
+    "tasks-all": page("tasks", "tasks", status="open", brief="true", limit=100),
     "docs": page("docs", "docs"),
     "library": page("docs", "docs"),
     "files": page("files", "files"),

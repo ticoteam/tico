@@ -2,21 +2,32 @@ import { useQuery } from '@tanstack/react-query';
 import { Composer, readDraft, sendFailed, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
+import { answerAsk, askKey, taskDetailQuery, type AnswerKey } from '@/features/task/exports';
 import { replyMail, senderName } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { toast } from '@/kit/Toast';
-import type { InboxItem } from './queries';
+import { commentOnTask, type InboxItem } from './queries';
 import { settleReply, startReply, useReply } from './replies';
+import { inlineOf, type ReadMark } from './triage';
 
-/** What became of a reply: sent, held by a company rule (nothing sent yet, why), or failed (kept for Retry). */
-type Outcome = 'sent' | 'failed' | { held: string };
+/** What became of a reply: sent (a thread's, with the message it became), held by a company rule (nothing sent yet,
+    why), or failed (kept for Retry). */
+type Outcome = 'sent' | 'failed' | { held: string } | { read: ReadMark };
+
+/** The key an ask's reply was first sent under, by its request identity: a Retry gives the version the person saw then,
+    not one read since. */
+const askKeys = new Map<string, AnswerKey | undefined>();
 
 /** How the box under the deck answers a card: to whom, and the lane's own route for free words, each sent under the
     request identity `id` (the same again for a Retry). A Threads card writes in the thread; a Mail card replies by
-    Gmail. A Tasks card (an approval or a held write) has no words to send: no box. */
-export function useReplyTo(item: InboxItem | undefined): { to: string; send: (text: string, id: string) => Promise<Outcome> } | null {
+    Gmail; a Tasks card on an ask asks for changes in the person's words, and on any other task comments on it. A Tasks
+    card with no task (a request alone) has no box. */
+export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: boolean; send: (text: string, id: string) => Promise<Outcome> } | null {
   const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(item?.lane === 'mail' ? null : item?.sender);
+  const asked = item && inlineOf(item) === 'ask' ? item.requirement_id : undefined;
+  // an ask is answered on the version of its page the person was shown: its task, read before the box may send
+  const detail = useQuery({ ...taskDetailQuery(item?.task_id), enabled: !!asked && !!item?.task_id }).data;
   if (!item || !me) return null;
   if (item.lane === 'mail') {
     const box = item.mailbox;
@@ -39,18 +50,41 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; send: (te
       // sendMessage resolves null both when it failed (its row kept for Retry, under `retry`) and when a rule held it
       send: async (text, id) => {
         const tmp = `tmp:${id}`;
-        if (await sendMessage({ id: thread, variant: 'side', text, me, retry: tmp })) return 'sent';
+        const m = await sendMessage({ id: thread, variant: 'side', text, me, retry: tmp });
+        if (m) return typeof m.seq === 'number' ? { read: { thread_id: m.conversation_id ?? thread, seq: m.seq } } : 'sent';
         return sendFailed(thread, tmp) ? 'failed' : { held: 'Held for review' };
       },
     };
   }
-  return null;
+  const task = item.task_id;
+  if (!task) return null;
+  if (asked)
+    return {
+      to,
+      ready: !!detail,
+      send: async (text, id) => {
+        if (!askKeys.has(id)) askKeys.set(id, detail ? askKey(detail, asked) : undefined);
+        await answerAsk(task, asked, 'no', text, null, askKeys.get(id));
+        askKeys.delete(id);
+        return 'sent';
+      },
+    };
+  return {
+    to,
+    send: async (text, id) => {
+      // a company rule may hold the comment (HTTP 200, `held`): nothing was written yet
+      const res = await commentOnTask(task, text, id);
+      const held = 'held' in res ? res.held : undefined;
+      return held ? { held: (typeof held === 'string' ? held : held.reason) || 'Held for review' } : 'sent';
+    },
+  };
 }
 
 /** The box under the deck (tico-chat-first-t1.html, Inbox mode): "Reply to <asker>", one per card. On a phone it is
     the bar's box (shell/phone: `.bar-box`). Busy until the server answers, on whichever card the person is by then; a
-    failed send keeps the words and a Retry that sends the same request. */
-export function ReplyBar({ item }: { item: InboxItem | undefined }) {
+    failed send keeps the words and a Retry that sends the same request. A reply that went is told to `onSent` with its
+    card (the Inbox marks it read and moves on; Undo brings the card back, never the reply). */
+export function ReplyBar({ item, onSent }: { item: InboxItem | undefined; onSent?: (item: InboxItem, read?: ReadMark) => void }) {
   const me = useQuery(meQuery).data?.id;
   const reply = useReplyTo(item);
   const card = item?.item_ref ?? '';
@@ -74,7 +108,9 @@ export function ReplyBar({ item }: { item: InboxItem | undefined }) {
     // sent or held: the words leave the draft first, so the box drawn again as it settles comes up empty
     if (readDraft(me, draft) === text) writeDraft(me, draft, '');
     settleReply(card, false);
-    if (out !== 'sent') toast({ text: `Held · ${out.held}` });
+    if (out === 'sent') onSent?.(item);
+    else if ('read' in out) onSent?.(item, out.read);
+    else toast({ text: `Held · ${out.held}` });
     return true;
   };
   return (
@@ -96,7 +132,7 @@ export function ReplyBar({ item }: { item: InboxItem | undefined }) {
         attach={false}
         needsText
         mentions={false}
-        canSend={going.state !== 'sending'}
+        canSend={going.state !== 'sending' && reply.ready !== false}
         onSend={(text) => send(text)}
       />
     </footer>

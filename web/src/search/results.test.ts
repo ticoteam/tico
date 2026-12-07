@@ -6,7 +6,7 @@ import type { AnyAction, Ctx } from '@/actions';
 import { defineAction } from '@/actions/types';
 import { defineSearch, type SearchHit } from './providers';
 import { forgetRecentViews, forgetTask, forgetView, noteView, setRecentHere } from '@/data';
-import { actionHits, empty, gather, highlight, isExact, pillsOf, rank, readRecent, remember, REMOTE_WAIT_MS, score, sharedTitles, shownTitle, type Group } from './results';
+import { actionHits, bestFirst, empty, gather, highlight, isExact, pillsOf, rank, readRecent, remember, REMOTE_WAIT_MS, score, sharedTitles, shownTitle, type Group } from './results';
 
 const ctx: Ctx = { router: {} as AnyRouter, queryClient: {} as Ctx['queryClient'], via: 'search' };
 const goTo = defineAction({
@@ -78,6 +78,19 @@ describe('search', () => {
     expect(groups.map((g) => g.name)).toEqual(['Tasks']);
     const both = await gather('settings', [tasks], [goTo], ctx, new AbortController().signal);
     expect(both.map((g) => [g.name, g.hits.map((h) => h.run)])).toEqual([['Actions', [{ id: 'shell.goTo', input: { to: '/settings' } }]]]);
+  });
+
+  it('puts an agent ahead of a person who answers the words as well', async () => {
+    const people = defineSearch({
+      group: 'People',
+      order: 5,
+      find: () => [
+        { key: 'human:fo', title: 'Finance Owner', run: { id: 'shell.goTo', input: { to: '/team/fo' } } },
+        { key: 'bot:fo', title: 'Finance Owner', run: { id: 'shell.goTo', input: { to: '/team/fo-bot' } } },
+      ],
+    });
+    const [group] = await gather('finance', [people], [], ctx, new AbortController().signal);
+    expect(group!.hits.map((h) => h.key)).toEqual(['bot:fo', 'human:fo']);
   });
 
   it('shows providers that share a group as one group, a thing they both find once', async () => {
@@ -249,7 +262,7 @@ describe('search', () => {
       expect([...sharedTitles(hits, 'plan')]).toEqual(['plan review']);
     });
 
-    it('splits results into pills: Tasks, Comments, Files and People always, then the others; open tasks before finished ones', () => {
+    it('splits results into pills: People, Tasks, Comments and Files always, then the others; open tasks before finished ones', () => {
       const groups: Group[] = [
         { name: 'People', hits: [{ key: 'bot:qa', title: 'QA Owner', run: goTo as never }] },
         { name: 'Tasks', hits: [task(1, 'Done one', { ended: 'done' }), task(2, 'Open one'), task(3, 'Closed one', { ended: 'closed' }), task(4, 'Open two')] },
@@ -258,13 +271,33 @@ describe('search', () => {
       ];
       const pills = pillsOf(groups);
       expect(pills.map((p) => [p.label, p.hits.length])).toEqual([
+        ['People', 1],
         ['Tasks', 4],
         ['Comments', 1],
         ['Files', 0],
-        ['People', 1],
         ['Settings', 1],
       ]);
-      expect(pills[0]!.hits.map((h) => h.title)).toEqual(['Open one', 'Open two', 'Done one', 'Closed one']);
+      expect(pills[1]!.hits.map((h) => h.title)).toEqual(['Open one', 'Open two', 'Done one', 'Closed one']);
+    });
+
+    it('lists every hit best first with its kind: a teammate found by name above a task, each kind in its own order, finished tasks last', () => {
+      const mate = (key: string, title: string): SearchHit => ({ key, title, run: { id: 'shell.goTo', input: { to: `/team/${key}` } } });
+      const groups: Group[] = [
+        // a server's order is its ranking: kept within its group
+        { name: 'Tasks', hits: [task(1, 'Ops review', { ended: 'done' }), task(2, 'Ops review notes'), task(3, 'Plan the ops offsite')] },
+        // as gather orders them: the agent first
+        { name: 'People', hits: [mate('bot:ops', 'Ops Lead'), mate('human:ops', 'Ops Lead')] },
+        { name: 'Settings', hits: [{ key: 'settings:ops', title: 'Settings, Ops', name: 'Ops', run: goTo as never }] },
+      ];
+      const best = bestFirst(groups, 'ops');
+      expect(best.map((b) => [b.hit.key, b.tag])).toEqual([
+        ['settings:ops', 'Setting'],
+        ['bot:ops', 'Agent'],
+        ['human:ops', 'Person'],
+        ['task:2', 'Task'],
+        ['task:3', 'Task'],
+        ['task:1', 'Task'],
+      ]);
     });
   });
 

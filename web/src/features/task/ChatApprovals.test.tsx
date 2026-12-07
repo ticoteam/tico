@@ -295,7 +295,8 @@ describe('ChatApprovals', () => {
 
     // Automatically re-opens on the newly arrived approval and offers +1 more to cycle.
     const reopened = await screen.findByRole('region', { name: 'Waiting approval' });
-    expect(within(reopened).getByText('Approve: Release report')).toBeTruthy();
+    // one line: the thing itself, no "Approve:" before it
+    expect(within(reopened).getByText('Release report')).toBeTruthy();
     const reviewLink = within(reopened).getByRole('link', { name: /Review/ });
     expect(reviewLink.getAttribute('href')).toBe('/tasks/ops/41/release-report-md?ask=r2&chat=agent%3Alo&via=thread');
 

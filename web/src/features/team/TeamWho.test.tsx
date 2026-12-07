@@ -370,13 +370,14 @@ describe("An agent's column", () => {
     expect(within(tasks).queryByText('Write the brief')).toBeNull();
   });
 
-  it('shows its figures, and More pauses it against its revision @s600', async () => {
+  it('shows its turns and spend as one quiet line, and More pauses it against its revision @s600', async () => {
     serve(tasksOf('open', [task('t2', 'Pick a font')]));
     await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByText('Pick a font')).toBeTruthy();
-    const figures = screen.getByRole('group', { name: 'Ana at a glance' });
-    expect([...figures.querySelectorAll('.widget-title')].map((t) => t.textContent)).toEqual(['Turns today', 'Spend this month']);
+    // no figure tiles: one line in the head, under what it owns
+    expect(screen.queryByRole('group', { name: 'Ana at a glance' })).toBeNull();
+    expect(document.querySelector('.pk-head .col-runs')?.textContent).toBe('0 turns today · $0 this month');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pause' }));
     await waitFor(() => expect(posted('/api/v2/bots/ana/control')?.body).toMatchObject({ action: 'pause' }));
@@ -760,6 +761,9 @@ describe("A person's page", () => {
     show(<TeamWho who="p2" />, '/team/p2');
     fireEvent.click(await screen.findByRole('button', { name: '1 this month' }));
     expect(screen.getByText('Signed the lease')).toBeTruthy();
+    // nobody reports to them: no Manages figure, rather than a 0
+    const figures = screen.getByRole('group', { name: /at a glance/ });
+    expect([...figures.querySelectorAll('.widget-title')].map((t) => t.textContent)).not.toContain('Manages');
     expect(screen.getByRole('button', { name: 'Settings' }).hasAttribute('data-phone')).toBe(true);
   });
 

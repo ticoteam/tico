@@ -120,14 +120,22 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       {sheet.tucked.map((t) => (
         <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
       ))}
-      {/* the desk's panel or a page in Tico's place: its ✕ puts it away (shell/desk) */}
       {closes ? (
         <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
-      ) : sheet.close && !over ? (
-        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} />
-      ) : null}
+      ) : (
+        <FrameButtons />
+      )}
     </header>
   );
+}
+
+/** The frame's own button on a page's head: the desk's ✕ that puts the page away (shell/desk). None on a page over
+    another: the layer's Close is the way out. A page that draws its own head (the Inbox's) puts it at its end. */
+export function FrameButtons({ close = true }: { close?: boolean }) {
+  const sheet = useSheet();
+  const over = use(InViewer);
+  if (over || !close || !sheet.close) return null;
+  return <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} />;
 }
 
 /** "Tasks › Dev": the step above, then the page, one line at one size. The step above goes back to it as it was left

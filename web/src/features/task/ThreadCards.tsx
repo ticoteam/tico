@@ -30,6 +30,8 @@ interface Approval {
   requirement: string;
   /** The thread the card sits in, as the shell's `?chat=`: what it opens comes beside that thread (plan/layers.html). */
   chat?: string;
+  /** What it is about in Needs you's own words ('Add the finance rule …'), when the OK task's title is generic. */
+  about?: string;
 }
 
 const approvalOf = (m: ChatMessage): Approval | null => (m.kind === 'approval' ? ((m.refs?.approval as Approval | undefined) ?? null) : null);
@@ -110,7 +112,7 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
       created_at: it.since,
       kind: 'approval',
       body: `Approve: ${it.title}`,
-      refs: { approval: { task: it.id, send, chat, requirement } },
+      refs: { approval: { task: it.id, send, chat, requirement, about: it.about?.trim() || it.entries?.[0]?.about?.trim() || undefined } },
     };
     return [row];
   });
@@ -122,15 +124,15 @@ export function approvalCard(m: ChatMessage) {
   return a ? <ApprovalCard {...a} /> : null;
 }
 
-function ApprovalCard({ task, send, chat, requirement }: Approval) {
+function ApprovalCard({ task, send, chat, requirement, about }: Approval) {
   const sub = useQuery(taskDetailQuery(task)).data;
   if (!sub) return null;
-  return send ? <EmailCard sub={sub} send={send} chat={chat} /> : <ThingCard sub={sub} chat={chat} requirement={requirement} />;
+  return send ? <EmailCard sub={sub} send={send} chat={chat} /> : <ThingCard sub={sub} chat={chat} requirement={requirement} about={about} />;
 }
 
-/** Any other OK (a page, a file, a finance item): the task's title, and the files it shows as chips. It opens the task's
-    page, which opens on what waits on the person. */
-function ThingCard({ sub, chat, requirement }: { sub: TaskData; chat?: string; requirement: string }) {
+/** Any other OK (a page, a file, a finance item): what it is about (else the task's title), and the files it shows as
+    chips. It opens the task's page, which opens on what waits on the person. */
+function ThingCard({ sub, chat, requirement, about }: { sub: TaskData; chat?: string; requirement: string; about?: string }) {
   // Its own requirement, never an email's OK or another ask beside it on the task (each has its own card).
   const decision = askOf(sub, requirement);
   const shown = thingsOf(decision);
@@ -143,7 +145,7 @@ function ThingCard({ sub, chat, requirement }: { sub: TaskData; chat?: string; r
   const tab = tabs.find((x) => (x.doc?.file_id ?? x.file?.id ?? x.other) === target?.id);
   // Always the task's own tab, where Approve is (the page marks and pins the same file: tabsOf).
   // The address names its ask (`?ask=`): the page opens on its tab at the version it pinned, with its Approve.
-  return <Card to={`${tabAddress(sub, tab?.slug)}?ask=${encodeURIComponent(requirement)}`} chat={chat} what={sub.title} files={chips} />;
+  return <Card to={`${tabAddress(sub, tab?.slug)}?ask=${encodeURIComponent(requirement)}`} chat={chat} what={about || sub.title} files={chips} />;
 }
 
 /** An email's OK: the case it answers (else the subject) and who it goes to, from the OK task itself (its title and its
@@ -179,11 +181,17 @@ interface Chip {
   type: string;
 }
 
+/** The card is headed by the thing itself, the Dot saying it waits on the person; "Approve" is for a screen reader. */
 function Card({ to, chat, what, files = [] }: { to: string; chat?: string; what: string; files?: Chip[] }) {
   const more = files.length - CHIPS;
+  const name = (
+    <>
+      <span className="sr-only">Approve: </span>
+      {what}
+    </>
+  );
   return (
-    <AskCard name="Approve" href={besideThread(to, chat)} target={`approval:${to}`} end={<Icon name="chevron" />}>
-      <p className="askcard-what">{what}</p>
+    <AskCard name={name} href={besideThread(to, chat)} target={`approval:${to}`} end={<Icon name="chevron" />}>
       {files.length > 0 && (
         <span className="askcard-files">
           {files.slice(0, more > 1 ? CHIPS : files.length).map((f) => (

@@ -9,15 +9,12 @@
 .av-28{width:var(--av-md);height:var(--av-md);font-size:var(--av-md-t)}
 .av-36{width:var(--av-lg);height:var(--av-lg);font-size:var(--av-lg-t)}
 .av-gap{display:block;flex:none;height:1px}
-/* working now: a quiet ring in ink travels round the avatar. Jade is the Dot's alone. */
-.av.is-live::after{content:"";position:absolute;inset:-3px;border-radius:50%;padding:1.5px;pointer-events:none;
-  background:conic-gradient(var(--work-rest) 0 40%,var(--work));
-  /* stylelint-disable-next-line color-no-hex -- mask */
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
-  animation:work var(--turn) linear infinite;animation-play-state:var(--loop,running)}
-.av.is-agent.is-live::after{inset:-4px}
-.av-16.is-live::after{inset:-2.5px;padding:1.25px}
-.av-16.is-agent.is-live::after{inset:-3px}
-.av-36.is-live::after{inset:-4px;padding:2px}
-.av-36.is-agent.is-live::after{inset:-5px}
+/* busy: a thin ring round the face, the face's colours kept. Working now, it breathes in light ink; something of theirs
+   waiting on you, it is amber and still. */
+.av:is(.is-live,.is-ask)::after{content:"";position:absolute;inset:-2.75px;border:1.25px solid var(--work);border-radius:inherit;pointer-events:none}
+.av.is-live::after{animation:av-breathe var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
+.av.is-ask::after{border-color:var(--st-ask)}
+.av-16:is(.is-live,.is-ask)::after{inset:-2px;border-width:1px}
+.av-36:is(.is-live,.is-ask)::after{inset:-3.5px;border-width:1.5px}
+@keyframes av-breathe{50%{opacity:.25}}
 @keyframes work{to{transform:rotate(360deg)}}

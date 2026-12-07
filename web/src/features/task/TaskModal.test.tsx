@@ -241,7 +241,7 @@ describe('on a computer, the preview in place of Details', () => {
   it('never opens an email’s OK by itself, nor an ask that arrives while the task is open', async () => {
     shown = task({ to_leave: [{ requirement_id: 'r2', line: 'Send it?', met: false, may: ['ok', 'no'], shows: ['email:s1'] }] } as Partial<TaskData>);
     const router = show('/tasks?task=12');
-    expect(await screen.findByRole('heading', { name: /To leave/ })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Done when' })).toBeTruthy();
     // read: the first look is over, an ask arriving later leaves the pane on Details
     act(() => void queryClient.setQueryData(taskDetailQuery('t1').queryKey, (was) => was && { ...was, to_leave: asked().to_leave }));
     expect(await screen.findByText('Packing list approved')).toBeTruthy();

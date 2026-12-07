@@ -166,10 +166,11 @@ describe('a task’s chat', () => {
     expect(screen.queryByText('Main chat')).toBeNull();
   });
 
-  it('says its one status line over the message box, and the next one when the stream sends the task again', async () => {
+  it('says its one status line over the message box, and the next one when the stream sends the task again; queued says nothing', async () => {
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
-    expect(await within(chat).findByText('Up next')).toBeTruthy();
+    // the chat is named for the task's agent, so the task is read: queued says nothing
+    expect(within(chat).queryByText('Up next')).toBeNull();
     act(() => dispatch('tasks', [{ seq: 2, id: 't1', kind: 'run', kinds: ['run'], task: { ...task, version: 2, status_line: 'working' } }]));
     expect(await within(chat).findByText('Working')).toBeTruthy();
   });

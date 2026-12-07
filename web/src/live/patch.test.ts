@@ -602,21 +602,6 @@ describe('slow reads', () => {
       flow.stop();
     }
   });
-
-  it('a Needs you change marks the snoozed asks stale without reading them, even when it lands during their read', async () => {
-    const snoozed = onScreen(['flow-snoozed'], false);
-    try {
-      await vi.waitFor(() => expect(snoozed.reads()).toBe(1));
-      FakeEventSource.last.feed(frame(901, 'needs', { seq: 901, actor: 'human:p1', at: AT }));
-      flushFrame();
-      snoozed.answer();
-      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS * 2);
-      expect(snoozed.reads()).toBe(1);
-      expect(queryClient.getQueryState(['flow-snoozed'])?.isInvalidated).toBe(true);
-    } finally {
-      snoozed.stop();
-    }
-  });
 });
 
 describe('read-again topics', () => {

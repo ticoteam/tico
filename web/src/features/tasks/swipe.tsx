@@ -6,15 +6,12 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Swipe, type SwipeSide } from '@/kit/Swipe';
 import { toast } from '@/kit/Toast';
-import { settleNeedsYou, settleRequestGone, snoozableRow, type ForYouRow } from './needs';
 import { isPending } from './parts';
 import {
   resnoozeTask,
-  snoozeForYou,
   stepRefusalOf,
   stepTask,
   timedSnoozeShown,
-  unsnoozeForYou,
   unsnoozeTaskNow,
   unstepTask,
   type Pipeline,
@@ -24,8 +21,7 @@ import {
 } from './queries';
 
 /* Swipe follows the list (P10). Inside one work-stage pill of a linear pipeline, right moves a task on a stage (past
-   the last, Done) and left back one (the first springs back). For you: left snoozes until tomorrow. Snoozed: right
-   unsnoozes. Each sends at once, and the Undo bar shows only once the server has saved it (a company rule's hold
+   the last, Done) and left back one (the first springs back). Snoozed: right unsnoozes. Each sends at once, and the Undo bar shows only once the server has saved it (a company rule's hold
    saved nothing, so it has none), for UNDO_MS. A desktop has the same two as ← and → on the hovered row. */
 
 /** How long a swipe's Undo stays. */
@@ -41,7 +37,7 @@ export function stepsOf(p: Pipeline, stage: string | null): { back: Stage | null
   return { back: work[at - 1] ?? null, next: work[at + 1] ?? 'done' };
 }
 
-/** Tomorrow at 8:00 in the person's own time: where For you's swipe snoozes a row until. */
+/** Tomorrow at 8:00 in the person's own time: where a swipe snoozes a row until. */
 export function tomorrowMorning(now = new Date()): string {
   const at = new Date(now);
   at.setDate(at.getDate() + 1);
@@ -166,53 +162,6 @@ function MoveAnyway({ held, onClose }: { held: Held; onClose: () => void }) {
       <Field label="Why" area autoFocus value={why} onValueChange={setWhy} error={error || undefined} />
     </Dialog>
   );
-}
-
-/* ---------------------------------------------------------------- For you and Snoozed */
-
-/** For you's left: snooze this row until tomorrow, for the person alone (an ask, or a row the server says may be
-    snoozed). None for a row that may not be. Its run answers true once saved (Tico's tracker drops the row then). */
-export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
-  const id = row.request ? row.request.id : row.entry.id;
-  const version = row.request ? row.request.item_version : row.entry.version;
-  if (!snoozableRow(row)) return undefined;
-  return {
-    label: 'Snooze',
-    name: 'Snooze until tomorrow',
-    icon: 'arrow',
-    run: async () => {
-      try {
-        await snoozeForYou(id, tomorrowMorning(), version);
-      } catch (e) {
-        return said(e, "Couldn't snooze it");
-      }
-      if (row.request) settleRequestGone(id);
-      else settleNeedsYou({ task: row.task.id, wait: row.entry.wait });
-      undoBar('Snoozed until tomorrow', () => unsnoozeForYou(id));
-      return true;
-    },
-  };
-}
-
-/** Tasks' Snoozed pill's right: this ask back in For you now; its Undo snoozes it again until it would have ended, at
-    the version it was snoozed at (`version`). */
-export function unsnoozeAskSide(id: string, until: string, version?: string): SwipeSide {
-  return {
-    label: 'Unsnooze',
-    name: 'Unsnooze',
-    icon: 'arrow',
-    run: async () => {
-      try {
-        await unsnoozeForYou(id);
-      } catch (e) {
-        return said(e, "Couldn't unsnooze it");
-      }
-      undoBar('Unsnoozed', async () => {
-        await snoozeForYou(id, until, version);
-        settleNeedsYou();
-      });
-    },
-  };
 }
 
 /** How long Unsnooze waits on the task's read its row's press began before it sends. */

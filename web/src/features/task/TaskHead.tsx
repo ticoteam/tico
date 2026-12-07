@@ -10,10 +10,10 @@ import { COMMENTS, type View } from './shell';
 import { StageCrumb } from './StageSheet';
 
 /* The open task's head (paradigms v3.2, task view), over its columns on a computer and its tabs on a phone. A computer
-   gives it one line, "Dev › Human QA ▾ › the title" with ⋯ and ✕ at the right, so the columns under it start a row
-   higher. A phone puts the title (renamed in place) under the crumb, then Comments | Details, switched by a tap (no
-   swipe between them); with the keyboard up the title and the tabs share one compact line, so the message being
-   answered stays in sight. */
+   gives it one line, the title alone with ⋯ and ✕ at the right (the stage is Details' Stage, the list beside it says
+   the pipeline), so the columns under it start a row higher. A phone puts the title (renamed in place, two lines at
+   most) under the crumb "Dev › Human QA ▾", then Comments | Details, switched by a tap (no swipe between them); with
+   the keyboard up the title and the tabs share one compact line, so the message being answered stays in sight. */
 
 const TABS: { value: View; label: string }[] = [
   { value: COMMENTS, label: 'Comments' },
@@ -97,12 +97,9 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
     );
   if (!tabs)
     return (
-      <header className="th is-line">
+      // the stage is Details' Stage; while a preview stands in Details' place, what points at the stage lands here
+      <header className="th is-line" data-target-holds={`task-stage:${t.id}`}>
         <div className="th-top">
-          <StageCrumb key={`stage:${t.id}`} t={t} />
-          <span className="th-sep" aria-hidden>
-            ›
-          </span>
           <Title key={`title:${t.id}`} t={t} />
           <MoreMenu key={`more:${t.id}`} t={t} />
           {close}

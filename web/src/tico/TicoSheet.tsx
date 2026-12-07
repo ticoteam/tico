@@ -33,8 +33,9 @@ let loadedChatModule: TicoChatModule | null = null;
    then Tico's own chat and its composer. The Dot follows Tico's runs in the room
    (Conversation sets it; TicoDot until the chat first opens). Tucked, the frame draws its edge with the Dot. While
    Tico is off, the sheet shows that in place of the chat, and the Dot is grey and hollow. Over its box, what to ask
-   Tico about the open page (Chips). In the head, an amber dot for each thing that waits on the person, one button that
-   opens their list (AskStrip). Among the messages, what the server says of each day (feed.ts): a line for each of the
+   Tico about the open page (Chips). In the head, right after the name, an amber dot for each thing that waits on the
+   person and a hollow ring for each task they asked for that someone else is on (five at most, then "+N"), one
+   button that drops their list over the chat (AskStrip). Among the messages, what the server says of each day (feed.ts): a line for each of the
    first three tasks they asked for that finished, the rest in one group, the notices in another, a hold they can lift
    with Fix; housekeeping never shows. Every message reaches Tico, so its box has no @ list. Under a message that
    links one OK waiting on the person, a card that opens it (OkCard). In the head, a call with Tico (AssistantCall). A
@@ -168,11 +169,7 @@ export function TicoSheet() {
           title={titleEl}
           sub={seen ? <VisibilityChip label={seen.label} tainted={seen.tainted} /> : undefined}
           lead={thread ? <ThreadTile icon={iconOf(thread, picks)} size={phone ? 26 : TICO_MARK} /> : phone ? undefined : <Dot size={TICO_MARK} />}
-          status={
-            chatting && me && shown && chatMod ? (
-              <chatMod.AskStrip me={me} room={room.data} />
-            ) : undefined
-          }
+          status={chatting && me && shown && chatMod ? <chatMod.AskStrip me={me} room={room.data} /> : undefined}
         >
           {/* a call is Main's: the server ties it to Main */}
           {onMain && !owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}

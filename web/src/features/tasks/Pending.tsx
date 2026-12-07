@@ -18,7 +18,3 @@ export function TasksPending() {
   );
 }
 
-/** While Tasks (Needs you, then the pipelines) is read: its title over the list's bars. */
-export function TasksHomePending() {
-  return <List title="Tasks" path="/tasks" state="loading" sections={null} className="tasks-page tasks-home" />;
-}

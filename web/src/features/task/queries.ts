@@ -325,6 +325,10 @@ export function answerKey(req: TaskRequirement | undefined, visit?: string | nul
   return page ? { page_version: page, ...(on && { visit_id: on }) } : undefined;
 }
 
+/** The key an answer on `rid` is given with, read from the task as loaded (the page version shown, its visit). */
+export const askKey = (t: TaskData, rid: string): AnswerKey | undefined =>
+  answerKey(t.to_leave?.find((r) => r.requirement_id === rid), t.visit_id);
+
 /* A plain answer: a stage's own OK (no grant) with the page version it was asked on, or changes asked with a note. A page
  * several people approve settles on its first answer, so a send back names the version the person saw (`key`, kept
  * when its form opened). */

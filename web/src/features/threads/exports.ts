@@ -1,7 +1,6 @@
 // Threads, the menu's Threads list, a team's thread, the second chat, Mail, Messaging and Updates. The only file other
 // code imports from this feature.
 export { ThreadsPage, type ThreadsPageProps } from './ThreadsPage';
-export { ThreadsIndex } from './ThreadPane';
 export { MailPage, MessagingPage, type MailPageProps, type MessagingPageProps } from './MailPage';
 export type { ChatSheetProps } from './ChatSheet';
 export { LearnedPage } from './LearnedPage';

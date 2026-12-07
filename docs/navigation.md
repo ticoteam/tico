@@ -8,7 +8,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 
 | To | Open |
 |---|---|
-| Give work or review a result | Tasks → + (New task), You, a pipeline (columns or list), or archive → Done |
+| Give work or review a result | Tasks → + (New task), You, a pipeline (columns or list), or its Done column at the far right |
 | Talk to a bot about one task | Bot's Home → tap the task's row ([Sessions](sessions.md)) |
 | See or link a task's sessions | Task → Sessions +; ⋯ → Copy session ID |
 | Add or edit a Routine | Automations → New automation ([Routines](routines.md)) |
@@ -61,6 +61,14 @@ See [Using Tico](using-tico.md), [Credentials](credential-vault.md) and [Updates
 ![General selected in Settings, with Team, Tico company, Assistant and Privacy cards](images/settings-stage1/settings-general.png)
 
 *Synthetic Acme example. Settings opens on General.*
+
+## The menu's Team list
+
+The menu's **Team** list keeps each face in its colour. A thin ring that breathes marks a teammate working now. In
+**Org**, faint guides show who reports to whom; a row with reports has a chevron at its right that closes them, and a
+closed row shows how many it holds. The list fades out above **Help**. On a phone the menu sheet shows the Inbox count
+in the same amber pill, and the **Team** row shows the faces of those working now (four at most) until it is opened.
+The phone's bottom bar shows Tico's mark with no count.
 
 ## Tags
 

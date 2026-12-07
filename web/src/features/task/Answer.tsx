@@ -9,10 +9,11 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
 import { askOf, changesAskedOf, decisionName, decisionOf, effectOf, emailOf, failedToast, heldUntil, personOf, reviewOf, sendTitle } from './model';
-import { AskCard, Docked, useAnswering } from './AskCard';
+import { AskCard, Docked, useAnswering, useFlat } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
@@ -38,12 +39,14 @@ export interface DecisionProps {
   requirement?: string;
   /** Under the page or file it decides, whose crumb names it (a computer's preview): one row of buttons, no head. */
   slim?: boolean;
+  /** Away from the task (the Inbox), where no tab shows what it decides: an email it sends is shown in the box. */
+  preview?: boolean;
 }
 
 /** The decision while something waits on the person, or "Changes asked" once they asked for changes. An answer is shown
     first, which takes the request away; the box is held through the send, and after a refusal until the task's truth
     is back, so it can still say why. */
-export function Decision({ t, dock = false, onAsking, email, requirement, slim = false }: DecisionProps) {
+export function Decision({ t, dock = false, onAsking, email, requirement, slim = false, preview = false }: DecisionProps) {
   const me = useQuery(meQuery).data?.id;
   const [held, setHeld] = useState<{ r: TaskRequirement; sending: boolean } | null>(null);
   const live = requirement && !email ? askOf(t, requirement) : decisionOf(t, email);
@@ -60,7 +63,7 @@ export function Decision({ t, dock = false, onAsking, email, requirement, slim =
     return t.stopped_agent && t.status === 'open' ? <StoppedDecision t={t} dock={dock} /> : null;
   }
   const box = r ? (
-    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
+    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} preview={preview} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
   ) : (
     <Asked t={t} r={asked as TaskRequirement} />
   );
@@ -80,6 +83,21 @@ function useNamed(t: TaskData, r: TaskRequirement) {
   const notBefore = state && 'not_before' in state ? state.not_before : mail.data?.not_before;
   const effect = heldUntil(notBefore) ?? effectOf(t, r);
   return { name: decisionName(t, r, to ? personOf(to) : undefined), effect, send, recipients: all.length ? all : to ? [to] : [], files: mail.data?.files ?? [] };
+}
+
+/** The email an OK sends, where nothing beside the box shows it: its subject and its words, read from the preview
+    Approve binds to (useNamed reads it too). */
+function EmailShown({ task, send }: { task: string; send: string }) {
+  const mail = useQuery(emailSendQuery(task, send)).data;
+  if (!mail) return null;
+  return (
+    <>
+      <p className="askcard-what ap-subj">{mail.send.subject}</p>
+      <div className="chat-ok-body" role="region" aria-label="Email body">
+        {mail.body}
+      </div>
+    </>
+  );
 }
 
 /** One task the stream follows, for its status alone. */
@@ -115,6 +133,8 @@ interface AnswerProps {
   hold?: (r: TaskRequirement | null, sending?: boolean) => void;
   /** One row under the thing it decides (DecisionProps.slim). */
   slim?: boolean;
+  /** The email it sends, shown in the box (DecisionProps.preview). */
+  preview?: boolean;
 }
 
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
@@ -122,7 +142,7 @@ const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week
 
 /** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve.
     Slim: the row alone, Snooze and Close as icons at its start, saying only Changed. */
-export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
+export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail = false }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const closing = useAction('task.move');
@@ -145,6 +165,10 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
   const busy = approve.pending || request.pending || closing.pending || snoozing;
   // in a task's Comments: Request changes aims the box below at the note
   const aimBox = useAimBox();
+  // in a sheet whose row holds the buttons (the Inbox): Close at its start, the answers at its end; on a phone Close is
+  // an icon there, so the row fits one line at the thumb
+  const flat = useFlat();
+  const phone = useCards();
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
@@ -283,7 +307,7 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
           </>
         ) : (
           <>
-            {t.visit_id && (
+            {t.visit_id && !showMail && (
               <Menu
                 align="start"
                 trigger={
@@ -302,13 +326,14 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
               </Menu>
             )}
             {closable &&
-              (slim ? (
-                <IconButton icon="close" label="Close" quiet className="askcard-icon" disabled={busy} onClick={closeAsk} />
+              (slim || (flat && phone) ? (
+                <IconButton icon="close" label="Close" quiet={slim} className="askcard-icon" disabled={busy} onClick={closeAsk} />
               ) : (
                 <Button variant="quiet" disabled={busy} onClick={closeAsk}>
                   Close
                 </Button>
               ))}
+            {flat && !slim && <span className="grow" />}
             {slim && (
               <>
                 <span className="grow" />
@@ -367,6 +392,7 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
         )
       }
     >
+      {!open && showMail && send && <EmailShown task={t.id} send={send} />}
       {!open && preview?.rule && <RuleShown rule={preview.rule} />}
       {!open && preview?.action && <ActionShown action={preview.action} />}
       {!open && files.length > 0 && (

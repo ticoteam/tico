@@ -44,6 +44,11 @@ const pageEnd = (cols: Element[], from: number, avail: number) => {
   while (end < cols.length && !cols.slice(from, end).some(isOpen)) end++;
   return end;
 };
+/** The first column whose right edge lies past `x`: the first one a board scrolled by hand cuts off on the right. */
+const firstPast = (cols: Element[], x: number) => {
+  for (let i = 0; i < cols.length; i++) if (leftOf(cols, i) + (cols[i] as HTMLElement).offsetWidth > x + 1) return i;
+  return cols.length;
+};
 const sameEdge = (a: Edge | null, b: Edge | null) => a === b || (!!a && !!b && a.waits === b.waits && a.stages.join() === b.stages.join());
 /** How long a scroll stays still before it counts as ended, where the browser sends no `scrollend`. */
 const SETTLE_MS = 150;
@@ -53,9 +58,10 @@ type Step = { to: 'prev' | 'next' };
 
 /**
  * Drawn inside the board; its arrows go into `.board-wrap`, outside the board's clip. `shape` changes whenever columns open, fold
- * or fill, so the fit runs again. The fit moves the board only for an arrow (or the first fit); otherwise it keeps the
- * column at the board's left edge where it is: the one the last fit put there while the board has not moved since, or
- * the one a scroll by hand left there, settled or not.
+ * or fill, so the fit runs again. The fit plans the columns' width and the board's place only when it must: the first
+ * time, for an arrow, and when the board's width or the columns and their folds change. Any other run (a live update,
+ * a scroll by hand that settled) only counts what lies past each edge and writes no layout, so the board never moves
+ * under a hand. A plan a scroll in flight would feel waits for the scroll to settle.
  */
 export function BoardFit({ shape }: { shape: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -67,6 +73,13 @@ export function BoardFit({ shape }: { shape: string }) {
   // the board's margins with no arrow beside it: the arrows' gutters widen them, and the fit decides on the width without
   // them, or the arrows would come and go with each fit
   const base = useRef<{ left: number; right: number } | null>(null);
+  // the last plan: what it was planned for (the board's width, the columns and their folds) and the columns it shows
+  // `width` is the board's own width when planned (an arrow's gutter narrows it); `byHand` once a scroll by hand has
+  // moved the board off the plan, until the next plan
+  const plan = useRef<{ key: string; width: number; from: number; end: number; byHand: boolean } | null>(null);
+  // a scroll in flight (by hand or the fit's own), and a plan that waits for it to settle
+  const moving = useRef(false);
+  const stale = useRef(false);
   const refit = useRef<() => void>(() => {});
   const [edges, setEdges] = useState<Edges | null>(null);
 
@@ -82,6 +95,7 @@ export function BoardFit({ shape }: { shape: string }) {
         inn.style.paddingRight = '';
         inn.style.removeProperty('--col-w');
         placed.current = null;
+        plan.current = null;
         return setEdges(null);
       }
       const css = getComputedStyle(board);
@@ -91,18 +105,40 @@ export function BoardFit({ shape }: { shape: string }) {
       const plain = board.clientWidth + right - (base.current?.right ?? right) + left - (base.current?.left ?? left);
       // read before `.has-more` changes: the board's width changing mid-fit could clamp a scroll the fit means to keep
       const scrolled = board.scrollLeft;
+      const press = step !== taken.current ? step : null;
+      taken.current = step;
+      const key = `${Math.round(plain)}|${cols.map((c) => `${stageOf(c)}${isOpen(c) ? '' : '-'}`).join()}`;
+      const last = plan.current;
+      const moved = !!placed.current && Math.abs(scrolled - placed.current.x) > 1;
+      // An arrow coming or going changes the board's width by its gutter. A board the plan placed is planned again for
+      // it (whole columns to the new edge); one a hand placed is left as it is.
+      const same = !!last && last.key === key && (last.byHand || moved || last.width === board.clientWidth);
+      if (!press && last && placed.current && (same || moving.current)) {
+        // nothing to plan again, or not now: count the edges where the board stands and leave the layout alone
+        stale.current = !same;
+        const at = moved ? leftmost(cols, scrolled) : Math.min(last.from, Math.max(0, cols.length - 1));
+        // a board a hand placed has no planned page: its right edge is where it stands, at the width it has now
+        const cut = moved || last.byHand ? firstPast(cols, scrolled + board.clientWidth) : Math.min(last.end, cols.length);
+        if (moved && cols[at]) {
+          placed.current = { stage: stageOf(cols[at]), offset: scrolled - leftOf(cols, at), x: scrolled };
+          plan.current = { ...last, from: at, end: cut, byHand: true };
+        } else if (last.byHand && cut !== last.end) plan.current = { ...last, end: cut };
+        const counted: Edges | null = wrap.classList.contains('has-more') ? { wrap, prev: edge(cols.slice(0, at)), next: edge(cols.slice(cut)) } : null;
+        return setEdges((was) => (was && counted && was.wrap === counted.wrap && sameEdge(was.prev, counted.prev) && sameEdge(was.next, counted.next) ? was : counted));
+      }
+      stale.current = false;
       const more = cols.length > 0 && need(cols, MIN) > plain - EDGE;
       wrap.classList.toggle('has-more', more);
       const avail = board.clientWidth - EDGE;
-      const press = step !== taken.current ? step : null;
-      taken.current = step;
       let from = 0;
       let offset = 0;
       if (more) {
         const was = placed.current;
         const kept = was && Math.abs(scrolled - was.x) <= 1 ? cols.findIndex((c) => stageOf(c) === was.stage) : -1;
         const here = kept >= 0 ? kept : leftmost(cols, scrolled);
-        if (press?.to === 'next') from = Math.min(pageEnd(cols, here, avail), cols.length - 1);
+        // after a scroll by hand the page on screen is not a planned one: Next starts at the first column cut off
+        const cutAt = last?.byHand || moved ? Math.max(here + 1, firstPast(cols, scrolled + board.clientWidth)) : pageEnd(cols, here, avail);
+        if (press?.to === 'next') from = Math.min(cutAt, cols.length - 1);
         else if (press) from = Math.max(0, here - Math.max(1, pageEnd(cols, here, avail) - here));
         else if (was) {
           from = here;
@@ -123,6 +159,7 @@ export function BoardFit({ shape }: { shape: string }) {
       const x = at ? leftOf(cols, from) + offset : 0;
       if (Math.abs(board.scrollLeft - x) > 1) board.scrollLeft = x;
       placed.current = at ? { stage: stageOf(at), offset, x: board.scrollLeft } : null;
+      plan.current = at ? { key, width: board.clientWidth, from, end, byHand: false } : null;
       const next: Edges | null = more ? { wrap, prev: edge(cols.slice(0, from)), next: edge(cols.slice(end)) } : null;
       setEdges((was) => (was && next && was.wrap === next.wrap && sameEdge(was.prev, next.prev) && sameEdge(was.next, next.next) ? was : next));
     };
@@ -131,7 +168,7 @@ export function BoardFit({ shape }: { shape: string }) {
   }, [shape, step]);
 
   // Kept across fits, so a live update in the middle of a scroll by hand does not lose it: once the scroll settles, the
-  // fit runs again from where it left the board, and the arrows count from there.
+  // fit runs again from where it left the board (a plan that waited is made then), and the arrows count from there.
   useLayoutEffect(() => {
     const board = ref.current?.parentElement?.parentElement;
     const wrap = board?.parentElement;
@@ -139,9 +176,11 @@ export function BoardFit({ shape }: { shape: string }) {
     let settle = 0;
     const settled = () => {
       clearTimeout(settle);
-      if (wrap.classList.contains('has-more')) refit.current();
+      moving.current = false;
+      if (stale.current || wrap.classList.contains('has-more')) refit.current();
     };
     const onScroll = () => {
+      moving.current = true;
       clearTimeout(settle);
       settle = window.setTimeout(settled, SETTLE_MS);
     };

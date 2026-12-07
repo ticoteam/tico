@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { run } from '@/actions/run';
 import type { NeedsYouItem } from '@/api/schema';
 import { directoryQuery, queryClient } from '@/data';
@@ -9,7 +9,7 @@ import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
-import { AskCard, type AskCardProps } from './AskCard';
+import { AnswerDone, AskCard } from './AskCard';
 import { companyPauseQuery, declineAccess, grantAccess, grantKeyDrop, resumeCompany, saveKey, type AccessAnswer, type KeyDropAnswer } from './queries';
 import { fixHref } from './StatusLine';
 
@@ -19,44 +19,22 @@ import { fixHref } from './StatusLine';
 
 const LEVEL = { read: 'Read', read_write: 'Read and write' } as const;
 
-/** What a request's frame draws: AskCard's own props. */
-type FrameProps = Pick<AskCardProps, 'name' | 'note' | 'who' | 'label' | 'target' | 'whole' | 'error' | 'actions' | 'children'>;
-
-/** A request inside its ask sheet (For you's, tasks/AskSheet): the sheet's head already says who asks and what (an
-    access request's level too, requestTitle), so the frame is the body, what went wrong, then the buttons at the
-    sheet's foot. */
-function SheetFrame({ error, actions, children }: FrameProps) {
-  return (
-    <>
-      {children}
-      {error && (
-        <p className="an-err" role="alert">
-          {error}
-        </p>
-      )}
-      {actions && <div className="modal-row">{actions}</div>}
-    </>
-  );
-}
-
-/** Where a request draws: its card (Tools), or For you's ask sheet, which has its own words for the buttons. */
-type Where = { Frame: (p: FrameProps) => ReactNode; sheet: boolean };
-const CARD: Where = { Frame: AskCard, sheet: false };
-const SHEET: Where = { Frame: SheetFrame, sheet: true };
-
 /** The refusal's own words, else a plain one. */
 const said = (err: unknown) => (err instanceof Error && err.message) || 'Not saved';
 
 /** One press: the work, its toast once taken, or the refusal in the card. Returns the promise, so the button is busy. */
 function useOnce(setError: (s: string) => void) {
+  const answered = useContext(AnswerDone);
   return <T,>(work: () => Promise<T>, done: string | ((out: T) => string | { text: string; name: string }), name: string) => async () => {
     setError('');
     try {
       const out = await work();
       const said = typeof done === 'string' ? done : done(out);
       toast(typeof said === 'string' ? { text: said, name } : said);
+      answered?.(true);
     } catch (err) {
       setError(said(err));
+      answered?.(false);
     }
   };
 }
@@ -91,7 +69,7 @@ export function accessDone(pressed: 'grant' | 'decline', out: AccessAnswer): str
 }
 
 /** An agent asks for a level on a tool or a repository: Grant, Read only (when it asked for write) or Decline. */
-function AccessCard({ it, a, at: { Frame, sheet } }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['access']>; at: Where }) {
+function AccessCard({ it, a, }: { it: NeedsYouItem; a: NonNullable<NeedsYouItem['access']> }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const answer = useOnce(setError);
@@ -109,7 +87,7 @@ function AccessCard({ it, a, at: { Frame, sheet } }: { it: NeedsYouItem; a: NonN
   };
   const name = `${a.subject_name} asks for ${a.resource_name}`;
   return (
-    <Frame
+    <AskCard
       name={name}
       note={LEVEL[a.level]}
       who={a.subject}
@@ -120,7 +98,7 @@ function AccessCard({ it, a, at: { Frame, sheet } }: { it: NeedsYouItem; a: NonN
       actions={
         <>
           <Button disabled={busy} onClick={once(() => taken(declineAccess(it.id, a.id)), (out) => accessDone('decline', out), a.resource_name)}>
-            {sheet ? 'Deny' : 'Decline'}
+            Decline
           </Button>
           {a.level === 'read_write' && (
             <Button disabled={busy} onClick={once(() => taken(grantAccess(it.id, a.id, 'read')), (out) => accessDone('grant', out), a.resource_name)}>
@@ -134,14 +112,14 @@ function AccessCard({ it, a, at: { Frame, sheet } }: { it: NeedsYouItem; a: NonN
       }
     >
       {a.why && <p className="askcard-what">{a.why}</p>}
-    </Frame>
+    </AskCard>
   );
 }
 
 /** A key card (a replacement key, Reconnect): the key typed here goes to the server alone. The field is left to the
     browser: the key is never kept in React's state or the field's `value` attribute, only read from the field as Save
     sends it, and the field is emptied then and when the card goes. */
-function KeyCard({ it, k, at: { Frame, sheet } }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key']>; at: Where }) {
+function KeyCard({ it, k, }: { it: NeedsYouItem; k: NonNullable<NeedsYouItem['key']> }) {
   const [error, setError] = useState('');
   const [typed, setTyped] = useState(false);
   const field = useRef<HTMLInputElement>(null);
@@ -160,7 +138,7 @@ function KeyCard({ it, k, at: { Frame, sheet } }: { it: NeedsYouItem; k: NonNull
     return once(() => saveKey(it.id, k.id, value), 'Saved', k.label || k.env)();
   };
   return (
-    <Frame
+    <AskCard
       name={k.title}
       who={it.from_id}
       label="Key"
@@ -169,11 +147,10 @@ function KeyCard({ it, k, at: { Frame, sheet } }: { it: NeedsYouItem; k: NonNull
       error={error}
       actions={
         <Button variant="primary" disabled={!typed} onClick={save}>
-          {sheet ? 'Save key securely' : 'Save'}
+          Save
         </Button>
       }
     >
-      {sheet && k.label && <p className="askcard-what">For {k.label}</p>}
       <label className="askcard-field">
         <span>Key</span>
         <input ref={field} type="password" autoComplete="off" spellCheck={false} placeholder={k.format || undefined} onChange={(e) => setTyped(!!e.currentTarget.value.trim())} />
@@ -183,13 +160,13 @@ function KeyCard({ it, k, at: { Frame, sheet } }: { it: NeedsYouItem; k: NonNull
           Where to get one
         </a>
       )}
-    </Frame>
+    </AskCard>
   );
 }
 
 /** The Tools owner's proposal for keys the person dropped in its chat: each key, its tool, level and agents; the rows
     left ticked are granted. */
-function KeyDropCard({ it, d, at: { Frame } }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem['key_drop']>; at: Where }) {
+function KeyDropCard({ it, d, }: { it: NeedsYouItem; d: NonNullable<NeedsYouItem['key_drop']> }) {
   const [error, setError] = useState('');
   // A row's place on the card (`at`): Needs you leaves out a row whose tool was deleted.
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(d.rows.map((r) => r.at)));
@@ -199,7 +176,7 @@ function KeyDropCard({ it, d, at: { Frame } }: { it: NeedsYouItem; d: NonNullabl
   const name = keysName(d.rows);
   const flip = (i: number, on: boolean) => setKept((was) => (on ? new Set(was).add(i) : new Set([...was].filter((x) => x !== i))));
   return (
-    <Frame
+    <AskCard
       name={name}
       who={it.from_id}
       label="Key proposal"
@@ -232,7 +209,7 @@ function KeyDropCard({ it, d, at: { Frame } }: { it: NeedsYouItem; d: NonNullabl
           />
         ))}
       </div>
-    </Frame>
+    </AskCard>
   );
 }
 
@@ -246,13 +223,19 @@ const readNeedsYouAgain = () => Promise.all([flowQuery, flowCountQuery].map(({ q
 /** One Resume: busy, and kept where it is whatever the reads it changes show meanwhile, from the press until the
     server has taken it and Needs you has been read again. */
 function useResume(work: () => Promise<unknown>) {
+  const answered = useContext(AnswerDone);
   const [resuming, setResuming] = useState(false);
   const press = async () => {
     setResuming(true);
     try {
       const out = await work();
-      if (!out || typeof out !== 'object' || (out as { ok?: unknown }).ok !== false) await readNeedsYouAgain();
+      const ok = !out || typeof out !== 'object' || (out as { ok?: unknown }).ok !== false;
+      if (ok) await readNeedsYouAgain();
+      answered?.(ok);
       return out;
+    } catch (err) {
+      answered?.(false);
+      throw err;
     } finally {
       setResuming(false);
     }
@@ -265,7 +248,7 @@ function useResume(work: () => Promise<unknown>) {
     alone may lift it. Else Resume when the agent itself is paused and the person may resume it; else the page that
     fixes the cause (its computer, billing); else the agent's own page. Resume stays busy until Needs you is read
     again, which takes the row out. */
-function PausedCard({ it, at: { Frame } }: { it: NeedsYouItem; at: Where }) {
+function PausedCard({ it }: { it: NeedsYouItem }) {
   const { bots, task_ids } = pausedOf(it);
   const fix = fixHref(it.href);
   const company = !fix && (bots.length > 1 || it.line === COMPANY_PAUSED);
@@ -297,24 +280,23 @@ function PausedCard({ it, at: { Frame } }: { it: NeedsYouItem; at: Where }) {
     </Link>
   ) : undefined;
   return (
-    <Frame name={it.line} who={one ?? it.from_id} label="Paused agent" target={`request:${it.id}`} whole actions={actions}>
+    <AskCard name={it.line} who={one ?? it.from_id} label="Paused agent" target={`request:${it.id}`} whole actions={actions}>
       <p className="askcard-what">{n === 1 ? '1 task waits on it' : `${n} tasks wait on it`}</p>
       {company && held.data && !held.data.can_control && <p className="askcard-what">The owner or an admin can resume the company</p>}
-    </Frame>
+    </AskCard>
   );
 }
 
-/** A request's card, by its kind; nothing for a kind it does not know. `sheet`: drawn in For you's ask sheet. */
-export function RequestCard({ it, sheet = false }: { it: NeedsYouItem; sheet?: boolean }) {
-  const at = sheet ? SHEET : CARD;
-  if (it.kind === 'access' && it.access) return <AccessCard it={it} a={it.access} at={at} />;
-  if (it.kind === 'key' && it.key) return <KeyCard it={it} k={it.key} at={at} />;
-  if (it.kind === 'key_drop' && it.key_drop) return <KeyDropCard it={it} d={it.key_drop} at={at} />;
-  if (it.kind === 'paused') return <PausedCard it={it} at={at} />;
+/** A request's card, by its kind; nothing for a kind it does not know. */
+export function RequestCard({ it }: { it: NeedsYouItem }) {
+  if (it.kind === 'access' && it.access) return <AccessCard it={it} a={it.access} />;
+  if (it.kind === 'key' && it.key) return <KeyCard it={it} k={it.key} />;
+  if (it.kind === 'key_drop' && it.key_drop) return <KeyDropCard it={it} d={it.key_drop} />;
+  if (it.kind === 'paused') return <PausedCard it={it} />;
   return null;
 }
 
-/** What a request asks, in a few words: the head of its sheet and its For you row. */
+/** What a request asks, in a few words. */
 export function requestTitle(it: NeedsYouItem): string {
   if (it.kind === 'access' && it.access) return `${LEVEL[it.access.level]} access to ${it.access.resource_name}`;
   if (it.kind === 'key' && it.key) return it.key.title;
