@@ -1,6 +1,7 @@
 // Structural runtime UI health invariants for release candidates (runs inside ci.yml web-journeys alongside journeys.ts).
 // Checks axe-core WCAG 2.1 AA, horizontal overflow, active-pane inertness on resize, phone sheet stacking, and idle
 // style-recalc count (count, never wall-clock ms). Reuses hub/fixture.ts error/API monitoring.
+/// <reference lib="dom" />
 import axe from 'axe-core';
 import type { Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test } from './hub/fixture.ts';
