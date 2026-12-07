@@ -147,6 +147,7 @@ def update_redo(api, args):
         "before": _s("Older than this created time (paging)"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
     },
+    pack='core',
 )
 def updates_list(api, args):
     return api.get(
@@ -410,6 +411,7 @@ def assistant_learned(api, args):
     "since `since`, default 12 hours), and how many bot tasks are stuck (`stuck`). Call it first in a voice "
     "session, and again when they ask what's new, passing the previous reply's `now` as `since`.",
     {"since": _s("ISO date-time with timezone; only what bots said after it")},
+    pack='core',
 )
 def live_brief(api, args):
     return spoken(api.get("live/brief" + (f"?since={args['since']}" if args.get("since") else "")))

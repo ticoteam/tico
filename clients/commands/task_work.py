@@ -159,6 +159,7 @@ def tag_list(api, args):
     "A tag's metadata, markdown, version and the tasks you may read.",
     {"id": _s("Tag id or key"), "offset": {"type": "integer", "description": "Skip this many of its tasks"}},
     required=("id",),
+    pack='code',
 )
 def tag_show(api, args):
     return api.get("tags/" + quote(args["id"], safe=""), offset=args.get("offset"))
@@ -179,6 +180,7 @@ def tag_show(api, args):
     },
     required=("key",),
     writes=True,
+    pack='code',
 )
 def tag_create(api, args):
     body = {
@@ -209,6 +211,7 @@ def tag_create(api, args):
     },
     required=("id", "version"),
     writes=True,
+    pack='code',
 )
 def tag_update(api, args):
     fields = ("version", "label", "metadata", "markdown", "owner", "bot_writers")
@@ -367,6 +370,7 @@ def task_run(api, args):
     },
     required=("id", "text"),
     writes=True,
+    pack='core',
 )
 def task_comment(api, args):
     blank = [k for k in ("reply_to", "to") if k in args and not str(args[k] or "").strip()]
@@ -473,6 +477,7 @@ def task_restore(api, args):
     },
     required=("id",),
     writes=True,
+    pack='code',
 )
 def task_label(api, args):
     current = api.get("tasks/" + args["id"])["task"]  # the labels it adds to or takes from
@@ -511,6 +516,7 @@ def task_label(api, args):
     },
     required=("id", "url"),
     writes=True,
+    pack='core',
 )
 def task_link(api, args):
     return _asked(api, args).post(
@@ -665,6 +671,7 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     },
     required=("id",),
     writes=True,
+    pack='code',
 )
 def task_attach(api, args):
     if args.get("replaces") is not None and (args.get("document") or args.get("req") or args.get("page")):

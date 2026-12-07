@@ -133,6 +133,7 @@ def granola_sync(api, args):
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0},
     },
+    pack='core',
 )
 def meetings_search(api, args):
     return api.get("meetings/search", **args)
@@ -148,6 +149,7 @@ def meetings_search(api, args):
         "notes": {"type": "boolean", "description": "Notes only"},
     },
     required=("id",),
+    pack='feature',
 )
 def meetings_transcript(api, args):
     return api.get("meetings/transcript", **args)

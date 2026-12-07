@@ -162,6 +162,7 @@ def same_people(readers, shared):
     },
     required=("title",),
     writes=True,
+    pack='core',
 )
 def task_create(api, args):
     body = {
@@ -241,6 +242,7 @@ def task_create(api, args):
     },
     required=("parent", "title"),
     writes=True,
+    pack='core',
 )
 def task_child_create(api, args):
     owner = args.get("owner") or ("me" if args.get("check_model") else None)
@@ -376,6 +378,7 @@ def order_lines(task):
     "you make. For several tasks, tico_task_show_many reads them in one call.",
     {"id": TASK_ID},
     required=("id",),
+    pack='core',
 )
 def task_show(api, args):
     shown = api.get("tasks/" + args["id"])
@@ -411,6 +414,7 @@ def task_show_many(api, args):
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_done(api, args):
     body = {"version": _seen(args), **_why(args, "note")}
@@ -452,6 +456,7 @@ FROM_STAGE = {"from_pipeline": _s("Its pipeline"), "from_stage": _s("A stage")}
         "on_behalf_of": ASKED,
     },
     writes=True,
+    pack='core',
 )
 def task_move(api, args):
     stage = _from_stage(args, "Moving")
@@ -485,6 +490,7 @@ def task_move(api, args):
     {"id": TASK_ID, "why": WHY, "version": VERSION, "on_behalf_of": ASKED},
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_close(api, args):
     body = {"to": "closed", "version": _seen(args), **_why(args)}
@@ -555,6 +561,7 @@ def task_reassign(api, args):
         "wait_provider_reply_id": _s("The saved outbound message's provider ID"),
     },
     writes=True,
+    pack='code',
 )
 def task_snooze(api, args):
     stage = _from_stage(args, "Snoozing")
@@ -640,6 +647,7 @@ QUESTION_INSTEAD = (
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_ask(api, args):
     if args.get("withdraw"):
@@ -700,6 +708,7 @@ def ok_use(api, args):
     },
     required=("id", "requirement", "value"),
     writes=True,
+    pack='core',
 )
 def task_answer(api, args):
     body = {"value": args["value"], "version": _seen(args), **_why(args, "note")}
@@ -755,6 +764,7 @@ def task_give(api, args):
     },
     required=("parent", "title"),
     writes=True,
+    pack='code',
 )
 def task_file(api, args):
     fields = ("parent", "title", "message", "body", "pipeline", "due", "labels", "private", "after", "operation_id")
@@ -838,6 +848,7 @@ def _first_stage_picks(api, pipeline):
             "description": "Refuse an owner or requester that names nobody, instead of listing without that filter",
         },
     },
+    pack='core',
 )
 def task_list(api, args):
     more = {
@@ -912,6 +923,7 @@ def task_list(api, args):
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_update(api, args):
     body = {"version": _seen(args)}
@@ -1034,6 +1046,7 @@ def task_after(api, args):
     },
     required=("id", "task"),
     writes=True,
+    pack='code',
 )
 def task_relate(api, args):
     kind = args.get("kind") or "related"

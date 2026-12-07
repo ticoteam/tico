@@ -61,9 +61,14 @@ CALL_TOOLS = (
 
 
 for _spec in hubtools_org.TOOLS:
-    tool(_spec["name"], _spec["description"], _spec["properties"], _spec["required"], writes=_spec["writes"])(
-        _spec["fn"]
-    )
+    tool(
+        _spec["name"],
+        _spec["description"],
+        _spec["properties"],
+        _spec["required"],
+        writes=_spec["writes"],
+        pack=_spec.get("pack", "unlisted"),
+    )(_spec["fn"])
 
 
 # A write the Assistant may make on its own (backend/assistant.py write_allowed): anything else it proposes.
@@ -661,13 +666,14 @@ def module_of(tool):
     return next((module for module, source in MODULE_TOOLS.items() if defined_in == source), None)
 
 
-def listing(local=False, kind=None, profile=None, off=frozenset()):
+def listing(local=False, kind=None, profile=None, off=frozenset(), packs=None):
     """`tools/list` payload: the public fields of every tool this server may offer this kind of caller (all of them
     when the kind is not known), never an UNLISTED one nor one of a module the company runs `off`, the Assistant only
-    ASSISTANT_TOOLS, and with a profile only its list (PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
+    ASSISTANT_TOOLS, and with `packs` only tools in those packs (else with a profile only its list, PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
     names keep a noun's tools together). Only the Assistant's listing is compacted (_advertised): every other caller gets the full schema, which
     a caller checks (backend/tests/test_mcp.py)."""
     compact = kind == "assistant"
+    pack_set = None if packs is None else frozenset(packs)
     return [
         {
             "name": t["name"],
@@ -680,7 +686,11 @@ def listing(local=False, kind=None, profile=None, off=frozenset()):
         and (local or not t.get("local"))
         and (kind is None or kind in offered_to(t))
         and (kind != "assistant" or t["name"] in ASSISTANT_TOOLS)
-        and (profile not in PROFILES or t["name"] in PROFILES[profile])
+        and (
+            t["pack"] in pack_set
+            if pack_set is not None
+            else (profile not in PROFILES or t["name"] in PROFILES[profile])
+        )
     ]
 
 

@@ -19,6 +19,7 @@ from clients.commands._requester import _as_person
     "Who you are to Tico: actor, role, Computer and run, or the External "
     "agent harness (a Hermes profile) when that is what runs you.",
     {},
+    pack='core',
 )
 def whoami(api, args):
     return api.get("me")
@@ -70,6 +71,7 @@ def whoami(api, args):
     },
     required=("to", "text"),
     writes=True,
+    pack='core',
 )
 def message_send(api, args):
     # Free text a person reads: an s3:// URI becomes its view URL first (clients/s3links.py); a command goes verbatim.
@@ -209,6 +211,7 @@ def unnote(api, args):
         "since": _s("Only messages sent after this time (ISO 8601)"),
     },
     required=("conversation",),
+    pack='core',
 )
 def history(api, args):
     page = api.get(f"conversations/{args['conversation']}/messages", before=args.get("before"), since=args.get("since"))
@@ -624,6 +627,7 @@ def thread_unpin(api, args):
             "description": "Only how many items there are (count, at most 99) and their thread ids, no messages",
         },
     },
+    pack='core',
 )
 def thread_catch_up(api, args):
     if args.get("count_only"):

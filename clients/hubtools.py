@@ -7,7 +7,15 @@ module re-exports, in `__all__`, every name another file reads here: the same ob
 """
 
 from clients.tico import APIError
-from clients.commands._registry import CLI_TOOL_ALIASES, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version, tool
+from clients.commands._registry import (
+    CLI_TOOL_ALIASES,
+    PACKS,
+    PROTOCOL_VERSIONS,
+    SERVER_INFO,
+    TOOLS,
+    release_version,
+    tool,
+)
 from clients.commands._schemas import TASK_ID, _key, _s
 from clients.commands.threads import _message_send, thread_upload
 from clients.commands._shared import _uploaded, _visuals, version_needed
@@ -113,6 +121,7 @@ __all__ = [
     "FIN_OTHER",
     "IMAGE_REF_BYTES",
     "KINDS",
+    "PACKS",
     "PEOPLE",
     "PROTOCOL_VERSIONS",
     "Protocol",

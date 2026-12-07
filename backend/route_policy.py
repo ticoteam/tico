@@ -550,6 +550,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"settings/turn-budgets", agent_ops="do"),
     _p("POST", r"settings/turn-levels", proposable=("botops",)),
     _p("POST", rf"settings/history/{_S}/undo", agent_ops="do"),
+    _p("PUT", r"settings/tool-listing", assistant="person"),
     _p(None, r"push/subscriptions", assistant="person"),
     _p(None, r"sql", assistant="person"),
     # A send, a spend, a stop or a wider audience: never on an Assistant turn's own say-so. The Assistant has no card

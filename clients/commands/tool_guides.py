@@ -44,6 +44,7 @@ def _bot(api, args):
         "mine": {"type": "boolean", "description": "Only your own tools (an agent's list, grants and recent use)"},
         "bot": BOT,
     },
+    pack='code',
 )
 def tool_find(api, args):
     query = {"q": args.get("q") or None, "category": args.get("category") or None}
@@ -59,6 +60,7 @@ def tool_find(api, args):
     "One tool's guide, your access to it (variable names, never a value) and who uses it.",
     {"slug": SLUG},
     required=("slug",),
+    pack='code',
 )
 def tool_guide(api, args):
     return api.get(f"tool-guides/{_q(args['slug'])}")
@@ -90,6 +92,7 @@ def tool_guide(api, args):
     },
     required=("slug",),
     writes=True,
+    pack='code',
 )
 def tool_guide_write(api, args):
     body = {k: args[k] for k in TEXT if args.get(k) is not None}
@@ -107,7 +110,12 @@ def tool_guide_archive(api, args):
     return _as_person(api).call("DELETE", f"tool-guides/{_q(args['slug'])}", {}, key=_key(args))
 
 
-@tool("tico_tool_mine", "An agent's tools: its list with notes, its grants and what it used in 30 days.", {"bot": BOT})
+@tool(
+    "tico_tool_mine",
+    "An agent's tools: its list with notes, its grants and what it used in 30 days.",
+    {"bot": BOT},
+    pack='code',
+)
 def tool_mine(api, args):
     return api.get(f"bots/{_q(_bot(api, args))}/tool-guides")
 
@@ -118,6 +126,7 @@ def tool_mine(api, args):
     {"slug": EXACT, "note": _s("What you use it for"), "bot": BOT},
     required=("slug",),
     writes=True,
+    pack='code',
 )
 def tool_mine_add(api, args):
     path = f"bots/{_q(_bot(api, args))}/tool-guides/{_q(args['slug'])}"
@@ -130,6 +139,7 @@ def tool_mine_add(api, args):
     {"slug": EXACT, "bot": BOT},
     required=("slug",),
     writes=True,
+    pack='code',
 )
 def tool_mine_remove(api, args):
     path = f"bots/{_q(_bot(api, args))}/tool-guides/{_q(args['slug'])}"

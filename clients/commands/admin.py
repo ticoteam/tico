@@ -246,6 +246,7 @@ def seat_close(api, args):
     },
     required=("email",),
     writes=True,
+    pack='ops',
 )
 def people_add(api, args):
     body = {
@@ -472,6 +473,7 @@ def api_call(api, args):
         "on_behalf_of": ON_BEHALF_OF,
     },
     writes=True,
+    pack='core',
 )
 def generic_call(api, args):
     return api_call(api, args)  # pragma: no cover - Protocol._call_tool handles tico_call with full gate context
@@ -491,6 +493,7 @@ def generic_call(api, args):
         },
     },
     required=("query",),
+    pack='core',
 )
 def find_tools(api, args):
     from clients.commands._find import find_operations
@@ -638,6 +641,7 @@ def audit(api, args):
         "person": _s("Optional person id: that person and everyone under them"),
         "team": _s("Optional group id: that group and the groups in it, like engineering or sales"),
     },
+    pack='core',
 )
 def org(api, args):
     return api.get("org", person=args.get("person") or None, team=args.get("team") or None)
@@ -654,6 +658,7 @@ def org(api, args):
         "thread": _s("A thread id: a direct chat (or a thread under one) offers only its members"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "At most this many (default 8)"},
     },
+    pack='core',
 )
 def mention_search(api, args):
     return api.get(
@@ -672,6 +677,7 @@ def mention_search(api, args):
         "max_rows": {"type": "integer", "minimum": 1, "description": "At most this many rows"},
     },
     required=("sql",),
+    pack='core',
 )
 def sql(api, args):
     body = {"sql": args["sql"], "params": args.get("params") or {}}

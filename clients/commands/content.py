@@ -94,6 +94,7 @@ def files_list(api, args):
     },
     required=("name",),
     writes=True,
+    pack='core',
 )
 def files_publish(api, args):
     body = _files_fields(args, "name", "text", "content_base64", "title", "task", "scope", "path", "from")
@@ -240,6 +241,7 @@ def _card_settings(args):
         },
         "cursor": _s("Without a place: the page after this one, a page's `next`"),
     },
+    pack='code',
 )
 def card_list(api, args):
     person = _as_person(api)
@@ -262,6 +264,7 @@ def card_list(api, args):
     },
     required=("template",),
     writes=True,
+    pack='code',
 )
 def card_add(api, args):
     body = {
@@ -309,6 +312,7 @@ def card_remove(api, args):
     },
     required=("place", "item"),
     writes=True,
+    pack='code',
 )
 def pin_add(api, args):
     body = {"place": args["place"], "item": args["item"], "size": args.get("size") or "medium"}
@@ -334,6 +338,7 @@ SIDEBAR_BUILTINS = ("updates", "tasks", "files", "tools")
     },
     required=("pin",),
     writes=True,
+    pack='code',
 )
 def pin_update(api, args):
     if args["pin"] in SIDEBAR_BUILTINS:
@@ -364,6 +369,7 @@ def _sidebar_builtin(api, args):
     {"pin": _s("Pin id")},
     required=("pin",),
     writes=True,
+    pack='code',
 )
 def pin_remove(api, args):
     return _as_person(api).call("DELETE", "pins/" + args["pin"], {}, _key(args))
@@ -477,6 +483,7 @@ def files_meta_set_run(client, fields, json_set=None):
     "Read a file as text, in full. Defaults to its current version.",
     {"id": _s("File id"), "version": {"type": "integer", "minimum": 1}},
     required=("id",),
+    pack='core',
 )
 def files_read(api, args):
     fid, number = _fid(args["id"]), args.get("version")
@@ -658,6 +665,7 @@ def _page_fields(args):
     },
     required=("name", "text"),
     writes=True,
+    pack='core',
 )
 def pages_publish(api, args):
     body = {**_page_fields(args), **{k: args[k] for k in ("name", "text", "path") if args.get(k)}}
@@ -984,6 +992,7 @@ def docs_list(api, args):
         "revision": _s("For an external doc, the observed commit returned by search"),
     },
     required=("ref",),
+    pack='core',
 )
 def docs_read(api, args):
     if str(args["ref"]).startswith("external:"):
@@ -1030,6 +1039,7 @@ def docs_read(api, args):
         },
     },
     required=("q",),
+    pack='core',
 )
 def docs_search(api, args):
     found = api.get(
@@ -1074,6 +1084,7 @@ def docs_search(api, args):
     },
     required=("path", "body"),
     writes=True,
+    pack='core',
 )
 def docs_write(api, args):
     path, text = _doc_path(args["path"]), str(args["body"])
