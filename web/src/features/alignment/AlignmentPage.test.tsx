@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
+import { goalsTreeQuery } from '@/features/company/exports';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
@@ -91,7 +92,10 @@ function serve() {
   });
 }
 
-function show(at = '/alignment') {
+async function show(at = '/alignment') {
+  // The goals, read before the page draws: the page waits on them, and React holds back what shows once a wait ends
+  // for 300ms after its fallback.
+  await queryClient.prefetchQuery(goalsTreeQuery);
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({ getParentRoute: () => root, path: '/alignment', validateSearch: alignmentSearch, component: () => <AlignmentPage search={page.useSearch()} /> });
   const growth = createRoute({ getParentRoute: () => root, path: '/company/strategy', component: () => <p>Growth</p> });
@@ -129,7 +133,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('Alignment', () => {
   it('shows the company’s goals over My team: each teammate’s goals, cadence and newest update, with no tabs or scorecard', async () => {
-    show();
+    await show();
     expect(within(await screen.findByRole('region', { name: 'Company goals' })).getByText('Reach 1,000 Acme customers')).toBeTruthy();
     // My team: the viewer and everyone under them; Ana and Cy are outside it.
     await screen.findByText('Ops', { selector: '.al-name' });
@@ -144,7 +148,7 @@ describe('Alignment', () => {
   });
 
   it('All shows everyone; Yellow & red keeps those with such a goal and their managers', async () => {
-    const router = show();
+    const router = await show();
     await screen.findByText('Ops', { selector: '.al-name' });
     fireEvent.click(within(screen.getByRole('group', { name: 'Whose goals' })).getByRole('button', { name: 'All' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ scope: 'all' }));
@@ -156,7 +160,7 @@ describe('Alignment', () => {
   });
 
   it('a tap on a dot makes it the next colour at once and sends it with an empty note', async () => {
-    show();
+    await show();
     const bo = await waitFor(() => row('Bo'));
     fireEvent.click(within(bo).getByRole('button', { name: 'Green, make it yellow' }));
     expect(await within(row('Bo')).findByRole('button', { name: 'Yellow, make it red' })).toBeTruthy();
@@ -164,7 +168,7 @@ describe('Alignment', () => {
   });
 
   it('renames a goal in place: Enter saves, Escape puts it back', async () => {
-    show();
+    await show();
     const bo = await waitFor(() => row('Bo'));
     fireEvent.click(within(bo).getByRole('button', { name: 'Close the books by the 5th' }));
     const box = within(bo).getByRole('textbox', { name: 'Goal' });
@@ -179,7 +183,7 @@ describe('Alignment', () => {
   });
 
   it('adds a goal for a teammate, and moves one down its list with Alt+ArrowDown', async () => {
-    show();
+    await show();
     const dev = await waitFor(() => row('Dev'));
     fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
     const box = within(dev).getByRole('textbox', { name: 'New goal' });
@@ -194,7 +198,7 @@ describe('Alignment', () => {
   });
 
   it('offers a drop only on a list the viewer may put in order, another owner’s only for a goal they may hand on', async () => {
-    show('/alignment?scope=all');
+    await show('/alignment?scope=all');
     const ops = await waitFor(() => row('Ops'));
     const theirs = ops.querySelector<HTMLElement>('[data-goal="g3"]')!;
     const mine = row('Bo').querySelector<HTMLElement>('[data-goal="g1"]')!;
@@ -209,7 +213,7 @@ describe('Alignment', () => {
   });
 
   it('hands a goal on from ⋯ Move to, to the lists the viewer may put in order, last in its new list', async () => {
-    show();
+    await show();
     const ops = await waitFor(() => row('Ops'));
     fireEvent.click(within(ops).getByRole('button', { name: 'More for Send every invoice on time' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to' }));
@@ -225,7 +229,7 @@ describe('Alignment', () => {
   });
 
   it('hands the focus back to the title after Enter or Escape', async () => {
-    show();
+    await show();
     const bo = await waitFor(() => row('Bo'));
     const title = (name: string | RegExp) => within(row('Bo')).getByRole('button', { name });
     fireEvent.click(title('Close the books by the 5th'));
@@ -239,7 +243,7 @@ describe('Alignment', () => {
   });
 
   it('a goal named outside My team shows All; My team lets it go, and stays', async () => {
-    const router = show('/alignment?goal=g4');
+    const router = await show('/alignment?goal=g4');
     await screen.findByText('Cy', { selector: '.al-name' });
     expect(named()).toEqual(['Ana', 'Bo', 'Dev', 'Ops', 'Cy']);
     fireEvent.click(within(screen.getByRole('group', { name: 'Whose goals' })).getByRole('button', { name: 'My team' }));
@@ -248,7 +252,7 @@ describe('Alignment', () => {
   });
 
   it('archiving the open update says so at once; an author with no update out of the archive keeps a way to theirs', async () => {
-    const router = show('/alignment?open=u1');
+    const router = await show('/alignment?open=u1');
     const panel = await screen.findByRole('complementary', { name: 'Invoices sent' });
     fireEvent.click(within(panel).getByRole('button', { name: 'Archive' }));
     expect(await within(panel).findByRole('button', { name: 'Move back' })).toBeTruthy();
@@ -260,7 +264,7 @@ describe('Alignment', () => {
   });
 
   it('changes an agent’s cadence from its tag', async () => {
-    show();
+    await show();
     const ops = await waitFor(() => row('Ops'));
     fireEvent.click(await within(ops).findByRole('button', { name: /Writes every 7 days/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: '4-hour' }));
@@ -269,7 +273,7 @@ describe('Alignment', () => {
   });
 
   it('opens an update beside its author: the whole update, check-ins, past updates; Escape closes', async () => {
-    const router = show('/alignment?scope=all');
+    const router = await show('/alignment?scope=all');
     const ops = await waitFor(() => row('Ops'));
     fireEvent.click(await within(ops).findByRole('button', { name: /Invoices sent/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ scope: 'all', open: 'u1' }));
@@ -284,7 +288,7 @@ describe('Alignment', () => {
   });
 
   it('has no Proposals button while nothing waits', async () => {
-    show();
+    await show();
     await screen.findByText('Bo', { selector: '.al-name' });
     expect(screen.queryByRole('button', { name: /Proposals/ })).toBeNull();
   });
@@ -293,7 +297,7 @@ describe('Alignment', () => {
 describe('Alignment proposals', () => {
   it('an update opened beside the chart takes the proposals’ place; Escape on it closes the update first', async () => {
     needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups' }] }];
-    const router = show('/alignment?panel=proposals&open=u1');
+    const router = await show('/alignment?panel=proposals&open=u1');
     const update = await screen.findByRole('complementary', { name: 'Invoices sent' });
     act(() => void fireEvent.keyDown(update, { key: 'Escape' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
@@ -304,7 +308,7 @@ describe('Alignment proposals', () => {
 
   it('opens what waits beside the chart, a stale KPI linking to its Growth panel', async () => {
     needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups', reason: 'No reading in 14 days' }] }];
-    const router = show();
+    const router = await show();
     fireEvent.click(await screen.findByRole('button', { name: /Proposals/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
     const panel = await screen.findByRole('complementary', { name: /Proposals/ });

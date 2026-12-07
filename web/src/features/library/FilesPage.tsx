@@ -20,7 +20,7 @@ import { toast } from '@/kit/Toast';
 import { VirtualList } from '@/kit/VirtualList';
 import { tagsQuery } from '@/features/tasks/exports';
 import { Document, faultHides, FilterRow, List, ReadFault, Section } from '@/pagekinds';
-import { SourceDialog, SourcePanel } from './DocsPage';
+import { SourceDialog, SourcePanel } from './SourcePanel';
 import { FileGet, linkOf, posterOf, Preview } from './FileViewer';
 import { LibraryPage } from './LibraryPage';
 import { Face, Find, Foot, KindGlyph, More, press, size, when, Who } from './parts';

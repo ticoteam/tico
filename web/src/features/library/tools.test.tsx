@@ -49,7 +49,7 @@ import {
   type SendPolicies,
   type SendPolicy,
 } from './queries';
-import { loadDocs, loadTools } from './routing';
+import { loadFiles, loadTools } from './routing';
 import { toolsSearch } from './search';
 import { InlineGoogleConnect } from './SetupConnect';
 import { NumberRequests, SharedInboxDialog } from './ToolSettings';
@@ -2393,7 +2393,7 @@ describe('Loading a Library page', () => {
     queryClient.clear();
     serve((url) => (url.startsWith('/api/v2/tool-index') ? { rows: [] } : refused(403, 'forbidden')));
     await expect(loadTools(queryClient, { tool: 'api:t1' })).resolves.toBeTruthy();
-    await expect(loadDocs(queryClient, {})).rejects.toMatchObject({ status: 403 });
+    await expect(loadFiles(queryClient, { kind: 'doc' })).rejects.toMatchObject({ status: 403 });
   });
 });
 

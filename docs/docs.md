@@ -159,7 +159,7 @@ Writes are recorded in the activity log with the actor (`docs.created_at`, `docs
 covers internal, indexed external and linked docs too.
 
 The code is `backend/docs.py` (with `backend/docs_import.py` for file conversion) and the Library's
-`web/src/features/library/DocsPage.tsx` and `DocPage.tsx`. Tests: `backend/tests/test_docs.py` and
+`web/src/features/library/FilesPage.tsx` (the list), `SourcePanel.tsx` (outside sources) and `DocPage.tsx`. Tests: `backend/tests/test_docs.py` and
 `web/src/features/library/docs.test.tsx`.
 
 Archive removes a doc from the active list and search. **Undo** brings it back immediately.

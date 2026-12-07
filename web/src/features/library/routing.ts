@@ -26,7 +26,7 @@ import {
   typesQuery,
 } from './queries';
 import { tagsQuery } from '@/features/tasks/exports';
-import type { ContactsSearch, DocsSearch, FilesSearch, SkillsSearch, ToolsSearch } from './search';
+import type { ContactsSearch, FilesSearch, SkillsSearch, ToolsSearch } from './search';
 import { viewing } from './viewing';
 
 // What the router and the routes use before a page's code loads: the address checks, the first reads and the skills
@@ -54,15 +54,6 @@ export const useFileOpen = (): boolean => useSyncExternalStore(viewing.subscribe
 // What each page draws first, read before it draws: a read that fails is the router's fault page (no access on a 403).
 // A read the first paint can do without, or one with its own fault in its place (an open tool, a card), only starts.
 
-// Both Docs tabs show both counts.
-export const loadDocs = (qc: QueryClient, s: Pick<DocsSearch, 'tab' | 'archived'>) => {
-  if (s.tab === 'sources') {
-    void qc.prefetchInfiniteQuery(docsListQuery);
-    return qc.ensureQueryData(sourcesQuery);
-  }
-  void qc.prefetchQuery(sourcesQuery);
-  return qc.ensureInfiniteQueryData(s.archived ? archivedDocsQuery : docsListQuery);
-};
 export const loadDoc = (qc: QueryClient, doc: string, revision: string | undefined) => {
   if (doc === 'new') return;
   if (!doc.startsWith('ext:')) return qc.ensureQueryData(docQuery(doc));

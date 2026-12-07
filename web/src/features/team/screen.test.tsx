@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import { BrowserDialog } from './BrowserView';
-import { agentsQuery, computersQuery, modelsQuery, type AgentRow, type Computer } from './queries';
+import { agentsQuery, computersQuery, groupsQuery, modelsQuery, type AgentRow, type Computer } from './queries';
 import { SignIns } from './SignIns';
 import { TeamWho } from './TeamWho';
 
@@ -116,6 +116,7 @@ beforeEach(() => {
   queryClient.setQueryData(directoryQuery.queryKey, { actors: [ana], byId: { [ana.id]: ana, ana } });
   queryClient.setQueryData(agentsQuery.queryKey, roster);
   queryClient.setQueryData(computersQuery.queryKey, [studio]);
+  queryClient.setQueryData(groupsQuery.queryKey, []);
   queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [], default: {}, enabled_providers: [] });
 });
 afterEach(() => {
