@@ -146,7 +146,7 @@ type Item =
   | DoneRun<Item>
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
-  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk }
+  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; prev?: string; ask?: StreamAsk }
   | Answering
   | { k: 'reply'; key: string; m: ChatMessage }
   | { k: 'line'; key: string; line: StreamLine }
@@ -233,6 +233,7 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
   let day = '';
   let newShown = false;
   let last: ChatMessage | null = null;
+  let prevMsg: string | undefined;
   const ordered = nested ? nest(rows) : rows.map((m) => ({ m, under: undefined }));
   // the "New" line, once: before the first message past the read mark as the list reads, a reply under an older
   // comment included
@@ -248,7 +249,8 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
           newShown = true;
           out.push({ k: 'day', key: 'new', label: 'New', isNew: true });
         }
-        out.push({ k: 'msg', key: m.id, m, cont: false, under });
+        out.push({ k: 'msg', key: m.id, m, cont: false, under, prev: prevMsg });
+        prevMsg = m.id;
       }
       last = null;
       continue;
@@ -278,9 +280,10 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
     const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
     const ask = attached.get(m.id);
-    out.push({ k: 'msg', key: m.id, m, cont, ...(ask && { ask }) });
+    out.push({ k: 'msg', key: m.id, m, cont, prev: prevMsg, ...(ask && { ask }) });
     if (ask?.node) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
     last = m;
+    prevMsg = m.id;
   }
   flush(Infinity);
   out.push(...answering);
@@ -854,8 +857,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
-              // a reply under the comment it answers needs no quote of it
-              quote={it.under && it.m.in_reply_to === it.under ? null : quoteOf(it.m, byId)}
+              // Assistant threads never draw automatic reply quotes; a reply nested under its parent or an automatic
+              // bot reply to the message immediately above needs no quote either (explicit human replies and replies
+              // to older messages still quote what they answer)
+              quote={
+                variant === 'tico' ||
+                (it.under && it.m.in_reply_to === it.under) ||
+                (!!it.m.sender_id?.startsWith('bot:') && !!it.prev && (it.m.in_reply_to === it.prev || it.m.reply_to?.id === it.prev))
+                  ? null
+                  : quoteOf(it.m, byId)
+              }
               onQuote={toQuoted}
             />
           );

@@ -367,24 +367,34 @@ describe('Reply with quote @s157', () => {
     expect(screen.queryByRole('group', { name: 'Replying to' })).toBeNull();
   });
 
-  it('pressing a quote goes to the original when it is loaded', async () => {
+  it('pressing a quote goes to the original when it is loaded; a bot reply right after its target hides the redundant quote', async () => {
     serve();
     show([
       msg(1, ANA, 'Can we ship Friday?'),
-      msg(2, 'bot:qa', 'Yes', { in_reply_to: 'm1' }),
-      msg(3, 'bot:qa', 'And the beds', { reply_to: { id: 'm0', author: ANA, author_name: 'Ana Lima', excerpt: 'An older one' } }),
+      msg(2, 'bot:qa', 'Checking now', { in_reply_to: 'm1' }),
+      msg(3, 'bot:ops', 'Yes, looks good', { in_reply_to: 'm1' }),
+      msg(4, 'bot:qa', 'And the beds', { reply_to: { id: 'm0', author: ANA, author_name: 'Ana Lima', excerpt: 'An older one' } }),
     ]);
-    fireEvent.click(await screen.findByRole('button', { name: /Can we ship Friday\?/ }));
+    // m2 answered m1 immediately after it (no redundant quote); m3 answered m1 across m2 (quote shown)
+    expect(await screen.findAllByRole('button', { name: /Can we ship Friday\?/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Can we ship Friday\?/ }));
     expect(toast).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /An older one/ }));
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: 'That message is not loaded' }));
   });
 
-  it("Tico's own chat offers no Reply", async () => {
+  it("Tico's own chat offers no Reply and hides automatic reply quotes", async () => {
     serve();
-    show([msg(2, 'bot:tico', 'Done')], { variant: 'tico' });
+    show(
+      [
+        msg(1, ME, 'How fast are your responses?'),
+        msg(2, 'bot:tico', 'Done', { in_reply_to: 'm1', reply_to: { id: 'm1', author: ME, excerpt: 'How fast are your responses?' } }),
+      ],
+      { variant: 'tico' },
+    );
     await screen.findByText('Done');
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /How fast are your responses\?/ })).toBeNull();
   });
 });
 
