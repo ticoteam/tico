@@ -201,25 +201,25 @@ export function TaskModal() {
               <TaskHead t={t} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
             </div>
             {cards ? null : (
-              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={covered} data-target={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
+              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={covered} data-testid={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
                 <Icon name="list" />
               </button>
             )}
             {/* a press on a row here opens it in place, with this list (router.tsx) */}
-            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''} data-target={`task-list:${shown.task}`} inert={(!listUp && full) || undefined}>
+            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''} data-testid={`task-list:${shown.task}`} inert={(!listUp && full) || undefined}>
               <TaskList list={shown.list} open={shown.task} current={t} end={fold} />
             </nav>
             <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={covered}>
               <TaskChat task={shown.task} />
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
-            <div className="tmd-task" inert={under} data-target={`task-page:${shown.task}`}>
+            <div className="tmd-task" inert={under} data-testid={`task-page:${shown.task}`}>
               <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare full={full} onFull={(on) => setFullFor(on ? task : null)} />
             </div>
             {cards ? (
               <>
                 <div className="tmd-dock" ref={setDock} inert={covered} />
-                <button ref={pull} type="button" className="tmd-more" inert={covered} data-target={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
+                <button ref={pull} type="button" className="tmd-more" inert={covered} data-testid={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
                   <Icon name="chevdown" className="flip" />
                   {others ? `${others} more` : 'The list'}
                 </button>

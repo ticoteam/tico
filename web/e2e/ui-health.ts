@@ -1,8 +1,8 @@
 // Structural runtime UI health invariants for release candidates (runs inside ci.yml web-journeys alongside journeys.ts).
 // Checks axe-core WCAG 2.1 AA, horizontal overflow, active-pane inertness on resize, phone sheet stacking, and idle
 // style-recalc count (count, never wall-clock ms). Reuses hub/fixture.ts error/API monitoring.
-// The app's chrome is found by its `data-target="<kind>:<id>"` (src/motion/target.ts), never by CSS classes or words,
-// which a redesign changes (journeys.ts says the rule in full).
+// The app's chrome is found by its `data-target="<kind>:<id>"` where Tico acts on it (src/motion/target.ts), otherwise
+// by its `data-testid`; never by CSS classes or words, which a redesign changes (journeys.ts says the rule in full).
 /// <reference lib="dom" />
 import axe from 'axe-core';
 import type { Page } from '@playwright/test';
@@ -129,7 +129,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
   try {
     for (const route of ROUTES) {
       if (route !== '/') await phone.goto(`${hub.url}${route}`);
-      await phone.locator('main, [data-target^="sheet:"]').first().waitFor({ state: 'visible' });
+      await phone.locator('main, [data-target^="sheet:"]').filter({ visible: true }).first().waitFor();
       await checkNoOverflow(phone, `mobile ${route}`);
       await runAxe(phone, `mobile ${route}`);
     }

@@ -5,9 +5,11 @@
 // them). Run: `npm run e2e` (builds first), `npm run e2e:repeat` (each journey three times).
 //
 // The rule: find the app's chrome (nav rows, page titles, rows, cards, columns, sheets, layers, the buttons that open
-// them) by its `data-target="<kind>:<id>"`, the mark Tico's Dot flies to (src/motion/target.ts), never by its words or
-// CSS classes, which a redesign changes. Assert words only when the words are the behaviour: a message, a subject, a
-// count's accessible name, an empty state. A role is fine; a name in it is fine when that name is what is checked.
+// them) by its `data-target="<kind>:<id>"` where it is something Tico acts on (the mark its Dot flies to,
+// src/motion/target.ts), and otherwise by its `data-testid` (layers, the task modal's parts, a live row). Never by its
+// words or CSS classes, which a redesign changes. Assert words only when the words are the behaviour: a message, a
+// subject, a count's accessible name, an empty state. A role is fine; a name in it is fine when that name is what is
+// checked.
 /// <reference lib="dom" />
 import { type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
@@ -17,6 +19,8 @@ const taskLink = (number: number) => `/task/${number}`;
 const target = (scope: Page | Locator, key: string) => scope.locator(`[data-target="${key}"]`);
 /** Every element marked with one kind (`task` finds `task:12`, never `task-page:12`). */
 const kind = (scope: Page | Locator, name: string) => scope.locator(`[data-target^="${name}:"]`);
+/** Every element whose `data-testid` is `<name>:<id>`, for one name: chrome Tico never acts on. */
+const tid = (scope: Page | Locator, name: string) => scope.locator(`[data-testid^="${name}:"]`);
 /** A page's title (its h1): `page:<path>`. */
 const title = (page: Page, path: string) => target(page, `page:${path}`);
 /** The title of whatever page is shown (/tasks opens the first pipeline's board). */
@@ -41,17 +45,17 @@ async function post<T = unknown>(hub: Seeded, path: string, body: unknown): Prom
   return (await r.json()) as T;
 }
 /** The layers open (`layer:<depth>`): the task, a file over it. */
-const layers = (page: Page) => page.locator('[data-target^="layer:"]:not([data-target*="#"])');
-/** A layer's title on the dim over it (`layer:<depth>#title`). */
-const layerTitles = (page: Page) => page.locator('[data-target^="layer:"][data-target$="#title"]');
+const layers = (page: Page) => tid(page, 'layer');
+/** A layer's title on the dim over it (`layer-title:<depth>`). */
+const layerTitles = (page: Page) => tid(page, 'layer-title');
 /** The task open over the page (plan: the task modal), by its title. Not by role: a toast is a dialog too, and a layer
     over the task (a file) hides the task from the accessibility tree while it is open. */
 const modal = (page: Page, name?: string) => {
-  const over = layers(page).filter({ has: kind(page, 'task-page') });
+  const over = layers(page).filter({ has: tid(page, 'task-page') });
   return name ? over.filter({ has: layerTitles(page).getByText(name, { exact: true }) }) : over;
 };
 /** The list beside the open task (`task-list:<task>`). */
-const taskList = (over: Locator) => kind(over, 'task-list');
+const taskList = (over: Locator) => tid(over, 'task-list');
 /** A page, a file or an email of the task open (`task-tab:<slug>`): on a computer in Details' place, on a phone in a
     layer of its own. */
 const preview = (page: Page) => kind(page, 'task-tab');
@@ -98,9 +102,9 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
 });
 
 /** The Inbox's card on top (`inbox-item:<ref>`), the email case it shows by its subject; Approve is in the sheet's row of
-    actions under it (`inbox-acts:<ref>`). */
+    actions under it (test id `inbox-acts:<ref>`). */
 const inboxCard = (page: Page) => kind(page, 'inbox-item');
-const inboxActs = (page: Page) => kind(page, 'inbox-acts');
+const inboxActs = (page: Page) => tid(page, 'inbox-acts');
 const okAt = async (hub: Seeded, approval: string) => (await sql(hub, `SELECT ok_at FROM ok_grants WHERE requirement_id='${approval}'`))[0]?.ok_at ?? null;
 
 test('Inbox: approve the email case on its card; the next card shows, and after the last nothing waits', async ({ browser, hub }) => {
@@ -313,7 +317,7 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   const hit = async (title: string) => {
     await page.keyboard.press('ControlOrMeta+k');
     await target(page, 'search:field').getByRole('combobox').fill(title);
-    await page.getByRole('listbox').getByRole('option').filter({ hasText: title }).first().click();
+    await page.getByTestId('search-results').getByRole('option').filter({ hasText: title }).first().click();
     await expect(modal(page, title)).toBeVisible();
   };
   await hit(draft!.title);
@@ -391,19 +395,19 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await box.fill('@engineering-manager can you check the launch note reads well?');
   await box.press('Enter');
   await expect(kind(chat, 'message').filter({ hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
-  for (const c of both) await expect(kind(c, 'live')).toContainText('Got it');
+  for (const c of both) await expect(tid(c, 'live')).toContainText('Got it');
 
   const started = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Reading the launch note now')}`, 'POST');
   for (const c of both) {
-    await expect(kind(c, 'live')).toHaveCount(1);
-    await expect(kind(c, 'live')).toContainText('Reading the launch note now');
+    await expect(tid(c, 'live')).toHaveCount(1);
+    await expect(tid(c, 'live')).toContainText('Reading the launch note now');
   }
 
   const reply = 'The launch note reads well; one typo fixed in the second line.';
   await call(hub, `/_e2e/turn?step=done&attempt=${started.attempt}&text=${encodeURIComponent(reply)}`, 'POST');
   for (const c of both) {
     await expect(kind(c, 'message').filter({ hasText: reply })).toBeVisible();
-    await expect(kind(c, 'live')).toHaveCount(0);
+    await expect(tid(c, 'live')).toHaveCount(0);
   }
   clean(page);
   clean(phone);
@@ -419,21 +423,21 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await expect(send).toBeEnabled();
   await say.press('Enter');
   await expect(kind(own, 'message').filter({ hasText: 'Is the launch date set?' }).first()).toBeVisible();
-  await expect(kind(own, 'live')).toContainText('Got it');
+  await expect(tid(own, 'live')).toContainText('Got it');
   const next = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Checking the board')}`, 'POST');
-  await expect(kind(own, 'live')).toContainText('Checking the board');
+  await expect(tid(own, 'live')).toContainText('Checking the board');
   await call(hub, `/_e2e/turn?step=done&attempt=${next.attempt}&text=${encodeURIComponent('Friday, on the board.')}`, 'POST');
   await expect(kind(own, 'message').filter({ hasText: 'Friday, on the board.' })).toBeVisible();
-  await expect(kind(own, 'live')).toHaveCount(0);
+  await expect(tid(own, 'live')).toHaveCount(0);
 
   // a run that ends with no reply leaves one line that says so
   await say.fill('And the budget?');
   await say.press('Enter');
-  await expect(kind(own, 'live')).toContainText('Got it');
+  await expect(tid(own, 'live')).toContainText('Got it');
   const quiet = await call<{ attempt: string }>(hub, '/_e2e/turn?step=start&bot=engineering-manager&text=', 'POST');
   await call(hub, `/_e2e/turn?step=done&attempt=${quiet.attempt}&text=`, 'POST');
   await expect(own.getByText(/finished without replying/)).toBeVisible();
-  await expect(kind(own, 'live')).toHaveCount(0);
+  await expect(tid(own, 'live')).toHaveCount(0);
   clean(dm);
 });
 
@@ -650,7 +654,7 @@ test('phone: a case shows its page while it loads; Review in Comments opens the 
   });
   await page.goto(`${hub.url}${href}`);
   const over = modal(page);
-  await expect(kind(over, 'task-page')).toBeVisible();
+  await expect(tid(over, 'task-page')).toBeVisible();
   const email = preview(page);
   await expect(email).toHaveCount(0);
   release();
@@ -679,7 +683,7 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   const detailsTab = over.getByRole('tab', { name: 'Details', exact: true });
   await expect(commentsTab).toHaveAttribute('aria-selected', 'true');
   await expect(comments(over)).toBeVisible();
-  await expect(kind(over, 'task-page')).toBeHidden();
+  await expect(tid(over, 'task-page')).toBeHidden();
   // its fields at 16px or more: iOS zooms the page into a smaller one when it is typed in
   const fields = comments(over).locator('input:not([type=file]), textarea, [contenteditable="true"]');
   // Comments is picked as soon as the task arrives, and its thread loads after: wait for the editor to mount
@@ -689,12 +693,12 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
   await detailsTab.tap();
   await expect(detailsTab).toHaveAttribute('aria-selected', 'true');
-  await expect(kind(over, 'task-page')).toBeVisible();
+  await expect(tid(over, 'task-page')).toBeVisible();
   await expect(comments(over)).toBeHidden();
   // the board's list pulls up from the bottom; another task from it opens in place
   const list = taskList(over);
   await expect(list).toBeHidden();
-  await kind(over, 'task-list-open').tap();
+  await tid(over, 'task-list-open').tap();
   await expect(list).toBeVisible();
   await target(list, `task:${date!.number}`).tap();
   const next = modal(page, date!.title);

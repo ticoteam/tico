@@ -388,6 +388,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
           className={columned ? 'pal-list is-cols' : 'pal-list'}
           id="pal-list"
           role="listbox"
+          data-testid="search-results"
           aria-label={words ? (pill?.label ?? copy.all) : copy.label}
         >
           {shown

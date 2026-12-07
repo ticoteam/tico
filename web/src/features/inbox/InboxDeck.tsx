@@ -120,7 +120,7 @@ export function InboxDeck({ current, triage, onStep, section, reply }: DeckProps
   return (
     <div className="ibx-deck">
       <InboxCard key={current.item_ref} item={current} triage={triage} slot={slot} />
-      <footer className="ibx-act" data-target={`inbox-acts:${current.item_ref}`}>
+      <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
         <TriageBar item={current} triage={triage} onStep={onStep} section={section} slot={setSlot} />
         {reply}
       </footer>
