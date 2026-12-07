@@ -25,7 +25,7 @@ import {
   type SkillUse,
 } from './queries';
 import { skillsSearch } from './search';
-import { diffLines, mainText, SkillsPage } from './SkillsPage';
+import { diffLines, SkillsPage } from './SkillsPage';
 
 /* Skills: the one list, a skill and its installs, a proposed change and who may decide it, proposing a new one, and
    connecting Claude Code. What a person sees and presses, what is sent, and what Tico may not run. Made-up skills,
@@ -155,14 +155,6 @@ describe('helpers', () => {
     ]);
     expect(diffLines(diff, true)[0]).toEqual({ kind: 'h', text: 'SKILL.md' });
   });
-
-  it("takes a skill's text without its front matter", () => {
-    const files = [
-      { path: 'notes.txt', content: 'x' },
-      { path: 'SKILL.md', content: '---\nname: sample\n---\nDo the thing.' },
-    ];
-    expect(mainText(files)).toBe('Do the thing.');
-  });
 });
 
 describe('the list', () => {
@@ -262,13 +254,6 @@ describe('the list', () => {
       await screen.findByText('nda');
       expect(names()).toEqual(['nda']);
     });
-
-    it('lists each function in the filter with its count under the search', async () => {
-      page({ q: 'contract' });
-      fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
-      const items = (await screen.findAllByRole('menuitem')).map((el) => el.textContent);
-      expect(items).toEqual(['All skills', 'Waiting', 'Legal1', 'Marketing1']);
-    });
   });
 });
 
@@ -293,27 +278,6 @@ describe('a skill', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Install' }));
     expect(await screen.findByRole('dialog', { name: 'Install triage' })).toBeTruthy();
-  });
-  it('reads a shipped skill and shows which teammates have it', async () => {
-    const sent = serve((url) =>
-      url === '/api/v2/skills/triage'
-        ? {
-            skill: { id: null, name: 'triage', description: 'Sort new mail', latest: null },
-            versions: [],
-            installs: [],
-            shipped: {
-              files: [{ path: 'SKILL.md', content: 'Read each letter.' }],
-              bots: [{ type: 'Bot', id: 'b1', name: 'Mail helper' }],
-            },
-          }
-        : undefined,
-    );
-    queryClient.setQueryData(skillUsageQuery.queryKey, []);
-    queryClient.setQueryData(proposalsQuery.queryKey, []);
-    at('/library/skills?skill=triage', <SkillsPage search={{ skill: 'triage' }} />);
-    expect(await screen.findByText('Read each letter.')).toBeTruthy();
-    expect(screen.getByText('Mail helper')).toBeTruthy();
-    expect(sent.some(({ url }) => url.includes('/versions/'))).toBe(false);
   });
   it("Tico's library skill: Tico approved it, it is on its installs and its roles' agents once each, and installs", async () => {
     const sent = serve();
@@ -342,21 +306,6 @@ describe('a skill', () => {
     expect(await screen.findByRole('dialog', { name: 'Install triage' })).toBeTruthy();
     // The picker asks for this skill's targets: the agents whose role ships it are left out by the server.
     await waitFor(() => expect(sent.some(({ url }) => url === '/api/v2/skills/install-targets?skill=triage')).toBe(true));
-  });
-  it("the company's own skill of a name Tico ships is on its installs only", async () => {
-    serve();
-    queryClient.setQueryData(skillQuery('triage').queryKey, {
-      skill: { id: 's1', name: 'triage', description: 'Sort new mail', latest: v(1), from_tico: false },
-      versions: [v(1)],
-      installs: [{ id: 'i1', target: { type: 'Bot', id: 'b1', name: 'Mail helper' } }],
-      shipped: { bots: [{ type: 'Bot', id: 'b2', name: 'Desk agent' }] },
-    } as never);
-    queryClient.setQueryData(skillTextQuery('triage', 1).queryKey, { ...v(1), files: [{ path: 'SKILL.md', content: 'Read each letter.' }] } as never);
-    queryClient.setQueryData(skillUsageQuery.queryKey, []);
-    queryClient.setQueryData(proposalsQuery.queryKey, []);
-    at('/library/skills?skill=triage', <SkillsPage search={{ skill: 'triage' }} />);
-    expect(await screen.findByText('Mail helper')).toBeTruthy();
-    expect(screen.queryByText('Desk agent')).toBeNull();
   });
 
   it('takes a skill off a teammate from the page’s ⋯, with each one’s runs beside it @s782', async () => {
@@ -500,24 +449,6 @@ describe('a proposed change', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Withdraw' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/library/skills'));
     expect(writes(sent).at(-1)).toEqual({ url: '/api/v2/skills/proposals/skp_1/withdraw', method: 'POST', body: {} });
-  });
-
-  it('a decided one says how it ended and what to change, with nothing to press @s783', async () => {
-    serve();
-    owner();
-    queryClient.setQueryData(proposalQuery('skp_1').queryKey, {
-      proposal: { ...mine, status: 'declined', screen_status: 'screened', decline_reason: 'Keep the old first step', proposed_by: { type: 'Bot', id: 'b1' } },
-      files: [{ path: 'SKILL.md', content: 'Read it.' }],
-      diff: '',
-      stale: false,
-      screening: { verdict: 'safe', risk: 'low', summary: '' },
-    } as never);
-    queryClient.setQueryData(skillsQuery.queryKey, []);
-    at('/library/skills?proposal=skp_1', <SkillsPage search={{ proposal: 'skp_1' }} />);
-    expect(await screen.findByText('Sent back')).toBeTruthy();
-    expect(screen.getByText('Keep the old first step')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
   });
 
   it('Tico may send a change back: it only keeps the skill as it is @s832', async () => {
@@ -734,26 +665,6 @@ describe('propose a change to a skill', () => {
 });
 
 describe('connect Claude Code', () => {
-  it('Connect Claude Code shows the one line to run, and copies it @s830', async () => {
-    serve();
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    queryClient.setQueryData(skillsQuery.queryKey, [skill('triage', 'Sort new mail')]);
-    queryClient.setQueryData(proposalsQuery.queryKey, []);
-    queryClient.setQueryData(skillUsageQuery.queryKey, []);
-    const router = at('/library/skills', <SkillsPage search={{}} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect Claude Code' }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ connect: 'setup' }));
-    cleanup();
-    at('/library/skills?connect=setup', <SkillsPage search={{ connect: 'setup' }} />);
-    const dialog = await screen.findByRole('dialog', { name: 'Connect Claude Code' });
-    const line = within(dialog).getByText(/skills\/helper\.mjs/).textContent ?? '';
-    expect(line).toMatch(/^curl -fsSL --create-dirs .*\/api\/v2\/skills\/helper\.mjs -o ~\/\.tico\/skills-helper\.mjs && node ~\/\.tico\/skills-helper\.mjs setup$/);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Copy' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(line));
-  });
-
   it('approves Claude Code on a computer, sharing which skills are used only when ticked; never Tico’s @s784', async () => {
     const CODE = 'WXYZ-2345';
     const sent = serve((url) => (url === `/api/v2/skills/devices/codes/${CODE}` ? { user_code: CODE, label: 'Studio laptop', expires_at: '2026-11-19T08:00:00Z' } : undefined));

@@ -81,15 +81,3 @@ def _debit(fake, txn_id, request_id, event_id, **extra):
     # Mercury's balance moves with the debit it posts: the books carry the row, so the balance they reconcile to does too.
     recorded = next(a["currentBalance"] for a in MERCURY["accounts"]["accounts"] if a["id"] == "acct-chk")
     fake.balances["acct-chk"] = fake.balances.get("acct-chk", recorded) - 500.0
-
-
-def _reconcile(c, provider_id):
-    """Reconcile checking through Oct 16 with this feed row cleared; its id."""
-    fid = str(c.execute("SELECT id FROM fin_feed_txns WHERE provider_id=?", (provider_id,)).fetchone()[0])
-    args = {"money_account_id": _checking(c), "statement_end": "2026-10-16", "cleared": [fid]}
-    off = act(c, OWNER, "reconcile", {**args, "statement_balance": 0})
-    if off.result["status"] != "done":
-        c.execute("DELETE FROM fin_reconciliations")
-        done = act(c, OWNER, "reconcile", {**args, "statement_balance": -int(off.result["difference"])})
-        assert done.result["status"] == "done", done
-    return fid

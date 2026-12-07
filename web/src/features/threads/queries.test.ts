@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
-import { catchUpQuery, keepInboxFirstPage, mailFindQuery, readAll, type CatchUpCount } from './queries';
+import { catchUpQuery, keepInboxFirstPage, mailFindQuery, readAll, replyMail, type CatchUpCount } from './queries';
 
 // Made-up threads only.
 afterEach(() => {
@@ -63,4 +63,33 @@ it('keeps a refused mailbox preview hidden when leaving its paged Mail view', as
 
   keepInboxFirstPage(box);
   expect(queryClient.getQueryState(read.queryKey)?.error).toBe(denied);
+});
+
+describe('a mail reply', () => {
+  const sent: { url: string; body: unknown; key: string | null }[] = [];
+  const stub = (draft: object) => {
+    sent.length = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      sent.push({ url, body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('Idempotency-Key') });
+      const answer = url === '/api/v2/mail/drafts' ? draft : { send: { id: 's1' } };
+      return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+  };
+
+  it('drafts it, then sends that draft into the thread the draft names, under the :send key so a retry sends once', async () => {
+    stub({ draft: 'dr1', thread: 'th-gmail' });
+    await replyMail('ops@acme.example', 'th1', 'Thanks, Friday works.');
+    expect(sent.map(({ key: _key, ...s }) => s)).toEqual([
+      { url: '/api/v2/mail/drafts', body: { mailbox: 'ops@acme.example', body: 'Thanks, Friday works.', reply_to: 'th1' } },
+      { url: '/api/v2/email/sends', body: { mailbox: 'ops@acme.example', draft_id: 'dr1', thread_id: 'th-gmail' } },
+    ]);
+    expect(sent[0]?.key).toBeTruthy();
+    expect(sent[1]?.key).toBe(`${sent[0]?.key}:send`);
+  });
+
+  it("sends into the caller's thread when the draft names none", async () => {
+    stub({ draft: 'dr2' });
+    await replyMail('ops@acme.example', 'th1', 'Noted.');
+    expect(sent[1]).toMatchObject({ url: '/api/v2/email/sends', body: { draft_id: 'dr2', thread_id: 'th1' } });
+  });
 });

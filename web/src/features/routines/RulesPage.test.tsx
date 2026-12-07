@@ -237,6 +237,39 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     await waitFor(() => expect((router.state.location.search as { panel?: string }).panel).toBe('org:o5'));
   });
 
+  it('adds a pipeline rule on a stage only: no Every pipeline or Every stage, and Add rule waits for a stage', async () => {
+    const made = { id: 'sr9', name: 'Quiet', pipeline_id: 'p1', stages: ['st-ready'], scope: 'stage', status: 'active', revision: 1, can_edit: true };
+    const sent = record((url, method) => (method === 'POST' && url.endsWith('/api/v2/stage-rules') ? ok(made) : nothing()));
+    seedFlat([]);
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Release', stages: [{ id: 'st-ready', name: 'Release ready' }], owner: null, done: null, closed: null }] as never);
+    show('/rules');
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Add rule' }))[0]!);
+    const first = await screen.findByRole('complementary', { name: 'New rule' });
+    fireEvent.click(within(within(first).getByRole('group', { name: 'Where' })).getByRole('button', { name: 'Pipeline' }));
+    const panel = await screen.findByRole('complementary', { name: 'New rule' });
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Name' }), { target: { value: 'Quiet' } });
+    const addButton = () => within(panel).getByRole('button', { name: 'Add rule' }) as HTMLButtonElement;
+    expect(addButton().disabled).toBe(true);
+
+    // Each list holds only real pipelines and stages, so the pick is the only option there
+    const choose = async (name: string, option: string, none: string) => {
+      fireEvent.click(within(panel).getByRole('combobox', { name }));
+      const o = await screen.findByRole('option', { name: option });
+      expect(screen.queryByRole('option', { name: none })).toBeNull();
+      fireEvent.pointerDown(o, { pointerType: 'mouse' });
+      fireEvent.click(o);
+    };
+    await choose('Pipeline', 'Release', 'Every pipeline');
+    expect(addButton().disabled).toBe(true);
+    await choose('Stage', 'Release ready', 'Every stage');
+    await waitFor(() => expect(addButton().disabled).toBe(false));
+
+    fireEvent.click(addButton());
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/api/v2/stage-rules'))).toHaveLength(1));
+    expect(sent.find((s) => s.url.endsWith('/api/v2/stage-rules'))!.body).toMatchObject({ pipeline: 'p1', stages: ['st-ready'] });
+  });
+
   it('paginates with offset on Load more, passes who to the API, hides Suggested banner, and fetches org rule by ID when not in cached list', async () => {
     const page1 = [row({ id: 'o1', name: 'First rule' })];
     const page2 = [row({ id: 'o2', name: 'Second page rule', edit_target: { kind: 'org_rule', id: 'o2' } })];

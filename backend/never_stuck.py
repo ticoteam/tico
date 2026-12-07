@@ -1,7 +1,7 @@
 # pyright: strict
 """The never-stuck check (docs/dev/pipelines-v3.md, "The never-stuck check").
 
-    check(conn, now=None) -> dict[str, int]      one pass over every open task, on the Heartbeat every 10 seconds
+    check(conn, now=None) -> dict[str, int]      one pass over every open task, on the Heartbeat every minute
     check_read_first(store, locked, now, failures)   the Heartbeat's pass: in a read snapshot first, under the write
                                                  lock only for the tasks and steps that have something to write
     rules_hold(conn) -> list[str]                the seven rules that hold at all times; empty when they do (each
@@ -55,6 +55,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, cast
 
 from . import (
+    approval_asks,
     batch_work,
     hubdb_core,
     person_asks,
@@ -744,6 +745,9 @@ def _one(
             if not E.advance(conn, task_id):
                 break
         return
+    # A Human approval ready with no comment asking it yet (a change no write announced, an OK from before comments
+    # asked it) is asked now.
+    approval_asks.sync(conn, row, waits)
     if W.unreadable(conn, row, standings):
         # It waits on someone who may not open it: its first wait names a person who reads it and can let them in
         # (waiting_on.of), and a private task nobody who reads it can move is held for Health (`rules_hold`, rule 3).

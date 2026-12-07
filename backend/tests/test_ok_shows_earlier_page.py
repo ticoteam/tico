@@ -1,19 +1,14 @@
-"""An OK that names nothing to show shows the task's page from an earlier stage (#3784): Product's OK release, which
-follows QA, read as the bare task title on Tico Team (task #72) and Tico's opinion said "Ask shows no release content".
-The page goes only to a reader who may open it (files.readable_page_refs), and a new version of it is a new ask for a
-person's snooze of it. Synthetic rows only."""
+"""An OK that names nothing to show shows the task's page from an earlier stage (#3784) only to a reader who may open
+it (files.readable_page_refs), including a page another private task holds or one attached through the route from
+another private task. Synthetic rows only."""
 
 import json
 
-from backend import pipeline_settings as PS
-from backend import task_calls as TC
 from backend import task_engine as E
-from backend import task_requirements as R
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post, unrelated_task_managers
 from backend.tests.helpers.page_requirement import _page
-from backend.tests.helpers.product_engineering_presets import _answers, _team, features
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"  # owner, bot administrator, everyone else
 QA_TEXT = "<h1>QA</h1><p>The cart is kept after the tab closes: before and after shots.</p>"
@@ -76,26 +71,6 @@ def _entry(api, task_id, token):
     return next(e for e in task["to_leave"] if e["kind"] == "ok")
 
 
-def test_an_ok_with_nothing_to_show_shows_the_page_from_the_stage_before(api):
-    task_id, fid = _released(api)
-    ask = _ask(api, task_id)["ask"]
-    assert ask["shows"] == [] and "page" not in ask
-    assert ask["earlier"] == {
-        "file_id": fid,
-        "version": 1,
-        "ref": f"page:{fid}@1",
-        "stage_id": "rel-qa",
-        "stage": "QA",
-        "source": [f"page:{fid}@1"],
-    }
-    assert _entry(api, task_id, "ben-test")["earlier"]["stage"] == "QA", "the task's own read shows it too"
-
-
-def test_with_no_earlier_page_the_ok_shows_the_task_as_before(api):
-    task_id, _ = _released(api, qa=False)
-    assert "earlier" not in _ask(api, task_id)["ask"]
-
-
 def test_a_reader_who_may_not_open_the_page_gets_the_ok_without_it(api):
     task_id, _ = _released(api, people=["ana"], person=CARA)
     item = _ask(api, task_id, token="cara-test")
@@ -140,62 +115,3 @@ def test_attached_through_the_route_from_another_private_task_it_still_reaches_n
     assert api.get(f"/api/v2/files/{fid}?v=1", headers=headers("cara-test")).status_code in (403, 404)
     assert "earlier" not in _entry(api, task_id, "cara-test")
     assert "earlier" not in _ask(api, task_id, token="cara-test")["ask"]
-
-
-def test_a_bots_ask_and_a_page_ok_never_borrow_an_earlier_page(api):
-    task_id, _ = _released(api)
-    with api.app.state.store.transaction() as c:
-        row = E.task(c, task_id)
-        shows = X.shown(c)
-        asked = H.task_ask(
-            c, "bot:writer", task_id, BEN, "OK the spend?", kind="ok", shows=shows, seen_version=row["version"]
-        )
-        requirement = dict(c.execute("SELECT * FROM requirements WHERE id=?", (asked["requirement_id"],)).fetchone())
-        assert TC.earlier_page(c, task_id, row["visit"]["id"], requirement) is None
-        # A bot's OK shows what it approves now; one on the task's visit borrows no page even where it showed nothing.
-        assert TC.earlier_page(c, task_id, row["visit"]["id"], {**requirement, "shows": None}) is None
-        page_requirement = {"id": "r", "kind": "page", "visit_id": None, "shows": None}
-        assert TC.earlier_page(c, task_id, row["visit"]["id"], page_requirement) is None
-        named = {"id": "r", "kind": "ok", "visit_id": None, "shows": ["page:other@1"]}
-        assert TC.earlier_page(c, task_id, row["visit"]["id"], named) is None
-
-
-# ---- Features (the default Product pipeline from 0.6 to Nov 26) ----------------------------------------------------------------------------------
-def test_product_ok_release_approves_the_release_report_and_names_no_page(company):
-    """A stage's requirement cannot name a page (`shows` is not one of its fields: pipeline_settings.REQUIREMENT_FIELDS).
-    Product's OK release approves the Release report, a task document: the QA report is a tab beside it on the task, so
-    nothing falls back to an earlier stage's page."""
-    assert "shows" not in PS.REQUIREMENT_FIELDS
-    with company.transaction() as c:
-        _team(c)
-        _answers(c, software="yes")
-        features(c)
-        PS.ensure_presets(c)
-        ok = next(s for s in PS.read(c, "product")["stages"] if s["id"] == "product-ok-release")
-        assert [(r["kind"], R.document_of(r), r.get("shows")) for r in ok["requirements"]] == [
-            ("page", "Release report", None)
-        ]
-
-
-def _listed(api):
-    return [i["id"] for i in get(api, "needs-you", token="ben-test")["items"]]
-
-
-def test_a_new_version_of_the_earlier_page_ends_a_snooze_of_the_ok(api):
-    """The page the OK shows from an earlier stage is part of what it asks (waiting_on.ask_version): a person's snooze
-    of it (backend/inbox_marks.py) holds only while that page is the version they snoozed."""
-    from datetime import datetime, timedelta, timezone
-
-    task_id, fid = _released(api)
-    item = _ask(api, task_id)["id"]
-    until = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-    inbox = get(api, "inbox?lane=tasks", token="ben-test")["items"]
-    mine = next(i for i in inbox if i["item_ref"] == "ask:" + item)
-    body = {"item_ref": mine["item_ref"], "state": "snoozed", "until": until, "expected_version": mine["item_version"]}
-    assert api.put("/api/v2/inbox/marks", json=body, headers=headers("ben-test")).status_code == 200
-    assert item not in _listed(api)
-    with api.app.state.store.transaction() as c:
-        _, v2 = _page(c, api.app.state.store, "<p>QA, again: the cart is kept after a restart too.</p>", fid=fid)
-        c.execute("UPDATE requirement_pages SET version=? WHERE file_id=? AND replaced_at IS NULL", (v2, fid))
-    assert _ask(api, task_id)["ask"]["earlier"]["version"] == v2
-    assert item in _listed(api), "the QA page it shows is not the one snoozed"

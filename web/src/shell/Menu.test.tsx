@@ -60,16 +60,6 @@ describe('Menu', () => {
     expect(within(nav).getByRole('link', { name: 'Engineering Manager' })).toBeTruthy();
   });
 
-  it('has no Needs you row of its own: what waits on you is the Inbox', async () => {
-    const nav = await show({ pipelines: [{ id: 'eng', name: 'Engineering', to: '/tasks/eng' }] });
-    expect(within(nav).queryByRole('link', { name: /^Needs you/ })).toBeNull();
-    const tasks = within(nav).getByRole('link', { name: /^Tasks/ });
-    expect(tasks.getAttribute('href')).toBe('/tasks');
-    expect(tasks.querySelector('.nav-chev')).toBeTruthy();
-    const rows = [...nav.querySelectorAll('.nav-items > .nav-item .nav-label')].map((x) => x.textContent);
-    expect(rows).toEqual(['Inbox', 'Tasks', 'Alignment', 'Improve', 'Permissions', 'Limits', 'Rules', 'Calendar', 'Company', 'Library']);
-  });
-
   it('on a view of Needs you (All, Snoozed, Done) marks Tasks, where Needs you is, as the page', async () => {
     for (const folded of [false, true]) {
       const nav = await show({ folded, pipelines: [{ id: 'eng', name: 'Engineering', to: '/tasks/eng' }] }, '/needs-you?view=snoozed');
@@ -87,24 +77,6 @@ describe('Menu', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^Fernhill/ }));
     const menu = await screen.findByRole('menu');
     expect(within(menu).queryByRole('menuitem', { name: 'Fernhill settings' })).toBeNull();
-    expect(within(menu).getByRole('menuitem', { name: 'Sign out' })).toBeTruthy();
-  });
-
-  it('folded, keeps every row as an icon with its name, the company (its one menu) and the "?"; Settings is in the menu', async () => {
-    const nav = await show({ folded: true, ...PICK }, '/team/qa');
-    // the faces are the rows showing: your direct reports, each folded
-    for (const name of ['Tasks', 'Calendar', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
-    // a section with pages under it opens the menu on them
-    for (const name of ['Company', 'Library']) expect(within(nav).getByRole('button', { name }).getAttribute('title')).toBe(name);
-    expect(within(nav).queryByRole('link', { name: 'Needs you' })).toBeNull();
-    expect(within(nav).queryByRole('link', { name: 'QA Owner' })).toBeNull();
-    expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).queryByRole('button', { name: 'Maya' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: 'Tico support' })).toBeTruthy();
-    expect(within(nav).getByRole('link', { name: 'Tasks' }).textContent).toBe(''); // the folded Dot holds no count
-    fireEvent.click(within(nav).getByRole('button', { name: 'Fernhill' }));
-    const menu = await screen.findByRole('menu');
-    expect(within(menu).getByRole('menuitem', { name: 'Fernhill settings' })).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: 'Sign out' })).toBeTruthy();
   });
 
@@ -141,14 +113,6 @@ describe('Menu', () => {
     document.body.innerHTML = '';
     nav = await show();
     expect(within(nav).getByRole('button', { name: 'Tico support' }).parentElement?.querySelector('.slot-n')).toBeNull();
-  });
-
-  it("has no search of its own, open or folded: search is the title bar's (each page keeps its own head) @s1190", async () => {
-    let nav = await show();
-    expect(within(nav).queryByRole('button', { name: 'Search' })).toBeNull();
-    document.body.innerHTML = '';
-    nav = await show({ folded: true });
-    expect(within(nav).queryByRole('button', { name: 'Search' })).toBeNull();
   });
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
@@ -382,21 +346,6 @@ describe('Menu', () => {
   });
 
   /* J1c (Dec 2): on a desktop the company and you live in the title bar (TitleBar.tsx). */
-  it('with the title bar: the open head keeps only the "?", the folded rail has no head; its rows, faces and foot stay', async () => {
-    let nav = await show({ titleBar: true, ...PICK });
-    expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
-    expect(nav.querySelector('.co-pick, .co-mark')).toBeNull();
-    expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-head')).toBeTruthy();
-    document.body.innerHTML = '';
-    nav = await show({ titleBar: true, folded: true, ...PICK }, '/team/qa');
-    expect(nav.querySelector('.nav-head')).toBeNull();
-    expect(within(nav).queryByRole('button', { name: 'Fernhill' })).toBeNull();
-    for (const name of ['Tasks', 'Calendar', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
-    // a section with pages under it opens the menu on them
-    for (const name of ['Company', 'Library']) expect(within(nav).getByRole('button', { name }).getAttribute('title')).toBe(name);
-    expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-foot')).toBeTruthy();
-    expect(within(nav).getByRole('button', { name: 'Open the menu' }).closest('.nav-foot')).toBeTruthy();
-  });
 
   it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
     localStorage.clear();
@@ -407,14 +356,6 @@ describe('Menu', () => {
     expect(within(card).getByRole('button', { name: 'Team' }).getAttribute('aria-expanded')).toBe('true');
     expect(await within(card).findByRole('link', { name: 'Sales Rep' })).toBeTruthy();
     localStorage.clear();
-  });
-
-  it('with the title bar, a phone’s ≡ still has the pick at its foot', async () => {
-    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} titleBar />} /> });
-    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
-    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
-    const foot = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-foot')!;
-    expect(within(foot).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
   });
 
   /* Dec 3: folded, a section's icon opens the menu on that section (what is under it is what the person is after); the

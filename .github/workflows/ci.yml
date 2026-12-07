@@ -806,7 +806,7 @@ jobs:
         working-directory: web
         # The browsers of web's own Playwright (a no-op when it matches the root's, which ci_install.sh installed).
         # --fully-parallel lets --shard split by test rather than by file (journeys.ts holds all but one); the config's
-        # one worker still runs them one at a time.
+        # two workers on CI run two at a time, each journey on its own seeded server.
         env:
           SHARD: ${{ matrix.shard }}/3
         run: |

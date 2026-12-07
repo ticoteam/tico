@@ -49,7 +49,6 @@ PIPELINE_FIELDS = (
     "goal",
     "prefix",
     "manager_id",
-    "owner_id",
     "private",
     "preset",
 )
@@ -91,7 +90,6 @@ PRESETS: dict[str, Row] = {
         "goal": "Where every task goes unless it belongs to another pipeline.",
         "prefix": "G",  # General numbers its tasks, as every pipeline with a prefix does
         "manager_id": None,  # the General Manager bot, when the org has one (ensure_presets)
-        "owner_id": None,
         "private": False,
         "preset": "general",
         "stages": [
@@ -264,7 +262,6 @@ PRESETS["engineering"] = {
     "goal": "From a task to a published release.",
     "prefix": "E",
     "manager_id": None,
-    "owner_id": None,
     "private": False,
     "preset": "engineering",
     "stages": [
@@ -310,7 +307,6 @@ PRESETS["product"] = {
     "goal": "Discerning, high-quality specs that ship",
     "prefix": "P",
     "manager_id": None,
-    "owner_id": None,
     "private": False,
     "preset": "product",
     "stages": [
@@ -368,7 +364,6 @@ PRESETS[FEATURES] = {
     "goal": "From a spec to something checked in production",
     "prefix": "P",
     "manager_id": None,
-    "owner_id": None,
     "private": False,
     "preset": FEATURES,
     "stages": [
@@ -684,6 +679,9 @@ BAD_PEOPLE = "Each person who approves a page is a person here, human:<id>"
 DOCUMENT_ONLY = "Only a document approval names a list of people who approve it"
 # A decision model check asks its rubric of the task: one with none, or only spaces, is a 422.
 CHECK_NEEDS_RUBRIC = "A decision model check needs its question: write what the decision model checks"
+# A stage has one decision model check, its Move on when… text: a second is a 422 (the migration
+# 20261206173929_one_move_on_text folded the extra ones into it).
+ONE_CHECK = "A stage has one Move on when… text: write each further check in it as a `- ` line"
 # A stage with a Skip this stage when rule (stage_rules.skip_problem) cannot take what a skip would leave undone or
 # open: an on-enter action, a requirement nobody pushes past or only a person OKs, or the first place. Also a 422.
 SKIP_CONFLICT = "Retire the stage's Skip this stage when rule first"
@@ -767,8 +765,9 @@ def _parse(record: object) -> tuple[Row, list[str]]:
         "name": _text(item.get("name"), "The name", problems),
         "goal": _text(item.get("goal"), "The goal", problems),
         "prefix": prefix.upper() if prefix and PREFIX.match(prefix) else prefix,
-        "manager_id": _ref(item.get("manager_id"), "The manager", problems),
-        "owner_id": _ref(item.get("owner_id"), "The owner", problems),
+        # `owner_id` is the old name of the Manager: a script that still sends it sets the Manager, unless it names one.
+        "manager_id": _ref(item.get("manager_id"), "The Manager", problems)
+        or _ref(item.get("owner_id"), "The Manager", problems),
         "private": _flag(item.get("private"), "Private", problems),
         "preset": _ref(item.get("preset"), "The preset", problems),
     }
@@ -1004,9 +1003,8 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
         ).fetchone()
     ):
         problems.append(f"Another pipeline uses the prefix {prefix}.")
-    for key, what in (("manager_id", "The manager"), ("owner_id", "The owner")):
-        if record[key] and not _actor_exists(conn, record[key]):
-            problems.append(f"{what} must be a bot or a person here, not {record[key]}.")
+    if record["manager_id"] and not _actor_exists(conn, record["manager_id"]):
+        problems.append(f"The Manager must be a bot or a person here, not {record['manager_id']}.")
     stages: list[Row] = record["stages"]
     if not stages:
         problems.append("A pipeline needs at least one stage.")
@@ -1050,6 +1048,8 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
         if stage["requests_move_on"] and not stage["by_hand"]:
             problems.append(f"A person's request moves on by itself only from a stage tasks leave by hand ({label}).")
         _check_on_enter(conn, record, stage, label, problems)
+        if sum(1 for req in stage["requirements"] if req["kind"] == "check") > 1:
+            problems.append(f"{ONE_CHECK} (on {label}).")
         for req in stage["requirements"]:
             if req["id"] and req["id"] in req_ids:
                 problems.append(f"Requirement {req['id']} is listed twice.")
@@ -1141,12 +1141,12 @@ def check(conn: "sqlite3.Connection", record: Row) -> list[str]:
 
 
 # ----------------------------------------------------------------------------- rights
-OWNER_ADMINS_ONLY = "Only the company's owner and Admins choose who owns a board."
+MANAGER_ADMINS_ONLY = "Only the company's owner and Admins choose who manages a board."
 PRIVACY_ADMINS_ONLY = "Only the company's owner and Admins make a board private or company-wide."
 
 
 def company_admin(conn: "sqlite3.Connection", by: str) -> bool:
-    """The company's owner or an Admin (or the engine itself): who makes a pipeline and chooses who owns one."""
+    """The company's owner or an Admin (or the engine itself): who makes a pipeline and chooses who manages one."""
     if by == SYSTEM:
         return True
     if not is_human(by):
@@ -1157,24 +1157,38 @@ def company_admin(conn: "sqlite3.Connection", by: str) -> bool:
 
 
 def may_change(conn: "sqlite3.Connection", by: str, pipeline_row: Row | None, admin: bool | None = None) -> bool:
-    """Who may change a pipeline: the company's owner and Admins, the pipeline's owner and its manager (a manager bot
-    included: "Customers and manager bots can edit all of it"). Only the company's owner and Admins make a new one. The
-    engine itself may do both. `admin` is `company_admin(conn, by)` when the caller has it already."""
+    """Who may change a pipeline: the company's owner and Admins, and the pipeline's Manager (a manager bot included:
+    "Customers and manager bots can edit all of it"); when the Manager is a bot, also the first person above it on the
+    org chart. Only the company's owner and Admins make a new one. The engine itself may do both. `admin` is
+    `company_admin(conn, by)` when the caller has it already."""
     if company_admin(conn, by) if admin is None else admin:
         return True
     if not pipeline_row:
         return False
     me = pipeline_rights.canonical(conn, by)
-    return bool(me) and me in (
-        pipeline_rights.canonical(conn, pipeline_row.get("owner_id")),
-        pipeline_rights.canonical(conn, pipeline_row.get("manager_id")),
-    )
+    manager = pipeline_row.get("manager_id")
+    if not me or not manager:
+        return False
+    if me == pipeline_rights.canonical(conn, manager):
+        return True
+    from . import waiting_on
+
+    return is_human(me) and is_bot(manager) and waiting_on.person_above(conn, manager, skip_inactive=False) == me
+
+
+def _held_to_named_oks(conn: "sqlite3.Connection", by: str, existing: Row) -> bool:
+    """Whether a person who is not an Admin may loosen only the people-only OKs that name them. The Manager is held as
+    the board's owner was: on a board that had an owner (its `owner_id`, kept from before the Manager took the owner's
+    place), never on one that did not, where a manager kept it all. The person above a manager bot always is."""
+    if pipeline_rights.canonical(conn, by) != pipeline_rights.canonical(conn, existing.get("manager_id")):
+        return True
+    return bool(existing.get("owner_id"))
 
 
 def _may_change(conn: "sqlite3.Connection", by: str, row: Row | None, seen_version: int | str | None) -> None:
     if not may_change(conn, by, row):
         if row:
-            _refuse(conn, by, "task_settings", "Only the pipeline's owner, its manager and Admins can change it.")
+            _refuse(conn, by, "task_settings", "Only the pipeline's Manager and Admins can change it.")
         _refuse(conn, by, "task_settings", "Only the company's owner and Admins can make a pipeline.")
     if not row:
         return
@@ -1240,15 +1254,14 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         record["goal"],
         record["prefix"],
         record["manager_id"],
-        record["owner_id"],
         1 if record["private"] else 0,
     ]
     if existing:
         from . import paid_renders
 
-        held = paid_renders.pipeline_holders(conn, str(existing["id"]))  # its owner or manager may be who they wait on
+        held = paid_renders.pipeline_holders(conn, str(existing["id"]))  # its Manager may be who they wait on
         conn.execute(
-            "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, owner_id=?, private=?, "
+            "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, private=?, "
             "settings_version = settings_version + 1, updated_at=? WHERE id=?",
             (*values, ts, existing["id"]),
         )
@@ -1257,8 +1270,8 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         return str(existing["id"])
     pid = record["id"] or H.new_id()
     conn.execute(
-        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, preset, "
-        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, private, preset, "
+        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,1,?,?)",
         (pid, *values, record["preset"], ts, ts),
     )
     return pid
@@ -1416,7 +1429,7 @@ def _loosens_people_only(
     the OK (or its stage), moving it to another stage, changing what it checks, opening it to bots or giving it to a
     bot, or letting work run ahead of it: a stage that came after it now before it, or an on-enter action (filing a
     linked task, queueing the PRs) added or changed on its stage or one before it. A bot that manages a pipeline may
-    change the rest of it (an OK's rubric included), never a person's sign-off. A board owner or manager who is a
+    change the rest of it (an OK's rubric included), never a person's sign-off. A Manager who is a
     person and not an Admin is held the same way, except on an OK that names them (`named`), and also may not change
     its settings (a page's document or bar, an item's numbers): what someone else's approval checks is theirs."""
     me = pipeline_rights.canonical(conn, named) if named else ""
@@ -1567,6 +1580,22 @@ def _move_out(conn: "sqlite3.Connection", by: str, pid: str, gone: list[Row], to
             )
 
 
+def default_prefix(conn: "sqlite3.Connection", name: str) -> str | None:
+    """The prefix a new pipeline numbers its tasks with when its maker gives none: the first letter of its name, else
+    that letter and one more of the name, else that letter and any other, whichever no live pipeline uses. None when
+    the name has no letter or every one is taken."""
+    letters = [ch for ch in str(name or "").upper() if "A" <= ch <= "Z"]
+    if not letters:
+        return None
+    first = letters[0]
+    taken = {
+        str(row[0]).upper()
+        for row in conn.execute("SELECT prefix FROM pipelines WHERE prefix IS NOT NULL AND retired_at IS NULL")
+    }
+    others = [*letters[1:], *(chr(c) for c in range(ord("A"), ord("Z") + 1))]
+    return next((p for p in (first, *(first + o for o in others)) if p not in taken), None)
+
+
 def save(
     conn: "sqlite3.Connection",
     by: str,
@@ -1582,14 +1611,16 @@ def save(
     parsed, problems = _parse(record)
     existing = task_engine.pipeline(conn, parsed["id"]) if parsed["id"] else None
     _may_change(conn, by, existing, seen_version)
+    if not existing and isinstance(record, dict) and "prefix" not in record:
+        parsed["prefix"] = default_prefix(conn, parsed["name"])
     if (
         existing
-        and pipeline_rights.canonical(conn, parsed["owner_id"]) != pipeline_rights.canonical(conn, existing["owner_id"])
+        and pipeline_rights.canonical(conn, parsed["manager_id"])
+        != pipeline_rights.canonical(conn, existing["manager_id"])
         and not company_admin(conn, by)
     ):
-        _refuse(conn, by, "task_settings", OWNER_ADMINS_ONLY)
-    if existing and existing.get("owner_id") and is_human(by) and not company_admin(conn, by):
-        # Only on a board with an owner: on one without, who may change what is as before (a manager keeps it all).
+        _refuse(conn, by, "task_settings", MANAGER_ADMINS_ONLY)
+    if existing and is_human(by) and not company_admin(conn, by) and _held_to_named_oks(conn, by, existing):
         sign_off = _loosens_people_only(conn, str(existing["id"]), parsed, named=by)
         if sign_off:
             _refuse(conn, by, "task_settings", LOOSENS_NAMED.format(sign_off))
@@ -1608,7 +1639,12 @@ def save(
             _move_out(conn, by, str(existing["id"]), gone, move_tasks_to)
     problems += _problems(conn, parsed)
     malformed = next(
-        (p for p in problems if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT))), None
+        (
+            p
+            for p in problems
+            if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
+        ),
+        None,
     )
     if malformed:
         from .store import Problem
@@ -1663,7 +1699,7 @@ def save(
     if existing and changes:
         from . import pipeline_changes
 
-        _tell_owner_and_manager(conn, by, after, pipeline_changes.sentence(conn, by, pid, {"changes": changes})[0])
+        _tell_manager(conn, by, after, pipeline_changes.sentence(conn, by, pid, {"changes": changes})[0])
     if existing and loosened:
         task_engine.fill_open_slots(conn, [s["id"] for s in after["stages"]])
         after = read(conn, pid)
@@ -1706,8 +1742,8 @@ RULE_FIELDS = ("name", "stages", "event", "timer", "cond", "jev", "then", "then_
 
 def rule_changed(conn: "sqlite3.Connection", by: str, before: Row | None, after: Row | None) -> None:
     """A person's change to a rule in force on a pipeline (stage_rules: add, edit, retire, accept), such as a timer's
-    hours: the pipeline's Log records it (`pipeline.rule`, {path: [old, new]} as a save does) and its owner and
-    manager are told, as for a save. A rule that moves off a pipeline (to another, or to the whole company) is a removal
+    hours: the pipeline's Log records it (`pipeline.rule`, {path: [old, new]} as a save does) and its Manager is
+    told, as for a save. A rule that moves off a pipeline (to another, or to the whole company) is a removal
     on the one it left and an addition on the one it joined. A company rule, Tico's own write and a change that changed
     nothing say nothing."""
     was = str((before or {}).get("pipeline_id") or "")
@@ -1744,34 +1780,30 @@ def _rule_logged(
     _h().event(conn, by, "pipeline.rule", pid, detail)
     board = task_engine.pipeline(conn, pid)
     if board:
-        _tell_owner_and_manager(conn, by, board, pipeline_changes.rule_sentence(conn, by, pid, detail)[0])
+        _tell_manager(conn, by, board, pipeline_changes.rule_sentence(conn, by, pid, detail)[0])
 
 
-def _tell_owner_and_manager(conn: "sqlite3.Connection", by: str, after: Row, text: str) -> None:
-    """A change by someone else tells the board's owner and its manager, once each, its Log line and where the Log is.
+def _tell_manager(conn: "sqlite3.Connection", by: str, after: Row, text: str) -> None:
+    """A change by someone else tells the board's Manager its Log line and where the Log is.
     Whoever changed it is told nothing, nor is anyone for Tico's own changes. A bot reads it on its next run (quiet):
     a board change is news, not work."""
     if by == SYSTEM:
         return
     pid, name = str(after["id"]), str(after["name"])
-    me = pipeline_rights.canonical(conn, by)
-    told: set[str] = set()
-    for ref in (after.get("owner_id"), after.get("manager_id")):
-        to = pipeline_rights.canonical(conn, ref)
-        if not to or to == me or to in told:
-            continue
-        told.add(to)
-        try:
-            _h().say(
-                conn,
-                SYSTEM,
-                to,
-                f"{text} on {name}. [See {name}](/tasks/{pid})",
-                kind="notice",
-                refs={"quiet": True} if is_bot(to) else None,
-            )
-        except _h().Refused:  # pragma: no cover - one who can't be reached (left, retired) never stops the save
-            continue
+    to = pipeline_rights.canonical(conn, after.get("manager_id"))
+    if not to or to == pipeline_rights.canonical(conn, by):
+        return
+    try:
+        _h().say(
+            conn,
+            SYSTEM,
+            to,
+            f"{text} on {name}. [See {name}](/tasks/{pid})",
+            kind="notice",
+            refs={"quiet": True} if is_bot(to) else None,
+        )
+    except _h().Refused:  # pragma: no cover - one who can't be reached (left, retired) never stops the save
+        return
 
 
 def retire(

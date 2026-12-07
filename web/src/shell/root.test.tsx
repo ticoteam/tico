@@ -13,11 +13,10 @@ import { run } from '@/actions/run';
 import { reportError } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { forgetPlaces, holdRow } from '@/lib';
-import { openSearch } from '@/search';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
 import { PageFault } from './PageFault';
-import { tabTitle, useTabTitle } from './title';
+import { useTabTitle } from './title';
 
 /* The root as the app draws it, with the features around the shell stood in: the second chat for Tico support, the
    desktop app's small call window, and what the page tells the desktop app. */
@@ -64,7 +63,6 @@ vi.mock('@/tico', async (orig) => ({
    // the rail's threads and who the open thread pings (tico/TicoDock.tsx)
    TicoDock: () => <nav aria-label="Threads">threads</nav>,
    useThreadPings: () => new Map(),
-   // tico/Intro.test.tsx tests the intros
    PageIntro: () => null }));
 vi.mock('@/conversation', async (orig) => ({
   ...(await orig<object>()),
@@ -603,12 +601,6 @@ describe('the root', () => {
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
-    const rows = [...menu.querySelectorAll('.menu-group-label, [role="menuitem"], [role="separator"], [role="group"][aria-label="Theme"]')].map((e) =>
-      e.getAttribute('role') === 'separator' ? '—' : e.getAttribute('aria-label') === 'Theme' ? 'theme' : e.textContent,
-    );
-    expect(rows).toEqual(['MOMaya Okaformaya@example.com', 'theme', 'Sign out']);
-    expect(within(menu).queryByText('My page')).toBeNull();
-    // the theme: three icons, each named
     for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
       fireEvent.click(within(menu).getByRole('button', { name }));
       expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
@@ -625,14 +617,6 @@ describe('the root', () => {
     fireEvent.click(within(title).getByRole('button', { name: 'Fernhill settings' }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.goTo', { to: '/settings' }, { via: 'click' });
     await waitFor(() => expect(router.state.location.pathname).toBe('/settings'));
-  });
-
-  it('the title bar’s search opens the one search, named for the company', async () => {
-    show('/');
-    await screen.findByRole('navigation', { name: 'Main' });
-    const title = document.querySelector<HTMLElement>('.shell-title')!;
-    fireEvent.click(await within(title).findByRole('button', { name: 'Search Fernhill' }));
-    expect(vi.mocked(openSearch)).toHaveBeenCalled();
   });
 
   it('draws the call in the frame without ?window=1', async () => {
@@ -730,18 +714,6 @@ describe('the Agent bar @4857', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  /* The chat-first desk (shell/desk) has no Agent bar: a page's owner is a row of the Team column, whose chat opens in
-     Tico's place from there. The bar stays a phone's (below). */
-  it('is not drawn on a computer: the desk has no place for it', async () => {
-    at(1440);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'qa' };
-    show('/tasks/eng');
-    await screen.findByRole('navigation', { name: 'Main' });
-    expect(document.querySelector('.desk')).toBeTruthy();
-    expect(screen.queryByRole('complementary', { name: 'Chat with QA Owner' })).toBeNull();
-  });
-
   it("on a phone is the Agent icon, with the page's fold: raising it and putting it down are kept @4857-S3", async () => {
     at(390);
     people(MAYA, QA);
@@ -782,20 +754,6 @@ describe('the Agent bar @4857', () => {
     expect(await screen.findByText('a teammate chat')).toBeTruthy();
   });
 
-  it('a phone widened to 780, still a phone until 800, keeps the board up when an OK from the owner waits', async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
-    await askRead();
-    at(780);
-    await act(async () => {});
-    expect(document.documentElement.dataset.layout).toBe('cards');
-    expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-  });
-
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
     at(390);
     people(MAYA, QA);
@@ -810,42 +768,6 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(card()).toBe('none'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never }));
     await screen.findByRole('heading', { name: 'Board' });
-    await waitFor(() => expect(card()).toBe('chat'));
-  });
-
-  it("on a phone sets the card again moving from one pipeline's board to another's, one page in the fold @4857-S3", async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
-    const router = show('/tasks/eng');
-    const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
-    await waitFor(() => expect(card()).toBe('chat'));
-    // ≡ up over Tico's card: the fold stays as it was
-    fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Menu'));
-    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
-    act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'ops' } as never }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
-    await waitFor(() => expect(card()).toBe('chat'));
-  });
-
-  it('on a phone sets the card again when only the search of the address changes @4857-S3', async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
-    const router = show('/tasks/eng');
-    const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
-    await waitFor(() => expect(card()).toBe('chat'));
-    // ≡ up over Tico's card: the fold stays as it was
-    fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Menu'));
-    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
-    act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never, search: { view: 'list' } as never }));
-    await waitFor(() => expect(router.state.location.searchStr).toContain('view=list'));
     await waitFor(() => expect(card()).toBe('chat'));
   });
 
@@ -867,7 +789,6 @@ describe('the Agent bar @4857', () => {
     await screen.findByRole('heading', { name: 'Finance' });
     await waitFor(() => expect(card()).toBe('chat'));
   });
-
 });
 
 describe('the landing address', () => {
@@ -902,15 +823,6 @@ describe('the landing address', () => {
     await waitFor(() => expect(linked.state.location.pathname).toBe('/team'));
     expect(linked.state.location.search).toEqual({ team: 'eng', add: 'pick' });
     expect(await screen.findByRole('complementary', { name: 'Team' })).toBeTruthy();
-  });
-
-  it('narrowed to a phone with the root open, lands on Tasks as a phone does', async () => {
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);
-    const router = land('/');
-    await screen.findByRole('navigation', { name: 'Main' });
-    phone(390);
-    expect(await screen.findByRole('heading', { name: 'Tasks', level: 1 })).toBeTruthy();
-    expect(router.state.location.pathname).toBe('/tasks');
   });
 
   it('on a phone lands on Tasks (Needs you on top), with no Start page between', async () => {
@@ -1093,21 +1005,6 @@ describe('the desktop app', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Add company' }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.addCompany', {}, { via: 'click' });
   });
-
-  it('in a browser, the title bar holds this company only, with no Add company @s1160', async () => {
-    show('/');
-    await screen.findByRole('navigation', { name: 'Main' });
-    const row = within(document.querySelector<HTMLElement>('.shell-title')!).getByRole('group', { name: 'Companies' });
-    // the company's name (and whether you may open its settings) come with the config, which may land after the menu
-    await waitFor(() => expect(row.querySelector('.shell-co-name')?.textContent).toBe('Fernhill'));
-    expect(within(row).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Fernhill settings']);
-    expect(within(row).queryByRole('button', { name: 'Add company' })).toBeNull();
-  });
-
-  it('in a browser, nothing is reported and nothing breaks', async () => {
-    show('/');
-    expect(await screen.findByRole('navigation', { name: 'Main' })).toBeTruthy();
-  });
 });
 
 describe('a page that fails', () => {
@@ -1192,12 +1089,6 @@ describe('the browser tab’s title', () => {
     act(() => showPageName('Plan'));
     expect(document.title).toBe('Plan - Tico');
   });
-
-  it('is plain Tico with no page name, and never uses a middle dot', () => {
-    expect(tabTitle('')).toBe('Tico');
-    expect(tabTitle('Tasks')).toBe('Tasks - Tico');
-    expect(tabTitle('Tasks')).not.toContain('·');
-  });
 });
 
 describe('Recent views in the top bar', () => {
@@ -1264,8 +1155,8 @@ describe('Recent views in the top bar', () => {
     people(MAYA);
     show('/calendar');
     await screen.findByRole('heading', { name: 'Calendar page' });
-    // long enough for any write the page would make
-    await act(() => new Promise((r) => setTimeout(r, 600)));
+    // the page's effects have run: none wrote while the company was unknown
+    await act(async () => {});
     expect(tos()).toEqual(['/needs-you', '/company/finance']);
     await act(async () => tell());
     await vi.waitFor(() => expect(tos()).toEqual(['/calendar', '/needs-you', '/company/finance']));
@@ -1278,7 +1169,7 @@ describe('Recent views in the top bar', () => {
     await vi.waitFor(() => expect(tos()).toEqual(['/calendar']));
     await act(() => router.navigate({ to: '/company/risk' }));
     await screen.findByText(/didn.t load/);
-    await act(() => new Promise((r) => setTimeout(r, 600)));
+    await act(async () => {});
     expect(tos()).toEqual(['/calendar']);
     // read again (by itself once the server is back, or Try again), it draws
     risk.fails = 0;

@@ -937,5 +937,6 @@ current tag version.
 
 ## Pipelines
 
-The company's owner and admins make pipelines. A pipeline's owner and its manager bot may change it, as may the
-owner and admins (`pipeline_settings.may_change`). See [Pipelines and stages](tasks.md#pipelines-and-stages).
+The company's owner and admins make pipelines and choose each one's Manager, a person or an agent. The Manager may
+change it, as may the person above a manager agent on the org chart and the owner and admins
+(`pipeline_settings.may_change`). See [Pipelines and stages](tasks.md#pipelines-and-stages).

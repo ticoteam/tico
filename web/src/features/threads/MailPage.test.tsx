@@ -332,7 +332,8 @@ describe('An open mail @s159', () => {
     // the write's own read of the list again lands, and the archived mail is not in it
     await waitFor(() => expect(all('GET', '/mail/messages').length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.queryByTitle('Sam Lee: Invoice question')).toBeNull());
-    await new Promise((done) => setTimeout(done, 50));
+    // that read has finished and been drawn, not only the removal made while it was out
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByTitle('Sam Lee: Invoice question')).toBeNull();
   });
 

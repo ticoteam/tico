@@ -1747,78 +1747,47 @@ def test_the_status_install_link_mints_a_state_its_return_takes_once(api, gh):
     assert again.status_code == 400 and again.json()["error"]["code"] == "github_state", again.text
 
 
-def test_an_install_return_with_no_state_is_taken_only_for_an_installation_on_the_owners_account(api, gh):
+def test_an_install_return_with_no_state_is_taken_only_for_the_owners_installation_and_github_user(api, gh):
+    """GitHub sends some install returns with no state. One is taken only for an installation on the owner's account,
+    and a code with it only for the owner's own GitHub user (another user's token is revoked, never saved); a declined
+    return changes nothing, and a code with a state Tico did not make, or with no installation id, stays strict."""
     personal(gh, "ana-dev")
     connect(api, org="ana-dev")
-    params = {"installation_id": "77", "setup_action": "install"}
+    url, params = "/api/v2/github/app/authorized", {"installation_id": "77", "setup_action": "install"}
+
+    def status():
+        return api.get("/api/v2/github/app", headers=auth()).json()
+
+    declined = api.get(url, params={**params, "error": "access_denied"}, headers=auth())
+    assert declined.status_code == 302 and declined.headers["location"] == "/#/tools/github?github=declined"
+    assert gh.issued == 0 and status()["authorized"] is False
+
     gh.installation_account_id = 1234  # the App's installation is on another account
-    refused = api.get("/api/v2/github/app/authorized", params=params, headers=auth())
-    assert refused.status_code == 409 and refused.json()["error"]["code"] == "github_installation", refused.text
-    gh.installation_account_id = gh.user_id
-    back = api.get("/api/v2/github/app/authorized", params=params, headers=auth())
-    assert back.status_code == 302 and back.headers["location"] == "/#/tools/github?github=installed", back.text
-    assert api.get("/api/v2/github/app", headers=auth()).json()["installed"] is True
-    # A code that comes with a state Tico did not make stays strict, and so does a code with no installation id.
-    forged = api.get(
-        "/api/v2/github/app/authorized", params={**params, "code": "the-code", "state": "not-ours"}, headers=auth()
-    )
+    for extra in ({}, {"code": "the-code"}):
+        refused = api.get(url, params={**params, **extra}, headers=auth())
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "github_installation", refused.text
+    assert gh.revoked == set() and gh.issued == 0  # the code was never exchanged
+    gh.installation_account_id, owner = gh.user_id, gh.user_id
+
+    gh.user_id = 5555  # the sign-in is another GitHub user
+    refused = api.get(url, params={**params, "code": "the-code"}, headers=auth())
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "github_user_login", refused.text
+    assert gh.revoked == {"gho_1"} and status()["authorized"] is False
+    gh.user_id = owner
+
+    forged = api.get(url, params={**params, "code": "the-code", "state": "not-ours"}, headers=auth())
     assert forged.status_code == 400 and forged.json()["error"]["code"] == "github_state", forged.text
-    bare = api.get("/api/v2/github/app/authorized", params={"code": "the-code"}, headers=auth())
+    bare = api.get(url, params={"code": "the-code"}, headers=auth())
     assert bare.status_code == 400 and bare.json()["error"]["code"] == "github_state", bare.text
 
-
-def test_an_install_return_with_a_code_and_no_state_is_taken_for_the_owners_installation_and_user(api, gh):
-    personal(gh, "ana-dev")
-    connect(api, org="ana-dev")
-    params = {"installation_id": "77", "setup_action": "install", "code": "the-code"}
-    back = api.get("/api/v2/github/app/authorized", params=params, headers=auth())
+    back = api.get(url, params=params, headers=auth())
+    assert back.status_code == 302 and back.headers["location"] == "/#/tools/github?github=installed", back.text
+    assert status()["installed"] is True and status()["authorized"] is False
+    back = api.get(url, params={**params, "code": "the-code"}, headers=auth())
     assert back.status_code == 302 and back.headers["location"] == "/#/tools/github?github=authorized", back.text
-    status = api.get("/api/v2/github/app", headers=auth()).json()
-    assert status["installed"] is True and status["authorized"] is True
-    assert "gho_" not in json.dumps(status) and "ghr_" not in json.dumps(status)
-
-
-def test_an_install_return_with_a_code_and_no_state_is_refused_for_another_installation(api, gh):
-    personal(gh, "ana-dev")
-    connect(api, org="ana-dev")
-    gh.installation_account_id = 1234  # the App's installation is on another account
-    refused = api.get(
-        "/api/v2/github/app/authorized",
-        params={"installation_id": "77", "setup_action": "install", "code": "the-code"},
-        headers=auth(),
-    )
-    assert refused.status_code == 409 and refused.json()["error"]["code"] == "github_installation", refused.text
-    assert gh.revoked == set()  # the code was never exchanged
-    assert api.get("/api/v2/github/app", headers=auth()).json()["authorized"] is False
-
-
-def test_an_install_return_with_a_code_and_no_state_is_refused_and_revoked_for_another_user(api, gh):
-    personal(gh, "ana-dev")
-    connect(api, org="ana-dev")
-    gh.user_id = 5555  # the sign-in is another GitHub user
-    refused = api.get(
-        "/api/v2/github/app/authorized",
-        params={"installation_id": "77", "setup_action": "install", "code": "the-code"},
-        headers=auth(),
-    )
-    assert refused.status_code == 409 and refused.json()["error"]["code"] == "github_user_login", refused.text
-    assert gh.revoked == {"gho_1"}  # the token is revoked and was never saved
-    assert api.get("/api/v2/github/app", headers=auth()).json()["authorized"] is False
-
-
-def test_an_install_return_declined_with_no_state_goes_back_to_tools_and_changes_nothing(api, gh):
-    personal(gh, "ana-dev")
-    connect(api, org="ana-dev")
-    declined = api.get(
-        "/api/v2/github/app/authorized",
-        params={"installation_id": "77", "setup_action": "install", "error": "access_denied"},
-        headers=auth(),
-    )
-    assert declined.status_code == 302 and declined.headers["location"] == "/#/tools/github?github=declined", (
-        declined.text
-    )
-    assert gh.issued == 0  # nothing was exchanged
-    assert api.get("/api/v2/github/app", headers=auth()).json()["authorized"] is False
+    shown = status()
+    assert shown["installed"] is True and shown["authorized"] is True
+    assert "gho_" not in json.dumps(shown) and "ghr_" not in json.dumps(shown)
 
 
 def test_an_install_return_with_no_state_is_refused_for_an_app_that_recorded_no_owner_id(api, gh):
@@ -1865,33 +1834,22 @@ def finish(api, state, actor="owner-test"):
     return api.post(FINISH, json={"state": state}, headers=auth(actor))
 
 
-def test_a_return_with_no_owner_session_parks_its_code_and_exchanges_nothing(api, gh):
+def test_a_return_with_no_owner_session_parks_its_first_code_until_the_owner_finishes_once(api, gh):
+    """With no owner session, GitHub's return parks its code (JSON for a non-browser, the finish page for a browser),
+    the first code is kept, and nothing is exchanged until the owner finishes the setup, once."""
     state = manifest(api)["state"]
-    browser = api.get(CALLBACK, params={"code": "the-code", "state": state}, headers={"Accept": "text/html"})
-    assert browser.status_code == 302 and browser.headers["location"] == "/#/tools/github?github=finish"
-    assert parked_code(api, state) == ("the-code",)
-    assert not gh.of("/conversions")
-
-
-def test_a_return_with_no_owner_session_gets_json_from_a_non_browser(api, gh):
-    state = manifest(api)["state"]
-    r = api.get(CALLBACK, params={"code": "the-code", "state": state})
+    early = finish(api, state)
+    assert early.status_code == 409 and early.json()["error"]["code"] == "github_not_returned"
+    r = api.get(CALLBACK, params={"code": "first", "state": state})
     assert r.status_code == 200 and r.json() == {"parked": True, "finish": FINISH}
-    assert not gh.of("/conversions")
-
-
-def test_the_first_parked_code_is_kept_and_a_second_return_does_not_overwrite_it(api, gh):
-    state = manifest(api)["state"]
-    assert api.get(CALLBACK, params={"code": "first", "state": state}).status_code == 200
     again = api.get(CALLBACK, params={"code": "second", "state": state})
     assert again.status_code == 200 and again.json()["parked"] is True
+    browser = api.get(CALLBACK, params={"code": "third", "state": state}, headers={"Accept": "text/html"})
+    assert browser.status_code == 302 and browser.headers["location"] == "/#/tools/github?github=finish"
     assert parked_code(api, state) == ("first",)
     assert not gh.of("/conversions")
-
-
-def test_the_owner_finishes_a_parked_setup_once_and_gets_the_install_page(api, gh):
-    state = manifest(api)["state"]
-    api.get(CALLBACK, params={"code": "the-code", "state": state})
+    foreign = finish(api, state, actor="other-test")
+    assert foreign.status_code == 400 and foreign.json()["error"]["code"] == "github_state"
     done = finish(api, state)
     assert done.status_code == 200, done.text
     assert done.json()["install_url"].startswith("https://github.com/apps/acme-tico/installations/new?state=")
@@ -1902,37 +1860,18 @@ def test_the_owner_finishes_a_parked_setup_once_and_gets_the_install_page(api, g
     assert len(gh.of("/conversions")) == 1
 
 
-def test_finish_before_github_has_returned_is_a_409_and_keeps_the_state(api, gh):
+def test_a_forged_or_expired_return_parks_and_exchanges_nothing_and_only_the_callback_skips_sign_in(api, gh):
     state = manifest(api)["state"]
-    early = finish(api, state)
-    assert early.status_code == 409 and early.json()["error"]["code"] == "github_not_returned"
+    r = api.get(CALLBACK, params={"code": "the-code", "state": "forged"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "github_state"
+    with sqlite3.connect(api.app_state.store.settings.db_path) as c:
+        assert c.execute("SELECT count(*) FROM github_app_states WHERE code IS NOT NULL").fetchone() == (0,)
     api.get(CALLBACK, params={"code": "the-code", "state": state})
-    assert finish(api, state).status_code == 200
-
-
-def test_finish_by_another_actor_or_after_expiry_is_github_state(api, gh):
-    state = manifest(api)["state"]
-    api.get(CALLBACK, params={"code": "the-code", "state": state})
-    foreign = finish(api, state, actor="other-test")
-    assert foreign.status_code == 400 and foreign.json()["error"]["code"] == "github_state"
     with api.app_state.store.transaction() as c:
         c.execute("UPDATE github_app_states SET created_at=0 WHERE nonce=?", (state,))
     late = finish(api, state)
     assert late.status_code == 400 and late.json()["error"]["code"] == "github_state"
     assert not gh.of("/conversions")
-
-
-def test_a_return_with_no_session_and_an_unknown_state_is_refused_and_parks_nothing(api, gh):
-    manifest(api)
-    r = api.get(CALLBACK, params={"code": "the-code", "state": "forged"})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "github_state"
-    with sqlite3.connect(api.app_state.store.settings.db_path) as c:
-        assert c.execute("SELECT count(*) FROM github_app_states WHERE code IS NOT NULL").fetchone() == (0,)
-    assert not gh.of("/conversions")
-
-
-def test_the_no_session_exemption_is_the_callback_alone(api, gh):
-    state = manifest(api)["state"]
     for method, path in (
         ("get", "/api/v2/github/app"),
         ("get", "/api/v2/github/app/installed"),
@@ -2035,14 +1974,19 @@ def test_only_the_owner_reaches_the_connect_routes(api, gh):
     assert state["connected"] and state["slug"] == "acme-tico"  # nothing was disconnected or replaced
 
 
-def test_a_reconnect_that_made_a_new_app_names_both_bots_for_30_days(api, gh):
+def test_only_a_reconnect_that_made_a_new_app_names_both_bots_and_only_for_30_days(api, gh):
     """A team replaced its GitHub app; its CI still trusted the old bot and silently stopped running on agents' PRs.
-    AC-5: status names both bots and App IDs (user ids where GitHub gave them) and says to update CI and rules."""
-    gh.app, gh.bot_ids = {"id": 1234567, "slug": "acme-tico"}, {"acme-tico[bot]": 187654321}
+    Status names both bots and App IDs (user ids where GitHub gave them) and says to update CI and rules (AC-5); never
+    for the same app or after a connect from before App IDs were kept (AC-6), and not past 30 days (AC-7)."""
+    with api.app_state.store.transaction() as c:
+        H.event(c, "human:ana", "github.app_connected", "acme-tico-old", {"org": "Acme"})  # before App IDs were kept
     connect(api)
     first = api.get("/api/v2/github/app", headers=auth()).json()
-    assert first["bot"] == {"login": "acme-tico[bot]", "app_id": 1234567, "user_id": 187654321}
-    assert first["app_changed"] is None  # no connect before it with an App ID
+    assert first["app_changed"] is None
+    assert first["bot"] == {"login": "acme-tico[bot]", "app_id": 4242, "user_id": None}  # GitHub's user lookup failed
+    assert api.post("/api/v2/github/app/disconnect", headers=auth()).status_code == 200
+    connect(api)  # the same App ID again
+    assert api.get("/api/v2/github/app", headers=auth()).json()["app_changed"] is None
     assert api.post("/api/v2/github/app/disconnect", headers=auth()).status_code == 200
     gh.app, gh.bot_ids = {"id": 2345678, "slug": "acme-tico-2"}, {"acme-tico-2[bot]": 198765432}
     connect(api)
@@ -2054,43 +1998,14 @@ def test_a_reconnect_that_made_a_new_app_names_both_bots_for_30_days(api, gh):
     assert now["bot"] == {"login": "acme-tico-2[bot]", "app_id": 2345678, "user_id": 198765432}
     assert now["app_changed"]["notice"] == (
         "This is a new GitHub app. GitHub now sees Tico's bots as acme-tico-2[bot] (App ID 2345678, user id "
-        "198765432), not acme-tico[bot] (App ID 1234567, user id 187654321). Update CI workflows, rulesets and branch "
+        "198765432), not acme-tico[bot] (App ID 4242). Update CI workflows, rulesets and branch "
         "rules that name the old bot, or they will skip or block your agents' pull requests."
     )
-    # AC-7: 30 days after that connect the notice is gone; the bot still shows.
     with api.app_state.store.transaction() as c:
         old = (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         c.execute("UPDATE events SET created_at=? WHERE action='github.app_connected' AND target='acme-tico-2'", (old,))
     later = api.get("/api/v2/github/app", headers=auth()).json()
     assert later["app_changed"] is None and later["bot"]["login"] == "acme-tico-2[bot]"
-
-
-def test_no_change_notice_for_the_same_app_or_an_old_connect_with_no_app_id(api, gh):
-    """AC-6: never a false warning. GitHub's user lookup failing leaves the login and App ID without a user id."""
-    with api.app_state.store.transaction() as c:
-        H.event(c, "human:ana", "github.app_connected", "acme-tico-old", {"org": "Acme"})  # before App IDs were kept
-    connect(api)
-    app = api.get("/api/v2/github/app", headers=auth()).json()
-    assert app["app_changed"] is None
-    assert app["bot"] == {"login": "acme-tico[bot]", "app_id": 4242, "user_id": None}
-    assert api.post("/api/v2/github/app/disconnect", headers=auth()).status_code == 200
-    connect(api)  # the same App ID again
-    assert api.get("/api/v2/github/app", headers=auth()).json()["app_changed"] is None
-
-
-def test_bot_view_without_a_user_id_and_past_the_window():
-    row = {"slug": "new", "app_id": 2}
-    connect_at = "2026-11-01T00:00:00.000000Z"
-    detail = {"app_id": 2, **G.connect_detail({"slug": "old", "detail": {"app_id": 1}}, "new", 2, None)}
-    bot, changed = G.bot_view(
-        row, {"created_at": connect_at, "slug": "new", "detail": detail}, now=datetime(2026, 11, 2, tzinfo=timezone.utc)
-    )
-    assert bot == {"login": "new[bot]", "app_id": 2, "user_id": None}
-    assert "as new[bot] (App ID 2), not old[bot] (App ID 1)." in changed["notice"]
-    _, gone = G.bot_view(
-        row, {"created_at": connect_at, "slug": "new", "detail": detail}, now=datetime(2026, 12, 2, tzinfo=timezone.utc)
-    )
-    assert gone is None
 
 
 def test_the_notice_is_gone_at_exactly_30_days():

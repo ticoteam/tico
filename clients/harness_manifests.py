@@ -152,7 +152,7 @@ def load(directory=DIRECTORY):
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ManifestError(f"{path.name}: {exc}")
+            raise ManifestError(f"{path.name}: {exc}") from exc
         for row in parse(data, path.name):
             if row["id"] in found:
                 raise ManifestError(

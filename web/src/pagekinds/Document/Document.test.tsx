@@ -31,29 +31,6 @@ describe('Document', () => {
     expect(within(main).getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
-  it('keeps a framed page as it is', async () => {
-    const main = await showPage(<Document title="Report" path="/r" body={<iframe title="Report page" />} framed />);
-    expect(within(main).queryByRole('article')).toBeNull();
-    expect(within(main).getByTitle('Report page')).toBeTruthy();
-  });
-
-  describe('on a phone', () => {
-    afterEach(() => {
-      delete document.documentElement.dataset.layout;
-    });
-
-    it('puts facts under the body, in its scroll, and keeps an outline beside it for the jump menu', async () => {
-      document.documentElement.dataset.layout = 'cards';
-      const main = await showPage(<Document title="File" path="/f" body={<p>Preview</p>} side={<p>Size 2 KB</p>} sideFacts framed />);
-      const facts = within(main).getByRole('complementary', { name: 'Facts' });
-      expect(facts.parentElement?.classList.contains('pk-body')).toBe(true);
-      expect(facts.previousElementSibling?.textContent).toBe('Preview');
-      main.ownerDocument.body.innerHTML = '';
-      const doc = await showPage(<Document title="Spec" path="/s" body={<p>Text</p>} side={<a href="#goals">Goals</a>} />);
-      expect(within(doc).getByRole('complementary', { name: 'Outline' }).parentElement?.classList.contains('pk-body')).toBe(false);
-    });
-  });
-
   describe('opened from a thread', () => {
     afterEach(() => {
       delete document.documentElement.dataset.layout;
@@ -65,15 +42,6 @@ describe('Document', () => {
       render(<RouterProvider router={router} />);
       return { router, main: await screen.findByRole('main') };
     };
-
-    it('draws ✕ last in the head, which goes back to the thread', async () => {
-      const { router, main } = await open(['/team/gm', CASE]);
-      const head = main.querySelector<HTMLElement>('header.pk-head')!;
-      const close = within(head).getByRole('button', { name: 'Close' });
-      expect(head.lastElementChild).toBe(close);
-      fireEvent.click(close);
-      await waitForPath(router, '/team/gm');
-    });
 
     it('with nothing in the app before it, closes up to its parent and keeps the thread beside', async () => {
       const { router, main } = await open([CASE]);

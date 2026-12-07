@@ -12,12 +12,12 @@ Run every kind and print one verdict per kind:
 Each kind is one pytest run with the `slow` tests included; the default `pytest` run leaves those out. Running a
 single file the same way: `python3 -m pytest -q -o addopts= -m "" -p no:cacheprovider e2e/tests/test_upgrade.py`.
 
-The merge queue runs the slow MCP sweep, CLI sweep and API golden contract in a separate parallel `contracts` job when
+The merge queue runs the slow MCP sweep and API golden contract in a separate parallel `contracts` job when
 `backend/`, `clients/`, `e2e/`, `templates/`, `skills/` or roles/company inputs change. Shared CI/configuration changes and
 deleted or uncertain inputs run only the smoke set; release validation runs them all. A pull request's own pushes run lint only. The default suite still excludes
 other slow tests; release validation runs every test. To run the contracts locally:
 
-    python3 -m pytest -q -n 4 -m slow backend/tests/test_e2e_mcp.py backend/tests/test_e2e_cli.py e2e/tests/test_contract.py
+    python3 -m pytest -q -n 4 -m slow backend/tests/test_e2e_mcp.py e2e/tests/test_contract.py
 
 ## Kinds
 
@@ -97,10 +97,10 @@ not from these kinds.
 
 | Plan kind | Where it lives | Not covered |
 |---|---|---|
-| Browser journeys | `web/e2e/smoke.ts` against a rehearsal copy (`web/e2e/hub/serve.py`), run by hand | No rollback smoke journey |
+| Browser journeys | `web/e2e/journeys.ts` and `web/e2e/ui-health.ts`, each on a fresh seeded company (`web/e2e/hub/seeded.py`), `npm run e2e` in web/ | No rollback smoke journey |
 | Bots end-to-end | `backend/tests/test_e2e_bots.py`, `test_e2e_bot_rename.py` | A real Rust runner on a demo computer |
 | MCP | `backend/tests/test_e2e_mcp.py` (every remote tool) | Claude Code and Codex sessions that run a scripted task (need real harnesses and model access) |
-| CLI | `backend/tests/test_e2e_cli.py` (every tico command in templates and skills) | |
+| CLI | `clients/tests/test_cli_spec.py`, `clients/tests/test_cli_fixtures.py`, `backend/tests/test_bot_instruction_commands.py` (the tico commands in templates and skills parse) | Running every command live against a hub |
 | Webhooks and triggers | `backend/tests/test_e2e_webhooks.py` (generic JSON, signed delivery) | No Make-shaped payload: no backend code names Zapier or Make, so it would run the same path |
 | Integrations | `backend/tests/test_vendor_contracts.py` (HQ billing and storage, Stripe, QuickBooks, Xero, Slack, GitHub), `test_granola_recorded_shapes.py`, `test_mail_api.py`, `test_google_connect.py` | Mail and Google only against their unit fakes |
 | Templates | `backend/tests/test_e2e_templates.py` | |

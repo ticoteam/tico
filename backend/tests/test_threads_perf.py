@@ -1,9 +1,14 @@
-"""The live stream's shortcuts decide exactly what the long way decides: threads.readable_ids asked about one thread at
-a time (rendering only the terms that thread can take) agrees with C1 in Python, one stored message shared between
+"""The live stream's shortcuts decide exactly what the long way decides (threads.readable_ids asked about one thread at
+a time agrees with C1 in Python on the demo world in test_threads_core.py): one stored message shared between
 streams is still decided per viewer, a `?thread=` follow's subtree (an index range) is the subtree, and a round of streams
-reads for each what that stream's own read would."""
+reads for each what that stream's own read would.
+
+Each test runs several checks on one app: every check reads only the changes after its own cursor, and each patch is
+undone before the next check, so the checks see each other's rows and still decide only their own."""
 
 import asyncio
+
+import pytest
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import events as E
@@ -11,45 +16,11 @@ from backend import read_cache, threads
 from backend.store import H, Problem, encode
 from backend.tests.helpers.api import headers  # noqa: F401  (the fixture and its helper)
 from backend.tests.helpers.thread_events import cursor, new_thread, say, who
-from backend.tests.helpers.threads_core import demo_template, made_threads, world  # noqa: F401  (the fixtures)
 
 
 def no_views(rows, c, who, visible_sql="1"):
     """The task views these reads build: none (one function, as the app installs one for every stream)."""
     return []
-
-
-def test_one_thread_at_a_time_the_sse_rendering_agrees_with_c1_for_every_teammate(world):  # noqa: F811
-    store, auth, people = world
-    with store.transaction() as c:
-        made = made_threads(c, auth, people)
-    with store.read_transaction() as c:
-        ids = [
-            r[0]
-            for r in c.execute("SELECT id FROM conversations WHERE COALESCE(room_key,'') NOT LIKE 'live-meeting:%'")
-        ]
-        assert set(made.values()) <= set(ids)
-        checked = set()
-        for actor, identity in people.items():
-            v = threads.viewer(auth, identity)
-            python = {i for i in ids if threads.readable(c, v, i)}
-            if actor.startswith("bot:"):
-                # Every person is checked. Bots alike in group chain and in the threads they read give the one-by-one
-                # rendering the same input, so the first of each class stands for it.
-                names = sorted(v.member_names(c))
-                members = frozenset(
-                    r[0]
-                    for r in c.execute(
-                        "SELECT thread_id FROM thread_members WHERE actor IN ({})".format(",".join("?" * len(names))),
-                        names,
-                    )
-                )
-                kind = (tuple(v.chain(c)), frozenset(python), members, tuple(sorted(v.hidden_read(c) or ())))
-                if kind in checked:
-                    continue
-                checked.add(kind)
-            one_by_one = {i for i in ids if threads.readable_ids(c, threads.viewer(auth, identity), [i])}
-            assert one_by_one == python, (actor, sorted(one_by_one ^ python)[:5])
 
 
 def read_shared(api, person, after, shared, threads_scope=()):
@@ -69,7 +40,7 @@ def read_shared(api, person, after, shared, threads_scope=()):
     return {d["id"] for _, topic, d in events if topic == "messages"}
 
 
-def test_a_message_hydrated_once_for_every_stream_is_sent_only_to_its_readers(api):  # noqa: F811
+def _a_message_hydrated_once_for_every_stream_is_sent_only_to_its_readers(api):
     shared = E.Hydrated()
     after = cursor(api)
     private = new_thread(api, title="Salary bands", members=("human:ben",))
@@ -103,7 +74,7 @@ def test_a_message_hydrated_once_for_every_stream_is_sent_only_to_its_readers(ap
     assert "Edited by Ana" in bodies
 
 
-def test_a_thread_follow_reads_its_whole_subtree_and_no_sibling_whose_id_shares_its_prefix(api):  # noqa: F811
+def _a_thread_follow_reads_its_whole_subtree_and_no_sibling_whose_id_shares_its_prefix(api):
     after = cursor(api)
     root = new_thread(api, title="Launch", body="Kickoff")
     first = say(api, root["id"], "Who takes the press list?")
@@ -179,7 +150,7 @@ def lone_read(api, person, after, **arguments):
         )
 
 
-def test_a_round_reads_for_each_stream_what_its_own_read_would_for_every_filter(api):  # noqa: F811
+def _a_round_reads_for_each_stream_what_its_own_read_would_for_every_filter(api):
     after = cursor(api)
     root = new_thread(api, title="Launch", body="Kickoff")
     first = say(api, root["id"], "Who takes the press list?")
@@ -216,7 +187,7 @@ def test_a_round_reads_for_each_stream_what_its_own_read_would_for_every_filter(
             assert got[1:] == alone[1:], arguments
 
 
-def test_a_stream_far_behind_reads_its_own_changes_and_a_stream_past_the_backlog_is_reset(api, monkeypatch):  # noqa: F811
+def _a_stream_far_behind_reads_its_own_changes_and_a_stream_past_the_backlog_is_reset(api, monkeypatch):
     monkeypatch.setattr(E, "TAIL_SPAN", 1)
     after = cursor(api)
     room = new_thread(api, title="Launch")
@@ -233,7 +204,7 @@ def test_a_stream_far_behind_reads_its_own_changes_and_a_stream_past_the_backlog
     assert past[2] is True
 
 
-def test_one_viewers_answers_never_reach_the_next_stream_of_a_round(api):  # noqa: F811
+def _one_viewers_answers_never_reach_the_next_stream_of_a_round(api):
     after = cursor(api)
     private = new_thread(api, title="Salary bands", members=("human:ben",))
     secret = say(api, private["id"], "Only Ana and Ben read this")
@@ -255,7 +226,7 @@ def test_one_viewers_answers_never_reach_the_next_stream_of_a_round(api):  # noq
         assert ("live_meeting_sources",) not in values and ("tico_chosen", "human:ben", "some-bot") not in values
 
 
-def test_a_revoked_member_reads_nothing_more_from_the_next_round(api):  # noqa: F811
+def _a_revoked_member_reads_nothing_more_from_the_next_round(api):
     after = cursor(api)
     private = new_thread(api, title="Salary bands", members=("human:ben", "human:cara"))
     say(api, private["id"], "Before")
@@ -271,7 +242,7 @@ def test_a_revoked_member_reads_nothing_more_from_the_next_round(api):  # noqa: 
     assert after_revoke[0] == []
 
 
-def test_a_refused_sign_in_ends_only_that_stream_and_a_stream_that_left_is_skipped(api):  # noqa: F811
+def _a_refused_sign_in_ends_only_that_stream_and_a_stream_that_left_is_skipped(api):
     after = cursor(api)
     room = new_thread(api, title="Launch")
     said = say(api, room["id"], "Hello")["id"]
@@ -288,7 +259,7 @@ def test_a_refused_sign_in_ends_only_that_stream_and_a_stream_that_left_is_skipp
     assert said in {d["id"] for _, _, d in second[0]} and said in {d["id"] for _, _, d in third[0]}
 
 
-def test_shared_event_text_keeps_each_readers_own_actor_and_address(api):  # noqa: F811
+def _shared_event_text_keeps_each_readers_own_actor_and_address(api):
     after = cursor(api)
     room = new_thread(api, title="Launch")
     plain = say(api, room["id"], "No file here")["id"]
@@ -311,7 +282,7 @@ def test_shared_event_text_keeps_each_readers_own_actor_and_address(api):  # noq
     assert event.event(row, "bot:acme", shared) is shown
 
 
-def test_shared_event_text_never_names_someone_this_reader_may_not_see(api, monkeypatch):  # noqa: F811
+def _shared_event_text_never_names_someone_this_reader_may_not_see(api, monkeypatch):
     from backend import teammate_access
 
     after = cursor(api)
@@ -338,7 +309,7 @@ def test_shared_event_text_never_names_someone_this_reader_may_not_see(api, monk
     assert author not in encode(seen["cara-test"]), seen["cara-test"]
 
 
-def test_one_persons_streams_of_a_round_decide_each_thread_once_and_read_what_each_would_alone(api, monkeypatch):  # noqa: F811
+def _one_persons_streams_of_a_round_decide_each_thread_once_and_read_what_each_would_alone(api, monkeypatch):
     after = cursor(api)
     open_room = new_thread(api, title="Launch", body="Kickoff")
     say(api, open_room["id"], "Who takes the press list?")
@@ -367,7 +338,7 @@ def test_one_persons_streams_of_a_round_decide_each_thread_once_and_read_what_ea
     assert private["id"] not in str(got[5][0]) and private["id"] in str(got[0][0])
 
 
-def test_one_persons_streams_of_a_round_build_needs_you_once_and_each_keeps_its_own_marks(api, monkeypatch):  # noqa: F811
+def _one_persons_streams_of_a_round_build_needs_you_once_and_each_keeps_its_own_marks(api, monkeypatch):
     from backend import views
 
     after = cursor(api)
@@ -394,7 +365,7 @@ def test_one_persons_streams_of_a_round_build_needs_you_once_and_each_keeps_its_
     assert got[3][0] == []
 
 
-def test_one_persons_streams_of_a_round_build_each_topic_once_and_read_what_each_would_alone(api, monkeypatch):  # noqa: F811
+def _one_persons_streams_of_a_round_build_each_topic_once_and_read_what_each_would_alone(api, monkeypatch):
     import json
 
     from backend.tests.helpers.api import post, setup_attempt
@@ -444,7 +415,7 @@ def test_one_persons_streams_of_a_round_build_each_topic_once_and_read_what_each
     assert {t for _, t, _ in got[0][0]} >= {"threads", "runs"}  # no task views here (no_views): tasks send none
 
 
-def test_a_page_access_change_resets_a_round_stream_reading_across_it_as_a_lone_read_does(api):  # noqa: F811
+def _a_page_access_change_resets_a_round_stream_reading_across_it_as_a_lone_read_does(api):
     after = cursor(api)
     new_thread(api, title="Launch", body="Kickoff")
     with api.app.state.store.transaction() as c:
@@ -478,3 +449,32 @@ def test_the_shared_message_store_drops_its_oldest_past_its_byte_bound(monkeypat
     shared.event(4, lambda: build(99))
     shared.event(0, lambda: build(0))
     assert built == [0, 1, 2, 3, 4, 0], "the newest is kept, the oldest built again"
+
+
+def test_one_stored_message_is_decided_per_viewer_and_never_names_whom_a_reader_may_not_see(api):
+    _a_message_hydrated_once_for_every_stream_is_sent_only_to_its_readers(api)
+    _a_thread_follow_reads_its_whole_subtree_and_no_sibling_whose_id_shares_its_prefix(api)
+    _shared_event_text_keeps_each_readers_own_actor_and_address(api)
+    with pytest.MonkeyPatch.context() as patched:
+        _shared_event_text_never_names_someone_this_reader_may_not_see(api, patched)
+
+
+def test_a_round_reads_for_each_stream_what_its_own_read_would_and_builds_each_answer_once(api):
+    _a_round_reads_for_each_stream_what_its_own_read_would_for_every_filter(api)
+    for check in (
+        _one_persons_streams_of_a_round_decide_each_thread_once_and_read_what_each_would_alone,
+        _one_persons_streams_of_a_round_build_needs_you_once_and_each_keeps_its_own_marks,
+        _one_persons_streams_of_a_round_build_each_topic_once_and_read_what_each_would_alone,
+    ):
+        with pytest.MonkeyPatch.context() as patched:
+            check(api, patched)
+
+
+def test_a_round_keeps_each_viewer_its_own_and_resets_or_ends_only_the_stream_it_must(api):
+    _one_viewers_answers_never_reach_the_next_stream_of_a_round(api)
+    _a_revoked_member_reads_nothing_more_from_the_next_round(api)
+    _a_refused_sign_in_ends_only_that_stream_and_a_stream_that_left_is_skipped(api)
+    with pytest.MonkeyPatch.context() as patched:
+        _a_stream_far_behind_reads_its_own_changes_and_a_stream_past_the_backlog_is_reset(api, patched)
+    # Last: its page-access change resets every stream that reads across it.
+    _a_page_access_change_resets_a_round_stream_reading_across_it_as_a_lone_read_does(api)

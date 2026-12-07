@@ -1401,7 +1401,7 @@ def test_who_can_see_runs_from_the_cli_and_its_mcp_tools(monkeypatch):
 
 
 def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
-    """`tico task create --follow` sends follow; `tico task followers|follow|unfollow` run the tico_task_* tools against
+    """`tico task create --follow` sends follow; `tico task follow|unfollow` run tico_task_follow against
     /tasks/{id}/followers."""
     from clients import remotecli
 
@@ -1435,7 +1435,6 @@ def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
     assert len(made) == 2 and made[0]["follow"] is True and "follow" not in made[1], calls
     calls.clear()
     for argv, tool in (
-        (["task", "followers", "T1"], "tico_task_followers"),
         (["task", "follow", "T1", "--level", "digest"], "tico_task_follow"),
         (["task", "follow", "T1", "--who", "bot:cpo"], "tico_task_follow"),
         (["task", "unfollow", "T1", "--who", "ben"], "tico_task_follow"),
@@ -1445,7 +1444,6 @@ def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
         assert remotecli.tool_name(args.fn) == tool
         remotecli.run(args)
     assert calls == [
-        ("GET", "tasks/T1/followers", None),
         ("PUT", "tasks/T1/followers", {"following": True, "notify": "digest"}),
         ("PUT", "tasks/T1/followers", {"following": True, "actor": "bot:cpo"}),
         ("PUT", "tasks/T1/followers", {"following": False, "actor": "ben"}),
@@ -2068,6 +2066,16 @@ def test_a_json_flag_no_command_takes_is_ignored(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"vendor": "v_1"}'))  # stdin is read once
     args = hubcli.parse(p, ["finance", "act", "bill_create", "--payload", "-", "--json"])
     assert args.payload == {"vendor": "v_1"}
+
+
+def test_the_shared_parser_hands_each_line_its_own_lists():
+    """parser() is built once: a command that changes its parsed --query must not change the next line's default."""
+    p = hubcli.parser()
+    for parse in (lambda line: hubcli.parse(p, line), p.parse_args):
+        first = parse(["tool", "call", "close-crm", "GET", "/me"])
+        first.query.append("leak=1")
+        assert parse(["tool", "call", "close-crm", "GET", "/me"]).query == []
+    assert hubcli.parser() is p
 
 
 def test_call_commands_run_the_call_tools_on_their_routes(monkeypatch):

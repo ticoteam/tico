@@ -66,6 +66,22 @@ class Contract(unittest.TestCase):
         J.validate({"subject": "hi"}, QUESTIONS, label="mail-triage@1")
 
 
+class Paid(unittest.TestCase):
+    def test_an_unusable_answer_is_still_paid_for_and_raised_as_itself(self):
+        """An answer that came back but fails its shape keeps what it cost on the error, raised without a cause loop."""
+        reply = json.dumps({"model": "m-1", "answers": {}, "usage": {"input_tokens": 3}}).encode()
+        opener = lambda request, timeout: Response(reply)
+        for engine in (
+            J.direct("key", opener=opener, retries=0),
+            J.gateway("key", "https://gateway.acme.example/v1/decide", opener=opener),
+        ):
+            with self.assertRaises(J.JudgeError) as caught:
+                engine({"subject": "hi"}, QUESTIONS)
+            self.assertEqual(caught.exception.code, "shape")
+            self.assertEqual(len(caught.exception.paid), 1)
+            self.assertIsNot(caught.exception.__cause__, caught.exception)
+
+
 class Sets(unittest.TestCase):
     def test_registry_overrides_are_validated_and_explicit_roots_stay_authoritative(self):
         import tempfile
@@ -197,6 +213,76 @@ class Sets(unittest.TestCase):
             finally:
                 J._open = opened
             self.assertEqual(refused.exception.code, "invalid")
+
+
+def _refusing(error):
+    def opener(request, timeout=None):
+        raise error()
+
+    return opener
+
+
+def test_each_transport_names_why_it_could_not_answer(tmp_path):
+    """A refused or unreachable provider, a state that is not JSON, a writer's non-JSON answer and a broken question
+    set each come back as one JudgeError with its code."""
+    loop = {}
+    loop["self"] = loop
+    with pytest.raises(J.JudgeError, match="state must be JSON"):
+        J.validate(loop, QUESTIONS)
+    with pytest.raises(J.JudgeError) as caught:
+        J.direct("key", opener=_refusing(lambda: http_error(404)), retries=0)({"subject": "hi"}, QUESTIONS)
+    assert (caught.value.code, caught.value.status) == ("http", 404)
+    with pytest.raises(J.JudgeError) as caught:
+        J._written("not json", "m-1", None)
+    assert caught.value.code == "shape" and caught.value.paid[0]["model"] == "m-1"
+    url = "https://gateway.acme.example/v1"
+    for error, words in (
+        (lambda: http_error(503), "answered 503"),
+        (lambda: urllib.error.URLError("down"), "did not answer"),
+    ):
+        writers = (
+            J.gateway_writer(lambda: "key", url, "m-1", opener=_refusing(error)),
+            J.llm_writer("openai", "key", "m-1", opener=_refusing(error)),
+        )
+        for write in writers:
+            with pytest.raises(J.JudgeError, match=words) as caught:
+                write("system", "user")
+            assert caught.value.code == "unavailable" and caught.value.retryable
+    (tmp_path / "broken.json").write_text("{")
+    with pytest.raises(J.JudgeError) as caught:
+        J.load_set("broken", root=tmp_path)
+    assert caught.value.code == "invalid" and "broken.json" in caught.value.detail
+
+
+def test_decision_ask_turns_unreadable_files_and_a_refusal_into_api_errors(tmp_path):
+    import argparse
+
+    from clients import remotecli
+    from clients.tico import APIError
+
+    class Refusing:
+        def post(self, path, body=None):
+            raise APIError("spend_cap", "The month's decisions are spent", 429)
+
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"subject": "hi"}))
+    (tmp_path / "bad.json").write_text("{")
+    (tmp_path / "questions.json").write_text(json.dumps(QUESTIONS))
+    ask = lambda questions: argparse.Namespace(
+        list=False,
+        question_set=None,
+        questions_file=str(tmp_path / questions),
+        state_file=str(state),
+        option=None,
+        label=None,
+    )
+    for questions, code, words in (("missing.json", "usage", "cannot read"), ("bad.json", "usage", "not JSON")):
+        with pytest.raises(APIError, match=words) as caught:
+            remotecli.judge(Refusing(), ask(questions))
+        assert caught.value.code == code
+    with pytest.raises(APIError) as caught:
+        remotecli.judge(Refusing(), ask("questions.json"))
+    assert (caught.value.code, caught.value.status) == ("spend_cap", 429)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
 import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
@@ -503,6 +503,42 @@ function Folded({ frame, fold, onRead, children }: { frame: ((el: HTMLDivElement
 
 /** What someone said. Yours sits in a bubble at the right under "You" (and who wrote it for you, if not you); a failed
     send says so and offers Retry. In a task's chat ↩ sits beside the time of each. */
+/** The muted line under a reply to a Human approval ask: "Counted as approval", "Sent back" (with Undo for whoever
+    wrote it), "Taken back", or "Not counted as approval yet" (backend/approval_asks.py). An Undo the server refuses (the
+    task already moved on) says why in the line. */
+export function ApprovalLine({ m }: { m: ChatMessage }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const a = m.approval;
+  if (!a || m.deleted) return null;
+  const undo = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await undoApproval(m.id);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Not undone. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="msg-approval" role="status" data-target={`approval:${m.id}`}>
+      <span>{a.line}</span>
+      {a.can_undo && (
+        <>
+          <span aria-hidden="true"> · </span>
+          <button type="button" className="line-act" onClick={() => void undo()} disabled={busy} aria-busy={busy || undefined}>
+            Undo
+          </button>
+        </>
+      )}
+      {error && <span className="msg-approval-error"> · {error}</span>}
+    </div>
+  );
+}
+
 export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
@@ -563,6 +599,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 ))}
               {ask}
               <Shelf m={m} onPicture={pics.openAt} />
+              <ApprovalLine m={m} />
               {/* one muted line under the bubble: "Not sent · Retry" (Retry sends it again, under its first key), or
                   "Held for a check" for a send a company rule holds */}
               {failed && (
@@ -614,6 +651,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 {!m.deleted && ask}
                 <Steps run={m.run} />
                 <Shelf m={m} onPicture={pics.openAt} />
+                <ApprovalLine m={m} />
                 {aid && <Proposal aid={aid} />}
                 <Browsers m={m} me={me} />
                 <ConnectCards m={m} me={me} />

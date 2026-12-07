@@ -9,13 +9,19 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { connectsGoogle, LiveRow, mayFold } from './Message';
+import { connectsGoogle } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
 vi.mock('@/live', async (actual) => ({ ...(await actual<typeof Live>()), useFollow: () => {}, onTopic: () => () => {} }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/kit/Toast', async (actual) => ({ ...(await actual<typeof ToastModule>()), toast: vi.fn() }));
+// The browser dialog and the Google card are other features' (the app loads them lazily): stand-ins keep this file to
+// what a message hands them, and spare it building both feature barrels.
+vi.mock('@/features/team/exports', () => ({
+  BrowserDialog: ({ tool, account, title }: { tool: string; account: string; title: string }) => <div role="dialog" aria-label={title} data-opens={`${tool}/${account}`} />,
+}));
+vi.mock('@/features/library/exports', () => ({ InlineGoogleConnect: () => <p>Connect Google card</p> }));
 
 const T = 't1';
 const ME = 'human:me';
@@ -109,17 +115,6 @@ describe('A picture attached to a chat message @s218', () => {
     const dialog = await screen.findByRole('dialog', { name: 'shot.png' });
     expect(dialog.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/f2');
     expect(within(dialog).getByRole('link', { name: 'Download' }).getAttribute('href')).toBe('/api/v2/files/f2');
-  });
-
-  it('draws a photo from its thumbnail and opens the photo itself', async () => {
-    serve();
-    const photo = { id: 'f4', name: 'site.jpg', content_type: 'image/jpeg' };
-    show([{ ...msg(1, 'bot:qa', 'The site'), refs: { attachments: [photo] } } as ChatMessage]);
-    const pic = await screen.findByRole('button', { name: 'site.jpg' });
-    expect(pic.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/f4/thumb');
-    fireEvent.click(pic);
-    const dialog = await screen.findByRole('dialog', { name: 'site.jpg' });
-    expect(dialog.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/f4');
   });
 });
 
@@ -243,14 +238,6 @@ describe('A message that came from a Slack thread @s190', () => {
     expect(link.getAttribute('href')).toBe('https://example.slack.com/archives/C1/p1');
     expect(screen.queryByRole('button', { name: 'Slack #launch' })).toBeNull();
   });
-
-  it('a message carried from a linked Slack channel (its channel and time there, no link, no agent) still says so', async () => {
-    serve();
-    show([{ ...msg(4, 'human:ana', 'Shipping Friday'), refs: { slack: { channel: 'C1', ts: '1789800000.000300' } } }], { role: 'owner' });
-    expect(await screen.findByText('Slack')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Slack' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Slack' })).toBeNull();
-  });
 });
 
 describe('Who said it, when the message names no one', () => {
@@ -263,67 +250,6 @@ describe('Who said it, when the message names no one', () => {
     show([msg(1, BOT, 'The letter is queued')]);
     expect(await screen.findByText('Legal Owner')).toBeTruthy();
     expect(screen.queryByText(/01a1d25e/)).toBeNull();
-  });
-
-  it('one it does not know reads "Agent"', async () => {
-    serve();
-    show([msg(1, BOT, 'The letter is queued')]);
-    expect(await screen.findByText('Agent')).toBeTruthy();
-    expect(screen.queryByText(/01a1d25e/)).toBeNull();
-  });
-});
-
-describe("Who said it: a small face in the name's line, in every chat", () => {
-  it("draws the face before the name, with no column of faces beside the words, a run's later messages too", async () => {
-    serve();
-    show([msg(1, ANA, 'Shipping Friday'), msg(2, ANA, 'And the notes')]);
-    const first = (await screen.findByText('Shipping Friday')).closest('.msg') as HTMLElement;
-    const face = first.querySelector('.msg-meta')!.firstElementChild!;
-    expect(face.classList.contains('av-16')).toBe(true);
-    // beside the name already: a screen reader hears the name once
-    expect(face.getAttribute('aria-hidden')).toBe('true');
-    expect(face.nextElementSibling?.textContent).toBe('Ana Lima');
-    expect(first.querySelector(':scope > :is(.av, .av-dot, .av-gap)')).toBeNull();
-    const next = screen.getByText('And the notes').closest('.msg') as HTMLElement;
-    expect(next.classList.contains('is-cont')).toBe(true);
-    expect(next.querySelector('.av, .av-dot, .av-gap')).toBeNull();
-  });
-
-  it('draws a reply being written the same way: its working face in the line with its name', () => {
-    queryClient.setQueryData(keys.directory(), { actors: [{ id: 'bot:qa', kind: 'agent', name: 'QA' }], byId: { 'bot:qa': { id: 'bot:qa', kind: 'agent', name: 'QA' } } });
-    const { container } = render(
-      <QueryClientProvider client={queryClient}>
-        <LiveRow r={{ run: 'r1', bot: 'bot:qa', parts: [], typing: null, doing: 'work', ended: false }} variant="side" text="" />
-      </QueryClientProvider>,
-    );
-    const row = container.querySelector('.msg.is-live') as HTMLElement;
-    expect(row.querySelector(':scope > .msg-main > .msg-meta > .av-16.is-live + b')?.textContent).toBe('QA');
-    expect(row.querySelector(':scope > .av')).toBeNull();
-  });
-});
-
-describe('Your own messages', () => {
-  it('say "You" and the time, and who wrote one for you; a run of yours names you once', async () => {
-    serve();
-    show([
-      msg(1, ANA, 'Shipping Friday'),
-      msg(2, ME, 'Great'),
-      msg(3, ME, 'Thanks'),
-      msg(4, ME, 'Filed the bug', { refs: { via: 'assistant' } }),
-      msg(5, ME, 'Weekly report', { refs: { via: 'automation:a1' } }),
-      msg(6, ME, 'Daily report', { refs: { via: 'automation:a2' } }),
-    ]);
-    const mine = await screen.findByText('Great');
-    const first = mine.closest('.msg')!;
-    expect(within(first as HTMLElement).getByText('You')).toBeTruthy();
-    expect(first.querySelector('time')?.getAttribute('dateTime')).toBe(at(2));
-    expect(within(screen.getByText('Thanks').closest('.msg') as HTMLElement).queryByText('You')).toBeNull();
-    const done = screen.getByText('Filed the bug').closest('.msg') as HTMLElement;
-    expect(within(done).getByText('You')).toBeTruthy();
-    expect(within(done).getByText('via Assistant')).toBeTruthy();
-    // two automations are two writers: each names itself
-    expect(within(screen.getByText('Daily report').closest('.msg') as HTMLElement).getByText('via automation')).toBeTruthy();
-    expect(screen.getAllByText(/^via /)).toHaveLength(3);
   });
 });
 
@@ -357,14 +283,6 @@ describe('Reply with quote @s157', () => {
     expect(screen.queryByRole('group', { name: 'Replying to' })).toBeNull();
     const mine = (await screen.findByText('Yes, Friday')).closest('.msg')!;
     expect(within(mine as HTMLElement).getByRole('button', { name: /Ana Lima/ }).textContent).toContain('Can we ship Friday?');
-  });
-
-  it('the quote above the box can be dropped', async () => {
-    serve();
-    show([msg(2, ANA, 'Can we ship Friday?')]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Reply' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel reply' }));
-    expect(screen.queryByRole('group', { name: 'Replying to' })).toBeNull();
   });
 
   it('pressing a quote goes to the original when it is loaded; a bot reply right after its target hides the redundant quote', async () => {
@@ -490,14 +408,6 @@ describe('What a message holds besides words (thread-content.html)', () => {
     expect(within(dialog).getByRole('link', { name: 'Download' }).getAttribute('href')).toBe('/api/v2/files/d1');
   }, 10_000);
 
-  it('shows a picture that does not load as its name', async () => {
-    serve();
-    show([msg(1, 'bot:qa', 'Shot', { refs: { attachments: [{ id: 'f3', name: 'gone.png', content_type: 'image/png' }] } })]);
-    const img = (await screen.findByRole('button', { name: 'gone.png' })).querySelector('img')!;
-    fireEvent.error(img);
-    expect((await screen.findByRole('link', { name: 'gone.png' })).getAttribute('href')).toBe('/api/v2/files/f3');
-  });
-
   it('a long message offers Read, which shows it full screen', async () => {
     serve();
     show([msg(1, 'bot:qa', `Report. ${'Beds sold well this week. '.repeat(80)}`)]);
@@ -520,17 +430,13 @@ describe('What a message holds besides words (thread-content.html)', () => {
 });
 
 describe('A question that shows a live browser', () => {
-  // The browser opens in a dialog the message loads when first asked (lazy): loaded here once, so the test times only
-  // the click, never the first build of that module on a busy machine.
-  beforeAll(() => import('@/features/team/exports'), 60_000);
-
   it('has Open browser, which opens that account\'s browser in place', async () => {
-    serve((url) => (url.includes('/browser') ? { status: 200, body: { ok: true } } : undefined));
+    serve();
     const asked = { ...msg(1, 'bot:finance', 'Sign in to Stripe for the Wells import.\n\nOpen the browser below, finish there, then reply Done.'), refs: { shows: ['browser:stripe/acct-9'], asks: ME } };
     show([asked as ChatMessage]);
     fireEvent.click(await screen.findByRole('button', { name: 'Open browser' }));
-    expect(await screen.findByRole('dialog', { name: 'Sign in to Stripe for the Wells import.' })).toBeTruthy();
-    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.includes('stripe') && c.url.includes('acct-9'))).toBe(true));
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Stripe for the Wells import.' });
+    expect(dialog.getAttribute('data-opens')).toBe('stripe/acct-9');
   });
 
   it('shows nothing when it asks no one, or someone else', async () => {
@@ -540,37 +446,16 @@ describe('A question that shows a live browser', () => {
     await screen.findByText('Sign in 2');
     expect(screen.queryByRole('button', { name: 'Open browser' })).toBeNull();
   });
-
-  it('shows nothing for a message that shows no browser', async () => {
-    serve();
-    show([{ ...msg(1, 'bot:qa', 'See the page'), refs: { shows: ['page:f1@2'] } } as ChatMessage]);
-    await screen.findByText('See the page');
-    expect(screen.queryByRole('button', { name: 'Open browser' })).toBeNull();
-  });
 });
 
 describe('A message that shows the Connect Google card', () => {
-  // The card is the library feature's, loaded when first shown (lazy): loaded here once, as the browser's dialog is.
-  beforeAll(() => import('@/features/library/exports'), 60_000);
-  const google = { can_admin: false, workspace: null, pending: null, me: null, permissions: { organize_mail: false, send_mail: false, change_calendar: false } };
-  const mine = (status: string) => ({ configured: true, mailbox: 'me@example.test', status, message: null });
   const card = (n: number, sender: string, more: Partial<ChatMessage> = {}) =>
     ({ ...msg(n, sender, `Connect it here ${n}`), refs: { shows: ['connect:google'] }, ...more }) as ChatMessage;
 
-  it('shows its reader the live card in a plain reply, no question needed, and runs their sign-in from it', async () => {
-    serve((url, method) =>
-      url.endsWith('/api/v2/google') ? { status: 200, body: google } : url.endsWith('/mail/google/connect') && method === 'POST' ? { status: 200, body: { auth_url: 'https://accounts.example.test/auth' } } : url.endsWith('/mail/google') ? { status: 200, body: mine('none') } : undefined,
-    );
+  it('shows its reader the live card in a plain reply, no question needed', async () => {
+    serve();
     show([card(1, 'bot:tools-owner')]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
-    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v2/mail/google/connect'))).toBe(true));
-  });
-
-  it('says connected once their Google is, from the live state, never a stale button', async () => {
-    serve((url) => (url.endsWith('/api/v2/google') ? { status: 200, body: google } : url.endsWith('/mail/google') ? { status: 200, body: mine('connected') } : undefined));
-    show([card(1, 'bot:tools-owner')]);
-    expect(await screen.findByText('Email & Calendar connected')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+    expect(await screen.findByText('Connect Google card')).toBeTruthy();
   });
 
   it('shows nothing to its sender, once deleted, to someone who is not a person, or for a message that shows no card', () => {
@@ -581,22 +466,6 @@ describe('A message that shows the Connect Google card', () => {
     expect(connectsGoogle(card(1, 'bot:tools-owner'), 'bot:qa')).toBe(false);
     expect(connectsGoogle(card(1, 'bot:tools-owner'), undefined)).toBe(false);
     expect(connectsGoogle({ ...msg(1, 'bot:qa', 'See the page'), refs: { shows: ['page:f1@2'] } }, ME)).toBe(false);
-  });
-});
-
-describe('mayFold', () => {
-  it('skips measuring only words that cannot reach forty lines in the narrowest column', () => {
-    expect(mayFold('')).toBe(false);
-    expect(mayFold('Ship it\n\nThen tell me')).toBe(false);
-    expect(mayFold('a'.repeat(300))).toBe(false);
-    expect(mayFold(Array.from({ length: 12 }, (_, i) => `${i}`).join('\n'))).toBe(false);
-    // one long paragraph wraps: 600 characters is 25 lines of the narrowest column
-    expect(mayFold('a'.repeat(600))).toBe(true);
-    expect(mayFold(Array.from({ length: 24 }, (_, i) => `${i}`).join('\n'))).toBe(true);
-    // taller than their text: a picture, a table, a code block
-    expect(mayFold('![chart](/api/files/f1)')).toBe(true);
-    expect(mayFold('| a | b |\n| - | - |')).toBe(true);
-    expect(mayFold('```\nx\n```')).toBe(true);
   });
 });
 

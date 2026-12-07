@@ -8,6 +8,7 @@ import importlib
 
 from backend import improve
 from backend.maintenance_steps import improve as step
+from backend.stage_rules_api import ON_A_STAGE
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post, restrict, runner
@@ -192,6 +193,7 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
         "title": "No long snoozes in Sales",
         "change": {
             "name": "No long snoozes",
+            "stages": ["sales-qualify"],
             "event": "bot_snoozes",
             "cond": {"snooze_hours_over": 48},
             "then": "block",
@@ -207,7 +209,7 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
     graph = get(api, "improve")
     assert graph["pending"] == 6
     nodes = {f"{n['kind']}:{n['id']}": n for n in graph["nodes"]}
-    assert nodes["bot:ops"]["pending"] == 1 and nodes["pipeline:sales"]["pending"] == 1
+    assert nodes["bot:ops"]["pending"] == 1 and nodes["stage:sales-qualify"]["pending"] == 1
     assert nodes["bot:ops"]["parents"] == ["stage:sales-qualify"] and nodes["bot:finance"]["parents"] == ["group:bots"]
 
     decide(api, made[0]["id"], "accept", token="cara-test", expected=403)
@@ -417,11 +419,13 @@ def test_the_scan_finds_a_native_stage_rule_and_spares_a_monitor_that_acted(api)
 
 
 def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(api):
-    """S7: the retirement marker belongs to retire items; a stage outside the pipeline is refused as natively."""
+    """S7: the retirement marker belongs to retire items; a stage outside the pipeline, or none on a new rule, is
+    refused as natively."""
     setup(api)
     task(api, "Deal stuck", pipeline="sales")
     with api.app.state.store.transaction() as c:
         stage_rule(c, "sr-live")
+        c.execute("UPDATE stage_rules SET stages='[\"sales-qualify\"]' WHERE id='sr-live'")
     run_step(api)
     sales = scope_task(api, "pipeline", "sales")
     out = propose(
@@ -442,9 +446,30 @@ def test_a_stage_rule_update_cannot_retire_and_names_only_its_pipelines_stages(a
                 "target": "sr-live",
                 "change": {"stages": ["hr-review"]},
             },
+            {
+                "object": "stage_rule",
+                "op": "update",
+                "title": "Off its stage",
+                "target": "sr-live",
+                "change": {"stages": []},
+            },
+            {
+                "object": "stage_rule",
+                "op": "add",
+                "title": "All of Sales",
+                "change": {
+                    "name": "Everywhere",
+                    "event": "bot_snoozes",
+                    "cond": {"snooze_hours_over": 48},
+                    "then": "block",
+                    "reason": "Two days at most.",
+                },
+            },
         ],
     )
-    assert [o["status"] for o in out] == ["refused", "refused"]
+    # A new rule names its stages, as on the native route.
+    assert [o["status"] for o in out] == ["refused", "refused", "refused", "refused"]
+    assert out[2]["reason"] == out[3]["reason"] == ON_A_STAGE
     with api.app.state.store.read() as c:
         assert c.execute("SELECT COUNT(*) FROM stage_rules WHERE suggests='sr-live'").fetchone()[0] == 0
 
@@ -512,6 +537,7 @@ def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
                 "title": "No long snoozes",
                 "change": {
                     "name": "No long snoozes",
+                    "stages": ["sales-qualify"],
                     "event": "bot_snoozes",
                     "cond": {"snooze_hours_over": 48},
                     "then": "block",

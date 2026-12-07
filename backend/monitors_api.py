@@ -12,7 +12,8 @@ external|pipelines|agents|system`), plain preview, and plain save (including Own
   Facts-only rules (`ask == ""`) evaluate deterministically ($0 free) even when Decide is unconfigured. System Health
   is not previewable here (the Health page itself is the preview -> 422 `not_previewable`).
 - `POST /api/v2/monitors/{on}`: a person saves a plain sweep Rule (`ask` + `do` + `timer` + `cond`) where `on` says
-  (including `system:health`, where Owner/Admin may update Health's plain-English `ask`). Wake sweep rules are
+  (including `system:health`, where Owner/Admin may update Health's plain-English `ask`). A new Rule watches a stage
+  or a task: one on a whole pipeline or the company is a 422 (`ON_A_STAGE`); one already there may still be changed. Wake sweep rules are
   receipt-free; bots get 403.
 """
 
@@ -42,6 +43,8 @@ Row = dict[str, Any]
 KINDS = ("task", "stage", "pipeline", "company", "system", "bot")
 SYSTEM_TARGETS = ("health",)
 SCOPES = ("all", "internal", "external", "pipelines", "agents", "system")
+# A Rule watches a stage, or one task: a new one on a whole pipeline or the company is refused (stage_rules `On`).
+ON_A_STAGE = stage_rules_api.ON_A_STAGE
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
 LISTED = 200  # rules one scoped listing returns, at most
 
@@ -58,13 +61,14 @@ class MonitorDraft(Contract):
 
 
 class MonitorPreview(Contract):
-    monitor_id: str | None = Field(default=None, max_length=100, description="A saved Rule to preview")
+    # A Rule id has no length of its own (stage_rules_api.StagePreviewWatchRule.id says why).
+    monitor_id: str | None = Field(default=None, description="A saved Rule to preview")
     draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
     limit: int = Field(default=5, ge=1, le=PREVIEW_TASKS, description="Open tasks to try it on, at most 5")
 
 
 class MonitorSave(MonitorDraft):
-    monitor_id: str | None = Field(default=None, max_length=100, description="The Rule to change; none adds one")
+    monitor_id: str | None = Field(default=None, description="The Rule to change; none adds one")
     revision: int | None = Field(default=None, ge=1, description="The Rule's revision as read, when changing one")
     remove: bool = Field(default=False, description="Remove a bot wake Rule at its revision")
     event: str | None = Field(default=None, max_length=60, description="Event for a new bot wake Rule")
@@ -521,8 +525,8 @@ def _flat_inventory(
     stages = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM stages").fetchall()}
     pipe_owners: dict[str, set[str]] = {}
     if party:
-        for pr in c.execute("SELECT id, owner_id, manager_id FROM pipelines").fetchall():
-            pipe_owners[str(pr[0])] = {str(x) for x in (pr[1], pr[2]) if x}
+        for pr in c.execute("SELECT id, manager_id FROM pipelines").fetchall():
+            pipe_owners[str(pr[0])] = {str(pr[1])} if pr[1] else set()
     for rule in [*SR.listed(c, status="active", system=False), *SR.listed(c, status="active", system=True)]:
         level = _level(rule)
         if level == "task":
@@ -1153,7 +1157,7 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
         return _save_bot_wake(c, auth, who, place, fields)
     is_system = place["kind"] == "system"
     if not stage_rules_api.may_change(c, who.actor, None if is_system else (place["pipeline_id"] or None)):
-        raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Rules.", 403)
+        raise Problem("forbidden", "Only the pipeline's Manager and Admins change its Rules.", 403)
     monitor = _draft_monitor(fields, system=is_system)
     if is_system:
         from . import health_monitor as HM
@@ -1193,6 +1197,8 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
         if not _same_place(existing, data):
             raise Problem("forbidden", "This Rule watches another place: change it there.", 403)
         return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
+    if place["kind"] in ("pipeline", "company"):
+        raise Problem("validation", ON_A_STAGE, 422)
     return {"id": SR.add(c, who.actor, data)["id"]}
 
 

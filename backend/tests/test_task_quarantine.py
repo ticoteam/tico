@@ -16,6 +16,59 @@ def holds(api):
         return [dict(r) for r in c.execute(OPEN_SQL)]
 
 
+def bot_status(api, token="ana-test"):
+    return next(row for row in get(api, "status", token)["bots"] if row["bot"] == "ops")
+
+
+def test_a_builder_badge_shows_the_shared_timing_and_never_the_refused_private_words(api):
+    """Task badges consume the shared status timing, without exposing refused private words, and leave on a lift."""
+    for since, deadline, label in (
+        ("2030-10-26T12:00:00Z", "2030-10-26T13:00:00.000000Z", "13:00 UTC"),
+        ("2030-10-26T23:55:00Z", "2030-10-27T00:55:00.000000Z", "2030-10-27 00:55 UTC"),
+    ):
+        with api.app.state.store.transaction() as c:
+            H.quarantine(
+                c, "ops", "10 repeated refusals today", refusal={"rule": "identity", "detail": "Private task words"}
+            )
+            c.execute(
+                "UPDATE holds SET updated_at=?, until_at=? WHERE kind='quarantine' AND holdable_id='ops'",
+                (since, deadline),
+            )
+        manager = bot_status(api)["quarantine"]
+        reader = bot_status(api, "cara-test")["quarantine"]
+        assert manager["resumes_at"] == reader["resumes_at"] == deadline
+        assert manager["builder_notice"] == reader["builder_notice"] == "Builder quarantined: resumes " + label
+        assert "Private task words" not in reader["builder_notice"]
+        assert deadline[:16].replace("T", " ") + " UTC" in reader["why"]
+        with api.app.state.store.transaction() as c:
+            H.status_set(c, "human:ana", "ops", state="active", reason="Checked")
+        assert "quarantine" not in bot_status(api)
+        assert "quarantine" not in bot_status(api, "cara-test")
+    # An escape promises no lift and discloses none of its private context.
+    with api.app.state.store.transaction() as c:
+        H.quarantine(
+            c,
+            "ops",
+            "escape: private refusal",
+            context={"what": "task note", "found": "secrets/", "preview": "Private task words"},
+        )
+    for token in ("ana-test", "cara-test"):
+        q = bot_status(api, token)["quarantine"]
+        assert not q["auto"] and q["resumes_at"] is None
+        assert q["builder_notice"] == "Builder quarantined: until a person clears it"
+        assert "Private task words" not in q["builder_notice"]
+    # An unreadable start with a known deadline still reads.
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(
+            H,
+            "quarantine_resumes",
+            lambda c, slug: {"auto": True, "since": "unreadable", "resumes_at": "2030-10-26T13:00:00Z"},
+        )
+        q = bot_status(api, "cara-test")["quarantine"]
+    assert q["builder_notice"] == "Builder quarantined: resumes 13:00 UTC"
+    assert "2030-10-26 13:00 UTC" in q["why"]
+
+
 @pytest.fixture
 def external_work(api):
     from backend.tests.helpers.agents import credential, hermes_bot
@@ -755,7 +808,7 @@ def test_an_escape_over_a_task_hold_stays_bot_wide_and_needs_a_person(api, time_
         assert H.bot(c, "ops")["state"] == "active"
 
 
-@pytest.mark.parametrize("task_ref", [None, "", " \t\u2003\n\u00a0"])
+@pytest.mark.parametrize("task_ref", [None, " \t\u2003\n\u00a0"])  # a blank ref of any whitespace is none
 def test_a_chat_loop_holds_its_chat_while_tasks_still_run(api, task_ref):
     machine = task_bot(api, lanes=True)
     message = post(api, "chat/ops", {"text": "Check the export."})

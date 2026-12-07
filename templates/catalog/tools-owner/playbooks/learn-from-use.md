@@ -28,7 +28,7 @@ Done when: usage.md is updated and committed, each new finding below has its one
      --title "<tool>: key rejected"`), then a card for the bot whose key it is on that task (`tico credential
      request`), as the manage skill says.
    - **Tico refused a bot's calls** (`refused`: no level, Read on a write, no stored key): the bot's job needs it, so
-     ask the person who can give it on a task of yours (`tico task ask`), naming the bot, the tool and the level.
+     @mention the person who can give it on a task of yours, naming the bot, the tool and the level.
      A bot at Read refused an MCP tool its server does not mark read-only ("is not marked read-only by its server"):
      when the tool's name and description only read (`get_`, `list_`, `search_`, nothing it creates, changes or
      sends), ask a credential administrator to mark it Only reads (Tools > the tool > What it can do, or `tico tool
@@ -40,7 +40,7 @@ Done when: usage.md is updated and committed, each new finding below has its one
      the right call>"`). A 403 that is a missing scope on the key is a key problem, not the bot's: ask the person who
      added the key (the `added_by` of the activity) for a key with that scope.
    - **Nobody used a tool for 30 days** (no rows and no level holder's use you know of): propose removing it, or its
-     unused grants, in one question to the person who added it (`tico task ask`). Never delete it yourself.
+     unused grants, in one question that @mentions the person who added it. Never delete it yourself.
    - **A vendor you have no guide for, or a guide the errors prove wrong**: one question, as `skills/learn-tools`
      says.
 6. Record what you did beside each finding in usage.md (date, task number, who). Commit the repository.

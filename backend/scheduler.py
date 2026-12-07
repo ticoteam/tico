@@ -594,7 +594,7 @@ class Scheduler:
                 failures.append({"planner_stats": type(exc).__name__})
         if self.never_stuck_read is None or at - self.never_stuck_read >= timedelta(hours=1):
             # The never-stuck check's rules over every open task, and where the ladder has them, for Health (S15).
-            # The check itself runs every beat (step_never_stuck); this reading is the hourly proof that it holds.
+            # The check itself runs every minute (step_never_stuck); this reading is the hourly proof that it holds.
             self.never_stuck_read = at
             with SR.recording(self.store, "never_stuck_reading", failures) as run:
                 from . import health

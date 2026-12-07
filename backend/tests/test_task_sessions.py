@@ -9,10 +9,11 @@ import json
 
 import pytest
 
-from backend import task_privacy
+from backend import bot_settings, execution, task_privacy
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
+from clients import sessions as session_keys
 
 
 @pytest.fixture(autouse=True)
@@ -346,18 +347,19 @@ def test_a_plain_comment_reaches_neither_agent_that_asked(api):
     assert reached == []
 
 
-@pytest.mark.parametrize("way", ["defer", "queue"])
-def test_a_reply_reaches_its_asker_by_its_way(api, way):
-    row = ticket(api)
-    asked, _ = asks(api, row["id"], "bot:ops", "bot:finance")
-    more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
-    sent = comment(api, row["id"], "Use the Chase feed.", in_reply_to=asked, **more)["comment"]
-    reached = rows(
-        api,
-        "SELECT recipient, mode FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%' ORDER BY recipient",
-        sent["id"],
-    )
-    assert reached == [{"recipient": "bot:ops", "mode": way}]
+def test_a_reply_reaches_its_asker_by_its_way(api):
+    for way in ("defer", "queue"):
+        row = ticket(api, title=f"Close the month ({way})")
+        asked, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+        more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
+        sent = comment(api, row["id"], "Use the Chase feed.", in_reply_to=asked, **more)["comment"]
+        reached = rows(
+            api,
+            "SELECT recipient, mode FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%' "
+            "ORDER BY recipient",
+            sent["id"],
+        )
+        assert reached == [{"recipient": "bot:ops", "mode": way}], way
 
 
 def test_a_message_in_one_agents_session_reaches_that_agent_alone(api):
@@ -815,3 +817,123 @@ def test_a_sub_threads_first_message_to_a_hidden_agent_is_the_same_404_as_an_unk
         )
         answers.append((r.status_code, r.json()["error"]["detail"]))
     assert answers == [(404, "Unknown recipient")] * 2, answers
+
+
+def test_a_completed_task_turn_leaves_its_checkpoint_on_the_task(api):
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    task = post(api, "tasks", {"owner": "ops", "title": "Draft the price page", "body": "First pass."})
+    attempt = claim(api, r)
+    assert attempt["task"]["id"] == task["id"]
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t1"}, r["token"])
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "Drafted sections 1-2; pricing table next."},
+        r["token"],
+    )
+    shown = get(api, "tasks/" + task["id"])["task"]
+    assert shown["checkpoint"] == "Drafted sections 1-2; pricing table next."
+    assert shown["checkpoint_by_id"] == "bot:ops" and shown["checkpoint_at"]
+
+
+def test_once_a_task_session_takes_in_another_private_task_it_never_checkpoints_again(api, monkeypatch):
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    task = post(api, "tasks", {"owner": "ops", "title": "Draft the price page", "body": "First pass."})
+
+    def turn(text):
+        attempt = claim(api, r)
+        post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t1"}, r["token"])
+        post(
+            api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0, "text": text}, r["token"]
+        )
+        post(api, f"tasks/{task['id']}/comments", {"text": "Next?", "to": "bot:ops"})
+
+    turn("Sections 1-2 done.")
+    monkeypatch.setattr(execution, "checkpoint_safe", lambda *a: False)
+    turn("Read the private budget task too.")
+    monkeypatch.undo()
+    turn("Budget figures: 40k.")  # the session still holds the private task
+    shown = get(api, "tasks/" + task["id"])["task"]
+    assert shown["checkpoint"] == "Sections 1-2 done." and shown["checkpoint_blocked"] == 1
+
+
+def test_task_turns_get_their_own_session_unless_the_bot_opts_out():
+    """Every task is its own session by default, keyed the same on the server and the runner."""
+    assert session_keys.session_key({}, "ops", "t1", "c1") == "task:t1"
+    assert session_keys.session_key({}, "ops", None, "c1") == session_keys.BOT_THREAD  # chat keeps one thread
+    assert session_keys.lane({}, "ops", "t1", "c1") == "task:t1"  # server and runner agree
+    assert session_keys.session_key({"session": "bot"}, "ops", "t1", "c1") == session_keys.BOT_THREAD
+    assert session_keys.lane({"session": "bot"}, "ops", "t1", "c1") == session_keys.MAIN_LANE
+    assert session_keys.session_key({"session": "task"}, "ops", None, "c1") == "conversation:c1"
+    assert session_keys.session_key({}, "botops", None, "c1") == "conversation:c1"
+    # A stateless bot's task keeps its own session even on `session: bot`; its chat keeps the bot's thread.
+    assert session_keys.session_key({"stateless": True, "session": "bot"}, "ops", "t1", "c1") == "task:t1"
+    assert session_keys.lane({"stateless": True, "session": "bot"}, "ops", "t1", "c1") == "task:t1"
+    assert session_keys.session_key({"stateless": True, "session": "bot"}, "ops", None, "c1") == session_keys.BOT_THREAD
+
+
+def test_a_private_task_on_session_bot_keeps_its_own_session():
+    on_bot = {"session": "bot"}
+    # A private task never shares the bot's thread, which serves the Home and public turns.
+    assert session_keys.session_key(on_bot, "ops", "t1", "c1", task_private=True) == "task:t1"
+    assert session_keys.session_key(on_bot, "ops", "t1", "c1", "r1", "public", task_private=True) == "task:t1"
+    # A task turn in a private thread keeps its own session as well; a non-private task in a public one shares it.
+    assert session_keys.session_key(on_bot, "ops", "t1", "c1", "r1", "private") == "task:t1"
+    assert session_keys.session_key(on_bot, "ops", "t1", "c1", "r1", "public") == session_keys.BOT_THREAD
+    assert session_keys.session_key(on_bot, "ops", "t1", "c1") == session_keys.BOT_THREAD
+    # Chat with no task is unchanged: the public thread, each private thread's own, the bot thread on an older server.
+    assert (
+        session_keys.session_key(on_bot, "ops", None, "c1", "r1", "public", task_private=True)
+        == session_keys.PUBLIC_THREAD
+    )
+    assert session_keys.session_key(on_bot, "ops", None, "c1", "r1", "private") == "root:r1:private"
+    assert session_keys.session_key(on_bot, "ops", None, "c1", task_private=True) == session_keys.BOT_THREAD
+    # The server's lanes are unchanged: the turn still runs in the bot's one checkout.
+    assert session_keys.lane(on_bot, "ops", "t1", "c1") == session_keys.MAIN_LANE
+
+
+def test_a_retired_assignment_hands_its_task_back_awake_but_waits_out_a_running_turn(api):
+    """Temporary assignments are retired (#420): an open task goes back to its role through the handoff,
+    which queues the role's turn, and its setup reminder is closed; an assignment with a turn still out is
+    left for a later startup."""
+    from backend.shared_bots import retire_assignments
+
+    machine = runner(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Assigned work", "body": "Keep going."})
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,state,created_at) VALUES('ops-a1','ops-a1','Ops A1','active',?)",
+            (H.now(),),
+        )
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('ops-a1','ana')")
+        bot_settings.write(c, "ops-a1", {"assignment_branch": True, "shared_from": "ops"})
+        job = c.execute("SELECT id FROM jobs WHERE bot_id='ops'").fetchone()[0]
+        c.execute("UPDATE jobs SET state='completed' WHERE bot_id='ops'")
+        H.task_reassign(
+            c, H.TICO_ACTOR, task["id"], "ops-a1", "The assignment works it.", H.task(c, task["id"])["version"]
+        )
+        c.execute("DELETE FROM jobs WHERE bot_id='ops-a1'")
+        c.execute(
+            "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at) "
+            "VALUES('a1',?,'ops-a1',?,0,'h','running',?,?)",
+            (job, machine["runner_id"], H.now(), H.now()),
+        )
+        reminder = H.task_create(
+            c, H.TICO_ACTOR, "Finish onboarding ops-a1", "Still onboarding.", "human:ana", deduplicate=False, lint=False
+        )
+        H.event(c, H.TICO_ACTOR, "bot.setup_reminder", "ops-a1", {"task": reminder["id"], "owner": "human:ana"})
+        retire_assignments(c)
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops-a1"
+        assert H.bot(c, "ops-a1")["state"] == "active"
+        assert H.task(c, reminder["id"])["status"] == "open"
+        c.execute("UPDATE attempts SET state='completed' WHERE id='a1'")
+        retire_assignments(c)
+        retire_assignments(c)
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+        assert H.bot(c, "ops-a1")["state"] == "archived"
+        assert H.task(c, reminder["id"])["status"] == "done", "a retired actor's setup reminder leaves Needs you"
+        assert c.execute("SELECT count(*) FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0] == 1

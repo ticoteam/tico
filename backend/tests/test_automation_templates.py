@@ -5,7 +5,6 @@ would do can run; a person cannot fill one for an inbox they cannot read; and a 
 
 import json
 
-import pytest
 from urllib.parse import urlencode
 
 from backend import automation_actions as AA
@@ -754,18 +753,15 @@ def test_a_group_whose_bot_lead_cannot_file_a_draft_has_no_drafts_or_mail_sweep(
     assert "sweep" not in flow
 
 
-@pytest.mark.parametrize(
-    "role, old, new",
-    [
+def test_a_role_two_templates_hold_is_filled_from_the_first_template_first():
+    """A role's bots come from its templates in ROLES' order: the second template's bots only after the first's."""
+    for role, old, new in (
         ("legal_lead", "general-counsel", "legal-owner"),
         ("support_lead", "success-manager", "support-owner"),
         ("sales_lead", "growth-manager", "inbound-sales-owner"),
-    ],
-)
-def test_a_role_two_templates_hold_is_filled_from_the_first_template_first(role, old, new):
-    """A role's bots come from its templates in ROLES' order: the second template's bots only after the first's."""
-    assert T._candidates({new: ["new-bot"]}, role) == ["new-bot"]
-    assert T._candidates({new: ["new-bot"], old: ["old-bot"]}, role) == ["old-bot", "new-bot"]
+    ):
+        assert T._candidates({new: ["new-bot"]}, role) == ["new-bot"], role
+        assert T._candidates({new: ["new-bot"], old: ["old-bot"]}, role) == ["old-bot", "new-bot"], role
 
 
 def test_sales_and_support_templates_fall_back_to_inbound_sales_owner_when_no_growth_manager_exists(api):

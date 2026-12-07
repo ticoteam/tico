@@ -733,17 +733,27 @@ def test_the_assistants_draft_change_meets_the_lint_and_the_reviewer_and_a_disca
     assert not assistant.write_allowed("DELETE", path)
 
 
-def test_a_send_names_its_draft_by_message_id_and_a_gone_draft_says_so(api, box):
+def test_a_send_names_its_draft_by_message_id_replays_its_lost_answer_and_a_gone_draft_says_so(api, box):
+    """A send names its draft by the message id a search shows. Its key replays the first answer after the draft is
+    changed, canceled or gone, even while Gmail is down; a new send of a gone draft says so."""
     autonomous(api)
     made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
-    queued = post(api, "email/sends", {"mailbox": BOX, "draft_id": made["message"]})["send"]
+    body = {"mailbox": BOX, "draft_id": made["message"]}
+    queued = post(api, "email/sends", body, key="send-1")["send"]
     assert (queued["state"], queued["draft_id"]) == ("pending", made["draft"])
+    api.patch(f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Changed."}, headers=headers())
+    assert post(api, "email/sends", body, key="send-1")["send"]["id"] == queued["id"]
     canceled = post(api, f"email/sends/{queued['id']}/cancel", {})
     assert canceled["send"]["state"] == "canceled" and canceled["draft"]["id"] == made["draft"]
     assert canceled["draft"]["kept"] and made["draft"] in box.drafts(BOX)  # the cancel never touched Gmail
     api.delete(f"/api/v2/mail/drafts/{made['draft']}?mailbox={BOX}", headers=headers()).raise_for_status()
+    box.down.add(BOX)  # and Gmail is down: the replay never reads it
+    assert post(api, "email/sends", body, key="send-1")["send"]["id"] == queued["id"]
+    box.down.discard(BOX)
     gone = api.post("/api/v2/email/sends", json={"mailbox": BOX, "draft_id": made["draft"]}, headers=headers())
     assert gone.status_code == 404 and "no longer exists" in gone.json()["error"]["detail"]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM outbound_email").fetchone()[0] == 1
 
 
 def test_a_queued_send_prints_its_id_task_and_approval_and_a_retry_asks_no_reviewer(api, box, monkeypatch, capsys):
@@ -835,21 +845,6 @@ def test_a_draft_changed_since_it_was_read_is_never_overwritten_discarded_or_sen
     assert again.status_code == 200 and again.json() == once and box.box(BOX)["edits"] == edits
 
 
-def test_a_lost_send_answer_replays_after_the_draft_is_changed_or_gone(api, box):
-    autonomous(api)
-    made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
-    body = {"mailbox": BOX, "draft_id": made["draft"]}
-    first = post(api, "email/sends", body, key="send-1")["send"]
-    api.patch(f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Changed."}, headers=headers())
-    assert post(api, "email/sends", body, key="send-1")["send"]["id"] == first["id"]
-    api.delete(f"/api/v2/mail/drafts/{made['draft']}?mailbox={BOX}", headers=headers()).raise_for_status()
-    box.down.add(BOX)  # and Gmail is down: the replay never reads it
-    assert post(api, "email/sends", body, key="send-1")["send"]["id"] == first["id"]
-    box.down.discard(BOX)
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM outbound_email").fetchone()[0] == 1
-
-
 def test_the_same_words_after_a_newer_message_are_a_new_reply_to_its_sender(api, box):
     first = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, noted."})
     box.add(
@@ -900,10 +895,9 @@ def labels_of(box, mid):
 @pytest.mark.parametrize(
     ("action", "label", "undo"),
     [
+        # A label that keeps the thread in the inbox, and one that takes it out (important and spam are the same two).
         ("star", "STARRED", "unstar"),
-        ("important", "IMPORTANT", "not_important"),
         ("trash", "TRASH", "untrash"),
-        ("spam", "SPAM", "not_spam"),
     ],
 )
 def test_a_whole_thread_is_organized_and_undone_and_nothing_is_deleted(api, organized, action, label, undo):

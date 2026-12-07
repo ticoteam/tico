@@ -209,24 +209,21 @@ def test_a_bad_due_trigger_is_refused_on_save(api):
 
 
 # ------------------------------------------------------------------------------------------- holds and retries
-@pytest.mark.parametrize(
-    "target, reason",
-    [
+def test_a_paused_routine_holds_its_days_and_catches_up_after_the_pause(api):
+    for target, reason in (
         ((cloud_access, "routines_paused"), "the company is out of credit"),
         ((automations, "_bot_away"), "its bot is paused"),
-    ],
-)
-def test_a_paused_routine_holds_its_days_and_catches_up_after_the_pause(api, monkeypatch, target, reason):
-    aid = due(api, {"first_due": "2030-01-07", "repeats": "weekly", "open_days": 0, "tz": "UTC"})
-    monkeypatch.setattr(*target, lambda *args: reason)
-    tick(api, datetime(2030, 1, 14, 0, 30, tzinfo=timezone.utc))
-    tick(api, datetime(2030, 1, 14, 0, 40, tzinfo=timezone.utc))
-    assert runs_of(api, aid) == [] and get(api, f"automations/{aid}")["next_due_at"] == "2030-01-07"
-    events = sql(api, "SELECT detail FROM events WHERE action='automation.deferred' AND target=?", (aid,))
-    assert [json.loads(row["detail"]) for row in events] == [{"due_on": "2030-01-07", "reason": reason}]
-    monkeypatch.undo()
-    tick(api, datetime(2030, 1, 14, 0, 50, tzinfo=timezone.utc))
-    assert runs_of(api, aid) == ["due:2030-01-07", "due:2030-01-14"]
+    ):
+        aid = due(api, {"first_due": "2030-01-07", "repeats": "weekly", "open_days": 0, "tz": "UTC"})
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(*target, lambda *args: reason)
+            tick(api, datetime(2030, 1, 14, 0, 30, tzinfo=timezone.utc))
+            tick(api, datetime(2030, 1, 14, 0, 40, tzinfo=timezone.utc))
+            assert runs_of(api, aid) == [] and get(api, f"automations/{aid}")["next_due_at"] == "2030-01-07", reason
+        events = sql(api, "SELECT detail FROM events WHERE action='automation.deferred' AND target=?", (aid,))
+        assert [json.loads(row["detail"]) for row in events] == [{"due_on": "2030-01-07", "reason": reason}]
+        tick(api, datetime(2030, 1, 14, 0, 50, tzinfo=timezone.utc))
+        assert runs_of(api, aid) == ["due:2030-01-07", "due:2030-01-14"], reason
 
 
 def test_a_find_routine_waits_for_its_unfinished_run_and_loses_no_day(api):
@@ -762,3 +759,29 @@ def test_a_pass_with_nothing_due_writes_no_row(api):
         automations._due_pass(c, row, at)
         assert c.execute("SELECT total_changes()").fetchone()[0] == before
     assert get(api, f"automations/{aid}")["next_due_at"] == "2030-03-01"
+
+
+def test_a_paused_bots_routine_keeps_its_switch_and_runs_again_when_the_bot_is_back(api):
+    """A routine is an automation that the tick passes over while its bot is away."""
+    from backend import routines
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        made = routines.create(
+            c,
+            "human:ana",
+            "assistant",
+            {"title": "Morning notes", "text": "Post yesterday's work.", "cron": "0 9 * * *", "timezone": "UTC"},
+            at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        )
+        c.execute("UPDATE bots SET state='paused' WHERE slug='assistant'")
+    aid = made["automation"]
+    assert sql(api, "SELECT enabled FROM automations WHERE id=?", (aid,)) == [{"enabled": 1}]
+    runs = "SELECT 1 FROM automation_runs WHERE automation_id=?"
+    automations.tick(store, at=datetime(2026, 11, 2, 9, 1, tzinfo=timezone.utc))  # due while the bot is paused
+    assert not sql(api, runs, (aid,))
+    assert sql(api, "SELECT next_due_at FROM automations WHERE id=?", (aid,))[0]["next_due_at"] > "2026-11-02T09:01"
+    with store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE slug='assistant'")
+    automations.tick(store, at=datetime(2026, 11, 3, 9, 1, tzinfo=timezone.utc))  # back: the next one runs
+    assert len(sql(api, runs, (aid,))) == 1

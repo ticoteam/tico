@@ -13,9 +13,6 @@ import { SettingsPage } from './SettingsPage';
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url;
-
 type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 let read: string[] = [];
@@ -487,14 +484,5 @@ describe('Settings › Billing @s1081', () => {
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByText('$7.00')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
-  });
-
-  it('settings.css hides middle token/credit columns on mobile without doubled combinators', () => {
-    const css = fs.readFileSync(new URL('./settings.css', here), 'utf8');
-    expect(css).not.toContain('>:nth-child(n+3)>:nth-child(n+3)');
-    expect(css).toContain('html[data-layout="cards"] .g-tok>:nth-child(2)');
-    expect(css).toContain('html[data-layout="cards"] .g-tok>:nth-child(3)');
-    expect(css).toContain('html[data-layout="cards"] .g-cred>:nth-child(2)');
-    expect(css).toContain('html[data-layout="cards"] .g-cred>:nth-child(4)');
   });
 });

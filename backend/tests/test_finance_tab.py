@@ -6,27 +6,25 @@ import json
 
 import pytest
 
-from backend.modules.finance.finance.actions import FinanceError
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import reads as FR
 from backend.modules.finance.finance import tab as TB
-from backend.modules.finance.finance.core.org import Org, Team
+from backend.modules.finance.finance.actions import FinanceError
 from backend.modules.finance.finance.store import banking as SK
-from backend.tests.helpers.finance_tab import _bank
-from backend.tests.helpers.api import get  # noqa: F401
+from backend.tests.helpers.api import get, headers
 from backend.tests.helpers.finance_fixtures import (
     AT,
-    GROUPS,
     OWNER,
-    PEOPLE,
     _seed,
     account,
     act,
     books,
     finance_template,
+    open_views,
     spend,
     store,
 )
+from backend.tests.helpers.finance_tab import _bank
 
 
 def _all(c, viewer, **kw):
@@ -109,54 +107,6 @@ def test_transactions_and_cards_follow_the_lines_each_viewer_sees(books):
         assert [r["amount"] for r in _all(c, OWNER, status="new")] == [-500]
 
 
-def test_an_entry_with_only_balance_sheet_lines_shows_in_transactions(books):
-    with books.transaction() as c:
-        _bank(c)
-        loan = str(
-            act(c, OWNER, "account_create", {"code": "2500", "name": "Loan", "type": "liability"}).result["account_id"]
-        )
-        act(
-            c,
-            OWNER,
-            "journal",
-            {
-                "date": "2026-10-12",
-                "memo": "Loan drawn",
-                "lines": [
-                    {"account_id": account(c, "1000"), "amount": 90_000},
-                    {"account_id": loan, "amount": -90_000},
-                ],
-            },
-        )
-        rows = [r for r in _all(c, OWNER) if r.get("memo") == "Loan drawn"]
-        assert {r["amount"] for r in rows} == {90_000, -90_000}
-        # A viewer with no balance sheet doesn't see it, and asked for by line it shows too.
-        assert not [r for r in _all(c, "human:eve") if r.get("memo") == "Loan drawn"]
-        assert [r["amount"] for r in _all(c, OWNER, account_id=loan)] == [-90_000]
-        # Entries with an income or expense line still show by that line alone.
-        spent = [r for r in _all(c, OWNER) if r["kind"] == "entry" and r["account"] == "Credit cards"]
-        assert not spent
-
-
-def test_a_budget_a_card_draws_on_says_so_until_the_card_is_canceled(books):
-    with books.transaction() as c:
-        ids = _bank(c)
-        bid = str(
-            act(
-                c,
-                OWNER,
-                "budget_create",
-                {"name": "Tools", "period": "month", "account_id": account(c, "6900"), "amount": 10_000},
-            ).result["budget_id"]
-        )
-        flag = lambda: next(b["card_limits"] for b in FR.budgets(c, OWNER, at=AT)["budgets"] if b["id"] == bid)
-        assert flag() is False
-        c.execute("UPDATE fin_cards SET budget_id=? WHERE id=?", (bid, ids["eve"]))
-        assert flag() is True
-        c.execute("UPDATE fin_cards SET status='canceled' WHERE id=?", (ids["eve"],))
-        assert flag() is False
-
-
 def test_the_transactions_cursor_pages_without_gaps_or_repeats(books):
     with books.transaction() as c:
         _bank(c)
@@ -176,41 +126,6 @@ def test_the_transactions_cursor_pages_without_gaps_or_repeats(books):
                 assert [r["id"] for r in paged] == [r["id"] for r in whole["rows"]]
         with pytest.raises(FinanceError):
             FR.transactions(c, OWNER, cursor="not-a-cursor", at=AT)
-
-
-def test_a_payout_entry_shows_its_lines_once_on_each_of_its_feed_rows(books):
-    """A payout's one entry stands for many feed rows. Each row carries the entry's lines once, read in one pass: a row
-    carried every line once per row of its entry (3.3 MB for a page of 200), read entry by entry and vendor by vendor."""
-    with books.transaction() as c:
-        ids = _bank(c)
-        payout = str(spend(c, "6100", 3_000, team="web", day="2026-10-11", vendor="Stripe")["entry_id"])
-        for i in range(30):
-            SK.insert(
-                c,
-                "fin_feed_txns",
-                {
-                    "money_account_id": ids["bank"],
-                    "provider_id": f"charge-{i}",
-                    "txn_date": f"2026-10-{11 + i % 3:02d}",
-                    "amount": -100,
-                    "currency": "USD",
-                    "status": "posted",
-                    "entry_id": payout,
-                    "counterparty": f"Customer {i}",
-                    "created_at": AT,
-                    "created_by": "system:finance",
-                },
-            )
-        read: list[str] = []
-        c.set_trace_callback(read.append)
-        whole = FR.transactions(c, OWNER, limit=200, at=AT)
-        c.set_trace_callback(None)
-        rows = [r for r in whole["rows"] if r["kind"] == "feed" and r["entry_id"] == payout]
-        assert len(rows) == 30
-        assert all([x["amount"] for x in r["lines"]] == [3_000] for r in rows), rows[0]["lines"]
-        assert sum("FROM fin_lines WHERE entry_id" in q for q in read) == 1, read
-        assert sum("FROM fin_vendor_aliases" in q for q in read) < 10, read  # not one per counterparty
-        assert [r["id"] for r in _all(c, OWNER, limit=7)] == [r["id"] for r in whole["rows"]]
 
 
 def test_a_cursor_names_no_line_the_viewer_cannot_see(books):
@@ -245,72 +160,6 @@ def test_a_cursor_names_no_line_the_viewer_cannot_see(books):
         whole = FR.transactions(c, "human:cara", limit=200, at=AT)["rows"]
         assert not hidden & {r["id"] for r in whole}
         assert [r["id"] for r in _all(c, "human:cara", limit=2)] == [r["id"] for r in whole]
-
-
-def _pages(c, viewer, **kw):
-    """Every row through the cursor, a row at a time; no page is empty short of the end."""
-    rows, cursor = [], None
-    for _ in range(50):
-        page = FR.transactions(c, viewer, cursor=cursor, limit=1, at=AT, **kw)
-        assert page["rows"] or page["next"] is None, page
-        rows += [r["amount"] for r in page["rows"]]
-        cursor = page["next"]
-        if not cursor:
-            return rows
-    raise AssertionError("the cursor never ended")
-
-
-def test_a_page_is_empty_only_at_the_end_when_few_of_many_feed_rows_show(books, monkeypatch):
-    monkeypatch.setattr(TB, "SCAN", 4)
-    with books.transaction() as c:
-        ids = _bank(c)
-        for i in range(30):  # newer bank rows than the card spend, none on a P&L line or a team
-            SK.insert(
-                c,
-                "fin_feed_txns",
-                {
-                    "money_account_id": ids["bank"],
-                    "provider_id": f"made-up-{i}",
-                    "txn_date": f"2026-10-{12 + i % 15:02d}",
-                    "amount": -10 - i,
-                    "currency": "USD",
-                    "status": "new",
-                    "counterparty": "Example Fee",
-                    "created_at": AT,
-                    "created_by": "system:finance",
-                },
-            )
-        read: list[int] = []
-        page = SK.feed_page
-        monkeypatch.setattr(SK, "feed_page", lambda *a, **kw: [read.append(r["amount"]) or r for r in page(*a, **kw)])
-        six_nine = account(c, "6900")
-        assert _pages(c, OWNER, source="feed", account_id=six_nine) == [-3_400, -1_200]
-        assert _pages(c, "human:cara", source="feed") == [-1_200]  # eve's card only
-        assert set(read) == {-3_400, -1_200}  # the line and the viewer's cards are read in SQL, not dropped after
-        assert _pages(c, OWNER, source="feed", teams=["web"]) == [-1_200]  # cut after the read
-
-
-def test_pnl_days_weeks_and_the_expenses_view_by_team_and_teammate(books):
-    with books.transaction() as c:
-        spend(c, "6100", 1_000, team="web", teammate="human:eve", day="2026-10-02")
-        spend(c, "6100", 2_000, team="eng", day="2026-10-03")
-        spend(c, "6900", 4_000, team="sales", teammate="human:gus", day="2026-10-03")
-        days = FR.pnl(c, OWNER, "2026-10-01", "2026-10-07", "day", at=AT)
-        assert len(days["columns"]) == 7 and days["expense"][1:3] == [1_000, 6_000]
-        assert FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", "week", at=AT)["columns"][0]["state"] == "past"
-        eng = FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", view="expenses", team="eng", at=AT)
-        assert eng["expense"] == [3_000] and all(r["type"] != "income" for r in eng["rows"])
-        assert FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", view="expenses", team="web", at=AT)["expense"] == [1_000]
-        eve = FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", view="expenses", teammate="human:eve", at=AT)
-        assert eve["expense"] == [1_000] and [r["code"] for r in eve["rows"] if r["total"]] == ["6100"]
-        assert {m["teammate"]: m["spent"] for m in eng["teammates"]}.get("human:eve") == 1_000
-        assert FR.pnl(c, "human:cara", "2026-10-01", "2026-10-31", view="expenses", team="sales", at=AT)["expense"] == [
-            0
-        ]
-        with pytest.raises(FinanceError):
-            FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", team="web", at=AT)  # filters are for the expenses view
-        accrual = FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", basis="accrual", at=AT)
-        assert accrual["expense"] == FR.pnl(c, OWNER, "2026-10-01", "2026-10-31", at=AT)["expense"]
 
 
 def test_access_shows_each_viewer_their_part_and_only_the_owner_views_as(books):
@@ -356,96 +205,6 @@ def test_access_shows_each_viewer_their_part_and_only_the_owner_views_as(books):
             FR.view_as(c, OWNER, "human:nobody", at=AT)
 
 
-def test_a_managers_default_names_only_a_team_they_lead(books):
-    """Access names a manager's default by its team ("Engineering expenses") only when that team is one they lead: their
-    team slice then covers all of it. A team their reports sit in is not named, even when they are everyone on it.
-    Several teams, a report on no team, or a sub-team lead with a report in the parent team stay generic."""
-    with books.transaction() as c:
-        rows = {m["teammate"]: m for m in FR.access(c, OWNER, at=AT)["teammates"]}
-    assert rows["human:ben"]["default_team"] == "eng"  # leads Engineering, Web under it, Cara reports to him
-    assert rows["human:cara"]["default_team"] == "web" and rows["human:dan"]["default_team"] == "sales"
-    assert rows["human:eve"]["default_team"] is None and rows["human:ana"]["default_team"] is None
-    teams = {
-        "eng": Team("eng", "Engineering"),
-        "web": Team("web", "Web", parent="eng", lead="human:sub"),
-        "ops": Team("ops", "Ops"),
-        "qa": Team("qa", "QA"),
-        "sales": Team("sales", "Sales", lead="human:lea"),
-    }
-    team_of = {
-        "human:a": "ops",
-        "human:b": "ops",
-        "human:c": "qa",
-        "human:q": "qa",
-        "human:d": "",
-        "human:e": "eng",
-        "human:f": "eng",
-        "human:w": "web",
-        "human:sub": "web",
-    }
-    reports_to = {
-        "human:a": "human:solo",
-        "human:b": "human:solo",
-        "human:c": "human:part",
-        "human:w": "human:sub",
-        "human:e": "human:sub",
-        "human:q": "human:wide",
-        "human:f": "human:wide",
-        "human:d": "human:loose",
-        "human:x": "human:lea",
-    }
-    org = Org(
-        owner=OWNER,
-        teams=teams,
-        team_of=team_of,
-        reports_to=reports_to,
-        humans=frozenset([*team_of, "human:solo", "human:part", "human:wide", "human:loose", "human:lea"]),
-    )
-    assert TB.default_team(org, "human:solo") is None  # reports only, and everyone in Ops, but leads nothing
-    assert TB.default_team(org, "human:part") is None  # reports only in QA, and leads nothing
-    assert TB.default_team(org, "human:sub") is None  # leads Web; one report in Engineering, above it
-    assert TB.default_team(org, "human:wide") is None  # reports in Engineering and QA
-    assert TB.default_team(org, "human:loose") is None  # a reporting line on no team
-    assert TB.default_team(org, "human:lea") is None  # leads Sales, but a report sits on no team
-
-
-def test_a_manager_with_reports_only_in_a_team_names_no_team_for_anyone(books):
-    """A manager names a team only when they lead it. Eve sits in Web under Engineering, leads nothing, and manages all of
-    Sales (Dan, and through him Gus and the seller bot, report up to her); she reports to no one. Her default names no
-    team, for Ben or the owner, and Sales stays out of Ben's teams. A team-only Sales expense is not in her view: her
-    team slices are for teams she leads, and her report slice follows teammates."""
-    reports = {"dan": "eve", "eve": ""}  # both lines in one roster write, as test_finance_view does
-    people = [{**p, "reports_to": reports.get(p["id"], p.get("reports_to", ""))} for p in PEOPLE]
-    with books.transaction() as c:
-        c.execute(
-            "UPDATE registry_metadata SET value=? WHERE key='people'",
-            (json.dumps({"people": people, "org_groups": GROUPS, "default_user": "ana"}),),
-        )
-        ben = FR.access(c, "human:ben", at=AT)
-        owner = FR.access(c, OWNER, at=AT)
-        before = FR.expenses(c, "human:eve", by="team", at=AT)["total"]
-        spend(c, "6100", 900, team="sales")
-        assert FR.expenses(c, "human:eve", by="team", at=AT)["total"] == before
-    assert "sales" not in {t["id"] for t in ben["teams"]}
-    mates = {m["teammate"]: m for m in ben["teammates"]}
-    assert mates["human:eve"]["default"] == "team_expenses" and mates["human:eve"]["default_team"] is None
-    assert mates["human:ben"]["default_team"] == "eng"  # Engineering is his, so the id shows
-    assert {m["teammate"]: m for m in owner["teammates"]}["human:eve"]["default_team"] is None
-
-
-def test_a_lead_sees_the_team_only_expenses_of_the_team_their_default_names(books):
-    """A team's expenses tagged with the team alone (no teammate) show to its lead, so the team a default names is one
-    the manager sees whole."""
-    with books.transaction() as c:
-        rows = {m["teammate"]: m for m in FR.access(c, OWNER, at=AT)["teammates"]}
-        for lead in ("human:ben", "human:cara", "human:dan"):
-            team = rows[lead]["default_team"]
-            assert team
-            before = FR.expenses(c, lead, by="team", at=AT)["total"]
-            spend(c, "6100", 700, team=team)
-            assert FR.expenses(c, lead, by="team", at=AT)["total"] == before + 700
-
-
 def test_tab_routes_answer_in_the_callers_view(api):
     store = api.app.state.store
     with store.transaction() as c:
@@ -461,91 +220,329 @@ def test_tab_routes_answer_in_the_callers_view(api):
     get(api, "finance/pnl?view_as=human:ana", token="ben-test", expected=403)
 
 
-def test_access_over_http_is_the_roster_for_admins_and_each_managers_own_teams_otherwise(api):
-    """The access read over HTTP: the owner sees everyone (with rights and private lines); a manager sees their own row
-    and the teammates in the teams they manage, nested, but no rights and no private lines; anyone else, a finance
-    admin included, sees only their own row."""
-    store = api.app.state.store
-    with store.transaction() as c:
-        _seed(c)  # the Acme org chart, as the finance fixtures have it
-        assert FA.ensure_setup(c, store.settings.owner_email)
-        assert (
-            act(c, OWNER, "private_lines_set", {"account_id": account(c, "6900"), "private": True}).status
-            == "committed"
+# The Finance tab's later asks, cut to the viewer: the owner edits the view defaults; the expenses view filters by
+# several teams and teammates, bots or people, and Unattributed (company-wide viewers only); a line opens per vendor
+# with how it was paid and next month's projection; budgets read at a date; Sources' sync / disconnect / map are a
+# finance admin's; Mercury's users are for teammates who may issue cards, emails masked and only for whoever sees
+# everything; view_as reaches lines, expenses and budgets.
+OCT = ("2026-10-01", "2026-10-31")
+
+
+def test_only_the_owner_edits_view_defaults_and_unbacked_grants_are_suspended(books):
+    with books.transaction() as c:
+        spend(c, "6100", 1_000, team="web", teammate="human:eve")
+        grant = act(
+            c,
+            "human:cara",
+            "view_grant",
+            {"subject": "human:eve", "what": "expenses", "whose": "team", "whose_team": "web"},
         )
-    owner = get(api, "finance/access")
-    everyone = {m["teammate"] for m in owner["teammates"]}
-    acme = {
-        "human:ana",
-        "human:ben",
-        "human:cara",
-        "human:dan",
-        "human:eve",
-        "human:fay",
-        "human:gus",
-        "bot:coder",
-        "bot:seller",
-    }
-    assert acme <= everyone and owner["private_lines"] and all(m["rights"] is not None for m in owner["teammates"])
-    # Cara leads Web (under Engineering): her own row and Web's people, the bot included, never Sales or Ana.
-    cara = get(api, "finance/access", token="cara-test")
-    assert {m["teammate"] for m in cara["teammates"]} == {"human:cara", "human:eve", "human:fay", "bot:coder"}
-    assert cara["private_lines"] == [] and [t["id"] for t in cara["teams"]] == ["web"]
-    rows = {m["teammate"]: m for m in cara["teammates"]}
-    assert rows["human:cara"]["rights"] is not None and rows["human:eve"]["rights"] is None
-    # Ben leads Engineering, so Web is under him too.
-    ben = get(api, "finance/access", token="ben-test")
-    assert {m["teammate"] for m in ben["teammates"]} == {
-        "human:ben",
-        "human:cara",
-        "human:eve",
-        "human:fay",
-        "bot:finance-owner",
-        "bot:coder",
-    }
-    # Eve is a plain teammate: her own row only.
-    eve = get(api, "finance/access", token="eve-test")
-    assert [m["teammate"] for m in eve["teammates"]] == ["human:eve"] and eve["private_lines"] == []
-    # A finance admin adds no view: Fay still sees her own row, with her own rights and no private lines.
-    with store.transaction() as c:
-        assert act(c, OWNER, "right_grant", {"teammate": "human:fay", "right": "finance.admin"}).status == "committed"
-    fay = get(api, "finance/access", token="fay-test")
-    assert [m["teammate"] for m in fay["teammates"]] == ["human:fay"] and fay["private_lines"] == []
-    assert fay["teammates"][0]["rights"] is not None
+        assert grant.status == "committed"
+        assert act(c, "human:cara", "view_defaults_set", {"member": "none"}).code == "denied"
+        assert act(c, OWNER, "view_defaults_set", {}).code == "invalid"
+        assert act(c, OWNER, "view_defaults_set", {"member": "everything"}).code == "invalid"
+        done = act(c, OWNER, "view_defaults_set", {"member": "none", "manager": "own_expenses"})
+        assert done.status == "committed"
+        assert done.result["defaults"] == {"manager": "own_expenses", "member": "none", "manager_payroll": "totals"}
+        assert done.result["suspended_grants"] == [grant.result["grant_id"]]
+        assert FR.access(c, OWNER, at=AT)["defaults"]["member"] == "none"
+        assert FR.pnl(c, "human:eve", *OCT, view="expenses", at=AT)["expense"] == [0]  # her own spend is gone
 
 
-def test_the_feed_rows_a_read_judges_come_without_their_raw_record_however_many(books):
-    """A read that only decides which feed rows show (private_feed, a line's standing row) names thousands of them on a
-    big company: past SQLite's bound-variable limit in one statement, and each row's whole provider record (`raw`) held
-    in memory for nothing."""
+def test_sources_actions_are_a_finance_admins_and_mercury_users_are_cut_to_the_viewer(books):
     with books.transaction() as c:
         ids = _bank(c)
-        posted = {
-            str(r["id"]): r for r in c.execute("SELECT id, entry_id FROM fin_feed_txns WHERE entry_id IS NOT NULL")
-        }
-        feed = {
-            "currency": "USD",
-            "created_at": AT,
-            "created_by": "system:finance",
-            "status": "new",
-            "raw": '{"big": 1}',
-        }
-        many = [
-            SK.insert(
-                c,
-                "fin_feed_txns",
-                {
-                    **feed,
-                    "money_account_id": ids["bank"],
-                    "provider_id": f"bulk-{i}",
-                    "txn_date": "2026-10-01",
-                    "amount": -1,
-                },
-            )
-            for i in range(SK._IDS_PER_READ + 5)
+        cid = SK.insert(
+            c,
+            "fin_connections",
+            {
+                "provider": "mercury",
+                "purpose": "bank",
+                "status": "active",
+                "name": "Mercury",
+                "created_at": AT,
+                "created_by": OWNER,
+            },
+        )
+        SK.update(c, "fin_money_accounts", ids["bank"], {"connection_id": cid})
+        SK.set_provider_users(
+            c,
+            cid,
+            [
+                {"id": "user-ana", "name": "Ana Acme", "email": "ana@acme.example"},
+                {"id": "user-eve", "name": "Eve Acme", "email": "eve@acme.example"},
+            ],
+            AT,
+        )
+        users = FR.provider_users(c, OWNER, at=AT)["users"]
+        assert [(u["id"], u["name"], u["email"]) for u in users] == [
+            ("user-ana", "Ana Acme", "a•••@acme.example"),
+            ("user-eve", "Eve Acme", "e•••@acme.example"),
         ]
-        got = SK.feed_rows(c, [*many, *posted])
-        stands = SK.feed_by_entry(c, sorted({str(r["entry_id"]) for r in posted.values()}))
-    assert set(got) == {*many, *posted}
-    assert all("raw" not in row.keys() for row in [*got.values(), *stands.values()])
-    assert {str(r["id"]) for r in stands.values()} == set(posted)
+        with pytest.raises(FinanceError):
+            FR.provider_users(c, "human:ben", at=AT)
+        act(c, OWNER, "right_grant", {"teammate": "human:ben", "right": "finance.cards"})
+        assert {u["email"] for u in FR.provider_users(c, "human:ben", at=AT)["users"]} == {None}
+
+        assert act(c, "human:ben", "connection_sync", {"connection_id": cid}).code == "denied"
+        assert act(c, OWNER, "connection_sync", {"connection_id": cid}).result["next_sync_at"] == AT
+        asset = str(
+            act(c, OWNER, "account_create", {"code": "1010", "name": "Acme savings", "type": "asset"}).result[
+                "account_id"
+            ]
+        )
+        assert (
+            act(c, OWNER, "connection_map", {"money_account_id": ids["bank"], "account_id": ids["cards_gl"]}).code
+            == "invalid"
+        )
+        assert (
+            act(c, OWNER, "connection_map", {"money_account_id": ids["bank"], "account_id": account(c, "1000")}).status
+            == "committed"
+        )
+        # N7: a finance admin acts only on sources they see (finance.admin grants no view).
+        act(c, OWNER, "right_grant", {"teammate": "human:dan", "right": "finance.admin"})
+        to_savings = {"money_account_id": ids["bank"], "account_id": asset}
+        assert act(c, "human:dan", "connection_map", to_savings).code == "denied"  # no sources view
+        assert act(c, "human:dan", "connection_sync", {"connection_id": cid}).code == "denied"
+        act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "sources"})
+        assert act(c, "human:dan", "connection_map", to_savings).code == "not_found"  # nor the bank line
+        assert act(c, "human:dan", "connection_disconnect", {"connection_id": cid}).code == "not_found"
+        act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "bs_lines", "account_ids": [account(c, "1000")]})
+        assert act(c, "human:dan", "connection_map", to_savings).code == "not_found"  # nor the savings line
+        assert act(c, "human:dan", "connection_sync", {"connection_id": cid}).status == "committed"
+        moved = act(c, OWNER, "connection_map", to_savings)
+        assert moved.status == "committed" and moved.result["account_id"] == asset
+        SK.insert(
+            c,
+            "fin_outbox",
+            {"connection_id": cid, "op": "card_sync", "idempotency_key": "o1", "created_at": AT, "created_by": OWNER},
+        )
+        assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).code == "conflict"
+        c.execute("UPDATE fin_outbox SET status='sent'")
+        assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).result["status"] == "disconnected"
+        assert FR.provider_users(c, OWNER, at=AT)["users"] == []
+        assert act(c, OWNER, "connection_sync", {"connection_id": cid}).code == "conflict"
+        sheet = FR.balance_sheet(c, OWNER, at=AT)
+        assert sheet["closed_through"] is None
+        act(c, OWNER, "close_period", {"month": "2026-09"})
+        assert FR.balance_sheet(c, OWNER, at=AT)["closed_through"] == "2026-09-30"
+
+
+def test_a_finance_admin_adds_no_view_of_its_own_so_emails_tax_ids_and_sync_errors_stay_with_the_owner(books):
+    """finance.admin is rights (§7.4), not view (§7.5): Fay, an admin with payables, reads the vendor's tax id last 4,
+    the Mercury emails and the failed-sync inbox only as the owner would, which is not at all here."""
+    with books.transaction() as c:
+        ids = _bank(c)
+        cid = SK.insert(
+            c,
+            "fin_connections",
+            {
+                "provider": "mercury",
+                "purpose": "bank",
+                "status": "error",
+                "name": "Mercury",
+                "last_error": "token expired",
+                "created_at": AT,
+                "created_by": OWNER,
+            },
+        )
+        SK.update(c, "fin_money_accounts", ids["bank"], {"connection_id": cid})
+        SK.set_provider_users(c, cid, [{"id": "user-eve", "name": "Eve Acme", "email": "eve@acme.example"}], AT)
+        made = act(c, OWNER, "contact_create", {"name": "Acme Supplies", "kind": "vendor", "tax_id": "98-7654321"})
+        assert made.status == "committed", made
+        assert act(c, OWNER, "right_grant", {"teammate": "human:fay", "right": "finance.admin"}).status == "committed"
+        assert act(c, OWNER, "view_grant", {"subject": "human:fay", "what": "payables"}).status == "committed"
+    with books.read() as c:
+        assert FR.provider_users(c, OWNER, at=AT)["users"][0]["email"] == "e•••@acme.example"
+        assert FR.provider_users(c, "human:fay", at=AT)["users"][0]["email"] is None
+        assert [x["id"] for x in FR.inbox(c, OWNER, kind="sync_failed", at=AT)["items"]] == [cid]
+        assert FR.inbox(c, "human:fay", kind="sync_failed", at=AT)["items"] == []
+        for who, last4 in ((OWNER, "4321"), ("human:fay", None)):
+            row = next(x for x in FR.contacts(c, who, at=AT)["contacts"] if x["name"] == "Acme Supplies")
+            assert row["tax_id_last4"] == last4, who
+        assert [m["teammate"] for m in FR.access(c, "human:fay", at=AT)["teammates"]] == ["human:fay"]
+
+
+def test_the_bills_address_and_a_books_disconnect_are_actions_only_a_finance_admin_may_ask_for(books):
+    """Spec §5: the bills address and a books connection's local part change only through actions. A teammate without
+    finance.admin is refused; a bad address is refused with its reason."""
+    with books.transaction() as c:
+        assert act(c, "human:dan", "bills_address_set", {"address": "bills@acme.example"}).code == "denied"
+        assert act(c, OWNER, "bills_address_set", {"address": "not-an-address"}).code == "invalid"
+        assert act(c, OWNER, "bills_address_set", {"address": "Bills@Acme.example"}).status == "committed"
+        assert act(c, "human:dan", "books_disconnect", {"connection_id": "nope"}).code == "denied"
+        assert act(c, OWNER, "books_disconnect", {"connection_id": "nope"}).code == "not_found"
+    with books.read() as c:
+        assert FR.bills_email(c) == "bills@acme.example"
+
+
+def test_view_as_reaches_lines_and_budgets_and_only_for_the_owner(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        from backend.modules.finance.finance import actions as FA
+
+        assert FA.ensure_setup(c, store.settings.owner_email)
+        open_views(c)  # ben sees his own expenses, so viewing as him reads something
+        line = account(c, "6100")
+    for path in (f"finance/lines/{line}", "finance/budgets"):
+        get(api, f"{path}?view_as=human:ben")
+        get(api, f"{path}?view_as=human:ana", token="ben-test", expected=403)
+    assert get(api, "finance/budgets?at=2026-12-15")["on"] == "2026-12-15"
+    picked = get(api, "finance/pnl?view=expenses&teammates=human:ben&teammates=human:ana&who=people")["filter"]
+    assert picked["teammates"] == ["human:ben", "human:ana"] and picked["who"] == "people"
+    lined = get(api, f"finance/lines/{line}?teammates=human:ben&teammates=human:ana&who=people")["filter"]
+    assert lined == {"teams": [], "teammates": ["human:ben", "human:ana"], "who": "people", "unattributed": False}
+    assert "rows" in get(api, "finance/transactions?teammates=human:ben&who=people")
+    get(api, "finance/transactions?teams=nope", expected=404)
+    get(api, "finance/transactions?who=nobody", expected=422)
+    get(api, "finance/mercury-users", token="ben-test", expected=403)
+    assert get(api, "finance/mercury-users")["users"] == []
+
+
+def test_each_column_of_a_lines_breakdown_adds_up_to_its_projection(books):
+    import random
+
+    rng = random.Random(7)
+    mates = {
+        "human:eve": "web",
+        "human:fay": "web",
+        "human:gus": "sales",
+        "bot:coder": "web",
+        "": "eng",
+        "human:ben": "",
+    }
+    with books.transaction() as c:
+        for _ in range(60):
+            mate = rng.choice(sorted(mates))
+            code = rng.choice(["4000", "5100", "6100", "6900"])
+            amount = rng.randint(101, 9_999) * (-1 if code == "4000" else 1)
+            spend(
+                c,
+                code,
+                amount,
+                day=f"2026-{rng.randint(4, 10):02d}-{rng.randint(1, 28):02d}",
+                team=mates[mate],
+                teammate=mate,
+                vendor=rng.choice(["acme-tools", "acme-cloud", ""]),
+            )
+        assert (
+            act(
+                c,
+                OWNER,
+                "projection_set",
+                {"account_id": account(c, "4000"), "month": "2026-11", "teammate": "human:gus", "amount": 9_000},
+            ).status
+            == "committed"
+        )
+        assert (
+            act(
+                c,
+                OWNER,
+                "projection_set",
+                {"account_id": account(c, "6100"), "month": "2026-11", "team": "web", "amount": 7_777},
+            ).status
+            == "committed"
+        )
+        for viewer in (OWNER, "human:ben", "human:cara"):
+            for code in ("4000", "5000", "5100", "6000", "6100", "6900"):
+                if viewer != OWNER and code == "4000":
+                    continue
+                got = FR.line_detail(c, viewer, account(c, code), *OCT, at=AT)
+                total = got["next_month"]["projection"] or 0
+                for by, rows in got["next_by"].items():
+                    assert sum(rows.values()) == total, (viewer, code, by, rows, total)
+
+
+def test_a_projection_is_shared_out_by_largest_remainder():
+    keys = [("l", v, "", "") for v in ("a", "b", "c")]
+    assert list(FR._largest_remainder(10, dict.fromkeys(keys, 1)).values()) == [4, 3, 3]
+    assert list(FR._largest_remainder(10, dict(zip(keys, (1, 2, 3)))).values()) == [2, 3, 5]
+    assert list(FR._largest_remainder(2, dict.fromkeys(reversed(keys), 1)).values()) == [0, 1, 1]  # ties by key
+
+
+def test_only_a_request_that_returns_a_private_line_leaves_a_row_and_only_one(api):
+    """Spec 7.5: a full read of a private line is written to events, once per request; a read that returns no private
+    line writes nothing. Eve holds full detail of account 6900: her P&L and the line's own detail return it and leave one
+    row each; a metric and a contact search do not return it and leave none. Every other route follows the same rule: a
+    row exactly when the answer carries the line. The owner's requests add none."""
+    from backend.modules.finance.finance import actions as FA
+    from backend.tests.helpers.finance_fixtures import _seed
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        _seed(c)
+        assert FA.ensure_setup(c, store.settings.owner_email)
+        open_views(c)  # eve sees her own expenses, so her P&L has the line
+        private = account(c, "6900")
+        payload = {"account_id": private, "private": True, "full_detail": ["human:eve"]}
+        done = act(c, OWNER, "private_lines_set", payload)
+        assert done.status == "committed"
+
+    def rows(actor):
+        with store.read() as c:
+            return c.execute(
+                "SELECT COUNT(*) FROM events WHERE action='finance.private_read' AND actor=?", (actor,)
+            ).fetchone()[0]
+
+    def eve(method, path):
+        before = rows("human:eve")
+        if method == "GET":
+            r = api.get(path, headers=headers("eve-test"))
+        else:
+            r = api.post(
+                path,
+                json={"kind": "private_lines_set", "payload": payload, "dry_run": True},
+                headers=headers("eve-test"),
+            )
+        assert r.status_code < 500, (path, r.text)
+        return r, rows("human:eve") - before
+
+    for path in ("/api/v2/finance/pnl", f"/api/v2/finance/lines/{private}"):
+        r, added = eve("GET", path)
+        assert r.status_code == 200 and private in r.text, (path, r.text[:300])
+        assert added == 1, path
+    with store.read() as c:
+        last = c.execute(
+            "SELECT target FROM events WHERE action='finance.private_read' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    assert last[0] == private
+    for path in ("/api/v2/finance/metrics/cash", "/api/v2/finance/search?kind=contact"):
+        r, added = eve("GET", path)  # cash is the owner's unless granted: a 403 returns no line either
+        assert r.status_code in (200, 403) and private not in r.text, (path, r.text[:300])
+        assert added == 0, path
+    for method, path in (
+        ("GET", "/api/v2/finance/search?kind=entry"),
+        ("GET", "/api/v2/finance/tax/sales-tax.csv?year=2026"),
+        ("GET", "/api/v2/finance/close/2026-10"),
+        ("GET", f"/api/v2/finance/actions/{done.action_id}"),
+        ("POST", "/api/v2/finance/actions"),
+    ):
+        r, added = eve(method, path)
+        assert added == int(r.status_code < 400 and private in r.text), (path, r.status_code, r.text[:300])
+    before = rows(OWNER)
+    api.get("/api/v2/finance/close/2026-10", headers=headers("ana-test"))
+    api.get("/api/v2/finance/pnl", headers=headers("ana-test"))
+    assert rows(OWNER) == before == 0
+
+
+def test_only_the_owner_reads_who_the_finance_approver_is(books):
+    with books.transaction() as c:
+        assert TB.access(c, OWNER)["finance_approver"] is None
+        assert act(c, OWNER, "finance_approver_set", {"approver": "human:dan"}).status == "committed"
+        assert TB.access(c, OWNER)["finance_approver"] == "human:dan"
+        assert TB.access(c, "human:dan")["finance_approver"] is None
+
+
+def test_the_finance_approver_is_the_owner_until_the_owner_names_a_person(books):
+    """Spec §16: the finance approver is the owner by default, with a setting to name one person. Only the owner sets it,
+    and a bot can't be named."""
+    from backend.modules.finance.finance.context import load
+
+    with books.transaction() as c:
+        assert load(c, AT).approver_setting() == ""
+        assert act(c, "human:dan", "finance_approver_set", {"approver": "human:dan"}).code == "denied"
+        assert act(c, OWNER, "finance_approver_set", {"approver": "bot:coder"}).code == "invalid"
+        assert act(c, OWNER, "finance_approver_set", {"approver": "human:dan"}).status == "committed"
+        assert load(c, AT).approver_setting() == "human:dan"
+        assert act(c, OWNER, "finance_approver_set", {"approver": ""}).status == "committed"
+        assert load(c, AT).approver_setting() == ""

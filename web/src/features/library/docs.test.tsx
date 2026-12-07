@@ -14,9 +14,7 @@ import { PagePending } from '@/pagekinds';
 import { PageFault } from '@/shell/PageFault';
 import './actions';
 import { DocPage, wholeLinks } from './DocPage';
-import { DocsPage } from './DocsPage';
 import {
-  archivedDocsQuery,
   docQuery,
   docRows,
   docsListQuery,
@@ -28,10 +26,9 @@ import {
   sourceDocsQuery,
   sourcesQuery,
 } from './queries';
-import { loadDocs } from './routing';
+import { SourceDialog, SourcePanel } from './SourcePanel';
 
-/* Docs: the list, its search and archive, one doc read, typed in and versioned, importing a file, and outside sources
-   and their docs. What a person sees and presses, what is sent, and what Tico may not run. Made-up docs and sources only. */
+/* Docs: one doc read, typed in and versioned, importing a file, and outside sources and their docs. What a person sees and presses, what is sent, and what Tico may not run. Made-up docs and sources only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -74,9 +71,9 @@ function holdResponse() {
   return { response, send };
 }
 
-function at(path: string, node: ReactNode = null, loader?: () => unknown) {
+function at(path: string, node: ReactNode = null) {
   const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node, loader });
+  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
   const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
   const router = createRouter({
     routeTree: root.addChildren([page, any]),
@@ -106,198 +103,6 @@ const full = (o: Record<string, unknown> = {}) => ({
   created_by_id: '',
   created_by_name: '',
   ...o,
-});
-
-describe('docs list', () => {
-  it.each([
-    { source: 'the route loader', loader: () => loadDocs(queryClient, {}) },
-    { source: 'the rendered page', loader: undefined },
-  ])('reads the Docs list again when a read from $source fails', async ({ loader }) => {
-    let reads = 0;
-    serve((url) => {
-      if (!url.startsWith('/api/v2/docs?')) return {};
-      reads += 1;
-      if (reads === 1) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
-      if (reads === 2) return Response.json({ error: { code: 'bad_request' } }, { status: 400 });
-      return { docs: [row('d1', 'Recovered doc')], next_cursor: null };
-    });
-    at('/library/docs', <DocsPage search={{}} />, loader);
-    const retry = await screen.findByRole('button', { name: 'Try again' });
-    expect(reads).toBe(1);
-
-    fireEvent.click(retry);
-
-    await screen.findByRole('heading', { name: /request refused/ });
-    expect(reads).toBe(2);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('link', { name: /Recovered doc/ })).toBeTruthy();
-    expect(reads).toBe(3);
-  });
-
-  it('windows a long folder in the page scroller', async () => {
-    serve();
-    queryClient.setQueryData(docsListQuery.queryKey, list(Array.from({ length: 80 }, (_, i) => row(`d${i}`, `Doc ${i}`))));
-    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
-    const width = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
-    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 340 });
-    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 400 });
-    try {
-      at('/library/docs', <DocsPage search={{}} />);
-      const group = await screen.findByRole('list', { name: 'Company' });
-      expect(within(group).getByRole('link', { name: /Doc 0/ })).toBeTruthy();
-      expect(within(group).getAllByRole('link').length).toBeLessThan(30);
-      const pageBody = group.closest('.pk-body')!;
-      pageBody.scrollTop = 2300;
-      fireEvent.scroll(pageBody);
-      expect(await within(group).findByRole('link', { name: /Doc 79/ })).toBeTruthy();
-    } finally {
-      if (height) Object.defineProperty(Element.prototype, 'clientHeight', height);
-      if (width) Object.defineProperty(Element.prototype, 'clientWidth', width);
-    }
-  });
-
-  it('loads the next page from Load more at the end of the docs list', async () => {
-    const sent = serve(() => ({ docs: [row('d2', 'Another doc')], next_cursor: null }));
-    queryClient.setQueryData(docsListQuery.queryKey, {
-      pages: [{ docs: [row('d1', 'First doc')], next_cursor: 'next-cursor' }],
-      pageParams: [''],
-    });
-    at('/library/docs', <DocsPage search={{}} />);
-    await screen.findByRole('link', { name: /First doc/ });
-    expect(sent).not.toContainEqual(expect.objectContaining({ url: '/api/v2/docs?limit=200&cursor=next-cursor' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-    expect(await screen.findByRole('link', { name: /Another doc/ })).toBeTruthy();
-    expect(screen.getByRole('link', { name: /First doc/ })).toBeTruthy();
-    expect(sent).toContainEqual(expect.objectContaining({ url: '/api/v2/docs?limit=200&cursor=next-cursor' }));
-    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
-  });
-
-  it('names a section as a person reads it, and puts the head’s ⋯ after New doc @s773', async () => {
-    serve();
-    queryClient.setQueryData(docsListQuery.queryKey, {
-      pages: [
-        {
-          docs: [
-            { ...row('d1', 'Fern index'), path: '_greenhouse/index.md' },
-            { ...row('d2', 'Watering how-to'), path: 'plant-care/watering.md' },
-            { ...row('d3', 'Readme'), path: 'README.md' },
-          ],
-          next_cursor: null,
-        },
-      ],
-      pageParams: [''],
-    });
-    at('/library/docs', <DocsPage search={{}} />);
-    expect(await screen.findByText('Greenhouse')).toBeTruthy();
-    expect(screen.getByText('Plant care')).toBeTruthy();
-    expect(screen.queryByText('_greenhouse')).toBeNull();
-    expect(screen.queryByText('README.md')).toBeNull();
-    const add = screen.getByRole('button', { name: 'New doc' });
-    const more = screen.getByRole('button', { name: 'More' });
-    expect(add.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('files a doc under the folders below its section, never its own file name', async () => {
-    serve();
-    queryClient.setQueryData(docsListQuery.queryKey, {
-      pages: [
-        {
-          docs: [
-            { ...row('d1', 'Glossary'), path: 'plant-care/glossary.md' },
-            { ...row('d2', 'Repotting'), path: 'plant-care/how-to/repotting.md' },
-          ],
-          next_cursor: null,
-        },
-      ],
-      pageParams: [''],
-    });
-    at('/library/docs', <DocsPage search={{}} />);
-    const glossary = (await screen.findByText('Glossary')).closest('.drow') as HTMLElement;
-    expect(glossary.querySelector('.tie')?.textContent).toBe('');
-    expect(screen.queryByText('glossary.md')).toBeNull();
-    const repotting = screen.getByText('Repotting').closest('.drow') as HTMLElement;
-    expect(repotting.querySelector('.tie')?.textContent).toBe('How to');
-  });
-
-});
-
-describe('Docs search', () => {
-  it('searches the docs’ text on the server and opens each hit where it lives @s773', async () => {
-    const sent = serve((url) =>
-      url.startsWith('/api/v2/docs/search')
-        ? {
-            results: [
-              { type: 'internal', id: 'd9', title: 'Watering schedule', path: 'garden/watering.md', excerpt: 'twice a week', score: 2 },
-              { type: 'external', id: 'x1', title: 'Soil guide', path: 'soil.md', source_title: 'Garden wiki', citation_url: 'https://example.com/soil', excerpt: '', score: 1 },
-            ],
-          }
-        : {},
-    );
-    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Plan', 'company/plan.md')]));
-    at('/library/docs?q=water', <DocsPage search={{ q: 'water' }} />);
-    expect((await screen.findByText('Watering schedule')).closest('a')?.getAttribute('href')).toBe('/library/d9');
-    expect(screen.getByText('Soil guide').closest('a')?.getAttribute('href')).toBe('/library/ext:x1');
-    expect(screen.getByText('Garden wiki')).toBeTruthy();
-    expect(sent.some((x) => x.url.startsWith('/api/v2/docs/search?q=water'))).toBe(true);
-  });
-
-  it('keeps matching titles in the archive, without the server search @s773', async () => {
-    const sent = serve();
-    queryClient.setQueryData(docsListQuery.queryKey, list([]));
-    queryClient.setQueryData(archivedDocsQuery.queryKey, list([row('d2', 'Old plan', 'company/old.md')]));
-    at('/library/docs?q=old&archived=1', <DocsPage search={{ q: 'old', archived: 1 }} />);
-    expect(await screen.findByText('Old plan')).toBeTruthy();
-    expect(sent.some((x) => x.url.includes('/docs/search'))).toBe(false);
-  });
-
-  it('searches document bodies for words written without ASCII letters', async () => {
-    const sent = serve((url) =>
-      url.startsWith('/api/v2/docs/search')
-        ? { results: [{ type: 'internal', id: 'd1', title: 'The garden', path: 'garden.md', excerpt: '庭園', score: 1 }] }
-        : {},
-    );
-    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'The garden', 'garden.md')]));
-    at('/library/docs?q=庭園', <DocsPage search={{ q: '庭園' }} />);
-    expect(await screen.findByText('The garden')).toBeTruthy();
-    expect(sent.some((x) => x.url.startsWith('/api/v2/docs/search?q=' + encodeURIComponent('庭園')))).toBe(true);
-  });
-});
-
-describe('archived docs', () => {
-  it('lists archived docs from their own read, each with Restore @s791', async () => {
-    const sent = serve();
-    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Live doc')]));
-    queryClient.setQueryData(archivedDocsQuery.queryKey, list([row('d2', 'Old plan')]));
-    at('/library/docs?archived=1', <DocsPage search={{ archived: 1 }} />);
-    expect(await screen.findByText('Old plan')).toBeTruthy();
-    expect(screen.queryByText('Live doc')).toBeNull();
-    // the head's ⋯ comes first, the row's after it
-    const more = screen.getAllByRole('button', { name: 'More' });
-    fireEvent.click(more[more.length - 1] as HTMLElement);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }));
-    await waitFor(() => expect(writes(sent)).toEqual([{ url: '/api/v2/docs/d2', method: 'PATCH', body: { version: 3, archived: false } }]));
-    await waitFor(() => expect(screen.queryByText('Old plan')).toBeNull());
-  });
-
-  it('archives a doc: off the list at once, and sent with its version @s791', async () => {
-    const sent = serve();
-    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Live doc')]));
-    at('/library/d1');
-    const done = run('docs.archive', { doc: 'd1', version: 3, archived: true }, { via: 'click' });
-    await waitFor(() => expect(docRows(queryClient.getQueryData(docsListQuery.queryKey))).toEqual([]));
-    expect((await done).ok).toBe(true);
-    expect(writes(sent)).toEqual([{ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, archived: true } }]);
-  });
-
-  it('turns the archived view on from the head’s ⋯ @s791', async () => {
-    serve(() => ({ docs: [], next_cursor: null }));
-    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Live doc')]));
-    const router = at('/library/docs', <DocsPage search={{}} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archived' }));
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ archived: 1 }));
-  });
 });
 
 describe('import a file', () => {
@@ -469,6 +274,16 @@ describe('editing a doc', () => {
     expect(docRows(loaded).map((d) => d.title)).toEqual([saved.title]);
   });
 
+  it('archives a doc: off the list at once, and sent with its version @s791', async () => {
+    const sent = serve();
+    queryClient.setQueryData(docsListQuery.queryKey, list([row('d1', 'Live doc')]));
+    at('/library/d1');
+    const done = run('docs.archive', { doc: 'd1', version: 3, archived: true }, { via: 'click' });
+    await waitFor(() => expect(docRows(queryClient.getQueryData(docsListQuery.queryKey))).toEqual([]));
+    expect((await done).ok).toBe(true);
+    expect(writes(sent)).toEqual([{ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, archived: true } }]);
+  });
+
   it('keeps what the person typed when the save is refused, and sends the version they started from again @s815', async () => {
     const notes = full({ title: 'Notes', path: 'company/notes.md', body: 'Old text' });
     const patches: unknown[] = [];
@@ -529,23 +344,13 @@ describe('External sources', () => {
     } as never);
   });
 
-  it('lists each outside source with its docs, says which failed, and opens one beside the list @s776', async () => {
-    serve();
-    at('/library/docs?tab=sources', <DocsPage search={{ tab: 'sources' }} />);
-    const row = (await screen.findByText('Fern handbook')).closest('a') as HTMLElement;
-    expect(row.getAttribute('href')).toBe('/library/docs?tab=sources&panel=src1');
-    expect(within(row).getByText('12 docs')).toBeTruthy();
-    expect(within(screen.getByText('Old wiki').closest('a') as HTMLElement).getByText('Failed')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /External sources/ })).toBeTruthy();
-  });
-
   it('one source lists its documents, each opening as an outside doc, and reads it again @s777', async () => {
     const sent = serve();
     queryClient.setQueryData(sourceDocsQuery('src1').queryKey, {
       pages: [{ source, documents: [{ id: 'x1', title: 'Watering', path: 'care/watering.md', commit: '' }], next_cursor: null }],
       pageParams: [''],
     });
-    at('/library/docs?tab=sources&panel=src1', <DocsPage search={{ tab: 'sources', panel: 'src1' }} />);
+    at('/library/files?kind=external&panel=src1', <SourcePanel id="src1" />);
     const doc = (await screen.findByText('Watering')).closest('a') as HTMLElement;
     expect(doc.getAttribute('href')).toMatch(/^\/library\/ext(:|%3A)x1$/);
     expect(screen.getByRole('link', { name: 'Open the source' }).getAttribute('href')).toBe(source.url);
@@ -563,7 +368,7 @@ describe('External sources', () => {
       pages: [{ source, documents: [{ id: 'x1', title: 'Watering', path: 'care/watering.md', commit: '' }], next_cursor: 'next' }],
       pageParams: [''],
     });
-    at('/library/docs?tab=sources&panel=src1', <DocsPage search={{ tab: 'sources', panel: 'src1' }} />);
+    at('/library/files?kind=external&panel=src1', <SourcePanel id="src1" />);
     expect((await screen.findByText('Watering')).closest('a')?.getAttribute('href')).toMatch(/^\/library\/ext(:|%3A)x1$/);
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     expect((await screen.findByText('Pruning')).closest('a')?.getAttribute('href')).toMatch(/^\/library\/ext(:|%3A)x2$/);
@@ -575,8 +380,7 @@ describe('External sources', () => {
 
   it('links a new source and lands on it; Edit takes one off the list @s817', async () => {
     const sent = serve((url, method) => (method === 'POST' && url === '/api/v2/doc-sources' ? { source: { ...source, id: 'src9', title: 'Seed notes' } } : undefined));
-    const router = at('/library/docs?tab=sources', <DocsPage search={{ tab: 'sources' }} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    const router = at('/library/files?kind=external', <SourceDialog source={null} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog', { name: 'Connect a source' });
     const go = within(dialog).getByRole('button', { name: 'Connect' });
     expect(go).toHaveProperty('disabled', true);
@@ -590,7 +394,7 @@ describe('External sources', () => {
     const edits = serve((url) => (url.startsWith('/api/v2/doc-sources?') ? { sources: [source], next_cursor: null } : undefined));
     queryClient.setQueryData(sourcesQuery.queryKey, { sources: [source], next_cursor: null } as never);
     queryClient.setQueryData(sourceDocsQuery('src1').queryKey, { pages: [{ source, documents: [], next_cursor: null }], pageParams: [''] });
-    at('/library/docs?tab=sources&panel=src1', <DocsPage search={{ tab: 'sources', panel: 'src1' }} />);
+    at('/library/files?kind=external&panel=src1', <SourcePanel id="src1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     const edit = await screen.findByRole('dialog', { name: 'Edit source' });
     fireEvent.click(within(edit).getByRole('button', { name: 'Remove' }));

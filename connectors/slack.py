@@ -90,7 +90,7 @@ def hub(method, path, body=None, query=None, timeout=30):
     try:
         return api.call(method, path, body, query=query)
     except T.APIError as e:
-        raise failed(e.code, e.detail, e.status)
+        raise failed(e.code, e.detail, e.status) from e
 
 
 def hub_file(fid):
@@ -106,9 +106,9 @@ def hub_file(fid):
     except urllib.error.HTTPError as exc:
         with exc:
             e = T.http_failure(exc, "")
-        raise failed(e.code, e.detail, e.status)
+        raise failed(e.code, e.detail, e.status) from exc
     except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-        raise Failure(f"Tico could not be reached: {type(exc).__name__}", "Try again shortly.")
+        raise Failure(f"Tico could not be reached: {type(exc).__name__}", "Try again shortly.") from exc
     if len(raw) > MAX_FILE_BYTES:
         raise Refused(f"File {fid} is over the {MAX_FILE_BYTES} byte limit.")
     unq = lambda name: urllib.parse.unquote(headers.get(name) or "")
@@ -153,8 +153,8 @@ def held(answer):
 def zone(name):
     try:
         return ZoneInfo(name or DEFAULT_TZ)
-    except Exception:
-        raise Failure(f"unknown timezone {name!r}", "Use an IANA name like America/Los_Angeles.")
+    except Exception as exc:
+        raise Failure(f"unknown timezone {name!r}", "Use an IANA name like America/Los_Angeles.") from exc
 
 
 REL_RE = re.compile(r"^(\d+)\s*(m|min|mins|minutes|h|hr|hrs|hours|d|day|days|w|week|weeks)$")
@@ -182,12 +182,12 @@ def parse_when(text, tz, now):
         return now - timedelta(seconds=int(m.group(1)) * REL_UNITS[m.group(2)[0]])
     try:
         dt = datetime.fromisoformat((text or "").strip().replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError as exc:
         raise Failure(
             f"cannot read time {text!r}",
             "Use an ISO date/time (2026-09-01, 2026-09-01T09:00), a relative window "
             "(24h, 90m, 7d), 'today', or 'yesterday'.",
-        )
+        ) from exc
     return dt.replace(tzinfo=tz) if dt.tzinfo is None else dt
 
 
@@ -283,7 +283,7 @@ def files_dir(path):
     except FileExistsError:
         pass
     except OSError as e:
-        raise Failure(f"Could not create {path}: {e.strerror or e}", "Pass --out a folder you own.")
+        raise Failure(f"Could not create {path}: {e.strerror or e}", "Pass --out a folder you own.") from e
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
         raise Refused(
@@ -309,7 +309,7 @@ def save_new(path, raw, folder):
             raise Failure(
                 f"Could not save {one_line(target)}: {why}; nothing was saved.",
                 "Pass --out a shorter or plainer file name.",
-            )
+            ) from e
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
         return target
@@ -423,7 +423,7 @@ def cmd_file(args):
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
         except (OSError, ValueError) as e:
-            raise Failure(f"Could not create {one_line(out.parent)}: {getattr(e, 'strerror', None) or e}")
+            raise Failure(f"Could not create {one_line(out.parent)}: {getattr(e, 'strerror', None) or e}") from e
     else:
         files_dir(FILES_DIR)
     out = save_new(out, raw, folder)

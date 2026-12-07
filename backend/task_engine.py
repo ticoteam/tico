@@ -21,7 +21,7 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from . import hubdb_core, stage_effects, stage_pick, task_effects
+from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
@@ -133,7 +133,7 @@ def _then(row: Row, *which: str) -> list[str]:
     said = {
         "push": f'tico task move {ident} next -m "why" --version {version}',
         "back": f'tico task move {ident} <earlier stage> -m "why" --version {version}',
-        "ask": f'tico task ask {ident} --to <person> "<question>"',
+        "ask": f'tico task comment {ident} "@<person> <question>"',
         "file": f'tico task file --parent {ident} "title"',
         "snooze": f'tico task snooze {ident} -m "why" --version {version}',
         "close": f'tico task close {ident} -m "why" --version {version}',
@@ -921,6 +921,8 @@ def _wake_turn(
     # A snoozed or ended task wakes nobody, and its span needs no waits worked out (wait_spans._settled).
     waits = W.of(conn, row) if row["status"] == "open" and not row.get("snooze") else None
     wait_spans.sync(conn, str(row["id"]), row, waits)
+    if waits:
+        approval_asks.sync(conn, row, waits)  # a Human approval ready on entry is asked in a comment
     refs, instructions = task_wakes.split_instructions(refs)
     if row["stage"]["kind"] != "work":
         task_wakes.keep_instructions(conn, row, instructions)
@@ -975,6 +977,7 @@ def _drop_stale(conn: "sqlite3.Connection", task_id: str) -> int:
         return task_wakes.drop(conn, task_id)
     waits = W.of(conn, row)
     wait_spans.sync(conn, task_id, row, waits)
+    approval_asks.sync(conn, row, waits)  # a Human approval the change made ready is asked in a comment
     return task_wakes.drop(conn, task_id, keep=W.turns(conn, row, waits))
 
 
@@ -2300,7 +2303,7 @@ def not_held_by_hand(conn: "sqlite3.Connection", row: Row) -> bool:
 
 def fill_open_slots(conn: "sqlite3.Connection", stage_ids: Sequence[str] | None = None) -> list[str]:
     """Move every task that is ready and has room, oldest first. Run when a pipeline's settings change a limit. The
-    never-stuck check does the same for every task on each pass, so a freed slot is filled within 10 seconds. Returns
+    never-stuck check does the same for every task on each pass, so a freed slot is filled within a minute. Returns
     the ids of the tasks it moved."""
     sql = (
         "SELECT t.id FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
@@ -2574,6 +2577,8 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     conn.execute(f"DELETE FROM task_verdicts WHERE task_id IN ({marks})", ids)  # and the decision model's verdicts
     conn.execute(f"DELETE FROM task_verdict_wakes WHERE task_id IN ({marks})", ids)
     conn.execute(f"DELETE FROM stage_skips WHERE task_id IN ({marks})", ids)  # and its skips: a restore starts clean
+    conn.execute(f"DELETE FROM approval_asks WHERE task_id IN ({marks})", ids)  # and its Human approval comments' rows
+    conn.execute(f"DELETE FROM approval_replies WHERE task_id IN ({marks})", ids)
     return conn.execute(f"DELETE FROM visits WHERE task_id IN ({marks}) AND NOT {acted}", ids).rowcount
 
 

@@ -2741,8 +2741,8 @@ def _signal(folder, signum):
 
     try:
         pid = int((folder / "server.pid").read_text().strip())
-    except (OSError, ValueError):
-        raise SystemExit(f"no server.pid in {folder}: is the server running with the flight recorder on?")
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"no server.pid in {folder}: is the server running with the flight recorder on?") from exc
     try:
         command = subprocess.run(
             ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5

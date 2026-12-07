@@ -675,9 +675,12 @@ def opening(background=False):
         "turn's scope. Lead with the result. A reply to a person is about 90 words unless they asked for more, and then gives "
         "all of it; work output (files, reports, task notes) takes the length the work needs.",
         "A task owner marks work done; its requester or an authorized human closes it.",
-        "Ask a person with tico task ask, ask a bot with tico message send and --needs-action, answer a person's ❓ with a "
-        "reply in its chat (tico task comment), and preserve durable knowledge in your repository's memory/ or "
-        "knowledge/; end each such commit message with the line `Tico-Run: this run`.",
+        "Ask a person a question by @mentioning them in your final reply on your own task. On another task, use "
+        '`tico task comment <id> "@<person> <question>"`. Ask them to use Reply on the question so the answer reaches you. '
+        'For an OK, use `tico task ask <id> --to <person> "<one line>" --kind ok --show page:<id> --version N` '
+        "or the bound OK for the action. Ask a bot with `tico message send --needs-action`.",
+        "Keep durable knowledge in your repository's memory/ or knowledge/. End each such commit message with the line "
+        "`Tico-Run: this run`.",
         "Your memory is your repository, where your owner reads and edits it; keep none anywhere else. Save a working rule "
         "you are given or settle on at the top of memory/learnings.md, one short line each in that section; add each other "
         "learning at the top of the log below it (newest first), dated.",
@@ -711,9 +714,11 @@ def opening(background=False):
             "person."
         ]
     personal = [
-        f"You act as {OWNER}, with their rights, on what they ask in this chat. Reply to a bot's ❓ to them only when they "
-        "ask, in their words, in its chat (`tico task comment`). An OK that lets something go (send, spend, publish) is "
-        "their own click on its preview in Tico: link it, never answer it.",
+        f"You act as {OWNER}, with their rights, on what they ask in this chat. Answer a bot's question only "
+        "when the person asks you to. Use their words in a reply to the bot's comment "
+        '(`tico task comment <id> "<answer>" --reply-to <comment>`). '
+        "An OK that lets something go (send, spend, publish) is their own click on its preview in Tico: link it, never "
+        "answer it.",
     ]
     return "\n".join([*shared, *first, *personal, *last])
 

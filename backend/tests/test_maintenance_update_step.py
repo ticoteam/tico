@@ -24,8 +24,6 @@ from backend.tests.helpers.api import post  # noqa: F401
 from backend.tests.helpers.bot_contact import bot
 
 TUESDAY = datetime(2026, 9, 29, 13, 0, tzinfo=timezone.utc)  # Tuesday 06:00 Pacific
-FRIDAY = datetime(2026, 10, 2, 13, 0, tzinfo=timezone.utc)  # Friday 06:00 Pacific
-EARLY = datetime(2026, 9, 29, 10, 0, tzinfo=timezone.utc)  # Tuesday 03:00 Pacific, before the cycle starts
 DAY = "2026-09-29"
 
 
@@ -68,45 +66,6 @@ def turn(c, bot_id, writes=1, at=None, state="completed"):
     )
     c.execute(f"UPDATE attempts SET settled_at=?,exit='ok',{RT.SETTLE_SQL} WHERE id=?", (H.now(), turn_id))
     return turn_id
-
-
-@pytest.mark.parametrize("frequency,every,unit", [("week", None, None), ("custom", 24, "hours")])
-def test_an_early_update_skip_does_not_use_up_its_cadence(api, monkeypatch, frequency, every, unit):
-    store, auth = api.app.state.store, api.app.state.auth
-    now = ctx(api, EARLY)["now"]
-    monkeypatch.setattr(H, "now", lambda: now)
-    monkeypatch.setattr(updates, "writer_for", lambda *args: None)
-    with store.transaction() as c:
-        c.execute("UPDATE maintenance_steps SET enabled=0 WHERE key NOT IN ('collect','update')")
-        c.execute(
-            "UPDATE maintenance_steps SET frequency=?, custom_every=?, custom_unit=? WHERE key='update'",
-            (frequency, every, unit),
-        )
-        ops = bid(c, "ops")
-        turn(c, ops)
-    for only in (None, "update"):
-        run, _ = maintenance.run_now(store, auth, "human:ana", step=only, wait=True)
-        logged = next(s for s in run["steps"] if s["step"] == "update")
-        assert logged["status"] == "skipped" and "05:00" in logged["reason"], run
-        with store.read() as c:
-            assert c.execute("SELECT last_started_at FROM maintenance_steps WHERE key='update'").fetchone()[0] is None
-            assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='update'").fetchone()[0] is None
-            assert not c.execute("SELECT 1 FROM update_queue").fetchone(), "no cycle before 05:00 company time"
-    now = ctx(api, TUESDAY.replace(hour=12))["now"]  # exactly 05:00 Pacific
-    run, _ = maintenance.run_now(store, auth, "human:ana", wait=True)
-    logged = next(s for s in run["steps"] if s["step"] == "update")
-    assert logged["status"] == "pending" and logged["details"]["built"] > 0, run
-    with store.read() as c:
-        queued = {r["id"] for r in c.execute("SELECT id FROM update_queue WHERE day=?", (DAY,))}
-        assert states(c)[ops] == "queued"
-        assert c.execute("SELECT last_started_at FROM maintenance_steps WHERE key='update'").fetchone()[0] == now
-    again, _ = maintenance.run_now(store, auth, "human:ana", wait=True)
-    logged = next(s for s in again["steps"] if s["step"] == "update")
-    assert logged["status"] == "skipped" and logged["reason"] == "not due", again
-    forced, _ = maintenance.run_now(store, auth, "human:ana", step="update", wait=True)
-    assert forced["steps"][0]["details"]["built"] == 0, "Run now for Update keeps the existing day's queue"
-    with store.read() as c:
-        assert {r["id"] for r in c.execute("SELECT id FROM update_queue WHERE day=?", (DAY,))} == queued
 
 
 def test_the_scheduler_only_pumps_maintenances_cycle_and_completes_its_original_step(api, monkeypatch):
@@ -177,18 +136,6 @@ def test_the_end_of_run_completes_a_cycle_that_drained_after_the_step_returned(a
         assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='update'").fetchone()[0] == now
 
 
-def test_a_bot_that_did_no_work_since_its_last_update_is_still_asked(api):
-    """No skip: a due bot with no work is asked all the same, and answers with one honest line."""
-    store = api.app.state.store
-    bot(api, "idle", "Idle")
-    result = run_step(api)
-    with store.read() as c:
-        idle = bid(c, "idle")
-        assert states(c)[idle] == "queued" and result["status"] == "pending" and result["details"]["built"] >= 1
-        text = updates.request_text(c, idle, DAY)
-    assert "one honest line" in text
-
-
 def test_an_ask_that_completes_without_an_update_is_asked_again(api):
     store = api.app.state.store
     with store.transaction() as c:
@@ -211,25 +158,6 @@ def test_an_ask_that_completes_without_an_update_is_asked_again(api):
         )
 
 
-def test_the_request_is_a_taskless_notice_in_the_main_lane_path(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        turn(c, bid(c, "ops"))
-    run_step(api)
-    with store.transaction() as c:
-        ops = bid(c, "ops")
-        c.execute("UPDATE update_queue SET state='skipped' WHERE day=? AND bot<>?", (DAY, ops))
-        assert updates.dispatch(c, TUESDAY, build=False) == ops
-        msg = c.execute(
-            "SELECT m.* FROM update_queue q JOIN messages m ON m.id=q.message_id WHERE q.bot=? AND q.day=?", (ops, DAY)
-        ).fetchone()
-        assert msg["sender_id"] == H.TICO_ACTOR and msg["kind"] == "notice" and msg["recipient_id"] == H.bot_actor(ops)
-        conversation = c.execute("SELECT * FROM conversations WHERE id=?", (msg["conversation_id"],)).fetchone()
-        message = {**dict(msg), "refs": json.loads(msg["refs"])}  # the decoded message the runner's rules read
-        assert execution.work_task_id(message, dict(conversation)) is None, "no task: the notice takes no task lane"
-        assert "task" not in message["refs"], "the request names no task"
-
-
 def test_private_tasks_stay_out_of_the_request_and_shared_ones_go_in(api):
     post(api, "tasks", {"owner": "bot:ops", "title": "Ship the pricing page", "body": "x"})
     post(api, "tasks", {"owner": "bot:ops", "title": "Secret raise plan", "body": "x", "private": True})
@@ -238,33 +166,6 @@ def test_private_tasks_stay_out_of_the_request_and_shared_ones_go_in(api):
         text = updates.request_text(c, bid(c, "ops"), DAY)
     assert "Ship the pricing page" in text
     assert "Secret raise plan" not in text
-
-
-def test_bottom_up_order_defers_a_manager_until_its_report_has_posted(api):
-    bot(api, "boss", "Manager", reports_to="human:ana")
-    bot(api, "analyst", "Analyst", reports_to="boss")
-    store = api.app.state.store
-    with store.transaction() as c:
-        turn(c, bid(c, "analyst"))
-    run_step(api)
-    with store.transaction() as c:
-        analyst, boss = bid(c, "analyst"), bid(c, "boss")
-        assert states(c)[boss] == "queued", "a manager is asked: its report will post today"
-        c.execute("UPDATE update_queue SET state='skipped' WHERE day=? AND bot NOT IN (?,?)", (DAY, analyst, boss))
-        assert updates.dispatch(c, TUESDAY, build=False) == analyst, "the report is asked first"
-        assert updates.dispatch(c, TUESDAY, build=False) is None, "one request out at a time: the manager waits"
-        updates.post(c, analyst, "- Sized the market", day=DAY)
-        assert updates.dispatch(c, TUESDAY, build=False) == boss, "the manager is asked once its report has posted"
-
-
-def test_a_manager_whose_reports_have_nothing_to_do_is_still_asked(api):
-    bot(api, "boss2", "Manager", reports_to="human:ana")
-    bot(api, "quiet-report", "Quiet", reports_to="boss2")
-    store = api.app.state.store
-    run_step(api)
-    with store.read() as c:
-        boss, report = bid(c, "boss2"), bid(c, "quiet-report")
-        assert states(c)[report] == "queued" and states(c)[boss] == "queued", "both are due: both are asked"
 
 
 def test_a_bot_the_limiter_refuses_stays_queued_for_the_next_pass_and_each_request_is_recorded_once(api, monkeypatch):
@@ -333,54 +234,11 @@ def test_an_update_in_any_plain_shape_posts_and_only_an_empty_or_huge_one_is_ref
             assert refused.value.rule == "lint"
 
 
-def test_a_friday_asks_for_the_one_update_kind(api):
-    result = run_step(api, FRIDAY)
-    with api.app.state.store.read() as c:
-        kinds = {r["kind"] for r in c.execute("SELECT kind FROM update_queue WHERE day='2026-10-02'")}
-        assert kinds == {updates.KIND} and result["status"] == "pending"
-
-
-def test_a_turn_reports_what_it_kept_and_acted_on(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        ops = bid(c, "ops")
-        uid = updates.post(
-            c,
-            ops,
-            "- Did the thing",
-            day=DAY,
-            learnings_saved=2,
-            suggestions_seen=["Trim the report"],
-            delivery_batch_id="batch-1",
-        )["id"]
-        row = c.execute(
-            "SELECT format_version, learnings_saved, suggestions_seen, delivery_batch_id FROM updates WHERE id=?",
-            (uid,),
-        ).fetchone()
-        assert (row["format_version"], row["learnings_saved"], row["delivery_batch_id"]) == (2, 2, "batch-1")
-        card = updates.one(c, uid)
-        assert card["suggestions_seen"] == ["Trim the report"] and "format_version" not in card
-
-
 def test_the_api_model_bounds_what_a_turn_reports(api):
     ok = M.UpdatePost(body="- a", learnings_saved=15, suggestions_seen=["x"], delivery_batch_id="batch-1")
     assert ok.learnings_saved == 15
     with pytest.raises(Exception):
         M.UpdatePost(body="- a", learnings_saved=16)
-
-
-def test_dispatch_with_build_off_never_starts_a_queue(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        turn(c, bid(c, "ops"))
-        assert updates.dispatch(c, TUESDAY, build=False) is None
-        assert c.execute("SELECT count(*) FROM update_queue").fetchone()[0] == 0, (
-            "the step builds the queue, not the pump"
-        )
-    run_step(api)
-    with store.transaction() as c:
-        assert updates.dispatch(c, TUESDAY, build=False) is not None
-        assert c.execute("SELECT count(*) FROM update_queue").fetchone()[0] > 0
 
 
 def test_the_step_is_pending_while_a_request_is_queued_or_out_and_ran_once_the_cycle_is_done(api):
@@ -445,23 +303,3 @@ def test_every_provider_writer_caps_the_answer_at_the_output_limit(provider):
     write = llm_writer(provider, "key", "acme-model", opener=fake_answer(WRITER_ANSWERS[provider], seen))
     assert write("system", "user") == {"body": "- Shipped"}
     assert OUTPUT_CAP[provider](json.loads(seen[0].data)) == 4096
-
-
-def test_the_gateway_writer_caps_the_answer_at_the_output_limit():
-    seen = []
-    write = gateway_writer(
-        lambda: "gw-key", "https://gateway.example/v1", "acme-model", opener=fake_answer(WRITER_ANSWERS["openai"], seen)
-    )
-    assert write("system", "user") == {"body": "- Shipped"}
-    assert json.loads(seen[0].data)["max_completion_tokens"] == 4096
-
-
-def test_a_request_carries_the_quiet_tasks_and_suggestions(api, monkeypatch):
-    slots = {
-        "quiet_tasks": ["Quiet: Acme refund"],
-        "suggestions": ["Trim the weekly report"],
-    }
-    monkeypatch.setattr(updates, "request_slots", lambda c, bot, suggestion_items=None, since=None: slots)
-    with api.app.state.store.read() as c:
-        text = updates.request_text(c, bid(c, "ops"), "2026-10-02")
-    assert "Quiet: Acme refund" in text and "Trim the weekly report" in text

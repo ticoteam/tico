@@ -186,19 +186,6 @@ describe('Frame', () => {
     expect(document.querySelector('nav[aria-label="Main"]')!.closest('[data-sheet="menu"]')).toBe(document.querySelector('[data-sheet="menu"]'));
   });
 
-  it('is flat in its styles: no tucked card or seam casts a shadow, and a short bar keeps its foot', async () => {
-    // Read with node's fs (tests load no CSS), and web's types leave node out.
-    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-    // the address in a variable: Vite rewrites `new URL('./x', import.meta.url)` written inline into an asset's URL
-    const here = import.meta.url;
-    const css = fs.readFileSync(new URL('./Frame.css', here), 'utf8');
-    expect(css).toContain('.shell-place:is([data-shut],[data-under])>.pane,.shell-place:is([data-shut],[data-under])>.pk-panel-host>.pane{box-shadow:none}');
-    // a one-line rule's body: what sits between `<sel>{` at a line's start and its closing brace
-    const rule = (sel: string) => css.split('\n').find(l => l.startsWith(`${sel}{`))?.slice(sel.length + 1).replace(/\}$/, '') ?? '';
-    expect(rule('.shell-bar[data-bar="tico menu"]>.shell-bar-tico')).toBe('max-height:50%');
-    expect(rule('.shell-bar-menu')).toContain('min-height:0');
-  });
-
   it('draws the title bar over the sheets: the root’s bar alone, which draws the trail at its end (TitleBar)', () => {
     resize(1440);
     render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);

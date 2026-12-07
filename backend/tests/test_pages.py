@@ -1,5 +1,10 @@
 """Pages, Library › Files, file search and hard delete (docs/pages.md, docs/files.md). Visibility first: a page or
-file the reader may not read leaves no title, count or text anywhere."""
+file the reader may not read leaves no title, count or text anywhere.
+
+Also here: the page kit (a published version keeps the kit it was published with), page history (the pages a person
+opened, theirs alone, and `tico_page_history` reading them as the person), the Goals card (the Goals page's owner bot
+proposes goals as one card in the person's chat; nothing is made until the person confirms, and only the rows they
+kept, as them), and publishing and document-link edits that keep page versions and reconcile task approvals."""
 
 import base64
 import hashlib
@@ -9,13 +14,24 @@ import pytest
 import time_machine
 from datetime import datetime, timedelta, timezone
 
-from backend import blobs as B, file_library, pages as P
+from backend import blobs as B, file_library, page_history, pages as P
+from backend import task_engine as E
+from backend import task_pages
+from backend import task_requirements as R
+from backend import visuals as V
 from backend.store import H, encode
-from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401  (fixtures)
+from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner, setup_attempt  # noqa: F401  (fixtures)
+from backend.tests.helpers.assistant import assistant_turn
+from backend.tests.helpers.chat_goals import setup
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.groups import send
 from backend.tests.helpers.files import publish, turn
+from backend.tests.helpers.mcp import call
+from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.page_requirement import _say
 from backend.tests.helpers.pages import HTML, page, read
+from backend.tests.helpers.visuals import VISUALS
 
 
 def test_a_published_page_is_stored_as_written_and_reads_with_its_status_fields_only_for_whoever_may_see_it(api):
@@ -532,3 +548,545 @@ def test_a_private_task_run_cannot_duplicate_a_bot_wide_page(api):
     assert read(api, fid, attempt["token"]).status_code == 200
     denied = api.post(f"/api/v2/pages/{fid}/duplicate", json={}, headers=headers(attempt["token"]))
     assert denied.status_code == 403 and "Private task files stay on their task" in denied.text
+
+
+def test_publishing_keeps_the_card_view_selectors_and_still_drops_scripts_and_handlers():
+    """The page's own card CSS survives publishing (docs/pages.md "Widget view"); scripts and handlers never do."""
+    html = (
+        b"<!doctype html><html><head><style>.full-only{display:block}"
+        b'[data-tico-view=card] .full-only{display:none}[data-tico-view="card"] .card-only{display:block}'
+        b'[data-tico-size="small"] h2{font-size:14px}</style><script>alert(1)</script></head>'
+        b'<body><h2 class="full-only" onclick="x()">Report</h2></body></html>'
+    )
+    cleaned, unembedded = V.clean(html, "page", base=False)
+    assert b"[data-tico-view=card] .full-only{display:none}" in cleaned
+    assert b'[data-tico-view="card"] .card-only{display:block}' in cleaned
+    assert b'[data-tico-size="small"] h2{font-size:14px}' in cleaned
+    assert b"<script" not in cleaned and b"alert" not in cleaned and b"onclick" not in cleaned
+    assert unembedded == []
+
+
+KIT_PAGE = '<tico-stat label="Signups" value="1,204" trend="+12%"></tico-stat><p>plan</p>'
+PLAIN = "<p>no kit here</p><tico-stat-other>a page's own tag</tico-stat-other>"
+
+
+@pytest.fixture
+def kit_origin(api, monkeypatch):
+    """Pages served from the visuals origin, where the kit runs."""
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+
+
+def served(api, fid, version):
+    token = V.mint(V.key_for(api.app, api.app.state.store.settings), "human:ben", fid, version)
+    r = api.get(VISUALS + "/visuals/" + token)
+    assert r.status_code == 200, r.text
+    return r.content
+
+
+def reporter(data):
+    return data.encode() + b"<script>" + V.REPORTER.encode() + b"</script>"
+
+
+def test_a_page_with_a_kit_tag_runs_the_kit_it_was_published_with_and_others_are_served_as_written(
+    api, kit_origin, monkeypatch
+):
+    _, attempt = turn(api)
+    made = publish(api, attempt, name="signups.html", text=KIT_PAGE)
+    assert made.status_code == 200, made.text
+    fid = made.json()["file"]["id"]
+    plain = publish(api, attempt, name="plain.html", text=PLAIN).json()["file"]["id"]
+    with api.app.state.store.read() as c:
+        kits = dict(c.execute("SELECT file_id, page_kit FROM bot_file_versions WHERE file_id IN (?,?)", (fid, plain)))
+    assert kits == {fid: V.KIT, plain: V.KIT}
+    assert served(api, fid, 1) == reporter(KIT_PAGE) + b"<script>" + V.KITS[1] + b"</script>"
+    assert served(api, plain, 1) == reporter(PLAIN), "no kit tag: the page as before"
+    info = api.get(f"/api/v2/files/{fid}/info", headers=headers("ben-test")).json()["file"]
+    assert api.get(info["visual_src"]).content.endswith(V.KITS[1] + b"</script>")
+
+    # A new kit is released: the version already published keeps kit 1, the next one is pinned to kit 2.
+    monkeypatch.setattr(V, "KIT", 2)
+    monkeypatch.setattr(V, "KITS", {**V.KITS, 2: b"/* kit 2 */"})
+    again = publish(api, attempt, name="signups.html", text=KIT_PAGE + "<p>week 2</p>")
+    assert again.status_code == 200, again.text
+    assert again.json()["file"]["id"] == fid
+    assert served(api, fid, 1).endswith(b"<script>" + V.KITS[1] + b"</script>")
+    assert served(api, fid, 2) == reporter(KIT_PAGE + "<p>week 2</p>") + b"<script>/* kit 2 */</script>"
+
+
+def test_a_page_from_before_kits_is_served_without_one_even_with_a_kit_tag(api, kit_origin):
+    _, attempt = turn(api)
+    fid = publish(api, attempt, name="old.html", text=KIT_PAGE).json()["file"]["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_file_versions SET page_kit=NULL WHERE file_id=?", (fid,))
+    assert served(api, fid, 1) == reporter(KIT_PAGE)
+
+
+def answer(api, method, token="ana-test", **kwargs):
+    return getattr(api, method)("/api/v2/page-history", headers=headers(token), **kwargs)
+
+
+def ok(api, method, token="ana-test", **kwargs):
+    r = answer(api, method, token, **kwargs)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def opened(api, page, token="ana-test", **fields):
+    return ok(api, "post", token, json={"page": page, **fields})["visit"]
+
+
+def test_a_visit_reads_back_newest_first_as_the_contract_says(api):
+    board = opened(api, "/tasks/engineering", title="Tasks,  Engineering\n")
+    task = opened(api, "/tasks/engineering/412", title="Fix checkout", subject_type="task", subject_id="412")
+    by_tico = opened(api, "/settings/agents", title="Settings, Agents", via="assistant")
+    assert board["title"] == "Tasks, Engineering"  # one line
+    assert (task["subject_type"], task["subject_id"], task["via"]) == ("task", "412", "")
+    assert by_tico["via"] == "assistant"
+
+    listed = ok(api, "get")
+    assert listed == {"visits": [by_tico, task, board], "next": None}
+
+    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    for method, result in (("get", listed), ("post", {"visit": task}), ("delete", {"cleared": 3})):
+        schema = document["paths"]["/api/v2/page-history"][method]["responses"]["200"]["content"]["application/json"]
+        assert conforms(result, schema["schema"], document) is None, method
+
+    assert ok(api, "delete") == {"cleared": 3}
+    assert ok(api, "get")["visits"] == []
+
+
+def test_pages_follow_before_and_page_keeps_one_area(api):
+    pages = ["/tasks", "/tasks/engineering", "/tasksheet", "/company", "/tasks/engineering/412"]
+    made = [opened(api, page) for page in pages]
+
+    first = ok(api, "get", params={"limit": 2})
+    second = ok(api, "get", params={"limit": 2, "before": first["next"]})
+    third = ok(api, "get", params={"limit": 2, "before": second["next"]})
+    seen = [v["id"] for v in first["visits"] + second["visits"] + third["visits"]]
+    assert seen == [v["id"] for v in reversed(made)]  # every visit once, newest first
+    assert third["next"] is None
+
+    under = ok(api, "get", params={"page": "/tasks"})["visits"]
+    assert [v["page"] for v in under] == ["/tasks/engineering/412", "/tasks/engineering", "/tasks"]
+
+    assert answer(api, "get", params={"before": "not-a-cursor"}).status_code == 422
+    assert answer(api, "post", json={"page": "tasks"}).status_code == 422  # a path starts with /
+    assert answer(api, "post", json={"page": "/tasks", "subject_type": "task"}).status_code == 422
+
+
+def test_a_visit_past_thirty_days_never_lists_and_goes_at_the_next_visit(api):
+    old = opened(api, "/company")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE page_visits SET created_at=? WHERE id=?",
+            (H.shift(H.now(), days=-page_history.KEEP_DAYS - 1), old["id"]),
+        )
+    assert ok(api, "get")["visits"] == []
+    opened(api, "/tasks")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM page_visits WHERE id=?", (old["id"],)).fetchone()[0] == 0
+
+
+def test_a_history_is_its_persons_alone_and_a_bot_is_refused(api):
+    opened(api, "/finance", title="Finance")
+    # Another person, the owner included, reads only their own; clearing theirs leaves ana's.
+    assert ok(api, "get", "cara-test")["visits"] == []
+    assert ok(api, "delete", "cara-test") == {"cleared": 0}
+    opened(api, "/company", "ben-test")
+    assert [v["page"] for v in ok(api, "get", "ben-test")["visits"]] == ["/company"]
+    assert [v["page"] for v in ok(api, "get")["visits"]] == ["/finance"]
+
+    _, _, attempt = setup_attempt(api)  # a bot's own run
+    for method in ("get", "post", "delete"):
+        r = answer(api, method, attempt["token"], **({"json": {"page": "/finance"}} if method == "post" else {}))
+        assert r.status_code == 403 and r.json()["error"]["code"] == "identity", (method, r.text)
+    error, _ = call(api, "tico_page_history", {}, token=attempt["token"])
+    assert error
+
+
+def test_tico_reads_the_persons_history_through_its_tool(api):
+    opened(api, "/tasks/engineering", title="Tasks, Engineering")
+    opened(api, "/tasks/engineering/412", title="Fix checkout", subject_type="task", subject_id="412")
+    opened(api, "/company", title="Company")
+    opened(api, "/company", "cara-test", title="Company")
+    _, attempt = assistant_turn(api, "ana-test")
+
+    error, shown = call(api, "tico_page_history", {"page": "/tasks", "limit": 1}, token=attempt["token"])
+    assert not error, shown
+    [last] = shown["visits"]
+    assert (last["page"], last["title"], last["subject_id"]) == ("/tasks/engineering/412", "Fix checkout", "412")
+    error, older = call(api, "tico_page_history", {"page": "/tasks", "before": shown["next"]}, token=attempt["token"])
+    assert not error and [v["title"] for v in older["visits"]] == ["Tasks, Engineering"]
+    assert older["next"] is None
+
+
+FROM_GOALS = {'page': 'goals', 'label': 'Goals'}
+ROWS = [
+    {'title': '120 paying teams by March'},
+    {'title': 'Churn under 3% a month'},
+    {'title': 'Ship the Mac app to 50 teams'},
+    {'title': 'NPS above 40'},
+]
+
+
+def goals_owned_by_ops(api):
+    machine, _ = setup(api)
+    put(api, 'page-owners/goals', {'bot': 'ops'})
+    return machine
+
+
+def said_from(api, page, person='cara-test', text='Add these goals'):
+    """The person's message to ops from `page`, and the turn it starts (its token is the bot's for that turn)."""
+    dm = post(api, 'threads/dm', {'members': ['bot:ops']}, person)
+    return dm, post(
+        api, f"threads/{dm['id']}/messages", {'text': text, 'refs': {'from_page': FROM_GOALS | {'page': page}}}, person
+    )
+
+
+def goal_titles(api):
+    with api.app.state.store.read() as c:
+        return sorted(r['title'] for r in c.execute('SELECT title FROM goals'))
+
+
+def test_a_pasted_list_becomes_one_card_and_only_the_kept_rows_are_made_as_the_person(api):
+    # AC-7: four rows, "Add 4 goals"; no goal yet. Drop one and confirm: three goals, Cara's, recorded via page_chat.
+    machine = goals_owned_by_ops(api)
+    dm, _ = said_from(api, 'goals')
+    turn = claim(api, machine)
+    card = post(api, 'page-chat/cards', {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS}, turn['token'])
+    action = card['action']
+    assert action['status'] == 'pending' and action['proposer'] == 'page:goals'
+    assert [d['field'] for d in action['diff']] == [r['title'] for r in ROWS]
+    assert {d['new'] for d in action['diff']} == {'Cara'}  # each row's owner, by name: the person by default
+    assert goal_titles(api) == []
+    with api.app.state.store.read() as c:
+        msg = H.message(c, card['message_id'])
+    assert (msg['sender_id'], msg['recipient_id'], msg['conversation_id']) == ('bot:ops', 'human:cara', dm['id'])
+    # The bot cannot confirm its own card, and nobody else can see Cara's.
+    post(api, f"assistant/actions/{action['id']}/confirm", {}, turn['token'], expected=403)
+    post(api, f"assistant/actions/{action['id']}/confirm", {}, 'ben-test', expected=404)
+    done = post(api, f"assistant/actions/{action['id']}/confirm", {'drop': [2]}, 'cara-test')['action']
+    assert done['status'] == 'done', done
+    assert goal_titles(api) == sorted(r['title'] for i, r in enumerate(ROWS) if i != 2)
+    with api.app.state.store.read() as c:
+        owners = {r['owner_id'] for r in c.execute('SELECT owner_id FROM goals')}
+        made = [
+            (r['actor'], json.loads(r['detail'] or '{}').get('via'))
+            for r in c.execute("SELECT actor, detail FROM events WHERE action='goal.create'")
+        ]
+    assert owners == {'human:cara'}
+    assert made == [('human:cara', 'page_chat')] * 3
+    # What ran is what was kept: the stored card lists three steps and three lines, so the dropped one can never run
+    # later and a reloaded card never shows it as made.
+    assert len(done['body']['actions']) == 3
+    stored = get(api, f"assistant/actions/{action['id']}", 'cara-test')['action']
+    assert [d['field'] for d in stored['diff']] == [r['title'] for i, r in enumerate(ROWS) if i != 2]
+    assert len(stored['body']['actions']) == 3
+    # Its words name the three that ran, with no drop hint left: the chat and the record never say four.
+    assert (stored['summary'], stored['description']) == ('Add 3 goals', '3 goals, owned by you.')
+    with api.app.state.store.read() as c:
+        said = [
+            json.loads(r['detail'])['summary']
+            for r in c.execute("SELECT detail FROM events WHERE action='assistant.action.confirmed'")
+        ]
+    assert said == ['Add 3 goals']
+
+
+def test_a_card_with_every_row_dropped_or_a_drop_out_of_range_makes_nothing(api):
+    machine = goals_owned_by_ops(api)
+    said_from(api, 'goals')
+    turn = claim(api, machine)
+    card = post(api, 'page-chat/cards', {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS[:2]}, turn['token'])
+    aid = card['action']['id']
+    post(api, f"assistant/actions/{aid}/confirm", {'drop': [0, 1]}, 'cara-test', expected=422)
+    post(api, f"assistant/actions/{aid}/confirm", {'drop': [5]}, 'cara-test', expected=422)
+    assert goal_titles(api) == []
+    done = post(api, f"assistant/actions/{aid}/confirm", {}, 'cara-test')['action']
+    assert (done['status'], done['summary'], done['description']) == ('done', 'Add 2 goals', '2 goals, owned by you.')
+    assert goal_titles(api) == sorted(r['title'] for r in ROWS[:2])
+
+
+def test_only_the_goals_owner_for_a_person_who_just_wrote_from_goals_gets_a_card(api):
+    # AC-8: not the page's owner, or no message from Goals in the last 30 minutes: 403 and no card.
+    machine = goals_owned_by_ops(api)
+    said_from(api, 'listening')  # from another page: not a Goals request
+    turn = claim(api, machine)
+    body = {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS}
+    post(api, 'page-chat/cards', body, turn['token'], expected=403)
+    post(api, 'page-chat/cards', {**body, 'for_person': 'human:ben'}, turn['token'], expected=403)
+    _, sent = said_from(api, 'goals')
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE messages SET created_at=? WHERE id=?', (H.shift(H.now(), minutes=-31), sent['id']))
+    post(api, 'page-chat/cards', body, turn['token'], expected=403)
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE messages SET created_at=? WHERE id=?', (H.now(), sent['id']))
+    # Goals moves to another owner: ops' card is refused at once.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+        )
+    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
+    post(api, 'page-chat/cards', body, turn['token'], expected=403)
+    # A person cannot make a card for themselves, and only Goals takes cards.
+    post(api, 'page-chat/cards', body, 'cara-test', expected=403)
+    put(api, 'page-owners/goals', {'bot': 'ops'})
+    post(api, 'page-chat/cards', {**body, 'page': 'listening'}, turn['token'], expected=422)
+    with api.app.state.store.read() as c:
+        assert c.execute('SELECT count(*) FROM assistant_actions').fetchone()[0] == 0
+    assert post(api, 'page-chat/cards', body, turn['token'])['action']['status'] == 'pending'
+
+
+def test_a_card_takes_one_to_fifty_rows_each_with_a_title(api):
+    machine = goals_owned_by_ops(api)
+    said_from(api, 'goals')
+    turn = claim(api, machine)
+    for rows in ([], [{'title': f'Goal {n}'} for n in range(51)], [{'title': ''}], [{'title': 'x', 'colour': 'red'}]):
+        post(
+            api,
+            'page-chat/cards',
+            {'page': 'goals', 'for_person': 'human:cara', 'rows': rows},
+            turn['token'],
+            expected=422,
+        )
+    assert goal_titles(api) == []
+
+
+def test_a_bot_that_does_not_own_goals_gets_no_card_even_while_the_person_writes_to_the_owner(api):
+    # AC-8, the owner half alone: Cara's Goals message to the owner is fresh; ops, no longer the owner, is refused.
+    machine = goals_owned_by_ops(api)
+    said_from(api, 'goals')
+    turn = claim(api, machine)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+        )
+    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
+    dm = post(api, 'threads/dm', {'members': ['bot:strategy-owner']}, 'cara-test')
+    post(
+        api, f"threads/{dm['id']}/messages", {'text': 'Add these goals', 'refs': {'from_page': FROM_GOALS}}, 'cara-test'
+    )
+    post(
+        api, 'page-chat/cards', {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS}, turn['token'], expected=403
+    )
+    with api.app.state.store.read() as c:
+        assert c.execute('SELECT count(*) FROM assistant_actions').fetchone()[0] == 0
+
+
+def test_a_card_goes_only_into_the_persons_own_chat_with_the_bot(api):
+    # A Goals message in a chat someone else is in is not the person's own chat with the owner: no card there.
+    machine = goals_owned_by_ops(api)
+    dm, _ = said_from(api, 'goals')
+    turn = claim(api, machine)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO thread_members(id, thread_id, actor, added_by, created_at, updated_at) "
+            "VALUES(?, ?, 'human:ben', 'human:cara', ?, ?)",
+            (H.new_id(), dm['id'], H.now(), H.now()),
+        )
+    post(
+        api, 'page-chat/cards', {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS}, turn['token'], expected=403
+    )
+    with api.app.state.store.read() as c:
+        assert c.execute('SELECT count(*) FROM assistant_actions').fetchone()[0] == 0
+
+
+def test_a_stored_page_card_with_another_route_runs_nothing(api):
+    # A Goals card holds only POST /api/v2/goals steps: one stored with any other route, though a valid task, fails at
+    # Confirm and nothing runs. steps_of is the only guard here: auth's check lets through any step stored on the card.
+    machine = goals_owned_by_ops(api)
+    said_from(api, 'goals')
+    turn = claim(api, machine)
+    card = post(api, 'page-chat/cards', {'page': 'goals', 'for_person': 'human:cara', 'rows': ROWS[:1]}, turn['token'])
+    other = {
+        'actions': [
+            {
+                'method': 'POST',
+                'path': '/api/v2/tasks',
+                'body': {'title': 'Not a goal', 'body': 'A valid task', 'owner': 'human:cara'},
+            }
+        ]
+    }
+    with api.app.state.store.transaction() as c:
+        tasks = c.execute('SELECT count(*) FROM tasks').fetchone()[0]
+        c.execute('UPDATE assistant_actions SET body=? WHERE id=?', (json.dumps(other), card['action']['id']))
+    done = post(api, f"assistant/actions/{card['action']['id']}/confirm", {}, 'cara-test')['action']
+    assert done['status'] == 'failed', done
+    with api.app.state.store.read() as c:
+        assert c.execute('SELECT count(*) FROM tasks').fetchone()[0] == tasks
+    assert goal_titles(api) == []
+
+
+def publish_page(api, token="ana-test", text="<p>Report</p>", **fields):
+    return api.post("/api/v2/pages", json={"name": "report.html", "text": text, **fields}, headers=headers(token))
+
+
+def page_of(response):
+    assert response.status_code == 200, response.text
+    return response.json()["page"]
+
+
+def report_task(api, title="Report"):
+    return post(api, "tasks", {"owner": "ops", "title": title, "body": "Check the report"})["id"]
+
+
+def link_spec(api, fid, tid):
+    return post(api, f"pages/{fid}/links", {"target": "task:" + tid, "role": "Spec"})
+
+
+def spec_task(c, title):
+    return X.new_task(c, X.ANA, title, "page-write", assignee="bot:ops")["id"]
+
+
+def approval_task(api):
+    with api.app.state.store.transaction() as c:
+        X.pipeline(
+            c,
+            "page-write",
+            "Page write",
+            (
+                {
+                    "name": "Spec",
+                    "owner": "bot:ops",
+                    "requirements": [
+                        {"kind": "page", "line": "Spec", "settings": {"document": "Spec"}, "who_oks": "people_only"}
+                    ],
+                },
+                {"name": "Build", "owner": "bot:ops"},
+            ),
+        )
+        return spec_task(c, "Review the primary Spec")
+
+
+def submission(c, tid):
+    row = E.task(c, tid)
+    (requirement,) = R.for_visit(c, row["visit"])
+    return task_pages.current_pages(c, row["visit"]["id"], requirement["id"])
+
+
+def versions(api, tid):
+    with api.app.state.store.read() as c:
+        return {p["file_id"]: p["version"] for p in submission(c, tid)}
+
+
+def test_by_id_publish_uses_normal_turn_provenance(api):
+    ops = bot(api, "ops")
+    _, own = turn(api)
+    _, foreign = turn(api, bot="finance")
+    fid = page_of(publish_page(api, ops, task=report_task(api)))["file_id"]
+
+    refused = publish_page(api, ops, "<p>Other bot's turn</p>", page=fid, attempt=foreign["id"])
+    assert refused.status_code == 403, refused.text
+    revised = page_of(publish_page(api, own["token"], "<p>Own turn</p>", page=fid, attempt=foreign["id"]))
+    assert revised["version"] == 2
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute("SELECT attempt_id FROM bot_file_versions WHERE file_id=? AND version=2", (fid,)).fetchone()[0]
+            == own["id"]
+        )
+
+
+def test_new_document_role_gets_its_own_series_even_with_the_same_filename(api):
+    ops, tid = bot(api, "ops"), report_task(api)
+    spec = page_of(publish_page(api, ops, "<p>Design</p>", task=tid, **{"as": "Spec"}))
+    report = page_of(publish_page(api, ops, "<p>QA result</p>", task=tid, **{"as": "QA report"}))
+    assert spec["file_id"] != report["file_id"] and report["version"] == 1
+    shown = get(api, f"pages/{spec['file_id']}")["page"]
+    assert shown["version"] == 1
+    assert {link["role"] for link in shown["links"] if link["target"] == "task:" + tid} == {"Spec"}
+
+
+def test_filename_publish_checks_the_existing_pages_write_permission(api):
+    fid = page_of(publish_page(api, "cara-test", scope="bot"))["file_id"]
+    post(api, f"pages/{fid}/links", {"target": "human:ana", "role": "writer"})
+    unlinked = api.delete(
+        f"/api/v2/pages/{fid}/links", params={"target": "human:cara", "role": "writer"}, headers=headers()
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    shown = get(api, f"pages/{fid}", "cara-test")["page"]
+    assert not shown["may_write"]
+    refused = publish_page(api, "cara-test", "<p>Later version</p>", scope="bot")
+    assert refused.status_code == 403, refused.text
+
+
+def test_legacy_spec_checks_task_comment_permission_before_writing(api):
+    finance, tid = bot(api, "finance"), report_task(api)
+    assert get(api, f"tasks/{tid}", finance)["task"]["id"] == tid
+    fid = page_of(publish_page(api, finance, scope="bot"))["file_id"]
+    for role in ({"as": "Spec"}, {"spec": True}):
+        refused = publish_page(api, finance, "<p>Proposed Spec</p>", page=fid, task=tid, **role)
+        assert refused.status_code == 403, refused.text
+    assert get(api, f"pages/{fid}", finance)["page"]["version"] == 1
+
+
+def test_plain_attachment_keeps_the_tasks_document_in_its_own_series(api):
+    tid = report_task(api)
+    fid = page_of(publish_page(api, task=tid, **{"as": "Spec"}))["file_id"]
+    uploaded = post(api, f"tasks/{tid}/files", {"name": "report.html", "text": "<p>Ordinary attachment</p>"})
+    assert uploaded["file_id"] != fid and uploaded["version"] == 1
+    assert get(api, f"pages/{fid}")["page"]["version"] == 1
+
+
+def test_plain_attachment_can_continue_a_page_used_as_another_tasks_document(api):
+    tid = report_task(api)
+    fid = page_of(publish_page(api, task=tid, **{"as": "Spec"}))["file_id"]
+    link_spec(api, fid, report_task(api, "Shared report"))
+    removed = api.delete(
+        f"/api/v2/pages/{fid}/links", params={"target": "task:" + tid, "role": "Spec"}, headers=headers()
+    )
+    assert removed.status_code == 200, removed.text
+    uploaded = post(api, f"tasks/{tid}/files", {"name": "report.html", "text": "<p>Ordinary attachment</p>"})
+    assert uploaded["file_id"] == fid and uploaded["version"] == 2
+    assert get(api, f"pages/{fid}")["page"]["version"] == 2
+
+
+def test_document_link_and_archive_changes_reconcile_the_open_approval(api):
+    tid = approval_task(api)
+    first = page_of(publish_page(api, task=tid, **{"as": "Spec"}))["file_id"]
+    with api.app.state.store.transaction() as c:
+        (submitted,) = submission(c, tid)
+        _say(c, submitted, "met")
+    second_text = "<p>Another Spec</p>"
+    second = page_of(publish_page(api, text=second_text, name="second.html"))["file_id"]
+    link_spec(api, second, tid)
+    assert versions(api, tid) == {first: 1, second: 1}
+    with api.app.state.store.read() as c:
+        (standing,) = R.standings(c, E.task(c, tid))
+        assert standing.on == R.JEV
+
+    archived = api.patch(f"/api/v2/pages/{second}", json={"archived": True}, headers=headers())
+    assert page_of(archived)["archived"]
+    assert versions(api, tid) == {first: 1}
+    # Publishing unchanged HTML stays archived and leaves the remaining submission in place.
+    assert page_of(publish_page(api, text=second_text, page=second))["archived"]
+    assert versions(api, tid) == {first: 1}
+    with api.app.state.store.read() as c:
+        (standing,) = R.standings(c, E.task(c, tid))
+        assert standing.state == R.WAITING and standing.on != R.JEV
+
+    restored = api.patch(f"/api/v2/pages/{second}", json={"archived": False}, headers=headers())
+    assert not page_of(restored)["archived"]
+    assert versions(api, tid) == {first: 1, second: 1}
+    unlinked = api.delete(
+        f"/api/v2/pages/{second}/links", params={"target": "task:" + tid, "role": "Spec"}, headers=headers()
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    assert versions(api, tid) == {first: 1}
+
+    assert page_of(publish_page(api, text="<p>Revised separately</p>", page=second))["version"] == 2
+    link_spec(api, second, tid)
+    assert versions(api, tid) == {first: 1, second: 2}
+
+
+def test_legacy_document_upload_resubmits_shared_page_for_both_tasks(api):
+    first = approval_task(api)
+    with api.app.state.store.transaction() as c:
+        second = spec_task(c, "Review the shared Spec")
+    fid = page_of(publish_page(api, task=first, **{"as": "Spec"}))["file_id"]
+    link_spec(api, fid, second)
+    # Give both approvals an explicit submission so the test isolates updating the shared version.
+    assert page_of(publish_page(api, text="<p>Shared Spec</p>", page=fid))["version"] == 2
+    assert versions(api, first) == versions(api, second) == {fid: 2}
+
+    revised = post(api, f"tasks/{first}/files", {"document": "Spec", "text": "<p>Revised Spec</p>"})
+    assert revised["file_id"] == fid and revised["submitted"]["version"] == 3
+    assert versions(api, first) == versions(api, second) == {fid: 3}

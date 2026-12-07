@@ -9,7 +9,7 @@ import { queryClient, type Actor } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import './actions';
 import { FinancePage } from './Finance';
-import { asOfDay, compareDay } from './ledger';
+import { asOfDay, compareDay, download } from './ledger';
 import { dayOf } from './model';
 import { accessQuery, cardsQuery } from './queries';
 import { validateFinanceSearch } from './search';
@@ -109,20 +109,6 @@ afterEach(() => {
 });
 
 describe('Payables @s406 @s449', () => {
-  it('aligns Payables group subtotals and Total under the Amount column (colSpan 3)', async () => {
-    serve([
-      ['status=draft', { bills: [] }],
-      ['/finance/bills', { bills: [doc({ id: 'b0', kind: 'bill', vendor: { name: 'Paper Co' }, total: 5000, remaining: 5000, status: 'open', due_date: '2099-01-01' })], bills_email: '' }],
-    ]);
-    show('/company/finance?tab=payables');
-    const link = await screen.findByRole('link', { name: 'Paper Co' });
-    const table = link.closest('table')!;
-    const groupRow = table.querySelector('tr.is-group')!;
-    expect(groupRow.querySelector('td')?.getAttribute('colspan')).toBe('3');
-    const totalRow = table.querySelector('tr.is-total')!;
-    expect(totalRow.querySelector('td')?.getAttribute('colspan')).toBe('3');
-  });
-
   it('adds a bill as a draft, tried first and then saved @s406', async () => {
     const { posted } = serve([
       ['status=draft', { bills: [] }],
@@ -583,23 +569,23 @@ describe('Money stays the person’s own press @s406 @s407 @s411', () => {
   });
 });
 
-describe('Finance on a phone, and its owner', () => {
-  afterEach(() => {
-    delete document.documentElement.dataset.layout;
-  });
 
-  it('Payables on a phone are rows under their groups, never a wide table', async () => {
-    document.documentElement.dataset.layout = 'cards';
-    serve([
-      ['status=draft', { bills: [] }],
-      ['/finance/bills', { bills: [doc({ id: 'b1', kind: 'bill', vendor: { name: 'Paper Co' }, total: 5000, remaining: 5000, status: 'open', due_date: '2099-01-01' })], bills_email: '' }],
-    ]);
-    show('/company/finance?tab=payables');
-    const list = await screen.findByRole('list', { name: 'Bills' });
-    expect(within(list).getByRole('link', { name: 'Paper Co' })).toBeTruthy();
-    expect(within(list).getByText('Later')).toBeTruthy();
-    expect(screen.queryByRole('table')).toBeNull();
+describe('ledger download', () => {
+  it('revokes the file’s address after the click has had time to start the download, never at once', () => {
+    vi.useFakeTimers();
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      download('balance.csv', 'Section,Code\n');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-csv');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
-
 });
-

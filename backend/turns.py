@@ -505,7 +505,7 @@ def annotate(c, auth, who, messages):
     H.prime_tasks(c, refs)
     for tid in refs:
         task = H.task(c, tid)
-        if task and readable(lambda: auth.task_row(c, who, task)):
+        if task and readable(lambda task=task: auth.task_row(c, who, task)):
             titles[tid] = {"title": task["title"], "owner_id": task["owner_id"], "status": task["status"]}
     for m in messages:
         known = {v: titles[v] for v in task_refs(m) if v in titles}
@@ -552,7 +552,7 @@ def annotate(c, auth, who, messages):
         (*actors, lo, hi),
     ):
         aid = owner_of(row["requester_id"], row["created_at"])
-        if aid and readable(lambda: auth.task_row(c, who, dict(row))):
+        if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
                 {
                     "kind": "task",
@@ -568,7 +568,7 @@ def annotate(c, auth, who, messages):
         (*actors, lo, hi),
     ):
         aid = owner_of(row["added_by"], row["created_at"])
-        if aid and readable(lambda: auth.task(c, who, row["tid"])):
+        if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
     for row in c.execute(
@@ -580,7 +580,7 @@ def annotate(c, auth, who, messages):
         aid = owner_of(row["sender_id"], row["created_at"])
         if not aid or row["conversation_id"] == rooms_of[aid] or row["recipient_id"] == row["sender_id"]:
             continue
-        if readable(lambda: auth.conversation(c, who, row["conversation_id"])) and privacy.message_readable(
+        if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"])) and privacy.message_readable(
             c, privacy.actor(who), row
         ):
             did[aid].append(

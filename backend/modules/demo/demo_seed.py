@@ -619,7 +619,7 @@ class Builder:
                     last = self.call("POST", f"chat/{bot}", {"text": text}, token=TOKENS[sender])["message"]
                 else:
                     last = self.write(
-                        lambda c: hubdb.say(
+                        lambda c, sender=sender, last=last, text=text: hubdb.say(
                             c,
                             sender,
                             last["sender_id"],
@@ -980,7 +980,7 @@ class Builder:
             data = text.encode()
             digest = blobs.put(data, mime)
 
-            def work(c):
+            def work(c, bot=bot, path=path, mime=mime, data=data, digest=digest):
                 item = register(c, Identity("bot:" + bot, "bot"), digest, len(data), path.rsplit("/", 1)[-1], mime)
                 files.add_version(
                     c,

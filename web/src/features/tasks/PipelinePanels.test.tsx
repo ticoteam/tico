@@ -6,7 +6,7 @@ import { ActionsRoot } from '@/actions';
 import { directoryQuery, meQuery, queryClient } from '@/data';
 import { Route as EditRoute } from '@/routes/tasks.$pipeline.edit';
 import './actions';
-import { pipelinesQuery, pipelineSettingsQuery, type Pipeline, type PipelineSettingsRecord } from './queries';
+import { pipelinesQuery, pipelineSettingsQuery, pipelineTasksQuery, type Pipeline, type PipelineSettingsRecord } from './queries';
 import { TasksPage } from './TasksPage';
 import { validateTasksSearch } from './search';
 
@@ -15,7 +15,6 @@ const PIPE: Pipeline = {
   name: 'Engineering',
   owner: 'bot:ops',
   manager: 'bot:ops',
-  boardOwner: 'human:maya',
   mayChange: true,
   stages: [
     { id: 'triage', name: 'Triage', side: false, owner: 'bot:ops' },
@@ -32,10 +31,9 @@ const REC: PipelineSettingsRecord = {
   goal: 'Ship reviewed work',
   prefix: 'E',
   manager_id: 'bot:ops',
-  owner_id: 'human:maya',
   settings_version: 5,
   may_change: true,
-  may_choose_owner: true,
+  may_choose_manager: true,
   done: { id: 'done', name: 'Done', side: false },
   closed: { id: 'closed', name: 'Closed', side: false },
   stages: [
@@ -186,7 +184,10 @@ function serve(handler: (url: string, method: string, body: unknown) => { status
   });
 }
 
-function showAt(initial: string) {
+async function showAt(initial: string) {
+  // The board's tasks, read before the page draws: the page waits on them, and React holds back what shows once a
+  // wait ends for 300ms after its fallback.
+  await queryClient.prefetchQuery(pipelineTasksQuery('eng', {}));
   const root = createRootRoute({
     component: () => (
       <>
@@ -223,6 +224,14 @@ async function pickSkipping(panel: HTMLElement, label: string) {
   fireEvent.pointerDown(option, { pointerType: 'mouse' });
   fireEvent.click(option);
   await waitFor(() => expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe(label));
+}
+
+/** Choose `label` in the open list of the `box` select. */
+async function choose(panel: HTMLElement, box: string, label: string) {
+  const option = await screen.findByRole('option', { name: label });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+  await waitFor(() => expect(within(panel).getByRole('combobox', { name: box }).textContent).toBe(label));
 }
 
 /** The stage pill beside a block's heading, or null when it has none. */
@@ -311,7 +320,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
 
     // The stage's purpose is its Goal; notes are lines of it now, with no section of their own
@@ -323,10 +332,11 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).queryByLabelText('Limit')).toBeNull();
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
 
-    // When stuck: the stage's rule and the inherited pipeline rule, one line each; a rule's question is in its edit view
+    // When stuck: the stage's own rules, one line each, its question in its edit view; a rule on the whole pipeline
+    // is not listed here
     const stuck = within(panel).getByRole('region', { name: 'When stuck' });
     expect(await within(stuck).findByText('After 4 h quiet')).toBeTruthy();
-    expect(within(stuck).getByText('After 2 h quiet')).toBeTruthy();
+    expect(within(stuck).queryByText('After 2 h quiet')).toBeNull();
     expect(within(stuck).queryByText('Is the PR waiting on a reviewer?')).toBeNull();
     expect(within(stuck).queryByText('Has it stalled?')).toBeNull();
     expect(within(panel).queryByText('Verify migrations are reversible')).toBeNull();
@@ -362,6 +372,7 @@ describe('Inline Edit stage SidePanel', () => {
       check_rubric: 'PR is approved',
       limit: 5,
     });
+    // The pipeline's rule still acts on the stage, so the preview asks it as well.
     expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(2);
 
     // Always skip takes the stage off the main flow: helper line, no skip textarea, and the exit goes back
@@ -371,13 +382,92 @@ describe('Inline Edit stage SidePanel', () => {
     expect(headingTo(panel, 'Goes back when…')).toBeNull();
   });
 
+  it('lists conditions under Add gate, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
+    const extra: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) =>
+        s.id === 'review'
+          ? {
+              ...s,
+              by_hand: true,
+              requirements: [
+                { id: 'req1', kind: 'check', settings: { rubric: 'PR is approved' } },
+                { id: 'req2', kind: 'check', settings: { rubric: 'Docs updated' } },
+              ],
+            }
+          : s,
+      ),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: extra } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    expect(await within(panel).findByText('Moves on by hand')).toBeTruthy();
+    expect(within(panel).queryByText('OK from anyone')).toBeNull();
+    // A check that did not fit the one text is shown to fold in, with no box of its own
+    expect(within(panel).getByText(/One more check did not fit in this text: Docs updated/)).toBeTruthy();
+    expect(within(panel).queryByRole('textbox', { name: /Another check/ })).toBeNull();
+
+    // Add gate holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
+    fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
+    const approval = await screen.findByRole('menuitem', { name: /^Human approval/ });
+    expect(screen.getByRole('menuitem', { name: /^PR merged/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /^In a release/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Queue PRs|File into/ })).toBeNull();
+    expect(within(approval).getByText('Asks the person this task falls to')).toBeTruthy();
+    fireEvent.click(approval);
+    const chip = (await within(panel).findByText('Human approval')).closest('.sf-chip')!;
+    expect(chip.getAttribute('title')).toBe('Asks the person this task falls to');
+
+    // What a task gets on arrival is one action, from its own line above Move on when…
+    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
+    expect(await screen.findByRole('menuitem', { name: /^File into/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Queue PRs/ }));
+    expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
+    expect(panel.querySelector('[data-target="arrive:review:add"]')).toBeNull();
+
+    // A side stage takes no action, so the one set stays in view with its remove until it goes
+    await pickSkipping(panel, 'Always skip');
+    expect(within(panel).getByText('Queue PRs')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove what a task gets on arrival' }));
+    await waitFor(() => expect(panel.querySelector('[data-target="arrive:review"]')).toBeNull());
+  });
+
+  it('Worked by offers the assignee, a group, Manager assigns and each teammate; a group picks from agents only', async () => {
+    serve((url, method, body) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, settings_version: 6, ...(body as object) } } } : undefined));
+    await showAt('/tasks/eng?panel=stage:triage');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    expect(within(panel).queryByRole('combobox', { name: 'Owner' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('combobox', { name: 'Worked by' }));
+    const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
+    expect(options).toEqual(["The task's assignee", 'A group', 'Manager assigns', 'Agent Ops', 'Reviewer', 'Maya Chen']);
+    await choose(panel, 'Worked by', 'A group');
+    const group = within(panel).getByRole('group', { name: "The group's agents" });
+    expect(within(group).getAllByRole('checkbox').map((b) => b.closest('label')?.textContent)).toEqual(['Agent Ops', 'Reviewer']);
+    fireEvent.click(within(group).getAllByRole('checkbox')[1]!);
+    await waitFor(() => expect(within(group).getAllByRole('checkbox')[1]!.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const saved = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; owner: string | null; pick?: { bots: string[] } }> }).stages;
+    expect(saved.find((s) => s.id === 'triage')).toMatchObject({ owner: 'pick', pick: { bots: ['bot:rev'] } });
+  });
+
+  it('names the person a Human approval asks when the stage is a person’s', async () => {
+    serve();
+    await showAt('/tasks/eng?panel=stage:release');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    fireEvent.click(panel.querySelector('[data-target="gate:release:add"]')!);
+    expect(await screen.findByText('Asks Maya Chen in Needs you')).toBeTruthy();
+  });
+
   it('disables Skip when… on a stage a gate keeps from being skipped', async () => {
     const queued: PipelineSettingsRecord = {
       ...REC,
       stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { act: 'github.queue' } } : s)),
     };
     serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: queued } } : undefined));
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByText('Review queues PRs to merge when a task enters it: a skip would leave that undone.');
     expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
@@ -413,13 +503,13 @@ describe('Inline Edit stage SidePanel', () => {
       }
       return undefined;
     });
-    showAt('/tasks/eng?panel=stage:triage');
+    await showAt('/tasks/eng?panel=stage:triage');
     const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
     await within(firstPanel).findByRole('textbox', { name: 'Goal' });
     expect(within(firstPanel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
 
     cleanup();
-    showAt('/tasks/eng?panel=stage:release');
+    await showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
     const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Hotfix already rolled out');
@@ -461,7 +551,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -486,7 +576,7 @@ describe('Inline Edit stage SidePanel', () => {
     // Verify Load theirs discards local draft and reloads server values
     postCount = 0;
     cleanup();
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel2 = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const instr2 = (await within(panel2).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
     fireEvent.change(instr2, { target: { value: 'Will be discarded' } });
@@ -530,7 +620,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Old question');
@@ -567,7 +657,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -606,7 +696,7 @@ describe('Inline Edit stage SidePanel', () => {
       return undefined;
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     await within(panel).findByText('After 4 h quiet');
 
@@ -708,7 +798,7 @@ describe('Inline Edit stage SidePanel', () => {
       return Response.json({});
     });
 
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     const instr = await within(panel).findByRole('textbox', { name: 'Goal' });
 
@@ -771,7 +861,7 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
       return undefined;
     });
 
-    const router = showAt('/tasks/eng?panel=pipeline');
+    const router = await showAt('/tasks/eng?panel=pipeline');
     const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
 
     // The pipeline's Goal is a multi-line box; its notes are lines of it, with no Notes section
@@ -780,9 +870,16 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     expect(pipeGoal.value).toBe('Ship reviewed work');
     expect(within(panel).queryByText('Check billing twice')).toBeNull();
 
-    // No Max snoozes fields
+    // No Max snoozes fields, and no rules: a rule watches a stage, in its own panel
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
     expect(within(panel).queryByLabelText('Max snooze hours')).toBeNull();
+    expect(within(panel).queryByRole('region', { name: 'When stuck' })).toBeNull();
+
+    // The prefix is out of the way until Change prefix, in the pipeline's ⋯ menu
+    expect(within(panel).queryByRole('textbox', { name: 'Prefix' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'More, pipeline' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Change prefix/ }));
+    expect(((await within(panel).findByRole('textbox', { name: 'Prefix' })) as HTMLInputElement).value).toBe('E');
 
     // Clicking a stage row pushes history so Browser Back returns to Edit pipeline
     fireEvent.click(panel.querySelector('[data-target="stage-row:review"]')!);
@@ -818,6 +915,22 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     fireEvent.click(within(clashPanel).getByRole('button', { name: 'Save' }));
     expect(await within(clashPanel).findByRole('button', { name: 'Load theirs' })).toBeTruthy();
     expect(within(clashPanel).getByRole('button', { name: 'Save mine' })).toBeTruthy();
+  });
+
+  it('has one Manager picker, people and agents both, and no Owner; the save sends the Manager alone', async () => {
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, manager_id: 'human:maya', settings_version: 6 } } } : undefined));
+    await showAt('/tasks/eng?panel=pipeline');
+    const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
+    await within(panel).findByRole('textbox', { name: 'Goal' });
+    expect(within(panel).queryByRole('combobox', { name: 'Owner' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('combobox', { name: 'Manager' }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Not set', 'Maya Chen', 'Agent Ops', 'Reviewer']);
+    await choose(panel, 'Manager', 'Maya Chen');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const body = sent.find((r) => r.method === 'POST')!.body as Record<string, unknown>;
+    expect(body.manager_id).toBe('human:maya');
+    expect(body).not.toHaveProperty('owner_id');
   });
 
   it('redirects legacy /tasks/<pipeline>/edit and /tasks/<pipeline>/edit?new=1 to distinct inline panel addresses', () => {

@@ -53,7 +53,7 @@ CONFORMANCE = "runner_support/tests/test_conformance.py"
 # holding one "history" so the tests job of pr-checks.yml can check out only the commit under test on every other VM
 # (fetch-depth from matrix.history), which saves the full-history fetch. scripts/tests/test_pr_checks.py fails when a test file runs such
 # a git command in this checkout and is not listed here.
-HISTORY_TESTS = frozenset({"backend/tests/test_e2e_cli.py"})
+HISTORY_TESTS = frozenset()
 # A migration runs the checks that upgrade the floor's database or a fixture through every migration, in light plans
 # too. Booting through helpers and subprocesses makes source-only discovery unreliable.
 MIGRATIONS = "backend/migrations/"
@@ -91,8 +91,8 @@ def serves(name):
 
 
 # These release contracts are marked slow and absent from default collection. Run them together on a separate VM:
-# recorded release times are CLI 108s, MCP 34s and goldens 3s; four workers keep it below the 180s job target with setup.
-CONTRACT_TESTS = ("backend/tests/test_e2e_mcp.py", "backend/tests/test_e2e_cli.py", "e2e/tests/test_contract.py")
+# recorded release times are MCP 34s and goldens 3s; four workers keep it below the 180s job target with setup.
+CONTRACT_TESTS = ("backend/tests/test_e2e_mcp.py", "e2e/tests/test_contract.py")
 CONTRACT_INPUTS = (
     "backend/",
     "clients/",
@@ -108,23 +108,8 @@ CONTRACT_INPUTS = (
 )
 # Slow tests that sweep repository content: release-only by their marker, so a change to what one reads turns it on in
 # the contracts job (-m slow), on a pull request and in its queue group, with the environment the release gate gives it.
-# {test file: (path prefixes that turn it on, environment)}. The CLI sweep samples the commands it runs and compares
-# refusals only when it runs every one, as the release gate does (scripts/release_checks.py TICO_E2E_CLI_ALL): a playbook
-# that teaches a command whose refusal is not recorded (#3301) passes the sample and fails the release. Recorded release
-# seconds: CLI 74 with every command (34 sampled), core templates 7.
+# {test file: (path prefixes that turn it on, environment)}. Recorded release seconds: core templates 7.
 CONTENT_SWEEPS = {
-    "backend/tests/test_e2e_cli.py": (
-        (
-            "templates/",
-            "skills/",
-            "clients/commands/",
-            "clients/cli_spec.py",
-            "clients/hub",
-            "clients/remotecli.py",
-            "e2e/cli/",
-        ),
-        {"TICO_E2E_CLI_ALL": "1"},
-    ),
     "backend/tests/test_e2e_templates.py": (("templates/", "clients/catalog.py"), {}),
 }
 
@@ -451,6 +436,8 @@ class DependencyMap:
         self.command_sweeps = set()
         self._tokens = None  # built on first use by tokens()
         self._uses = {}  # built on first use by uses()
+        self._rebinds = {}  # (hub, module) -> rebinds(), on first use: hub_name_users asks again for every changed name
+        self._fixture_tests = None  # fixture name -> the tests that name it, built on first use by fixture_users()
         # Every scan needs `bare` (from all files' imports) first, so the Python files are parsed twice, one tree alive
         # at a time; the build takes no longer. Holding every tree at once peaked near 2.3 GB per map, and the
         # allocator kept it: a full merge queue VM whose four test workers each built one lost its runner (Nov 8).
@@ -1029,7 +1016,13 @@ class DependencyMap:
     def rebinds(self, hub, name):
         """The names `hub` takes from module `name` and binds as its own, at its top level or in a class body:
         `from .part import x`, `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`, or
-        `y = staticmethod(_x)` after `from .part import x as _x`."""
+        `y = staticmethod(_x)` after `from .part import x as _x`. Read once per pair: the files do not change while
+        the map lives."""
+        if (found := self._rebinds.get((hub, name))) is None:
+            found = self._rebinds[hub, name] = frozenset(self._read_rebinds(hub, name))
+        return found
+
+    def _read_rebinds(self, hub, name):
         tree, found = self.quiet_parse(hub), set()
         if tree is None:
             return found
@@ -1115,6 +1108,15 @@ class DependencyMap:
 
     def fixture_users(self, name, read):
         """Tests that use a non-autouse conftest fixture whose body runs `name` (or reads it, when `read`)."""
+        if self._fixture_tests is None:
+            # Asked for every file the walk in `affected` meets: the tests naming each fixture, gathered once rather
+            # than every test's names scanned again per question.
+            wanted = {f for fixtures in self.fixtures.values() for f in fixtures}
+            self._fixture_tests = defaultdict(set)
+            for p, names in self.names.items():
+                if is_test(p):
+                    for f in wanted & names:
+                        self._fixture_tests[f].add(p)
         users = set()
         for conftest, fixtures in self.fixtures.items():
             used = {
@@ -1126,8 +1128,9 @@ class DependencyMap:
                 folder = str(Path(conftest).parent)
                 users |= {
                     p
-                    for p, names in self.names.items()
-                    if is_test(p) and used & names and (folder == "." or p.startswith(folder + "/"))
+                    for f in used
+                    for p in self._fixture_tests.get(f, ())
+                    if folder == "." or p.startswith(folder + "/")
                 }
         return users
 

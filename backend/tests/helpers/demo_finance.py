@@ -1,21 +1,14 @@
-"""Helpers that other tests share, moved out of test_demo_finance.py so they import no test file: the demo finance
-checks (CHECKS), each taking `book`, a (settings, now) pair."""
+"""The demo finance checks (CHECKS): Tico's own books balance, show the previous full month and this month to date by
+default, and carry the budgets, invoices, bills and rules the demo tells. Each takes the owner's signed-in client on the
+built demo, its settings and the build's moment; Finance reads its default month from its clock, so the caller pins
+that clock to the build's moment."""
 
 import sqlite3
 from datetime import timedelta
 
-from fastapi.testclient import TestClient
-
-from backend.app import create_app
 from backend.modules.finance.bookkeeper import VIEW_TITLE
 from backend.modules.finance.finance import tab_money
 from backend.modules.demo.demo_sections.finance import FINANCE_OWNER, CONTENT as C
-
-
-def signed_in(settings):
-    client = TestClient(create_app(settings), base_url="http://127.0.0.1:8765")
-    client.headers["Authorization"] = "Bearer " + settings.local_owner_token_file.read_text().strip()
-    return client
 
 
 def months(now):
@@ -46,20 +39,18 @@ def this_month_by_account():
     return {"4100": C["store_this_month"]["amount"], "4200": payout["gross"], "6200": payout["fees"]}
 
 
-def _default_month_has_this_months_numbers_and_last_month_is_complete(book):
-    settings, now = book
+def _default_month_has_this_months_numbers_and_last_month_is_complete(api, settings, now):
     prev_start, this_start = months(now)
-    with signed_in(settings) as api:
-        default = api.get("/api/v2/finance/pnl").json()
-        last_month = api.get(
-            "/api/v2/finance/pnl",
-            params={
-                "start": prev_start.isoformat(),
-                "end": (this_start - timedelta(days=1)).isoformat(),
-                "basis": "accrual",
-            },
-        ).json()
-        sheet = api.get("/api/v2/finance/balance-sheet").json()
+    default = api.get("/api/v2/finance/pnl").json()
+    last_month = api.get(
+        "/api/v2/finance/pnl",
+        params={
+            "start": prev_start.isoformat(),
+            "end": (this_start - timedelta(days=1)).isoformat(),
+            "basis": "accrual",
+        },
+    ).json()
+    sheet = api.get("/api/v2/finance/balance-sheet").json()
     current = {row["code"]: abs(row["total"]) for row in default["rows"]}
     for code, amount in this_month_by_account().items():
         assert current.get(code) == amount, code
@@ -69,11 +60,9 @@ def _default_month_has_this_months_numbers_and_last_month_is_complete(book):
     assert sheet["totals"]["asset"] == sheet["totals"]["liability"] + sheet["totals"]["equity"]
 
 
-def _budgets_are_monthly_and_only_paid_advertising_is_near_its_limit(book):
-    settings, now = book
+def _budgets_are_monthly_and_only_paid_advertising_is_near_its_limit(api, settings, now):
     _, this_start = months(now)
-    with signed_in(settings) as api:
-        budgets = {b["name"]: b for b in api.get("/api/v2/finance/budgets").json()["budgets"]}
+    budgets = {b["name"]: b for b in api.get("/api/v2/finance/budgets").json()["budgets"]}
     for bud in C["budgets"]:
         state = budgets[bud["name"]]
         assert state["owner"] == bud["owner"]
@@ -83,22 +72,24 @@ def _budgets_are_monthly_and_only_paid_advertising_is_near_its_limit(book):
     assert near == ["Paid advertising"]
 
 
-def _invoices_one_paid_and_one_overdue_that_the_chase_task_covers(book):
-    settings, _ = book
-    with signed_in(settings) as api:
-        invoices = {i["number"]: i for i in api.get("/api/v2/finance/invoices").json()["invoices"]}
-        tasks = api.get("/api/v2/tasks", params={"owner": "bot:accounts-receivable-specialist"}).json()["tasks"]
+def _invoices_one_paid_and_one_overdue_that_the_chase_task_covers(api, settings, now):
+    invoices = {i["number"]: i for i in api.get("/api/v2/finance/invoices").json()["invoices"]}
+    tasks = api.get("/api/v2/tasks", params={"owner": "bot:accounts-receivable-specialist"}).json()["tasks"]
     assert set(invoices) == {inv["number"] for inv in C["invoices"]}
     assert [n for n, i in invoices.items() if i["status"] == "paid"] == ["ACME-1001"]
     overdue = [n for n, i in invoices.items() if i["remaining"] > 0 and i["days_late"] > 0]
-    assert overdue == ["ACME-1003"]
+    # ACME-1003 is late from the month's first day; the unpaid ones due this month are late once their day has passed.
+    due_by_now = [
+        inv["number"]
+        for inv in C["invoices"]
+        if "paid" not in inv and (inv["due"][0] == "prev" or inv["due"][1] < now.day)
+    ]
+    assert "ACME-1003" in overdue and sorted(overdue) == sorted(due_by_now)
     assert C["chase"]["title"] in [t["title"] for t in tasks]
 
 
-def _bills_are_drafted_by_accounts_payable_and_approved_by_ana(book):
-    settings, _ = book
-    with signed_in(settings) as api:
-        bills = {b["number"]: b for b in api.get("/api/v2/finance/bills").json()["bills"]}
+def _bills_are_drafted_by_accounts_payable_and_approved_by_ana(api, settings, now):
+    bills = {b["number"]: b for b in api.get("/api/v2/finance/bills").json()["bills"]}
     assert set(bills) == {bill["number"] for bill in C["bills"]}
     manufacturer = bills["LA-20417"]
     assert (manufacturer["created_by"], manufacturer["approved_by"], manufacturer["status"]) == (
@@ -114,9 +105,8 @@ def _bills_are_drafted_by_accounts_payable_and_approved_by_ana(book):
     )
 
 
-def _rules_are_in_force_and_the_bookkeepers_proposal_waits_for_ana(book):
-    settings, _ = book
-    with signed_in(settings) as api, api.app.state.store.read() as c:
+def _rules_are_in_force_and_the_bookkeepers_proposal_waits_for_ana(api, settings, now):
+    with api.app.state.store.read() as c:
         [(owner,)] = c.execute(
             "SELECT id FROM humans WHERE lower(email) = ?", (settings.owner_email.lower(),)
         ).fetchall()
@@ -132,14 +122,12 @@ def _rules_are_in_force_and_the_bookkeepers_proposal_waits_for_ana(book):
     assert (status, kind) == ("needs_approval", "ok")
 
 
-def _the_finance_owner_sees_the_books_by_default_and_a_start_does_not_ask_or_grant_again(book):
-    settings, _ = book
-    with signed_in(settings) as api:
-        access = api.get("/api/v2/finance/access").json()
+def _the_finance_owner_sees_the_books_by_default_and_a_start_does_not_ask_or_grant_again(api, settings, now):
+    """`api` is a start of the app on the built demo, as the demo is opened: it neither asks for the view nor grants it
+    again."""
+    access = api.get("/api/v2/finance/access").json()
     bot = next(t for t in access["teammates"] if t["teammate"] == FINANCE_OWNER)
     assert [(g["what"], g["status"]) for g in bot["grants"]] == [("everything", "active")]
-    with TestClient(create_app(settings)):  # a start of the app, as the demo is opened
-        pass
     with sqlite3.connect(settings.db_path) as db:
         assert db.execute("SELECT COUNT(*) FROM tasks WHERE title = ?", (VIEW_TITLE,)).fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM events WHERE action = 'bookkeeper.view_granted'").fetchone()[0] == 1
@@ -151,8 +139,6 @@ def _the_finance_owner_sees_the_books_by_default_and_a_start_does_not_ask_or_gra
         )
 
 
-# Every check takes `book` (settings, now). test_demo_finance.py runs them on its early-month build and
-# test_demo_other_moments.py on a mid-month build.
 CHECKS = (
     _default_month_has_this_months_numbers_and_last_month_is_complete,
     _budgets_are_monthly_and_only_paid_advertising_is_near_its_limit,

@@ -677,17 +677,21 @@ def test_a_new_pipeline_names_its_holders_and_is_never_made_over_one_that_is_the
 
 def test_a_pipelines_own_fields_change_and_its_manager_is_named_as_the_record_names_it():
     api = Api()
-    P.pipeline_update(
-        api, {"pipeline": "general", "manager": "bot:pm-2", "owner": "me", "goal": "Odd jobs", "private": False}
-    )
+    P.pipeline_update(api, {"pipeline": "general", "manager": "bot:pm-2", "goal": "Odd jobs", "private": False})
     _, body = saved(api)
-    assert (body["manager_id"], body["owner_id"], body["goal"], body["private"]) == (
-        "bot:pm-2",
-        "human:ana",
-        "Odd jobs",
-        False,
-    )
+    assert (body["manager_id"], body["goal"], body["private"]) == ("bot:pm-2", "Odd jobs", False)
+    assert "owner_id" not in body
     assert body["settings_version"] == 1 and body["stages"] == PIPELINES["pipelines"][0]["stages"]
+
+
+def test_owner_is_the_old_name_of_manager_and_manager_wins_when_both_are_given(cli, capsys):
+    code, api = cli(["pipeline", "update", "general", "--owner", "me"])
+    assert code == 0
+    _, body = saved(api)
+    assert body["manager_id"] == "human:ana" and "owner_id" not in body
+    api = Api()
+    P.pipeline_update(api, {"pipeline": "general", "manager": "bot:pm-2", "owner": "me"})
+    assert saved(api)[1]["manager_id"] == "bot:pm-2"
 
 
 def test_save_takes_a_whole_record_from_a_file_as_show_record_prints_it(cli, capsys, tmp_path):

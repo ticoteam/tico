@@ -1,5 +1,5 @@
 import type { AnyRouter } from '@tanstack/react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/mini';
 import { ApiError } from '@/api/client';
 import { flight, waitForTarget, wash } from '@/motion';
@@ -27,15 +27,21 @@ const setOwner = defineAction({
   target: ({ task }) => ({ kind: 'task', id: task }),
 });
 const actions = new Map<string, AnyAction>([[setOwner.id, setOwner as AnyAction]]);
-const dotEl = document.createElement('span');
+const dotEl = { id: 'dot' } as unknown as Element;
 const dot = { el: vi.fn<() => Element | null>() };
 bind({ dot: dot.el });
-const row = document.createElement('div');
+const row = { id: 'row' } as unknown as Element;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // the app's own wait for the target: under vitest a run looks once (run.ts)
+  vi.stubEnv('MODE', 'production');
   dot.el.mockReturnValue(dotEl);
   vi.mocked(waitForTarget).mockResolvedValue(row);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('run', () => {

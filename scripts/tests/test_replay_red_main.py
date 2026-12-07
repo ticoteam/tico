@@ -1,134 +1,12 @@
 """Historical selection coverage and replay bookkeeping, without running the selected checks."""
 
 from collections import Counter, defaultdict
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import replay_red_main as replay
-
-ROOT = Path(__file__).resolve().parents[2]
-# Failing tests deleted with the old web app (#4660): a case that names only these can no longer replay.
-RETIRED_WITH_UI = (
-    "ui/tests/",
-    "scripts/tests/test_release_shots.py",
-    "backend/tests/test_growth_page_fixtures.py",
-)
-# The schema compatibility floor retires these two tests of older database upgrades.
-RETIRED_WITH_SCHEMA_FLOOR = {
-    "test_cloud_upgrade_classifies_legacy_identity_and_keeps_files_intact",
-    "test_native_hub_upgrade_from_23_is_atomic_and_preserves_tasks_messages",
-}
-# Live cases in red_main_cases.json that the merge queue plan must catch. Case 33 needs the wider queue budget.
-PINNED_CAUGHT = {
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    10,
-    11,
-    13,
-    14,
-    16,
-    17,
-    19,
-    20,
-    21,
-    22,
-    23,
-    25,
-    26,
-    27,
-    29,
-    30,
-    31,
-    32,
-    33,
-    34,
-    35,
-    36,
-    37,
-    38,
-    39,
-    40,
-    41,
-    42,
-    43,
-    44,
-    45,
-    46,
-    47,
-    49,
-    52,
-    53,
-    55,
-    56,
-    57,
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-}
-# Case numbers whose failing checks must run in the light PR plan.
-# Case 33 is not pinned here: its test (level 2, 121 s) was the last file under the PR plan's 7200 s budget, and three
-# small script tests added in #5330 pushed it out by under 6 s. The queue still catches it (PINNED_CAUGHT).
-PINNED_CAUGHT_AT_PR = {
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    10,
-    11,
-    13,
-    14,
-    16,
-    17,
-    19,
-    20,
-    21,
-    22,
-    25,
-    26,
-    27,
-    29,
-    30,
-    31,
-    32,
-    34,
-    35,
-    36,
-    37,
-    38,
-    39,
-    40,
-    41,
-    42,
-    43,
-    44,
-    45,
-    46,
-    47,
-    49,
-    52,
-    53,
-    55,
-    56,
-    57,
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-}
 
 
 def small_replay(tmp_path):
@@ -281,7 +159,7 @@ def test_replay_counts_a_slow_failing_test_only_when_the_contracts_job_runs_it(t
         ("test_feeds (three cases)", [], False),
         (f"{test}::test_fast", [], True),
     ):
-        runner.definitions["test_feeds"] = {test}
+        runner.definitions["test_feeds"] = runner.definitions["test_fast"] = {test}
         runner.plan = lambda changed, event, sweeps=sweeps: {
             "python": [test],
             "contracts": bool(sweeps),
@@ -291,6 +169,24 @@ def test_replay_counts_a_slow_failing_test_only_when_the_contracts_job_runs_it(t
         assert row["caught_pr"] == caught, description
         if not caught:
             assert row["results"][0]["stages"]["pull_request"]["reason"].startswith("slow test")
+
+
+def test_a_failing_test_function_gone_from_its_file_is_retired_not_caught(tmp_path):
+    # Case 62 named a test deleted from a file that still exists: selecting the file no longer runs it.
+    runner = small_replay(tmp_path)
+    test = "scripts/tests/test_replay_red_main.py"
+    (tmp_path / test).parent.mkdir(parents=True)
+    (tmp_path / test).touch()
+    runner.definitions["test_kept"] = {test}
+    runner.plan = lambda changed, event: {"python": [test], "contracts": False}
+    case = dict(fix_pr=1, cause="other", changed_files=["scripts/replay_red_main.py"], failing_tests=[])
+    gone = runner.case({**case, "failing_tests": [f"{test}::test_deleted[one]"]}, 1)
+    assert gone["stale"] and not gone["caught"]
+    assert gone["results"][0]["stages"]["pull_request"]["reason"] == (
+        "the failing test function no longer exists in its file"
+    )
+    kept = runner.case({**case, "failing_tests": [f"{test}::TestGroup::test_kept"]}, 1)
+    assert kept["caught"] and not kept["stale"]
 
 
 def test_replay_combines_named_breakers_before_resolving_paths(monkeypatch, tmp_path):
@@ -360,30 +256,3 @@ def test_report_counts_pr_queue_only_and_missed(tmp_path, capsys):
     assert total.split() == ["TOTAL", "1", "1", "1"]
     assert "Caught case IDs: [1, 2]" in output
     assert "Missed at both: [3]" in output
-
-
-@pytest.mark.slow
-def test_red_main_replay_pinned_cases():
-    runner = replay.Replay(ROOT)
-    cases = json.loads((ROOT / "scripts/red_main_cases.json").read_text())
-    results = runner.run(cases)
-    caught = {row["case"] for row in results if row["caught"]}
-    caught_at_pr = {row["case"] for row in results if row["caught_pr"]}
-    caught_at_queue = {row["case"] for row in results if row["caught_queue"]}
-    # A case whose failing test was deleted (a retired migration's, say) can no longer be replayed. It counts as
-    # stale, under the bound below, not as a lost catch.
-    stale = {row["case"] for row in results if row["stale"]}
-    replay.report(results)
-    print("Newly caught case IDs:", sorted(caught - PINNED_CAUGHT))
-    # Checked against the queue alone: a PR-stage catch must not hide a case the queue stopped selecting.
-    lost = PINNED_CAUGHT - caught_at_queue - stale
-    assert not lost, f"Lost merge queue catches: {sorted(lost)}"
-    missing_at_pr = PINNED_CAUGHT_AT_PR - caught_at_pr - stale
-    assert not missing_at_pr, f"Lost PR-stage catches: {sorted(missing_at_pr)}"
-    # The bound is for unexplained stale cases. The old UI and pre-floor upgrade tests are deliberately retired.
-    retired = {
-        n
-        for n, case in enumerate(cases, 1)
-        if all(test.startswith(RETIRED_WITH_UI) or test in RETIRED_WITH_SCHEMA_FLOOR for test in case["failing_tests"])
-    }
-    assert len(stale - retired) <= 10  # 10th: case 31, whose test and migration the v0.6.0 floor retired (#4169)

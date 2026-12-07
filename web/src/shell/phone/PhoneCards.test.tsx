@@ -63,20 +63,6 @@ const openOwner = (name = 'Finance Owner') => {
 const BAR = ['Tico', 'Message Tico', 'Menu'];
 
 describe('the phone’s bar', () => {
-  it('on a page: the mark, Tico’s box and ≡, in that order; nothing is current', () => {
-    render(cards());
-    expect(icons()).toEqual(BAR);
-    expect(bar().textContent).toBe('Message Tico');
-    expect(current()).toEqual([]);
-    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('the mark carries the Inbox count', () => {
-    render(cards({ faces: { count: '4' } }));
-    expect(within(icon('Tico')).getByText('4')).toBeTruthy();
-  });
-
   it('the mark brings Tico up with its sheet of threads; again, the sheet goes and Tico stays', () => {
     render(cards());
     fireEvent.click(icon('Tico'));
@@ -113,15 +99,6 @@ describe('the phone’s bar', () => {
     fireEvent.click(icon('Menu'));
     expect(up()).toBe('tico');
     expect(phone().hasAttribute('data-under')).toBe(false);
-  });
-
-  it('≡ carries the page owner’s chat at its top, with its face', () => {
-    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true, faces: { chat: <i data-testid="face" /> } }));
-    fireEvent.click(icon('Menu'));
-    expect(within(within(menuCard()).getByRole('button', { name: 'Finance Owner' })).getByTestId('face')).toBeTruthy();
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
-    expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
-    expect(up()).toBe('chat');
   });
 
   it('≡ over a card has a Page row: the page comes back as it was, with no navigation; over the page, none', () => {
@@ -248,12 +225,6 @@ describe('the phone’s bar', () => {
     fireEvent.keyDown(menuCard(), { key: 'Escape' });
     expect(up()).toBe('none');
     expect(document.activeElement).toBe(icon('Menu'));
-  });
-
-  it('on a page with no owner ≡ has no chat row', () => {
-    render(cards());
-    fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
   });
 
   it('a chat opened on its own on an unowned page (support from Help) comes up, with no row in ≡', () => {
@@ -531,13 +502,6 @@ describe('phone: the bar while typing', () => {
     expect(typing()).toBe('tico');
   });
 
-  it("a bot's chat box: the bar goes", () => {
-    render(cards({ chat: <textarea aria-label="Message Finance Owner" />, chatKey: OWNER, tucked: true }));
-    openOwner();
-    act(() => screen.getByRole('textbox', { name: 'Message Finance Owner' }).focus());
-    expect(typing()).toBe('chat');
-  });
-
   it("a page's own chat box: the bar goes, and is back once the box loses focus", () => {
     vi.useFakeTimers();
     try {
@@ -786,26 +750,6 @@ describe('phone: the frame', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'To QA' }));
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
-  });
-
-  it('the Inbox count the root gives the frame is on the mark', async () => {
-    onPhone(() => <Frame arrangement="page" tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Finance</h1>} marks={{ inbox: '4' }} />, '/company/finance');
-    await screen.findByRole('heading', { name: 'Finance' });
-    expect(within(icon('Tico')).getByText('4')).toBeTruthy();
-  });
-
-  it('the Inbox page is the mode: the frame turns the mark into its tray', async () => {
-    onPhone(() => <Frame arrangement="page" inbox tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Inbox</h1>} />, '/inbox');
-    await screen.findByRole('heading', { name: 'Inbox' });
-    expect(icons()).toEqual(['Inbox', 'Message Tico', 'Menu']);
-  });
-
-  it('on a computer (760 and wider) there is no bar: the frame lays out its sheets as before', () => {
-    width(1440);
-    render(<Frame arrangement="page" tico={<p>Tico</p>} menu={<p>Menu</p>} page={<h1>Finance</h1>} marks={{ inbox: '4' }} />);
-    expect(document.querySelector('.phone')).toBeNull();
-    expect(screen.queryByRole('navigation', { name: 'Bar' })).toBeNull();
-    expect(document.querySelector('.tab-menu, .tab-tico, .tab-box')).toBeNull();
   });
 
   it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {

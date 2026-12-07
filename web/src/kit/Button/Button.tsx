@@ -67,6 +67,8 @@ function warnOnSecondPrimary(el: HTMLButtonElement | null) {
   if (!sheet || warned.has(sheet)) return;
   if (Array.from(sheet.querySelectorAll('.btn-fill')).filter((b) => b.closest(SHEET) === sheet).length > 1) {
     warned.add(sheet);
-    console.warn('Two filled buttons in one sheet; keep one primary.', sheet);
+    // the sheet by name, not the element: printed in a terminal, an element is hundreds of lines of React's own fields
+    const name = sheet.getAttribute('aria-label') || sheet.className || sheet.tagName.toLowerCase();
+    console.warn(`Two filled buttons in one sheet (${name}); keep one primary.`);
   }
 }

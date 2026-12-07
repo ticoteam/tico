@@ -256,8 +256,6 @@ def test_a_pipeline_without_a_manager_cannot_be_made_private(api):
     on a new pipeline and on General; nothing is saved. backend/tests/test_private_pipelines.py has the rest."""
     from backend import pipeline_settings as PS
 
-    with api.app.state.store.transaction() as c:  # Ana owns General here, so she may change it
-        c.execute("UPDATE pipelines SET owner_id='human:ana' WHERE id='general'")
     record = get(api, 'pipelines/general')['pipeline']
     assert record['may_change']
     legal = {

@@ -325,7 +325,7 @@ def markdown(result):
                 ]
             else:
 
-                def review(role):
+                def review(role, ticket=ticket):
                     receipts = ticket["reviews"][role]
                     return "; ".join(f"{r['verdict']} {r['head']}" for r in receipts) or "No verdict recorded"
 

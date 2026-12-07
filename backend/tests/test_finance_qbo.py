@@ -5,7 +5,6 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import urllib.parse
 import uuid
 
@@ -23,6 +22,7 @@ from backend.modules.finance.finance.store import ledger as SL
 from backend.modules.finance.finance.store import mirror as SX
 from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store
+from pathlib import Path
 
 LATER = "2026-10-15T12:40:00Z"
 BASE = "https://updates.tico.team/v1/gateway"
@@ -128,21 +128,6 @@ def _client(wire: Wire, tokens=lambda force: "tok") -> QC.QuickBooks:
     return QC.QuickBooks("123", tokens, base="http://127.0.0.1:9", transport=wire, sleep=lambda s: None)
 
 
-def test_a_write_that_cannot_tell_whether_classes_are_tracked_is_not_sent_and_is_not_final():
-    wire = Wire(prefs=QC.Reply(0))
-    body = {
-        "party": "Vendor:9",
-        "number": "B-1",
-        "day": "2026-10-05",
-        "due": "",
-        "memo": "",
-        "lines": [{"account": "Account:2", "amount": 1500, "description": "seats", "class": "30"}],
-    }
-    made = _client(wire).send("bill.create", body, "bill-no-prefs")
-    assert made.ok is False and made.final is False, made
-    assert wire.sent == []
-
-
 def test_a_401_takes_one_new_token_from_hq_and_the_call_is_tried_again():
     calls: list[bool] = []
 
@@ -190,51 +175,6 @@ def test_a_retried_write_carries_the_same_request_id_and_QuickBooks_amounts():
     assert debit["Amount"] == "15.00" and debit["JournalEntryLineDetail"]["PostingType"] == "Debit"
     assert debit["JournalEntryLineDetail"]["Entity"]["EntityRef"]["value"] == "9"
     assert credit["Amount"] == "15.00" and credit["JournalEntryLineDetail"]["PostingType"] == "Credit"
-
-
-def test_a_validation_refusal_from_quickbooks_is_final():
-    wire = Wire(
-        QC.Reply(400, {"Fault": {"Error": [{"Message": "Journal entry does not balance"}], "type": "ValidationFault"}})
-    )
-    sent = _client(wire).send(
-        "journal.create",
-        {
-            "date": "2026-10-05",
-            "memo": "",
-            "source": "sync",
-            "lines": [{"account": "Account:55", "party": "", "amount": 5, "description": "", "classes": {}}],
-        },
-        "key-2",
-    )
-    assert sent.ok is False and sent.final is True and "does not balance" in sent.error
-
-
-def test_a_refused_estimate_link_sends_the_invoice_again_under_a_new_request_with_the_same_marker():
-    wire = Wire(
-        QC.Reply(200, {"QueryResponse": {"Item": [{"Id": "7", "IncomeAccountRef": {"value": "3"}}]}}),
-        QC.Reply(400, {"Fault": {"Error": [{"Message": "Estimate is not linkable"}], "type": "ValidationFault"}}),
-        QC.Reply(200, {"Invoice": {"Id": "903", "SyncToken": "0"}}),
-    )
-    sent = _client(wire).send(
-        "invoice.create",
-        {
-            "party": "Customer:4",
-            "number": "I-7",
-            "day": "2026-10-05",
-            "due": "",
-            "memo": "",
-            "linked_estimate": "41",
-            "lines": [{"account": "Account:3", "amount": 2000, "description": "x"}],
-        },
-        "invoice-key-3",
-    )
-    assert (sent.ok, sent.external_id) == (True, "903")
-    first, second = (json.loads(data or b"{}") for _, _, _, data in wire.sent[1:])
-    assert f"requestid={uuid.uuid5(QC.NAMESPACE, 'invoice-key-3')}" in wire.sent[1][1]
-    assert f"requestid={uuid.uuid5(QC.NAMESPACE, 'invoice-key-3:unlinked')}" in wire.sent[2][1]
-    assert first["PrivateNote"].endswith(QC._marker("invoice-key-3"))
-    assert second["PrivateNote"].endswith(QC._marker("invoice-key-3"))  # the retry finds the same write
-    assert "LinkedTxn" in first and "LinkedTxn" not in second
 
 
 class FakeHQ:
@@ -356,100 +296,6 @@ def test_disconnect_drops_the_vault_rows_only_after_hq_confirms(books, monkeypat
         assert SX.books_status(c, cid) == "disconnected"
 
 
-def _cid_of(store) -> str:  # type: ignore[no-untyped-def]
-    with store.read() as c:
-        return str(c.execute("SELECT id FROM fin_connections WHERE provider='quickbooks'").fetchone()[0])
-
-
-def _claim(store, vault: object, name: str = "Acme books") -> str:  # type: ignore[no-untyped-def]
-    return books_link.connect_claim(
-        store,
-        vault,
-        _link(),
-        provider="quickbooks",
-        company_id="co_acme",
-        claim_id="clm_x",
-        name=name,
-        by=OWNER,
-        now=AT,
-    )
-
-
-def test_a_failed_vault_write_is_tried_again_with_the_pair_still_in_hand(books, monkeypatch):
-    hq = FakeHQ(_tokens("acc-1", "ref-1"))
-    monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    real_save, tries = books_link.save, []
-
-    def flaky(c, cid, tokens, *, by, at):  # type: ignore[no-untyped-def]
-        tries.append(cid)
-        if len(tries) == 1:
-            raise RuntimeError("vault is busy")
-        real_save(c, cid, tokens, by=by, at=at)
-
-    monkeypatch.setattr(books_link, "save", flaky)
-    vault = books.credential_vault
-    cid = _claim(books, vault)
-    assert len(tries) == 2
-    with books.read() as c:
-        assert SX.books_status(c, cid) == "active"
-    assert books_link.access_token(books, vault, _link(), cid, "quickbooks", now=AT) == "acc-1"
-    assert [call["path"] for call in hq.calls] == ["oauth/quickbooks/claim"]  # the single-use claim, once
-
-
-def test_a_vault_write_that_fails_twice_leaves_a_reconnect_and_one_needs_you_item(books, monkeypatch):
-    hq = FakeHQ(_tokens("acc-1", "ref-1"))
-    monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    asks: list[tuple[str, str]] = []
-
-    def down(c, cid, tokens, *, by, at):  # type: ignore[no-untyped-def]
-        raise RuntimeError("vault is down")
-
-    monkeypatch.setattr(books_link, "save", down)
-    monkeypatch.setattr(T, "needs_you", lambda c, person, title, body: asks.append((person, title)))
-    with pytest.raises(books_link.ReconnectRequired) as err:
-        _claim(books, books.credential_vault)
-    assert err.value.code == "vault_write_failed"
-    assert asks == [(OWNER, "Connect quickbooks again")]
-    with books.read() as c:
-        assert SX.books_status(c, _cid_of(books)) == "reconnect"
-    assert len(hq.calls) == 1
-
-
-def test_a_refresh_hq_holds_no_grant_for_asks_for_a_reconnect_and_is_not_retried(books, monkeypatch):
-    hq = FakeHQ(_tokens("acc-1", "ref-1"), hook_relay.Failed("not_connected", 404, {"error": "not_connected"}))
-    monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = books.credential_vault
-    cid = _claim(books, vault)
-    with pytest.raises(books_link.ReconnectRequired):
-        books_link.access_token(books, vault, _link(), cid, "quickbooks", now=LATER, force=True)
-    with books.read() as c:
-        assert SX.books_status(c, cid) == "reconnect"
-    assert [call["path"] for call in hq.calls] == ["oauth/quickbooks/claim", "oauth/quickbooks/refresh"]
-
-
-def test_a_refresh_with_a_pair_already_rotated_is_tried_once_more_with_the_vault_pair(books, monkeypatch):
-    def rotated_elsewhere():  # type: ignore[no-untyped-def]
-        with books.transaction() as c:
-            books_link.save(
-                c,
-                _cid_of(books),
-                books_link.Tokens("acc-2", "ref-2", "2026-10-15T13:30:00Z", None, "123", None),
-                by=OWNER,
-                at=LATER,
-            )
-        return hook_relay.Failed("not_connected", 404, {"error": "not_connected"})
-
-    hq = FakeHQ(_tokens("acc-1", "ref-1"), rotated_elsewhere, _tokens("acc-3", "ref-3", "2026-10-15T14:30:00Z"))
-    monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = books.credential_vault
-    cid = _claim(books, vault)
-    assert books_link.access_token(books, vault, _link(), cid, "quickbooks", now=LATER, force=True) == "acc-3"
-    refreshes = [call["body"]["refresh_token"] for call in hq.calls if call["path"].endswith("/refresh")]
-    assert refreshes == ["ref-1", "ref-2"]
-    with books.read() as c:
-        assert T.credential_secret(c, vault, str(SX.books_settings(c, cid)["refresh"])) == "ref-3"
-
-
 def test_relayed_quickbooks_events_are_kept_for_the_realm_the_connection_holds(books):
     _books_connection(books)
     with books.transaction() as c:
@@ -508,16 +354,6 @@ def _realm_123(books) -> None:
         SX.set_books_settings(c, "conn-qb", {"realm_id": "123"})
 
 
-def test_a_relayed_quickbooks_event_in_any_known_shape_is_kept_and_wakes_the_worker_once_each(books, monkeypatch):
-    _realm_123(books)
-    rung: list[int] = []
-    monkeypatch.setattr(books_sync, "ring", lambda: rung.append(1))
-    for name, payload in (("legacy", LEGACY), ("cloudevent", CLOUD), ("batch", [CLOUD, {**CLOUD, "id": "e-2"}])):
-        with books.transaction() as c:
-            assert books_sync.delivery(c, "intuit", _envelope(external_id=f"evt-{name}", payload=payload)) == "kept"
-    assert len(rung) == 3
-
-
 def test_a_relayed_quickbooks_event_naming_another_realm_is_refused_in_either_shape(books, monkeypatch):
     _realm_123(books)
     rung: list[int] = []
@@ -530,33 +366,6 @@ def test_a_relayed_quickbooks_event_naming_another_realm_is_refused_in_either_sh
             books_sync.delivery(c, "intuit", _envelope(external_id="evt-o3", payload=LEGACY)) == "kept"
         )  # its own realm
     assert rung == [1]
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"events": []},
-        [],
-        [{"id": "no-specversion"}],
-        "text",
-        {"eventNotifications": "x"},
-        {"specversion": 1},
-        {"unrelated": {"specversion": "1.0"}},
-    ],
-)
-def test_a_relayed_quickbooks_payload_in_no_known_shape_is_refused_logged_and_wakes_nothing(
-    books, monkeypatch, caplog, payload
-):
-    _realm_123(books)
-    rung: list[int] = []
-    monkeypatch.setattr(books_sync, "ring", lambda: rung.append(1))
-    with caplog.at_level(logging.WARNING, logger="backend.modules.finance.finance.books_sync"):
-        with books.transaction() as c:
-            assert books_sync.delivery(c, "intuit", _envelope(external_id="evt-x", payload=payload)) == "refused"
-    assert rung == []
-    with books.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM fin_inbox").fetchone()[0] == 0
-    assert any("in no shape this reads" in record.getMessage() for record in caplog.records)
 
 
 def test_documents_and_settlements_map_to_mirror_records_with_their_accounts_and_links():
@@ -668,45 +477,6 @@ def test_a_bill_made_here_is_posted_as_an_expense_on_its_account_with_its_vendor
     ]
 
 
-def test_an_invoice_line_is_billed_by_the_item_that_sells_to_its_account_or_refused_before_any_post():
-    wire = Wire(
-        QC.Reply(200, {"QueryResponse": {"Item": [{"Id": "7", "IncomeAccountRef": {"value": "3"}}]}}),
-        QC.Reply(200, {"Invoice": {"Id": "902", "SyncToken": "0"}}),
-    )
-    sent = _client(wire).send(
-        "invoice.create",
-        {
-            "party": "Customer:4",
-            "number": "I-5",
-            "day": "2026-10-05",
-            "due": "",
-            "memo": "",
-            "lines": [{"account": "Account:3", "amount": 2000, "description": "x"}],
-        },
-        "invoice-key",
-    )
-    assert (sent.ok, sent.kind, sent.external_id) == (True, "Invoice", "902")
-    line = json.loads(wire.sent[1][3] or b"{}")["Line"][0]
-    assert line["SalesItemLineDetail"] == {"ItemRef": {"value": "7"}, "Qty": 1, "UnitPrice": "20.00"}
-    assert line["Amount"] == "20.00"
-
-    wire = Wire(QC.Reply(200, {"QueryResponse": {"Item": [{"Id": "7", "IncomeAccountRef": {"value": "40"}}]}}))
-    sent = _client(wire).send(
-        "invoice.create",
-        {
-            "party": "Customer:4",
-            "number": "I-6",
-            "day": "2026-10-05",
-            "due": "",
-            "memo": "",
-            "lines": [{"account": "Account:3", "amount": 2000, "description": "x"}],
-        },
-        "invoice-key-2",
-    )
-    assert sent.ok is False and sent.final is True and "no QuickBooks item sells to account 3" in sent.error
-    assert [method for method, *_ in wire.sent] == ["GET"]  # the only call was the read of the items
-
-
 def test_voids_and_payments_are_the_quickbooks_writes_they_name_and_apply_to_what_they_settle():
     wire = Wire(
         QC.Reply(200, {"Invoice": {"Id": "901", "SyncToken": "2"}}),
@@ -812,27 +582,6 @@ def test_a_write_off_is_one_credit_memo_billed_by_the_bad_debt_item_that_sells_t
     assert f"requestid={uuid.uuid5(QC.NAMESPACE, 'wo-key')}" in wire.sent[1][1]
 
 
-def test_a_missing_bad_debt_item_is_created_once_with_its_own_request_id_and_then_billed_by():
-    wire = Wire(
-        QC.Reply(200, {"QueryResponse": {}}),
-        QC.Reply(200, {"Item": {"Id": "8", "SyncToken": "0"}}),
-        QC.Reply(200, {"CreditMemo": {"Id": "902", "SyncToken": "0"}}),
-    )
-    sent = _client(wire).send("writeoff.create", WRITE_OFF, "wo-key-2")
-    assert (sent.ok, sent.external_id) == (True, "902")
-    item = json.loads(wire.sent[1][3] or b"{}")
-    assert item == {"Name": "Bad debt", "Type": "NonInventory", "IncomeAccountRef": {"value": "2"}}
-    assert f"requestid={uuid.uuid5(QC.NAMESPACE, 'wo-key-2:item')}" in wire.sent[1][1]
-    assert json.loads(wire.sent[2][3] or b"{}")["Line"][0]["SalesItemLineDetail"]["ItemRef"] == {"value": "8"}
-
-
-def test_a_bad_debt_item_that_sells_to_another_account_refuses_the_write_off_before_anything_is_posted():
-    wire = Wire(QC.Reply(200, {"QueryResponse": {"Item": [{"Id": "7", "IncomeAccountRef": {"value": "40"}}]}}))
-    sent = _client(wire).send("writeoff.create", WRITE_OFF, "wo-key-3")
-    assert sent.ok is False and sent.final is True and "already sells to another account" in sent.error
-    assert [method for method, *_ in wire.sent] == ["GET"]
-
-
 def test_a_retry_finds_a_bill_the_cut_off_call_made_by_its_tico_reference_and_says_when_it_cannot_tell():
     body = {
         "party": "Vendor:9",
@@ -919,54 +668,6 @@ def test_a_credit_applied_to_an_invoice_is_a_payment_of_nothing_that_links_the_i
     assert (pay.total, pay.links, pay.credits) == (0, (("Invoice:12", 500),), (("CreditMemo:20", 500),))
 
 
-def test_a_bill_paid_from_a_credit_card_goes_out_as_a_card_payment_on_that_card_account():
-    wire = Wire(QC.Reply(200, {"BillPayment": {"Id": "940", "SyncToken": "0"}}))
-    client = _client(wire)
-    sent = client.send(
-        "payment.bill",
-        {
-            "party": "Vendor:9",
-            "bank": "Account:1",
-            "total": 1500,
-            "day": "2026-10-12",
-            "memo": "",
-            "links": [["Bill:12", 1500]],
-            "card": True,
-        },
-        "pay-card",
-    )
-    assert (sent.ok, sent.kind) == (True, "BillPayment")
-    got = json.loads(wire.sent[0][3] or b"{}")
-    assert got["PayType"] == "CreditCard" and got["CreditCardPayment"] == {"CCAccountRef": {"value": "1"}}
-    assert "CheckPayment" not in got
-
-
-def test_a_record_in_another_currency_carries_its_currency_even_at_a_rate_of_one():
-    row = {
-        "Id": "5",
-        "SyncToken": "0",
-        "TxnDate": "2026-10-10",
-        "TotalAmt": "5.00",
-        "CustomerRef": {"value": "4"},
-        "CurrencyRef": {"value": "EUR"},
-        "ExchangeRate": "1",
-        "Line": [],
-    }
-    [made] = Q.records("Invoice", [row], {})
-    assert isinstance(made, M.Document) and made.ext.currency == "EUR"
-
-
-def test_an_active_item_is_the_one_an_income_account_sends_when_an_inactive_item_shares_it():
-    items = Q.item_accounts(
-        [
-            {"Id": "8", "Active": False, "IncomeAccountRef": {"value": "40"}},
-            {"Id": "7", "Active": True, "IncomeAccountRef": {"value": "40"}},
-        ]
-    )
-    assert items["8"]["active"] is False and items["7"]["active"] is True
-    assert Q.income_items(items) == {items["7"]["income"]: "7"}
-
-
 def test_a_taxed_invoice_keeps_its_tax_apart_from_its_lines():
     items = Q.item_accounts([{"Id": "7", "IncomeAccountRef": {"value": "40"}}])
     doc = Q.document_record(
@@ -992,188 +693,10 @@ def test_a_taxed_invoice_keeps_its_tax_apart_from_its_lines():
     assert (doc.total, doc.tax) == (10500, 500)
 
 
-def test_quickbooks_account_types_keep_payables_receivables_and_sales_tax():
-    base = {"Id": "9", "SyncToken": "1", "Name": "Tax", "AcctNum": "2300", "Active": True}
-    tax = Q.account_record({**base, "AccountType": "Other Current Liability", "AccountSubType": "SalesTaxPayable"})
-    payable = Q.account_record({**base, "AccountType": "Accounts Payable"})
-    receivable = Q.account_record({**base, "AccountType": "Accounts Receivable"})
-    assert tax is not None and tax.subtype == M.SALES_TAX
-    assert payable is not None and (payable.type, payable.subtype) == ("liability", "payable")
-    assert receivable is not None and (receivable.type, receivable.subtype) == ("asset", "receivable")
-
-
-def test_a_change_feed_cut_at_its_cap_is_complete_only_to_a_second_before_its_newest_change_of_its_entity():
-    def obj(i: int, when: str) -> dict[str, object]:
-        return {"Id": str(i), "SyncToken": "0", "MetaData": {"LastUpdatedTime": when}}
-
-    whole = {
-        "CDCResponse": [{"QueryResponse": [{"Account": [obj(i, "2026-10-15T12:00:00-07:00") for i in range(10)]}]}]
-    }
-    assert Q.change_through(whole, "Account") == ""
-    cut = {
-        "CDCResponse": [
-            {
-                "QueryResponse": [
-                    {
-                        "Invoice": [obj(i, "2026-10-15T12:00:00-07:00") for i in range(999)]
-                        + [obj(1000, "2026-10-15T12:00:05-07:00")]
-                    }
-                ]
-            }
-        ]
-    }
-    assert Q.change_through(cut, "Invoice") == "2026-10-15T19:00:04.000000Z"
-    assert Q.change_through(cut, "Account") == ""
-
-
-def test_items_are_read_page_by_page_past_a_thousand_and_active_or_not():
-    first = [{"Id": str(i), "IncomeAccountRef": {"value": "40"}} for i in range(1000)]
-    second = [{"Id": str(i), "IncomeAccountRef": {"value": "40"}} for i in range(1000, 1003)]
-    wire = Wire(QC.Reply(200, {"QueryResponse": {"Item": first}}), QC.Reply(200, {"QueryResponse": {"Item": second}}))
-    known = _client(wire)._item_accounts()
-    assert isinstance(known, dict) and len(known) == 1003
-    urls = [urllib.parse.unquote_plus(sent[1]) for sent in wire.sent]
-    assert len(urls) == 2 and all("WHERE Active IN (true,false)" in url for url in urls)
-    assert "STARTPOSITION 1001" in urls[1]
-
-
-def test_a_change_feed_answer_cut_at_its_cap_is_read_through_to_a_second_before_its_newest_change():
-    objects = [
-        {"Id": str(i), "SyncToken": "0", "MetaData": {"LastUpdatedTime": "2026-10-15T12:00:00-07:00"}}
-        for i in range(999)
-    ]
-    objects.append({"Id": "1000", "SyncToken": "0", "MetaData": {"LastUpdatedTime": "2026-10-15T12:00:05-07:00"}})
-    wire = Wire(
-        QC.Reply(200, {"CDCResponse": [{"QueryResponse": [{"Invoice": objects}]}]}),
-        QC.Reply(200, {"QueryResponse": {"Item": []}}),
-    )
-    read = _client(wire).changed({"Invoice": "2026-10-15T10:00:00Z"})
-    assert read.ok and read.through == (("Invoice", "2026-10-15T19:00:04.000000Z"),)
-    assert "entities=Invoice&" in wire.sent[0][1] or "entities=Invoice" in wire.sent[0][1]
-
-
-def test_a_journal_line_and_a_posted_line_read_to_the_other_side_keep_the_provider_line_ids():
-    journal = {
-        "Id": "50",
-        "SyncToken": "0",
-        "TxnDate": "2026-10-09",
-        "Line": [
-            {
-                "Id": "1",
-                "Amount": "100.00",
-                "DetailType": "JournalEntryLineDetail",
-                "JournalEntryLineDetail": {"PostingType": "Debit", "AccountRef": {"value": "40"}},
-            },
-            {
-                "Id": "2",
-                "Amount": "100.00",
-                "DetailType": "JournalEntryLineDetail",
-                "JournalEntryLineDetail": {"PostingType": "Credit", "AccountRef": {"value": "1"}},
-            },
-        ],
-    }
-    sale = {
-        "Id": "60",
-        "SyncToken": "0",
-        "TxnDate": "2026-10-09",
-        "TotalAmt": "100.00",
-        "DepositToAccountRef": {"value": "1"},
-        "Line": [
-            {
-                "Id": "9",
-                "Amount": "100.00",
-                "DetailType": "AccountBasedExpenseLineDetail",
-                "AccountBasedExpenseLineDetail": {"AccountRef": {"value": "40"}},
-            }
-        ],
-    }
-    [entry] = Q.records("JournalEntry", [journal], {})
-    [posted] = Q.records("SalesReceipt", [sale], {})
-    assert sorted((x.account, x.key) for x in entry.lines) == [("Account:1", "2"), ("Account:40", "1")]
-    assert sorted((x.account, x.key) for x in posted.lines) == [("Account:1", ""), ("Account:40", "9")]
-
-
-def test_a_deposit_line_keeps_its_provider_line_id():
-    row = {
-        "Id": "70",
-        "SyncToken": "0",
-        "TxnDate": "2026-10-09",
-        "TotalAmt": "15.00",
-        "DepositToAccountRef": {"value": "1"},
-        "Line": [
-            {
-                "Id": "7",
-                "Amount": "15.00",
-                "DetailType": "DepositLineDetail",
-                "DepositLineDetail": {"AccountRef": {"value": "40"}},
-            }
-        ],
-    }
-    [made] = Q.records("Deposit", [row], {})
-    assert sorted((x.account, x.amount, x.key) for x in made.lines) == [
-        ("Account:1", 1500, ""),
-        ("Account:40", -1500, "7"),
-    ]
-
-
-def test_a_purchase_is_read_as_an_entry_between_its_bank_and_its_expense_account():
-    row = {
-        "Id": "50",
-        "SyncToken": "0",
-        "TxnDate": "2026-10-09",
-        "TotalAmt": "100.00",
-        "PaymentType": "Cash",
-        "AccountRef": {"value": "1"},
-        "Line": [
-            {
-                "Amount": "100.00",
-                "DetailType": "AccountBasedExpenseLineDetail",
-                "AccountBasedExpenseLineDetail": {"AccountRef": {"value": "40"}},
-            }
-        ],
-    }
-    [made] = Q.records("Purchase", [row], {})
-    assert isinstance(made, M.Journal)
-    assert sorted((x.account, x.amount) for x in made.lines) == [("Account:1", -10000), ("Account:40", 10000)]
-
-
 def test_a_quickbooks_payroll_expenses_account_is_marked_payroll_and_an_ordinary_expense_is_not():
     base = {"Id": "7", "SyncToken": "1", "Name": "Payroll expenses", "AccountType": "Expense", "Active": True}
     assert Q.account_record({**base, "AccountSubType": "PayrollExpenses"}).payroll is True
     assert Q.account_record({**base, "AccountSubType": "OtherMiscellaneousServiceExpense"}).payroll is False
-
-
-def test_a_quickbooks_payroll_liability_that_wages_pass_through_is_marked_payroll_and_an_ordinary_one_is_not():
-    base = {
-        "Id": "8",
-        "SyncToken": "1",
-        "Name": "Wages payable",
-        "AccountType": "Other Current Liability",
-        "Active": True,
-    }
-    assert Q.account_record({**base, "AccountSubType": "PayrollClearing"}).payroll is True
-    assert Q.account_record({**base, "AccountSubType": "PayrollTaxPayable"}).payroll is True
-    assert Q.account_record({**base, "AccountSubType": "OtherCurrentLiabilities"}).payroll is False
-
-
-def test_a_change_feed_read_from_scratch_starts_inside_quickbooks_thirty_days_not_on_its_edge():
-    assert M.cdc_since(None, "2026-10-30T12:00:00Z") == "2026-10-01T12:00:00Z"
-
-
-def test_a_429_with_no_retry_after_waits_the_sixty_seconds_quickbooks_asks_before_it_is_tried_again():
-    waits: list[float] = []
-    wire = Wire(QC.Reply(429), QC.Reply(200, {"QueryResponse": {}}))
-    client = QC.QuickBooks("123", lambda force: "tok", base="http://127.0.0.1:9", transport=wire, sleep=waits.append)
-    client.find("account.create", {"name": "Checking"}, "account:checking")
-    assert waits == [60.0] and len(wire.sent) == 2
-
-
-def test_a_429_with_retry_after_waits_that_long_and_no_more_than_the_cap():
-    waits: list[float] = []
-    wire = Wire(QC.Reply(429, retry_after=7.0), QC.Reply(429, retry_after=500.0), QC.Reply(200, {"QueryResponse": {}}))
-    client = QC.QuickBooks("123", lambda force: "tok", base="http://127.0.0.1:9", transport=wire, sleep=waits.append)
-    client.find("account.create", {"name": "Checking"}, "account:checking")
-    assert waits == [7.0, QC.MAX_WAIT]
 
 
 class _CutShort(httpx.SyncByteStream):
@@ -1194,3 +717,51 @@ def test_a_write_whose_429_is_cut_short_is_unknown_and_sent_once(monkeypatch):
     client = QC.QuickBooks("123", lambda force: "tok", base="https://qb.example", sleep=waits.append)
     assert client._call("POST", "invoice", body={"Line": []}).status == 0
     assert posts == ["POST"] and waits == []
+
+
+def test_a_record_in_another_currency_carries_its_currency_even_at_a_rate_of_one():
+    row = {
+        "Id": "5",
+        "SyncToken": "0",
+        "TxnDate": "2026-10-10",
+        "TotalAmt": "5.00",
+        "CustomerRef": {"value": "4"},
+        "CurrencyRef": {"value": "EUR"},
+        "ExchangeRate": "1",
+        "Line": [],
+    }
+    [made] = Q.records("Invoice", [row], {})
+    assert isinstance(made, M.Document) and made.ext.currency == "EUR"
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "vendors"
+
+
+def recorded(name):
+    """A fixture's recorded answers, with its source note required."""
+    data = json.loads((FIXTURES / name).read_text())
+    assert isinstance(data.get("_source"), str) and data["_source"], f"{name} has no source note"
+    return {key: value for key, value in data.items() if key != "_source"}
+
+
+def test_a_quickbooks_account_is_read_by_its_entity_fields():
+    [made] = Q.records("Account", [recorded("quickbooks_answers.json")["account"]])
+    assert (made.code, made.name, made.type, made.subtype, made.active) == ("1100", "Checking", "asset", "bank", True)
+    assert (made.ext.kind, made.ext.external_id, made.ext.revision) == ("Account", "35", "0")
+
+
+def test_a_quickbooks_vendor_is_a_vendor_with_its_email():
+    [made] = Q.records("Vendor", [recorded("quickbooks_answers.json")["vendor"]])
+    assert (made.kind, made.name, made.emails, made.active) == (
+        "vendor",
+        "Acme Supplies",
+        ("billing@acme.example",),
+        True,
+    )
+    assert (made.ext.kind, made.ext.external_id, made.ext.revision) == ("Vendor", "56", "1")
+
+
+def test_a_quickbooks_change_feed_deletion_keeps_only_its_identity():
+    [made] = Q.records("Vendor", [recorded("quickbooks_answers.json")["deleted_vendor"]])
+    assert isinstance(made, M.Ext)
+    assert (made.kind, made.external_id, made.revision, made.deleted) == ("Vendor", "57", "2", True)

@@ -93,8 +93,10 @@ def test_a_routed_task_is_filed_as_its_persons_on_the_support_pipeline(app):
         kinds = [r[0] for r in c.execute("SELECT kind FROM history_events WHERE subject_id=?", (task_id,))]
         assert "reassign" not in kinds
         assert not c.execute("SELECT 1 FROM messages WHERE body LIKE '%has no owner%'").fetchone()
-        rules = {r[0] for r in c.execute("SELECT id FROM stage_rules WHERE pipeline_id=?", (row["pipeline_id"],))}
-        assert rules == {"sr_support_waits", "sr_urgent_support"}  # its reply-time alerts, and no Late rule
+        rules = c.execute("SELECT builtin, stages FROM stage_rules WHERE pipeline_id=?", (row["pipeline_id"],))
+        rules = [(r[0], json.loads(r[1])) for r in rules]
+        # its reply-time alerts, one on each stage they watch, and no Late rule
+        assert {b for b, _ in rules} == {"sr_support_waits", "sr_urgent_support"} and all(len(s) == 1 for _, s in rules)
     assert "names no owner" in str(_route(app, expected=422, owner="ops"))
     assert "goes to Support" in json.dumps(_route(app, expected=422, pipeline="general"))
     with _db(app) as c:  # Support has a manager to wake even with no General Manager bot: the company's person
@@ -133,6 +135,16 @@ def test_everyone_off_goes_to_the_inbox_fallback(app):
     _support(app, manager_id="human:cara")
     second = _route(app)
     assert _held(app, second) == ("human:cara", "human:cara")
+
+
+def test_with_an_agent_managing_support_the_fallback_is_the_person_above_it_before_the_company(app):
+    """The escalation ladder's order: an agent Manager cannot take the work, so the first person above it on the org
+    chart does, before the company's person."""
+    _set(app, "off", "ana", "ben", "cara")
+    _support(app, manager_id="bot:ops")
+    with _db(app) as c:
+        assert c.execute("UPDATE bot_config SET reports_to='human:cara' WHERE bot='ops'").rowcount == 1
+    assert _held(app, _route(app)) == ("human:cara", "human:cara")
 
 
 def test_an_async_owner_takes_routine_work_but_not_urgent_work(app):

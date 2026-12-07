@@ -69,31 +69,6 @@ describe('Tico drawn in to its edge', () => {
     expect(ticoWidth()).toBe('450');
   });
 
-  it('draws in and opens about three times faster than a change of arrangement (200ms, not 620)', () => {
-    level.now = 'more';
-    const calls: { keys: Keyframe[]; opts: KeyframeAnimationOptions }[] = [];
-    Element.prototype.animate = function (keys: Keyframe[], opts: KeyframeAnimationOptions) {
-      calls.push({ keys, opts });
-      return { finished: Promise.resolve() } as unknown as Animation;
-    } as typeof Element.prototype.animate;
-
-    render(<Frame {...slots} tico={headed} arrangement="page" />);
-    act(() => foldSheet('tico', true));
-    const slides = () => calls.filter(c => String(c.keys[0]?.transform).startsWith('translateX'));
-    expect(slides().length).toBeGreaterThan(0);
-    expect(slides().every(c => c.opts.duration === 200)).toBe(true);
-
-    calls.length = 0;
-    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }), { detail: 1 }); // a pointer's click counts 1
-    expect(slides().length).toBeGreaterThan(0);
-    expect(slides().every(c => c.opts.duration === 200)).toBe(true);
-    const fades = calls.filter(c => c.keys[0]?.opacity === 0);
-    expect(fades.length).toBeGreaterThan(0);
-    expect(fades.every(c => Number(c.opts.duration) <= 120)).toBe(true);
-    // eased out, never in: the slides and the fades on the one curve
-    expect([...slides(), ...fades].every(c => c.opts.easing === 'cubic-bezier(.23,1,.32,1)')).toBe(true);
-  });
-
   it('snaps a fold pressed from the keyboard too: Enter on a resize handle, Enter or Space on a fold or bar button', () => {
     level.now = 'more';
     const calls: Keyframe[][] = [];

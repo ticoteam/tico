@@ -136,11 +136,11 @@ def _open(url, token, method, path, body=None, timeout=15, headers=None):
                 status=exc.code,
                 code=code,
                 detail=detail,
-            )
+            ) from exc
     except urllib.error.URLError as exc:
-        raise Failure(f"{method} {path}: {exc.reason}")
+        raise Failure(f"{method} {path}: {exc.reason}") from exc
     except OSError as exc:
-        raise Failure(f"{method} {path}: {exc}")
+        raise Failure(f"{method} {path}: {exc}") from exc
 
 
 def request(url, token, method, path, body=None, timeout=15, headers=None):
@@ -381,8 +381,8 @@ def load_config(profile):
         if mode & 0o077:
             raise Failure(f"{path} must be readable only by its owner (chmod 600)")
         return upgraded(json.loads(path.read_text()))
-    except OSError:
-        raise Failure(f"No agent configuration for profile {profile!r}; run pair (or install) first")
+    except OSError as exc:
+        raise Failure(f"No agent configuration for profile {profile!r}; run pair (or install) first") from exc
 
 
 def save_config(profile, value):
@@ -595,12 +595,12 @@ def fetch_skill(url):
         local = Path(__file__).resolve().parents[1] / "skills" / SKILL_NAME / "SKILL.md"
         try:
             text = local.read_text()
-        except OSError:
+        except OSError as err:
             raise Failure(
                 "Tico has no tico-sync skill to install"
                 + (f" ({problem})" if problem else "")
                 + "; update Tico, then run reinstall"
-            )
+            ) from err
     return text
 
 
@@ -645,7 +645,7 @@ def run_tool(command, what, directory=None):
             env = dict(os.environ, OPENCLAW_STATE_DIR=str(directory))
         done = _run(command, capture_output=True, text=True, timeout=90, **({"env": env} if env else {}))
     except (OSError, subprocess.SubprocessError) as exc:
-        raise Failure(f"{what}: {exc}")
+        raise Failure(f"{what}: {exc}") from exc
     if done.returncode != 0:
         lines = (done.stderr or done.stdout).strip().splitlines() or ["failed"]
         selected = []
@@ -1168,8 +1168,10 @@ def cmd_call(args):
         token = env_value(Path(config.get("profile_dir") or openclaw_dir(args.profile)), ENV_TOKEN, ENV_FILE) or token
     try:
         arguments = json.loads(args.arguments or "{}")
-    except ValueError:
-        raise Failure("The tool's arguments must be one JSON object, for example '{\"to\":\"ana\",\"text\":\"Done\"}'")
+    except ValueError as exc:
+        raise Failure(
+            "The tool's arguments must be one JSON object, for example '{\"to\":\"ana\",\"text\":\"Done\"}'"
+        ) from exc
     if not isinstance(arguments, dict):
         raise Failure("The tool's arguments must be one JSON object")
     reply = request(
@@ -1274,8 +1276,8 @@ def fetch_script(url, token):
     ).decode()
     try:
         ast.parse(text)
-    except SyntaxError:
-        raise Failure("Tico did not send a Python file (a sign-in page, perhaps); nothing was replaced")
+    except SyntaxError as exc:
+        raise Failure("Tico did not send a Python file (a sign-in page, perhaps); nothing was replaced") from exc
     if "def cmd_heartbeat" not in text or "tico-hermes-agent" not in text:
         raise Failure("The download is not the Hermes connector; nothing was replaced")
     return text

@@ -88,7 +88,8 @@ def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api)
     )
     assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
     assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
-    assert any("tico task ask" in step for step in refused["next"])
+    question = f'tico task comment {task["id"]} "@<person> <question>"'
+    assert question in refused["next"]
 
 
 def test_the_migration_retires_the_while_here_rules_keeps_supports_and_adds_the_limits():

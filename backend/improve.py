@@ -119,7 +119,7 @@ def shared_pipelines(c: Any) -> list[dict[str, Any]]:
     return [
         dict(r)
         for r in c.execute(
-            "SELECT id, name, manager_id, owner_id FROM pipelines WHERE private=0 AND retired_at IS NULL "
+            "SELECT id, name, manager_id FROM pipelines WHERE private=0 AND retired_at IS NULL "
             "ORDER BY name COLLATE NOCASE, id"
         )
     ]
@@ -520,6 +520,8 @@ def _native_propose(
         from . import stage_rules_api
 
         stage_rules_api._stages_ok(c, pipeline_id, fields.get("stages"))  # the native route's stage check
+        if p.op == "add" and not fields.get("stages"):
+            raise Problem("validation", stage_rules_api.ON_A_STAGE, 422)
         if p.op == "add":
             made = stage_rules.add(c, who.actor, {**fields, "pipeline_id": pipeline_id})
             return made["id"], made.get("revision"), {**change, **fields, "pipeline_id": pipeline_id}
@@ -536,6 +538,8 @@ def _native_propose(
             raise Problem("validation", "Only a rule in force on this scope's pipeline is changed or retired", 422)
         if p.op == "update" and not fields:
             raise Problem("validation", "A stage rule update says what changes", 422)
+        if p.op == "update" and rule.get("stages") and "stages" in fields and not fields["stages"]:
+            raise Problem("validation", stage_rules_api.ON_A_STAGE, 422)  # as the native route refuses it
         made = (
             stage_rules.edit(c, who.actor, target, fields)
             if p.op == "update"

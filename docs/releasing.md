@@ -423,9 +423,8 @@ the Caddy image. Conftest, `pytest.ini`, dependency pins and deleted or unparsab
 run the tests that name or read them and the smoke set (`scripts/queue-smoke.json`). A conftest runs the tests below it
 while there are at most 25; a test that reaches a changed file only through a conftest fixture adds the smoke set. Runner/harness changes also run slow conformance on
 the Rust runner and all its fake harnesses. A change to
-what a slow content sweep reads runs that sweep in the contracts job (rule 7, `CONTENT_SWEEPS`): `templates/`, `skills/`,
-`clients/commands/`, `clients/cli_spec.py`, the CLI code or `e2e/cli/` run `test_e2e_cli.py` with every command
-(`TICO_E2E_CLI_ALL=1`, as the release gate runs it), and `templates/` or `clients/catalog.py` run `test_e2e_templates.py`.
+what a slow content sweep reads runs that sweep in the contracts job (rule 7, `CONTENT_SWEEPS`): `templates/` or
+`clients/catalog.py` run `test_e2e_templates.py`.
 The Rust and desktop checks run on a ready pull request and in the queue when a
 crate or `desktop/` changed, and the advisory scan when a dependency input changed (see
 [Advisory scan](../CONTRIBUTING.md#advisory-scan)). A draft pull request runs no checks
@@ -586,10 +585,9 @@ the manifests and files it would publish, and pushes nothing.
 
 The reviewed workflow controls and selected candidate have separate checkouts: a workflow merged after a candidate was
 frozen can check that candidate without changing it. The candidate's `scripts/release_checks.py --release` is unchanged.
-It can also run one slice of the gate (`--part product|browser|python`, with `--shard K/N` splitting the Python test
-files, or the browser scripts, into N groups balanced by the times in `scripts/test-timings.json`; refresh the browser
-times with `--record-browser-timings` from a validation's browser logs). The hosted workflow selects product, four browser
-shards and 64 Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
+It can also run one slice of the gate (`--part product|python`, with `--shard K/N` splitting the Python test files
+into N groups balanced by the times in `scripts/test-timings.json`). The hosted workflow selects product and 64
+Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
 `test-timings` job refreshes `scripts/test-timings.json` from every full validation's JUnit reports and uploads it as
 `test-timings-json` (each shard's latest attempt only, and only when every shard reported); commit it when shards
 drift apart. The web journeys run as three Playwright shards

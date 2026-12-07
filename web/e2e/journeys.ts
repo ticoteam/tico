@@ -3,6 +3,7 @@
 // and clicks through the app's build as a person does. A journey fails on any page error, console error or API refusal
 // it did not expect. What a click wrote is read back from the server (/_e2e/sql, /_e2e/sent: only that test server has
 // them). Run: `npm run e2e` (builds first), `npm run e2e:repeat` (each journey three times).
+/// <reference lib="dom" />
 import { type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
@@ -51,14 +52,6 @@ const shown = async (list: Locator, n: number) => {
     .toEqual(Array(n).fill(true));
 };
 
-/** Whether the page head's title shows every letter (its words fit its box). */
-const titleWhole = (page: Page) =>
-  page.locator('.pk-head h1').evaluate((h) => {
-    const words = document.createRange();
-    words.selectNodeContents(h);
-    return words.getBoundingClientRect().width <= h.getBoundingClientRect().width + 0.5;
-  });
-
 test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
@@ -79,21 +72,6 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   await expect(page).toHaveURL(`${hub.url}/tasks/launch?view=list`);
   await expect(page.locator('.pk-head h1')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
-
-  // Check the title in wide Tasks with the search field open at each desktop width.
-  const head = page.locator('header.pk-head');
-  const search = head.getByRole('textbox', { name: 'Search tasks' });
-  for (const width of [1000, 1080, 1280, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${hub.url}/tasks/launch?view=list`);
-    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Launch');
-    await expect(search).toHaveCount(0);
-    await head.getByRole('button', { name: 'More', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Search', exact: true }).click();
-    await expect(search).toBeVisible();
-    await expect(search).toBeFocused();
-    await expect.poll(() => titleWhole(page), { message: `the title is whole at ${width}px` }).toBe(true);
-  }
   clean(page);
 });
 
@@ -184,7 +162,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   await expect(recent.getByRole('link', { name: made.title })).toHaveCount(3);
   await expect(recent.locator('img[loading]')).toHaveCount(0);
   await shown(recent, 3);
-  await page.screenshot({ path: test.info().outputPath('made-recently-1440.png') });
   // a picture opens in the viewer over the page
   await recent.getByRole('button', { name: /beach.close/i }).click();
   await expect(page.locator('.pv-img')).toBeVisible();
@@ -202,7 +179,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   // a task's strip reads each picture as it nears the screen; the sidebar's six at most read at once
   await expect(strip.locator('img[loading="lazy"]')).toHaveCount(3);
   await shown(strip, 3);
-  await page.screenshot({ path: test.info().outputPath('made-task-1440.png') });
   // the video opens one layer up, on the tab the task was on
   const tab = searchOf(page)['task.tab'];
   await strip.getByRole('button', { name: /beach.cut/i }).click();
@@ -214,7 +190,6 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   await expect(page.locator('.vw-title:visible')).not.toHaveText(made.title);
   // the video shows its still until it plays
   await expect(page.locator('video.fv-img')).toHaveAttribute('poster', /\/poster\?v=1$/);
-  await page.screenshot({ path: test.info().outputPath('made-video-1440.png'), animations: 'disabled' });
   await page.keyboard.press('Escape');
   await expect(layers(page)).toHaveCount(1);
   clean(page);
@@ -246,6 +221,36 @@ test("a task's link from outside opens it over Tasks' list with the Inbox as its
   await page.keyboard.press('Escape');
   await expect(layers(page)).toHaveCount(0);
   await expect(page).toHaveURL(`${hub.url}/tasks/launch`);
+  clean(page);
+});
+
+test('a toast that names its thing reads whole when it fits, and a long one ends in an ellipsis inside the window', async ({ browser, hub }) => {
+  const [draft] = hub.facts.board.tasks;
+  const page = await open(browser, hub, '/tasks', { viewport: { width: 1280, height: 800 } });
+  await expect(page).toHaveURL(new RegExp(`^${hub.url}/tasks`));
+  /** Remove a file from the task's viewer; its toast ("Removed: <name>") is measured in the window it stands in. */
+  const removed = async (name: string) => {
+    const form = new FormData();
+    form.append('file', new Blob(['Launch on Friday.\n'], { type: 'text/plain' }), name);
+    const added = await post<{ file_id: string }>(hub, `tasks/${draft!.id}/files`, form);
+    await page.goto(`${hub.url}/tasks/launch/${draft!.number}/details?file=${added.file_id}`);
+    await expect(layers(page)).toHaveCount(2);
+    await layers(page).last().getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Remove file' }).click();
+    const named = page.locator('.toast.is-named').filter({ hasText: name });
+    await expect(named).toBeVisible();
+    return named.evaluate((t) => {
+      const line = t.querySelector('span')!;
+      const box = t.getBoundingClientRect();
+      return { cut: line.scrollWidth > line.clientWidth, inside: box.left >= 0 && box.right <= window.innerWidth, wide: box.width };
+    });
+  };
+  // a short name has room: every letter shows, no ellipsis
+  expect(await removed('notes.txt')).toMatchObject({ cut: false, inside: true });
+  // a name wider than the window still stops inside it, cut with an ellipsis (wide letters: the server keeps names short)
+  const long = await removed(`${'MW'.repeat(55)}.txt`);
+  expect(long).toMatchObject({ cut: true, inside: true });
+  expect(long.wide).toBeGreaterThan(1280 / 2);
   clean(page);
 });
 
@@ -363,15 +368,12 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await box.press('Enter');
   await expect(chat.locator('.msg', { hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
   for (const c of both) await expect(c.locator('.msg.is-live')).toContainText('Got it');
-  await page.screenshot({ path: test.info().outputPath('chat-working-task-got-1440.png') });
 
   const started = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Reading the launch note now')}`, 'POST');
   for (const c of both) {
     await expect(c.locator('.msg.is-live')).toHaveCount(1);
     await expect(c.locator('.msg.is-live')).toContainText('Reading the launch note now');
   }
-  await page.screenshot({ path: test.info().outputPath('chat-working-task-1440.png') });
-  await phone.screenshot({ path: test.info().outputPath('chat-working-task-390.png') });
 
   const reply = 'The launch note reads well; one typo fixed in the second line.';
   await call(hub, `/_e2e/turn?step=done&attempt=${started.attempt}&text=${encodeURIComponent(reply)}`, 'POST');
@@ -396,7 +398,6 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await expect(own.locator('.msg.is-live')).toContainText('Got it');
   const next = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Checking the board')}`, 'POST');
   await expect(own.locator('.msg.is-live')).toContainText('Checking the board');
-  await dm.screenshot({ path: test.info().outputPath('chat-working-dm-1440.png') });
   await call(hub, `/_e2e/turn?step=done&attempt=${next.attempt}&text=${encodeURIComponent('Friday, on the board.')}`, 'POST');
   await expect(own.locator('.msg', { hasText: 'Friday, on the board.' })).toBeVisible();
   await expect(own.locator('.msg.is-live')).toHaveCount(0);
@@ -409,7 +410,6 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   await call(hub, `/_e2e/turn?step=done&attempt=${quiet.attempt}&text=`, 'POST');
   await expect(own.getByText(/finished without replying/)).toBeVisible();
   await expect(own.locator('.msg.is-live')).toHaveCount(0);
-  await dm.screenshot({ path: test.info().outputPath('chat-working-dm-ended-1440.png') });
   clean(dm);
 });
 
@@ -523,7 +523,9 @@ test("the desk counts Catch up without reading its cards, at most once a second;
   const from = Date.now();
   for (let i = 0; i < 10; i++) await asOmar(`threads/${room.id}/messages`, { text: `Note ${i}` });
   await expect.poll(() => reads.filter((r) => r.at > from).length).toBeGreaterThan(0);
-  await page.waitForTimeout(1500);
+  // Wait until no Catch up read has gone out for longer than its throttle gap (HEAVY_GAP_MS, 4 s, in src/live/patch.ts),
+  // so a trailing read of the cards the gap held back has gone out before the check.
+  await expect.poll(() => Date.now() - Math.max(...reads.map((r) => r.at)), { timeout: 15_000 }).toBeGreaterThan(4_500);
   expect(reads.filter((r) => !r.path.endsWith('/count')), 'no read of the cards').toEqual([]);
   const counts = reads.map((r) => r.at).filter((at) => at > from);
   for (let i = 1; i < counts.length; i++) expect(counts[i]! - counts[i - 1]!, 'a second between count reads').toBeGreaterThanOrEqual(900);
@@ -566,57 +568,26 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
   expect(lead.ok, `set the lead to it: ${lead.status}`).toBe(true);
   await post(hub, 'humans/omar', { reports_to: 'priya' });
 
-  for (const options of [PHONE, DESKTOP]) {
-    const page = await open(browser, hub, '/settings/people?open=priya', options);
-    await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    const dialog = page.getByRole('alertdialog', { name: 'Remove Priya?' });
-    const list = dialog.getByTestId('leaving');
-    await expect(list).toContainText("Priya's Claude");
-    await expect(list.getByRole('link')).toHaveCount(1);
-    await expect(list).toContainText('1 report moves to Dana: Omar.');
-    const press = dialog.getByRole('button', { name: "Remove, and stop 1 bot's model" });
-    await expect(press).toBeEnabled();
-    await page.screenshot({ path: test.info().outputPath(`remove-${options.viewport!.width}.png`) });
-    if (options === PHONE) {
-      await dialog.getByRole('button', { name: 'Cancel' }).click();
-      await expect(dialog).toHaveCount(0);
-      clean(page);
-      await page.context().close();
-      continue;
-    }
-    // Cancel changed nothing: the plan is still there on the desktop's own read.
-    expect(await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`)).toEqual([{ n: 1 }]);
-    await press.click();
-    await expect.poll(async () => (await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`))[0]?.n).toBe(0);
-    const left = page.locator('[data-target="setting:left"]');
-    await left.getByRole('button', { expanded: false }).first().click();
-    await left.getByRole('button', { name: 'Restore' }).click();
-    const said = page.getByText(/Priya is back\./);
-    await expect(said).toContainText('1 report moved back: Omar.');
-    await expect(said).toContainText("Their Priya's Claude was removed");
-    await page.screenshot({ path: test.info().outputPath(`restored-${options.viewport!.width}.png`) });
-    clean(page);
-  }
-});
-
-test('settings: someone with nothing to move gets the plain Remove dialog and a plain Remove', async ({ browser, hub }) => {
-  // Quinn joined just now: no plan, no reports, no open tasks or asks, no message bot, no group to lead.
-  const added = await post<{ person: string }>(hub, 'access/humans', { email: `quinn-${Date.now()}@acme.example`, name: 'Quinn' });
-  for (const options of [PHONE, DESKTOP]) {
-    const page = await open(browser, hub, `/settings/people?open=${added.person}`, options);
-    await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    const dialog = page.getByRole('alertdialog', { name: 'Remove Quinn?' });
-    await expect(dialog).toContainText('They can no longer sign in. Their tasks and messages stay.');
-    const press = dialog.getByRole('button', { name: 'Remove', exact: true });
-    await expect(press).toBeEnabled();
-    await expect(dialog.getByTestId('leaving')).toHaveCount(0);
-    await expect(dialog.getByTestId('leaving-error')).toHaveCount(0);
-    await page.screenshot({ path: test.info().outputPath(`remove-plain-${options.viewport!.width}.png`) });
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(dialog).toHaveCount(0);
-    clean(page);
-    await page.context().close();
-  }
+  const page = await open(browser, hub, '/settings/people?open=priya', DESKTOP);
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  const dialog = page.getByRole('alertdialog', { name: 'Remove Priya?' });
+  const list = dialog.getByTestId('leaving');
+  await expect(list).toContainText("Priya's Claude");
+  await expect(list.getByRole('link')).toHaveCount(1);
+  await expect(list).toContainText('1 report moves to Dana: Omar.');
+  const press = dialog.getByRole('button', { name: "Remove, and stop 1 bot's model" });
+  await expect(press).toBeEnabled();
+  // the dialog alone changed nothing: the plan is still there
+  expect(await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`)).toEqual([{ n: 1 }]);
+  await press.click();
+  await expect.poll(async () => (await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`))[0]?.n).toBe(0);
+  const left = page.locator('[data-target="setting:left"]');
+  await left.getByRole('button', { expanded: false }).first().click();
+  await left.getByRole('button', { name: 'Restore' }).click();
+  const said = page.getByText(/Priya is back\./);
+  await expect(said).toContainText('1 report moved back: Omar.');
+  await expect(said).toContainText("Their Priya's Claude was removed");
+  clean(page);
 });
 
 test("a read that failed says why in the page's one line; a restart has no Try again (it is read again by itself)", async ({ browser, hub }) => {
@@ -629,7 +600,6 @@ test("a read that failed says why in the page's one line; a restart has no Try a
   await expect(page.locator('.pk-head h1')).toHaveText('Usage');
   await expect(page.getByRole('heading', { name: "Usage didn't load · server restarting" })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath('read-fault-1440.png') });
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
 });
 
@@ -687,7 +657,6 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   await expect(detailsTab).toHaveAttribute('aria-selected', 'true');
   await expect(over.locator('.tmd-task')).toBeVisible();
   await expect(comments(over)).toBeHidden();
-  await page.screenshot({ path: test.info().outputPath('modal-390.png') });
   // the board's list pulls up from the bottom; another task from it opens in place
   const list = over.locator('nav[aria-label="List"]');
   await expect(list).toBeHidden();

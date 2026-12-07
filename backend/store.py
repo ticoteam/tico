@@ -1154,7 +1154,6 @@ class Store:
                     pending = [r[0] for r in c.execute("SELECT slug FROM bots")]
                     c.execute("INSERT INTO registry_metadata VALUES(?,?)", (FILE_MIGRATION, encode(pending)))
                     c.execute("INSERT OR IGNORE INTO registry_metadata VALUES(?,?)", (HUB_MIGRATION, encode([])))
-                _docs.refresh_generated_docs(c)
                 record = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
                 if record:
                     choices = H._json(record[0], {})

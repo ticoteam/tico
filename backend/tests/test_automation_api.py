@@ -3,7 +3,9 @@ delete, built-ins, run now and its run record, and paged lists."""
 
 import json
 
+from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.automation_api import NOTE_STEP, as_bot, audit_rows, flow, make, patch
 
 
@@ -327,3 +329,42 @@ def test_destinations_round_trip_and_a_version_without_them_restores_without_the
     no_to = [{**SUBPOENA, "rules": [{k: v for k, v in SUBPOENA["rules"][0].items() if k != "to"}]}]
     assert "destinations" not in patch(api, aid, {"steps": no_to, "destinations": None})
     assert "destinations" not in get(api, f"automations/{aid}")
+
+
+def as_identity(api, name, who):
+    api.app.state.store.settings.test_identities[name] = who
+    return name
+
+
+def test_who_made_an_automation_is_its_caller_and_how_is_said_only_off_a_direct_call(api):
+    """`created_by_id` is the principal the call was made as; `created_via` says how it was made when not by a direct
+    call: through the Assistant, or with a personal token. Agent Ops' own cases are in test_agent_ops_automations.py."""
+    made = make(api)
+    assert made["created_by_id"] == "human:ana" and "created_via" not in made
+    assert "created_via" not in get(api, f"automations/{made['id']}")
+    made = make(api, token=as_bot(api, "ops"), owner="bot:ops")
+    assert made["created_by_id"] == "bot:ops" and "created_via" not in made
+    page_chat = Identity("human:ana", "owner", "ana@acme.example", via="page_chat", confirmed=True)
+    made = make(api, token=as_identity(api, "ana-page", page_chat))
+    assert made["created_by_id"] == "human:ana" and "created_via" not in made
+    made = make(api, token=assistant_turn(api, "ana-test")[1]["token"])
+    assert made["created_by_id"] == "human:ana" and made["created_via"] == "assistant"
+    bare = as_identity(api, "ana-bare", Identity("human:ana", "owner", "ana@acme.example", via_token=True))
+    assert make(api, token=bare)["created_via"] == "token"
+
+
+def test_an_edit_keeps_how_an_automation_was_made_and_no_request_can_set_it(api):
+    token = as_identity(
+        api, "ana-script", Identity("human:ana", "owner", "ana@acme.example", via_token=True, token_label="grok-bot")
+    )
+    aid = make(api, token=token)["id"]
+    assert get(api, f"automations/{aid}")["created_via"] == "token"
+    patch(api, aid, {"created_via": "botops"}, expected=422)
+    post(api, "automations", {**flow(), "created_via": "assistant"}, expected=422)
+    patch(api, aid, {"name": "Renamed"})
+    evening = {"type": "schedule", "cron": "0 18 * * *", "tz": "UTC"}
+    edited = patch(api, aid, {"trigger": evening, "summary": "Evenings"})  # a new version
+    assert edited["version"] == 2 and edited["created_via"] == "token" and edited["created_by_id"] == "human:ana"
+    assert "created_via" not in get(api, f"automations/{aid}/versions")["versions"][0]["flow"]
+    back = post(api, f"automations/{aid}/versions/1/restore", {})
+    assert back["created_via"] == "token" and back["created_by_id"] == "human:ana"

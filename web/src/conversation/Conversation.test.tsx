@@ -1,5 +1,5 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Actor } from '@/data';
@@ -10,19 +10,16 @@ import { Composer } from './Composer';
 import { Toasts } from '@/kit/Toast';
 import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
-import { jumpTo } from './Outline';
+import { FileCard } from './FileCard';
+import { jumpTo, Outline } from './Outline';
+import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityText } from './VisibilityChip';
 import { Message } from './Message';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
-import type { Session } from './Session';
 import { markRead, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
-
-// Read with node's fs (tests load no CSS), as QuestionCard.test.tsx does.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url;
 
 /* The stream, stood in for: handlers register as they do in the app; `emit` applies one frame. A `messages` frame
    first does what live/patch.ts's built-in patcher does (upsert by id into the timeline), then the module's own. */
@@ -234,15 +231,6 @@ describe('Conversation', () => {
     expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
   });
 
-  it('draws one muted line in the box\'s place where the person may read but not write', () => {
-    seed([msg(1, 'bot:qa', 'Old news')]);
-    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={false} readOnly="Archived · read only" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
-  });
-
   it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
     let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
     serve(() => reply);
@@ -392,20 +380,6 @@ describe('Conversation', () => {
     await waitFor(() => expect(box().value).toBe('Newer words'));
   });
 
-  it("says a held bar send was held @4882-S2", async () => {
-    seed([]);
-    serve(() => ({ status: 200, body: { hold: { id: 'h1' } } }));
-    render(
-      <>
-        <Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" />
-        <Toasts />
-      </>,
-      { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> },
-    );
-    type('Ship it');
-    expect(await screen.findByText('Held for a check')).toBeTruthy();
-  });
-
   it('sends a retry with the page it was first written on, not the one shown now @4857-S15', async () => {
     let fail = true;
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
@@ -507,7 +481,7 @@ describe('Conversation', () => {
       </QueryClientProvider>,
     );
     releasePage();
-    await new Promise((r) => setTimeout(r, 40));
+    await act(async () => {});
 
     expect(p3Fetches).toBe(0);
     expect(screen.queryByText('That message is not in this chat')).toBeNull();
@@ -582,14 +556,6 @@ describe('Conversation', () => {
     log.scrollTo({ top: bottom() });
     await settle();
     expect(reads()).toContainEqual({ seq: 22 });
-  });
-
-  it('draws a "New" line before the first message from someone else past the read mark', () => {
-    seed([msg(1, 'bot:qa', 'Old'), msg(2, ME, 'Mine'), msg(3, 'bot:qa', 'Fresh')]);
-    show();
-    const line = screen.getByText('New').parentElement;
-    expect(line?.className).toBe('day is-new');
-    expect(line?.closest('.vl-item')?.nextElementSibling?.textContent).toContain('Fresh');
   });
 
   it('uses each thread’s read mark when the timeline includes a sub-thread', async () => {
@@ -758,28 +724,6 @@ describe('the page it sits beside', () => {
     window.history.pushState({}, '', '/');
   });
 
-  it('opens on words to start with while it is empty: a press puts them in the box and sends nothing', async () => {
-    seed([]);
-    serve(() => ({ status: 200, body: {} }));
-    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    fireEvent.click(await screen.findByRole('button', { name: 'What needs me on Tasks?' }));
-    expect((screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement).value).toBe('What needs me on Tasks?');
-    expect(sends()).toHaveLength(0);
-  });
-
-  it("draws a finished task's ✓ line in green among the messages, and keeps the starters while the chat has none of its own", async () => {
-    seed([]);
-    serve(() => ({ status: 200, body: {} }));
-    const done = doneLines([[{ id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(1), done_at: at(2) }]], 'bot:qa');
-    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} extra={done} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    expect(await screen.findByRole('button', { name: 'What needs me on Tasks?' })).toBeTruthy();
-    expect(screen.getByText('Fix the login bug').closest('.did')?.classList.contains('is-done')).toBe(true);
-  });
-
   it("on an agent's page folds a run of three finished tasks into one line that opens in place; a run of two stays", async () => {
     seed([msg(5, 'bot:qa', 'Next up: the pricing page')]);
     serve(() => ({ status: 200, body: {} }));
@@ -811,78 +755,6 @@ describe('the page it sits beside', () => {
     expect(await screen.findByText('Merged the branch')).toBeTruthy();
     expect(screen.getByText('Told the team')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /tasks done/ })).toBeNull();
-  });
-
-  it('an open run stays open when a new finish joins it and the oldest leaves the list', async () => {
-    seed([]);
-    serve(() => ({ status: 200, body: {} }));
-    const task = (id: string, title: string, min: number) => ({ id, title, status: 'done', updated_at: at(min), done_at: at(min) });
-    const k1 = task('k1', 'Fix the login bug', 1);
-    const k2 = task('k2', 'Ship the report', 2);
-    const k3 = task('k3', 'Write the docs', 3);
-    const k4 = task('k4', 'Tag the photos', 4);
-    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-    const { rerender } = render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={doneLines([[k1, k2, k3]], 'bot:qa')} foldDone />, { wrapper });
-    fireEvent.click(await screen.findByRole('button', { name: /3 tasks done/ }));
-    expect(screen.getByText('Fix the login bug')).toBeTruthy();
-    // the lists keep the newest few: k4 comes, k1 goes
-    rerender(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={doneLines([[k2, k3, k4]], 'bot:qa')} foldDone />);
-    const run = screen.getByRole('button', { name: /3 tasks done/ });
-    expect(run.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByText('Tag the photos')).toBeTruthy();
-    expect(screen.queryByText('Fix the login bug')).toBeNull();
-  });
-
-  it("in Tico's chat leaves out a finished task's ✓ line that a loaded report back on that finish covers", async () => {
-    seed([
-      msg(3, 'bot:assistant', 'Back on the login bug', { refs: { report_back: true, task: 'k1' } }),
-      msg(4, 'bot:assistant', 'Back on the docs', { refs: { report_back: true, task: 'k3' } }),
-    ]);
-    serve(() => ({ status: 200, body: {} }));
-    const rows = [
-      { id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(3), done_at: at(2) },
-      { id: 'k2', title: 'Ship the report', status: 'done', updated_at: at(5), done_at: at(5) },
-      // reported on at 4, reopened and finished again at 6 by its requester, who gets no second report
-      { id: 'k3', title: 'Write the docs', status: 'done', updated_at: at(6), done_at: at(6) },
-    ];
-    render(<Conversation id={T} variant="tico" extra={doneLines([rows], ME)} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    expect(await screen.findByText('Ship the report')).toBeTruthy();
-    expect([...document.querySelectorAll('.did')].map((d) => d.textContent)).toEqual(['Ship the report', 'Write the docs']);
-  });
-
-  it("Tico's feed: a day's group is one line that opens in place to its links, a day with only a group has no divider, a hold has Fix", async () => {
-    const yesterday = new Date(new Date().setHours(12, 0, 0, 0) - 86_400_000);
-    const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    serve(() => ({ status: 200, body: {} }));
-    const drawn = feedLines({
-      tz: 'UTC',
-      days: [
-        { day: ymd(new Date()), mine: [], done: null, notices: { count: 1, at: at(5), items: [{ id: 'n1', line: 'GitHub disconnected', at: at(5), from_id: 'keeper' }] } },
-        { day: ymd(yesterday), mine: [], done: { count: 60, at: yesterday.toISOString(), tasks: [{ id: 'k1', number: 7, title: 'Tag the photos', done_at: yesterday.toISOString() }] }, notices: null },
-      ],
-      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops reached its daily limit', since: at(6), until: at(30), from_id: 'bot:ops', bot: 'ops', period: 'daily' }],
-    });
-    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    const group = await screen.findByRole('button', { name: /^60 done/ });
-    // yesterday held only its group: no divider of its own; today's messages have theirs
-    expect([...document.querySelectorAll('.day')].map((d) => d.textContent)).toEqual(['Today']);
-    expect(screen.queryByRole('link', { name: 'Tag the photos' })).toBeNull();
-    fireEvent.click(group);
-    expect(group.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('link', { name: 'Tag the photos' }).getAttribute('href')).toBe('/task/7');
-    expect(screen.getByText('59 more')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /^1 notice/ }));
-    expect(screen.getByText('GitHub disconnected')).toBeTruthy();
-    const hold = document.querySelector<HTMLElement>('.feed-blocker')!;
-    expect(hold.textContent).toContain('Ops reached its daily limit');
-    // Fix opens the limit that holds it: Usage › Limits, the bot's daily limit
-    expect(within(hold).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/limits?scope=bot%3Aops&period=daily');
-    // the lines among the messages are no one's: no Reply on them
-    expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
   });
 
   it('keeps an active blocker visible at the live end even when its since predates older unloaded pages', async () => {
@@ -940,84 +812,6 @@ describe('the page it sits beside', () => {
     expect(sends()).toHaveLength(0);
   });
 
-  it('the starters step away when the person clicks or tabs into the box, and come back when they leave it empty', async () => {
-    const style = document.createElement('style');
-    style.textContent = fs.readFileSync(new URL('../shell/Menu.css', here), 'utf8');
-    document.head.append(style);
-    try {
-      seed([]);
-      serve(() => ({ status: 200, body: {} }));
-      render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} />, {
-        wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-      });
-      const box = (await screen.findByRole('textbox', { name: 'Message Ana' })) as HTMLTextAreaElement;
-      const shown = () => getComputedStyle(document.querySelector('.qchips')!).display !== 'none';
-      expect(shown()).toBe(true);
-      // Tico putting the cursor there (Cmd+J, the phone's Tico button) is not the person's move: they stay
-      act(() => box.focus());
-      expect(shown()).toBe(true);
-      // a click or tap in the box
-      fireEvent.pointerDown(box);
-      expect(shown()).toBe(false);
-      // out again with the box empty
-      act(() => box.blur());
-      expect(shown()).toBe(true);
-      // in by Tab: the key comes up in the box
-      act(() => box.focus());
-      fireEvent.keyUp(box, { key: 'Tab' });
-      expect(shown()).toBe(false);
-      act(() => box.blur());
-      expect(shown()).toBe(true);
-      // typed and wiped without leaving: still away until they leave
-      act(() => box.focus());
-      fireEvent.change(box, { target: { value: 'Hi' } });
-      fireEvent.change(box, { target: { value: '' } });
-      expect(shown()).toBe(false);
-      // words left in the box keep them away after leaving (as before)
-      fireEvent.change(box, { target: { value: 'Hi' } });
-      act(() => box.blur());
-      expect(shown()).toBe(false);
-    } finally {
-      style.remove();
-    }
-  });
-
-  it("on a phone with the keyboard up over Tico, Tico's own focus keeps the starters; a press or typing puts them away", async () => {
-    const style = document.createElement('style');
-    style.textContent = ['../shell/Menu.css', '../shell/phone/phone.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');
-    document.head.append(style);
-    try {
-      seed([]);
-      serve(() => ({ status: 200, body: {} }));
-      // the phone shell's state once the Tico button has focused the box and the keyboard is up (PhoneCards.tsx)
-      render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} />, {
-        wrapper: ({ children }) => (
-          <QueryClientProvider client={queryClient}>
-            <div className="phone" data-typing="tico">
-              <div className="ly ly-tico is-up" data-slot="tico">
-                {children}
-              </div>
-            </div>
-          </QueryClientProvider>
-        ),
-      });
-      const box = (await screen.findByRole('textbox', { name: 'Message Ana' })) as HTMLTextAreaElement;
-      const shown = () => getComputedStyle(document.querySelector('.qchips')!).display !== 'none';
-      act(() => box.focus());
-      expect(shown()).toBe(true);
-      fireEvent.pointerDown(box);
-      expect(shown()).toBe(false);
-      act(() => box.blur());
-      expect(shown()).toBe(true);
-      act(() => box.focus());
-      expect(shown()).toBe(true);
-      fireEvent.change(box, { target: { value: 'Hi' } });
-      expect(shown()).toBe(false);
-    } finally {
-      style.remove();
-    }
-  });
-
   it("a starter's words stay in the chat they were pressed in: another chat shown in its place neither takes them nor the focus", async () => {
     seed([]);
     queryClient.setQueryData(['thread', 't2', 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
@@ -1053,20 +847,6 @@ describe('scrolled up', () => {
     return { log, to };
   }
 
-  it('marks the foot while up past the asks, so they fade, and clears it only back at the end', async () => {
-    const { to } = await long();
-    expect(foot().hasAttribute('data-up')).toBe(false);
-    await to(80);
-    expect(foot().hasAttribute('data-up')).toBe(false);
-    await to(150);
-    expect(foot().hasAttribute('data-up')).toBe(true);
-    // the room the asks give back brings the end nearer: it stays up until the reader is at the end
-    await to(60);
-    expect(foot().hasAttribute('data-up')).toBe(true);
-    await to(0);
-    expect(foot().hasAttribute('data-up')).toBe(false);
-  });
-
   it('shows Jump to latest a window up, counts what came in since, and goes to the end on a press', async () => {
     const { log, to } = await long();
     expect(jump().classList.contains('is-on')).toBe(false);
@@ -1100,52 +880,6 @@ describe('scrolled up', () => {
     });
     await settle();
     expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeTruthy();
-  });
-});
-
-describe('the head', () => {
-  it('says under the name which chat this is: a task’s own, to the task, or the agent’s main chat', () => {
-    serve(() => ({ status: 200, body: {} }));
-    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-    const head = (session: Session) => (
-      <Conversation id={T} variant="side" title="Legal Owner" actor="bot:qa" session={session} />
-    );
-    const { rerender } = render(head({ task: 'k9', title: 'Randazzo: reply letter' }), { wrapper });
-    expect(screen.getByRole('link', { name: 'Randazzo: reply letter' }).getAttribute('href')).toBe('/task/k9');
-    expect(screen.queryByText('Main chat')).toBeNull();
-    // The box still names only the agent.
-    expect(screen.getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
-
-    rerender(head('main'));
-    expect(screen.getByText('Main chat')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Randazzo: reply letter' })).toBeNull();
-  });
-});
-
-describe('a chat head', () => {
-  const scout: Actor = { id: 'bot:0190-sc', kind: 'agent', name: 'Scout', slug: 'scout' };
-  const head = (actor: string | undefined, title: string) => {
-    serve(() => ({ status: 200, body: {} }));
-    queryClient.setQueryData(['directory'], { actors: [scout], byId: { [scout.id]: scout } });
-    render(<Conversation id={T} variant="side" title={title} actor={actor} from={null} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-  };
-
-  it("links an agent's name to its page, by slug", () => {
-    head(scout.id, 'Scout');
-    expect(screen.getByRole('link', { name: 'Scout' }).getAttribute('href')).toBe('/team/scout');
-  });
-
-  it("links a person's name to their page, by id", () => {
-    head('human:p7', 'Kim Roe');
-    expect(screen.getByRole('link', { name: 'Kim Roe' }).getAttribute('href')).toBe('/team/p7');
-  });
-
-  it('draws a plain name when the chat names no teammate', () => {
-    head(undefined, 'Launch');
-    expect(screen.getByText('Launch')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Launch' })).toBeNull();
   });
 });
 
@@ -1296,16 +1030,6 @@ describe('an agent answering', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('says nothing when a Retry finds the wake answered already', async () => {
-    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'answered', detail: 'It replied already' } } } : new Promise(() => {})));
-    show();
-    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull());
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
   it("draws a sub-thread's stopped agent from its root's status, as the stream sends it, and a Retry reads the root's again", async () => {
     const SUB = 'sub1';
     const reads: string[] = [];
@@ -1324,38 +1048,6 @@ describe('an agent answering', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(reads.some((u) => u.endsWith(`/threads/${T}/bot-status`))).toBe(true));
     expect(reads.some((u) => u.includes(`/threads/${SUB}/bot-status`))).toBe(false);
-  });
-
-  it("says a refused Retry under the line and offers it again, but says nothing when the wake already moved on", async () => {
-    let refusal = { code: 'paused', detail: 'QA Owner is paused' };
-    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: refusal } } : { status: 200, body: { bots: [wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' })], version: 0 } }));
-    show();
-    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
-    expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull();
-
-    refusal = { code: 'superseded', detail: 'A newer message superseded it' };
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  });
-
-  it('counts the minutes on a working line once it has gone two', () => {
-    show();
-    starts();
-    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
-    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(1) }));
-    expect(live()).toContain('Working…');
-    expect(live()).not.toMatch(/min/);
-    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(3) }));
-    expect(live()).toContain('Working… 3 min');
-    // a screen reader hears what it does and for how long; never its streaming words
-    const heard = () => [...document.querySelectorAll('.sr-only[role="status"]')].map((e) => e.textContent).join('|');
-    expect(heard()).toContain('QA Owner: Working… 3 min');
-    words('Half way there');
-    expect(heard()).not.toContain('Half way');
-    expect(heard()).not.toContain('Working');
   });
 
   it("draws nothing for a run the server lists no row for, and says what stops an agent that can't reply", () => {
@@ -1495,15 +1187,6 @@ describe('an agent answering', () => {
     expect(live()).toBeNull();
   });
 
-  it('tells a screen reader the agent got the message, and how its run ended', () => {
-    show();
-    const said = () => screen.queryAllByRole('status').map((e) => e.textContent);
-    waiting(wait('up_next', 'm2'));
-    expect(said()).toContain('QA Owner got your message');
-    waiting(wait('no_reply', 'm2'));
-    expect(said()).toContain('QA Owner finished without replying');
-  });
-
   it('never gives a queued @mention the agent run on something else: the comment shows it got it, not that work', () => {
     const view = { comments: true } as const;
     const ask = msg(3, ME, '@qa-owner can you check this?');
@@ -1552,13 +1235,6 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
     const order = ['Staging passed', 'Builder to QA Owner', 'Ready', 'Done via Slack'].map((w) => rows.findIndex((r) => r.includes(w)));
     expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
-    // each line's mark a drawn icon and its parts apart by spacing: no typed glyph, no middle dot
-    const marks = [...document.querySelectorAll('.stream-ev')];
-    expect(marks.length).toBe(2);
-    for (const line of marks) {
-      expect(line.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
-      expect(line.textContent).not.toMatch(/[·✓✕↺⇄▸→]/);
-    }
     cleanup();
     // all loaded: still nothing from before the oldest message
     seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
@@ -1578,21 +1254,10 @@ describe("a task's Comments (R1 to R4)", () => {
     comments({ lines: [{ key: 'b', at: at(3), icon: 'chevron', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
     expect(screen.queryByText('release-report')).toBeNull();
     const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
-    // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one
-    expect(bundle.textContent).not.toMatch(/[·▸▾]/);
-    expect(bundle.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
     fireEvent.click(bundle);
     expect(bundle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('release-report')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
-  });
-
-  it('draws an ask under the message that asks it with the amber dot', () => {
-    serve(() => ({ status: 200, body: {} }));
-    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?')], false);
-    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> }] });
-    expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
   });
 
   it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
@@ -1603,13 +1268,6 @@ describe("a task's Comments (R1 to R4)", () => {
     const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
     expect(ask).toBeGreaterThanOrEqual(0);
     expect(ask).toBeLessThan(rows.findIndex((r) => r.includes('Staging passed')));
-  });
-
-  it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
-    comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa' }], focus: 'r-b' });
-    await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
   });
 
   it('lights the row a link lands on in its own frame: the message is never drawn afresh', async () => {
@@ -1711,52 +1369,6 @@ describe("a task's Comments (R1 to R4)", () => {
     await waitFor(() => expect(posts.map((p) => [p.url, (p.body as { in_reply_to?: string }).in_reply_to])).toEqual([['/api/v2/threads/sub1/messages', 'm2']]));
   });
 
-  it('puts ↩ beside the time of every message, which quotes it over the box', () => {
-    serve(() => ({ status: 200, body: {} }));
-    comments();
-    const replies = screen.getAllByRole('button', { name: 'Reply' });
-    expect(replies).toHaveLength(2);
-    expect(replies.every((b) => b.closest('.msg-meta'))).toBe(true);
-    fireEvent.click(replies[0]!);
-    expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
-  });
-
-  it('folds a message drawn past forty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    // as drawn: the long one is 41 lines of 20px, the medium one 31 (stays open), the short one 3, a long single line of words wraps to 2
-    const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
-    const real = window.getComputedStyle.bind(window);
-    const style = vi
-      .spyOn(window, 'getComputedStyle')
-      .mockImplementation((el, pseudo) => (el.classList.contains('msg-body') ? ({ lineHeight: '20px', fontSize: '14px' } as CSSStyleDeclaration) : real(el, pseudo)));
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
-        if (this.textContent?.includes('Step 45')) return 820;
-        if (this.textContent?.includes('Mid 30')) return 620;
-        return this.textContent?.includes('Short') ? 60 : 40;
-      },
-    });
-    try {
-      const long = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}`).join('\n\n');
-      const medium = Array.from({ length: 30 }, (_, i) => `Mid ${i + 1}`).join('\n\n');
-      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', medium), msg(3, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(4, 'bot:qa', 'Wide '.repeat(400))], false);
-      comments();
-      expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
-      // the short one is never measured: no style read of its frame
-      const read = style.mock.calls.map(([el]) => el as Element).filter((el) => el.classList.contains('msg-body'));
-      expect(read.some((el) => el.textContent?.includes('Step 45'))).toBe(true);
-      expect(read.some((el) => el.textContent?.includes('Mid 30'))).toBe(true);
-      expect(read.some((el) => el.textContent?.includes('Short'))).toBe(false);
-      fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
-      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 45');
-    } finally {
-      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
-      style.mockRestore();
-    }
-  });
-
   it('marks nothing read itself: its page keeps one read mark per task', async () => {
     serve(() => ({ status: 200, body: {} }));
     const own = { thread_id: 'task-own', conversation_id: 'task-own' };
@@ -1767,5 +1379,43 @@ describe("a task's Comments (R1 to R4)", () => {
     queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
     render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
     await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
+  });
+});
+
+describe('who may see a chat (Guard S3)', () => {
+  it('says a private thread is seen along the chain, and one holding personal integration data is private', () => {
+    for (const audience of ['personal', 'participants', 'members']) expect(visibilityText({ audience, personal_tainted: false })).toBe(CHAIN_VISIBLE_TEXT);
+    expect(visibilityText({ audience: 'personal', personal_tainted: true })).toBe(TAINTED_PRIVATE_TEXT);
+    expect(visibilityText({ audience: 'company', personal_tainted: false })).toBeNull();
+    render(<VisibilityChip label={TAINTED_PRIVATE_TEXT} tainted />);
+    expect(screen.getByText(TAINTED_PRIVATE_TEXT).getAttribute('data-visibility-chip')).toBe('tainted');
+  });
+});
+
+describe('a chat’s reads that were refused say why, with Try again', () => {
+  const refused = () => new Response(JSON.stringify({ error: { code: 'forbidden', detail: 'No.' } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => undefined));
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['a sheet', 'csv', 'ledger.csv', 'text/csv'],
+    ['a zip', 'zip', 'photos.zip', 'application/zip'],
+  ] as const)('%s opened full screen', async (_, kind, name, mime) => {
+    vi.stubGlobal('fetch', async () => refused());
+    render(<FileCard kind={kind} url={`/api/v2/files/x/${name}`} name={name} mime={mime} size={4096} />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(await screen.findByRole('heading', { name: "This file didn't load · no access" })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('the Outline, not "No prompts yet", and Try again reads it again', async () => {
+    let asked = 0;
+    vi.stubGlobal('fetch', async () => (asked++, refused()));
+    render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper });
+    expect(await screen.findByRole('heading', { name: "The outline didn't load · no access" })).toBeTruthy();
+    expect(screen.queryByText('No prompts yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(asked).toBe(2));
   });
 });

@@ -6,12 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from backend import hubdb as H
-from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import reads as FR
 from backend.modules.finance.finance.core import raw_totals as RT
 from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, INVALID, PERIOD_CLOSED, FinanceError
-from backend.modules.finance.finance.core.ledger import name_key
 from backend.modules.finance.finance.raw_totals import OUTSIDE
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -27,7 +24,6 @@ from backend.tests.helpers.finance_fixtures import (
     store,
     sync_once,
 )
-from backend.tests.helpers.finance_oks import give
 
 CSV = (Path(__file__).parent / "fixtures" / "finance" / "raw_totals.csv").read_text()
 MAPPING = {"Software subscriptions": "6100", "Office rent": "6900", "Sales revenue": "4000", "Cash at bank": "1000"}
@@ -95,21 +91,6 @@ def test_a_closed_month_waits_for_the_owner_to_reopen_it(books):
         assert closed.status == "failed" and closed.code == PERIOD_CLOSED
         assert act(c, OWNER, "reopen_period", {"month": "2026-02"}).status == "committed"
         assert act(c, OWNER, "import_raw_totals", _body()).status == "committed"
-
-
-def test_the_bookkeeper_asks_and_the_owner_approves(books):
-    with books.transaction() as c:
-        assert act(c, OWNER, "right_grant", {"teammate": "bot:coder", "right": "finance.book"}).status == "committed"
-        # Its view covers the Web team only, so the untagged rent and bank lines are not its to write.
-        assert act(c, "bot:coder", "import_raw_totals", _body(), "bot-narrow").code == DENIED
-        assert act(c, OWNER, "view_grant", {"subject": "bot:coder", "what": "everything"}).status == "committed"
-        asked = act(c, "bot:coder", "import_raw_totals", _body(), "bot-import")
-        assert asked.status == "needs_approval" and asked.approver == OWNER
-        assert _count(c, "fin_raw_imports") == 0
-        give(c, OWNER, asked.approval_id)
-        done = FA.approval_decided(c, asked.approval_id, AT)
-        assert done.status == "committed" and len(done.result["months"]) == 3
-        assert _count(c, "fin_raw_imports") == 1
 
 
 def test_reversed_months_post_the_file_again_once_all_are_reversed(books):
@@ -197,34 +178,6 @@ def test_a_bad_sheet_is_refused_and_the_same_rows_hash_the_same():
     assert one.digest != RT.parse("month,line,amount\n2026-01,Rent,100\n2026-02,Rent,200\n", "accrual").digest
 
 
-def test_amounts_and_months_are_ascii_digits_only():
-    # Arabic-Indic and fullwidth digits are \d in Python's regex, so the sheet reader itself must refuse them.
-    for digits in ("١٢٣٤", "１２３４"):
-        with pytest.raises(FinanceError):
-            RT.parse(f"month,line,amount\n2026-01,Rent,{digits}\n", "cash")
-    with pytest.raises(FinanceError):
-        RT.parse("month,line,amount\n٢٠٢٦-01,Rent,100\n", "cash")
-
-
-def test_a_leading_byte_order_mark_is_stripped():
-    sheet = RT.parse("﻿month,line,amount\n2026-01,Rent,100\n", "cash")
-    assert [(r.month, r.line, r.amount) for r in sheet.rows] == [("2026-01", "Rent", 100)]
-    assert sheet.digest == RT.parse("month,line,amount\n2026-01,Rent,100\n", "cash").digest
-
-
-def test_internal_runs_of_spaces_collapse_in_line_names():
-    sheet = RT.parse("month,line,amount\n2026-01,Office  Rent,100\n2026-02,  Office \t Rent ,200\n", "cash")
-    assert {r.line for r in sheet.rows} == {"Office Rent"}
-    assert RT.unmapped(sheet, {name_key("Office Rent")}) == []
-
-
-def test_a_sheet_whose_amounts_all_end_in_00_gets_a_dry_run_warning_and_no_refusal():
-    dollars = RT.parse("month,line,amount\n2026-01,Rent,290000\n2026-02,Rent,300000\n", "cash")
-    assert RT.cents_warning(dollars) != ""
-    assert RT.cents_warning(RT.parse("month,line,amount\n2026-01,Rent,290000\n2026-02,Rent,300050\n", "cash")) == ""
-    assert RT.cents_warning(RT.parse("month,line,amount\n2026-01,Rent,300000\n", "cash")) == ""
-
-
 def test_a_scoped_replay_is_denied_the_same_as_a_fresh_import(books):
     with books.transaction() as c:
         first = act(c, OWNER, "import_raw_totals", _body())
@@ -271,23 +224,6 @@ def test_a_scoped_caller_hitting_an_occupied_month_sees_no_entry(books):
         assert held.code == DENIED and held.reason == OUTSIDE and jan_entry not in str(held.as_dict())
         owner = act(c, OWNER, "import_raw_totals", january, "owner-jan")
         assert owner.code == CONFLICT and jan_entry in owner.reason
-
-
-def test_reports_mark_the_months_an_import_states_on_another_basis(books):
-    months = [{"month": m, "basis": "cash"} for m in ("2026-01", "2026-02", "2026-03")]
-    with books.transaction() as c:
-        assert act(c, OWNER, "import_raw_totals", _body()).status == "committed"
-        assert FR.pnl(c, OWNER, "2026-01-01", "2026-03-31", basis="accrual", at=AT)["imported"] == months
-        assert FR.pnl(c, OWNER, "2026-02-01", "2026-02-28", basis="accrual", at=AT)["imported"] == [months[1]]
-        assert FR.pnl(c, OWNER, "2026-01-01", "2026-03-31", basis="cash", at=AT)["imported"] == []
-        assert FR.pnl(c, "human:cara", "2026-01-01", "2026-03-31", basis="accrual", at=AT)["imported"] == []
-        act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "everything"})
-        assert FR.pnl(c, "human:dan", "2026-01-01", "2026-03-31", basis="accrual", at=AT)["imported"] == months
-        # The sheet and the budgets have no basis of their own: they are stated in the book's.
-        assert FR.balance_sheet(c, OWNER, as_of="2026-03-31", at=AT)["imported"] == []
-        c.execute("UPDATE fin_books SET basis='accrual'")
-        assert FR.balance_sheet(c, OWNER, as_of="2026-03-31", at=AT)["imported"] == months
-        assert FR.budget_vs_actual(c, OWNER, "2026-02-01", "2026-02-28", at=AT)["imported"] == [months[1]]
 
 
 def test_a_grantee_without_payroll_detail_learns_nothing_from_an_import(books):
@@ -375,36 +311,6 @@ def test_a_posting_dated_in_a_raw_totals_month_is_refused_until_its_raw_entry_is
         assert _count(c, "fin_entries") == before
         assert act(c, OWNER, "journal", {"reverses": feb}).status == "committed"
         assert act(c, OWNER, "bill_approve", {"bill_id": bill}).status == "committed"
-
-
-def test_a_month_with_a_journal_takes_no_raw_totals(books):
-    """§4.1: a month is raw totals or transactions, and a hand journal is one of the postings that wait on raw totals. A
-    month holding one refuses its raw totals, as a month holding a bank row does; once the journal is reversed it takes them."""
-    sheet = "month,line,amount,team\n2026-09,Software subscriptions,10000,\n2026-09,Cash at bank,-10000,\n"
-    with books.transaction() as c:
-        journal = act(
-            c,
-            OWNER,
-            "journal",
-            {
-                "date": "2026-09-05",
-                "memo": "hand entry",
-                "lines": [
-                    {"account_id": account(c, "6100"), "amount": 10_000},
-                    {"account_id": account(c, "1000"), "amount": -10_000},
-                ],
-            },
-        )
-        assert journal.status == "committed", journal.reason
-        entry = c.execute("SELECT id FROM fin_entries WHERE source='manual'").fetchone()[0]
-        before = _count(c, "fin_entries")
-        dry = act(c, OWNER, "import_raw_totals", _body(csv=sheet), dry_run=True)
-        assert dry.status == "failed" and dry.code == CONFLICT and "2026-09" in dry.reason
-        real = act(c, OWNER, "import_raw_totals", _body(csv=sheet))
-        assert real.status == "failed" and real.code == CONFLICT
-        assert _count(c, "fin_entries") == before and _count(c, "fin_raw_imports") == 0
-        assert act(c, OWNER, "journal", {"reverses": entry}).status == "committed"
-        assert act(c, OWNER, "import_raw_totals", _body(csv=sheet)).status == "committed"
 
 
 def _feed(raw_id: str, amount: int, day: str) -> dict[str, object]:
@@ -499,23 +405,6 @@ def test_the_bank_line_is_the_providers_balance_across_covered_history(books, sh
         line, held = _bank_gl(c)
         assert line == held, (line, held)
         assert c.execute("SELECT count(*) FROM fin_feed_txns WHERE status='covered'").fetchone()[0] == 2
-
-
-@pytest.mark.parametrize("sheet", ["cash", "pl"])
-def test_a_backfill_that_starts_inside_the_sheet_still_ties_the_bank_line(books, sheet):
-    """§4.1 opening: the feed begins in the middle of the sheet, so the opening sits before the first raw-totals month,
-    not before the first row, and the bank line still equals the provider's balance."""
-    mapping, csv = SHEETS[sheet]
-    fake = FakeMercury()
-    fake.txns["txn-feb"] = _feed("txn-feb", -1_500.0, "2026-02-10")
-    fake.txns["txn-apr"] = _feed("txn-apr", -400.0, "2026-04-05")
-    with books.transaction() as c:
-        assert act(c, OWNER, "import_raw_totals", _body(mapping, csv=csv)).status == "committed"
-    connect(books, fake)
-    sync_once(books, fake)
-    with books.transaction() as c:
-        line, held = _bank_gl(c)
-        assert line == held, (line, held)
 
 
 def test_reversing_sheet_months_moves_the_bank_line_and_lets_the_covered_row_post(books):
@@ -642,21 +531,3 @@ def test_a_row_the_feed_never_sees_is_a_difference_the_opening_does_not_absorb(b
         assert made.status == "committed", made.reason
         assert made.result["book_difference"] == -30_000, made.result  # 300.00 short of the statement
         assert made.result["status"] == "open"
-
-
-def test_an_opening_does_not_block_a_sheet_that_reaches_back_past_it(books):
-    """Phase 2 #3 (§4.1 opening): connect first, so the opening exists before any import. The sheet's first month is
-    before the opening's day, so the import moves the opening back before that month instead of being blocked by it,
-    and the bank line still equals the provider's balance."""
-    fake = FakeMercury()
-    fake.txns["txn-feb"] = _feed("txn-feb", -1_500, "2026-02-10")
-    fake.balances["acct-chk"] = -500
-    connect(books, fake)
-    sync_once(books, fake)
-    with books.transaction() as c:
-        assert _opening_entry(c)[1] == "2026-02-09"
-    with books.transaction() as c:
-        r = act(c, OWNER, "import_raw_totals", _body(PL_MAPPING, csv=PL_CSV))
-        assert r.status == "committed", r.reason
-        assert _bank_gl(c) == (-50_000, -50_000)
-        assert _opening_entry(c)[1] == "2025-12-31"

@@ -132,3 +132,31 @@ describe('Money request shapes', () => {
     expect(Q.transactionsQuery(AS).queryKey).not.toEqual(Q.transactionsQuery().queryKey);
   });
 });
+
+describe('a Finance decision', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('tries a decision, then sends it under one key; a resend after a lost answer reuses it', async () => {
+    const sent: { body: unknown; key: string | null }[] = [];
+    let lost = true;
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      sent.push({ body, key: new Headers(init?.headers).get('Idempotency-Key') });
+      // A gateway's 502 on the first real send: the server may have acted, so its key is kept for the next press.
+      if (!body.dry_run && lost) {
+        lost = false;
+        return new Response('Bad gateway', { status: 502 });
+      }
+      const answer = { status: body.dry_run ? 'needs_approval' : 'committed', kind: body.kind, approver: 'human:ana' };
+      return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const payload = { method: 'internal', from_account: 'm1', to_account: 'm2', amount: 500 };
+    await expect(Q.tryDecision('transfer', payload)).resolves.toMatchObject({ status: 'needs_approval', approver: 'human:ana' });
+    await expect(Q.decide('transfer', payload)).rejects.toMatchObject({ status: 502 });
+    await expect(Q.decide('transfer', payload)).resolves.toMatchObject({ status: 'committed' });
+    expect(sent.map((s) => s.body)).toEqual([{ kind: 'transfer', payload, dry_run: true }, { kind: 'transfer', payload }, { kind: 'transfer', payload }]);
+    expect(sent.every((s) => !!s.key)).toBe(true);
+    expect(sent[1]?.key).toBe(sent[2]?.key);
+    expect(sent[0]?.key).not.toBe(sent[1]?.key);
+  });
+});

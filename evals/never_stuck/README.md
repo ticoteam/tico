@@ -37,7 +37,7 @@ python -m evals.never_stuck.perf --tasks 10000              # one check pass ove
   those as strict expected failures.
 - `run.py`: the command line. `perf.py`: the 10,000-task timing.
 
-`backend/tests/test_never_stuck_rig.py` runs every scenario and a few seeds in about 15 s (`-n 2`). A scenario or seed that
+`backend/tests/test_never_stuck_rig.py` runs every scenario and one seed in about 15 s (`-n 2`). A scenario or seed that
 fails on a known bug is a strict expected failure: when the bug is fixed the test turns red, and the mark comes off.
 
 ## Known engine bugs

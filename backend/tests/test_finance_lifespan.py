@@ -15,12 +15,10 @@ from fastapi.testclient import TestClient
 from backend import background, module_lifespans
 from backend import system_routines as SR
 from backend.app import create_app
-from backend.credentials import Vault
 from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import ad_import, books_sync, gateway_sync, lifespan, sync
 from backend.modules.finance.finance.store import tico as FT
 from backend.scheduler import Scheduler
-from backend.store import Store
 from backend.tests.helpers.api import api_settings
 from backend.tests.helpers.finance_fixtures import OWNER, finance_template, store  # noqa: F401 - fixtures
 from backend.tests.helpers.wait import wait_for
@@ -53,7 +51,6 @@ def finance_runs(store: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in c.execute("SELECT * FROM system_runs WHERE job='finance_upkeep'")]
 
 
-# ------------------------------------------------------------------------------------------------ who starts what
 def test_core_names_no_finance_worker_and_finance_registers_its_own_lifespan():
     """The scheduler imports nothing of Finance and restarts, ticks or sweeps none of it; the app starts no Finance
     worker and registers no vault for it. Finance's lifespan is registered by its module."""
@@ -185,7 +182,6 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
     assert ran == ["drain_events", "watch_documents"]
 
 
-# ------------------------------------------------------------------------------------------------ Finance upkeep
 def test_the_upkeep_follows_the_heartbeat_with_the_schedulers_ten_second_floor(api, monkeypatch):
     """Upkeep ran on the scheduler's pass: every Automations > Heartbeat seconds, never more often than every 10. The
     beat is read in the pass's own thread; the loop's rest, on the event loop, never waits on the database."""
@@ -314,7 +310,6 @@ def test_waiting_events_drain_a_chunk_to_a_transaction_and_at_most_a_full_pass(a
     assert upkeep._drain(AT) == FA.DRAIN_MOST and chunks == [25] * 8 and waiting[0] == 300
 
 
-# ------------------------------------------------------------------------- the workers, as the lifespan starts them
 def test_the_bank_worker_the_lifespan_starts_paces_its_backfill_pauses_and_wakes_on_a_commit(tmp_path, monkeypatch):
     """Started by Finance's lifespan: a first backfill steps only the backfills every BACKFILL_PAUSE, a finished one
     waits for its sweep, and a commit's doorbell gets a full step at once."""
@@ -379,7 +374,6 @@ def test_the_workers_a_rehearsal_starts_withhold_and_the_ad_import_never_runs(tm
         assert "finance-ads" not in background.running()
 
 
-# ------------------------------------------------------------------------------------------------ the vault
 def test_two_apps_in_one_process_each_seal_and_open_with_their_own_vault(tmp_path):
     """Building a second app never rebinds the first one's Finance vault: each store seals, fingerprints and opens
     with the vault of the app it belongs to."""
@@ -400,18 +394,9 @@ def test_two_apps_in_one_process_each_seal_and_open_with_their_own_vault(tmp_pat
             row = c.execute("SELECT * FROM credentials WHERE id=?", (cid,)).fetchone()
             assert app.state.vault.cipher.decrypt(c, row) == "000123456789"
             assert FT.open_credential(c, cid) == "000123456789"
-
-
-def test_two_stores_bound_to_two_vaults_never_share_one(tmp_path):
-    stores = []
-    for name in ("first", "second"):
-        (tmp_path / name).mkdir()
-        store = Store(api_settings(tmp_path / name))
-        store.initialize(seed_market=False)
-        stores.append(store)
-    FA.bind_vault(stores[0], Vault(stores[0]))
-    FA.bind_vault(stores[1], SimpleNamespace(configured=False, cipher=None))
-    with stores[0].transaction() as c:
+    # A store bound to a vault that is not set up refuses, while the other keeps its own.
+    FA.bind_vault(apps[1].state.store, SimpleNamespace(configured=False, cipher=None))
+    with apps[0].state.store.transaction() as c:
         assert FT.fingerprint(c, "payee", "x")
-    with stores[1].transaction() as c, pytest.raises(FT.Refused, match="vault is not set up"):
+    with apps[1].state.store.transaction() as c, pytest.raises(FT.Refused, match="vault is not set up"):
         FT.fingerprint(c, "payee", "x")

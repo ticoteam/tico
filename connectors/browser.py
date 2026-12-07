@@ -215,8 +215,8 @@ def run_aside(args, timeout):
     env = {**os.environ, "PATH": f"{ASIDE.parent}:{os.environ.get('PATH', '')}"}
     try:
         r = subprocess.run([str(ASIDE), *args], capture_output=True, text=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        raise Failed(f"aside {args[0]} timed out after {timeout}s")
+    except subprocess.TimeoutExpired as exc:
+        raise Failed(f"aside {args[0]} timed out after {timeout}s") from exc
     return r
 
 

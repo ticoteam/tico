@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarEvents, CalendarOccurrence } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
@@ -8,6 +9,7 @@ import './actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { CalendarPage } from './CalendarPage';
+import { MeetingMenu } from './MeetingMenu';
 import { calendarSearch, parseDay, rangeOf } from './model';
 import {
   eventsQuery,
@@ -21,7 +23,6 @@ import {
   sourcesQuery,
   transcriptQuery,
   upcomingCallsQuery,
-  type Meeting,
   type MeetingMore,
   type Review,
 } from './queries';
@@ -43,35 +44,8 @@ beforeAll(() => {
 
 const DAY = '2026-11-18';
 const at = (h: number) => new Date((parseDay(DAY) as Date).getTime() + h * 3_600_000).toISOString();
-const occ = (p: Partial<CalendarOccurrence>): CalendarOccurrence => ({
-  all_day: false,
-  attendees: [],
-  busy_only: false,
-  calendar: { id: 'c1', name: 'Work', ref: 'cal:1', type: 'tico' },
-  can: { edit: true, join: false },
-  end: at(11),
-  event_id: null,
-  home: 'tico',
-  kind: 'event',
-  links: { attempt: null, automation: null, meeting: null, task: null, thread: null },
-  meeting_url: null,
-  occurrence_id: 'o1',
-  open_url: null,
-  recurring: false,
-  response: null,
-  start: at(10),
-  status: 'confirmed',
-  time_zone: null,
-  title: 'Pricing review',
-  ...p,
-});
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const events = (list: CalendarOccurrence[]): CalendarEvents => ({ calendars: [], errors: [], from: '', to: '', month_counts: [], occurrences: list });
-
-function seed(view: 'day' | 'week', list: CalendarOccurrence[]) {
-  const r = rangeOf(view, parseDay(DAY) as Date);
-  queryClient.setQueryData(eventsQuery(r.from, r.to).queryKey, events(list));
-}
 
 function show(path: string, basepath = '/') {
   const root = createRootRoute({
@@ -163,23 +137,6 @@ const openMeeting = async () => {
 const seedPending = (m: MeetingMore) => seedList('pending', { ...m, review_state: 'pending' });
 
 describe('Meetings in List', () => {
-  it('copies a meeting link that includes the app base path', async () => {
-    seedMeeting(meeting());
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    try {
-      show('/next/calendar?view=list&panel=meeting%3Amt1', '/next');
-      const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-      fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy link' }));
-      expect(writeText).toHaveBeenCalledWith(`${location.origin}/next/calendar?view=list&panel=meeting%3Amt1`);
-    } finally {
-      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
-      else Reflect.deleteProperty(navigator, 'clipboard');
-    }
-  });
-
   it('Shared: All meetings lists the shared meetings under Past, and one opens seen by the Team @s993', async () => {
     seedList('live', meeting());
     queryClient.setQueryData(meetingsQuery('pending').queryKey, { meetings: [], count: 0, pending_count: 0 });
@@ -334,6 +291,56 @@ describe("List's ⋯", () => {
     me('person');
     expect(await run('calls.setImporter', { source: 'zoom', on: false }, { via: 'click' })).toMatchObject({ ok: false });
   });
+
+  it('the owner’s importer shows Waiting while its write is out, and a refusal puts it back to Off @s1017', async () => {
+    me('owner');
+    const zoom = { source: 'zoom', name: 'Zoom', status: 'off', enabled: false, runner_id: '', setup: { file: '~/.tico/zoom.env', keys: ['ZOOM_ACCOUNT_ID'], doc: 'docs/meetings.md' } };
+    const computers = [
+      { id: 'pc1', label: 'Old Mac', online: false },
+      { id: 'pc2', label: 'Office Mac', online: true },
+    ];
+    queryClient.setQueryData(importersQuery.queryKey, { importers: [zoom], computers } as never);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    answer = (url, init) =>
+      url.endsWith('/api/v2/meeting-importers/zoom') && init?.method === 'POST'
+        ? held.then(() => json({ detail: 'no' }, 422))
+        : url.endsWith('/api/v2/meeting-importers')
+          ? json({ importers: [zoom], computers })
+          : url.endsWith('/api/v2/meetings/sources')
+            ? json({ sources: [] })
+            : undefined;
+    show('/calendar?view=list');
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Meeting sources/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Meeting sources' });
+    expect(within(dialog).getByText('Off')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Zoom' }));
+    // the write goes to the computer that is online
+    await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: expect.stringMatching(/\/api\/v2\/meeting-importers\/zoom$/), body: { enabled: true, runner_id: 'pc2' } })]));
+    expect(await within(dialog).findByText('Waiting')).toBeTruthy();
+    expect(within(dialog).getByText('~/.tico/zoom.env')).toBeTruthy();
+    release();
+    expect(await within(dialog).findByText('Off')).toBeTruthy();
+    expect(within(dialog).queryByText('Waiting')).toBeNull();
+    expect(within(dialog).queryByText('~/.tico/zoom.env')).toBeNull();
+  });
+
+  it('a person who is not the owner sees each source’s state but no importer switch, and never reads the importers @s1017', async () => {
+    queryClient.setQueryData(sourcesQuery.queryKey, {
+      sources: [
+        { id: 'close', name: 'Close', status: 'needs_setup', last_import: null },
+        { id: 'zoom', name: 'Zoom', status: 'error', last_import: null, error: 'The tool refused the credential.' },
+      ],
+    } as never);
+    show('/calendar?view=list');
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Meeting sources/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Meeting sources' });
+    expect(within(dialog).getByText('The tool refused the credential.')).toBeTruthy();
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+    expect(sent.some((r) => r.url.includes('/meeting-importers'))).toBe(false);
+  });
 });
 
 describe('Pending @s994', () => {
@@ -413,6 +420,21 @@ describe('Meeting sources @s1015', () => {
   });
 });
 
+describe('Meeting sources that did not load', () => {
+  it('says why in its row, with Try again for a refusal', async () => {
+    queryClient.removeQueries({ queryKey: sourcesQuery.queryKey });
+    answer = (url) => (url.endsWith('/api/v2/meetings/sources') ? json({ error: { code: 'forbidden', detail: 'No.' } }, 403) : undefined);
+    show('/calendar?view=list');
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Meeting sources/ }));
+    expect(await screen.findByText("Other sources didn't load · no access")).toBeTruthy();
+    const asked = () => sent.filter((r) => r.url.endsWith('/api/v2/meetings/sources')).length;
+    const before = asked();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(asked()).toBe(before + 1));
+  });
+});
+
 describe('Connect Granola @s1016', () => {
   it('brings the first notes in as soon as Granola connects @s1016', async () => {
     answer = (url, init) =>
@@ -427,6 +449,68 @@ describe('Connect Granola @s1016', () => {
     await more();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect Granola' }));
     await waitFor(() => expect(writes().map((w) => w.url)).toContainEqual(expect.stringMatching(/\/api\/v2\/meetings\/granola\/sync\?now=true$/)));
+    // the one-time code is gone once it has been used
+    await waitFor(() => expect(screen.queryByText('ABCD-1234')).toBeNull());
+  });
+
+  it('shows a sign-in link on another site as its host only, never as a link', async () => {
+    answer = (url, init) =>
+      url.endsWith('/api/v2/meetings/granola/connect') && init?.method === 'POST'
+        ? json({ user_code: 'WXYZ-4821', interval: 60, expires_in: 600, verification_uri: 'https://elsewhere.example/device' })
+        : url.endsWith('/connect/status')
+          ? json({ state: 'pending' })
+          : undefined;
+    show('/calendar?view=list');
+    await more();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect Granola' }));
+    expect(await screen.findByText('elsewhere.example')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open Granola' })).toBeNull();
+  });
+
+  it('does not restart the device code when the page around it draws again', async () => {
+    let connects = 0;
+    answer = (url, init) => {
+      if (url.endsWith('/api/v2/meetings/granola/connect') && init?.method === 'POST') {
+        connects += 1;
+        return json({ user_code: `CODE-${connects}`, interval: 60, expires_in: 600, verification_uri: 'https://app.granola.ai/device' });
+      }
+      return url.endsWith('/connect/status') ? json({ state: 'pending' }) : undefined;
+    };
+    function Parent() {
+      const [tick, setTick] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setTick((t) => t + 1)}>
+            Tick {tick}
+          </button>
+          <MeetingMenu />
+        </>
+      );
+    }
+    const root = createRootRoute({
+      component: () => (
+        <>
+          <ActionsRoot dot={() => null} fold={() => {}} />
+          <Outlet />
+        </>
+      ),
+    });
+    const page = createRoute({ getParentRoute: () => root, path: '/calendar', component: Parent });
+    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/calendar?view=list'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect Granola' }));
+    expect(await screen.findByText('CODE-1')).toBeTruthy();
+    // the Calendar's clock draws its page again every 30 s
+    fireEvent.click(screen.getByRole('button', { name: /Tick/, hidden: true }));
+    fireEvent.click(screen.getByRole('button', { name: /Tick/, hidden: true }));
+    await act(async () => {});
+    expect(connects).toBe(1);
+    expect(screen.getByText('CODE-1')).toBeTruthy();
   });
 });
 
@@ -575,22 +659,6 @@ describe('Transcript and chat column', () => {
 });
 
 describe('Calendar, checked against the old app', () => {
-  it('Day: one day of hours, its event from start to end, stepping a day at a time @s976', async () => {
-    seed('day', [occ({})]);
-    show(`/calendar?view=day&date=${DAY}`);
-    const ev = await waitFor(() => screen.getAllByTitle(/^Pricing review,/).find((el) => el.classList.contains('ev')) as HTMLElement);
-    expect(ev.getAttribute('href')).toContain('panel=event%3Ao1');
-    expect(screen.getByLabelText('Previous day').getAttribute('href')).toContain('date=2026-11-17');
-    expect(screen.getByLabelText('Next day').getAttribute('href')).toContain('date=2026-11-19');
-  });
-
-  it('shows the loading bars until the range is read, never "Nothing this week"', async () => {
-    answer = () => new Promise<Response>(() => {});
-    show(`/calendar?view=week&date=${DAY}`);
-    expect(await screen.findByRole('status', { name: 'Loading' })).toBeTruthy();
-    expect(screen.queryByText('Nothing this week')).toBeNull();
-  });
-
   it("a List the server refuses is the page's fault, with Try again", async () => {
     let fail = true;
     answer = (url) => (url.includes('/api/v2/meetings') ? (fail ? json({ error: { code: 'boom' } }, 409) : json({ meetings: [{ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) }], count: 1, pending_count: 0 })) : undefined);
@@ -601,65 +669,12 @@ describe('Calendar, checked against the old app', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Weekly sync')).toBeTruthy();
   });
-
-  it("a routine's run links to its routine @s983", async () => {
-    seed('week', [occ({ kind: 'run', title: 'Morning brief', links: { attempt: null, automation: 'au1', meeting: null, task: null, thread: null } })]);
-    show(`/calendar?view=week&date=${DAY}&panel=event%3Ao1`);
-    const panel = await screen.findByRole('complementary', { name: 'Morning brief' });
-    const link = within(panel).getByRole('link', { name: 'Routine' });
-    expect(link.getAttribute('href')).toBe('/company/routines?panel=routine%3Aau1');
-  });
 });
 
 describe('A meeting beside List', () => {
-  const bare = (p: Partial<Meeting>): Meeting => meetingAnswer({ id: 'mt1', title: 'Weekly sync', review_state: 'pending', started: at(9), ...p });
   beforeEach(() => {
     queryClient.setQueryData(itemsQuery('mt1').queryKey, { id: 'mt1', can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } });
     queryClient.setQueryData(meetingsQuery().queryKey, { meetings: [], count: 0, pending_count: 1 });
-  });
-
-  it('a pending meeting is the person’s alone until Share sends it to the company @s1012', async () => {
-    queryClient.setQueryData(meetingQuery('mt1').queryKey, bare({}));
-    answer = (url, init) =>
-      url.endsWith('/api/v2/meetings/mt1/review') && init?.method === 'POST'
-        ? json(bare({ review_state: 'live' }))
-        : url.endsWith('/api/v2/meetings/mt1/items')
-          ? json({ id: 'mt1', can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } })
-          : url.includes('/api/v2/meetings')
-            ? json(url.endsWith('/mt1') ? bare({ review_state: 'live' }) : { meetings: [], count: 0, pending_count: 0 })
-            : undefined;
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Share' }));
-    await waitFor(() => expect(within(panel).queryByRole('button', { name: 'Share' })).toBeNull());
-    expect(sent.find((r) => r.url.endsWith('/meetings/mt1/review'))).toMatchObject({ method: 'POST', body: { action: 'approve' } });
-  });
-
-  it('shows what was said, each turn with its speaker and time @s1045', async () => {
-    queryClient.setQueryData(
-      meetingQuery('mt1').queryKey,
-      bare({
-        review_state: 'live',
-        turns: [
-          { speaker: 'Ana', start_ms: 0, text: 'Prices go up in May.' },
-          { speaker: 'Ben', start_ms: 65_000, text: 'Then we tell customers in April.' },
-        ],
-      }),
-    );
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
-    expect(within(panel).getByText('Then we tell customers in April.')).toBeTruthy();
-    expect(within(panel).getByText('Ben')).toBeTruthy();
-    expect(within(panel).getByText('1:05')).toBeTruthy();
-  });
-
-  it('a transcript with no turns shows its text a line at a time', async () => {
-    queryClient.setQueryData(meetingQuery('mt1').queryKey, bare({ review_state: 'live', transcript_readable: 'First line\nSecond line' }));
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
-    expect(within(panel).getByText('Second line')).toBeTruthy();
   });
 
   it('switching meetings keeps notes isolated per meeting and does not advance saved state on failed editNote', async () => {

@@ -797,13 +797,16 @@ def test_a_send_back_on_the_case_holds_it_until_the_next_version_asks_again(inbo
 
 def test_the_same_email_on_another_case_is_its_own_send(inbox):
     """The same email queued for a second case found the first case's send and stopped there: the second case had no
-    send of its own. A case's send is never the one queued for another."""
+    send of its own. A case's send is never the one queued for another, nor for no case."""
     policy(inbox, undo_seconds=90, pacing_seconds=0)
     one, two = _case(inbox), _case(inbox, "Winberg: second request")
     first = queue(inbox, raw=mime(body="The records."), actor="bot:ops", task_id=one)
     second = queue(inbox, raw=mime(body="The records."), actor="bot:ops", task_id=two)
     assert first["id"] != second["id"] and (first["task_id"], second["task_id"]) == (one, two)
     assert queue(inbox, raw=mime(body="The records."), actor="bot:ops", task_id=one)["id"] == first["id"]
+    taskless = queue(inbox, raw=mime(body="The records."), actor="bot:ops")
+    assert taskless["id"] not in (first["id"], second["id"]) and taskless["task_id"] is None  # no case's send
+    assert queue(inbox, raw=mime(body="The records."), actor="bot:ops")["id"] == taskless["id"]
 
 
 def test_a_draft_id_beside_a_callers_own_mime_replaces_nothing(inbox, monkeypatch):
@@ -1375,8 +1378,8 @@ def test_a_drain_leases_no_new_email_once_its_budget_is_spent(inbox, monkeypatch
 
 def test_an_email_the_write_will_not_queue_is_found_before_the_rule_check_and_a_race_is_refused_for_a_retry(inbox):
     """Rules › Links: the send route asks no rule check for an email `enqueue` would answer with a send it has or
-    refuse (`duplicate`, enqueue's own lookups, read only): the same email, another sender's copy of it, one kept under a
-    key from before keys named the case. The write decides again, and one it would queue after all is refused to retry."""
+    refuse (`duplicate`, enqueue's own lookups, read only): the same email, or another sender's copy of it. The write
+    decides again, and one it would queue after all is refused to retry."""
     auth = inbox.app.state.auth
     raw = mime(body="The signed lease.")
     queue(inbox, raw=raw, actor="bot:ops")
@@ -1384,17 +1387,6 @@ def test_an_email_the_write_will_not_queue_is_found_before_the_rule_check_and_a_
         assert S.duplicate(c, auth, "bot:ops", S.Enqueue(mailbox=BOX, raw=raw))
         assert S.duplicate(c, auth, "bot:finance", S.Enqueue(mailbox=BOX, raw=raw))  # enqueue refuses it as a duplicate
         assert not S.duplicate(c, auth, "bot:ops", S.Enqueue(mailbox=BOX, raw=mime(body="Something else.")))
-    legacy = mime(body="Kept under an older key.")
-    queue(inbox, raw=legacy, actor="bot:ops")
-    with inbox.app.state.store.transaction() as c:
-        snap = S.snapshot(legacy, BOX)
-        old_key = S.digest(S.dump([BOX, snap["content_sha256"], snap["recipients"]]))
-        c.execute(
-            "UPDATE outbound_actions SET metadata=json_set(metadata,'$.idempotency_key',?) WHERE json_extract(metadata,'$.content_sha256')=?",
-            (old_key, snap["content_sha256"]),
-        )
-    with inbox.app.state.store.read() as c:
-        assert S.duplicate(c, auth, "bot:ops", S.Enqueue(mailbox=BOX, raw=legacy))
     with pytest.raises(Problem) as raced, inbox.app.state.store.transaction() as c:
         S.enqueue(
             c,

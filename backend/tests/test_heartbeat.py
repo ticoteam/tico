@@ -49,6 +49,7 @@ ORDER = [
     "related_input",
     "task_verdicts",
     "monitors",
+    "stuck_checks",
 ]
 
 
@@ -115,14 +116,16 @@ def test_each_step_runs_at_most_as_often_as_it_did(api, fake):
     ran.clear()
     beat(api, scheduler, AT + timedelta(seconds=10))
     assert "run_housekeeping" in ran and "deferred" in ran, "every beat"
-    for key in ("stall_marks", "drop_unreadable", "go_live_expiry", "thread_digest"):
+    held = ("stall_marks", "drop_unreadable", "never_stuck", "monitors", "go_live_expiry", "stuck_checks")
+    for key in (*held, "thread_digest"):
         assert key not in ran, key
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=1, seconds=5))
-    assert {"stall_marks", "drop_unreadable"} <= set(ran) and "go_live_expiry" not in ran
+    assert {"stall_marks", "drop_unreadable", "never_stuck", "monitors"} <= set(ran)
+    assert "go_live_expiry" not in ran and "stuck_checks" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=10, seconds=5))
-    assert "go_live_expiry" in ran and "thread_digest" not in ran
+    assert {"go_live_expiry", "stuck_checks"} <= set(ran) and "thread_digest" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(hours=1, seconds=5))
     assert {"go_live_expiry", "thread_digest", "thread_bot_digest"} <= set(ran)
@@ -550,6 +553,7 @@ LANES = {
     "related_input": HB.MODELS,
     "task_verdicts": HB.MODELS,
     "monitors": HB.MODELS,
+    "stuck_checks": HB.MODELS,
 }
 
 
@@ -642,6 +646,7 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
             "related_input",
             "task_verdicts",
             "monitors",
+            "stuck_checks",
         ]
     finally:
         worker.halt(5)
@@ -767,12 +772,34 @@ def test_the_decision_model_steps_name_what_they_checked(monkeypatch):
     ctx = SimpleNamespace(at=datetime(2026, 11, 16, tzinfo=timezone.utc), store=None)
     monkeypatch.setattr(PV, "run", lambda store, at: 2)
     assert HB.jev_verdicts(ctx) == ("Decision model gave 2 verdicts", False)
+    from backend import approval_asks
     from backend import task_verdicts as TV
 
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 0)
     monkeypatch.setattr(TV, "run", lambda store, at: 4)
     assert HB.task_verdicts(ctx) == ("Decision model gave 4 task verdicts", False)
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 1)
+    assert HB.task_verdicts(ctx) == ("Decision model gave 4 task verdicts and read 1 approval replies", False)
     monkeypatch.setattr(TV, "run", lambda store, at: 0)
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 0)
     assert HB.task_verdicts(ctx) == (None, True)
+
+
+def test_held_wake_messages_and_when_stuck_checks_are_settled_by_their_own_steps(monkeypatch):
+    """The every-minute Monitors step settles only held wake messages; the 10-minute step runs only the stall sweep."""
+    from types import SimpleNamespace
+
+    from backend import rules, stage_rule_timers
+
+    ctx = SimpleNamespace(at=datetime(2026, 11, 16, tzinfo=timezone.utc), store=None)
+    monkeypatch.setattr(rules, "settle_monitored", lambda store, at: {"settled": 2})
+    monkeypatch.setattr(stage_rule_timers, "monitor_sweep", lambda store, at: {"checked": 0})
+    assert HB.monitors(ctx) == ("Monitors checked 2", False)
+    assert HB.stuck_checks(ctx) == (None, True)
+    monkeypatch.setattr(rules, "settle_monitored", lambda store, at: {"settled": 0})
+    monkeypatch.setattr(stage_rule_timers, "monitor_sweep", lambda store, at: {"checked": 3})
+    assert HB.monitors(ctx) == (None, True)
+    assert HB.stuck_checks(ctx) == ("When stuck checks asked 3", False)
 
 
 def test_the_pr_facts_step_reads_what_the_stage_skips_want(monkeypatch):

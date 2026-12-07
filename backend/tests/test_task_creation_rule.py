@@ -84,6 +84,7 @@ def test_refused_bot_task_returns_422_ask_refused_with_zero_task_question_or_hol
     err = r.json()["error"]
     assert err["code"] == "ask_refused" and not err["retryable"]
     assert "Just a status FYI" in err["detail"]
+    assert "@mention the person with your question" in err["detail"]
     assert _snapshot(api) == before
     assert len(model.calls) == 1
     with api.app.state.store.read() as c:

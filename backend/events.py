@@ -1295,6 +1295,14 @@ def _messages(view, rows, shared=None):
         ],
         shared,
     )
+    from . import approval_asks
+
+    # What a reply to a Human approval counted as, live as on a read: only for messages this viewer may be sent, the
+    # stored rows read once a snapshot, and `can_undo` this viewer's own.
+    readable = [subject for subject, found in stored.items() if found is not None]
+    approvals = (
+        view.snapshot.approval_rows(readable) if view.snapshot is not None else approval_asks.judged(c, readable)
+    )
     for (goal, subject), row in last.items():
         cid = row["conversation_id"]
         conversation = view.conversation(cid) if cid else None
@@ -1332,7 +1340,13 @@ def _messages(view, rows, shared=None):
 
             original_refs = refs
             refs = readable_page_refs(c, view.auth, view.who, refs)
-            if shown != whole or refs != original_refs or (isinstance(refs, dict) and refs.get("attachments")):
+            approval = approval_asks.view_for(approvals[subject], view.who.actor) if subject in approvals else None
+            if (
+                shown != whole
+                or refs != original_refs
+                or (isinstance(refs, dict) and refs.get("attachments"))
+                or approval
+            ):
                 out.append(
                     (
                         row,
@@ -1340,7 +1354,13 @@ def _messages(view, rows, shared=None):
                             "id": subject,
                             "conversation_id": cid,
                             **place,
-                            "message": {**_served(shown), "refs": refs, "thread_id": cid, "root_id": place["root_id"]},
+                            "message": {
+                                **_served(shown),
+                                "refs": refs,
+                                "thread_id": cid,
+                                "root_id": place["root_id"],
+                                **({"approval": approval} if approval else {}),
+                            },
                         },
                     )
                 )
@@ -2013,6 +2033,7 @@ class _Snapshot:
         # Run steps (attempt_events rows by id), their stored sizes and decoded payloads, read once for every stream of
         # the round that is sent them: stored rows, never anyone's answer. Shared: never change one.
         self.steps, self.step_sizes, self.decoded = {}, {}, {}
+        self.approvals = {}  # message id: its approval line as every reader sees it (approval_asks.judged), or None
         near = [poll.cursor for poll in polls if self.newest - TAIL_SPAN <= poll.cursor <= self.newest]
         if not near:
             return
@@ -2052,6 +2073,18 @@ class _Snapshot:
             )
             self.steps.update(found)  # only once read whole: a failed read leaves nothing half-known
         return {str(ref): self.steps.get(str(ref)) for ref in refs}
+
+    def approval_rows(self, ids):
+        """{message id: approval_asks.judged line} of those of these messages that are judged replies, each read once in
+        this snapshot. The same for every reader: each adds its own `can_undo` (approval_asks.view_for)."""
+        from . import approval_asks
+
+        wanted = [i for i in dict.fromkeys(str(i) for i in ids) if i not in self.approvals]
+        if wanted:
+            found = dict.fromkeys(wanted)
+            found.update(approval_asks.judged(self.c, wanted))
+            self.approvals.update(found)
+        return {str(i): self.approvals[str(i)] for i in ids if self.approvals.get(str(i)) is not None}
 
     def mine(self, who):
         """What this identity's streams of one round share in this snapshot: {"threads": {thread id: readable},

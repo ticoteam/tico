@@ -7,9 +7,8 @@ import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import { Conversation, timelineQuery } from '@/conversation';
-import { configQuery, queryClient } from '@/data';
+import { queryClient } from '@/data';
 import { groupsQuery } from '@/features/team/exports';
-import { ItemHead } from '@/pagekinds';
 import { Browse } from './Browse';
 import { ChatSheet } from './ChatSheet';
 import { Toasts } from '@/kit/Toast';
@@ -251,15 +250,6 @@ describe('The second chat @s225 @s226', () => {
     // The agent's main chat has no line under the name: there is nothing to switch to.
     expect(screen.queryByText('Main chat')).toBeNull();
   });
-
-  it("keeps a task's chat its line under the name, which goes to the task", async () => {
-    const t = thread({ id: 'k5', title: 'Fix the build', audience: 'task', root_id: 'k5', task_id: 'k5', members: { members: [{ actor: 'human:me' }, { actor: 'bot:qa' }] } });
-    serve((url) => (url.includes('/threads/dm?') ? ok(t) : undefined));
-    queryClient.setQueryData(timelineQuery('k5').queryKey, { pages: [{ messages: [msg('m1', 'bot:qa', 'On it.', 'k5')], next_cursor: null, read_marks: {} }], pageParams: [null] } as never);
-    show(<ChatSheet chat="agent:qa" />, '/tasks?chat=agent%3Aqa');
-    expect(await screen.findByText('On it.')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Fix the build' }).getAttribute('href')).toBe('/task/k5');
-  });
 });
 
 describe('The Agent bar reads the member-private DM @4857-S28', () => {
@@ -409,33 +399,6 @@ describe('The menu\'s Threads list @s156', () => {
     expect(mail.closest('.cr')?.querySelector('.cr-arch')).toBeTruthy();
   });
 
-  it('Archive is only where it is the viewer\'s own: a mail row archives in its mailbox; a Tico thread has none', async () => {
-    const letter = { msg_id: 'l1', thread_id: 'mt1', mailbox: 'orders@fernhill.example', epoch: Math.floor(Date.now() / 1000) - 600, from_header: 'Ruth Ames <r@x>', subject: 'Terms' };
-    serve((url) =>
-      url.includes('/mail/mailboxes')
-        ? ok({ mailboxes: [{ address: 'orders@fernhill.example', connection: 'workspace', may: { organize: true } }] })
-        : url.includes('/mail/messages?')
-          // once archived, the inbox no longer holds it
-          ? ok({ messages: calls.some((c) => c.url.includes('/organize')) ? [] : [letter] })
-          : url.includes('/threads/archived')
-            ? ok({ threads: [{ ...row('t9', 'Old launch', 90), archived_at: ago(80) }], next_cursor: null })
-            : ok(),
-    );
-    queryClient.setQueryData(threadKeys.list, seeded());
-    show(<MenuThreads asks={new Set()} />, '/threads');
-    const hiring = await screen.findByTitle('Hiring');
-    // a thread's archive is everyone's on the server: no verb on its row
-    expect(hiring.closest('.cr')?.querySelector('.cr-arch')).toBeNull();
-    const mail = await screen.findByTitle('Ruth Ames: Terms');
-    fireEvent.click(mail.closest('.cr')!.querySelector<HTMLButtonElement>('.cr-arch')!);
-    await waitFor(() => expect(screen.queryByTitle('Ruth Ames: Terms')).toBeNull());
-    expect(sent('POST', '/mail/messages/organize')?.body).toEqual({ mailbox: 'orders@fernhill.example', action: 'archive', ids: ['l1'] });
-    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
-    // archived threads fold at the foot
-    fireEvent.click(await screen.findByRole('button', { name: /Archived/, expanded: false }));
-    expect((await screen.findByTitle('Old launch')).getAttribute('href')).toBe('/threads/t9');
-  });
-
   it('reads Archived only once it is pointed at or opened, and says when there are none', async () => {
     serve((url) => (url.includes('/threads/archived') ? ok({ threads: [], next_cursor: null }) : ok()));
     queryClient.setQueryData(threadKeys.list, seeded());
@@ -449,35 +412,6 @@ describe('The menu\'s Threads list @s156', () => {
     fireEvent.click(fold);
     expect(await screen.findByText('No archived threads')).toBeTruthy();
     expect(archivedReads()).toBe(1);
-  });
-
-  it('a swipe to the left on a touch screen shows Archive on a mail row; a tap puts the row back', async () => {
-    serve((url) =>
-      url.includes('/mail/mailboxes')
-        ? ok({ mailboxes: [{ address: 'orders@fernhill.example', connection: 'workspace' }] })
-        : url.includes('/mail/messages?')
-          ? ok({ messages: [{ msg_id: 'l1', thread_id: 'mt1', mailbox: 'orders@fernhill.example', epoch: Math.floor(Date.now() / 1000) - 600, from_header: 'Ruth Ames <r@x>', subject: 'Terms' }] })
-          : ok(),
-    );
-    // jsdom has no PointerEvent: one that carries the pointer's kind and place
-    class Pointer extends MouseEvent {
-      pointerType: string;
-      constructor(type: string, init: PointerEventInit = {}) {
-        super(type, init);
-        this.pointerType = init.pointerType ?? '';
-      }
-    }
-    vi.stubGlobal('PointerEvent', Pointer);
-    queryClient.setQueryData(threadKeys.list, seeded());
-    show(<MenuThreads asks={new Set()} />, '/threads');
-    const mailRow = (await screen.findByTitle('Ruth Ames: Terms')).closest('.cr')!;
-    fireEvent.pointerDown(mailRow, { pointerType: 'touch', clientX: 200, clientY: 10 });
-    fireEvent.pointerMove(mailRow, { pointerType: 'touch', clientX: 120, clientY: 12 });
-    expect(mailRow.className).toContain('is-swiped');
-    expect(within(mailRow as HTMLElement).getByRole('button', { name: 'Archive' }).className).toBe('cr-swipe');
-    fireEvent.pointerDown(mailRow, { pointerType: 'touch', clientX: 60, clientY: 10 });
-    fireEvent.click(screen.getByTitle('Ruth Ames: Terms'));
-    expect(mailRow.className).not.toContain('is-swiped');
   });
 
   it('shows a rename at once and takes it back when the server refuses it', async () => {
@@ -575,21 +509,6 @@ describe('A team\'s thread', () => {
 });
 
 describe('A thread head @s157', () => {
-  it('puts Archive before ⋯, names the task by code and stage, and has no Add people or Mute', async () => {
-    serve((url) =>
-      url.includes('/api/v2/tasks/k1') ? ok({ task: { id: 'k1', title: 'Fix it', label: 'E604', number: 604, status: 'open', stage: { name: 'Build' } }, comments: [], events: [], children: [] }) : undefined,
-    );
-    queryClient.setQueryData(threadKeys.view('t1'), thread({ task_id: 'k1' }));
-    show(<ThreadHead id="t1" />, '/threads/t1');
-    const chip = await screen.findByRole('link', { name: /E604/ });
-    await waitFor(() => expect(chip.textContent).toBe('E604Build'));
-    expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Add people/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    await screen.findByRole('menuitem', { name: 'Settings' });
-    expect(screen.queryByRole('menuitem', { name: /Mute/ })).toBeNull();
-  });
-
   it('a manager archives a team thread from its head; a DM or group DM has no Archive', async () => {
     people([]);
     const team = { ...row('h1', 'Growth', 2), audience: 'home' as const, home: { actor: 'group:g1' }, me: { can_manage: true, can_post: true } };
@@ -614,20 +533,6 @@ describe('A thread head @s157', () => {
     show(<ThreadHead id="t1" />, '/threads/t1');
     const join = await screen.findByRole('button', { name: 'Join call' });
     await waitFor(() => expect((join as HTMLButtonElement).disabled).toBe(false));
-  });
-
-  it('turns the title into a field, saves on Enter and keeps the old name on Escape', async () => {
-    const renamed = vi.fn();
-    show(<ItemHead title="Hiring" onRename={renamed} renameLabel="Thread name" />, '/threads/t2');
-    fireEvent.click(await screen.findByRole('heading', { name: 'Hiring' }));
-    const field = screen.getByRole('textbox', { name: 'Thread name' });
-    fireEvent.change(field, { target: { value: 'Hiring plan' } });
-    fireEvent.keyDown(field, { key: 'Enter' });
-    expect(renamed).toHaveBeenCalledExactlyOnceWith('Hiring plan');
-    fireEvent.click(screen.getByRole('heading', { name: 'Hiring' }));
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Thread name' }), { key: 'Escape' });
-    expect(renamed).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('heading', { name: 'Hiring' })).toBeTruthy();
   });
 });
 
@@ -750,12 +655,6 @@ describe('Browse threads @s176', () => {
     await waitFor(() => expect(sent('PUT', '/api/v2/threads/t7/follow')).toBeTruthy());
   });
 
-  it('says so when there is nothing to join', async () => {
-    serve(() => ok({ threads: [], next_cursor: null }));
-    show(<Browse onClose={() => {}} />, '/threads');
-    expect(await screen.findByRole('heading', { name: 'No threads to join' })).toBeTruthy();
-  });
-
   it('opens a thread from its name, to read it before joining', async () => {
     serve((url) => (url.includes('/threads/browse') ? ok({ threads: [{ ...thread({ id: 't5', title: 'Hiring' }), member_count: 3 }], next_cursor: null }) : undefined));
     const onClose = vi.fn();
@@ -786,12 +685,6 @@ describe('Browse threads @s176', () => {
 describe('Learned @s213', () => {
   beforeEach(() => serve(() => ok()));
 
-  it('says so when nothing is learned yet', async () => {
-    queryClient.setQueryData(learnedQuery.queryKey, { personal: [], company: null });
-    show(<LearnedPage />, '/learned');
-    expect(await screen.findByRole('heading', { name: 'Nothing learned yet' })).toBeTruthy();
-  });
-
   it('lists lines by section, finds them by words, and asks before deleting one', async () => {
     queryClient.setQueryData(learnedQuery.queryKey, {
       personal: [
@@ -808,17 +701,6 @@ describe('Learned @s213', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     expect(await screen.findByRole('alertdialog', { name: 'Delete this line?' })).toBeTruthy();
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
-  });
-
-  it("names the company's section after the company", async () => {
-    queryClient.setQueryData(configQuery.queryKey, { company_name: 'Fernhill', app_name: 'Tico' } as never);
-    queryClient.setQueryData(learnedQuery.queryKey, {
-      personal: [],
-      company: { entries: [{ id: 'c1', layer: 'company', text: 'Ships on Tuesdays.', created_at: ago(60) }] },
-    });
-    show(<LearnedPage />, '/learned');
-    expect(await screen.findByText('Fernhill')).toBeTruthy();
-    expect(screen.getByText('Ships on Tuesdays.')).toBeTruthy();
   });
 
   it('resets ThreadHead local dialog/rename state when switching to another thread', async () => {

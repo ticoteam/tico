@@ -119,6 +119,8 @@ def test_the_threads_contracts_on_the_demo_world(tmp_path, demo_template, subtes
 
 # ----------------------------------------------------------------------------- C1: three renderings
 def _python_sql_and_sse_renderings_agree_for_every_teammate(world):
+    """Python, SQL and SSE (all at once and one thread at a time) read the same threads for every person and for the
+    first bot of each class."""
     store, auth, who = world
     with store.transaction() as c:
         made = made_threads(c, auth, who)
@@ -175,6 +177,10 @@ def _python_sql_and_sse_renderings_agree_for_every_teammate(world):
             sse = threads.readable_ids(c, threads.viewer(auth, identity), ids)
             assert sql <= python, (actor, "SQL shows what Python hides", sorted(sql - python)[:5])
             assert sse == python, (actor, sorted(sse ^ python)[:5])
+            if not actor.startswith("turn:"):
+                # Asked one thread at a time, as a live stream asks, the SSE rendering still agrees.
+                one_by_one = {i for i in ids if threads.readable_ids(c, threads.viewer(auth, identity), [i])}
+                assert one_by_one == python, (actor, "one at a time", sorted(one_by_one ^ python)[:5])
             # Every stored-audience thread agrees exactly (legacy rows keep main's own SQL/Python split).
             stored = set(made.values())
             assert sql & stored == python & stored, (actor, sorted((sql ^ python) & stored))

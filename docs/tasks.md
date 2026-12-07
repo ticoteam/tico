@@ -6,12 +6,14 @@ is the spec, [Pipelines v3](dev/pipelines-v3.md). This page is the short version
 
 ## Pipelines and stages
 
-A pipeline is a line of stages with a name, a one-line goal and a manager bot. It ends in two built-in stages, Done
-and Closed. A stage has a name, an owner, what a task needs to leave it and an optional limit.
+A pipeline is a line of stages with a name, a one-line goal and a **Manager**, a person or an agent who makes sure work
+flows. It ends in two built-in stages, Done and Closed. A stage has a name, who works it, what a task needs to leave it
+and an optional limit. A stage's **Worked by** is the task's assignee, a specific person or agent, a group (Tico picks
+one of several agents as a task arrives), or **Manager assigns** (the pipeline's Manager picks who works it).
 
 A new company has one pipeline, **General**, managed by the General Manager bot:
 
-- **To do.** Owner: the task's assignee. To leave: the owner says done. No limit. Expected time: 1 day for a bot.
+- **To do.** Worked by: the task's assignee. To leave: the owner says done. No limit. Expected time: 1 day for a bot.
 - **Done.** When the owner says done, it is Done. Nobody checks it. It can be reopened with a note.
 
 A task with no assignee wakes the General Manager to pick one. Other pipelines come later
@@ -41,6 +43,19 @@ The moves ([The moves](dev/pipelines-v3.md#the-moves)):
 A bot closes its own tasks, even one a person asked for; the person can reopen it. Another bot cannot close a task a
 person asked for: it asks that person instead.
 
+The stage panel says what a stage does, top to bottom:
+
+- **When a task arrives**: at most one action as a task enters, **Queue PRs** (the linked PRs go to the merge queue)
+  or **File into…** (a linked task is filed into another pipeline, and the stage waits on it).
+- **Move on when…** (**Done when…** on the last stage): one plain-English text the decision model judges before a task
+  leaves. A stage has one; a save with a second is refused. Stages that had extra checks were upgraded with each one
+  appended as a `- ` line of the first, unless that took the text past 1000 characters: then the stage keeps them
+  and its panel asks for them to be folded in by hand.
+- Its gates, from **Add gate**: **Human approval** (a person OKs each task: a card in Needs you of the person the task
+  falls to, who approves it or sends it back with notes; the panel names them when the stage's owner is a person),
+  **PR merged** and **In a release**. A stage tasks leave by hand shows **Moves on by hand**: nobody is woken there,
+  no stall rule fires, and a task waits until someone moves it.
+
 A side stage such as **Rejected** sits beside a main stage. Automatic moves skip it. Move a task there or back
 without giving a reason. In a side stage, **Send back** returns the task to the last main stage it visited.
 Reopening a task that ended in a side stage returns it there.
@@ -60,8 +75,9 @@ already had it, `retracted`; held, then given back after a compaction during the
 or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not
 the prompt built around it.
 
-Whoever may change the pipeline (the company's owner and Admins, the pipeline's owner and its manager, a bot as well
-as a person) changes its Goal directly, with no approval step: in the stage panel, or by adding a line to it as a note,
+Whoever may change the pipeline (the company's owner and Admins and the pipeline's Manager, a bot as well as a person,
+and the person above a manager agent on the org chart) changes its Goal directly, with no approval step: in the stage
+panel, or by adding a line to it as a note,
 with why, since when and its evidence (`tico pipeline note add`, or its MCP tool), appended as a `- ` line at once and
 kept, retired with the line "merged into Goal". Anyone else, bot or person, is refused the same way. Each note's history
 names who changed it and why, so an agent's edit shows like a person's. Notes from before Goals took them were merged
@@ -87,7 +103,8 @@ caller's rights; a task that can't change stays, and the board says how many and
 - The task keeps its label: D18450 stays D18450 on the Backlog board, and `D18450` still finds it. The prefix is the
   task's own, from the pipeline it was made in.
 - Numbers are one sequence for the whole team. A task gets the next one when it is made in a pipeline with a prefix
-  (General's is G). A pipeline that gets a prefix later numbers the tasks it already holds, open, done and closed,
+  (General's is G). A new pipeline takes its prefix from its name (its first letter, else that letter and another, so
+  no two live pipelines share one) unless its maker gives one; **Change prefix** in the pipeline's ⋯ menu changes it. A pipeline that gets a prefix later numbers the tasks it already holds, open, done and closed,
   oldest first, each with one history line ("Numbered when General got the prefix G"); a number never changes.
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
@@ -145,6 +162,25 @@ acting for them does not count. The OK is used once, for that content only. A ch
 there is no task, Tico files one in General.
 
 Work a person has to go and do is a sub-task for them, not an ask. An @ in the conversation never makes a task wait.
+
+### Human approval
+
+A stage's Human approval (the people-only OK the stage panel adds, with no words of its own) is not a Needs you card.
+Once the rest of the stage is met (a Move on when… check is judged after it), the task's bot posts one comment on the
+task's chat: "@<person> ready for your approval", with the stage's Move on when… text. The person is the one the OK
+falls to. They answer with a normal comment. The decision model reads it once:
+
+- Approve counts as their OK and the task moves on. The next stage's wake says who approved.
+- Send back is their "no", with the reply as its notes, and the work goes back to the owner.
+- Unsure or a failed call changes nothing, and the reply shows "Not counted as approval yet".
+
+Only that person's posts after the ask, or a reply to the ask by someone who could answer the OK, are read. No other
+comment is. A counted reply shows "Counted as approval" or "Sent back", with Undo for whoever wrote it. Undo opens the
+OK again while the task is still in that stage. Once it has moved on, Undo moves nothing back and says so. A stage OK
+with its own question, an ask added to one task, and an OK bound to what is spent, sent or published stay as they are.
+An OK that was open before this has its comment posted on the next never-stuck pass. That pass skips a stage moved
+by hand, so a ready Human approval left open there stays a Needs you card. Until a comment is posted (no bot
+could write it), the OK stays in Needs you.
 
 ### Questions
 
@@ -255,16 +291,24 @@ or tell me what to do?"), and Agent Ops asks for it when it cannot run; the ques
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
-rule's tag filter and question in its edit view. A new company or pipeline has none. A company upgraded from a release
-with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet, the decision model asks whether
-the task stalled, it wakes the owner and then the pipeline's manager), editable and removable there.
+rule's tag filter and question in its edit view. A rule watches stages: the panel adds one to its own stage, the
+Rules page's form asks for a pipeline and a stage, and a new rule on a whole pipeline or the company is refused
+(`POST /api/v2/monitors/{on}`, `POST /api/v2/stage-rules` and Improve's proposals), as is an edit that takes a rule off
+its stages. One made before on a whole pipeline or the company is still read and applies to every stage it covers (the
+stage's preview asks it after the stage's own rules, 20 in all, and the stage's list does not show it); it can still
+be edited or retired. A new
+company or pipeline has none, but Support's reply-time alerts, made on each Support stage tasks don't leave by hand. A
+company upgraded from a release with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet,
+the decision model asks whether the task stalled, it wakes the owner and then the pipeline's manager), and each rule it
+had on a whole pipeline or the company onto each stage that rule watched (a timer rule onto the stages its timer read),
+editable and removable there. A stage added later gets none of them.
 
 A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/{id}/try-again`).
 
 ## Needs you
 
 Needs you is the one list a person checks, and it holds only what someone asks of them: every open OK with their
-name, and two things only they can fix before a task can move:
+name (a stage's Human approval is asked in the task's chat instead, above), and two things only they can fix before a task can move:
 every Paused cause they can fix (one row per cause, not per task) and a private task that waits on someone being let
 in. A task they own with nothing asked of them is in Tasks, not Needs you, and so is a task the never-stuck ladder could
 take no further. An @ is not on Needs you, a bot's question included: it is in the Inbox's Threads until they reply. No chat, email or push goes to a person about a task.
@@ -511,8 +555,8 @@ Besides its owner, a task can list people or bots under a **role**, a short name
 
 When no agent can take a task further, or an OK or a page names nobody, it falls to a person: the one the never-stuck
 ladder already brought it to, else its holder when that is a person, else its **assignee** when that is a person (who
-it is for, whoever holds this stage), else its pipeline's owner or manager when a person, else the first person above
-its manager agent on the chart, else the company's owner. Anyone who left, cannot sign in or cannot read a private task is
+it is for, whoever holds this stage), else its pipeline's Manager when a person, else the first person above its
+Manager on the org chart, else the company's owner. Anyone who left, cannot sign in or cannot read a private task is
 passed over. So a review stage a person holds asks that person, and a stage an agent holds asks the person assignee;
 the agent's wake names them, and it may ask them on the task (a comment that @mentions them, or a stage ask) unless an agent named them assignee
 (or, with no change of assignee on record, an agent filed the task).
@@ -677,7 +721,7 @@ tico task reassign --from "Dev/Ideas" <owner>                      # a person's:
 tico task snooze --from "Dev/Ideas" [--until date]                 # a person's: every open task in a stage
 tico task close <id> -m "why" --version N
 tico task reassign <id> <owner> -m "why" --version N
-tico task ask <id> --to <person> "line" [--kind ok] [--show page:12] --version N
+tico task ask <id> --to <person> "line" --kind ok --show page:12 --version N
 tico task ask <id> --withdraw                   # your open OK
 tico task comment <id> "@<person> <question>"   # a question: their Reply wakes you
 tico task answer <id> <requirement> ok|no [-m "note"] --version N

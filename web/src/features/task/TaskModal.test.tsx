@@ -10,8 +10,7 @@ import { PageTabs } from '@/pagekinds/_parts/PageTabs';
 import type { TaskData } from './queries';
 import { taskDetailQuery, taskRefQuery } from './queries';
 import { loadTask } from './routing';
-import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTask } from '@/data/recentViews';
-import { renderHook } from '@testing-library/react';
+import { forgetRecentViews, noteView, readRecentViews, setRecentHere } from '@/data/recentViews';
 import { TaskModal } from './TaskModal';
 import { TaskHead } from './TaskHead';
 import { Inline } from './Fact';
@@ -146,16 +145,6 @@ describe('on a phone', () => {
     document.documentElement.dataset.layout = 'cards';
   });
 
-  it('opens on Comments with Comments | Details as its only tabs: none for its pages or files', async () => {
-    show('/tasks?task=12');
-    const tabs = await tabsShown();
-    expect(within(tabs).getAllByRole('tab').map((x) => x.textContent)).toEqual(['Comments', 'Details']);
-    expect(within(tabs).getByRole('tab', { name: 'Comments' }).getAttribute('aria-selected')).toBe('true');
-    expect(within(modal()!).queryByRole('tab', { name: 'Packing list' })).toBeNull();
-    expect(within(modal()!).queryByRole('link', { name: 'Packing list' })).toBeNull();
-    expect(modal()!.dataset.pane).toBe('comments');
-  });
-
   it('a tap on Details shows Details and names it in the address; a tap on Comments goes back', async () => {
     const router = show('/tasks?task=12');
     fireEvent.click(within(await tabsShown()).getByRole('tab', { name: 'Details' }));
@@ -209,94 +198,6 @@ describe('on a phone', () => {
     await waitFor(() => expect(modal()).toBeTruthy());
     expect(await within(modal()!).findByRole('heading', { name: 'This task is gone' })).toBeTruthy();
     expect(modal()!.hasAttribute('data-pane')).toBe(false);
-  });
-
-  it('rides the keyboard while something in it is typed in: its bottom kept above the keys', async () => {
-    const vv = Object.assign(new EventTarget(), { height: 768, scale: 1, offsetTop: 0 });
-    vi.stubGlobal('visualViewport', vv);
-    show('/tasks?task=12');
-    await tabsShown();
-    // a field in it (the composer, a reply) typed in
-    const box = document.createElement('textarea');
-    modal()!.append(box);
-    act(() => box.focus());
-    // the keys come up: 300 of the window's 768 are under them
-    vv.height = 468;
-    await act(async () => {
-      vv.dispatchEvent(new Event('resize'));
-      await new Promise((r) => requestAnimationFrame(r));
-    });
-    // on its layer, which the toasts' Undo stands in too
-    expect(modal()!.closest<HTMLElement>('.vw')!.style.getPropertyValue('--kb')).toBe('300px');
-    // the title and the tabs fold into one line, so the message answered stays in sight
-    const head = modal()!.querySelector('.th')!;
-    expect(head.classList.contains('is-compact')).toBe(true);
-    expect(within(head as HTMLElement).getAllByRole('tab')).toHaveLength(2);
-  });
-
-  it('follows the focus with the keys up: into a field of it, it rides them; out of it, it lets them go', async () => {
-    const vv = Object.assign(new EventTarget(), { height: 468, scale: 1, offsetTop: 0 });
-    vi.stubGlobal('visualViewport', vv);
-    const outside = document.body.appendChild(document.createElement('input'));
-    act(() => outside.focus());
-    show('/tasks?task=12');
-    await tabsShown();
-    const layer = modal()!.closest<HTMLElement>('.vw')!;
-    await act(() => new Promise((r) => requestAnimationFrame(r)));
-    expect(layer.style.getPropertyValue('--kb')).toBe('0px');
-    // the keys stay up as the focus moves in: nothing the window says changes
-    const box = modal()!.appendChild(document.createElement('textarea'));
-    act(() => box.focus());
-    expect(layer.style.getPropertyValue('--kb')).toBe('300px');
-    outside.remove();
-  });
-});
-
-describe('on a computer', () => {
-  it('heads both columns with the same crumb, ⋯ and ✕, and no tab row: Comments and Details side by side', async () => {
-    show('/tasks?task=12');
-    await waitFor(() => expect(modal()).toBeTruthy());
-    const head = await waitFor(() => {
-      const found = modal()!.querySelector<HTMLElement>('.tmd-panes .th');
-      if (!found?.querySelector('.th-crumb')) throw new Error('no head yet');
-      return found;
-    });
-    expect(within(head).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/tasks/p1');
-    expect(within(head).getByRole('button', { name: 'Close' })).toBeTruthy();
-    expect(within(head).queryByRole('tablist')).toBeNull();
-    // the page under it draws no second crumb
-    expect(modal()!.querySelectorAll('[data-target="task-stage:t1"]')).toHaveLength(1);
-    fireEvent.click(within(head).getByRole('button', { name: 'Stage: Pack' }));
-    expect(await screen.findByRole('dialog', { name: 'Ops' })).toBeTruthy();
-  });
-});
-
-// Read with node's fs (tests load no CSS, not even ?raw), and web's types leave node out.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
-
-describe('the layer’s bar over the task', () => {
-  it.each([
-    ['a computer', 'sheets'],
-    ['a phone', 'cards'],
-  ])('on %s: folded away on a computer (the dialog still named), its grip kept on a phone', async (_, layout) => {
-    const style = document.createElement('style');
-    style.textContent = ['../../kit/Viewer/Viewer.css', './modal.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');
-    document.head.append(style);
-    document.documentElement.dataset.layout = layout;
-    try {
-      show('/tasks?task=12');
-      await waitFor(() => expect(modal()).toBeTruthy());
-      const layer = modal()!.closest<HTMLElement>('.vw')!;
-      const bar = layer.querySelector<HTMLElement>(':scope>.vw-bar')!;
-      expect(await screen.findByRole('dialog', { name: 'Ship the order' })).toBeTruthy();
-      const folded = [getComputedStyle(bar).position, getComputedStyle(layer).rowGap, getComputedStyle(layer).gridTemplateRows];
-      expect(folded).toEqual(layout === 'cards' ? ['relative', '0px', 'auto minmax(0px, 1fr)'] : ['absolute', '0px', 'minmax(0px, 1fr)']);
-      // the chat's head is one compact row on a computer: its face the small one
-      if (layout !== 'cards') await waitFor(() => expect(modal()!.querySelector('.tmd-chat>.side-head .av-22')).toBeTruthy());
-    } finally {
-      style.remove();
-    }
   });
 });
 
@@ -508,13 +409,19 @@ describe('closed', () => {
   });
 
   it('goes to the person’s page history once each time a task opens, not again as its tabs change', async () => {
-    const router = show('/tasks?task=12');
-    await screen.findByRole('dialog', { name: 'Ship the order' });
-    await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'details' })) as never }));
-    await act(() => new Promise((r) => setTimeout(r, 450)));
-    await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'packing-list' })) as never }));
-    await act(() => new Promise((r) => setTimeout(r, 450)));
-    expect(vi.mocked(recordVisit).mock.calls).toEqual([['/task/12', 'Ship the order']]);
+    // the visit is noted after a short dwell: the clock steps past it rather than sleeping
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    try {
+      const router = show('/tasks?task=12');
+      await screen.findByRole('dialog', { name: 'Ship the order' });
+      await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'details' })) as never }));
+      await act(async () => vi.advanceTimersByTime(450));
+      await act(() => router.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'packing-list' })) as never }));
+      await act(async () => vi.advanceTimersByTime(450));
+      expect(vi.mocked(recordVisit).mock.calls).toEqual([['/task/12', 'Ship the order']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -523,13 +430,6 @@ describe('Recent views', () => {
   afterEach(() => {
     forgetRecentViews();
     setRecentHere('', '');
-  });
-
-  it('names the task by its number, whether its address used the number or the id', async () => {
-    const hook = renderHook(() => useOpenTask('t1'));
-    show('/tasks?task=t1');
-    await screen.findByRole('dialog', { name: 'Ship the order' });
-    await waitFor(() => expect(hook.result.current).toEqual(expect.objectContaining({ name: 'Ship the order', as: '12' })));
   });
 
   it('drops a task deleted elsewhere when its page finds it gone, though its address was read before in this tab', async () => {

@@ -124,6 +124,40 @@ def test_include_refuses_a_stable_operation_twice_and_installs_nothing_partly(ap
     assert openapi_v2.stable_path(api.app).fullmatch("/api/v2/things")
 
 
+def test_include_sees_routes_added_moved_or_removed_between_includes():
+    """include keeps the keys it read between calls; a route added by hand, moved or removed is still counted right."""
+    app = FastAPI()
+    api_routing.include(app, stable_router())
+    app.get("/api/v2/direct", **api_v2("Team chart", "getDirect", "Direct"))(lambda: {})  # not through include
+    clash = api_routing.router()
+    clash.get("/api/v2/direct-too", **api_v2("Team chart", "getDirect", "Direct"))(lambda: {})
+    with pytest.raises(ValueError, match="getDirect"):
+        api_routing.include(app, clash)
+    app.router.routes.insert(0, app.router.routes.pop())  # the last route moved first, as some tests do
+    with pytest.raises(ValueError, match="declared twice"):
+        api_routing.include(app, stable_router())
+    app.router.routes.remove(next(r for r in app.routes if getattr(r, "path", None) == "/api/v2/things"))
+    api_routing.include(app, stable_router())  # its keys went with it
+    assert [getattr(r, "path", None) for r in app.routes].count("/api/v2/things") == 1
+
+
+def test_include_sees_an_earlier_route_replaced_in_place():
+    """Same length, same last route: the replaced route's keys go, its replacement's count."""
+    app, elsewhere = FastAPI(), FastAPI()
+    app.get("/api/v2/removed", **api_v2("Team chart", "getRemoved", "Removed"))(lambda: {})
+    api_routing.include(app, stable_router())
+    elsewhere.get("/api/v2/direct", **api_v2("Team chart", "getDirect", "Direct"))(lambda: {})
+    at = next(i for i, r in enumerate(app.routes) if getattr(r, "path", None) == "/api/v2/removed")
+    app.router.routes[at] = elsewhere.routes[-1]
+    clash = api_routing.router()
+    clash.get("/api/v2/direct-too", **api_v2("Team chart", "getDirect", "Direct"))(lambda: {})
+    with pytest.raises(ValueError, match="getDirect"):
+        api_routing.include(app, clash)
+    back = api_routing.router()
+    back.get("/api/v2/removed", **api_v2("Team chart", "getRemoved", "Removed"))(lambda: {})
+    api_routing.include(app, back)  # its keys went with the route it replaced
+
+
 def test_a_late_include_renews_the_stable_paths(api):
     assert not openapi_v2.stable_path(api.app).fullmatch("/api/v2/things")  # built and kept on first use
     api_routing.include(api.app, stable_router())

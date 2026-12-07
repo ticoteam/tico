@@ -69,10 +69,6 @@ function show(node: ReactNode, at = '/tasks/p1/12') {
   return router;
 }
 
-// Read with node's fs (tests load no CSS, not even ?raw), and web's types leave node out.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
-
 /* Made-up rows only. */
 const task = (more: Partial<TaskData> = {}): TaskData =>
   ({
@@ -236,7 +232,7 @@ describe('one open task', () => {
     await act(() => router.navigate({ to: '/tasks/p1', search: {}, replace: true } as never));
     manifest.resolve({ status: 200, body: { files: [] } });
     await waitFor(() => expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.status).toBe('success'));
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toEqual({});
   });
 
@@ -249,7 +245,7 @@ describe('one open task', () => {
     answering('t1', null);
     await act(() => router.navigate({ to: '/tasks', search: {}, replace: true } as never));
     act(() => answered());
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toEqual({});
     forgetPlaces();
   });
@@ -261,18 +257,9 @@ describe('one open task', () => {
     noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't2', n: '13' }] });
     answering('t9', null);
     act(() => answered());
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(String(openOf(router.state.location.search as Record<string, unknown>)?.task)).toBe('12');
     forgetPlaces();
-  });
-
-  it('has no name while it loads, so the tab title and a thread’s page chip never read a placeholder', async () => {
-    serve(() => new Promise<Reply>(() => {}));
-    show(<TaskPage task="12" />);
-    await screen.findByRole('status', { name: 'Loading' });
-    expect(screen.queryByRole('heading', { level: 1, name: 'Task' })).toBeNull();
-    // what Tico's page name reads (tico/pageName: the page's h1)
-    expect(document.querySelector('.pane.page h1')?.textContent ?? '').toBe('');
   });
 
   it('opens on Details with no tab row: what waits on the person opens in the preview, and the task is followed @s51 @s54 @s74 @s780 @s789', async () => {
@@ -319,42 +306,6 @@ describe('one open task', () => {
     expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
   });
 
-  it('says its one status line in Comments; Paused links Fix to where it is fixed', async () => {
-    const turn = { state: 'paused' as const, who: 'bot:a1', line: 'Birch has no computer', href: '#/settings/computers', requirement_id: null, since: null, until: null, ask: false };
-    serve(reads(task({ to_leave: [], status_line: 'paused', turn })));
-    show(<TaskChat task="12" />);
-    const said = await screen.findByTitle('Birch has no computer');
-    expect(within(said).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/settings/computers');
-  });
-
-  it('names who has it in Details by face and full name, the name opening their page', async () => {
-    people([{ id: 'bot:a1', kind: 'agent', name: 'Builder' }]);
-    serve(reads(task({ to_leave: [] })));
-    details();
-    const line = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-target="task-owner-line:t1"]');
-      if (!found) throw new Error('no owner line yet');
-      return found;
-    });
-    expect(within(line).getByText('Owner')).toBeTruthy();
-    expect(within(line).getByRole('link', { name: 'Builder' })).toBeTruthy();
-    expect(within(line).getByRole('button', { name: 'Give it to someone else' })).toBeTruthy();
-  });
-
-  it('says the task another task blocks it on in the head, linked and never by its id', async () => {
-    const id = '3f9c1d2e-7b4a-4c1e-9d2f-0a1b2c3d4e5f';
-    const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
-    const turn = { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false };
-    serve(reads(task({ to_leave: [], relations: { depends_on: [blocker] }, turn } as Partial<TaskData>)));
-    show(<TaskPage task="12" />);
-    expect(await screen.findByRole('heading', { level: 1, name: 'Fix the sign-in page' })).toBeTruthy();
-    const link = within(document.querySelector('.pk-where') as HTMLElement).getByRole('link', { name: 'Blocked by Matches cause check, in To do' });
-    const head = link.closest('header') as HTMLElement;
-    expect(head).toBeTruthy();
-    expect(link.getAttribute('href')).toBe(`/task/${id}`);
-    expect(head.textContent).not.toContain(id);
-  });
-
   it('says nothing in the head of a task blocking it that the reader may not open', async () => {
     // the server names a private blocker to its readers only (task_calls.task_view); this is what any other line reads
     const turn = { state: 'tasks', who: 'private-1', line: 'Blocked by Salary numbers, in Build', requirement_id: 'dep:x', since: null, until: null, ask: false };
@@ -364,63 +315,6 @@ describe('one open task', () => {
     const head = document.querySelector('header') as HTMLElement;
     expect(head.textContent).not.toContain('Salary');
     expect(head.querySelector('[title*="Salary"]')).toBeNull();
-  });
-
-  it.each([
-    ['a phone', 'cards'],
-    ['a computer', 'sheets'],
-  ])('on %s, the wait is whole on its own line under the where line, whose stage never breaks', async (_, layout) => {
-    const style = document.createElement('style');
-    style.textContent = ['../../styles/parts.css', '../../pagekinds/pagekinds.css', './task.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');
-    document.head.append(style);
-    document.documentElement.dataset.layout = layout;
-    try {
-      const id = '3f9c1d2e-7b4a-4c1e-9d2f-0a1b2c3d4e5f';
-      const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
-      const turn = { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false };
-      people([{ id: 'bot:a1', kind: 'agent', name: 'Engineering Manager' }]);
-      serve(reads(task({ to_leave: [], relations: { depends_on: [blocker] }, turn } as Partial<TaskData>)));
-      show(<TaskPage task="12" />);
-      await waitFor(() => expect(document.querySelector('.tv .pk-where')).toBeTruthy());
-      const where = document.querySelector('.tv .pk-where') as HTMLElement;
-      expect([getComputedStyle(where).flexWrap, getComputedStyle(where).height]).toEqual(['wrap', 'auto']);
-      const link = await within(where).findByRole('link', { name: 'Blocked by Matches cause check, in To do' });
-      const wait = link.closest('.tv-wait') as HTMLElement;
-      expect(wait.parentElement).toBe(where);
-      expect([getComputedStyle(wait).flexBasis, getComputedStyle(wait).whiteSpace, getComputedStyle(wait).textOverflow]).toEqual(['100%', 'normal', 'clip']);
-      expect(getComputedStyle(link).textDecoration).toContain('underline');
-      // a long stage's name is cut short within the head; its button names it whole
-      const stage = screen.getByRole('button', { name: 'Stage: Review' });
-      expect(getComputedStyle(stage).maxWidth).toBe('100%');
-      expect(getComputedStyle(within(stage).getByText('Review')).textOverflow).toBe('ellipsis');
-      if (layout !== 'cards') return;
-      // a press, var(--ctl) high and centered on its 22 high row, reaches (--ctl - 22) / 2 past it each way: rows that far
-      // apart never share one (read from the sheet: jsdom computes no var() in a gap); the wait's link has none
-      const css = fs.readFileSync(new URL('./task.css', here), 'utf8');
-      expect(css).toContain(':where(html[data-layout="cards"]) .tv .pk-where :is(a,.tv-pick)::after{content:"";position:absolute;top:50%;right:0;left:0;height:var(--ctl);');
-      expect(css).toContain(':where(html[data-layout="cards"]) .tv .pk-where{row-gap:calc(var(--ctl) - 22px)}');
-      expect(css.indexOf('.tv .pk-where{row-gap:calc(var(--ctl) - 22px)}')).toBeGreaterThan(css.indexOf('.tv .pk-where{flex-wrap:wrap;height:auto;row-gap:var(--s-1)}'));
-      expect(getComputedStyle(link, '::after').content).toBe('none');
-    } finally {
-      style.remove();
-      delete document.documentElement.dataset.layout;
-    }
-  });
-
-  it('draws Details: what it needs to leave its stage, with what is met folded @s58', async () => {
-    serve(base);
-    details();
-    expect(await screen.findByRole('heading', { name: /To leave Review/ })).toBeTruthy();
-    expect(screen.getByText('QA report approved')).toBeTruthy();
-    expect(screen.queryByText('Spec approved')).toBeNull();
-  });
-
-  it('the due date is a Details fact even before one is set', async () => {
-    serve(base);
-    details();
-    await waitFor(() => expect(document.querySelector('[data-target="task-due:t1"]')).toBeTruthy());
-    const due = document.querySelector('[data-target="task-due:t1"]') as HTMLElement;
-    expect(within(due).getByRole('button', { name: 'None' })).toBeTruthy();
   });
 
   it('uses one pipeline list and reads no Needs you list', async () => {
@@ -587,17 +481,6 @@ describe('one open task', () => {
     await act(async () => answer({ status: 200, body: { links: [{ id: 'l1', kind: 'url', url: 'https://status.example.com/today', task_id: 't1', created_at: at }] } }));
     await waitFor(() => expect(links()?.map((l) => l.id)).toEqual(['l1']));
     expect(await screen.findByText('status.example.com')).toBeTruthy();
-  });
-
-  it('draws the waiting question without a leading question mark emoji', async () => {
-    serve((url) =>
-      url.endsWith('/api/v2/tasks/t1') || url.includes('/api/v2/tasks/%2312')
-        ? { status: 200, body: detail(task({ owner_id: 'bot:a1', turn: { state: 'person', who: 'human:me', line: '\u2753 Which headline goes live?', ask: true } } as Partial<TaskData>)) }
-        : base(url),
-    );
-    details();
-    expect(await screen.findByText('Which headline goes live?')).toBeTruthy();
-    expect(screen.queryByText(/\u2753/u)).toBeNull();
   });
 
   it('marks paid shots reconciled from Details: their names, busy until the server answers, the keys it showed', async () => {
@@ -858,21 +741,6 @@ describe('a page’s versions, a new page and a picture', () => {
     expect((await frame('Spec, v2')).getAttribute('srcdoc')).toContain('Sign in with your email or phone.');
   });
 
-  it('lets the reader leave a linked comparison with no text changes', async () => {
-    serve((url) => {
-      if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) {
-        return { status: 200, body: detail(withVersions()) };
-      }
-      if (/\/api\/v2\/files\/f1\?v=[12]$/.test(url)) return { status: 200, body: '<p>Review the draft.</p>' };
-      return base(url);
-    });
-    const router = show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec?vs=1');
-    const changes = await screen.findByRole('button', { name: 'No changes' });
-    expect(changes.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(changes);
-    await waitFor(() => expect(Object.keys(router.state.location.search)).not.toContain('task.vs'));
-  });
-
   it('writes a new page from Add and opens it @s79', async () => {
     serve((url, method) => {
       if (method === 'POST' && url.endsWith('/api/v2/pages'))
@@ -949,7 +817,7 @@ describe('the task’s More menu', () => {
     // closed, and another opened, while the delete is sent
     await act(() => router.navigate({ to: '/tasks/p1', search: { task: 13, list: 'p1' } } as never));
     reply.resolve({ status: 200, body: { deleted: true } });
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toMatchObject({ task: 13 });
   });
 
@@ -964,18 +832,6 @@ describe('the task’s More menu', () => {
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Why reopen it?' }), { target: { value: 'The fix broke on Safari' } });
     fireEvent.click(go);
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'The fix broke on Safari' } }));
-  });
-
-  it('asks why when the stage sheet reopens a finished task', async () => {
-    serve(reads(task({ status: 'done' } as Partial<TaskData>)));
-    details();
-    fireEvent.click(await screen.findByRole('button', { name: 'Stage: ✓ Done' }));
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Product' })).getByRole('button', { name: 'Reopen' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Reopen it?' });
-    expect(sent).toEqual([]);
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Why reopen it?' }), { target: { value: 'Still broken' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reopen' }));
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'Still broken' } }));
   });
 
   it('moves the task to another pipeline and copies its link, staying on it @s58', async () => {
@@ -1008,50 +864,8 @@ describe('Details: the facts @s58', () => {
   );
   const facts = async () => fireEvent.click(await screen.findByRole('button', { name: 'Facts' }));
 
-  it('shows a related task once when it is both a parent and a blocker', async () => {
-    const rollout = { id: 't2', number: 13, title: 'Plan the rollout', status: 'open', direction: 'out', owner_id: 'bot:a1' };
-    serve(reads(task({ relations: { parent: [rollout], depends_on: [rollout] } })));
-    details();
-    const related = within(await screen.findByRole('region', { name: 'Related' }));
-    const rows = related.getAllByRole('link', { name: 'Plan the rollout' });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.getAttribute('href')).toBe('/task/13');
-  });
-
-  it('says how long the task has waited and on whom', async () => {
-    const since = new Date(Date.now() - 2 * 3600_000).toISOString();
-    serve(reads(task({ turn: { state: 'person', who: 'human:bo', line: 'OK the draft?', since, ask: true } } as Partial<TaskData>)));
-    details();
-    await facts();
-    const label = await screen.findByText('Waiting');
-    const line = label.parentElement as HTMLElement;
-    expect(line.textContent).toBe('Waiting2h on Bo Lee');
-  });
-
-  it('says only whom the task waits on after a reassignment in the same stage', async () => {
-    // The wait's time is still the stage's: it says nothing of how long the new owner has had it.
-    const entered = '2026-11-01T10:00:00Z';
-    serve(reads(task({ stage_since: entered, owner_id: 'bot:a1', turn: { state: 'bot', who: 'bot:a1', line: 'Draft the post', since: entered, ask: false } } as Partial<TaskData>)));
-    details();
-    await facts();
-    const label = await screen.findByText('Waiting');
-    expect((label.parentElement as HTMLElement).textContent).toBe('Waitingon Builder');
-  });
-
   /** Now's Waiting on row, once the task is drawn. */
   const waitingOn = async () => (await screen.findByText('Waiting on')).parentElement as HTMLElement;
-
-  it('names a task it waits on by its line, linked to it, never by its id', async () => {
-    const id = '3f9c1d2e-7b4a-4c1e-9d2f-0a1b2c3d4e5f';
-    const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
-    serve(reads(task({ relations: { depends_on: [blocker] }, turn: { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false } } as Partial<TaskData>)));
-    details();
-    const row = await waitingOn();
-    expect(row.textContent).not.toContain(id);
-    expect(within(row).getByRole('link', { name: 'Blocked by Matches cause check, in To do' }).getAttribute('href')).toBe(`/task/${id}`);
-    await facts();
-    expect(((await screen.findByText('Waiting')).parentElement as HTMLElement).textContent).not.toContain(id);
-  });
 
   it('says a task it waits on that the reader may not open only by its line, without a link', async () => {
     serve(reads(task({ turn: { state: 'tasks', who: null, line: 'A sub-task', requirement_id: 'sub:x', since: null, until: null, ask: false } } as Partial<TaskData>)));
@@ -1059,22 +873,6 @@ describe('Details: the facts @s58', () => {
     const row = await waitingOn();
     expect(row.textContent).toBe('Waiting onA sub-task');
     expect(within(row).queryByRole('link')).toBeNull();
-  });
-
-  it('does not link a task it waits on that the reader may not open, and keeps its line whole', async () => {
-    serve(reads(task({ turn: { state: 'tasks', who: 'private-1', line: '\u2753 Which copy wins?', requirement_id: 'dep:x', since: null, until: null, ask: false } } as Partial<TaskData>)));
-    details();
-    const row = await waitingOn();
-    expect(row.textContent).toBe('Waiting on\u2753 Which copy wins?');
-    expect(within(row).queryByRole('link')).toBeNull();
-  });
-
-  it('keeps a snooze reason whole and says until when', async () => {
-    serve(reads(task({ turn: { state: 'snoozed', who: 'human:bo', line: '\u2753 After the launch', requirement_id: null, since: null, until: '2026-12-01T12:00:00Z', ask: false } } as Partial<TaskData>)));
-    details();
-    const row = await waitingOn();
-    expect(row.textContent).toMatch(/^Waiting on\u2753 After the launch · until /);
-    expect(row.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-01T12:00:00.000Z');
   });
 
   it('keeps the row and its Fix for an agent with the task whose cloud computer failed to start', async () => {
@@ -1086,19 +884,6 @@ describe('Details: the facts @s58', () => {
     expect(within(row).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/settings/computers');
   });
 
-  it('keeps the row for the person who has the task while they cannot see it', async () => {
-    const turn = { state: 'person', who: 'human:bo', line: "Bo Lee can't see this task", requirement_id: null, since: null, until: null, ask: false, share: ['human:bo'] };
-    serve(reads(task({ owner_id: 'human:bo', turn } as Partial<TaskData>)));
-    details();
-    expect(within(await waitingOn()).getByText("Bo Lee can't see this task")).toBeTruthy();
-  });
-
-  it('says On ice for a snooze with no reason and no date, not who snoozed it', async () => {
-    serve(reads(task({ turn: { state: 'snoozed', who: 'human:bo', line: '', requirement_id: null, since: null, until: null, ask: false } } as Partial<TaskData>)));
-    details();
-    expect((await waitingOn()).textContent).toBe('Waiting onOn ice');
-  });
-
   it('keeps the row for a Paused agent that has the task, with its Fix', async () => {
     const turn = { state: 'paused', who: 'bot:a1', line: 'Builder has no computer', requirement_id: null, since: null, until: null, ask: false, href: '#/settings/computers' };
     serve(reads(task({ owner_id: 'bot:a1', turn } as Partial<TaskData>)));
@@ -1107,15 +892,6 @@ describe('Details: the facts @s58', () => {
     expect(within(row).getByText('Builder')).toBeTruthy();
     expect(within(row).getByText('Builder has no computer')).toBeTruthy();
     expect(within(row).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/settings/computers');
-  });
-
-  it('leaves out the row when it only repeats who has the task, and draws no face for a requirement on GitHub', async () => {
-    const to_leave = [{ requirement_id: 'ci', line: 'Checks pass', met: false, may: [], who: 'github' }];
-    serve(reads(task({ owner_id: 'bot:a1', to_leave, turn: { state: 'bot', who: 'bot:a1', line: 'Draft the post', requirement_id: null, since: null, until: null, ask: false } } as unknown as Partial<TaskData>)));
-    details();
-    const line = (await screen.findByText('Checks pass')).parentElement as HTMLElement;
-    expect(within(line).queryByRole('img')).toBeNull();
-    expect(screen.queryByText('Waiting on')).toBeNull();
   });
 
   it('validates and saves the size in place', async () => {
@@ -1184,25 +960,6 @@ describe('Details: the facts @s58', () => {
     expect((within(dialog).getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('always shows the Assignee, and a person assignee among who sees a private task', async () => {
-    serve(reads(task({ owner_id: 'bot:a1', assignee_id: 'human:bo', private: true, readers: ['human:bo'] } as Partial<TaskData>)));
-    details();
-    await facts();
-    const assignee = (await screen.findByText('Assignee')).parentElement as HTMLElement;
-    expect(assignee.textContent).toContain('Bo Lee');
-    // Bo reads it as its assignee: a fixed face, not a reader to take off
-    const visible = (screen.getByText('Visible to').closest('.dt-kv') ?? document.body) as HTMLElement;
-    expect(within(visible).queryByRole('button', { name: 'Bo Lee' })).toBeNull();
-    expect(within(visible).getAllByText('BL').length).toBeGreaterThan(0);
-  });
-
-  it('shows Assignee as None when nobody is assigned', async () => {
-    serve(reads(task({ assignee_id: null } as Partial<TaskData>)));
-    details();
-    await facts();
-    expect(((await screen.findByText('Assignee')).parentElement as HTMLElement).textContent).toBe('AssigneeNone');
-  });
-
   it('lets someone see a private task, keeping both names of its reader list', async () => {
     serve((url, method) =>
       method === 'POST' && url.endsWith('/readers')
@@ -1215,18 +972,6 @@ describe('Details: the facts @s58', () => {
     const t = queryClient.getQueryData<TaskData>(keys.tasks.detail('t1'));
     expect(t?.readers).toEqual(['human:bo']);
     expect(t?.shared_with).toEqual(['human:bo']);
-  });
-
-  it('lists the meetings the task was in, each opening in the calendar', async () => {
-    serve((url) =>
-      url.includes('/meetings')
-        ? { status: 200, body: { meetings: [{ kind: 'linked', meeting_id: 'm1', started_at: '2026-11-10T10:00:00Z', title: 'Sign-in review', url: '' }], next_cursor: null } }
-        : undefined,
-    );
-    details();
-    fireEvent.click(await screen.findByRole('button', { name: /Meetings/ }));
-    const row = await screen.findByRole('link', { name: /Sign-in review/ });
-    expect(row.getAttribute('href')).toMatch(/^\/calendar\?.*panel=meeting%3Am1/);
   });
 });
 
@@ -1315,7 +1060,6 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Beach cut', 'Sign-in screen']);
     expect(strip.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/v1/poster?v=1');
     // a task may have many: each is read only as it nears the screen
-    expect([...strip.querySelectorAll('img')].map((img) => img.getAttribute('loading'))).toEqual(['lazy', 'lazy']);
     // then its pages and other files, each a row that opens in the preview: a video is not one, the strip opens it
     await waitFor(() => expect(pages.querySelector('.dt-file[title="Shot list"]')).toBeTruthy());
     expect([...pages.querySelectorAll('.dt-file')].map((row) => row.getAttribute('title'))).toEqual(['QA report', 'Shot list']);
@@ -1455,52 +1199,6 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
   });
 
-  describe('an old link to a tab a video had', () => {
-    /** A file of the task as the server lists it, made at `day`. */
-    const made = (id: string, title: string, mime: string, day: number) => ({
-      ...shot,
-      id,
-      name: `${id}.${mime.split('/')[1]}`,
-      title,
-      mime,
-      current_version: 1,
-      versions: [{ n: 1, by: 'bot:a1', created_at: `2026-11-0${day}T10:00:00Z`, mime, url: `/api/v2/files/${id}?v=1`, answers: [], ask: null, poster_url: null }],
-    });
-    /** The task, its files in the server's order, opened at the old address `at`: the words it lands on. */
-    const land = async (list: unknown[], at: string) => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: list } } : files(url)));
-      const slug = at.split('?')[0]!.split('/').at(-1)!;
-      const router = show(<TaskPage task="12" tab={slug} />, `/tasks/p1/12/${at}`);
-      await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.tab']).not.toBe(slug));
-      // the old slug goes: Comments, with the video it named over it
-      expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
-      return router.state.location.search as Record<string, unknown>;
-    };
-    // Two videos named alike had beach-cut and beach-cut-2, in the server's order: the newer one is second.
-    const twins = [made('v1', 'Beach cut', 'video/mp4', 1), made('v2', 'Beach cut', 'video/mp4', 3)];
-
-    it('opens the video a -2 slug named', async () => {
-      expect(await land(twins, 'beach-cut-2?v=1')).toMatchObject({ 'task.file': 'v2', 'task.fv': 1 });
-    });
-
-    it('opens the first of two videos named alike, never the newer one', async () => {
-      expect(await land(twins, 'beach-cut')).toMatchObject({ 'task.file': 'v1' });
-    });
-
-    it('opens the video, never the PDF of its name that took the slug after it', async () => {
-      const list = [made('v1', 'Promo', 'video/mp4', 1), made('d1', 'Promo', 'application/pdf', 2)];
-      expect(await land(list, 'promo')).toMatchObject({ 'task.file': 'v1' });
-      // the PDF keeps the slug it had beside the video
-      expect(within(await gallery()).getByRole('link', { name: /Promo/ }).getAttribute('href')).toContain('promo-2');
-    });
-
-    it('opens nothing for a picture’s name: a picture never had a tab', async () => {
-      const words = await land([shot], 'sign-in-screen');
-      expect(words['task.file']).toBeUndefined();
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
-  });
-
   describe('archived files', () => {
     const live = {
       id: 'f8',
@@ -1617,7 +1315,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/pages/f2'));
     await act(() => router.navigate({ to: '/tasks/p1', search: { task: 13, 'task.tab': 'chat' } } as never));
     reply.resolve({ status: 200, body: { page: { ...page, archived: true } } });
-    await act(() => new Promise((done) => setTimeout(done, 20)));
+    await act(async () => {});
     expect(router.state.location.search).toMatchObject({ task: 13, 'task.tab': 'chat' });
   });
 

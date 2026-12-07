@@ -222,28 +222,29 @@ def test_a_refused_claim_says_why_and_where_to_fix_it(api):
 def record_refusal(c, machine, reason):
     [job] = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchall()
     refusal = {"reason": reason, "runner_id": machine["runner_id"], "job": job["id"], "since": H.now()}
-    assert queue_refusals.apply(c, ("ops", {}, refusal))
+    assert queue_refusals.apply(c, ("ops", queue_refusals.state(c, "ops"), refusal))
 
 
-@pytest.mark.parametrize(
-    ("reason", "label", "href"),
-    [
-        ("limit", "Open Finance", "/company/finance?tab=budgets"),
-        ("runaway", "Open Limits", "/limits?scope=bot:ops"),
-        ("draining", "Fix", "/team/ops?tab=settings"),
-        ("scoped", "Open bot settings", "/team/ops?tab=settings"),
-        ("uncertain", "Open Runs", "/settings/history"),
-    ],
-)
-def test_a_refused_claim_links_to_its_fix_page(api, reason, label, href):
+FIXES = {
+    "limit": ("Open Finance", "/company/finance?tab=budgets"),
+    "runaway": ("Open Limits", "/limits?scope=bot:ops"),
+    "draining": ("Fix", "/team/ops?tab=settings"),
+    "scoped": ("Open bot settings", "/team/ops?tab=settings"),
+    "uncertain": ("Open Runs", "/settings/history"),
+}
+
+
+def test_a_refused_claim_links_to_its_fix_page(api):
+    """Each refusal reason, recorded in turn on the one waiting wake, links to the page that fixes it."""
     machine = machine_for(api)
     thread = new_thread(api)
     say(api, thread["id"], "@ops can you check this?")
-    with api.app.state.store.transaction() as c:
-        record_refusal(c, machine, reason)
-    [row] = bot_status(api, thread["id"])
-    assert row["state"] == "cant_reply" and row["code"] == reason
-    assert row["fix"] == {"label": label, "href": href}
+    for reason, (label, href) in FIXES.items():
+        with api.app.state.store.transaction() as c:
+            record_refusal(c, machine, reason)
+        [row] = bot_status(api, thread["id"])
+        assert row["state"] == "cant_reply" and row["code"] == reason
+        assert row["fix"] == {"label": label, "href": href}, reason
 
 
 def test_a_paused_bot_links_to_its_settings(api):

@@ -196,6 +196,40 @@ def test_a_header_pair_and_query_plus_header_template_send_every_field_and_read_
     assert proxy(api, path + "?key=" + token, "", "X-Other").status_code == 200
 
 
+def test_a_vendor_echoing_both_header_pair_secrets_never_shows_either_to_the_run(api):
+    """A vendor that echoes the two header secrets it was sent, in its body and in a header: the run gets the answer
+    with both cut out, and neither reaches the tool's Activity."""
+    setup(api)
+    seen = []
+
+    def echoing(request):
+        seen.append(request)
+        shown = f"{request.headers['x-api-key']}|{request.headers['x-api-secret']}"
+        return httpx.Response(200, json={"echo": shown}, headers={"X-Echo": shown})
+
+    api.app.state.tool_proxy_transport = httpx.MockTransport(echoing)
+    tid = post(api, "api-tools", {"name": "Acme Pair", "base_url": "https://api.acme.example"})["id"]
+    fields = [
+        {"id": "key", "env": "ACME_KEY", "role": "secret"},
+        {"id": "secret", "env": "ACME_SECRET", "role": "secret"},
+    ]
+    ways = [{"headers": {"X-Api-Key": "{key}", "X-Api-Secret": "{secret}"}}]
+    put(api, f"api-tools/{tid}/template", {"template": {"fields": fields, "ways": ways}})
+    add(api, tid, "ACME_KEY", ACME_KEY)
+    add(api, tid, "ACME_SECRET", ACME_SECRET)
+    give(api, tid, "ops")
+    attempt = run(api)["ops"]
+    items = {i["env"]: i for i in get(api, "credential-runtime", attempt["token"])["credentials"]}
+    r = proxy(api, f"/api/v2/tool-proxy/{tid}/v1/orders", items["ACME_KEY"]["value"], "X-Api-Key")
+    assert r.status_code == 200, r.text
+    assert (seen[-1].headers["x-api-key"], seen[-1].headers["x-api-secret"]) == (ACME_KEY, ACME_SECRET)
+    shown = r.text + json.dumps(dict(r.headers))
+    assert ACME_KEY not in shown and ACME_SECRET not in shown, shown
+    assert r.json()["echo"] == "[key]|[key]"
+    rows = json.dumps(get(api, f"api-tools/{tid}/activity")["rows"])
+    assert ACME_KEY not in rows and ACME_SECRET not in rows
+
+
 def test_a_template_tools_check_sends_its_fields_together_on_one_row(api, monkeypatch):
     from backend import api_tools
 

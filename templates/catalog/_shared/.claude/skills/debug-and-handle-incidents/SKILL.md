@@ -53,7 +53,7 @@ meanwhile.
    customer records, rotate credentials other systems use.
 4. Where are the logs, numbers and error reports? Default: find them under Tools and in the repo's docs, and record
    the list here.
-5. Who leads when a person is needed, and how are they reached out of hours? Default: the owner, by a task ask.
+5. Who leads when a person is needed, and how are they reached out of hours? Default: @mention the owner on the incident task.
 6. How soon after an incident is the review due? Default: within two working days, for SEV1 and SEV2 always and for
    lower levels when the same thing has happened before.
 
@@ -76,10 +76,14 @@ meanwhile.
 4. **Send the first update inside the response time.** Use the template in `references/updates.md`: what is
    happening, who is affected, what we are doing, when the next update comes. Post it on the task. Send the customer
    update yourself under the sending policy when it states only those facts. When it states a cause, fault, breach or
-   compensation, draft it as a second comment and ask for the OK:
-   `tico task ask <id> --to <owner> --kind ok "Send this incident update to customers?" --version N`. Then keep the
-   rhythm: send the next update at the promised time even when there is nothing new. (Skills
-   `set-severity-and-owner` and `write-a-customer-update` if your role has them, for a single customer's case.)
+   compensation, publish the draft as a task page. Use the page ID and version from the publish result to show
+   the draft to the owner. Use the incident task ID and its current version for the ask:
+   `tico task ask <incident-task-id> "Do you approve this wording for the incident update?" --to <owner> --kind ok --show page:<draft-page-id>@<draft-version> --version <task-version>`.
+   Once the wording is approved, follow the channel's sending policy. If the send requires approval, use the channel's
+   approval flow for the exact message and destination, such as the held-send OK for email. If that flow is unavailable,
+   hand the approved wording and destination to the owner to send. Send the next update at the promised time even when
+   there is nothing new.
+   (Skills `set-severity-and-owner` and `write-a-customer-update` if your role has them, for a single customer's case.)
 
 **Reduce the harm**
 

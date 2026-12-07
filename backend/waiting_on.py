@@ -156,8 +156,8 @@ def view(wait: Wait, shown: Callable[[str], bool]) -> Row:
 
 def person_for(conn: "sqlite3.Connection", row: Row) -> str | None:
     """The person a task falls to when no bot can take it further: the task's holder where that is a person, else its assignee where that is a person (who it is for, whoever holds this stage),
-    else the pipeline's owner or manager where that is a person, else the first person
-    above its manager bot on the org chart (C16), else the company owner, else the person who has been here longest.
+    else the pipeline's Manager where that is a person, else the first person
+    above its Manager on the org chart (C16), else the company owner, else the person who has been here longest.
     Anyone on the way who left, was removed or cannot sign in is skipped, and on a private task anyone who cannot read
     it. A private task then falls to whoever asked for it, else a person on its reader list, a group's by its members
     now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask and the
@@ -191,23 +191,27 @@ def _readers(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
 
 
 def _people_for(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
-    """`person_for`'s people in order, each one that can act; read lazily, so the first one costs only its own read. The
-    holder is who has the work now, as `holder` reads it without its fallback to this ladder: the owner, else the
-    pipeline's manager while it has no owner. It comes before the assignee, who the task is for."""
+    """`person_for`'s people in order, each one that can act and each once; read lazily, so the first one costs only
+    its own read. The ladder is whoever works it (the holder, as `holder` reads it without its fallback to this ladder:
+    the owner, else the pipeline's Manager while it has no owner; then the assignee, who the task is for), the
+    pipeline's Manager, the first person above the Manager on the org chart, then the company's person. A step that is
+    empty, cannot act, is a bot or names someone already named passes to the next one."""
+    seen: set[str] = set()
+    for found in _ladder_steps(conn, row):
+        if found not in seen:
+            seen.add(found)
+            yield found
+
+
+def _ladder_steps(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
     pipe: Row = row.get("pipeline") or {}
-    owner = row.get("owner_id")
-    people = (
-        owner or pipe.get("manager_id"),
-        row.get("assignee_id"),
-        pipe.get("owner_id"),
-        pipe.get("manager_id"),
-    )
-    for found in people:
+    manager = pipe.get("manager_id")
+    for found in (row.get("owner_id") or manager, row.get("assignee_id"), manager):
         if R.active_person(conn, found):
             yield str(found)
-    # C16: the top of the ladder is the first person above the pipeline's manager bot on the org chart, now; with none,
-    # the company's owner. Not the person whose computer a bot runs on (that person fixes a bot that cannot run).
-    above = person_above(conn, pipe.get("manager_id"))
+    # C16: then the first person above the Manager on the org chart, now; with none, the company's owner. Not the
+    # person whose computer a bot runs on (that person fixes a bot that cannot run).
+    above = manager_above(conn, manager)
     if above:
         yield above
     fallback = company_person(conn)
@@ -218,12 +222,23 @@ def _people_for(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
         yield str(row["requester_id"])
 
 
-def person_above(conn: "sqlite3.Connection", bot: object) -> str | None:
+def person_above(conn: "sqlite3.Connection", bot: object, *, skip_inactive: bool = True) -> str | None:
     """The first person above a bot on the current org chart (people.org_parent: its `reports_to`, else its team's
     group or lead, else the founder) who can act; one who cannot is passed over for the next one up. None for anything
-    that is not a bot, or when nobody above it can act."""
-    if not is_bot(bot):
-        return None
+    that is not a bot, or when nobody above it can act. `skip_inactive=False` gives the first person on the chart as
+    it stands, whether or not they can act: rights go to that person alone, never to whoever is next up."""
+    return _first_above(conn, "bot", actor_id(bot), skip_inactive) if is_bot(bot) else None
+
+
+def manager_above(conn: "sqlite3.Connection", manager: object) -> str | None:
+    """The first person above a pipeline's Manager on the org chart who can act: above a bot as `person_above` reads
+    it, above a person by their own `reports_to`. None when the Manager is empty or nobody above it can act."""
+    if is_bot(manager):
+        return person_above(conn, manager)
+    return _first_above(conn, "person", actor_id(manager)) if is_human(manager) else None
+
+
+def _first_above(conn: "sqlite3.Connection", kind: str, start: str, skip_inactive: bool = True) -> str | None:
     from . import hubdb, people, views
 
     # Untyped modules: their reads get their types here.
@@ -234,13 +249,13 @@ def person_above(conn: "sqlite3.Connection", bot: object) -> str | None:
     entries: Row = V.entries(conn, shared=True)
     archived = H.archived_bots(conn)
     groups: Row = roster.get("org_groups") or {}
-    node: str = P.org_parent("bot", actor_id(bot), roster, entries, archived, True)
+    node: str = P.org_parent(kind, start, roster, entries, archived, True)
     seen: set[str] = set()
     while node and node not in seen:
         seen.add(node)
         kind, _, ident = node.partition(":")
         if kind == "p":
-            if R.active_person(conn, human_actor(ident)):
+            if not skip_inactive or R.active_person(conn, human_actor(ident)):
                 return human_actor(ident)
             node = P.org_parent("person", ident, roster, entries, archived, True)
         elif kind == "g":
@@ -1073,21 +1088,23 @@ def _ladder_ask(conn: "sqlite3.Connection", requirement: Row, private: bool = Fa
 
 
 def _ladder_people(conn: "sqlite3.Connection", person: str) -> tuple[bool, set[str]]:
-    """(whether `person` is the company's person, the pipelines whose ladder reaches them): the pipelines they own or
-    manage, or whose manager bot they are the first person above. A task falls to someone else's ladder only through
-    them, a private task's requester and readers aside."""
+    """(whether `person` is the company's person, the pipelines whose ladder reaches them): the pipelines they manage,
+    or whose Manager they are the first person above. A task falls to someone else's ladder only through them, a
+    private task's requester and readers aside."""
     company = company_person(conn) == person
     pipelines: set[str] = set()
     above: dict[str, str | None] = {}
-    for found in conn.execute("SELECT id, owner_id, manager_id FROM pipelines").fetchall():
-        pid, owner, manager = str(found[0]), found[1], found[2]
-        if person in (owner, manager):
+    for found in conn.execute("SELECT id, manager_id FROM pipelines").fetchall():
+        pid, manager = str(found[0]), found[1]
+        if not manager:
+            continue
+        if person == manager:
             pipelines.add(pid)
-        elif is_bot(manager):
-            if manager not in above:
-                above[manager] = person_above(conn, manager)
-            if above[manager] == person:
-                pipelines.add(pid)
+            continue
+        if manager not in above:
+            above[manager] = manager_above(conn, manager)
+        if above[manager] == person:
+            pipelines.add(pid)
     return company, pipelines
 
 
@@ -1636,6 +1653,8 @@ def _lists(
     fixers: dict[str, str | None] = {}
     from . import paid_renders
 
+    from . import approval_asks
+
     cards = paid_renders.cards(conn) if shots else {}
     # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
     # lists alone, where every candidate is read; a pass that reads no page would pay for it.
@@ -1666,6 +1685,13 @@ def _lists(
             work = [wait for wait in mine if not wait.ask and wait.share]
             for wait in [wait for wait in mine if wait.ask] + work[:1]:
                 asked = asks.get(str(wait.requirement_id))
+                if (
+                    wait.ask
+                    and asked
+                    and approval_asks.gate(asked)
+                    and not approval_asks.carded(conn, row, standings, asked)
+                ):
+                    continue  # a stage's Human approval is asked in a comment on the task (approval_asks)
                 until = snoozed_until(conn, snoozes, person, row, wait, asked) if snoozes else None
                 if (snoozed == "hide" and until) or (snoozed == "only" and not until):
                     continue

@@ -18,7 +18,7 @@ Counts are from 20 flaky-test incidents between 2026-10-14 and 2026-11-18.
 | A background worker writes after the test (seen in #809, #1212) | Hold the worker until the test releases it, or wait until nothing is pending | `refresh_after_grant` (`backend/tests/test_bot_product_repos.py:79`); `media_settled(api)` (`backend/tests/helpers/visuals.py:58`) |
 | The outside network (seen in #2859, #3060, #3103) | Refuse every host but loopback; use a recorded fixture | `block_outside_network(monkeypatch, reason)` (`backend/tests/live.py:11`) |
 | A leaked file descriptor in Rust tests (1) | A child process writes the script, so the test never holds it open for writing | `crate::util::write_script` (`runner-rs/src/util.rs:280`) |
-| A count that depends on random row ids (1) | None yet. The merged change is a tolerance (L27). Fix the ids, or delete the test. | `backend/tests/test_status_reads.py:222` |
+| A count that depends on random row ids (1) | None yet. The merged change is a tolerance (L27). Fix the ids, or delete the test. | `backend/tests/test_status_reads.py:89` |
 | Not a flake: the file was left out of the selection (1) | Run the file alone with `-n 0`. It failed 3 of 3, and the bug was in the product (#3980). | L28 |
 
 How the fixes were proved: 20 of 20 runs on RunsOn (#3893), 10 of 10 (#3894, #4125), 2000 stress runs with 0 failures
@@ -32,7 +32,7 @@ a 1 s sleep before the first read (#3672). Each made the old test fail on every 
 | An empty commit to rerun the checks | `e9dece9583`, before #3548 | The race was still there. The real fix came next. |
 | Retry failed tests once and pass the leg | #4124, `scripts/pr_checks.py` | The flaky test merges green. Its record is a 14-day artifact. |
 | Wait for the element, then measure it | #4002 | The header redrew between the two steps. #4125 made it one call. |
-| `abs(more - steps) <= 5` | #4018, `backend/tests/test_status_reads.py:222` | It hides drift of up to 5 steps. |
+| `abs(more - steps) <= 5` | #4018, `backend/tests/test_status_reads.py:89` | It hides drift of up to 5 steps. |
 | Seven subprocess timeouts of 10 to 30 s became `HANG = 120` | #503 | The wait is still there. The pull request called them hang guards, which is the honest name. |
 | Delete 1,919 test cases with an empty commit body | `c59f968542` | Nobody can say which were flaky or what is unchecked. One test came back 32 minutes later. |
 
@@ -263,8 +263,8 @@ Bad: a hand-written class with our client's method names (`Api`, `FakeClient` in
 `remotecli.Client`). It is not `unittest.mock`, but it is still a double of our code: the request the client builds is
 never made. A new test uses `cli_wire`; convert an old one when you touch it.
 
-Good: only what is outside Tico is a double. `backend/tests/helpers/ticket_journey.py:6-8` says so, and uses
-`backend/tests/helpers/fake_github.py`.
+Good: only what is outside Tico is a double. `runner_support/tests/test_credential_delivery.py` runs the real runner,
+server and proxy, and stands in only for the vendor (`runner_support/tests/helpers/vendor.py`).
 
 Before you write a fake, check that the code calls the service. `connectors/slack.py` calls only Tico, so its tests
 need `Wire`, not a Slack fake.

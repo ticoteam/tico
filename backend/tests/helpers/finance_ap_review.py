@@ -1,4 +1,4 @@
-"""Helpers that other tests share, moved out of test_finance_ap_review.py so they import no test file."""
+"""Helpers for test_finance_ap.py's review tests, kept here so no test imports a test file."""
 
 from backend.tests.helpers.finance_ap import _bill
 from backend.tests.helpers.finance_fixtures import OWNER, account, act

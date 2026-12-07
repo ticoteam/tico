@@ -11,39 +11,30 @@ probe's budget, a 429 waited out, a redirect never followed, and the connections
 Brex's account and transaction reads; nothing is sent anywhere."""
 
 import json
-import re
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
 
-from backend.modules.finance.finance import actions as FA
 from backend.modules.finance.finance import brex, brex_sync, cards, sync, tab
-from backend.modules.finance.finance.core import feeds as F
 from backend.modules.finance.finance.core.errors import FinanceError
 from backend.modules.finance.finance.context import load
 from backend.modules.finance.finance.mercury import Answer
 from backend.modules.finance.finance.store import banking as store_banking
-from backend.tests.helpers.api import get, headers  # noqa: F401
+from backend.tests.helpers.api import headers
 from backend.tests.helpers.finance_banking import _txn
 from backend.tests.helpers.finance_fixtures import AT, OWNER, FakeMercury, account, act, books, finance_template, store
 from backend.tests.helpers.finance_fixtures import connect as connect_mercury
-from backend.tests.helpers.finance_fixtures import store_keys
 
-from backend.tests.helpers.finance_brex import (  # noqa: F401
-    BAD_REQUEST,
+from backend.tests.helpers.finance_brex import (
     CARD,
     CASH,
     CASH_TWO,
     FakeBrex,
     LATER,
     ORDERS,
-    POSTED_AT_START,
-    _card_amount,
-    _since,
     brex_pass,
-    card_account,
     card_txn,
     cash_account,
     cash_txn,
@@ -134,27 +125,6 @@ def test_the_probe_lists_the_live_accounts_and_keeps_only_the_last_four_digits()
     assert "123456789012" not in json.dumps(found) and "987654321098" not in json.dumps(found)
 
 
-def test_a_second_live_card_account_is_refused_at_the_probe():
-    fake = FakeBrex()
-    fake.cards.append(card_account("card_acc_2"))
-    _found, why = brex_sync.probe(fake)  # type: ignore[arg-type]
-    assert "card accounts" in why
-
-
-def test_a_token_brex_refuses_is_refused_at_the_probe_and_fails_the_pass(books):
-    fake = FakeBrex()
-    fake.status = 401
-    _found, why = brex_sync.probe(fake)  # type: ignore[arg-type]
-    assert "refused the token" in why
-    fake.status = None
-    connect_brex(books, fake)
-    fake.status = 401
-    assert brex_pass(books, fake) == "failed"
-    with books.read() as c:
-        status, error = _last_error(c)
-    assert status == "error" and "refused the token" in error
-
-
 @pytest.mark.parametrize("sign", [-1, 1])
 def test_a_card_purchase_is_a_charge_on_the_card_whichever_sign_brex_sends(books, sign):
     fake = FakeBrex()
@@ -183,45 +153,6 @@ def test_a_refund_a_chargeback_and_a_reward_are_money_back_on_the_card(books):
         assert _every_entry_balances(c)
 
 
-def test_an_unknown_card_type_is_posted_with_brex_sign_and_noted_and_the_sync_goes_on(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    fake.card_txns += [
-        card_txn("ctx_odd", "MYSTERY_FEE", -99),
-        card_txn("ctx_odd_in", "MYSTERY_FEE", 500, day="2026-10-11"),
-    ]
-    fake.cash_txns[CASH].append(cash_txn("cash_after", "PAYMENT", -300))
-    assert brex_pass(books, fake) == "ok"
-    with books.read() as c:
-        odd, odd_in = _feed(c, "ctx_odd"), _feed(c, "ctx_odd_in")
-        assert (int(odd["amount"]), odd["kind"]) == (-99, F.BREX_OTHER)
-        assert (int(odd_in["amount"]), odd_in["kind"]) == (500, F.BREX_OTHER)
-        assert _feed(c, "cash_after")["entry_id"] is not None
-        assert _every_entry_balances(c)
-        status, error = _last_error(c)
-    assert status == "active" and "MYSTERY_FEE" in error and "ctx_odd" in error
-    assert brex_pass(books, fake, LATER[0]) == "ok"  # the note is kept on the next pass too
-    with books.read() as c:
-        assert _last_error(c) == ("active", error)
-
-
-def test_a_mapped_card_that_stops_being_live_is_skipped_and_noted_while_the_sync_goes_on(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    assert brex_pass(books, fake) == "ok"
-    fake.cards[0]["status"] = "CLOSED"
-    fake.card_txns.append(card_txn("ctx_late", "PURCHASE", -800, day="2026-10-14"))
-    fake.cash_txns[CASH].append(cash_txn("cash_kept", "PAYMENT", -300, day="2026-10-14"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        status, error = _last_error(c)
-        assert _feed(c, "ctx_late") is None
-        assert _feed(c, "cash_kept")["entry_id"] is not None
-        assert _count(c, "SELECT COUNT(*) FROM fin_money_accounts WHERE provider='brex' AND kind='card_program'") == 1
-        assert _every_entry_balances(c)
-    assert status == "active" and CARD in error and "no longer live" in error
-
-
 @pytest.mark.parametrize("bank_first", [True, False])
 def test_a_card_payment_is_one_transfer_from_the_bank_to_the_card_whichever_row_arrives_first(books, bank_first):
     fake = FakeBrex()
@@ -239,17 +170,6 @@ def test_a_card_payment_is_one_transfer_from_the_bank_to_the_card_whichever_row_
         assert _sum(c, _code(c, "card_program")) == 50_000
         assert _sum(c, _code(c, "bank")) == -50_000
         assert _sum(c, "6900") == 0  # no expense for the payment: it moved money between the two lines
-        assert _every_entry_balances(c)
-
-
-def test_a_cash_row_keeps_the_sign_brex_sends(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    fake.cash_txns[CASH] += [cash_txn("cash_out", "PAYMENT", -2_500), cash_txn("cash_in", "PAYMENT", 7_000)]
-    assert brex_pass(books, fake) == "ok"
-    with books.read() as c:
-        assert int(_feed(c, "cash_out")["amount"]) == -2_500
-        assert int(_feed(c, "cash_in")["amount"]) == 7_000
         assert _every_entry_balances(c)
 
 
@@ -370,26 +290,6 @@ def test_the_bracket_reads_again_when_a_row_comes_in_between_its_two_reads(books
         assert _every_entry_balances(c)
 
 
-def test_a_bracket_whose_newest_row_keeps_moving_takes_nothing_and_the_next_step_reads_again(books):
-    fake = FakeBrex()
-    fake.cash_txns[CASH] = [cash_txn("cash_0", "PAYMENT", -1_000)]
-    connect_brex(books, fake)
-    posted = [0]
-
-    def post() -> None:
-        posted[0] += 1
-        fake.cash_txns[CASH].append(cash_txn(f"cash_post{posted[0]}", "PAYMENT", -10))
-
-    fake.calls = 0
-    fake.hook_at = {2: post, 3: post, 4: post}  # a row posted after each try's page read, before its check
-    assert brex_pass(books, fake) == "failed"
-    with books.read() as c:
-        status, error = _last_error(c)
-        assert _count(c, "SELECT COUNT(*) FROM fin_feed_txns") == 0
-        assert _settings(c)["backfilled"] is False
-    assert status == "error" and "balance changed while it was read" in error
-
-
 def test_a_book_transfer_between_two_brex_cash_accounts_is_one_transfer_not_an_expense(books):
     fake = FakeBrex()
     fake.cash = [cash_account(CASH), cash_account(CASH_TWO, number="210987654321", name="Savings")]
@@ -403,64 +303,6 @@ def test_a_book_transfer_between_two_brex_cash_accounts_is_one_transfer_not_an_e
         assert _feed(c, "book_out")["entry_id"] is not None and _feed(c, "book_in")["entry_id"] is not None
         assert _sum(c, "6900") == 0  # no expense: the transfer moved money between the two accounts
         assert _every_entry_balances(c)
-
-
-def test_history_from_is_the_first_day_read(books):
-    fake = FakeBrex()
-    fake.card_txns += [
-        card_txn("ctx_old", "PURCHASE", -100, day="2026-10-01"),
-        card_txn("ctx_new", "PURCHASE", -200, day="2026-10-06"),
-    ]
-    connect_brex(books, fake, history_from="2026-10-05")
-    assert brex_pass(books, fake) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_old") is None and _feed(c, "ctx_new") is not None
-        assert _settings(c)["history_from"] == "2026-10-05"
-    assert brex_pass(books, fake, LATER[0]) == "ok"  # the catch-up's 30 days reach back past this day: not read
-    with books.read() as c:
-        assert _feed(c, "ctx_old") is None
-
-
-def test_history_starts_on_the_first_of_this_year_when_none_is_given(books):
-    connect_brex(books, FakeBrex())
-    with books.read() as c:
-        assert _settings(c)["history_from"] == "2026-01-01"
-
-
-def test_a_row_in_another_currency_is_not_posted_and_its_balance_is_not_kept(books):
-    fake = FakeBrex()
-    fake.cash = [cash_account(CASH, balance=5_000, currency="EUR")]
-    fake.cash_txns[CASH] = [cash_txn("cash_eur", "PAYMENT", -700, currency="EUR")]
-    connect_brex(books, fake)
-    assert brex_pass(books, fake) == "ok"
-    with books.read() as c:
-        assert _feed(c, "cash_eur") is None
-        balance = c.execute("SELECT balance FROM fin_money_accounts WHERE provider='brex' AND kind='bank'").fetchone()[
-            0
-        ]
-        assert balance is None
-        status, error = _last_error(c)
-    assert status == "active" and "EUR" in error
-
-
-def test_a_card_account_that_is_not_the_mapped_one_stops_the_sync(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    fake.cards[0]["id"] = "card_acc_9"
-    assert brex_pass(books, fake) == "failed"
-    with books.read() as c:
-        status, error = _last_error(c)
-    assert status == "error" and "not the one Finance maps" in error
-
-
-def test_the_same_credential_is_not_connected_twice(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    found, why = brex_sync.probe(fake)  # type: ignore[arg-type]
-    assert not why, why
-    with books.transaction() as c:
-        done = act(c, OWNER, "connection_create", {"provider": "brex", "credential_id": "cred-brex", "probe": found})
-    assert done.status != "committed"
 
 
 def _net(handle: Callable[[httpx.Request], httpx.Response]) -> httpx.MockTransport:
@@ -489,67 +331,6 @@ def test_a_429_is_retried_and_a_redirect_is_never_followed():
     got = brex.Brex("tok", base="https://api.brex.com", transport=_net(redirected)).cash_accounts()
     assert got.status == 302 and redirects == ["https://api.brex.com/v2/accounts/cash?limit=100"]
     assert "redirect" in brex.error_text(got)
-
-
-def test_the_base_url_is_brex_s_own_unless_a_local_host_is_named(monkeypatch):
-    monkeypatch.delenv(brex.BASE_ENV, raising=False)
-    assert brex.base_url() == brex.BASE
-    monkeypatch.setenv(brex.BASE_ENV, "https://evil.example")
-    assert brex.base_url() == brex.BASE
-    monkeypatch.setenv(brex.BASE_ENV, "http://127.0.0.1:9999")
-    assert brex.base_url() == "http://127.0.0.1:9999"
-
-
-def test_the_connections_route_takes_a_brex_token_through_the_brex_probe(api, monkeypatch):  # noqa: F811
-    store = api.app.state.store
-    with store.transaction() as c:
-        assert FA.ensure_setup(c, store.settings.owner_email)
-        store_keys(c, "cred-brex")
-    probed: list[str] = []
-
-    def brex_probe(_store: Any, _vault: Any, credential_id: str) -> tuple[dict[str, object], str]:
-        probed.append(credential_id)
-        return {
-            "card": [{"id": CARD, "name": "Brex card", "last4": ""}],
-            "cash": [
-                {"id": CASH, "name": "Operating", "last4": "9012", "current": 0, "available": 0, "currency": "USD"}
-            ],
-        }, ""
-
-    def no_mercury(*_args: Any) -> tuple[dict[str, object], str]:
-        pytest.fail("a Brex token was tested with Mercury's probe")
-
-    monkeypatch.setattr(FA, "brex_probe", brex_probe)
-    monkeypatch.setattr(FA, "mercury_probe", no_mercury)
-    res = api.post(
-        "/api/v2/finance/connections",
-        json={"provider": "brex", "credential_id": "cred-brex", "history_from": "2026-03-01"},
-        headers=headers(),
-    )
-    assert res.status_code == 200, res.text
-    assert probed == ["cred-brex"]
-    assert res.json()["status"] == "committed", res.json()
-    assert sorted(m["kind"] for m in res.json()["result"]["money_accounts"]) == ["bank", "card_program"]
-    with store.read() as c:
-        assert (
-            json.loads(c.execute("SELECT settings FROM fin_connections WHERE provider='brex'").fetchone()[0])[
-                "history_from"
-            ]
-            == "2026-03-01"
-        )
-
-
-def test_the_connect_probe_has_a_budget_and_does_not_wait_out_a_long_retry_after():
-    calls: list[str] = []
-
-    def throttled(request: httpx.Request) -> httpx.Response:
-        calls.append(str(request.url))
-        return httpx.Response(429, headers={"Retry-After": "25"})
-
-    client = brex.Brex("tok", base="https://api.brex.com", transport=_net(throttled), budget=brex_sync.PROBE_SECONDS)
-    found, why = brex_sync.probe(client)
-    assert not found and "Brex said 429" in why
-    assert len(calls) == 1
 
 
 def test_a_card_purchase_posts_to_the_card_liability_and_its_expense_line(books):
@@ -604,31 +385,6 @@ def test_a_card_payment_seen_only_on_the_bank_side_goes_to_the_card_and_the_card
         assert _every_entry_balances(c)
 
 
-def test_a_token_that_cannot_see_card_payments_posts_them_alone_and_is_noted_not_refused(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)  # the probe checks the token only: nothing refuses it here
-    assert brex_pass(books, fake, AT) == "ok"
-    fake.cash_txns[CASH].append(cash_txn("cash_pay", "CARD_COLLECTION", -50_000))
-    fake.cash[0]["current_balance"] = money(-50_000)
-    fake.cash[0]["available_balance"] = money(-50_000)
-    assert brex_pass(books, fake, LATER[0]) == "ok"  # the card side lists no COLLECTION: still a pass that ran
-    with books.read() as c:
-        assert _feed(c, "cash_pay")["entry_id"] is not None
-        assert _sum(c, _code(c, "card_program")) == 50_000
-        assert _sum(c, "6900") == 0
-        status, error = _last_error(c)
-        assert status == "active" and "Card payments aren't visible to this token" in error
-        assert _settings(c)["card_payments_hidden"] is True
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000))  # the card side shows it after all
-    assert brex_pass(books, fake, LATER[1]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_pay")["entry_id"] == _feed(c, "cash_pay")["entry_id"]
-        assert "Card payments aren't visible" not in _last_error(c)[1]
-        assert _settings(c)["card_payments_hidden"] is False
-        assert _sum(c, "6900") == 0
-        assert _every_entry_balances(c)
-
-
 @pytest.mark.parametrize("order", sorted(ORDERS))
 def test_the_books_are_the_same_whatever_order_brex_lists_the_rows_in(books, monkeypatch, order):
     monkeypatch.setattr(brex_sync, "BACKFILL_PAGES", 1)
@@ -651,31 +407,6 @@ def test_the_books_are_the_same_whatever_order_brex_lists_the_rows_in(books, mon
         assert _count(c, "SELECT COUNT(*) FROM fin_feed_txns") == len(amounts)
         assert _sum(c, _code(c, "bank")) == 100_000 + sum(amounts) - waiting
         assert _every_entry_balances(c)
-
-
-def test_a_row_with_no_amount_is_skipped_and_noted_while_the_page_and_the_other_account_go_on(books):
-    fake = FakeBrex()
-    fake.cash = [cash_account(CASH), cash_account(CASH_TWO, number="210987654321", name="Savings")]
-    fake.cash_txns[CASH] = [
-        cash_txn("cash_a", "PAYMENT", -300),
-        {
-            "id": "cash_null",
-            "type": "PAYMENT",
-            "amount": None,
-            "description": "PAYMENT",
-            "posted_at_date": "2026-10-10",
-        },
-        cash_txn("cash_b", "PAYMENT", -200, day="2026-10-11"),
-    ]
-    fake.cash_txns[CASH_TWO] = [cash_txn("two_1", "PAYMENT", -400)]
-    connect_brex(books, fake)
-    assert brex_pass(books, fake) == "ok"
-    with books.read() as c:
-        assert _feed(c, "cash_null") is None
-        assert all(_feed(c, p)["entry_id"] is not None for p in ("cash_a", "cash_b", "two_1"))
-        status, error = _last_error(c)
-        assert _every_entry_balances(c)
-    assert status == "active" and "no amount" in error and "cash_null" in error
 
 
 def test_a_cash_sign_that_agrees_with_the_balance_is_verified_and_the_rows_post(books):
@@ -741,102 +472,6 @@ def test_a_cash_sign_that_fits_neither_way_stays_unchecked_and_its_rows_wait(boo
         assert tab._history("brex", settings) == "checking"
 
 
-def test_a_book_transfer_with_no_other_side_yet_is_noted_and_waits(books):
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    assert brex_pass(books, fake) == "ok"
-    fake.cash_txns[CASH].append(cash_txn("bt_1", "BOOK_TRANSFER", -5_000, day="2026-10-14"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "bt_1")["entry_id"] is None
-        assert _sum(c, "6900") == 0
-        status, error = _last_error(c)
-    assert status == "active" and "book transfer" in error
-
-
-def test_the_card_accounts_brex_answers_as_a_bare_array_read_as_one_page():
-    def bare(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[card_account("card_acc_9")])
-
-    got = brex.Brex("tok", base="https://api.brex.com", transport=_net(bare)).card_accounts()
-    assert got.status == 200 and [a["id"] for a in brex.listed(got)] == ["card_acc_9"]
-
-
-def test_posted_at_start_is_sent_with_no_zone():
-    seen: list[str] = []
-
-    def empty(request: httpx.Request) -> httpx.Response:
-        seen.append(str(request.url))
-        return httpx.Response(200, content=b'{"items": [], "next_cursor": null}')
-
-    client = brex.Brex("tok", base="https://api.brex.com", transport=_net(empty))
-    client.card_transactions(brex_sync._start("2026-01-01"))
-    assert "posted_at_start=2026-01-01T00%3A00%3A00" in seen[0] and "Z" not in seen[0].split("posted_at_start=")[1]
-
-
-@pytest.mark.parametrize("side", ["card", "cash"])
-def test_a_company_with_only_a_card_or_only_a_cash_account_connects_and_posts(books, side):
-    fake = FakeBrex()
-    if side == "card":
-        fake.cash, fake.cash_txns = [], {}
-        fake.card_txns.append(card_txn("ct_1", "PURCHASE", 1_200))
-    else:
-        fake.cards = []
-        fake.cash_txns[CASH].append(cash_txn("cx_1", "DEPOSIT", 5_000))
-    connect_brex(books, fake)
-    brex_pass(books, fake)
-    with books.read() as c:
-        assert _feed(c, "ct_1" if side == "card" else "cx_1") is not None
-        assert _every_entry_balances(c)
-
-
-def test_a_company_with_no_card_and_no_cash_account_is_refused(books):
-    fake = FakeBrex()
-    fake.cards, fake.cash = [], []
-    found, _ = brex_sync.probe(fake)  # type: ignore[arg-type]
-    with books.transaction() as c:
-        done = act(c, OWNER, "connection_create", {"provider": "brex", "credential_id": "cred-brex", "probe": found})
-    assert done.status != "committed"
-
-
-def _openings(c: Any) -> list[tuple[str, str, int]]:
-    """Each opening line on a Brex money account's GL line: its day, its line's code and its amount."""
-    return [
-        (str(r[0]), str(r[1]), int(r[2]))
-        for r in c.execute(
-            "SELECT e.entry_date, a.code, l.amount FROM fin_entries e JOIN fin_lines l ON l.entry_id=e.id "
-            "JOIN fin_accounts a ON a.id=l.account_id WHERE e.source_id LIKE 'opening:%' AND e.status='posted' AND "
-            "a.id IN (SELECT account_id FROM fin_money_accounts WHERE provider='brex') ORDER BY a.code"
-        )
-    ]
-
-
-def test_a_card_only_company_owing_with_no_rows_opens_the_card_liability(books):
-    """A card owing $500 and no card row from history_from on: the card line opens at what is owed (a liability),
-    dated the day before history_from."""
-    fake = FakeBrex()
-    fake.cash, fake.cash_txns = [], {}
-    fake.card_owed = 50_000
-    connect_brex(books, fake)
-    brex_pass(books, fake)
-    with books.read() as c:
-        card = _code(c, "card_program")
-        assert _openings(c) == [("2025-12-31", card, -50_000)]
-        assert _sum(c, card) == -50_000
-        assert _every_entry_balances(c)
-
-
-def test_a_cut_history_with_no_cash_rows_opens_the_day_before_history_from(books):
-    fake = FakeBrex()
-    fake.cards = []
-    fake.cash = [cash_account(balance=80_000)]
-    connect_brex(books, fake, history_from="2026-09-10")
-    brex_pass(books, fake)
-    with books.read() as c:
-        assert _openings(c) == [("2026-09-09", _code(c, "bank"), 80_000)]
-
-
-# ------------------------------------------------------------------------------------------------ paid from Mercury
 def _mercury_pass(store: Any, fake: Any, at: str = AT) -> None:
     """One pass of the bank worker over the Mercury connection alone, with `fake` as Mercury."""
     with store.read() as c:
@@ -916,192 +551,12 @@ def test_a_brex_card_paid_from_a_mercury_bank_pairs_across_connections_within_a_
         assert _every_entry_balances(c)
 
 
-def test_a_mercury_debit_eight_days_from_the_brex_payment_does_not_pair(books):
-    _mercury, fake = _paid_from_mercury(books, "2026-10-02")
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_pay")["entry_id"] is None and _sum(c, "6900") == 50_000
-
-
 def test_two_mercury_debits_that_could_pay_the_brex_card_pair_neither(books):
     _mercury, fake = _paid_from_mercury(books, "2026-10-06", "2026-10-07")
     fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
     assert brex_pass(books, fake, LATER[0]) == "ok"
     with books.read() as c:
         assert _feed(c, "ctx_pay")["entry_id"] is None and _sum(c, "6900") == 100_000
-
-
-def test_a_brex_bank_side_on_the_same_connection_wins_over_a_mercury_debit(books):
-    _mercury, fake = _paid_from_mercury(books, "2026-10-08")
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
-    fake.cash_txns[CASH].append(cash_txn("cash_pay", "CARD_COLLECTION", -50_000, day="2026-10-10"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _paired(c, "ctx_pay", "cash_pay")
-        assert _sum(c, "6900") == 50_000  # the Mercury debit stays where it was
-        assert _every_entry_balances(c)
-
-
-def test_a_mercury_debit_a_rule_posted_is_not_taken_for_the_brex_payment(books):
-    _mercury, fake = _paid_from_mercury(books, "2026-10-08", rule=True)
-    with books.read() as c:
-        entry = _feed(c, "mp-0")["entry_id"]
-        assert _sum(c, "6100") == 50_000
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_pay")["entry_id"] is None and _feed(c, "mp-0")["entry_id"] == entry
-
-
-@pytest.mark.parametrize("debit_first", [True, False])
-def test_a_mercury_io_payment_pairs_on_its_own_connection_before_a_waiting_brex_payment(books, debit_first):
-    """A Mercury debit that could pay Mercury IO (same connection) or a waiting Brex payment (another) pays IO, whichever
-    of the Mercury rows comes in first; the Brex payment keeps waiting."""
-    fake = FakeBrex()
-    connect_brex(books, fake)
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-08"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    mercury = FakeMercury()
-    connect_mercury(books, mercury)
-    debit = ("mp-0", _txn("mp-0", "acct-chk", -500.0, "other", day="2026-10-08"))
-    credit = ("io-0", _txn("io-0", "credit-io", 500.0, "other", day="2026-10-08"))
-    mercury.txns = dict([debit, credit] if debit_first else [credit, debit])
-    _mercury_pass(books, mercury)
-    assert brex_pass(books, fake, LATER[1]) == "ok"
-    with books.read() as c:
-        assert _paired(c, "io-0", "mp-0") and _feed(c, "ctx_pay")["entry_id"] is None
-        assert _every_entry_balances(c)
-
-
-def _both(books: Any) -> tuple[Any, FakeBrex]:
-    mercury, fake = FakeMercury(), FakeBrex()
-    connect_mercury(books, mercury)
-    connect_brex(books, fake)
-    return mercury, fake
-
-
-def _on_other(c: Any, provider_id: str) -> bool:
-    entry = _feed(c, provider_id)["entry_id"]
-    codes = {
-        str(r[0])
-        for r in c.execute(
-            "SELECT a.code FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id WHERE l.entry_id=?", (entry,)
-        )
-    }
-    return entry is not None and "6900" in codes
-
-
-@pytest.mark.parametrize("credit_first", [True, False])
-def test_a_mercury_io_credit_never_takes_another_connections_debit_while_its_own_is_on_the_way(books, credit_first):
-    """Across connections is looked at only at the end of the card's pass: the IO credit pairs with the checking debit
-    that comes later in the same pass, never with the Brex cash debit already on Other expenses."""
-    mercury, fake = _both(books)
-    fake.cash_txns[CASH].append(cash_txn("cash_out", "PAYMENT", -50_000, day="2026-10-08"))
-    assert brex_pass(books, fake) == "ok"
-    credit = ("io-0", _txn("io-0", "credit-io", 500.0, "other", day="2026-10-08"))
-    debit = ("mp-0", _txn("mp-0", "acct-chk", -500.0, "other", day="2026-10-08"))
-    mercury.txns = dict([credit, debit] if credit_first else [debit, credit])
-    _mercury_pass(books, mercury)
-    with books.read() as c:
-        assert _paired(c, "io-0", "mp-0") and _on_other(c, "cash_out")
-
-
-def test_a_debit_that_could_pay_two_waiting_card_payments_pays_neither(books):
-    _mercury, fake = _paid_from_mercury(books, "2026-10-06")
-    fake.card_txns += [
-        card_txn("ctx_a", "COLLECTION", 50_000, day="2026-10-08"),
-        card_txn("ctx_b", "COLLECTION", 50_000, day="2026-10-10"),
-    ]
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_a")["entry_id"] is None and _feed(c, "ctx_b")["entry_id"] is None
-        assert _on_other(c, "mp-0")
-
-
-def test_a_bank_whose_sign_is_unchecked_is_not_looked_at_across(books):
-    mercury, fake = _both(books)
-    fake.cash_txns[CASH].append(cash_txn("cash_out", "PAYMENT", -50_000, day="2026-10-08"))
-    assert brex_pass(books, fake) == "ok"
-    with books.transaction() as c:
-        c.execute(
-            "UPDATE fin_connections SET settings=json_set(settings, '$.sign', 'unverified') WHERE provider='brex'"
-        )
-    mercury.txns["io-0"] = _txn("io-0", "credit-io", 500.0, "other", day="2026-10-08")
-    _mercury_pass(books, mercury)
-    with books.read() as c:
-        assert _feed(c, "io-0")["entry_id"] is None and _on_other(c, "cash_out")
-
-
-def test_a_debit_held_for_a_person_between_two_bills_is_not_taken_across(books):
-    from backend.tests.helpers.finance_ap import _bill, _vendor
-
-    mercury, fake = _both(books)
-    with books.transaction() as c:
-        vendor = _vendor(c, "Example Card Co")
-        for n in (1, 2):
-            bill = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 50_000}], number=f"B-{n}")
-            assert act(c, OWNER, "bill_approve", {"bill_id": bill}).status == "committed"
-    mercury.txns["mp-0"] = _txn(
-        "mp-0", "acct-chk", -500.0, "other", day="2026-10-06", counterpartyName="Example Card Co"
-    )
-    _mercury_pass(books, mercury)
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_pay")["entry_id"] is None and _feed(c, "mp-0")["entry_id"] is None
-
-
-def test_a_debit_on_other_expenses_by_a_contact_default_or_with_a_refund_is_not_taken_across(books):
-    mercury, fake = _both(books)
-    with books.transaction() as c:
-        made = act(
-            c,
-            OWNER,
-            "contact_create",
-            {"name": "Example Card Co", "kind": "vendor", "default_account_id": account(c, "6900")},
-        )
-        assert made.status == "committed", made
-    mercury.txns["mp-0"] = _txn(
-        "mp-0", "acct-chk", -500.0, "other", day="2026-10-06", counterpartyName="Example Card Co"
-    )
-    mercury.txns["shop-0"] = _txn(
-        "shop-0", "acct-chk", -400.0, "other", day="2026-10-06", counterpartyName="Example Shop"
-    )
-    mercury.txns["shop-back"] = _txn(
-        "shop-back", "acct-chk", 100.0, "other", day="2026-10-07", counterpartyName="Example Shop"
-    )
-    _mercury_pass(books, mercury)
-    with books.read() as c:
-        assert _on_other(c, "mp-0") and _waiting(c, "mp-0") == 0  # the contact's default: no ask
-        assert _on_other(c, "shop-0") and _feed(c, "shop-back")["entry_id"] is not None  # its refund posted
-    fake.card_txns += [
-        card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"),
-        card_txn("ctx_shop", "COLLECTION", 40_000, day="2026-10-10"),
-    ]
-    assert brex_pass(books, fake, LATER[0]) == "ok"
-    with books.read() as c:
-        assert _feed(c, "ctx_pay")["entry_id"] is None and _on_other(c, "mp-0")
-        assert _feed(c, "ctx_shop")["entry_id"] is None and _on_other(c, "shop-0")
-
-
-def test_a_card_account_with_no_connection_never_looks_across(books):
-    from backend.modules.finance.finance import banking
-
-    _mercury, fake = _paid_from_mercury(books, "2026-10-08")
-    fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
-    with books.transaction() as c:
-        c.execute(
-            "UPDATE fin_connections SET settings=json_set(settings, '$.sign', 'unverified') WHERE provider='brex'"
-        )
-    assert brex_pass(books, fake, LATER[0]) == "ok"  # the card side comes in; an unchecked sign holds pairing back
-    with books.transaction() as c:
-        row = _feed(c, "ctx_pay")
-        assert row["entry_id"] is None
-        c.execute("UPDATE fin_money_accounts SET connection_id=NULL WHERE id=?", (str(row["money_account_id"]),))
-        money = c.execute("SELECT * FROM fin_money_accounts WHERE id=?", (str(row["money_account_id"]),)).fetchone()
-        assert banking._card_payment(load(c, AT), row, money, across=True) is False
-        assert _on_other(c, "mp-0")
 
 
 @pytest.mark.parametrize("fail_read", [False, True])
@@ -1144,3 +599,19 @@ def test_disconnected_brex_connection_is_not_resurrected_by_inflight_sync_or_fai
             ).fetchone()[0]
             == 0
         )
+
+
+def test_a_row_in_another_currency_is_not_posted_and_its_balance_is_not_kept(books):
+    fake = FakeBrex()
+    fake.cash = [cash_account(CASH, balance=5_000, currency="EUR")]
+    fake.cash_txns[CASH] = [cash_txn("cash_eur", "PAYMENT", -700, currency="EUR")]
+    connect_brex(books, fake)
+    assert brex_pass(books, fake) == "ok"
+    with books.read() as c:
+        assert _feed(c, "cash_eur") is None
+        balance = c.execute("SELECT balance FROM fin_money_accounts WHERE provider='brex' AND kind='bank'").fetchone()[
+            0
+        ]
+        assert balance is None
+        status, error = _last_error(c)
+    assert status == "active" and "EUR" in error

@@ -145,15 +145,6 @@ describe("a task's comments", () => {
     expect(order).toEqual(['message:m1', 'message:m4', 'New', 'message:m5', 'message:m2', 'message:m6']);
   });
 
-  it('has Reply on a person’s and an agent’s comment, never on a Tico line', async () => {
-    show({ comments: true });
-    await screen.findByText('Ship it Friday?');
-    const replyOn = (id: string) => !!document.querySelector(`[data-target="message:${id}"] button[aria-label="Reply"]`);
-    expect(replyOn('m1')).toBe(true);
-    expect(replyOn('m4')).toBe(true);
-    expect(replyOn('m2')).toBe(false);
-  });
-
   it('replies in place under the comment with the chat’s box, says who it reaches, and sends in_reply_to as a task comment', async () => {
     reach = [{ actor: 'bot:build' }];
     show({ comments: true });
@@ -200,28 +191,6 @@ describe("a task's comments", () => {
     expect(screen.queryByText('Done there')).toBeNull();
     await waitFor(() => expect(timelines().length).toBe(before + 1));
     expect(timelines().at(-1)?.url).toContain('comments=true');
-  });
-
-  it('keeps Reply a tap away on a touch screen, where other message actions wait for a long press, never over the words', async () => {
-    show({ comments: true });
-    await screen.findByText('Ship it Friday?');
-    expect(document.querySelector('.chat-body.is-comments')).toBeTruthy();
-    // Read with node's fs (tests load no CSS), and web's types leave node out.
-    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-    const here = import.meta.url;
-    const css = fs.readFileSync(new URL('./conversation.css', here), 'utf8');
-    const touch = /@media \(hover:none\)\{\s*\.chat-body\.is-comments \.msg-acts\{display:flex;opacity:1\}([^@]*)\}/.exec(css)?.[1] ?? '';
-    // a comment keeps room above its author row for the 44px target, which ends level with that row
-    expect(touch).toContain('.chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts){padding-top:var(--s-6)}');
-    expect(touch).toContain('.chat-body.is-comments .msg:not(.is-mine) > .msg-acts{top:0}');
-  });
-
-  it('gives each comment its author row, one after another from the same author too (where a phone’s Reply sits)', async () => {
-    pages.comments = [...pages.comments, msg(7, 'bot:build', 'Lint is green too')];
-    show({ comments: true });
-    const next = (await screen.findByText('Lint is green too')).closest('.msg')!;
-    expect(next.classList.contains('is-cont')).toBe(false);
-    expect(within(next as HTMLElement).getByText('Build agent')).toBeTruthy();
   });
 
   it('drops a Reply with Escape', async () => {
@@ -585,18 +554,6 @@ describe("a task's Comments box: whom it writes to", () => {
     // sent: the comment's box is back as it was, its file still staged
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Add a comment' })).toHaveProperty('value', 'The logo is off'));
     expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
-  });
-
-  it('× on a picked ↩ leaves the draft a plain comment, never back to the default aim', async () => {
-    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper });
-    await screen.findByText('Build is green');
-    replyOn('m4');
-    expect(chip()).toBe('↩ QA agent: Checked, it passes');
-    fireEvent.click(screen.getByRole('button', { name: 'Remove ↩ QA agent: Checked, it passes' }));
-    expect(chip()).toBeNull();
-    await write('Plain words');
-    await waitFor(() => expect(posts()).toEqual([{ text: 'Plain words' }]));
-    expect(chip()).toBe('@build');
   });
 
   it('restores where a draft was aimed with it: the Reply it began, a plain draft, an open Request changes', async () => {

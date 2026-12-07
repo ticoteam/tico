@@ -7,6 +7,7 @@ import json
 import pytest
 
 from backend import bot_settings as BS
+from backend import models, models_base, models_goals, models_tasks, models_team
 from backend import usage_limits
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -378,14 +379,7 @@ def test_undoing_a_held_terra_save_restores_the_effort_and_context_length_it_rep
     assert get(api, "bots/ops")["task_model"] == {**terra, "compact_at": 400000}
 
 
-@pytest.mark.parametrize(
-    "body, changed",
-    [
-        # A body that leaves `task_model` out altogether names no model either: it is not an explicit null.
-        ({}, None),
-    ],
-)
-def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, body, changed, held_terra):
+def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, held_terra):
     """Dev 693 (Engineering Lead's ruling): a save that names no model keeps the saved held model, and only the field
     the save names may change. A save that changes nothing is refused as unchanged (409), a context length sent as null
     clears only the context length, and a null effort keeps the held effort. An explicit null for the whole task model
@@ -409,15 +403,10 @@ def test_a_save_that_names_no_model_keeps_the_saved_held_model(api, body, change
         "runtime": "codex",
         "compact_at": 400000,
     }, before
-    if changed is None:
-        refused = post(api, "bots/ops/task-model", {**body, "expected_revision": revision(api)}, expected=409)
-        assert refused["error"]["code"] == "unchanged", refused
-    else:
-        saved = post(api, "bots/ops/task-model", {**body, "expected_revision": revision(api)})
-        assert saved["task_model"] == {**before, **changed}, saved
-    after = get(api, "bots/ops")["task_model"]
-    assert after == {**before, **(changed or {})}, after
-    assert after["model"] == "gpt-6.1-terra"
+    # A body that leaves `task_model` out altogether names no model either: it is not an explicit null.
+    refused = post(api, "bots/ops/task-model", {"expected_revision": revision(api)}, expected=409)
+    assert refused["error"]["code"] == "unchanged", refused
+    assert get(api, "bots/ops")["task_model"] == before
 
 
 def test_a_check_subtask_keeps_its_check_model_over_the_task_model_and_says_so(api):
@@ -976,3 +965,22 @@ def test_the_task_model_answer_and_the_bots_row_match_their_declared_shapes_and_
     cleared = set_task_model(api, None)
     assert cleared["task_model"] is None and cleared["readiness"] is None
     assert conforms(cleared, schemas["BotTaskModelSaved"], document) is None
+
+
+def test_task_creation_comment_and_approval_keep_their_models_exports():
+    assert models.TaskCreate is models_tasks.TaskCreate
+    assert models.TaskComment is models_tasks.TaskComment
+    assert models.TaskAsk is models_tasks.TaskAsk
+
+
+def test_a_validator_runs_through_models():
+    # One validator per domain, called through the name every caller uses, each the domain module's own.
+    assert (models.TaskUpdate, models.repo_reference) == (models_tasks.TaskUpdate, models_base.repo_reference)
+    assert (models.BotDefinitionCreate, models.GoalCreate) == (models_team.BotDefinitionCreate, models_goals.GoalCreate)
+    with pytest.raises(ValueError, match="no description"):
+        models.TaskUpdate.model_validate({"body": "text"})
+    assert models.repo_reference(" owner/name ") == "owner/name"
+    with pytest.raises(ValueError, match="https"):
+        models.BotDefinitionCreate.model_validate({"display_name": "Sales", "repo": "http://example.com/r"})
+    with pytest.raises(ValueError, match="title"):
+        models.GoalCreate.model_validate({"owner": "me"})

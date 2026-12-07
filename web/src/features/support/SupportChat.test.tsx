@@ -11,10 +11,6 @@ import type * as Failures from './failures';
 import { sendToSupport, ticketsQuery, type SupportList } from './queries';
 import { SupportChat } from './SupportChat';
 
-// Read with node's fs (tests load no CSS), as QuestionCard.test.tsx does.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url;
-
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 // No browser failures unless a test notes one: they stay for the module's life, and with any the preview is a capture.
 vi.mock('./failures', async (importOriginal) => ({ ...(await importOriginal<typeof Failures>()), browserFailures: vi.fn(() => []) }));
@@ -204,27 +200,22 @@ describe('Tico support', () => {
 
 describe('Tico support starters @s3597', () => {
   it('step away when the person clicks into the box, stay away while words are in it, and come back when they leave it empty', async () => {
-    const style = document.createElement('style');
-    style.textContent = fs.readFileSync(new URL('./support.css', here), 'utf8');
-    document.head.append(style);
-    try {
-      list = { enabled: true, unread: 0, tickets: [] };
-      show();
-      const starter = await screen.findByRole('button', { name: 'An agent is stuck' });
-      const box = (await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement;
-      const shown = () => getComputedStyle(starter.closest('.starters')!).display !== 'none';
-      expect(shown()).toBe(true);
-      act(() => box.focus());
-      expect(shown()).toBe(true);
-      fireEvent.pointerDown(box);
-      expect(shown()).toBe(false);
-      act(() => box.blur());
-      expect(shown()).toBe(true);
-      fireEvent.change(box, { target: { value: 'Help' } });
-      expect(shown()).toBe(false);
-    } finally {
-      style.remove();
-    }
+    list = { enabled: true, unread: 0, tickets: [] };
+    show();
+    await screen.findByRole('button', { name: 'An agent is stuck' });
+    const box = (await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement;
+    // support.css hides the starters while the composer is entered (data-in) or holds words (is-typing)
+    const composer = box.closest('.composer') as HTMLElement;
+    const away = () => composer.hasAttribute('data-in') || composer.classList.contains('is-typing');
+    expect(away()).toBe(false);
+    act(() => box.focus());
+    expect(away()).toBe(false);
+    fireEvent.pointerDown(box);
+    expect(away()).toBe(true);
+    act(() => box.blur());
+    expect(away()).toBe(false);
+    fireEvent.change(box, { target: { value: 'Help' } });
+    expect(away()).toBe(true);
   });
 });
 

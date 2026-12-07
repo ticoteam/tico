@@ -6,6 +6,7 @@ Cara is a member, and a few bots.
 """
 
 import copy
+import importlib
 
 import pytest
 
@@ -188,7 +189,7 @@ CASES = {
         lambda r: _stage(r).update(on_enter={"file_into": "nowhere"}, requirements=[{"kind": "linked_done"}]),
         "Intake files into a pipeline that does not exist",
     ),
-    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The manager must be a bot or a person"),
+    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be a bot or a person"),
     "a rubric that is not text": (
         lambda r: _req(r).update(kind="page", settings={"rubric": 5}),
         "What the Decision model checks on Intake must be text.",
@@ -345,7 +346,7 @@ def test_stage_and_requirement_ids_stay_the_same_across_saves_and_the_change_is_
 
 
 def test_a_stage_with_open_tasks_cannot_be_removed_and_an_empty_one_is_retired(c):
-    saved = PS.save(c, ANA, dict(_ops(), owner_id=None))
+    saved = PS.save(c, ANA, _ops())
     intake, sign = saved["stages"]
     row = X.new_task(c, ANA, "Order more paper", saved["id"])
     with _refused("task_settings", "Move its 1 task first"):
@@ -381,19 +382,21 @@ def test_who_may_make_change_and_retire_a_pipeline(c):
         PS.save(c, CARA, _ops())
     with _refused("task_settings", "Only the company's owner and Admins"):
         PS.save(c, "bot:manager", _ops())
-    saved = PS.save(c, BEN, _ops())  # an Admin makes one; Cara owns it, the manager bot manages it
-    saved["goal"] = "Cara's goal"
-    saved = PS.save(c, CARA, saved)
+    saved = PS.save(c, BEN, _ops())  # an Admin makes one; the manager bot manages it
     saved = PS.save(c, "bot:manager", dict(saved, goal="The manager's goal"), seen_version=saved["settings_version"])
-    with _refused("task_settings", "Only the pipeline's owner, its manager and Admins can change it"):
+    with _refused("task_settings", "Only the pipeline's Manager and Admins can change it"):
+        PS.save(c, CARA, dict(saved, goal="Cara's goal"))
+    saved = PS.save(c, BEN, dict(saved, manager_id=CARA))  # an Admin makes Cara its Manager
+    saved = PS.save(c, CARA, dict(saved, goal="Cara's goal"))
+    with _refused("task_settings", "Only the pipeline's Manager and Admins can change it"):
         PS.save(c, "bot:reviewer", saved, seen_version=saved["settings_version"])
-    with _refused("task_settings", "Only the pipeline's owner"):
+    with _refused("task_settings", "Only the pipeline's Manager"):
         PS.save(c, "human:nobody", saved)
     row = X.new_task(c, ANA, "Order more paper", saved["id"])
     with _refused("task_settings", "Move its 1 task first"):
         PS.retire(c, CARA, saved["id"])
     E.move(c, row["id"], E.CLOSED, ANA)
-    with _refused("task_settings", "Only the pipeline's owner"):
+    with _refused("task_settings", "Only the pipeline's Manager"):
         PS.retire(c, "bot:reviewer", saved["id"], seen_version=saved["settings_version"])
     gone = PS.retire(c, CARA, saved["id"])
     assert gone["retired_at"] and gone["settings_version"] == saved["settings_version"] + 1
@@ -402,15 +405,15 @@ def test_who_may_make_change_and_retire_a_pipeline(c):
     assert PS.check(c, _ops()) == []  # its name and prefix are free again
 
 
-def test_a_pipelines_manager_owner_and_stage_owner_are_people_who_can_act(c):
+def test_a_pipelines_manager_and_stage_owner_are_people_who_can_act(c):
     X.left(c, BEN)
     X.no_sign_in(c, CARA)
     for change, words in (
-        (lambda r: r.update(manager_id=BEN), f"The manager must be a bot or a person here, not {BEN}"),
-        (lambda r: r.update(owner_id=CARA), f"The owner must be a bot or a person here, not {CARA}"),
+        (lambda r: r.update(manager_id=BEN), f"The Manager must be a bot or a person here, not {BEN}"),
+        (lambda r: r.update(manager_id=CARA), f"The Manager must be a bot or a person here, not {CARA}"),
         (lambda r: _stage(r).update(owner=CARA), "The owner of Intake must be a bot, a person or the task's assignee"),
     ):
-        record = _ops(owner_id=ANA)
+        record = _ops()
         _req(record, 1).update(person_id=ANA)  # Sign off names Ben, who left
         assert PS.check(c, record) == []
         change(record)
@@ -457,3 +460,49 @@ def test_the_manager_ok_preset_needs_a_manager_and_is_refused_without_one(c):
     record = _ops(manager_id=None)
     record["stages"][0]["requirements"].append(dict(copy.deepcopy(EDITOR_PRESETS["manager_ok"]), person_id=None))
     assert PS.check(c, record) != []
+
+
+def test_a_new_pipeline_given_no_prefix_takes_one_from_its_name_that_no_other_uses(c):
+    first, second, none = _ops(name="Operations"), _ops(name="Office"), _ops(name="Orders", prefix=None)
+    del first["prefix"], second["prefix"]
+    assert PS.save(c, ANA, first)["prefix"] == "O"
+    assert PS.save(c, ANA, second)["prefix"] == "OF"  # O is taken: its next letter
+    assert PS.save(c, ANA, none)["prefix"] is None  # a prefix of none, given, is kept
+    assert PS.default_prefix(c, "4 2") is None
+
+
+def _checks(*rubrics):
+    return [{"kind": "check", "settings": {"rubric": rubric}} for rubric in rubrics]
+
+
+def test_a_stage_has_one_move_on_text_and_the_upgrade_folds_further_checks_into_it(c):
+    record = _ops()
+    _stage(record, 1)["requirements"] = _checks("The spec is approved.", "Docs updated")
+    with pytest.raises(Exception, match="one Move on when"):
+        PS.save(c, ANA, record)
+    _stage(record, 1)["requirements"] = _checks("The spec is approved.")
+    saved = PS.save(c, ANA, record)
+    long = _ops(name="Long", prefix="LO")
+    _stage(long, 1)["requirements"] = _checks("x" * 990)
+    long = PS.save(c, ANA, long)
+    # As a release before this one saved them: a stage with further checks of its own.
+    stage, full = saved["stages"][1]["id"], long["stages"][1]["id"]
+    X.requirement(c, stage, "check", settings={"rubric": "Docs  updated\nfor users"}, position=1)
+    X.requirement(c, stage, "check", settings={"rubric": "Changelog written"}, position=2, can_push_past=0)
+    X.requirement(c, full, "check", settings={"rubric": "Changelog written"}, position=1)
+
+    migration = importlib.import_module("backend.migrations.20261206173929_one_move_on_text")
+    migration.up(c)
+    after = PS.read(c, saved["id"])
+    checks = [r for r in _stage(after, 1)["requirements"] if r["kind"] == "check"]
+    assert [r["settings"]["rubric"] for r in checks] == [
+        "The spec is approved.\n- Docs updated for users\n- Changelog written"
+    ]
+    # A check no one could push past stays one: the text it is now part of cannot be pushed past either.
+    assert [r["can_push_past"] for r in checks] == [False]
+    assert after["settings_version"] == saved["settings_version"] + 1
+    # A text with no room for the lines keeps its checks as they were.
+    kept = [r for r in _stage(PS.read(c, long["id"]), 1)["requirements"] if r["kind"] == "check"]
+    assert len(kept) == 2
+    migration.up(c)
+    assert PS.read(c, saved["id"])["settings_version"] == after["settings_version"]

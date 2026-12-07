@@ -520,9 +520,9 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
     at('/library/files?kind=document', <FilesPage search={{ kind: 'document' }} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(second).toBe(2));
-    await act(async () => {
-      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-    });
+    // the second failure has settled: nothing is being read and Try again is back, with no third ask behind it
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(second).toBe(2);
   });
 

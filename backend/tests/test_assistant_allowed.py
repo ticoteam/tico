@@ -21,6 +21,14 @@ from backend.tests.helpers.assistant import assistant_turn
 SECRET = "phx-synthetic-private-987654"
 
 
+@pytest.fixture(scope="module")
+def gate(tmp_path_factory, api_database):
+    """One app for the gate's verdicts: deciding one reads the store and writes nothing."""
+    from backend.tests.helpers.api_app import api_client
+
+    yield from api_client(tmp_path_factory.mktemp("gate"), api_database)
+
+
 @pytest.mark.parametrize(
     ("method", "path", "body", "verdict"),
     [
@@ -77,8 +85,8 @@ SECRET = "phx-synthetic-private-987654"
         ("GET", "/api/v2/tasks", None, "person"),
     ],
 )
-def test_one_gate_decides_what_a_turn_does_as_the_person(api, method, path, body, verdict):
-    assert assistant.allowed(method, path, body, api.app.state.store) == verdict
+def test_one_gate_decides_what_a_turn_does_as_the_person(gate, method, path, body, verdict):
+    assert assistant.allowed(method, path, body, gate.app.state.store) == verdict
 
 
 def stored(api):

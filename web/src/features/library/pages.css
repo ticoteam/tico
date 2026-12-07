@@ -1,39 +1,4 @@
-/* a page row is the library row (library.css .drow): its kind as a 24px lead, so the title starts at 8 + 24, on the
-   heading's edge (--page-x, 32) with the rule, then its marks, who wrote it last and when */
-.lib .page-line {
-  --rule-from: 32px;
-  grid-template-columns: 24px minmax(0, 1fr) auto var(--av-sm) 52px;
-}
-
-.lib .page-line .lead {
-  justify-content: flex-start;
-  padding-left: var(--s-0);
-}
-
-/* the rows sit one to a virtual-list item, so the hairline between them is drawn from the item (library.css .skillrow) */
-.lib .vl-item:has(> .page-line) + .vl-item > .page-line::before {
-  content: "";
-  position: absolute;
-  left: var(--rule-from);
-  right: 8px;
-  top: 0;
-  height: 1px;
-  background: var(--line);
-  pointer-events: none;
-}
-
-.lib .vl-item:has(> .page-line:hover) + .vl-item > .page-line::before,
-.lib .vl-item > .page-line:hover::before {
-  opacity: 0;
-}
-
-.page-marks {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  padding-right: var(--s-4);
-}
-
+/* a library page's own head and body (LibraryPage), and who sees it (PageActionDialog) */
 .page-meta {
   display: inline-flex;
   align-items: center;

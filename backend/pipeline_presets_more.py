@@ -96,7 +96,6 @@ def _pipeline(pid: str, name: str, goal: str, prefix: str, stages: list[Row], pr
         "goal": goal,
         "prefix": prefix,
         "manager_id": None,
-        "owner_id": None,
         "private": private,
         "preset": pid,
         "stages": stages,

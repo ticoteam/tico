@@ -117,16 +117,6 @@ def rows_by_name(
 WARN_AT = "2026-10-06T12:00:00.000000Z"
 
 
-def warning_notes(c: sqlite3.Connection) -> list[tuple[str, str]]:
-    return [
-        (str(r[0]), str(r[1]))
-        for r in c.execute(
-            "SELECT to_actor, body FROM notes WHERE from_actor=? AND body LIKE 'Finance · budget warning%' ORDER BY rowid",
-            (H.TICO_ACTOR,),
-        )
-    ]
-
-
 def warn(store: Store, at: str = WARN_AT) -> list[tuple[str, tuple[str, ...]]]:
     with store.transaction() as c:
         return [(s.bot, s.levels) for s in ad_warnings.run(c, at)]

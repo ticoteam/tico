@@ -945,6 +945,9 @@ def timeline(
     from . import rule_breaks
 
     ruled = rule_breaks.for_messages(c, v.auth, v.who, shown)
+    from . import approval_asks
+
+    approvals = approval_asks.views(c, shown, getattr(v.who, "actor", None))
 
     def block(item: Any) -> list[Any]:
         if item["id"] in marks and not item.get("deleted"):
@@ -954,6 +957,8 @@ def timeline(
             item["routed"] = routes.get(item["id"])
             if item["id"] in ruled and not item.get("deleted"):
                 item["rule_breaks"] = ruled[item["id"]]  # a Warn rule's question on it (backend/rule_breaks.py)
+            if item["id"] in approvals and not item.get("deleted"):
+                item["approval"] = approvals[item["id"]]  # what a reply to a Human approval counted as
         found = branches.get(item["id"])
         if not found:
             return [item]

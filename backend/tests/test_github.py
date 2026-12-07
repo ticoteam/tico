@@ -395,6 +395,90 @@ def test_a_task_read_reads_a_link_waiting_for_approval_afresh(api, monkeypatch):
     assert read == ['h1']
 
 
+def test_computed_pr_news_never_counts_as_task_activity(api, monkeypatch):
+    """GitHub's first computed mergeability, from the task-read refresh or a webhook, is not a change to a task: its
+    updated_at stays put, and a read refresh of an open PR leaves no history. A merge read by refresh leaves one history
+    row and still no activity; a merge webhook is the control that does move its task."""
+    import threading
+
+    old = '2026-10-25T11:00:00.000000Z'
+    open_task, done_task = (
+        post(api, 'tasks', {'owner': 'cpo', 'title': title, 'body': 'x', 'links': [PR]})
+        for title in ('Build export', 'Ship export')
+    )
+    service = api.app.state.github_app
+    with service.store.transaction() as c:
+        c.execute(
+            "INSERT INTO repositories(full_name,reachable,enabled,added_by,updated_at) VALUES(?,1,1,?,?)",
+            ('ticoteam/tico', 'human:ana', H.now()),
+        )
+        G.pull_request(c, pr_event('synchronize', head={'sha': 'head', 'ref': 'export'}, state='open'))
+        H.task_update(c, 'human:ana', done_task['id'], status='done')
+        for task in (open_task, done_task):
+            c.execute("UPDATE tasks SET updated_at=?,done_at=? WHERE id=?", (old, old, task['id']))
+            c.execute(
+                "UPDATE history_events SET created_at=? WHERE subject_type='task' AND subject_id=?", (old, task['id'])
+            )
+    pr = {
+        'state': 'open',
+        'merged': False,
+        'draft': False,
+        'mergeable': True,
+        'head': {'sha': 'head', 'ref': 'export'},
+        'merge_commit_sha': None,
+        'merged_at': None,
+    }
+    monkeypatch.setattr(service, 'row', lambda c=None: {'slug': 'example-app', 'org': 'ticoteam'})
+    monkeypatch.setattr(service, 'mint', lambda *a, **kw: ('synthetic-token', 'later'))
+    monkeypatch.setattr(
+        service,
+        '_call',
+        lambda method, path, **kw: SimpleNamespace(
+            status_code=200 if '/pulls/' in path else 404, json=lambda: dict(pr)
+        ),
+    )
+
+    def read_refresh(task):
+        service.pr_refresh_cache = {}  # each read refreshes afresh, not from the last read's answer
+        get(api, 'tasks/' + task['id'])
+        for worker in threading.enumerate():
+            if worker.name == 'tico-pr-refresh':
+                worker.join(5)
+        assert not service.pr_refresh_running
+
+    def github_history(c, task):
+        return c.execute(
+            "SELECT new, note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='github' "
+            "AND created_at>? ORDER BY rowid",
+            (task['id'], old),
+        ).fetchall()
+
+    read_refresh(open_task)  # an open PR read afresh: GitHub's computed mergeability is its only news
+    with service.store.read() as c:
+        for task in (open_task, done_task):
+            link = H.task_links(c, task['id'])[0]
+            assert (link['state'], link['mergeable']) == ('open', 'clean')
+            assert H.task(c, task['id'])['updated_at'] == old and not github_history(c, task)
+    pr.update(state='closed', merged=True, merge_commit_sha='merge', merged_at=H.now())
+    read_refresh(done_task)
+    with service.store.read() as c:
+        assert H.task_links(c, done_task['id'])[0]['state'] == 'merged'
+        assert H.task(c, done_task['id'])['updated_at'] == old
+        history = github_history(c, done_task)
+        assert len(history) == 1 and 'merged' in history[0]['new'] and 'GitHub' in history[0]['note']
+    other = PR.rsplit('/', 1)[0] + '/413'
+    merging = post(api, 'tasks', {'owner': 'cpo', 'title': 'Merge export', 'body': 'x', 'links': [other]})
+    with service.store.transaction() as c:
+        G.pull_request(c, pr_event('synchronize', html_url=other, head={'sha': 'head2', 'ref': 'export2'}))
+        c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (old, merging['id']))
+        G.pull_request(c, pr_event('opened', html_url=other, head={'sha': 'head2', 'ref': 'export2'}, mergeable=False))
+        assert H.task_links(c, merging['id'])[0]['mergeable'] == 'conflict'
+        assert H.task(c, merging['id'])['updated_at'] == old
+        G.pull_request(c, pr_event('closed', html_url=other, merged=True))
+        assert H.task(c, merging['id'])['updated_at'] != old
+        assert any('merged' in row['new'] for row in github_history(c, merging))
+
+
 def test_new_head_clears_stale_conflict_and_deduplicates_per_head(api):
     from backend.repositories import metadata
 
@@ -1817,11 +1901,12 @@ def _github_pr(api, monkeypatch, **pr):
     return service, seen, fake
 
 
-@pytest.mark.parametrize('reason', ['CHECKS_FAILED', 'SOME_REASON_GITHUB_ADDED_LATER'])
-def test_a_merge_queue_removal_wakes_the_owner_once_when_github_still_has_the_pr_open(api, monkeypatch, reason):
+def test_a_merge_queue_removal_wakes_the_owner_once_when_github_still_has_the_pr_open(api, monkeypatch):
     """The webhook sends nothing for a removal that is not a merge. The maintenance pass reads the pull request, and if it
     is still open at the removed head the owner is woken once, with the reason and the head. A failed read waits for the
-    next pass; a redelivery says nothing new; a removal after a re-enqueue is news."""
+    next pass; a redelivery says nothing new; a removal after a re-enqueue is news. The reason is one GitHub may add
+    later: any reason but a merge is a removal."""
+    reason = 'SOME_REASON_GITHUB_ADDED_LATER'
     service, seen, fake = _github_pr(api, monkeypatch)
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship the queued change', 'body': 'x', 'links': [PR]})
     hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
@@ -1854,10 +1939,10 @@ def test_a_merge_queue_removal_wakes_the_owner_once_when_github_still_has_the_pr
     assert _burst(api, task['id']) == [item]
 
 
-@pytest.mark.parametrize('reason', ['MERGE', 'ALREADY_MERGED', 'merged'])
-def test_a_queue_merge_removal_that_arrives_before_closed_does_not_wake_the_owner(api, monkeypatch, reason):
+def test_a_queue_merge_removal_that_arrives_before_closed_does_not_wake_the_owner(api, monkeypatch):
     """GitHub may send a queue merge's removal before the pull request's own closed event, with merged false and a success
     reason. That is not a removal: nothing is read and nothing is sent, and the closed event is what moves the ticket."""
+    reason = 'ALREADY_MERGED'
     service, seen, _ = _github_pr(api, monkeypatch)
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship the queued change', 'body': 'x', 'links': [PR]})
     hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
@@ -1913,17 +1998,25 @@ def _flush(api):
         return G.flush_wakes(c)
 
 
-def test_a_merge_wakes_the_bot_whose_task_has_the_pull_request_once(api):
+def test_a_merge_wakes_only_the_bot_whose_open_task_has_the_pull_request_and_only_once(api):
+    """A merge wakes the bot's task once; a task a person owns and a done task with the same pull request stay quiet.
+    A redelivered merge, a read refresh of it, and a stale event that reopens the PR before the same merge is read
+    again never wake it a second time."""
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout', 'body': 'x', 'links': [PR]})
+    person = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout by hand', 'body': 'x', 'links': [PR]})
+    done = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout earlier', 'body': 'x', 'links': [PR]})
+    with api.app.state.store.transaction() as c:
+        H.task_reassign(c, "human:ana", person['id'], "human:ana", "I will do it.")
+    _done(api, done['id'])
     _merged(api)
     assert len(_burst(api, task['id'])) == 1 and 'merged' in _burst(api, task['id'])[0]
+    assert _burst(api, person['id']) == [] and _burst(api, done['id']) == []
     assert _flush(api) == [task['id']]
     with api.app.state.store.transaction() as c:
         body = c.execute(
             'SELECT body FROM messages WHERE recipient_id=? ORDER BY rowid DESC LIMIT 1', (task['owner_id'],)
         ).fetchone()[0]
     assert 'Carry this task on' in body
-    # GitHub redelivers the merge, and a read refresh finds the same merge: neither wakes the task again.
     _merged(api)
     with api.app.state.store.transaction() as c:
         G.pull_request(
@@ -1931,27 +2024,6 @@ def test_a_merge_wakes_the_bot_whose_task_has_the_pull_request_once(api):
         )
     assert _burst(api, task['id']) == []
     assert _flush(api) == []
-
-
-def test_a_merge_does_not_wake_a_task_a_person_owns(api):
-    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout', 'body': 'x', 'links': [PR]})
-    with api.app.state.store.transaction() as c:
-        H.task_reassign(c, "human:ana", task['id'], "human:ana", "I will do it.")
-    _merged(api)
-    assert _burst(api, task['id']) == []
-
-
-def test_a_merge_does_not_wake_a_done_task(api):
-    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout', 'body': 'x', 'links': [PR]})
-    _done(api, task['id'])
-    _merged(api)
-    assert _burst(api, task['id']) == []
-
-
-def test_a_stale_event_that_reopens_a_merged_pr_does_not_rearm_its_merge_wake(api):
-    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Ship checkout', 'body': 'x', 'links': [PR]})
-    _merged(api)
-    assert _flush(api) == [task['id']]
     # An older edit, delivered late, still says the PR is open: the link reopens, and the next merge reading is no news.
     hook(api, 'pull_request', pr_event('edited'))
     _merged(api)

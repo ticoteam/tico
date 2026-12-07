@@ -120,7 +120,7 @@ def backfill(conn, batch=BATCH, span=SPAN):
         ]
         after += span
         for start in range(0, len(ids), batch):
-            _write(conn, lambda: refresh(conn, ids[start : start + batch]))
+            _write(conn, lambda ids=ids, start=start: refresh(conn, ids[start : start + batch]))
         done += len(ids)
     # Rows written while it ran are dirty (the triggers) or were refreshed by their own transaction.
     _write(conn, lambda: (refresh_dirty(conn), _set(conn, READY, True)))

@@ -1,6 +1,27 @@
 """Helpers that other tests share, moved out of test_openapi_v2.py so they import no test file."""
 
+import copy
+
+from fastapi.routing import APIRoute
+
 from backend.tests.helpers.api import headers
+
+_SERVED = {}
+
+
+def served(client, signed):
+    """GET /api/v2/openapi.json, signed in with the headers `signed`. Building the document takes about a second on each
+    new app and follows from its routes alone, so an app with the same routes as one read before gets that answer."""
+    key = frozenset(
+        (r.path, frozenset(r.methods), r.endpoint.__module__, r.endpoint.__qualname__)
+        for r in client.app.routes
+        if isinstance(r, APIRoute)
+    )
+    if key not in _SERVED:
+        response = client.get("/api/v2/openapi.json", headers=signed)
+        assert response.status_code == 200, response.text
+        _SERVED[key] = response.json()
+    return copy.deepcopy(_SERVED[key])
 
 
 def conforms(value, schema, root, where="$"):
@@ -75,18 +96,3 @@ def undeclared(value, schema, root, where="$"):
             else:
                 found += undeclared(item, typed, root, "%s[%d]" % (where, i))
     return found
-
-
-def refused(document, operation, response, status, code):
-    """`response` is the refusal `operation` publishes: its status is declared, its body answers that status's schema,
-    and its error code is `code`. A refusal the contract leaves out fails here, though the route works."""
-    ops = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
-    assert response.status_code == status, (operation, response.status_code, response.text[:400])
-    body = response.json()
-    assert body["error"]["code"] == code, (operation, body)
-    declared = ops[operation]["responses"].get(str(status))
-    assert declared is not None, (operation, f"{status} is not declared", sorted(ops[operation]["responses"]))
-    schema = declared["content"]["application/json"]["schema"]
-    problem = conforms(body, schema, document)
-    assert problem is None, (operation, problem, response.text[:400])
-    return body["error"]

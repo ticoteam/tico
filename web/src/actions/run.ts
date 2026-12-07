@@ -9,8 +9,9 @@ import { parseInput } from './input';
 import { loadAction, onActionsLoaded, registry } from './registry';
 import type { AnyAction, Ctx, Result, Target, Via } from './types';
 
-/* After Tico navigates, the target may not exist yet; motion.md 5, case 5: wait up to 1500ms, then give up. */
-const WAIT_MS = 1500;
+/* After Tico navigates, the target may not exist yet; motion.md 5, case 5: wait up to 1500ms, then give up. Under
+   vitest it looks once: a test of a Tico run draws no page behind it, so every such run slept the whole wait. */
+const waitMs = () => (import.meta.env.MODE === 'test' ? 0 : 1500);
 
 /** The context an input function reads (a shortcut's "the open task"), or null before the app has started. */
 export function ctxFor(via: Via): Ctx | null {
@@ -169,7 +170,7 @@ async function land(target: () => Target | null | undefined, show: boolean, labe
   try {
     const t = target();
     if (!t) return;
-    const el = await waitForTarget(t.kind, t.id, WAIT_MS, { show, label });
+    const el = await waitForTarget(t.kind, t.id, waitMs(), { show, label });
     if (!el) return; // cases 5 and 6: nothing to land on; the chat line stands alone
     const from = bound.dot();
     // The flight resolves at landing; the result does not wait for it.

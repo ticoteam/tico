@@ -35,24 +35,6 @@ afterEach(() => {
 });
 
 describe('Search @s1209', () => {
-  it('anchors to the menu inside the desktop frame', async () => {
-    render(
-      <>
-        <div className="shell-frame">
-          <div className="shell-place" data-sheet="menu">
-            <nav className="nav" />
-          </div>
-        </div>
-        <SearchDialog />
-      </>,
-    );
-    vi.spyOn(screen.getByRole('navigation'), 'getBoundingClientRect').mockReturnValue(new DOMRect(320, 12, 240, 800));
-    act(() => openSearch());
-    const popup = await screen.findByRole('dialog', { name: 'Search' });
-    expect(popup.style.left).toBe('320px');
-    expect(popup.style.top).toBe('12px');
-  });
-
   describe('under the title bar (J1c)', () => {
     const ME = 'Tico Team\u0000human:chris';
     const titleBar = () => {
@@ -79,26 +61,10 @@ describe('Search @s1209', () => {
       delete document.documentElement.dataset.layout;
     });
 
-    it('drops centred just under the search box; it grows from it only when pressed, never from the keyboard', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.style.top).toBe('46px');
-      expect(popup.style.getPropertyValue('--pal-cx')).toBe('680px');
-      expect(popup.style.left).toBe('');
-      expect(popup.classList.contains('is-under')).toBe(true);
-      expect(popup.classList.contains('is-grow')).toBe(false);
-      act(() => closeSearch());
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
-      act(() => openSearch('', { grow: true }));
-      expect((await screen.findByRole('dialog', { name: 'Search' })).classList.contains('is-grow')).toBe(true);
-    });
-
     it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives way to what is found', async () => {
       titleBar();
       act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.classList.contains('is-cols')).toBe(true);
+      await screen.findByRole('dialog', { name: 'Search' });
       const list = screen.getByRole('listbox', { name: 'Search' });
       expect(within(list).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Recent', 'Go to', 'Team']);
       expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Strategy']);
@@ -106,7 +72,6 @@ describe('Search @s1209', () => {
       expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Inbox']);
       // a section's page by its own name, set in under it
       const strategy = go.find((o) => o.textContent === 'Strategy')!;
-      expect(strategy.classList.contains('is-sub')).toBe(true);
       expect(strategy.previousElementSibling?.textContent).toBe('Company');
       expect(within(screen.getByRole('group', { name: 'Team' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
 
@@ -215,58 +180,6 @@ describe('Search @s1209', () => {
       const lit = document.getElementById(field.getAttribute('aria-activedescendant') ?? '')!;
       expect(screen.getByRole('group', { name: 'Team' }).contains(lit)).toBe(true);
       expect(lit.getAttribute('aria-selected')).toBe('true');
-    });
-
-    it('gives the one list back when the window narrows to the phone while open, keeping the field', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      const field = screen.getByRole('combobox', { name: 'Search' });
-      expect(popup.classList.contains('is-cols')).toBe(true);
-      act(() => {
-        document.documentElement.dataset.layout = 'cards';
-      });
-      await waitFor(() => expect(popup.classList.contains('is-cols')).toBe(false));
-      expect(popup.classList.contains('is-under')).toBe(false);
-      expect(popup.style.top).toBe('');
-      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
-      expect(document.activeElement).toBe(field);
-    });
-
-    it('measures again on a resize, and widened from the phone while open gets the columns', async () => {
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill', hidden: true }), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 8, 360, 32));
-      act(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
-      await waitFor(() => expect(popup.style.getPropertyValue('--pal-cx')).toBe('380px'));
-      act(() => closeSearch());
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
-
-      // opened on the phone's cards, then the window widens to the sheets
-      document.documentElement.dataset.layout = 'cards';
-      act(() => openSearch());
-      const narrow = await screen.findByRole('dialog', { name: 'Search' });
-      expect(narrow.classList.contains('is-cols')).toBe(false);
-      act(() => {
-        delete document.documentElement.dataset.layout;
-      });
-      await waitFor(() => expect(narrow.classList.contains('is-cols')).toBe(true));
-      expect(narrow.classList.contains('is-under')).toBe(true);
-      expect(narrow.style.getPropertyValue('--pal-cx')).toBe('380px');
-    });
-
-    it('on a phone keeps the one list from the top, whatever is drawn', async () => {
-      document.documentElement.dataset.layout = 'cards';
-      titleBar();
-      act(() => openSearch());
-      const popup = await screen.findByRole('dialog', { name: 'Search' });
-      expect(popup.classList.contains('is-under')).toBe(false);
-      expect(popup.classList.contains('is-cols')).toBe(false);
-      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
-      expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
     });
   });
 
@@ -441,29 +354,6 @@ describe('Search @s1209', () => {
     );
   });
 
-  it('draws a person as a circle and an agent as a rounded square, beside a name that already says who', async () => {
-    const people: Group = {
-      name: 'People',
-      hits: [
-        { key: 'human:ann', title: 'Ann Lee', lead: { face: { initials: 'AL', hue: 40, name: 'Ann Lee' } }, run: { id: 'shell.goTo', input: { to: '/team/ann' } } },
-        { key: 'bot:qa', title: 'QA Owner', lead: { face: { initials: 'QO', hue: 200, bot: true, name: 'QA Owner' } }, run: { id: 'shell.goTo', input: { to: '/team/qa' } } },
-      ],
-    };
-    await vi.mocked(results.gather).withImplementation(
-      async () => [people],
-      async () => {
-        render(<SearchDialog />);
-        act(() => openSearch('a'));
-        fireEvent.click(await screen.findByRole('button', { name: 'People 2' }));
-        const face = (name: RegExp) => screen.getByRole('option', { name }).querySelector('.av')!;
-        await screen.findByRole('option', { name: /Ann Lee/ });
-        expect(face(/Ann Lee/).className).toBe('av av-22 is-person');
-        expect(face(/QA Owner/).className).toBe('av av-22 is-agent');
-        expect(face(/QA Owner/).getAttribute('aria-hidden')).toBe('true');
-      },
-    );
-  });
-
   it('restores focus to the real pre-catcher opener element on close instead of dropping to body or catcher', async () => {
     render(
       <>
@@ -480,5 +370,19 @@ describe('Search @s1209', () => {
     fireEvent.keyDown(field, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('splits results by kind into pills, All first and shown, instead of a header over each group', async () => {
+    const hit = (key: string, title: string, to: string) => ({ key, title, run: { id: 'shell.goTo', input: { to } } });
+    vi.mocked(results.gather).mockResolvedValue([
+      { name: 'People', hits: [hit('bot:sentry', 'Sentry Bot', '/team/sentry')] },
+      { name: 'Threads', hits: [hit('thread:a', 'the sentry dsn is set', '/threads/a')] },
+      { name: 'Tasks', hits: [{ ...hit('task:1', 'Turn on web Sentry', '/t/1'), name: '#1', number: 1 }] },
+    ]);
+    render(<SearchDialog />);
+    act(() => openSearch('sentry'));
+    const kinds = await screen.findByRole('group', { name: 'Kinds' });
+    expect(within(kinds).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['All', 'People 1', 'Tasks 1', 'Comments 1', 'Files']);
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
   });
 });

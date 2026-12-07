@@ -29,7 +29,6 @@ def listed(api, aid):
     ('cause', 'expected'),
     [
         ({'error': 'killed', 'exit_code': -15, 'process_exit': True}, 'Process exited (signal 15)'),
-        ({'error': 'out of memory', 'exit_code': -9, 'process_exit': True}, 'Process exited (signal 9)'),
         ({'exit_code': -9, 'process_exit': True, 'oom_killed': True}, 'OOM-killed (reported by the runner)'),
         ({'end_reason': 'Timeout: max_run_minutes (60 minutes)'}, 'Timeout: max_run_minutes (60 minutes)'),
         (

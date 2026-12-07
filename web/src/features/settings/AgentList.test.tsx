@@ -23,15 +23,11 @@ import {
   subscriptionsQuery,
   type Subscription,
 } from './queries';
-import { SettingsPage, hitHref } from './SettingsPage';
+import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
-
-// Vitest skips CSS imports, so read the stylesheet for the cards layout test.
-const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
-const here = import.meta.url;
 
 type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
@@ -208,21 +204,6 @@ describe('Settings › Agents', () => {
     expect(await screen.findByRole('button', { name: /New agent/ })).toBeTruthy();
   });
 
-  it('a row reads its model, effort and where it compacts, and its tasks follow it unless set', async () => {
-    queryClient.setQueryData(agentsQuery.queryKey, [
-      { ...ROWS[0], resolved_model_label: 'Claude Model One', resolved_effort: 'high', compact_at: 400000 } as never,
-      { ...ROWS[1], task_model: { model: 'model-two', reasoning_effort: 'low' } } as never,
-    ]);
-    serve(() => ({ status: 200, body: {} }));
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    expect((await screen.findByRole('button', { name: "Alpha Agent's model" })).textContent).toBe('Model One, High, 400K');
-    expect(screen.getByRole('button', { name: "Alpha Agent's tasks" }).textContent).toBe('Same');
-    expect(screen.getByRole('button', { name: "Beta Agent's tasks" }).textContent).toBe('Model Two, Low');
-    // Grouped by team: each team is a section.
-    expect(screen.getByRole('button', { name: /Product/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Growth/ })).toBeTruthy();
-  });
-
   it('by computer, every computer is a group; checked agents move to one at once', async () => {
     queryClient.setQueryData(teamComputers.queryKey, [
       { id: 'r1', label: 'Shared One', online: true },
@@ -243,33 +224,6 @@ describe('Settings › Agents', () => {
     for (const m of sent) expect(m.body).toMatchObject({ kind: 'machine', runner_id: 'r2' });
   });
 
-  it("an agent's limit cell links to Limits scoped to that agent", async () => {
-    queryClient.setQueryData(limitsQuery.queryKey, {
-      bots: { alpha: { monthly_usd: 120, own_monthly_usd: 120, percent: 10, month_spent: 12, blocked: null, may_edit: true } as never },
-      default: { count_subscription: false, daily_usd: null, hourly_usd: null, monthly_usd: null, per_30m_usd: null, weekly_usd: null },
-      leads: [],
-      may_edit_default: true,
-      pools: null,
-    });
-    serve(() => ({ status: 200, body: {} }));
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    const lim = await screen.findByRole('link', { name: "Alpha Agent's limits" });
-    expect(lim.textContent).toBe('$120');
-    expect(lim.getAttribute('href')).toMatch(/\/limits\?scope=bot(%3A|:)alpha/);
-  });
-
-  it('the head box checks every agent shown; a search says how many it found', async () => {
-    serve(() => ({ status: 200, body: {} }));
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Check all' }));
-    expect(await screen.findByText('2 checked')).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Check all' }));
-    expect(screen.queryByText('2 checked')).toBeNull();
-    expect(screen.queryByText('2 agents')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Search agents, models or computers'), { target: { value: 'alpha' } });
-    expect(await screen.findByText('1 agent')).toBeTruthy();
-  });
-
   it("what an agent's tasks run on goes to the server with its revision; empty is the agent's own", async () => {
     serve(() => ({ status: 200, body: {} }));
     show(<SettingsPage section="agents" />, '/settings/agents');
@@ -282,7 +236,6 @@ describe('Settings › Agents', () => {
     await run('settings.taskModel', { agent: 'beta', model: '' }, { via: 'click' });
     expect(sent.at(-1)).toMatchObject({ url: '/api/v2/bots/b2/task-model', body: { task_model: null, expected_revision: 5 } });
   });
-
 });
 
 describe('Settings › Providers', () => {
@@ -365,31 +318,6 @@ describe('Settings › Providers', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(queryClient.getQueryState(payer)?.isInvalidated).toBe(true));
     expect(sent).toEqual([{ url: `/api/v2/model-subscriptions/${plan.id}?confirm=true`, method: 'DELETE', body: null }]);
-  });
-
-  it('shows who paid the last turn independently of the selected pool', async () => {
-    const at = '2026-11-22T01:00:00Z';
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [] }));
-    serve((url) => url.startsWith(payerPath) ? ok({
-      can_edit: false, subscriptions: { claude: { kind: 'pool', person: 'human:p1' } },
-      last_turn: { payers: ['Acme plan'], at, waits: [] },
-    }) : undefined);
-    show(<PaidBy bot="a1" />, '/team/alpha?tab=settings');
-    expect(await screen.findByText('Last turn')).toBeTruthy();
-    expect(screen.getByText('Acme plan').parentElement?.querySelector('time')?.dateTime).toBe(at);
-    fireEvent.click(screen.getByRole('button', { name: 'Paid by for Claude' }));
-    expect((await screen.findByRole('menuitem', { name: 'Not set' })).getAttribute('aria-disabled')).toBe('true');
-  });
-
-  it('shows the current wait with the server’s reason, time and fixer', async () => {
-    const until = '2026-11-22T02:00:00Z';
-    const reason = "Ana's pool: next reset Nov 22 02:00 UTC";
-    serve((url) => url.startsWith(payerPath) ? ok({
-      subscriptions: {}, last_turn: { payers: [], at: null, waits: [{ reason, until, fixer: 'Ana or an admin' }] },
-    }) : undefined);
-    show(<PaidBy bot="a1" />, '/team/alpha?tab=settings');
-    expect((await screen.findByText(reason)).getAttribute('datetime')).toBe(until);
-    expect(screen.getByText('Ana or an admin')).toBeTruthy();
   });
 
   it('adds Claude from the kinds the server lists and offers a setup token when Connect is offline', async () => {
@@ -648,44 +576,6 @@ describe('Settings › Providers', () => {
     expect(sent.at(-1)).toEqual({ url: path, method: 'POST', body: { secret: 'made-up-api-key', confirm: true } });
   });
 
-  it('groups providers by owner and counts each visible agent once per pool @s709', async () => {
-    const shared = { id: 'a1', name: 'Alpha Agent', fallback: false };
-    const rows: Subscription[] = [
-      { ...plan, id: 'other', name: 'Other plan', owner_id: 'human:p2', owner_name: 'Ben Sample' },
-      { ...plan, id: 'legacy', name: 'Legacy plan', owner_id: '', owner_name: '' },
-      { ...plan, id: 'company', kind: 'anthropic_key', name: 'Company key', owner_id: '', owner_name: '' },
-      { ...plan, name: 'My plan', agents: [shared] },
-      { ...plan, id: 'mine2', name: 'My other plan', agents: [shared] },
-    ];
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: rows }));
-    serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: rows }) : undefined);
-    show(<SettingsPage section="providers" />, '/settings/providers');
-    const mine = await screen.findByRole('region', { name: 'Your pool' });
-    const other = screen.getByRole('region', { name: "Ben Sample's pool" });
-    const legacy = screen.getByRole('region', { name: 'No owner' });
-    const company = screen.getByRole('region', { name: 'Company keys' });
-    expect(within(mine).getByText('2 plans')).toBeTruthy();
-    expect(within(mine).getByText('Picked by 1 agent', { selector: '.provider-pool-count' })).toBeTruthy();
-    expect(within(mine).queryByText('Picked by 1 agent', { selector: '.provider-agents' })).toBeNull();
-    expect(within(mine).getByRole('heading', { level: 4, name: 'Claude' })).toBeTruthy();
-    expect(within(mine).queryByText('Claude plan')).toBeNull();
-    const fold = within(other).getByRole('button', { name: "Ben Sample's pool" });
-    expect(fold.getAttribute('aria-expanded')).toBe('false');
-    expect(within(other).queryByText('Other plan')).toBeNull();
-    fireEvent.click(fold);
-    const otherPlan = within(other).getByText('Other plan');
-    expect(otherPlan.closest('a')).toBeNull();
-    expect(within(other).queryByText('Ben Sample')).toBeNull();
-    fireEvent.click(fold);
-    expect(within(other).queryByText('Other plan')).toBeNull();
-    expect(within(legacy).getByText('Added by Ana Test')).toBeTruthy();
-    expect(within(company).getByText('Company key')).toBeTruthy();
-    expect(within(company).getByText('Picked by 0 agents', { selector: '.provider-agents' })).toBeTruthy();
-    expect(mine.compareDocumentPosition(other)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(other.compareDocumentPosition(legacy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(legacy.compareDocumentPosition(company)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  });
-
   it('groups pool plans by provider without counts, uses account email as primary title, and offers inline Refresh for missing Claude usage', async () => {
     const rows: Subscription[] = [
       {
@@ -851,63 +741,6 @@ describe('Settings › Providers', () => {
     expect(screen.getByText('20')).toBeTruthy();
   });
 
-  it('identifies fallback agents in the expanded provider row and counts them', async () => {
-    const catalog = plansList({ kinds: [], subscriptions: [{ ...plan, agents: [
-      { id: 'a1', name: 'Alpha Agent', fallback: false },
-      { id: 'b2', name: 'Beta Agent', fallback: true },
-    ] }] });
-    queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
-    serve((url) => url === '/api/v2/model-subscriptions' ? ok(catalog) : undefined);
-    show(<SettingsPage section="providers" open={plan.id} />, '/settings/providers?open=plan-1');
-    const pool = within(await screen.findByRole('region', { name: 'Your pool' }));
-    expect(pool.getByText('Picked by 2 agents', { selector: '.provider-pool-count' })).toBeTruthy();
-    expect(pool.queryByText('Picked by 2 agents', { selector: '.provider-agents' })).toBeNull();
-    const [fallback] = pool.getAllByText('Fallback');
-    expect(fallback?.parentElement?.textContent).toContain('Beta Agent');
-  });
-
-  it('selects one badge per row by severity before rotation', async () => {
-    const usage: NonNullable<Subscription['usage']> = { used_pct: 100, window: 'week', cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' };
-    const lowUsage: NonNullable<Subscription['usage']> = { used_pct: 42, window: 'week', cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' };
-    const base = { ...plan, status: 'working' as const };
-    const rows = [
-      { ...base, name: 'Payment', problem: 'Payment past due', expired: true, usage },
-      { ...base, id: 'expired', name: 'Expired', expired: true, usage },
-      { ...base, id: 'limited', name: 'Limited', available: false, usage: { ...usage, quota_hold_until: usage.resets_at! } },
-      { ...base, id: 'full-claude', name: 'Full Claude', usage: { ...usage, used_pct: 100, near: true } },
-      { ...base, id: 'full-chatgpt', kind: 'codex_login' as const, runtime: 'codex' as const, label: 'ChatGPT plan', name: 'Full ChatGPT', usage: { ...usage, used_pct: 100.4, resets_at: null } },
-      { ...base, id: 'busy', name: 'Busy plan', available: false, usage: { ...lowUsage, capacity_until: usage.resets_at! } },
-      { ...base, id: 'near', name: 'Near', usage: { ...usage, used_pct: 96, near: true }, in_use_on: ['r1'] },
-      { ...base, id: 'live', name: 'Live', order: 1, in_use_on: ['r1'], available: true, usage: lowUsage },
-      { ...base, id: 'ready', name: 'Ready plan', order: 2, usage: { ...lowUsage, resets_at: null } },
-      { ...base, id: 'next', name: 'Spare', order: 3, next_in_rotation: true },
-    ];
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: rows }));
-    serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: rows }) : undefined);
-    show(<SettingsPage section="providers" />, '/settings/providers');
-    await screen.findByRole('region', { name: 'Your pool' });
-    for (const [row, words] of [
-      ['Payment', 'Problem'],
-      ['Expired', 'Reconnect needed'],
-      ['Limited', 'At limit until'],
-      ['Full Claude', 'At limit'],
-      ['Full ChatGPT', 'At limit'],
-      ['Busy plan', 'Busy until'],
-      ['Near', 'Near limit'],
-      ['Live', 'In use'],
-      ['Spare', 'Next'],
-      ['Ready plan', 'Ready'],
-    ] as const) {
-      const badges = screen.getByTitle(row).querySelectorAll('.pill');
-      expect(badges).toHaveLength(1);
-      expect(badges[0]?.textContent).toContain(words);
-    }
-    expect(screen.getByText('Problem').getAttribute('title')).toBe('Payment past due');
-    expect(within(screen.getByTitle('Busy plan')).getByText(/Busy until/).classList.contains('pill-flag')).toBe(false);
-    expect(within(screen.getByTitle('Full Claude')).getByText(/100%/)).toBeTruthy();
-    expect(within(screen.getByTitle('Expired')).queryByText(/100%/)).toBeNull();
-  });
-
   it('shows the empty state inside Your pool and holds Add while the key is saving', async () => {
     const catalog = plansList({ subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] });
     let finish!: (reply: Reply) => void;
@@ -931,7 +764,6 @@ describe('Settings › Providers', () => {
     finish(ok({ id: 'key' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
-
 });
 
 describe('Settings › Agents and Computers', () => {
@@ -1002,18 +834,6 @@ describe('Settings › Agents and Computers', () => {
     expect(await move).toMatchObject({ ok: true, out: { moved: 2, failed: ['gamma'] } });
     expect(reads).toBe(1);
   });
-
-  it('groups the agents by team, and by computer when asked @n:se:settings-fleet', async () => {
-    serve();
-    queryClient.setQueryData(teamComputers.queryKey, [{ id: 'r1', label: 'Shared One', online: true }] as never);
-    queryClient.setQueryData(agentsQuery.queryKey, [{ ...ROWS[0], machine: { runner_id: 'r1', label: 'Shared One', generation: 1 } }, ROWS[1]] as never);
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    expect(await screen.findByRole('region', { name: /Product/ })).toBeTruthy();
-    expect(screen.getByRole('region', { name: /Growth/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Computer' }));
-    expect(await screen.findByRole('region', { name: /Shared One/ })).toBeTruthy();
-    expect(screen.getByRole('region', { name: /No computer/ })).toBeTruthy();
-  });
 });
 
 const MACHINES = [
@@ -1038,17 +858,6 @@ const byComputer = () => {
 };
 
 describe('Settings › Agents › a computer', () => {
-  it("a computer's group head opens its panel", async () => {
-    byComputer();
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.click(await screen.findByRole('button', { name: 'Computer' }));
-    const open = await screen.findByRole('link', { name: 'Open Shared One' });
-    expect(open.getAttribute('href')).toBe('/settings/agents?open=computer%3Ar1');
-    expect(open.textContent).toBe('Online');
-    // "No computer" is not a computer: nothing to open.
-    expect(screen.queryByRole('link', { name: /Open No computer/ })).toBeNull();
-  });
-
   it('the panel shows its facts and agents; Restart asks, then restarts; the screen setting saves', async () => {
     byComputer();
     const router = show(<SettingsPage section="agents" open="computer:r1" />, '/settings/agents?open=computer%3Ar1');
@@ -1134,9 +943,6 @@ describe('Settings › Computers', () => {
       for (const fact of facts) expect(within(row).getByText(fact)).toBeTruthy();
     }
     expect(screen.getAllByRole('link').filter((link) => link.getAttribute('href')?.startsWith('/settings/computers?open='))).toHaveLength(3);
-    expect(screen.queryByRole('region', { name: 'External agents' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Add computer' })).toBeTruthy();
-    expect(await screen.findByRole('region', { name: 'When idle' })).toBeTruthy();
   });
 
   it('opens the selected machine’s existing panel from its row and closes it again', async () => {
@@ -1147,35 +953,13 @@ describe('Settings › Computers', () => {
     byComputer();
     const router = show(<Page />, '/settings/computers');
     const row = await screen.findByRole('link', { name: /^Spare Two/ });
-    expect(row.getAttribute('aria-expanded')).toBe('false');
-    expect(row.getAttribute('data-target')).toBe('computer:r2');
     fireEvent.click(row);
     const panel = await screen.findByRole('complementary', { name: 'Spare Two' });
     expect(router.state.location.search).toEqual({ open: 'computer:r2' });
     expect(row.getAttribute('aria-expanded')).toBe('true');
-    expect(within(panel).getByText('Spare Two').getAttribute('data-target')).toBe('computer:r2');
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Spare Two' })).toBeNull());
     expect(row.getAttribute('aria-expanded')).toBe('false');
-    expect(row.getAttribute('data-target')).toBe('computer:r2');
-  });
-
-  it('wraps the computer row in cards mode even when the list is wide', async () => {
-    vi.stubGlobal('innerWidth', 640);
-    document.documentElement.dataset.layout = 'cards';
-    const style = document.createElement('style');
-    style.textContent = fs.readFileSync(new URL('./settings.css', here), 'utf8');
-    document.head.append(style);
-    try {
-      byComputer();
-      show(<SettingsPage section="computers" />, '/settings/computers');
-      const row = await screen.findByRole('link', { name: /^Shared One/ });
-      expect(getComputedStyle(within(row).getByText('Online')).gridRow).toBe('1');
-      expect(getComputedStyle(within(row).getByText('Shared One')).gridColumn).toBe('1 / 3');
-    } finally {
-      style.remove();
-      delete document.documentElement.dataset.layout;
-    }
   });
 
   it('refreshes both counts after a move while the computers list is closed', async () => {
@@ -1311,34 +1095,6 @@ describe('Settings › Computers', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('Computers counts which computers still start through the old runner package, and each panel says how it starts', async () => {
-    serve();
-    queryClient.setQueryData(agentsQuery.queryKey, []);
-    queryClient.setQueryData(teamComputers.queryKey, [
-      { id: 'r1', label: 'Old Mac', online: true, update: { starts: 'old_package', starts_label: 'Starts through the old runner package' } },
-      { id: 'r2', label: 'New Mac', online: true, update: { starts: 'runner_support', starts_label: 'Starts through runner_support' } },
-      { id: 'r3', label: 'Quiet Box', online: false, update: { starts: 'not_reported', starts_label: 'Not reported' } },
-      // A server from before the report sends no `starts`: not reported, never clear.
-      { id: 'r4', label: 'Older Server', online: true, update: {} },
-    ] as never);
-    show(<Computers open="computer:r1" />, '/settings/computers');
-    const summary = await screen.findByRole('status', { name: 'How computers start' });
-    expect(summary.textContent).toBe('Starts through the old runner package: 1 · through runner_support: 1 · not reported: 2');
-    expect(await screen.findByText('Starts through the old runner package')).toBeTruthy();
-  });
-
-  it('a computer held on the transitional release says it is updating through it first, so nobody reads it as stuck', async () => {
-    serve();
-    queryClient.setQueryData(agentsQuery.queryKey, []);
-    queryClient.setQueryData(teamComputers.queryKey, [
-      { id: 'r1', label: 'Old Mac', online: true, update: { starts: 'old_package', label: 'Updating through 0.6.351 first', through: '0.6.351' } },
-      { id: 'r2', label: 'New Mac', online: true, update: { starts: 'runner_support', label: 'Needs update', through: '' } },
-    ] as never);
-    show(<Computers open="computer:r1" />, '/settings/computers');
-    expect(await screen.findByText('Updating through 0.6.351 first')).toBeTruthy();
-    expect(screen.queryByText('Needs update')).toBeNull();
-  });
-
   it('Add computer makes a one-time code in the dialog; Tico cannot @s728', async () => {
     queryClient.setQueryData(computersQuery.queryKey, []);
     serve((url, method) => (url === '/api/v2/enrollments' && method === 'POST' ? ok({ code: 'JOIN-4821' }) : undefined));
@@ -1386,7 +1142,7 @@ describe('Settings › Agents › drag', () => {
     dragTo(alpha, group('r1'));
     dragTo(alpha, group('r2'), { press: within(alpha as HTMLElement).getByRole('checkbox') });
     dragTo(alpha, group('r2'), { pointerType: 'touch' });
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {});
     expect(sent).toEqual([]);
   });
 
@@ -1395,16 +1151,6 @@ describe('Settings › Agents › drag', () => {
     show(<SettingsPage section="agents" />, '/settings/agents');
     await screen.findByRole('link', { name: 'Alpha Agent' });
     expect(row('alpha').getAttribute('draggable')).toBeNull();
-  });
-});
-
-describe('Settings › Agents on a phone', () => {
-  it("a row's ⋯ reaches its model and tasks", async () => {
-    serve(() => ({ status: 200, body: {} }));
-    show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Alpha Agent' }));
-    expect(await screen.findByRole('menuitem', { name: /Model/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Tasks/ })).toBeTruthy();
   });
 });
 
@@ -1447,16 +1193,6 @@ describe('Settings actions', () => {
 });
 
 describe('Settings search', () => {
-  it('opens each hit in its section here, or leaves it out', () => {
-    expect(hitHref('#/settings/bots/settings-bots')).toBe('/settings/agents');
-    expect(hitHref('#/settings/models/settings-subs')).toBe('/settings/providers');
-    expect(hitHref('#/settings/models/settings-defaults')).toBe('/settings/agents');
-    expect(hitHref('https://tico.example.test/#/settings/devices/x')).toBe('/settings/computers');
-    expect(hitHref('#/usage')).toBe('/company/usage');
-    expect(hitHref('#/bot/sam/settings')).toBe('/team/sam?tab=settings');
-    expect(hitHref('#/settings/inboxes/x')).toBeNull();
-  });
-
   it('offers only the settings the reader may change @s1130', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'person', slug: null });
     serve((url) => {

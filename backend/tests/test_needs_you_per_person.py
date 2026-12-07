@@ -198,7 +198,7 @@ def test_a_pipeline_owner_reads_their_pipeline_and_the_private_tasks_they_read_a
     """Someone whose ladder reaches one pipeline reads only its tasks and the private tasks they ask for or read: a
     private task in a pipeline they do not own, that nobody before them may read, falls to them through the group on
     its reader list, while one whose list names someone else stays out of their list, and so does every task of a
-    pipeline they do not own."""
+    pipeline they do not manage."""
     from backend import access as Access
     from backend.views import roster
 
@@ -210,7 +210,7 @@ def test_a_pipeline_owner_reads_their_pipeline_and_the_private_tasks_they_read_a
         X.bot(c, slug)
     X.pipeline(c, "eng", "Engineering", BUILD)
     X.pipeline(c, "ops", "Operations", ({"name": "Sort", "requirements": [{"kind": "owner_done"}]},))
-    c.execute("UPDATE pipelines SET owner_id='human:cy' WHERE id='eng'")
+    c.execute("UPDATE pipelines SET manager_id='human:cy' WHERE id='eng'")
     X.new_task(c, ANA, "Fix the footer", "eng", assignee="bot:builder")
     other = X.new_task(c, ANA, "Fix the header", "ops", assignee="bot:builder")
     secrets = {}

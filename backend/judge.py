@@ -727,7 +727,7 @@ def ask(request: Request, body: Ask, deps: Injected):
     try:
         J.validate(body.state, body.questions, body.label)
     except J.JudgeError as exc:
-        raise Problem("invalid", exc.detail, 422)
+        raise Problem("invalid", exc.detail, 422) from exc
     taken = reserve_call(store, who.actor, DECIDE_CALL)
     if isinstance(taken, limits.Limited):
         raise Problem("budget", f"{who.actor} is at the Decide limit: {taken.words()}", 429)
@@ -756,17 +756,19 @@ def ask(request: Request, body: Ask, deps: Injected):
                 },
             )
         if code == "spend_cap":
-            raise Problem("spend_cap", FAILED[code], 429)
+            raise Problem("spend_cap", FAILED[code], 429) from exc
         if code == "invalid" and not exc.status:
             # The app's own contract check, before any provider was asked: the caller's request is wrong. A
             # provider's own 422 carries its status and is the provider's failure, below.
-            raise Problem("judge_invalid", FAILED[code], 422)
+            raise Problem("judge_invalid", FAILED[code], 422) from exc
         if code in ("unavailable", "unconfigured"):
-            raise Problem("judge_" + code, FAILED[code], 503)
+            raise Problem("judge_" + code, FAILED[code], 503) from exc
         # Any other failure is the providers' (a refused key, an error, an unreadable answer) and none after it
         # answered: Decide is off for this call, as when every provider is down, and the caller carries on. The
         # audit row above keeps the real code for an admin.
-        raise Problem("judge_unavailable", f"{FAILED[code]}. Decide is off for this call; carry on without it.", 503)
+        raise Problem(
+            "judge_unavailable", f"{FAILED[code]}. Decide is off for this call; carry on without it.", 503
+        ) from exc
     with store.transaction() as c:
         call = H.event(
             c,

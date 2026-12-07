@@ -224,7 +224,6 @@ interface MonitorListProps {
   saved: readonly WatchDraft[];
   edits: WatchEdits;
   loading?: boolean;
-  inherited?: readonly { rule: WatchDraft; source: string; onJump?: () => void }[];
   editable: boolean;
   ownerName?: string;
   ownerIsAgent?: boolean;
@@ -237,7 +236,6 @@ export function MonitorList({
   saved,
   edits,
   loading = false,
-  inherited = [],
   editable,
   ownerName,
   ownerIsAgent,
@@ -290,7 +288,7 @@ export function MonitorList({
     if (editingKey === target.k) setEditingKey(null);
   };
 
-  const hasAny = inherited.length > 0 || rules.length > 0;
+  const hasAny = rules.length > 0;
 
   // One line a rule ("After 2 h quiet → Wake owner"); its tag filter and question are in its edit view only.
   return (
@@ -312,36 +310,6 @@ export function MonitorList({
           </p>
         )}
         {!loading && !hasAny && <p className="sf-none">None</p>}
-        {inherited.map(({ rule, source, onJump }) => (
-          <div key={`inh:${rule.k}`} className="sp-mc" title={ruleHint(rule)}>
-            <div className="sp-mc-main">
-              <div className="sp-mc-top">
-                <span>{whenLabel(rule)}</span>
-                <span className="sp-mc-arr" aria-hidden="true">
-                  →
-                </span>
-                <span>{doLabel(rule.do, labelOpts)}</span>
-                {onJump ? (
-                  <button
-                    type="button"
-                    className="sp-mc-src"
-                    title={`Set on ${source}: edit or remove it there`}
-                    onClick={onJump}
-                  >
-                    {source}
-                  </button>
-                ) : (
-                  <span className="sp-mc-src">{source}</span>
-                )}
-              </div>
-            </div>
-            {onJump && (
-              <span className="sp-mc-tools">
-                <IconButton icon="edit" label={`Edit in ${source}`} size="sm" quiet onClick={onJump} />
-              </span>
-            )}
-          </div>
-        ))}
         {rules.map((rule) => {
           const tag = tagOf(rule.cond);
           const rowEditable = canMutate && rule.canEdit;

@@ -38,16 +38,38 @@ def sweep(api, agent_ops, role, entries, objects=None):
     return wrong, unproven, known
 
 
-# The admin sweep (~23 s) is left out: the owner and the member are the two boundaries, and the route-level
-# disagreement check below covers the admin level.
-@pytest.mark.parametrize("role", ["owner", "member"])
-def test_every_setting_does_what_the_catalogue_says_for_agent_ops_acting_for_each_person(api, agent_ops, role):
-    wrong, unproven, known = sweep(api, agent_ops, role, ENTRIES)
+def representatives():
+    """One proven entry for each class and "who may" pair: the route's answer is decided by those two, so one of each
+    shows a class or a who-may rule the catalogue and the routes disagree on."""
+    picked = {}
+    for e in ENTRIES:
+        if e.key not in NOT_PROVEN:
+            picked.setdefault((e.kind, e.who), e)
+    return list(picked.values())
+
+
+def agrees(api, agent_ops, role, entries):
+    wrong, unproven, known = sweep(api, agent_ops, role, entries)
+    keys = {e.key for e in entries}
     assert not wrong, "\n".join(wrong)
-    fixed = [k for k in KNOWN_GAPS if k[1] == role and k not in known]
+    fixed = [k for k in KNOWN_GAPS if k[1] == role and k[0] in keys and k not in known]
     assert not fixed, "Fixed now: take these out of KNOWN_GAPS: " + repr(fixed)
     new = {k: v for k, v in unproven.items() if k not in NOT_PROVEN}
     assert not new, "Not proven (fix the sample, or add the entry to NOT_PROVEN with why): " + repr(new)
     if role == "owner":
-        proven = [k for k in NOT_PROVEN if k not in unproven]
+        proven = [k for k in NOT_PROVEN if k in keys and k not in unproven]
         assert not proven, "Proven now: take these out of NOT_PROVEN: " + repr(proven)
+
+
+# The admin sweep is left out: the owner and the member are the two boundaries, and the route-level disagreement
+# check covers the admin level.
+@pytest.mark.parametrize("role", ["owner", "member"])
+def test_one_setting_of_each_class_and_who_may_does_what_the_catalogue_says(api, agent_ops, role):
+    agrees(api, agent_ops, role, representatives())
+
+
+# Every entry (about 100 s), in release validation: a single entry's own route can still disagree with its class.
+@pytest.mark.slow
+@pytest.mark.parametrize("role", ["owner", "member"])
+def test_every_setting_does_what_the_catalogue_says_for_agent_ops_acting_for_each_person(api, agent_ops, role):
+    agrees(api, agent_ops, role, ENTRIES)

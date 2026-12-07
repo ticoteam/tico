@@ -56,14 +56,11 @@ export interface Pipeline {
   mayChange: boolean;
   /** The preset it was made from ('features', 'engineering'...): the Roadmap reads the Product one. */
   preset?: string | null;
-  /** Who manages it: an actor id. */
+  /** Its Manager, a person or an agent (only the company's owner and Admins choose it): an actor id. */
   manager?: string | null;
-  /** Who owns it, as set on its Edit page (only the company's owner and Admins set it): an actor id. */
-  boardOwner?: string | null;
 }
 
 type PipelineRecord = PipelineSettings & {
-  owner_id?: string | null;
   manager_id?: string | null;
   retired_at?: string | null;
   may_change?: boolean;
@@ -75,13 +72,12 @@ function adaptPipeline(p: PipelineRecord): Pipeline {
     id: p.id,
     name: p.name,
     stages: p.stages.map((s) => ({ id: s.id, name: s.name, side: s.side, owner: holder(s.owner) })),
-    owner: p.owner_id ?? p.manager_id ?? null,
+    owner: p.manager_id ?? null,
     done: p.done ? { id: p.done.id, name: p.done.name } : null,
     closed: p.closed ? { id: p.closed.id, name: p.closed.name } : null,
     mayChange: p.may_change !== false,
     preset: p.preset ?? null,
     manager: p.manager_id ?? null,
-    boardOwner: p.owner_id ?? null,
   };
 }
 
@@ -835,8 +831,8 @@ export const pipelineSettingsQuery = (pipeline: string) =>
   });
 
 /** A stage as the editor holds it: one already saved keeps its id; a new one has none until the save. A field left out
-    keeps what the record has. `owner` is a teammate (`bot:<id>`, `human:<id>`), `assignee` (the task's), `pick` (one of
-    several, set where it was) or null (none: the manager picks). */
+    keeps what the record has. `owner` is a teammate (`bot:<id>`, `human:<id>`), `assignee` (the task's), `pick` (a group,
+    set where it was) or null (Manager assigns). */
 export interface StageDraft {
   id?: string;
   name: string;
@@ -844,6 +840,8 @@ export interface StageDraft {
   /** The stage's goal, stored as `purpose`. */
   purpose?: string;
   owner?: string | null;
+  /** A group's settings (`owner` is `pick`): `bots` are the agents it picks from. Left out, the stage keeps its own. */
+  pick?: Record<string, unknown>;
   /** What it takes to leave the stage, as the record holds them (a decision model check is `kind: 'check'`); left out,
       the record's stay. */
   requirements?: readonly Record<string, unknown>[];
@@ -858,9 +856,8 @@ export interface StageDraft {
 export interface PipelineFacts {
   name?: string;
   goal?: string;
+  /** Its Manager, a person or an agent: only the company's owner and Admins may change it. */
   manager_id?: string | null;
-  /** Who owns it: only the company's owner and Admins may change it. */
-  owner_id?: string | null;
   /** One or two letters its tasks are numbered with (E-12); null for none. */
   prefix?: string | null;
 }
@@ -872,7 +869,7 @@ function stageOut(d: StageDraft, was: Record<string, unknown> | undefined): Reco
   const base = was ?? { purpose: '', owner: null, requirements: [] };
   const out: Record<string, unknown> = { ...base, ...defined(d) };
   if (!d.id) delete out.id;
-  // One of several keeps its list; any other owner has none (a side stage never picks). The next-pick line is the server's.
+  // A group keeps its list; any other owner has none (a side stage never picks). The next-pick line is the server's.
   if (out.owner !== 'pick') delete out.pick;
   delete out.pick_next;
   return out;
@@ -896,7 +893,7 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
   const rec = await queryClient.ensureQueryData(pipelineSettingsQuery(pipeline));
   const held = new Map(rec.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));
   const next = stages.map((d) => stageOut(d, d.id ? held.get(d.id) : undefined));
-  const { bot_families: _families, may_change: _may, may_choose_owner: _choose, ...kept } = rec;
+  const { bot_families: _families, may_change: _may, may_choose_manager: _choose, ...kept } = rec;
   const shown = (list: Pipeline[] | undefined) =>
     list?.map((p) =>
       p.id === pipeline
@@ -904,7 +901,6 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
             ...p,
             ...(facts.name ? { name: facts.name } : {}),
             ...(facts.manager_id !== undefined ? { manager: facts.manager_id } : {}),
-            ...(facts.owner_id !== undefined ? { boardOwner: facts.owner_id } : {}),
             stages: stages.map((d, i) => ({
               id: d.id ?? `tmp:${i}`,
               name: d.name,
@@ -965,7 +961,7 @@ export async function renameStage(pipeline: string, stage: string, from: string,
     peChanged). */
 export function pipelineChanged(a: PipelineSettingsRecord, b: PipelineSettingsRecord): string[] {
   const out: string[] = [];
-  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner']];
+  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['prefix', 'Prefix'], ['private', 'Private']];
   for (const [key, label] of facts) if (JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null)) out.push(label);
   const own = ({ pick_next: _next, ...s }: Record<string, unknown>) => JSON.stringify(s);
   const before = new Map(a.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));

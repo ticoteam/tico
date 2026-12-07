@@ -1894,3 +1894,41 @@ def test_owner_managers_provision_reports_worktrees_without_granting_repo_access
     # Removing the owner's repository grant still refuses its manager.
     put(api, 'bots/cmo/repositories', {'mode': 'all', 'all_access': 'read'})
     assert post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'manager-test').status_code == 403
+
+
+def old_runner_heartbeat(api, link, state):
+    """A pre-checkout-state runner (0.2.35), whose heartbeats the server still reconciles, reports `link` in `state`."""
+    report = [{"link_id": link["link_id"], "state": state, "branch": link["branch"], "repo": "Acme/product"}]
+    body = {"version": "0.2.35", "platform": "darwin", "readiness": {"schema_version": 1, "worktrees": True}}
+    response = post(api, "runners/heartbeat", {**body, "worktrees": report}, "runner-test")
+    assert response.status_code == 200, response.text
+    return response.json()["worktree_actions"]
+
+
+@pytest.mark.parametrize(("saved_state", "report_state"), [("present", "missing"), ("unknown", "present")])
+def test_pre_marker_human_restore_receipt_keeps_no_state_semantics(prepared, saved_state, report_state):
+    """Older servers kept setup_pending on a human's restore before the explicit receipt marker: an old runner's reports
+    still move the link as they always did, with no checkout proof invented, and a day missing wakes its owner once."""
+    api, tid, _ = prepared
+    link = post(api, f"tasks/{tid}/worktrees", {"repo": "Acme/product"}, "owner-test").json()
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    with api.app_state.store.transaction() as c:
+        c.execute(
+            "UPDATE task_links SET state=?,detail=? WHERE id=?",
+            (
+                saved_state,
+                json.dumps({"owner": "bot:cmo", "setup_pending": True, "missing_since": old}),
+                link["link_id"],
+            ),
+        )
+    for _ in range(3):
+        assert old_runner_heartbeat(api, link, report_state) == []
+        with api.app_state.store.read() as c:
+            row = c.execute("SELECT state,detail FROM task_links WHERE id=?", (link["link_id"],)).fetchone()
+            detail = json.loads(row["detail"])
+            assert (row["state"], detail["setup_pending"], detail.get("checkout_state")) == (report_state, True, None)
+            assert not any(detail.get(k) for k in ("expected_head", "checkout_target", "expected_base"))
+    with api.app_state.store.read() as c:
+        wakes = c.execute("SELECT count(*) FROM messages WHERE body LIKE 'Worktree missing for a day:%'").fetchone()[0]
+    assert wakes == (1 if report_state == "missing" else 0)
+    assert report_state != "missing" or detail["missing_since"] == old  # a report missing again keeps its first day

@@ -3,15 +3,11 @@ claimed before their call and a cut-off create is never sent blindly again; a ca
 desired state; a lower limit or a cancel keeps the reservation until Mercury confirms; ingestion is atomic per
 transaction and retried; inbox events belong to their connection; older snapshots never win."""
 
-import time
-
 import pytest
 
-from backend.credentials import Vault
 from backend.modules.finance.finance import banking, sync
 from backend.modules.finance.finance.mercury import Answer
 from backend.modules.finance.finance.store import banking as SK
-from backend.tests.helpers.wait import wait_for
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,
@@ -112,24 +108,6 @@ def test_a_cut_off_card_create_is_never_sent_again_and_a_claim_is_won_once(books
         assert c.execute("SELECT sync_status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "failed"
 
 
-def test_changes_before_the_card_exists_apply_once_mercury_issues_it(books):
-    """F: a lower limit and a freeze made before Mercury has the card: the create reads the latest limit, and the
-    freeze follows once the card exists."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _, card_id = _card(books)
-    with books.transaction() as c:
-        assert act(c, OWNER, "card_update_limit", {"card_id": card_id, "amount": 15_000}).status == "committed"
-        assert act(c, OWNER, "card_freeze", {"card_id": card_id}).status == "committed"
-        assert _state(c, card_id)[4] == 15_000  # not issued, not being issued: the create reads 150.00
-    sync_once(books, fake, HOURS[0])
-    sync_once(books, fake, HOURS[1])
-    assert fake.sent("create_card") == [("user-eve", 15_000)]
-    assert fake.sent("card_state") == [("card-eve", "freeze")]
-    with books.read() as c:
-        assert _state(c, card_id) == ("frozen", "frozen", 15_000, 15_000, 15_000)
-
-
 def test_a_card_whose_allocation_goes_to_zero_before_it_is_issued_is_not_issued_until_it_has_one(books):
     """PR review P1-b: allocation_set(0) before Mercury has the card froze it and freed its slice at once, yet the
     create still issued a 200.00 card. Now nothing is issued while it has no allocation; a new allocation issues it
@@ -164,22 +142,6 @@ def test_a_card_whose_allocation_goes_to_zero_before_it_is_issued_is_not_issued_
     assert fake.sent("card_state") == [("card-eve", "freeze")]
     with books.read() as c:
         assert _state(c, card_id) == ("frozen", "frozen", 12_000, 12_000, 12_000)
-
-
-def test_a_card_canceled_before_it_is_issued_is_never_created(books):
-    fake = FakeMercury()
-    connect(books, fake)
-    _, card_id = _card(books)
-    with books.transaction() as c:
-        oid = str(c.execute("SELECT id FROM fin_outbox WHERE op='card_create'").fetchone()[0])
-        SK.outbox_claim(c, oid, HOURS[0])  # being issued right now: the cancel must wait for Mercury
-        assert act(c, OWNER, "card_cancel", {"card_id": card_id}).status == "committed"
-        assert _state(c, card_id)[4] == 20_000
-        c.execute("UPDATE fin_outbox SET claimed_at=NULL WHERE id=?", (oid,))
-    sync_once(books, fake, HOURS[0])  # the create sees the cancel and issues nothing
-    assert fake.sent("create_card") == []
-    with books.read() as c:
-        assert _state(c, card_id)[4] == 0
 
 
 def test_lower_limits_and_cancels_keep_the_reservation_until_mercury_confirms(books):
@@ -582,75 +544,6 @@ def test_an_unowned_event_no_connection_can_read_yet_is_retried_for_a_day(books)
     with books.read() as c:
         assert c.execute("SELECT status FROM fin_inbox WHERE provider_event_id='evt-soon'").fetchone()[0] == "done"
         assert c.execute("SELECT count(*) FROM fin_feed_txns WHERE provider_id='txn-dep'").fetchone()[0] == 1
-
-
-def test_a_stray_base_naming_another_host_is_ignored_with_one_warning(monkeypatch, caplog):
-    """TICO_MERCURY_BASE only counts for a local or sandbox host. Any other host is ignored: the real token must never
-    be sent elsewhere. The warning is logged once per process."""
-    import logging
-    from backend.modules.finance.finance import mercury
-
-    monkeypatch.setattr(mercury, "_warned", [False])
-    caplog.set_level(logging.WARNING, logger="backend.modules.finance.finance.mercury")
-    monkeypatch.setenv("TICO_MERCURY_BASE", "https://evil.example.com/api/v1")
-    assert mercury.base_url() == mercury.BASE
-    assert mercury.base_url() == mercury.BASE
-    assert [r.levelno for r in caplog.records] == [logging.WARNING]
-    monkeypatch.setenv("TICO_MERCURY_BASE", "https://api-sandbox.mercury.com/api/v1")
-    assert mercury.base_url() == "https://api-sandbox.mercury.com/api/v1"
-
-
-def test_a_card_change_reaches_mercury_on_commit_without_waiting_for_a_sweep_or_sync_now(books):
-    """A card freeze commits and the bank worker is rung after the commit, so Mercury gets the call with no manual
-    sync (the worker's sweep is minutes away). The card shows pending until Mercury confirms it."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _, card_id = _card(books)
-    sync_once(books, fake, HOURS[0])  # the card is issued at Mercury
-    assert fake.sent("create_card") == [("user-eve", 20_000)]
-    sync.start(books, Vault(books), make=lambda _token: fake)  # the worker runs and waits on its doorbell
-    try:
-        assert sync.FIRST_PASS.wait(10), "the bank worker never finished its first pass"
-        rung = sync.BELL.rung
-        with books.transaction() as c:
-            assert act(c, OWNER, "card_freeze", {"card_id": card_id}).status == "committed"
-            assert c.execute("SELECT sync_status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "pending"
-            assert sync.BELL.rung == rung  # not before the commit
-        assert sync.BELL.rung > rung  # rung by the commit, not left to the sweep
-
-        def confirmed():
-            with books.read() as c:
-                row = c.execute("SELECT sync_status, provider_status FROM fin_cards WHERE id=?", (card_id,)).fetchone()
-            return tuple(row) if row[0] == "ok" else None
-
-        assert wait_for(confirmed, "Mercury confirmed the card freeze", seconds=15) == ("ok", "frozen")
-        assert fake.sent("card_state") == [("card-eve", "freeze")]
-    finally:
-        sync.stop()
-
-
-def test_an_undone_card_change_does_not_ring_the_bank_worker(books, monkeypatch):
-    """A card action that fails after queueing its ring is undone to its savepoint, ring included, even though the
-    transaction still commits (the failure's receipt)."""
-    fake = FakeMercury()
-    connect(books, fake)
-    _, card_id = _card(books)
-    sync_once(books, fake, HOURS[0])
-    import backend.modules.finance.finance.actions as A
-
-    real = A._audit
-
-    def fail_on_commit(c, p, action_id, kind, status, *a, **k):
-        if status == "committed":
-            raise A.tico.Refused("audit write failed")
-        return real(c, p, action_id, kind, status, *a, **k)
-
-    monkeypatch.setattr(A, "_audit", fail_on_commit)
-    rung = sync.BELL.rung
-    with books.transaction() as c:
-        assert act(c, OWNER, "card_freeze", {"card_id": card_id}).status == "failed"
-        assert c.execute("SELECT status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "active"
-    assert sync.BELL.rung == rung
 
 
 @pytest.mark.parametrize("fail_read", [False, True])

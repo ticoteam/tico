@@ -181,7 +181,9 @@ def setup_docs(c, auth, who, body):
             linked = add_link(c, who.actor, LinkCreate(url=url))
         except Problem as exc:
             if exc.code == "validation":
-                raise Problem("validation", f"{url} is not a web address: use one that starts with https://", 422)
+                raise Problem(
+                    "validation", f"{url} is not a web address: use one that starts with https://", 422
+                ) from exc
             if exc.code != "already_linked":
                 raise
             linked = exc.extra["linked"]

@@ -2,7 +2,7 @@
 
 A module whose tests share a module, class, package or session fixture (a built demo, a migrated old schema, a copied
 repository) is one unit of work, so one worker builds that fixture once. Under plain `load` its tests spread over the
-workers and each one built it again: test_demo_company's two demo builds ran on up to a dozen workers of a 16-worker run.
+workers and each one built it again: a module's two demo builds ran on up to a dozen workers of a 16-worker run.
 
 The slowest work goes first, by the seconds scripts/test-timings.json records per file, so the long units start while
 every worker still has short tests to take and none of them runs alone at the end. A file with no record counts as
