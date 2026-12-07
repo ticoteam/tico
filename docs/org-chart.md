@@ -97,9 +97,10 @@ Owners and admins can create, rename, nest or delete groups, change their member
 A lead can also move teammates within the groups they lead.
 
 - **Ask Tico.** Tell the Assistant or Agent Ops what you want to change in plain words. For example, “Move Cara to SEO,”
-  “Make SEO part of Marketing,” “Make Cara the lead of SEO,” or “Have the SEO Owner report to the Head of Marketing.”
-  The change uses your permissions. An owner or admin can change a person's manager directly or approve a **Confirm** card
-  when an agent requests the change.
+  “Make SEO part of Marketing,” or “Make Cara the lead of SEO.” For a reporting line, ask Agent Ops, for example
+  “Have the SEO Owner report to the Head of Marketing,” or use `tico org reports-to`. The change uses your permissions.
+  An owner or admin can change a person's manager directly or approve a **Confirm** card when an agent requests the
+  change.
 - **In the API**: `GET /api/v2/groups` lists them with their humans and the bots you may see; `POST /api/v2/groups` adds one
   (`{"name", "parent", "add": {"people": [], "bots": []}}`); `PATCH /api/v2/groups/{id}` renames it, moves it (`"parent": ""` is the top) and
   adds or removes teammates (`"add"`, `"remove"`) and sets or clears its `"lead"`. `DELETE /api/v2/groups/{id}` removes the group.
@@ -174,10 +175,24 @@ named bot under the meeting's **Share** menu when the work belongs elsewhere. Se
 
 ## Adding a human
 
-Select **+** beside **Team** to open **Add teammate**, then choose **Invite a person**. Enter their email and, optionally,
-their name, then select **Send invite**.
-Owners and admins can add humans outside the team's domain, and
-members with **Can add humans** can add coworkers in the domain. See [People](people.md) for sign-in and directory sync.
+Owners and admins can add anyone, including people outside the team's domain. A member with **Can add humans**
+([Permissions](permissions.md), on by default) can add a coworker whose email is in the team's domain. Only owners and
+admins send invites, and only an owner can make someone an admin.
+
+- **Settings → People → Add person** (owners and admins). Enter their email and, optionally, their name. Where this
+  Tico can email invites, the button is **Invite**: it adds the person and emails them an invite. Otherwise it is
+  **Add**: it adds them without email, and you tell them to sign in at your Tico's address with that email through your
+  sign-in provider.
+- **Team → + → Add teammate → Invite a person**, to pick their group and role as well. Enter their email and,
+  optionally, their name, then select **Send invite**. It adds the person first, then sends the invite.
+- **Ask Agent Ops** to add a coworker, for example “Add dana@acme.example to the team.” This is the way for a member
+  with **Can add humans**.
+
+The person stays on the roster when the invite can't go out: a member added them, or this Tico can't email invites.
+Adding them again fails because the email is already on the roster. Instead, an owner or admin selects **Send invite
+again** on the person's row in **Settings → People**, where this Tico can email invites, or tells them to sign in
+with their email. When an admin picks **Admin** under **Role**, the person is added and invited as a member, and
+only the owner can make them an admin. See [People](people.md) for sign-in and directory sync.
 
 ### First-boot seed files
 
