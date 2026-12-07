@@ -99,8 +99,7 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-face{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
 .desk-face>.ico{width:16px;height:16px}
 .desk-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* working: a spinner on the face's corner */
-.desk-mate .desk-face>.desk-ping{position:absolute;right:calc(-1 * var(--s-1));bottom:calc(-1 * var(--s-1))}
+/* a thread's face (tico/ThreadFaces): a spinner on its corner while that teammate works */
 .desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);
   animation:work 800ms linear infinite;animation-play-state:var(--loop,running)}
 @media (hover:hover) and (pointer:fine){

@@ -15,7 +15,7 @@ import './Menu.css';
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes.
    Calendar holds Meetings, so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
    Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
-   No counts, dots or asks there: a face's spinner is its one signal. */
+   No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
 export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
 

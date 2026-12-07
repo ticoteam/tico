@@ -11,7 +11,7 @@ import { useSheet } from '@/shell/Sheet';
 import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SHUT_PREF as SHUT_PREF, TEAM_SORT_PREF as SORT_PREF, viewKey, type TeamSort as Sort } from './model';
 
 /* The company as an org chart, every row drawn and readable: the Team page (`/team`) and the rail's Team section. The
-   one live mark is a spinner on a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
+   one live mark is a thin breathing ring round the face of a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
    modal over the stage). "+" starts a new chat (Message), the phone a call (Call). A team's row has its More (Add
    teammate, Rules, Access), on a right click too. `?team=` (an old team link) brings the team's first row into view,
    marked. */
@@ -194,8 +194,8 @@ function OrgRows({ org, reveal, teamMenu, fold = false }: Pick<TeamProps, 'org' 
   );
 }
 
-/** A teammate's row: their face, with a spinner while their turn runs (read by the row itself, so a turn starting or
-    ending redraws it alone), and their name; it opens their view, and is lit while that view is open. */
+/** A teammate's row: their face, ringed while their turn runs (read by the row itself, so a turn starting or ending
+    redraws it alone), and their name; it opens their view, and is lit while that view is open. */
 function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProperties }) {
   const useLive = use(MateLive);
   const working = useLive(mate.id) || !!mate.live;
@@ -208,8 +208,7 @@ function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProp
       title={mate.name}
     >
       <span className="desk-face">
-        <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} />
-        {working ? <span className="desk-ping desk-spin" aria-hidden="true" /> : null}
+        <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} live={working} />
       </span>
       <span className="desk-name">{mate.name}</span>
     </Link>
