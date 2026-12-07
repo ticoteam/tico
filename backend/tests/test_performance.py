@@ -187,3 +187,31 @@ def test_health_load_names_the_bots_that_ran_never_their_ids(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE perf_overloads SET bots=? WHERE runner_id=?", (f'[{{"bot": "{gone}", "runs": 1}}]', rid))
     assert "running: Deleted bot" in load() and gone not in load()
+
+
+def test_rolling_and_reading_weight_each_point_by_how_many_samples_it_holds():
+    """Minute points fold into their ten minutes weighted by `n`, onto what an earlier sweep rolled, and a read folds
+    both resolutions the same way; a missing value takes the other side's."""
+    import sqlite3
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE perf_points(runner_id TEXT, span INTEGER, created_at INTEGER, n INTEGER, scope TEXT, cpu REAL, "
+        "cpu_max REAL, load1 REAL, mem_used INTEGER, mem_max INTEGER, mem_total INTEGER, swap_used INTEGER, "
+        "swap_total INTEGER, disk_free INTEGER, disk_total INTEGER, active INTEGER, "
+        "PRIMARY KEY(runner_id, span, created_at))"
+    )
+    c.execute(
+        "CREATE TABLE perf_usage(runner_id TEXT, span INTEGER, created_at INTEGER, kind TEXT, key TEXT, bot TEXT, "
+        "harness TEXT, n INTEGER, cpu REAL, cpu_max REAL, mem INTEGER, mem_max INTEGER)"
+    )
+    point = "INSERT INTO perf_points VALUES('r1',?,?,?,'host',?,?,?,1000,1000,4000,0,0,500,900,?)"
+    c.execute(point, (P.TEN, 600, 2, 50.0, 60.0, None, 1))  # rolled by an earlier sweep
+    c.execute(point, (P.MINUTE, 600, 1, 10.0, 15.0, 1.0, 0))
+    c.execute(point, (P.MINUTE, 660, 1, 30.0, 35.0, 3.0, 2))
+    P._roll(c, "r1", 600, 1200)
+    rolled = c.execute("SELECT * FROM perf_points WHERE span=?", (P.TEN,)).fetchone()
+    assert (rolled["n"], rolled["cpu"], rolled["cpu_max"], rolled["load1"], rolled["active"]) == (4, 35.0, 60.0, 2.0, 2)
+    [read] = P._window(c, "r1", 0, P.TEN)
+    assert read["n"] == 6 and read["cpu"] == (35.0 * 4 + 10.0 + 30.0) / 6

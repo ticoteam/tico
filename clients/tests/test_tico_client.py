@@ -112,3 +112,22 @@ def test_live_mail_waits_for_metadata_batches_without_changing_other_routes():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():
+    """A 302 for a file download must name a signed https link and its digest: anything else is never followed."""
+
+    class Redirecting:
+        def __init__(self):
+            self.calls = []
+
+        def open(self, req, timeout=None):
+            self.calls.append(req.full_url)
+            headers = {"Location": "http://files.acme.example/f1", "X-Content-SHA256": "0" * 64}
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO(b""))
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = Redirecting()
+    with pytest.raises(APIError, match="invalid file redirect") as caught:
+        client.download("F1")
+    assert caught.value.code == "file_integrity" and len(client.opener.calls) == 1

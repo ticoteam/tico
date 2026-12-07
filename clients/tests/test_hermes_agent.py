@@ -16,6 +16,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import pytest
@@ -978,3 +980,41 @@ def test_openclaw_error_keeps_gateway_cause_and_target_without_credentials(monke
     assert "gateway closed (1006)" in detail and "127.0.0.1:18789" in detail and "Source: local loopback" in detail
     assert "start this profile's Gateway" in detail and "reinstall" in detail
     assert "test-secret" not in detail and "private" not in detail
+
+
+def test_each_local_failure_is_one_line_for_the_person(tmp_path, monkeypatch):
+    """An unreachable Tico, a missing profile, no skill to install, a tool that will not start and arguments that are
+    not JSON each stop with a Failure that says which."""
+
+    def refusing(error):
+        def urlopen(request, timeout=None):
+            raise error
+
+        return urlopen
+
+    for error, words in ((urllib.error.URLError("refused"), "GET /x: refused"), (OSError("reset"), "GET /x: reset")):
+        monkeypatch.setattr(urllib.request, "urlopen", refusing(error))
+        with pytest.raises(H.Failure, match=words):
+            H._open("https://tico.acme.example", None, "GET", "/x")
+    monkeypatch.setattr(H, "CONFIG_DIR", tmp_path)
+    with pytest.raises(H.Failure, match="No agent configuration for profile 'scout'"):
+        H.load_config("scout")
+
+    def no_skill(*args, **kwargs):
+        raise H.Failure("HTTP 404")
+
+    monkeypatch.setattr(H, "_open", no_skill)
+    monkeypatch.setattr(H, "__file__", str(tmp_path / "clients" / "hermes_agent.py"))
+    with pytest.raises(H.Failure, match=r"no tico-sync skill to install \(HTTP 404\)"):
+        H.fetch_skill("https://tico.acme.example")
+
+    def missing(command, **kwargs):
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(H, "_run", missing)
+    with pytest.raises(H.Failure, match="hermes version: hermes"):
+        H.run_tool(["hermes", "version"], "hermes version")
+    monkeypatch.setattr(H, "load_config", lambda key: {"url": "https://tico.acme.example", "token": TOKEN})
+    args = argparse.Namespace(key="scout", harness="hermes", profile="default", arguments="{not json")
+    with pytest.raises(H.Failure, match="must be one JSON object"):
+        H.cmd_call(args)
