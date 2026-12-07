@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
@@ -8,6 +7,7 @@ import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
+import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import type { InboxItem } from './queries';
@@ -40,23 +40,32 @@ function From({ item }: { item: InboxItem }) {
   );
 }
 
-/** Where it came from: a task with its stage (or pipeline), a mailbox, or a thread. */
-function Source({ item }: { item: InboxItem }) {
+const KINDS = { tasks: ['tasks', 'Task'], mail: ['mail', 'Email'], threads: ['threads', 'Thread'] } as const;
+
+/** What it is, quietly: a chip of its kind (Task, Email, Thread), then where it stands (a task's stage, else its
+    pipeline; a letter's mailbox). */
+function Kind({ item }: { item: InboxItem }) {
   const t = useQuery({ ...taskDetailQuery(item.task_id), enabled: item.lane === 'tasks' && !!item.task_id }).data;
   const where = item.lane === 'tasks' ? t?.stage?.name || t?.pipeline?.name : item.lane === 'mail' ? item.mailbox : undefined;
-  const kind = item.lane === 'tasks' ? 'Task' : item.lane === 'mail' ? 'Email' : 'Thread';
+  const [icon, kind] = KINDS[item.lane];
   return (
-    <span className="ibx-source" data-lane={item.lane}>
-      {where ? `${kind} · ${where}` : kind}
-    </span>
+    <>
+      <span className="ibx-kind" data-lane={item.lane}>
+        <Icon name={icon} />
+        {kind}
+      </span>
+      {where && <span className="ibx-where">{where}</span>}
+    </>
   );
 }
 
-export function CardHead({ item }: { item: InboxItem }) {
+/** The sheet's quiet top line: the kind and where it stands, who (`from`: unless the block of what it asks names them),
+    the date at its end. */
+export function CardHead({ item, from = true }: { item: InboxItem; from?: boolean }) {
   return (
     <header className="ibx-head">
-      <Source item={item} />
-      <From item={item} />
+      <Kind item={item} />
+      {from && <From item={item} />}
       {item.pinned && <Pill>Pinned</Pill>}
       {item.created_at && <Ago at={item.created_at} />}
     </header>
@@ -99,58 +108,64 @@ function RequestHere({ id }: { id: string }) {
   return it ? <RequestCard it={it} /> : null;
 }
 
-/** What the task is about, under what it asks: its request in the person's words, and its latest comments, read in
-    place (never marked read by being drawn), folded away on a press. */
-function TaskContext({ task }: { task: string }) {
+/** What the task is about, under what it asks: its request in the person's words, once (its comments are on the task,
+    the ↗ beside the title away). */
+function TaskRequest({ task }: { task: string }) {
   const t = useQuery(taskDetailQuery(task)).data;
-  const [open, setOpen] = useState(true);
-  if (!t) return null;
-  const request = (t.request?.text || t.body || '').trim();
+  const request = (t?.request?.text || t?.body || '').trim();
+  return request ? <p className="ibx-request">{request}</p> : null;
+}
+
+/** The line a Tasks item says, unless it only says its title again. */
+const lineOf = (item: InboxItem) => (item.line && item.line !== item.title ? item.line : undefined);
+
+/** Whether the block of what it asks names who asks (their face and name on its first line): an ask, or a line said on
+    a task. A held write or a request names its own (their card's face). */
+const asksWithFace = (item: InboxItem) => {
+  const inline = inlineOf(item);
+  return item.lane === 'tasks' && (!!lineOf(item) || !!inline) && inline !== 'hold' && inline !== 'request';
+};
+
+/** A Tasks item, answered on the card where it can be: the card leaves once its answer is taken (answeredHere). Anything
+    else (a task's share among them) is answered on its task, the ↗ beside the title. What it asks is one block, the
+    ask's accent at its left: who asks, then the ask; its buttons go in the sheet's row (`slot`). */
+function TaskBody({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) {
+  const inline = inlineOf(item);
+  const line = lineOf(item);
   return (
     <>
-      {request && <p className="ibx-request">{request}</p>}
-      {t.conversation_id && (
-        <section className={open ? 'ibx-activity is-open' : 'ibx-activity'} aria-label="Recent activity">
-          <button type="button" className="ibx-activity-t" aria-expanded={open} onClick={() => setOpen(!open)}>
-            Recent activity
-          </button>
-          {open && (
-            <div className="ibx-activity-chat">
-              <Conversation id={t.conversation_id} variant="side" title={t.title} pageReads canPost={false} />
-            </div>
-          )}
-        </section>
+      {(line || inline) && (
+        <div className="ibx-askb">
+          {asksWithFace(item) && <From item={item} />}
+          {line && inline !== 'ask' && <p className="ibx-ask">{line}</p>}
+          <AskSlot value={slot === undefined ? false : slot}>
+            <AnswerDone value={(ok) => void answeredHere(triage, item, ok)}>
+              {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} line={line} />}
+              {inline === 'hold' && <HoldHere id={item.hold_id!} />}
+              {inline === 'request' && <RequestHere id={item.needs_id!} />}
+            </AnswerDone>
+          </AskSlot>
+        </div>
       )}
+      {item.task_id && <TaskRequest task={item.task_id} />}
     </>
   );
 }
 
-/** A Tasks item, answered on the card where it can be: the card leaves once its answer is taken (answeredHere). Anything
-    else (a task's share among them) is answered on its task, a quiet link away. Only its own ask puts its buttons in
-    the sheet's row (`slot`): a card in its recent activity keeps its own. */
-function TaskBody({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) {
-  const href = nativeHref(item);
-  const inline = inlineOf(item);
-  const line = item.line && item.line !== item.title ? item.line : undefined;
+/** The title, and on a Tasks item the ↗ that opens where it waits (its task). */
+function Title({ item }: { item: InboxItem }) {
+  const title = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
+  const href = item.lane === 'tasks' ? nativeHref(item) : undefined;
+  const label = item.task_id ? 'Open task' : 'Open';
   return (
-    <>
-      {line && inline !== 'ask' && <p className="ibx-ask">{line}</p>}
-      <AskSlot value={slot === undefined ? false : slot}>
-        <AnswerDone value={(ok) => void answeredHere(triage, item, ok)}>
-          {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} line={line} />}
-          {inline === 'hold' && <HoldHere id={item.hold_id!} />}
-          {inline === 'request' && <RequestHere id={item.needs_id!} />}
-        </AnswerDone>
-      </AskSlot>
-      <div className="ibx-body">
-        {item.task_id && <TaskContext task={item.task_id} />}
-        {href && (
-          <Link className="ibx-context" href={href}>
-            {item.task_id ? 'Open task ↗' : 'Open ↗'}
-          </Link>
-        )}
-      </div>
-    </>
+    <div className="ibx-title-row">
+      <h2 className="ibx-title">{title}</h2>
+      {href && (
+        <Link className="ibx-open" href={href} aria-label={label} title={label}>
+          <Icon name="arrow" />
+        </Link>
+      )}
+    </div>
   );
 }
 
@@ -193,14 +208,13 @@ function MailBody({ item }: { item: InboxItem }) {
   );
 }
 
-/** The sheet's top and what it is about: where it came from, who, when and its title, then the ask (a strip, its
+/** The sheet's top and what it is about: its kind, where it stands and when, its title, then the ask (one block, its
     buttons in the sheet's one row, `slot`, once it is drawn) and the context under it. */
 export function InboxCard({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) {
-  const title = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title}>
-      <CardHead item={item} />
-      <h2 className="ibx-title">{title}</h2>
+      <CardHead item={item} from={!asksWithFace(item)} />
+      <Title item={item} />
       {item.lane === 'tasks' ? <TaskBody item={item} triage={triage} slot={slot} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}
     </article>
   );

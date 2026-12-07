@@ -9,6 +9,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
 import { askOf, changesAskedOf, decisionName, decisionOf, effectOf, emailOf, failedToast, heldUntil, personOf, reviewOf, sendTitle } from './model';
@@ -164,8 +165,10 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const busy = approve.pending || request.pending || closing.pending || snoozing;
   // in a task's Comments: Request changes aims the box below at the note
   const aimBox = useAimBox();
-  // in a sheet whose row holds the buttons (the Inbox): Close at its start, the answers at its end
+  // in a sheet whose row holds the buttons (the Inbox): Close at its start, the answers at its end; on a phone Close is
+  // an icon there, so the row fits one line at the thumb
   const flat = useFlat();
+  const phone = useCards();
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
@@ -323,8 +326,8 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
               </Menu>
             )}
             {closable &&
-              (slim ? (
-                <IconButton icon="close" label="Close" quiet className="askcard-icon" disabled={busy} onClick={closeAsk} />
+              (slim || (flat && phone) ? (
+                <IconButton icon="close" label="Close" quiet={slim} className="askcard-icon" disabled={busy} onClick={closeAsk} />
               ) : (
                 <Button variant="quiet" disabled={busy} onClick={closeAsk}>
                   Close

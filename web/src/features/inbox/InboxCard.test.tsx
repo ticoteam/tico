@@ -189,6 +189,25 @@ describe('an Inbox card', () => {
   });
 });
 
+describe('a task’s card', () => {
+  it('says its kind and stage quietly, its title with the ↗ that opens it, who asks in the ask’s block, and its request once', async () => {
+    const task = { id: 'k1', version: 3, title: 'Write the launch note', stage: { id: 's1', name: 'To do' }, request: { text: 'Draft it for the owners.' }, conversation_id: 'c1' };
+    draw(<InboxCard item={{ ...ASK, sender: 'human:ana' }} triage={triage()} />, task);
+    expect(await screen.findByText('Draft it for the owners.')).toBeTruthy();
+    expect(screen.getByText('Task')).toBeTruthy();
+    expect(screen.getByText('To do')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Write the launch note' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
+    // who asks heads the ask's block, not the top line; the task's comments are on the task, never repeated here
+    const block = document.querySelector('.ibx-askb');
+    expect(block?.querySelector('.ibx-from')).toBeTruthy();
+    expect(document.querySelector('.ibx-head .ibx-from')).toBeNull();
+    expect(screen.getAllByText('Draft it for the owners.')).toHaveLength(1);
+    expect(screen.queryByText('Recent activity')).toBeNull();
+    expect(chats).toEqual([]);
+  });
+});
+
 describe('answered on the card', () => {
   const APPROVAL: InboxItem = { ...ASK, item_ref: 'ask:v1:r2', needs_id: 'v1:r2', requirement_id: 'r2', title: 'Approve the launch note' };
   const TASK: InboxItem = { ...base, item_ref: 'k1', lane: 'tasks', kind: 'task', needs_id: 'k1', task_id: 'k1', task_number: 7, title: 'Ship the launch note' };
@@ -197,10 +216,10 @@ describe('answered on the card', () => {
     const t = triage();
     draw(<InboxDeck items={[APPROVAL, THREAD]} current={APPROVAL} triage={t} onStep={() => undefined} />);
     expect(await screen.findByLabelText('decision r2')).toBeTruthy();
-    // its bar puts it aside or pushes it back, Approve is the card's; the quiet link opens the task
+    // its bar puts it aside or pushes it back, Approve is the card's; the ↗ beside the title opens the task
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
     expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
-    expect(screen.getByRole('link', { name: 'Open task ↗' }).getAttribute('href')).toBe('/task/7');
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(t.held).toEqual(['ask:v1:r2']);
     await waitFor(() => expect(t.release).toHaveBeenCalledWith(APPROVAL));

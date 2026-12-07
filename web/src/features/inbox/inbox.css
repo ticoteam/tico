@@ -64,21 +64,20 @@
   font-size: var(--t-sm);
 }
 
-/* the sheet: one card at a time, flat, its one footer of actions and the reply box held at the foot while it scrolls */
+/* the sheet: one card at a time, flat with no box of its own, its text capped as chat's is; its one footer of actions
+   and the reply box held at the foot while it scrolls */
 .ibx-deck {
   display: flex;
   flex-direction: column;
-  max-width: 740px;
+  max-width: 720px;
   width: 100%;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
   background: var(--surface);
 }
 .ibx-card {
   display: flex;
   flex-direction: column;
-  gap: var(--s-2);
-  padding: var(--s-3) var(--s-3) var(--s-2);
+  gap: var(--s-3h);
+  padding: var(--s-1h) 0 var(--s-1);
 }
 .ibx-act {
   position: sticky;
@@ -86,44 +85,49 @@
   z-index: var(--z-stick);
   display: flex;
   flex-direction: column;
-  gap: var(--s-2);
-  padding: var(--s-2) var(--s-3);
-  border-top: 1px solid var(--line);
-  border-bottom-left-radius: var(--r-card);
-  border-bottom-right-radius: var(--r-card);
+  gap: var(--s-2h);
+  padding: var(--s-2) 0 var(--s-1);
   background: var(--surface);
 }
 .ibx-act .ibx-foot {
   padding: 0;
 }
+/* the quiet top line: the kind's chip and where it stands, who, the date at its end */
 .ibx-head {
   display: flex;
   align-items: center;
-  gap: var(--s-1h);
+  gap: var(--s-2);
   color: var(--muted);
   font-size: var(--t-sm);
 }
 .ibx-head time {
   margin-left: auto;
 }
-/* where it came from: Task · its stage, Email · the mailbox, Thread */
-.ibx-source {
+.ibx-kind {
+  display: inline-flex;
   flex: none;
-  max-width: 50%;
-  overflow: hidden;
-  padding: var(--s-0) var(--s-1h);
-  border-radius: var(--r-ctl);
+  align-items: center;
+  gap: var(--s-1h);
+  height: 22px;
+  padding: 0 var(--s-2) 0 var(--s-1h);
+  border-radius: var(--r-chip);
   background: var(--well);
   color: var(--ink-2);
-  font-size: var(--t-xs);
-  font-weight: var(--w-strong);
+}
+.ibx-kind .ico {
+  width: 14px;
+  height: 14px;
+}
+.ibx-where {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ibx-from {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-1);
+  gap: var(--s-2);
   min-width: 0;
   padding: var(--s-0) var(--s-1);
   border-radius: var(--r-ctl);
@@ -139,26 +143,92 @@
   gap: var(--s-2);
   min-height: 0;
 }
+/* the title is the heading; the ↗ beside it opens where it waits */
+.ibx-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: calc(-1 * var(--s-0));
+}
 .ibx-title {
   margin: 0;
-  font-size: var(--t-md);
+  min-width: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-fig);
+  font-weight: var(--w-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--track-title);
+  overflow-wrap: anywhere;
+}
+.ibx-open {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--ctl-sm);
+  height: var(--ctl-sm);
+  border-radius: var(--r-ctl);
+  color: var(--faint);
+}
+.ibx-open:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.ibx-open .ico {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-45deg);
+}
+/* what it asks: one block with the ask's accent at its left, who asks on its first line, then the ask, a little
+   larger; never a card of its own (its card is drawn flat in it, its face and mark said by the block) */
+.ibx-askb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-1);
+  padding: var(--s-0) 0 var(--s-0) var(--s-3h);
+  box-shadow: inset 2px 0 0 var(--st-ask);
+}
+.ibx-askb:has(> .askcard.is-asked) {
+  box-shadow: inset 2px 0 0 var(--line-strong);
+}
+.ibx-askb > * {
+  align-self: stretch;
+}
+.ibx-askb > .ibx-from {
+  align-self: flex-start;
+  margin-left: calc(-1 * var(--s-1));
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.ibx-askb > .ibx-from b {
+  color: var(--ink);
   font-weight: var(--w-strong);
 }
-/* what it asks or why it is held: a strip with the ask's accent, never a card of its own */
-.ibx-ask {
+.ibx-askb .ibx-ask,
+.ibx-askb .askcard-top .an-name {
   margin: 0;
-  padding: var(--s-1h) 0 var(--s-1h) var(--s-2h);
-  box-shadow: inset 2px 0 0 var(--st-ask);
   color: var(--ink);
+  font-size: var(--t-md);
+  font-weight: var(--w-strong);
+  line-height: var(--lh);
+}
+.ibx-askb > .answer.askcard.is-flat {
+  padding: 0;
+  box-shadow: none;
+}
+.ibx-askb > .askcard .askcard-top > :is(.dot, .hollow),
+.ibx-askb > .ibx-from ~ .askcard .askcard-top > :is(.av, .av-dot) {
+  display: none;
 }
 .ibx-card .askcard-top {
   align-items: flex-start;
+  padding-right: 0;
 }
 .ibx-card .askcard-top .an-name {
   overflow: visible;
   white-space: normal;
 }
-/* the task's request in the asker's words */
+/* the task's request in the asker's words, once */
 .ibx-request {
   max-height: 240px;
   margin: 0;
@@ -168,47 +238,18 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.ibx-activity {
-  border-top: 1px solid var(--line);
-}
-.ibx-activity-t {
-  display: block;
-  width: 100%;
-  padding: var(--s-1h) 0;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--t-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.ibx-activity-t:hover {
-  color: var(--ink);
-}
-.ibx-activity-chat {
-  display: flex;
-  flex-direction: column;
-  max-height: 220px;
-}
-.ibx-context {
-  font-size: var(--t-sm);
-}
 .ibx-chat {
   display: flex;
   flex-direction: column;
   max-height: min(52vh, 460px);
 }
-.ibx-chat > .side-head,
-.ibx-activity-chat > .side-head {
+.ibx-chat > .side-head {
   display: none;
 }
-.ibx-chat > .chat-body,
-.ibx-activity-chat > .chat-body {
+.ibx-chat > .chat-body {
   padding: var(--s-1) 0;
 }
-.ibx-chat > .chat-body > :first-child,
-.ibx-activity-chat > .chat-body > :first-child {
+.ibx-chat > .chat-body > :first-child {
   margin-top: 0;
 }
 .ibx-src-on {
@@ -347,25 +388,46 @@
     margin-left: var(--s-0);
     font-size: var(--t-xs);
   }
+}
+/* a phone: the sheet reaches down to the bar, its row of actions at the thumb on one line (Snooze, Push back and Close
+   as icons, then Request changes and Approve) */
+:where(html[data-layout="cards"]) {
   .ibx-deck {
-    border: 0;
-    border-radius: 0;
+    flex: 1 0 auto;
   }
   .ibx-card {
-    padding: var(--s-2) 0;
+    flex: 1 0 auto;
+    padding-top: var(--s-1);
+  }
+  .ibx-title {
+    flex: 1;
+  }
+  .ibx-title-row {
+    align-items: flex-start;
   }
   .ibx-act {
     padding: var(--s-2) 0;
   }
-  .ibx-bar > :not(.ibx-slot) {
-    flex: 1;
+  .ibx-bar,
+  .ibx-slot,
+  .an-row.is-slotted {
+    flex-wrap: nowrap;
+    gap: var(--s-1);
   }
-  /* the card's own answers on a line of their own, each as wide as the line allows */
-  .ibx-slot {
-    flex-basis: 100%;
+  .an-row.is-slotted > .grow {
+    min-width: 0;
   }
-  .ibx-slot .an-row > .btn {
-    flex: 1;
+  .ibx-slot .an-row.is-slotted > .btn {
+    flex: none;
+    padding: 0 var(--s-2h);
+  }
+  .ibx-open {
+    margin-top: calc(-1 * var(--s-0));
+  }
+  .ibx-bar .ib:not(.ib-quiet) {
+    background: var(--raised);
+    box-shadow: var(--lift-ctl);
+    color: var(--ink-2);
   }
 }
 /* a reply that failed: its words stay in the box, and Retry sends the same request */
