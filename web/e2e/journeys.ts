@@ -719,6 +719,26 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   clean(page);
 });
 
+test("phone: the send card over an agent's chat shows whom the email goes to, whole, with its subject and time; Review & send sits under them", async ({ browser, hub }) => {
+  const { subject } = hub.facts.mail;
+  const page = await open(browser, hub, '/team/engineering-manager', PHONE);
+  const dock = kind(page, 'chat-approval');
+  await expect(dock).toBeVisible();
+  const name = dock.getByText(/^Send email to /);
+  const go = dock.getByRole('button', { name: 'Review & send', exact: true });
+  await expect(name).toHaveText('Send email to orders@northwind.example');
+  await expect(dock.getByText(subject, { exact: true })).toBeVisible();
+  await expect(dock.locator('time')).toBeVisible();
+  // the title is drawn whole, never cut to "Send email …": nothing of it overflows its box
+  const cut = await name.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+  expect(cut, 'the send card cuts its title').toBe(false);
+  // its button on a line of its own under the title, inside the window
+  const [t, b] = [await name.boundingBox(), await go.boundingBox()];
+  expect(b!.y).toBeGreaterThanOrEqual(t!.y + t!.height - 1);
+  expect(b!.x + b!.width).toBeLessThanOrEqual(390);
+  clean(page);
+});
+
 test('Library: an app page opens from Files and Back returns to the Pages filter', async ({ browser, hub }) => {
   // the shape of an agent's library page (a Creative Library): an app that reads files and keeps notes in its store
   const text =
