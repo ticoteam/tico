@@ -286,22 +286,21 @@ def children_text(c, visible_sql, history):
 
 
 def _live_meeting_of(c, tid):
-    """(known, the live meeting task `tid` came from): its row's, else its deleted copy's in the trash. A snapshot never
-    moves it, so the task's own value answers for every snapshot. Not known once purged."""
+    """The live meeting task `tid` came from: its row's, else its deleted copy's in the trash (a snapshot never moves
+    it). None once purged with no copy: its reader is still told it is gone (test_task_reads), and an Owner's or Admin's
+    chain read learns at most the id of a purged meeting task, never its words."""
     from .store import H
 
     row = c.execute("SELECT live_meeting_id FROM tasks WHERE id=?", (tid,)).fetchone()
     if row:
-        return True, row[0]
+        return row[0]
     trashed = c.execute("SELECT rows FROM task_trash WHERE task_id=?", (tid,)).fetchone()
     if not trashed:
-        return False, None
+        return None
     snap = H._json(trashed[0], {}) or {}
     tables = snap.get("rows") if isinstance(snap, dict) and isinstance(snap.get("rows"), dict) else snap
     saved = (tables.get("tasks") or [None])[0] if isinstance(tables, dict) else None
-    if not isinstance(saved, dict):
-        return False, None
-    return True, saved.get("live_meeting_id")
+    return saved.get("live_meeting_id") if isinstance(saved, dict) else None
 
 
 def _could_read(c, visible_sql, tid, ref):
@@ -318,9 +317,7 @@ def _could_read(c, visible_sql, tid, ref):
     from .auth import as_of_assignee
 
     visible_sql = as_of_assignee(visible_sql, assignee)
-    known, meeting = _live_meeting_of(c, tid)
-    if not known and "live_meeting_id" in visible_sql:
-        return False  # purged: the meeting it came from is unknown, so a rule that asks fails closed
+    meeting = _live_meeting_of(c, tid)
     if isinstance(readers, list):
         readers = json.dumps(readers)
     elif isinstance(readers, str) and readers and not readers.startswith("["):

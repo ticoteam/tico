@@ -1124,8 +1124,8 @@ def test_a_snapshot_answers_a_rule_that_reads_the_assignee_and_the_live_meeting(
 
 
 def test_a_snapshot_of_a_meetings_task_stays_unreadable_once_the_task_is_deleted(api):
-    """The live meeting a task came from is read from its row, else from its copy in the trash; once neither holds it,
-    a rule that asks about the meeting fails closed rather than reading it as no meeting."""
+    """The live meeting a task came from is read from its row, else from its copy in the trash, so a deleted meeting's
+    task stays out of a rule that keeps meeting tasks from it."""
     from backend import task_reads
     from backend.task_delete import delete_tasks
 
@@ -1142,8 +1142,4 @@ def test_a_snapshot_of_a_meetings_task_stays_unreadable_once_the_task_is_deleted
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM tasks WHERE id=?", (t["id"],)).fetchone()[0] == 0
         assert not task_reads._could_read(c, rule, t["id"], ref)  # the trash copy still names the meeting
-    with store.transaction() as c:
-        c.execute("DELETE FROM task_trash WHERE task_id=?", (t["id"],))
-    with store.read() as c:
-        assert not task_reads._could_read(c, rule, t["id"], ref)  # unknown: closed
         assert task_reads._could_read(c, "(tasks.owner_id='human:cara')", t["id"], ref)  # a rule that never asks
