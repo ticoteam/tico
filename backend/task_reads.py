@@ -285,6 +285,25 @@ def children_text(c, visible_sql, history):
     return history
 
 
+def _live_meeting_of(c, tid):
+    """(known, the live meeting task `tid` came from): its row's, else its deleted copy's in the trash. A snapshot never
+    moves it, so the task's own value answers for every snapshot. Not known once purged."""
+    from .store import H
+
+    row = c.execute("SELECT live_meeting_id FROM tasks WHERE id=?", (tid,)).fetchone()
+    if row:
+        return True, row[0]
+    trashed = c.execute("SELECT rows FROM task_trash WHERE task_id=?", (tid,)).fetchone()
+    if not trashed:
+        return False, None
+    snap = H._json(trashed[0], {}) or {}
+    tables = snap.get("rows") if isinstance(snap, dict) and isinstance(snap.get("rows"), dict) else snap
+    saved = (tables.get("tasks") or [None])[0] if isinstance(tables, dict) else None
+    if not isinstance(saved, dict):
+        return False, None
+    return True, saved.get("live_meeting_id")
+
+
 def _could_read(c, visible_sql, tid, ref):
     """Whether the snapshot `ref` (owner, requester, privacy, readers, pipeline, status, assignee: events.py `_WAS`) let
     its reader open the task. A snapshot kept before the assignee was has six parts: no assignee then. `visible_sql`
@@ -299,6 +318,9 @@ def _could_read(c, visible_sql, tid, ref):
     from .auth import as_of_assignee
 
     visible_sql = as_of_assignee(visible_sql, assignee)
+    known, meeting = _live_meeting_of(c, tid)
+    if not known and "live_meeting_id" in visible_sql:
+        return False  # purged: the meeting it came from is unknown, so a rule that asks fails closed
     if isinstance(readers, list):
         readers = json.dumps(readers)
     elif isinstance(readers, str) and readers and not readers.startswith("["):
@@ -308,11 +330,10 @@ def _could_read(c, visible_sql, tid, ref):
     return (
         c.execute(
             # every column the rule reads: an Owner's or Admin's chain read also checks the assignee and the live
-            # meeting the task came from (visibility/readable.py task_chain_sql), which no snapshot moves
+            # meeting the task came from (visibility/readable.py task_chain_sql)
             f"SELECT 1 FROM (SELECT ? AS id, ? AS owner_id, ? AS requester_id, ? AS private, ? AS readers, "
-            f"? AS pipeline_id, ? AS assignee_id, (SELECT live_meeting_id FROM tasks WHERE id=?) AS live_meeting_id) "
-            f"tasks WHERE {visible_sql}",
-            (tid, owner, requester, private, readers, pipeline_id, assignee, tid),
+            f"? AS pipeline_id, ? AS assignee_id, ? AS live_meeting_id) tasks WHERE {visible_sql}",
+            (tid, owner, requester, private, readers, pipeline_id, assignee, meeting),
         ).fetchone()
         is not None
     )
