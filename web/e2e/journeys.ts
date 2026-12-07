@@ -719,14 +719,21 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   clean(page);
 });
 
-test("phone: the send card over an agent's chat shows whom the email goes to, whole, with its subject and time; Review & send sits under them", async ({ browser, hub }) => {
+test("phone: the send card over an agent's chat shows whom the email goes to, whole even when long, with its subject and time; Review & send sits under them", async ({ browser, hub }) => {
   const { subject } = hub.facts.mail;
   const page = await open(browser, hub, '/team/engineering-manager', PHONE);
+  // a long, valid recipient (64-letter local part, two 60-letter labels): the task's read names it instead of the seed's
+  const long = `${'o'.repeat(64)}@${'n'.repeat(60)}.${'w'.repeat(60)}.example`;
+  await page.route(/\/api\/v2\/tasks\/[^/?]+\?view=detail/, async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, body: (await res.text()).replaceAll('orders@northwind.example', long) });
+  });
+  await page.reload();
   const dock = kind(page, 'chat-approval');
   await expect(dock).toBeVisible();
   const name = dock.getByText(/^Send email to /);
   const go = dock.getByRole('button', { name: 'Review & send', exact: true });
-  await expect(name).toHaveText('Send email to orders@northwind.example');
+  await expect(name).toHaveText(`Send email to ${long}`);
   await expect(dock.getByText(subject, { exact: true })).toBeVisible();
   await expect(dock.locator('time')).toBeVisible();
   // the title is drawn whole, never cut to "Send email …": nothing of it overflows its box
