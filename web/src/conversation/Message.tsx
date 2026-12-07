@@ -5,7 +5,7 @@ import { meQuery, useActorIdentity } from '@/data';
 import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
-import { ConfirmCard } from '@/kit/ConfirmCard';
+import { ConfirmCard, type ConfirmStep } from '@/kit/ConfirmCard';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
@@ -28,7 +28,7 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
 import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
@@ -362,6 +362,16 @@ const ASKED: Record<string, string> = {
 };
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
+/** What a card's change writes, when its body is the person's own words: an Inbox Rules card shows the whole new text,
+ * line by line, or that it clears them, so nothing is confirmed unseen (the server's description names only the act). */
+export function proposalSteps(p: Pick<Card, 'method' | 'path' | 'body'>): ConfirmStep[] {
+  if (p.method !== 'PUT' || p.path !== '/api/v2/inbox/rules') return [];
+  const rules = typeof p.body?.rules === 'string' ? p.body.rules : '';
+  const lines = rules.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return [{ icon: 'rules', title: 'No rules', detail: 'Nothing in your Inbox is ranked or hidden by a rule' }];
+  return lines.map((title) => ({ icon: 'rules', title }));
+}
+
 function Proposal({ aid }: { aid: string }) {
   const { data } = useQuery(proposalQuery(aid));
   const yes = useAction('conversation.confirm');
@@ -411,7 +421,7 @@ function Proposal({ aid }: { aid: string }) {
       <ConfirmCard
         mark={<Dot state="wait" size={12} />}
         question={data.description || data.summary}
-        steps={[]}
+        steps={proposalSteps(data)}
         act={data.summary}
         busy={yes.pending || no.pending}
         onAct={() => yes.run({ action: aid })}

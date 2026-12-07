@@ -336,13 +336,16 @@ def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_ow
     assert (err, refused["error"]) == (True, "confirm_required")
 
     operation = {
-        "summary": "Put customers first",
+        "summary": "Put customers first, above the lease from Dr. Ortiz",
         "method": "PUT",
         "path": "/api/v2/inbox/rules",
         "body": {"rules": rules},
     }
     card = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
     assert (card["status"], card["owner"]) == ("pending", BEN)
+    # The card's words are the server's: what confirming does, and the whole new text in its lines.
+    assert (card["summary"], card["description"]) == ("Save these Inbox Rules", "Replace your Inbox Rules with these")
+    assert card["diff"] == [{"field": "rules", "new": rules}]
     assert inbox(api)["rules"] == "", "nothing saved before the tap"
     post(api, f"assistant/actions/{card['id']}/confirm", {}, token=attempt["token"], expected=403)
     post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ana-test", expected=404)
@@ -355,6 +358,19 @@ def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_ow
     err, refused = call(api, "tico_inbox_rules_set", {"rules": "Hide:\nEverything."}, token=attempt["token"])
     assert (err, refused["error"]) == (True, "confirm_required"), "the card opened no direct write"
     assert inbox(api)["rules"] == rules
+    # The company's audit (events, read whole by its owner) never carries the rules or the Assistant's words for them.
+    with api.app.state.store.read() as c:
+        logged = [
+            r[0]
+            for r in c.execute(
+                "SELECT detail FROM events WHERE action IN ('assistant.action.proposed','assistant.action.confirmed')"
+            )
+        ]
+    assert len(logged) == 2 and not [d for d in logged if "Customers" in d or "Ortiz" in d], logged
+
+    clear = {**operation, "summary": "Drop the Ortiz rule", "body": {"rules": "  "}}
+    card = post(api, "assistant/actions", clear, token=attempt["token"])["action"]
+    assert (card["summary"], card["description"]) == ("Clear your Inbox Rules", "Clear all your Inbox Rules")
 
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):

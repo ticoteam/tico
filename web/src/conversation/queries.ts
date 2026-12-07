@@ -198,6 +198,9 @@ export interface Proposal {
   id: string;
   summary: string;
   description?: string;
+  method?: string;
+  path?: string;
+  body?: Record<string, unknown>;
   status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired' | 'outcome_unknown' | 'invalidated' | 'withdrawn';
   by_name?: string;
   result?: ProposalResult | null;

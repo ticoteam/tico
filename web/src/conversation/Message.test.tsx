@@ -543,3 +543,27 @@ describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
     expect(await screen.findByText('Done')).toBeTruthy();
   });
 });
+
+describe('An Inbox Rules Confirm card', () => {
+  const card = (body: Record<string, unknown>, description: string) => (url: string, method: string) =>
+    url.endsWith('/api/v2/assistant/actions/act-2') && method === 'GET'
+      ? { status: 200, body: { action: { id: 'act-2', summary: 'Save these Inbox Rules', description, status: 'pending', method: 'PUT', path: '/api/v2/inbox/rules', body } } }
+      : undefined;
+  const needs = () => show([{ ...msg(1, 'bot:tico', 'Needs your OK: Save these Inbox Rules'), refs: { assistant: true, action: 'act-2' } }]);
+
+  it('shows every line of the rules it saves before the tap', async () => {
+    serve(card({ rules: 'Prioritize:\nCustomers.\n\nHide:\nEverything.' }, 'Replace your Inbox Rules with these'));
+    needs();
+    const ask = await screen.findByRole('region', { name: 'Tico asks first' });
+    for (const line of ['Prioritize:', 'Customers.', 'Hide:', 'Everything.']) expect(within(ask).getByText(line)).toBeTruthy();
+    expect(within(ask).getByRole('button', { name: 'Save these Inbox Rules' })).toBeTruthy();
+  });
+
+  it('says it clears them when the text is empty', async () => {
+    serve(card({ rules: '' }, 'Clear all your Inbox Rules'));
+    needs();
+    const ask = await screen.findByRole('region', { name: 'Tico asks first' });
+    expect(within(ask).getByText('No rules')).toBeTruthy();
+    expect(within(ask).getByText('Clear all your Inbox Rules')).toBeTruthy();
+  });
+});

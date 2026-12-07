@@ -814,6 +814,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/chat/([^/]+)", lambda g: f"Send a message to {bot(g[0])}"),
         (r"/api/v2/notes", lambda g: f"Leave a note for {who(body.get('to'))}"),
         (r"/api/v2/assistant/batch", lambda g: batch_line(body.get("actions") or [])),
+        (
+            INBOX_RULES_PATH,
+            lambda g: "Replace your Inbox Rules with these" if inbox_rules_text(body) else "Clear all your Inbox Rules",
+        ),
         (r"/api/v2/bots", lambda g: f"Add bot “{body.get('display_name', '')}”"),
         (r"/api/v2/bots/([^/]+)/archive", lambda g: f"Archive bot {bot(g[0])}"),
         (
@@ -1096,6 +1100,23 @@ def describe(c, method, path, body, viewer=None, admins=()):
         if mm := re.fullmatch(pattern, path):
             return fn(mm.groups()), diff
     return unnamed(c, method, path, bot) + (": " + values(body) if body else ""), diff
+
+
+INBOX_RULES_PATH = "/api/v2/inbox/rules"
+
+
+def inbox_rules_text(body):
+    """The text an Inbox Rules save keeps (backend/inbox.py strips it): empty clears them."""
+    return str((body or {}).get("rules") or "").strip()
+
+
+def own_words_summary(method, path, body):
+    """The server's summary for a card whose body is the person's own words, or None. The summary goes into the
+    company's audit (events, read whole by its owner), so the proposer's words for it, which may quote the text, are
+    never kept: the card shows the text itself, from its body."""
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH:
+        return "Save these Inbox Rules" if inbox_rules_text(body) else "Clear your Inbox Rules"
+    return None
 
 
 # Fields whose text is a name a person reads as is (a model, a title): any other text value is a setting word.
@@ -1538,6 +1559,7 @@ def create_proposal(
     ):
         raise Problem("too_many", "Too many proposals are waiting; confirm or cancel some first", 409)
     body = {k: v for k, v in (body or {}).items() if k != "on_behalf_of"}
+    summary = own_words_summary(method, path, body) or summary
     if path == BATCH_PATH:
         body = {"actions": [runnable_step(c, s) for s in batch_steps(body, proposer)]}
     else:
