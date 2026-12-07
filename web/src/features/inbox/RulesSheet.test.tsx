@@ -44,6 +44,8 @@ describe('parseRules / composeRules', () => {
     expect(saved(saved(edited))).toEqual(edited);
     const typed = { prioritize: 'customers\nDeprioritize: investors', deprioritize: '', hide: 'newsletters', other: 'Keep it short.\nhide: receipts' };
     expect(saved(typed)).toEqual(typed);
+    const older = 'Prioritize:\ncustomers\n  Hide: receipts';
+    expect(composeRules({ ...parseRules(older), deprioritize: 'vendor FYIs' })).toBe(`${older}\n\nDeprioritize:\nvendor FYIs`);
   });
 });
 
