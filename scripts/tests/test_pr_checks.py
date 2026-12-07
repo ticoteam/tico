@@ -3384,7 +3384,7 @@ def test_an_edit_behind_a_hub_runs_the_hubs_tests_that_use_a_name_it_defines(tmp
 @pytest.mark.parametrize(
     ("changed", "tests"),
     [
-        ("backend/execution_machines.py", {"test_cloud_machines.py", "test_manage_enrollment.py"}),
+        ("backend/execution_machines.py", {"test_cloud_machines_shared.py", "test_manage_enrollment.py"}),
         ("backend/execution_inputs.py", {"test_inputs.py"}),
     ],
 )

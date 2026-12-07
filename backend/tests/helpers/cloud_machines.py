@@ -1,10 +1,15 @@
-"""Helpers that other tests share, moved out of test_cloud_machines.py so they import no test file."""
+"""Helpers the cloud machine tests (test_cloud_machines.py, test_cloud_machines_replace.py,
+test_cloud_machines_shared.py) and other tests share, so they import no test file."""
+
+import time
 
 import pytest
-from backend import cloud_access, cloud_machines as CM, placement
+from backend import cloud_access, cloud_machines as CM, placement, readiness
 from backend.store import H
-from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.cloud_access import signals
+from backend.tests.helpers.credentials import setup
+from backend.tests.helpers.model_subscriptions import add, company, on
 
 
 SIZES = [
@@ -114,13 +119,30 @@ class FakeHQ:
 def cloud(api, monkeypatch):  # noqa: F811
     """A Tico Cloud company, open, with a fake HQ and a fake clock (`cloud.at[0]`, seconds)."""
     store = api.app.state.store
-    cloud_access.apply(store, cloud_access.parse(signals("open")))
-    fake = FakeHQ()
     manager = api.app.state.cloud_machines
-    monkeypatch.setattr(manager, "client", fake)
+    monkeypatch.setattr(manager, "client", FakeHQ())
     # The finished setup's bots go on cloud machines when HQ first lists sizes (test_a_setup_finished_before_...);
     # here each test places its own.
     monkeypatch.setattr(manager, "on_offered", None)
+    return opened(store, manager, api.app.state.execution, monkeypatch, api=api)
+
+
+@pytest.fixture
+def cloud_store(company, monkeypatch):
+    """`cloud` without the app: the manager on the fictional company's store (backend/tests/helpers/company.py), for a
+    test of the manager alone that sends no request (`cloud_store.api` is None)."""
+    from backend.auth import Auth
+    from backend.execution import Execution
+
+    execution = Execution(company, Auth(company))
+    manager = CM.Manager(company, company.settings, execution, client=FakeHQ())
+    return opened(company, manager, execution, monkeypatch)
+
+
+def opened(store, manager, execution, monkeypatch, api=None):
+    """The company on Tico Cloud and open, its manager on a fake clock, after HQ's first list."""
+    cloud_access.apply(store, cloud_access.parse(signals("open")))
+    fake = manager.client
     at = [CM.epoch(H.now())]
     monkeypatch.setattr(CM, "now", lambda: at[0])
     # These tests time a pause in seconds: 5 minutes (the least a person can set) keeps them at 300 s. The 30-minute
@@ -132,6 +154,7 @@ def cloud(api, monkeypatch):  # noqa: F811
 
     out = Cloud()
     out.api, out.store, out.hq, out.manager, out.at = api, store, fake, manager, at
+    out.execution = execution
 
     def tick(seconds=0):
         at[0] += seconds
@@ -154,7 +177,7 @@ def cloud(api, monkeypatch):  # noqa: F811
 def adopt(cloud, bot="ops", place="own"):
     """The bot on a cloud machine; `place` own (most tests here are of one bot's own machine) or shared."""
     with cloud.store.transaction() as c:
-        assert placement.auto_place(c, cloud.api.app.state.execution, bot) is None
+        assert placement.auto_place(c, cloud.execution, bot) is None
         CM.save(c, bot, placement=place)
         CM.ensure_shared(c)
     return cloud.row(bot)
@@ -259,3 +282,115 @@ def stopped_when_idle(cloud, key="ops"):
     cloud.tick()
     assert cloud.hq.actions() == ["stop"] and cloud.row(key)["state"] == "stopped"
     cloud.hq.calls.clear()
+
+
+def stamp(cloud, ago=0):
+    """The fake clock's now (less `ago` seconds) as the hub's ISO time."""
+    return H.shift(H.now(), seconds=cloud.at[0] - time.time() - ago)
+
+
+def placed(cloud):
+    with cloud.store.read() as c:
+        return {r["bot"]: r["runner_id"] for r in c.execute("SELECT bot,runner_id FROM assignments")}
+
+
+def plan_company(cloud, *bots, saved=True):
+    """A Tico Cloud company (no Gateway choice) with these bots running Claude, and a Claude plan saved unless not."""
+    setup(cloud.api)
+    company(cloud.api)
+    for bot in bots:
+        on(cloud.api, bot, "claude", "claude-sonnet-5-5")
+    return add(cloud.api)["id"] if saved else None
+
+
+def change_as(cloud, bot, token="ana-test", **body):
+    """A person's choice for the bot's cloud machine, through the real route (the row's changed_by is that person)."""
+    return post(cloud.api, f"bots/{bot}/cloud-machine", body, token=token)
+
+
+def enroll_made(cloud, key):
+    """The machine HQ was just asked to make for `key` enrolls with its code; returns the computer's enrollment answer."""
+    assert cloud.tick()[-1] == "create" and cloud.hq.calls[-1][1] == key
+    return post(cloud.api, "runners/enroll", {"code": cloud.hq.calls[-1][3], "label": "boat-vm", "platform": "linux"})
+
+
+def own_computer(cloud, bot="ops", token="ana-test"):
+    """The bot's own cloud machine made for its work and enrolled; returns the computer's enrollment answer."""
+    change_as(cloud, bot, token, mode="cloud", placement="own")
+    work(cloud, bot)
+    return enroll_made(cloud, bot)
+
+
+def given(cloud, runner_id):
+    with cloud.store.read() as c:
+        return {
+            r["runtime"]: r["subscription_id"]
+            for r in c.execute(
+                "SELECT runtime,subscription_id FROM computer_subscriptions WHERE runner_id=?", (runner_id,)
+            )
+        }
+
+
+def payer(cloud, bot, runtime="claude"):
+    return get(cloud.api, f"bots/{bot}/subscriptions")["subscriptions"].get(runtime)
+
+
+def sign_in_report(cloud, computer, authenticated):
+    """The computer's first report: Claude signed in as `authenticated` (a takes-subscriptions runner)."""
+    return post(
+        cloud.api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "linux",
+            "capabilities": ["model_subscriptions_v1", "attempt_credentials_v1"],
+            "readiness": {
+                "schema_version": 1,
+                "runtimes": {"claude": {"installed": True, "authenticated": authenticated}},
+                "bots": {},
+            },
+        },
+        token=computer["token"],
+    )
+
+
+def can_run(cloud, bot, runner_id):
+    with cloud.store.read() as c:
+        return readiness.can_run(c, bot, "claude", runner=runner_id)["can_run"]
+
+
+def generation(cloud, bot):
+    with cloud.store.read() as c:
+        return c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()["generation"]
+
+
+def leased(cloud, rid):
+    with cloud.store.read() as c:
+        return [
+            r["bot_id"]
+            for r in c.execute(
+                "SELECT bot_id FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (rid,)
+            )
+        ]
+
+
+def reported(cloud, computer, release="", update=None, target=""):
+    """The computer's heartbeat as its runner sends it: its release (none when blank) and how its self-update stands."""
+    body = {"version": "test", "platform": "test", "release": release, "kind": "linux"}
+    if update:
+        body["update"] = {"state": update, "target": target}
+    return post(cloud.api, "runners/heartbeat", body, token=computer["token"])
+
+
+def draining(cloud, bot, value):
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bot_control(bot,draining) VALUES(?,?) ON CONFLICT(bot) DO UPDATE SET "
+            "draining=excluded.draining",
+            (bot, value),
+        )
+
+
+def health_of(cloud):
+    body = cloud.api.get("/api/v2/health", headers=headers("ana-test")).json()
+    return {check["id"]: check for check in body["checks"]}
