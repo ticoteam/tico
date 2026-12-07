@@ -190,23 +190,27 @@ def whole_hunk_reverted(change, log):
     return bool(body) and reverted()
 
 
+def revertible(item):
+    """Tests, end-to-end journeys and migrations are never stale-revert evidence, so they are never blamed."""
+    path = item["path"]
+    return not (
+        freeze_guard.TEST_PATH.search(path) or path.startswith("e2e/") or check_migration_order.migrations([path])
+    )
+
+
 def stale_reverts(facts, repo, sources, now=None):
     base, head = facts["base"], facts["head"]
     own = set(diff_facts.git(repo, "rev-list", f"{base}..{head}").split())
     messages = diff_facts.git(repo, "log", "--format=%(trailers:key=Revert-Ok,unfold=true)%x00", f"{base}..{head}")
     recent = {}
-    for row in diff_facts.deleted_recent(base, head=head, repo=repo, now=now):
+    for row in diff_facts.deleted_recent(base, head=head, repo=repo, now=now, facts=facts, keep=revertible):
         if row["commit"] not in own and code_line(row["text"]):
             recent[row["path"], row["line"]] = row
     if not recent:
         return []
     candidates = {}
     for item in facts["files"]:
-        if (
-            freeze_guard.TEST_PATH.search(item["path"])
-            or item["path"].startswith("e2e/")
-            or check_migration_order.migrations([item["path"]])
-        ):
+        if not revertible(item):
             continue
         before, after = (text.splitlines() for text in sources[item["path"]])
         for hunk in item["hunks"]:
@@ -304,18 +308,22 @@ def stale_reverts(facts, repo, sources, now=None):
 
 def check(base, head="HEAD", repo=ROOT, now=None):
     ancestor = diff_facts.git(repo, "merge-base", base, head).strip()
-    facts = diff_facts.diff_facts(ancestor, head, repo)
-    found = []
     sources = {}
+    facts = diff_facts.diff_facts(ancestor, head, repo, sources)
+    found = []
 
     def add(kind, path, line, reason):
         found.append({"kind": kind, "path": path, "line": line, "reason": reason})
 
+    unread = [item for item in facts["files"] if item["path"] not in sources]
+    status = {"added": "A", "deleted": "D"}
+    texts = diff_facts.read_sides(
+        repo, facts["base"], facts["head"], [(item["path"], status.get(item["status"], "M")) for item in unread]
+    )
+    sources.update((item["path"], pair) for item, pair in zip(unread, texts, strict=True))
     for item in facts["files"]:
         path = item["path"]
-        before = "" if item["status"] == "added" else diff_facts.git(repo, "show", f"{facts['base']}:{path}")
-        after = "" if item["status"] == "deleted" else diff_facts.git(repo, "show", f"{facts['head']}:{path}")
-        sources[path] = before, after
+        before, after = sources[path]
         line = next(iter(item["added"] or item["deleted"]), 1)
         old_tests = test_definitions(path, before)
         remaining = Counter(name for name, _ in test_definitions(path, after))

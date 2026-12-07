@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { Field } from '@/kit/Field';
@@ -27,7 +27,7 @@ const MODES: Record<string, string> = { sort: 'Sort', draft: 'Sort + draft', rep
 
 /** A person's or agent's name for an owner or agent argument in any id form. */
 function useNamer() {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const by = new Map<string, string>();
   for (const a of actors) {
     by.set(a.id, a.name);
@@ -300,7 +300,7 @@ export function BoardItemEditor({ routine, board, it, onDone, onClose }: { routi
 
 /** The actions an item runs, in order, each with the arguments the editor shows. */
 function Chain({ links, onChange }: { links: Link[]; onChange: (l: Link[]) => void }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const people = actors.map((a) => ({ value: a.id, label: a.name }));
   const agents = actors.filter((a) => a.kind === 'agent').map((a) => ({ value: a.id, label: a.name }));
   const set = (key: number, patch: Partial<Link>) => onChange(links.map((l) => (l.key === key ? { ...l, ...patch } : l)));

@@ -1,5 +1,0 @@
-{
-  "web/src/conversation/ReplyBox.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

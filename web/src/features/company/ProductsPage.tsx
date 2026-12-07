@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
@@ -135,7 +135,7 @@ function ProductRecord({ p }: { p: Product }) {
   const rename = useDo('products.rename');
   const remove = useDo('products.removeFrom');
   const [naming, setNaming] = useState<string | null>(null);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const off = (field: ProductListField, value: string, name: string) => (
     <IconButton icon="close" label={`Remove ${name}`} size="sm" quiet onClick={() => remove.run({ product: p.key, field, value })} />
   );

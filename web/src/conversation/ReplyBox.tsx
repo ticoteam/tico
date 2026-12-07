@@ -1,7 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { api } from '@/api/client';
-import { useActor, useActors } from '@/data';
+import { useActorIdentity, useIdentities } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { Composer } from './Composer';
 import { agentWords } from './Quote';
@@ -23,7 +23,7 @@ const nameOf = (actor: string, name: string | undefined) => name ?? (actor.start
     turn, or your own message). */
 function Reaches({ thread, reply }: { thread: string; reply: string }) {
   const { data } = useQuery(reachQuery(thread, reply));
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   if (!data) return <span className="reply-reach" role="status" />;
   const names = data.reaches.map((r) => nameOf(r.actor, actors.find((a) => a.id === r.actor)?.name));
   return (
@@ -51,7 +51,7 @@ export interface ReplyBoxProps {
 /** Reply in place, under the comment it answers: the chat's own message box, "Reply to <name>", and who it reaches. */
 export function ReplyBox({ thread, m, me, draft, canSend = true, mentionFirst, onSend, onDrop }: ReplyBoxProps) {
   const author = m.sender_id ?? '';
-  const known = useActor(author)?.name;
+  const known = useActorIdentity(author)?.name;
   // your own comment: a reply under it, to nobody
   const label = author === me ? 'Reply' : `Reply to ${nameOf(author, m.sender_name || known)}`;
   const box = useRef<HTMLDivElement>(null);

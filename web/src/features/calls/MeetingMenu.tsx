@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { GranolaDevice, GranolaStatus, MeetingImporter, MeetingImporterComputer, MeetingSource } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
 import { run } from '@/actions';
-import { meQuery, useActors } from '@/data';
+import { meQuery, useIdentities } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { DatePick } from '@/kit/DatePick';
@@ -84,7 +84,7 @@ function LogForm({ done }: { done: () => void }) {
   const [recording, setRecording] = useState('');
   const [send, setSend] = useState('');
   const [hidden, setHidden] = useState(false);
-  const agents = useActors().filter((a) => a.kind === 'agent');
+  const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const sends = [{ value: '', label: "Don't send" }, { value: 'auto', label: 'Tico' }, ...agents.map((a) => ({ value: a.id, label: a.name }))];
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);

@@ -3,7 +3,7 @@ import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
-import { useActor, useActors } from '@/data';
+import { useActorIdentity, useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -225,7 +225,7 @@ function Fact({ k, v }: { k: string; v: string }) {
 }
 
 function Guest({ actor }: { actor: string }) {
-  const a = useActor(actor);
+  const a = useActorIdentity(actor);
   const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
   return (
     <span className="rail-row call-rail">
@@ -371,7 +371,7 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
 /** A shared meeting's ⋯ (meetings.ts: Team / Private, Share's agents and link, Delete). */
 function MeetingMenu({ m, canSend, onDelete }: { m: MeetingMore; canSend: boolean; onDelete: () => void }) {
   const router = useRouter();
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const nameOf = useNameOf();
   const agents = actors.filter((a) => a.kind === 'agent');
   const sent = m.sent?.bot;
@@ -410,7 +410,7 @@ function MeetingMenu({ m, canSend, onDelete }: { m: MeetingMore; canSend: boolea
 /** Sharing a Pending meeting (meetings.ts meetReviewDetail): who sees it once shared, and the agent that files its
     tasks, Tico by default as in the old app; then Share, or Dismiss. */
 function ShareBox({ m }: { m: MeetingMore }) {
-  const agents = useActors().filter((a) => a.kind === 'agent');
+  const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const [seen, setSeen] = useState<'team' | 'private'>(m.private ? 'private' : 'team');
   const [send, setSend] = useState('auto');
   const sends = [{ value: 'auto', label: 'Send to Tico' }, ...agents.map((a) => ({ value: a.id, label: `Send to ${a.name}` })), { value: '', label: "Don't send" }];

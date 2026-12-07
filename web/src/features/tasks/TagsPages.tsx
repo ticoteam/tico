@@ -2,7 +2,7 @@ import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useAction } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -267,7 +267,7 @@ export function TagPage({ tag }: { tag: string }) {
 /** Filter on a tag's page: its owner. */
 function TagFilter({ owner }: { owner: string }) {
   const filter = useAction('tags.filter');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   return (
     <Menu trigger={<IconButton icon="filter" label="Filter" on={!!owner} data-target="tags:filter" />}>
       <MenuSub label="Owner">
@@ -287,7 +287,7 @@ function TagFilter({ owner }: { owner: string }) {
 
 function TagChips({ owner, onClearAll }: { owner: string; onClearAll: () => void }) {
   const filter = useAction('tags.filter');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const chips: FilterChip[] = [];
   if (owner) chips.push({ label: `${actors.find((a) => a.id === owner)?.name ?? 'Someone'} Owner`, onClear: () => void filter.run({ owner: null }) });
   return <FilterRow filters={chips} onClearAll={onClearAll} />;

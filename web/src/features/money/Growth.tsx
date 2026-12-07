@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { Kpi } from '@/api/schema';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { useActor, useDirectory } from '@/data';
+import { useActorIdentity, useDirectory } from '@/data';
 import { fmtMoney } from '@/lib';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -327,7 +327,7 @@ function Ask() {
 
 /** A channel owner's face, beside its name. */
 function OwnerFace({ id }: { id: string }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? 'Owner'} hue={a?.hue} size={16} decorative />;
 }
 

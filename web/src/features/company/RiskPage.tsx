@@ -2,7 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/kit/Button';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Field } from '@/kit/Field';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -769,7 +769,7 @@ function OneRisk({ id, panel }: { id: string; panel?: string }) {
 /** Who owns the risk: a quiet pick that saves at once, for those who may change it. */
 function RiskFacts({ d }: { d: RiskDetail }) {
   const update = useDo('risk.update');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const r = d.risk;
   return (
     <div className="fact fld">

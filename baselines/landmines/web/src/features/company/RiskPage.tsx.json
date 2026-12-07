@@ -1,5 +1,0 @@
-{
-  "web/src/features/company/RiskPage.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

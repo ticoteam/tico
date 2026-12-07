@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState, type ReactElement } from "react";
 import { run, type Result } from "@/actions";
 import { copyText } from "@/lib/clipboard";
-import { meQuery, useActor, useActors } from "@/data";
+import { meQuery, useActorIdentity, useIdentities } from "@/data";
 import { Avatar } from "@/kit/Avatar";
 import { Button } from "@/kit/Button";
 import { Dialog } from "@/kit/Dialog";
@@ -284,7 +284,7 @@ export function ActorItems({
   current: string | null | undefined;
   onPick: (id: string) => void;
 }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const agents = actors.filter((a) => a.kind === "agent");
   const people = actors.filter((a) => a.kind === "person");
   const item = (a: (typeof actors)[number]) => (
@@ -340,7 +340,7 @@ export function MoreMenu({
     null,
   );
   const navigate = useNavigate();
-  const owner = useActor(t.owner_id);
+  const owner = useActorIdentity(t.owner_id);
   const me = useQuery(meQuery).data?.id;
   const pipelines = useQuery(pipelinesQuery).data ?? [];
   const others = pipelines.filter((p) => p.id !== t.pipeline_id);

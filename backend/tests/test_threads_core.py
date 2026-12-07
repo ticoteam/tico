@@ -1,17 +1,17 @@
-"""The threads core contracts (docs/dev/threads-contract.md) on the demo world: C1's three renderings agree, a
-held post writes nothing, a write that fails mid-way leaves nothing behind, sub-thread starts race to one row,
+"""The threads core contracts (docs/dev/threads-contract.md): C1's three renderings agree on the demo world, and on
+the fictional company (each check makes its own threads) a held post writes nothing, a write that fails mid-way leaves nothing behind, sub-thread starts race to one row,
 revisions apply highest-first, the loop guard defers and resumes, inbox readers read deliveries, reactions keep to
 readers, a run's reply lands in its sub-thread, and session keys keep private and public apart.
 """
 
 import contextlib
-import inspect
 
 import pytest
 import time_machine
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import org_rule_check, threads
+from backend.auth import Auth
 from backend.store import H, Problem
 from backend.tests.demo_template import copy_demo
 from backend.tests.helpers.threads_migration_e2e import NOW, build, close, identities, open_store  # noqa: F401
@@ -20,8 +20,7 @@ from clients import sessions
 
 @pytest.fixture(scope="module")
 def demo_template(tmp_path_factory):
-    """Each worker seeds once; tests only open private copies of this directory. A module that imports `world` imports
-    this too."""
+    """Each worker that runs the demo-world test seeds once; its checks only open private copies of this directory."""
     # The function-scoped bot_ids_are_their_slugs fixture has not run during module setup.
     with pytest.MonkeyPatch.context() as monkeypatch, time_machine.travel(NOW, tick=False):
         monkeypatch.setattr(H, "new_bot_id", lambda slug: slug)
@@ -44,9 +43,14 @@ def demo_world(directory, demo_template):
 
 
 @pytest.fixture
-def world(tmp_path, demo_template):
-    with demo_world(tmp_path, demo_template) as made:
-        yield made
+def world(company):
+    """The fictional company (backend/tests/helpers/company.py: Ana the owner, Ben and Cara, seven bots), for a check
+    that makes its own threads: a copy of the worker's schema snapshot, not the demo world."""
+    auth = Auth(company)
+    with company.transaction() as c:
+        auth.sync_access(c)
+        who = identities(c, auth)
+    return company, auth, who
 
 
 def owner_of(c, auth):
@@ -76,45 +80,18 @@ def made_threads(c, auth, who):
     return made
 
 
-# ----------------------------------------------------------------------------- every check on the demo world
+# ----------------------------------------------------------------------------- the checks that read the demo world
 def test_the_threads_contracts_on_the_demo_world(tmp_path, demo_template, subtests):
-    """Every check below that reads the demo world, in one test. The template is built once per worker that gets a test
-    of this module (most of a minute on CI), so one test builds it once. Each check still opens its own copy of the
-    template and gets its own monkeypatch, as when it was a test of its own."""
+    """The checks that read the demo world itself (its every thread and teammate, its Marketing bot), in one test. The
+    template is built once per worker that gets this test (most of a minute on CI), so one test builds it once. Each
+    check opens its own copy of the template."""
     checks = (
         _python_sql_and_sse_renderings_agree_for_every_teammate,
-        _an_agent_reads_company_threads_only_in_a_turn_and_a_bot_writes_a_home_only_with_write,
         _internal_bots_read_company_and_their_groups_threads_and_external_agents_do_not,
-        _a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing,
-        _a_held_post_writes_no_message_and_no_delivery,
-        _a_held_first_message_makes_no_thread_sub_thread_or_dm,
-        _a_warned_post_writes_the_warned_text,
-        _a_write_that_fails_mid_way_leaves_no_message_seq_or_delivery,
-        _two_sub_thread_starts_make_one_sub_thread,
-        _revisions_apply_highest_first_and_a_delete_is_final,
-        _only_a_reader_gets_a_duplicate_a_sub_thread_or_a_tombstone,
-        _a_delete_while_an_edit_is_on_its_way_out_still_sends_the_tombstone,
-        _the_loop_guard_defers_bot_wakes_and_lets_them_go,
-        _a_carrier_reads_as_its_message_and_starts_a_run_only_while_that_message_is_readable,
-        _a_legacy_writer_fans_out_and_is_guarded_like_a_post,
-        _the_inbox_reads_deliveries_not_to_actor,
-        _reactions_need_read_access_and_are_one_per_emoji,
-        _a_runs_reply_goes_to_the_sub_thread_of_its_parent_and_never_across_trees,
-        _a_migrated_home_shows_old_readers_only_its_history_and_home_readers_only_whats_new,
-        _outside_members_come_off_only_by_a_manager_and_their_unsent_copies_go_moot,
-        _a_sub_thread_is_titled_by_its_parents_first_line_and_derives_it_on_read,
-        _a_public_turns_page_flags_only_what_some_reader_of_the_thread_may_not_read,
     )
     for n, check in enumerate(checks):
-        with (
-            subtests.test(check.__name__),
-            pytest.MonkeyPatch.context() as monkeypatch,
-            demo_world(tmp_path / str(n), demo_template) as world,
-        ):
-            if "monkeypatch" in inspect.signature(check).parameters:
-                check(world, monkeypatch)
-            else:
-                check(world)
+        with subtests.test(check.__name__), demo_world(tmp_path / str(n), demo_template) as world:
+            check(world)
 
 
 # ----------------------------------------------------------------------------- C1: three renderings
@@ -130,6 +107,25 @@ def _python_sql_and_sse_renderings_agree_for_every_teammate(world):
             for r in c.execute("SELECT id FROM conversations WHERE COALESCE(room_key,'') NOT LIKE 'live-meeting:%'")
         ]
         assert set(made.values()) <= set(ids)
+        # Each kind of thread as readable_ids branches on it: its root's audience and its own (a legacy row has none,
+        # so its scope), whether it is in a Home, a sub-thread or not, and its task's privacy when it has one.
+        kinds = {
+            i: (
+                root or "legacy " + str(root_scope),
+                own or "legacy " + str(scope),
+                "home" in (root, own),
+                bool(sub),
+                private,
+            )
+            for i, root, root_scope, own, scope, sub, private in c.execute(
+                "SELECT x.id, r.audience, r.scope, x.audience, x.scope, x.parent_message_id IS NOT NULL, "
+                "(SELECT private FROM tasks WHERE tasks.id=x.task_id) "
+                "FROM conversations x JOIN conversations r ON r.id=COALESCE(x.root_id,x.id)"
+            )
+        }
+        audiences = {"company", "members", "personal", "team", "home", "participants", "task"}
+        assert audiences <= {kinds[i][1] for i in ids}, "every audience is in the demo"
+        assert any(kinds[i][3] for i in ids) and any(kinds[i][4] for i in ids), "a sub-thread and a private task's too"
         from backend.auth import Identity
 
         # Bots as external agents (identities) and as internal bots in a turn granted nothing.
@@ -178,16 +174,22 @@ def _python_sql_and_sse_renderings_agree_for_every_teammate(world):
             assert sql <= python, (actor, "SQL shows what Python hides", sorted(sql - python)[:5])
             assert sse == python, (actor, sorted(sse ^ python)[:5])
             if not actor.startswith("turn:"):
-                # Asked one thread at a time, as a live stream asks, the SSE rendering still agrees.
-                one_by_one = {i for i in ids if threads.readable_ids(c, threads.viewer(auth, identity), [i])}
-                assert one_by_one == python, (actor, "one at a time", sorted(one_by_one ^ python)[:5])
+                # Asked one thread at a time by a new viewer, as a live stream asks, the SSE rendering still agrees: on
+                # the first thread this actor reads and the first it does not of each kind (the full set is above).
+                sample = {}
+                for i in sorted(ids):
+                    sample.setdefault((kinds[i], i in python), i)
+                one_by_one = {
+                    i for i in sample.values() if threads.readable_ids(c, threads.viewer(auth, identity), [i])
+                }
+                assert one_by_one == python & set(sample.values()), (actor, "one at a time", sorted(sample.values()))
             # Every stored-audience thread agrees exactly (legacy rows keep main's own SQL/Python split).
             stored = set(made.values())
             assert sql & stored == python & stored, (actor, sorted((sql ^ python) & stored))
         assert len(checked) > 1, "the demo's bots fall into several classes, each checked"
 
 
-def _an_agent_reads_company_threads_only_in_a_turn_and_a_bot_writes_a_home_only_with_write(world, monkeypatch):
+def test_an_agent_reads_company_threads_only_in_a_turn_and_a_bot_writes_a_home_only_with_write(world, monkeypatch):
     """Spec C1's bot rule: outside a turn (an external agent) a bot reads by membership, participation or a Home, never
     because a thread is company- or team-wide, though it may still be woken there. Posting in a Home takes Write on
     its owner for bots too; only the Home's own bot and a run replying into its granted thread skip it."""
@@ -304,7 +306,7 @@ def _internal_bots_read_company_and_their_groups_threads_and_external_agents_do_
             assert threads.audience_has(c, made["company"], bot)
 
 
-def _a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing(world):
+def test_a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -322,7 +324,7 @@ def _a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing(worl
 
 
 # ----------------------------------------------------------------------------- the write door
-def _a_held_post_writes_no_message_and_no_delivery(world, monkeypatch):
+def test_a_held_post_writes_no_message_and_no_delivery(world, monkeypatch):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -352,7 +354,7 @@ def _a_held_post_writes_no_message_and_no_delivery(world, monkeypatch):
     assert seen["replay"]["thread_id"] == tid and seen["replay"]["body"] == "The price is $10"
 
 
-def _a_held_first_message_makes_no_thread_sub_thread_or_dm(world, monkeypatch):
+def test_a_held_first_message_makes_no_thread_sub_thread_or_dm(world, monkeypatch):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -406,7 +408,7 @@ def _a_held_first_message_makes_no_thread_sub_thread_or_dm(world, monkeypatch):
         assert again["conversation_id"] == dm["conversation_id"], "a DM start reuses the open DM"
 
 
-def _a_warned_post_writes_the_warned_text(world, monkeypatch):
+def test_a_warned_post_writes_the_warned_text(world, monkeypatch):
     store, auth, who = world
     monkeypatch.setattr(org_rule_check, "apply", lambda c, v, p=None, r=None, **_: {"warn": "Warning: careful."})
     with store.transaction() as c:
@@ -416,7 +418,7 @@ def _a_warned_post_writes_the_warned_text(world, monkeypatch):
     assert message["body"].startswith("Warning: careful.") and message["body"].endswith("Hello")
 
 
-def _a_write_that_fails_mid_way_leaves_no_message_seq_or_delivery(world):
+def test_a_write_that_fails_mid_way_leaves_no_message_seq_or_delivery(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -441,7 +443,7 @@ def _a_write_that_fails_mid_way_leaves_no_message_seq_or_delivery(world):
         assert counts(c) == before
 
 
-def _two_sub_thread_starts_make_one_sub_thread(world, monkeypatch):
+def test_two_sub_thread_starts_make_one_sub_thread(world, monkeypatch):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -474,7 +476,7 @@ def _two_sub_thread_starts_make_one_sub_thread(world, monkeypatch):
 
 
 # ----------------------------------------------------------------------------- C5: revisions
-def _revisions_apply_highest_first_and_a_delete_is_final(world):
+def test_revisions_apply_highest_first_and_a_delete_is_final(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -516,7 +518,7 @@ def _revisions_apply_highest_first_and_a_delete_is_final(world):
         assert "words" not in audits and '"length"' in audits, "audit rows keep lengths, never a message's words"
 
 
-def _only_a_reader_gets_a_duplicate_a_sub_thread_or_a_tombstone(world):
+def test_only_a_reader_gets_a_duplicate_a_sub_thread_or_a_tombstone(world):
     """A replicated repeat, an existing sub-thread and a deleted message's tombstone are each answered only after the
     caller is authorized: an outsider gets 404, a repeat aimed at another thread 409, and a reader who could not read
     a message before it was deleted gets the quiet hidden row, not its author and refs."""
@@ -550,7 +552,7 @@ def _only_a_reader_gets_a_duplicate_a_sub_thread_or_a_tombstone(world):
         assert mine["deleted"] and mine["refs"] == {} and mine["body"] is None
 
 
-def _a_delete_while_an_edit_is_on_its_way_out_still_sends_the_tombstone(world):
+def test_a_delete_while_an_edit_is_on_its_way_out_still_sends_the_tombstone(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -576,7 +578,7 @@ def _a_delete_while_an_edit_is_on_its_way_out_still_sends_the_tombstone(world):
 
 
 # ----------------------------------------------------------------------------- C3: loop guard
-def _the_loop_guard_defers_bot_wakes_and_lets_them_go(world, monkeypatch):
+def test_the_loop_guard_defers_bot_wakes_and_lets_them_go(world, monkeypatch):
     store, auth, who = world
     monkeypatch.setattr(threads, "LOOP_GUARD_PER_HOUR", 2)
     # Bot-to-bot messages wake (no `bot_to_bot` wait), so each would start a run.
@@ -614,7 +616,7 @@ def _the_loop_guard_defers_bot_wakes_and_lets_them_go(world, monkeypatch):
         assert not [t for t in threads.sidebar(c, owner)["attention"] if t.get("capped")]
 
 
-def _a_carrier_reads_as_its_message_and_starts_a_run_only_while_that_message_is_readable(world, monkeypatch):
+def test_a_carrier_reads_as_its_message_and_starts_a_run_only_while_that_message_is_readable(world, monkeypatch):
     """A carrier copies the words of the message it wakes a bot for, so it is read as that message; no carrier is
     written for a message the bot may not read, and a claim refuses one whose message has gone."""
     from backend import rules, task_privacy
@@ -651,7 +653,7 @@ def _a_carrier_reads_as_its_message_and_starts_a_run_only_while_that_message_is_
         assert not task_privacy.message_readable(c, member, carrier)
 
 
-def _a_legacy_writer_fans_out_and_is_guarded_like_a_post(world, monkeypatch):
+def test_a_legacy_writer_fans_out_and_is_guarded_like_a_post(world, monkeypatch):
     """hubdb.say without the write door (a runner reply, an old route): a mentioned person and an outside destination
     get their deliveries, and bot-to-bot wakes stop at the loop guard."""
     monkeypatch.setattr(threads, "LOOP_GUARD_PER_HOUR", 2)
@@ -681,7 +683,7 @@ def _a_legacy_writer_fans_out_and_is_guarded_like_a_post(world, monkeypatch):
 
 
 # ----------------------------------------------------------------------------- C3: inbox readers read deliveries
-def _the_inbox_reads_deliveries_not_to_actor(world):
+def test_the_inbox_reads_deliveries_not_to_actor(world):
     store, auth, who = world
     bot = sorted(a for a in who if a.startswith("bot:"))[0]
     with store.transaction() as c:
@@ -708,7 +710,7 @@ def _the_inbox_reads_deliveries_not_to_actor(world):
 
 
 # ----------------------------------------------------------------------------- reactions
-def _reactions_need_read_access_and_are_one_per_emoji(world):
+def test_reactions_need_read_access_and_are_one_per_emoji(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -726,7 +728,7 @@ def _reactions_need_read_access_and_are_one_per_emoji(world):
 
 
 # ----------------------------------------------------------------------------- runs reply in their sub-thread
-def _a_runs_reply_goes_to_the_sub_thread_of_its_parent_and_never_across_trees(world):
+def test_a_runs_reply_goes_to_the_sub_thread_of_its_parent_and_never_across_trees(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -759,20 +761,17 @@ def test_session_keys_never_share_a_thread_across_audience_classes():
 
 
 # ----------------------------------------------------------------------------- the restricted flag
-from backend.tests.helpers.live_meetings import live  # noqa: F401,E402
-
-
-def test_a_write_that_names_a_task_anywhere_in_its_refs_is_restricted(live):
-    with live.app.state.store.transaction() as c:
+def test_a_write_that_names_a_task_anywhere_in_its_refs_is_restricted(company):
+    with company.transaction() as c:
         secret = H.task_create(c, "human:ana", "Acme acquisition", "", "bot:finance", private=True, lint=False)
-    with live.app.state.store.read_transaction() as c:
+    with company.read_transaction() as c:
         assert threads.restricted_for(None, {"origin": {"task": secret["id"]}}, None, c=c) == 1
         assert threads.restricted_for(None, {"via": secret["id"]}, None, c=c) == 1
         assert threads.restricted_for(None, {"reason": "see #/task/abc"}, None) == 1
         assert threads.restricted_for(None, {"via": "assistant", "origin": {"install": "slack:acme"}}, None, c=c) == 0
 
 
-def _a_migrated_home_shows_old_readers_only_its_history_and_home_readers_only_whats_new(world, monkeypatch):
+def test_a_migrated_home_shows_old_readers_only_its_history_and_home_readers_only_whats_new(world, monkeypatch):
     """Spec section 4: the shared room is its bot's Home. Its history keeps exactly its old readers until a manager
     opens it; everything new follows Home Read. Pinned in Python, in SQL and in the legacy per-message check."""
     from backend import task_privacy
@@ -863,11 +862,12 @@ def _a_migrated_home_shows_old_readers_only_its_history_and_home_readers_only_wh
         assert sees(c, old_reader)[3] is False, "once opened, the Home is read by its Read audience alone"
 
 
-def _outside_members_come_off_only_by_a_manager_and_their_unsent_copies_go_moot(world):
+def test_outside_members_come_off_only_by_a_manager_and_their_unsent_copies_go_moot(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
-        member = next(a for a in people(who) if a != owner.actor)
+        # Cara: a member who is no admin (Ben is one), so only a manager takes the outside member off.
+        member = next(a for a in people(who) if a != owner.actor and not threads.viewer(auth, who[a]).admin(c))
         tid = threads.create(c, owner, title="Bridge", audience="members", members=[member])["id"]
         threads.add_outside_delivery(c, tid, "slack:C123")
         sent = threads.post(c, owner, tid, "Out to Slack")
@@ -877,11 +877,9 @@ def _outside_members_come_off_only_by_a_manager_and_their_unsent_copies_go_moot(
             ).fetchone()[0]
             == "pending"
         )
-        plain = threads.viewer(auth, who[member])
-        if not plain.admin(c):
-            with pytest.raises(Problem) as refused:
-                threads.remove_outside_member(c, plain, tid, "slack:C123")
-            assert refused.value.status == 403
+        with pytest.raises(Problem) as refused:
+            threads.remove_outside_member(c, threads.viewer(auth, who[member]), tid, "slack:C123")
+        assert refused.value.status == 403
         assert threads.remove_outside_member(c, owner, tid, "slack:C123")["removed"] is True
         assert threads.remove_outside_member(c, owner, tid, "slack:C123")["removed"] is False
         assert (
@@ -892,7 +890,7 @@ def _outside_members_come_off_only_by_a_manager_and_their_unsent_copies_go_moot(
         )
 
 
-def _a_sub_thread_is_titled_by_its_parents_first_line_and_derives_it_on_read(world):
+def test_a_sub_thread_is_titled_by_its_parents_first_line_and_derives_it_on_read(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))
@@ -911,7 +909,7 @@ def _a_sub_thread_is_titled_by_its_parents_first_line_and_derives_it_on_read(wor
     assert threads.sub_thread_title("word " * 30).endswith("…") and len(threads.sub_thread_title("word " * 30)) <= 61
 
 
-def _a_public_turns_page_flags_only_what_some_reader_of_the_thread_may_not_read(world):
+def test_a_public_turns_page_flags_only_what_some_reader_of_the_thread_may_not_read(world):
     store, auth, who = world
     with store.transaction() as c:
         owner = threads.viewer(auth, owner_of(c, auth))

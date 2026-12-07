@@ -12,12 +12,14 @@ who said yes, with their rights and no more, listed and revoked with their other
   connected agent, and Revoke on that line ends the refresh too.
 """
 
+import asyncio
 import base64
 import hashlib
 import html
 import json
 import re
 import secrets
+import threading
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import Request
@@ -377,6 +379,25 @@ def _mutate_free(store, fn):
         return fn(c)
 
 
+async def _mutate_free_async(store, fn):
+    """Run a single-use OAuth write off the event loop, aborting before any mutation if cancelled while waiting."""
+    cancelled = threading.Event()
+
+    def run():
+        if cancelled.is_set():
+            return None
+        with store.transaction() as c:
+            if cancelled.is_set():
+                return None
+            return fn(c)
+
+    try:
+        return await asyncio.to_thread(run)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+
+
 def _doc(body):
     return _answer(body)
 
@@ -422,7 +443,7 @@ async def oauth_register(request: Request, deps: Injected):
     except ValueError:
         return _error(OAuthError("invalid_client_metadata", "Send a JSON object"))
     try:
-        return _answer(_mutate_free(store, lambda c: register_client(c, body)), 201)
+        return _answer(await _mutate_free_async(store, lambda c: register_client(c, body)), 201)
     except OAuthError as exc:
         return _error(exc)
 
@@ -433,7 +454,7 @@ async def oauth_token(request: Request, deps: Injected):
     auth = deps.auth
     try:
         form = await _form(request)
-        issued = _mutate_free(store, lambda c: exchange(c, auth, form))
+        issued = await _mutate_free_async(store, lambda c: exchange(c, auth, form))
     except OAuthError as exc:
         return _error(exc)
     return _error(issued) if isinstance(issued, OAuthError) else _answer(issued)
@@ -446,7 +467,7 @@ async def oauth_revoke(request: Request, deps: Injected):
         form = await _form(request)
     except OAuthError as exc:
         return _error(exc)
-    _mutate_free(store, lambda c: revoke(c, form))
+    await _mutate_free_async(store, lambda c: revoke(c, form))
     return _answer({})
 
 
@@ -475,7 +496,7 @@ async def oauth_decide(request: Request, deps: Injected):
         form = await _form(request)
     except OAuthError as exc:
         raise Problem("oauth_request", exc.description, exc.status) from None
-    target = _mutate_free(
+    target = await _mutate_free_async(
         store,
         lambda c: decide(
             c, auth, settings, request.state.identity, form.get("grant", ""), form.get("decision") == "allow"

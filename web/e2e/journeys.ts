@@ -3,11 +3,28 @@
 // and clicks through the app's build as a person does. A journey fails on any page error, console error or API refusal
 // it did not expect. What a click wrote is read back from the server (/_e2e/sql, /_e2e/sent: only that test server has
 // them). Run: `npm run e2e` (builds first), `npm run e2e:repeat` (each journey three times).
+//
+// The rule: find the app's chrome (nav rows, page titles, rows, cards, columns, sheets, layers, the buttons that open
+// them) by its `data-target="<kind>:<id>"` where it is something Tico acts on (the mark its Dot flies to,
+// src/motion/target.ts), and otherwise by its `data-testid` (layers, the task modal's parts, a live row). Never by its
+// words or CSS classes, which a redesign changes. Assert words only when the words are the behaviour: a message, a
+// subject, a count's accessible name, an empty state. A role is fine; a name in it is fine when that name is what is
+// checked.
 /// <reference lib="dom" />
 import { type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
 const taskLink = (number: number) => `/task/${number}`;
+/** The element marked `data-target="<kind>:<id>"`. */
+const target = (scope: Page | Locator, key: string) => scope.locator(`[data-target="${key}"]`);
+/** Every element marked with one kind (`task` finds `task:12`, never `task-page:12`). */
+const kind = (scope: Page | Locator, name: string) => scope.locator(`[data-target^="${name}:"]`);
+/** Every element whose `data-testid` is `<name>:<id>`, for one name: chrome Tico never acts on. */
+const tid = (scope: Page | Locator, name: string) => scope.locator(`[data-testid^="${name}:"]`);
+/** A page's title (its h1): `page:<path>`. */
+const title = (page: Page, path: string) => target(page, `page:${path}`);
+/** The title of whatever page is shown (/tasks opens the first pipeline's board). */
+const anyTitle = (page: Page) => kind(page, 'page').and(page.getByRole('heading', { level: 1 }));
 
 /** A call to the test server as Dana (her bearer): the API, or the test routes under /_e2e. */
 async function call<T = unknown>(hub: Seeded, path: string, method = 'GET'): Promise<T> {
@@ -27,16 +44,23 @@ async function post<T = unknown>(hub: Seeded, path: string, body: unknown): Prom
   expect(r.ok, `POST ${path}: ${r.status}`).toBe(true);
   return (await r.json()) as T;
 }
+/** The layers open (`layer:<depth>`): the task, a file over it. */
+const layers = (page: Page) => tid(page, 'layer');
+/** A layer's title on the dim over it (`layer-title:<depth>`). */
+const layerTitles = (page: Page) => tid(page, 'layer-title');
 /** The task open over the page (plan: the task modal), by its title. Not by role: a toast is a dialog too, and a layer
     over the task (a file) hides the task from the accessibility tree while it is open. */
-const modal = (page: Page, title?: string) => {
-  const over = page.locator('.vw:has(.tmd)');
-  return title ? over.filter({ has: page.locator('.vw-title').getByText(title, { exact: true }) }) : over;
+const modal = (page: Page, name?: string) => {
+  const over = layers(page).filter({ has: tid(page, 'task-page') });
+  return name ? over.filter({ has: layerTitles(page).getByText(name, { exact: true }) }) : over;
 };
-/** The layers open: the task, a file over it. */
-const layers = (page: Page) => page.locator('.vw');
-/** A page, a file or an email of the task open: on a computer in Details' place, on a phone a layer of its own. */
-const preview = (page: Page) => page.locator('.tv-pane, .vw:has(.tv-preview)');
+/** The list beside the open task (`task-list:<task>`). */
+const taskList = (over: Locator) => tid(over, 'task-list');
+/** A page, a file or an email of the task open (`task-tab:<slug>`): on a computer in Details' place, on a phone in a
+    layer of its own. */
+const preview = (page: Page) => kind(page, 'task-tab');
+/** An email's subject (`email:<send>#subject`). */
+const subjectOf = (scope: Locator) => scope.locator('[data-target^="email:"][data-target$="#subject"]');
 const comments = (task: Locator) => task.getByRole('complementary', { name: 'Comments', exact: true });
 const approveEmail = (sheet: Locator) => sheet.getByRole('button', { name: 'Approve', exact: true });
 /** The address's search, as the app wrote it. */
@@ -57,7 +81,9 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   const page = await open(browser, hub, '/');
   await expect(page).toHaveURL(`${hub.url}/`);
   await expect(page.getByRole('textbox', { name: 'Message Tico' })).toBeVisible();
-  await expect(page.locator('.shell-title').getByRole('button', { name: 'Dana', exact: true })).toBeVisible();
+  const me = target(page, 'shell:me');
+  await expect(me).toBeVisible();
+  await expect(me).toHaveAccessibleName('Dana');
 
   // Old links in messages still open the same task over the signed-in home.
   await page.goto(`${hub.url}/#/task/${draft!.number}`);
@@ -70,21 +96,22 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   // A link from when the app lived at /next drops the prefix and keeps its query.
   await page.goto(`${hub.url}/next/tasks/launch?view=list`);
   await expect(page).toHaveURL(`${hub.url}/tasks/launch?view=list`);
-  await expect(page.locator('.pk-head h1')).toHaveText('Launch');
+  await expect(title(page, '/tasks/launch')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
   clean(page);
 });
 
-/** The Inbox's card on top, the email case it shows by its subject; Approve is in the sheet's row of actions under it. */
-const inboxCard = (page: Page) => page.locator('.ibx-deck .ibx-card');
-const inboxActs = (page: Page) => page.locator('.ibx-deck .ibx-act');
+/** The Inbox's card on top (`inbox-item:<ref>`), the email case it shows by its subject; Approve is in the sheet's row of
+    actions under it (test id `inbox-acts:<ref>`). */
+const inboxCard = (page: Page) => kind(page, 'inbox-item');
+const inboxActs = (page: Page) => tid(page, 'inbox-acts');
 const okAt = async (hub: Seeded, approval: string) => (await sql(hub, `SELECT ok_at FROM ok_grants WHERE requirement_id='${approval}'`))[0]?.ok_at ?? null;
 
 test('Inbox: approve the email case on its card; the next card shows, and after the last nothing waits', async ({ browser, hub }) => {
   const { mail } = hub.facts;
   const page = await open(browser, hub, '/inbox?lane=tasks');
   const card = inboxCard(page);
-  const subject = card.locator('.ap-subj');
+  const subject = subjectOf(card);
   await expect(subject).toHaveText(/\S/);
   const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
   // the email Approve sends is on the card, and the task a quiet link away
@@ -117,7 +144,7 @@ test('Inbox: Undo on the sent case, with the next card showing, takes the OK bac
   const { mail } = hub.facts;
   const page = await open(browser, hub, '/inbox?lane=tasks');
   const card = inboxCard(page);
-  const subject = card.locator('.ap-subj');
+  const subject = subjectOf(card);
   await expect(subject).toHaveText(/\S/);
   const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
   await expect(approveEmail(inboxActs(page))).toBeEnabled();
@@ -136,7 +163,7 @@ test("a task on an agent's page opens over it; Close leaves the page as it was",
   const title = 'Check the launch checklist';
   await post(hub, 'tasks', { title, owner: 'engineering-manager', pipeline: 'launch' });
   const page = await open(browser, hub, '/team/engineering-manager');
-  const row = page.locator(`a.row.task[title="${title}"]`);
+  const row = kind(page, 'task').and(page.locator(`[title="${title}"]`));
   await expect(row).toBeVisible();
   const before = page.url();
   await row.click();
@@ -145,7 +172,7 @@ test("a task on an agent's page opens over it; Close leaves the page as it was",
   // over the agent's page, with the agent's tasks as its list
   expect(new URL(page.url()).pathname).toBe('/team/engineering-manager');
   expect(searchOf(page).list).toMatch(/engineering-manager/);
-  await expect(over.locator('nav[aria-label="List"] a.li', { hasText: title })).toHaveAttribute('aria-current', 'true');
+  await expect(kind(taskList(over), 'task').filter({ hasText: title })).toHaveAttribute('aria-current', 'true');
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(over).toHaveCount(0);
   await expect(page).toHaveURL(before);
@@ -157,9 +184,9 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   const made = await call<{ id: string; number: number; title: string; video: string }>(hub, `/_e2e/made?title=${encodeURIComponent('Beach clean promo')}`, 'POST');
   const page = await open(browser, hub, '/team/engineering-manager');
   // the sidebar's Made recently: the video and the two pictures as tiles, each captioned with its task
-  const recent = page.getByRole('region', { name: 'Made recently' }).getByRole('list', { name: 'Pictures and videos' });
+  const recent = target(page, 'files:engineering-manager').getByRole('list', { name: 'Pictures and videos' });
   await expect(recent.getByRole('button')).toHaveCount(3);
-  await expect(recent.locator('.thumb.is-video img')).toHaveAttribute('src', /\/poster\?v=1$/);
+  await expect(target(recent, `thumb:${made.video}`).locator('img')).toHaveAttribute('src', /\/poster\?v=1$/);
   await expect(recent.getByRole('link', { name: made.title })).toHaveCount(3);
   await expect(recent.locator('img[loading]')).toHaveCount(0);
   await shown(recent, 3);
@@ -173,8 +200,8 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   await recent.getByRole('link', { name: made.title }).first().click();
   const over = modal(page, made.title);
   await expect(over).toBeVisible();
-  const gallery = over.getByRole('region', { name: 'Pages and files' });
-  await gallery.getByRole('button', { name: /Pages and files/ }).click();
+  const gallery = kind(over, 'task-files');
+  await gallery.getByRole('button', { expanded: false }).click();
   const strip = gallery.getByRole('list', { name: 'Pictures and videos' });
   await expect(strip.getByRole('button')).toHaveCount(3);
   // a task's strip reads each picture as it nears the screen; the sidebar's six at most read at once
@@ -187,8 +214,8 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   expect(searchOf(page)).toMatchObject({ 'task.file': made.video });
   expect(searchOf(page)['task.tab']).toBe(tab);
   // one title over the dim, the video's: the task's bar stays under the layer over it
-  await expect(page.locator('.vw-title:visible')).toHaveCount(1);
-  await expect(page.locator('.vw-title:visible')).not.toHaveText(made.title);
+  await expect(layerTitles(page).filter({ visible: true })).toHaveCount(1);
+  await expect(layerTitles(page).filter({ visible: true })).not.toHaveText(made.title);
   // the video shows its still until it plays
   await expect(page.locator('video.fv-img')).toHaveAttribute('poster', /\/poster\?v=1$/);
   await page.keyboard.press('Escape');
@@ -201,7 +228,7 @@ test("a task's link from outside opens it over Tasks' list with the Inbox as its
   const page = await open(browser, hub, `/task/${draft!.number}`);
   await expect(page).toHaveURL(new RegExp(`/tasks/[^/?]+\\?task=${draft!.number}$`));
   const over = modal(page, draft!.title);
-  await expect(over.locator('nav[aria-label="List"] .li-head')).toContainText('Inbox');
+  await expect(target(taskList(over), 'list:pick')).toContainText('Inbox');
   // Back from a link opened cold goes nowhere in the app: Close takes the task away and leaves Tasks
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(over).toHaveCount(0);
@@ -262,11 +289,11 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   await post(hub, `tasks/${draft!.id}/files`, form);
   const board = `${hub.url}/tasks/launch?view=list`;
   const page = await open(browser, hub, '/tasks/launch?view=list');
-  await page.locator('a.row.task', { hasText: draft!.title }).click();
+  await target(page, `task:${draft!.number}`).click();
   const over = modal(page, draft!.title);
   await expect(over).toBeVisible();
-  const gallery = over.getByRole('region', { name: 'Pages and files' });
-  await gallery.getByRole('button', { name: /Pages and files/ }).click();
+  const gallery = kind(over, 'task-files');
+  await gallery.getByRole('button', { expanded: false }).click();
   await gallery.getByRole('link', { name: 'launch-notes', exact: true }).click();
   // on a computer it opens in Details' place, no layer over the task
   await expect(preview(page)).toContainText('Launch on Friday.');
@@ -289,8 +316,8 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   // a Cmd+K hit opens over the board, another hit takes its place: one Back closes it; Close, then Forward, opens it again
   const hit = async (title: string) => {
     await page.keyboard.press('ControlOrMeta+k');
-    await page.locator('.pal').getByRole('combobox', { name: 'Search' }).fill(title);
-    await page.locator('.pal [role="option"]:not(.pal-ask)', { hasText: title }).first().click();
+    await target(page, 'search:field').getByRole('combobox').fill(title);
+    await page.getByTestId('search-results').getByRole('option').filter({ hasText: title }).first().click();
     await expect(modal(page, title)).toBeVisible();
   };
   await hit(draft!.title);
@@ -318,7 +345,7 @@ test("an approval card in an agent's chat opens the case over the agent's page; 
   await card.click();
   const over = modal(page);
   const email = preview(page);
-  await expect(email.locator('.ap-subj')).toHaveText(subject);
+  await expect(subjectOf(email)).toHaveText(subject);
   expect(new URL(page.url()).pathname).toBe('/team/engineering-manager');
   // the crumb's ✕, apart from the task's own Close
   await email.getByRole('button', { name: 'Close preview', exact: true }).click();
@@ -334,15 +361,15 @@ test("an approval card in an agent's chat opens the case over the agent's page; 
 test('board: drag a card to another stage, and Move to does the same', async ({ browser, hub }) => {
   const [draft, date] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/tasks/launch?view=board');
-  const col = (stage: string) => page.locator(`.col[data-target="stage:launch-${stage}"]`);
+  const col = (stage: string) => target(page, `stage:launch-${stage}`);
   const stageOf = async (id: string) => (await sql<{ stage_id: string }>(hub, `SELECT stage_id FROM tasks WHERE id='${id}'`))[0]?.stage_id;
   await expect(col('plan')).toContainText(draft!.title);
 
-  await page.locator(`.tk-item[data-task="${draft!.id}"]`).dragTo(col('build'));
+  await page.locator(`[data-task="${draft!.id}"]`).dragTo(col('build'));
   await expect(col('build')).toContainText(draft!.title);
   await expect.poll(() => stageOf(draft!.id)).toBe('launch-build');
 
-  const card = page.locator(`.tk-item[data-task="${date!.id}"]`);
+  const card = page.locator(`[data-task="${date!.id}"]`);
   await card.hover();
   await card.getByRole('button', { name: 'Move to' }).click();
   await page.getByRole('menuitem', { name: 'Ship' }).click();
@@ -367,20 +394,20 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   const box = chat.getByRole('textbox', { name: 'Comment', exact: true });
   await box.fill('@engineering-manager can you check the launch note reads well?');
   await box.press('Enter');
-  await expect(chat.locator('.msg', { hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
-  for (const c of both) await expect(c.locator('.msg.is-live')).toContainText('Got it');
+  await expect(kind(chat, 'message').filter({ hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
+  for (const c of both) await expect(tid(c, 'live')).toContainText('Got it');
 
   const started = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Reading the launch note now')}`, 'POST');
   for (const c of both) {
-    await expect(c.locator('.msg.is-live')).toHaveCount(1);
-    await expect(c.locator('.msg.is-live')).toContainText('Reading the launch note now');
+    await expect(tid(c, 'live')).toHaveCount(1);
+    await expect(tid(c, 'live')).toContainText('Reading the launch note now');
   }
 
   const reply = 'The launch note reads well; one typo fixed in the second line.';
   await call(hub, `/_e2e/turn?step=done&attempt=${started.attempt}&text=${encodeURIComponent(reply)}`, 'POST');
   for (const c of both) {
-    await expect(c.locator('.msg', { hasText: reply })).toBeVisible();
-    await expect(c.locator('.msg.is-live')).toHaveCount(0);
+    await expect(kind(c, 'message').filter({ hasText: reply })).toBeVisible();
+    await expect(tid(c, 'live')).toHaveCount(0);
   }
   clean(page);
   clean(phone);
@@ -395,22 +422,22 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   // The composer accepts a draft while the chat loads, but only sends once its timeline is ready.
   await expect(send).toBeEnabled();
   await say.press('Enter');
-  await expect(own.locator('.msg', { hasText: 'Is the launch date set?' }).first()).toBeVisible();
-  await expect(own.locator('.msg.is-live')).toContainText('Got it');
+  await expect(kind(own, 'message').filter({ hasText: 'Is the launch date set?' }).first()).toBeVisible();
+  await expect(tid(own, 'live')).toContainText('Got it');
   const next = await call<{ attempt: string }>(hub, `/_e2e/turn?step=start&bot=engineering-manager&text=${encodeURIComponent('Checking the board')}`, 'POST');
-  await expect(own.locator('.msg.is-live')).toContainText('Checking the board');
+  await expect(tid(own, 'live')).toContainText('Checking the board');
   await call(hub, `/_e2e/turn?step=done&attempt=${next.attempt}&text=${encodeURIComponent('Friday, on the board.')}`, 'POST');
-  await expect(own.locator('.msg', { hasText: 'Friday, on the board.' })).toBeVisible();
-  await expect(own.locator('.msg.is-live')).toHaveCount(0);
+  await expect(kind(own, 'message').filter({ hasText: 'Friday, on the board.' })).toBeVisible();
+  await expect(tid(own, 'live')).toHaveCount(0);
 
   // a run that ends with no reply leaves one line that says so
   await say.fill('And the budget?');
   await say.press('Enter');
-  await expect(own.locator('.msg.is-live')).toContainText('Got it');
+  await expect(tid(own, 'live')).toContainText('Got it');
   const quiet = await call<{ attempt: string }>(hub, '/_e2e/turn?step=start&bot=engineering-manager&text=', 'POST');
   await call(hub, `/_e2e/turn?step=done&attempt=${quiet.attempt}&text=`, 'POST');
   await expect(own.getByText(/finished without replying/)).toBeVisible();
-  await expect(own.locator('.msg.is-live')).toHaveCount(0);
+  await expect(tid(own, 'live')).toHaveCount(0);
   clean(dm);
 });
 
@@ -441,7 +468,7 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
   const box = page.getByRole('textbox', { name: 'Message Omar' });
   await box.fill('The launch note is in Plan.');
   await box.press('Enter');
-  await expect(page.locator('.msg', { hasText: 'The launch note is in Plan.' })).toBeVisible();
+  await expect(kind(page, 'message').filter({ hasText: 'The launch note is in Plan.' })).toBeVisible();
   await expect
     .poll(async () => (await sql(hub, `SELECT COUNT(*) AS n FROM messages WHERE body='The launch note is in Plan.'`))[0]?.n)
     .toBe(1);
@@ -466,11 +493,11 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
     const say = (window as unknown as { __traceRows: (s: string) => void }).__traceRows;
     let last = '';
     new MutationObserver(() => {
-      const now = [...document.querySelectorAll('a.ml-row')].map((a) => a.getAttribute('title') ?? '').join(' | ') + ` @ ${location.search}`;
+      const now = [...document.querySelectorAll('[data-target^="letter:"]')].map((a) => a.getAttribute('title') ?? '').join(' | ') + ` @ ${location.search}`;
       if (now !== last) say((last = now));
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['href', 'title'] });
   });
-  const row = page.locator('a.ml-row', { hasText: 'Order 1042 shipped' });
+  const row = kind(page, 'letter').filter({ hasText: 'Order 1042 shipped' });
   await row.click();
   trace.push(`${at()} clicked row`);
   await page.getByRole('main', { name: 'Mail' }).getByRole('button', { name: 'Archive', exact: true }).click();
@@ -479,7 +506,7 @@ test('a thread: send a message; archive a mail row', async ({ browser, hub }) =>
     await expect(row).toHaveCount(0);
     // the list read again (as the write does, and a reload): the archived mail is out of the inbox, not only hidden
     await page.reload();
-    await expect(page.locator('a.ml-row').first()).toBeVisible();
+    await expect(kind(page, 'letter').first()).toBeVisible();
     await expect(row).toHaveCount(0);
   } catch (e) {
     console.log(`TRACE archive-a-mail-row\n${trace.join('\n')}`);
@@ -509,7 +536,8 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   });
   await page.reload();
   await expect.poll(() => reads.filter((r) => r.path.endsWith('/count')).length).toBeGreaterThan(0);
-  const badge = page.getByRole('navigation', { name: 'Threads', exact: true }).getByRole('button', { name: /^Inbox/ });
+  // the count is the row's accessible name ("Inbox, 3"): what a screen reader says is what is checked
+  const badge = target(page, 'nav:inbox').getByRole('button');
   await expect(badge).toBeVisible();
   const before = (await api<{ main: number }>(hub, 'inbox/count')).main;
   await expect(badge).toHaveAccessibleName(`Inbox, ${before}`);
@@ -520,7 +548,9 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   await asOmar(`threads/${hub.facts.thread}/messages`, { text: 'Lunch at one?' });
   await expect(badge).toHaveAccessibleName(`Inbox, ${before + 2}`, { timeout: 15_000 });
 
-  // The desk reads the count again on new messages, without fetching the cards.
+  // The desk reads the count again on new messages, without fetching the cards. The burst starts from idle: no read
+  // for longer than the throttle gap, so a trailing read left over from the count above cannot pass for one of its own.
+  await expect.poll(() => Date.now() - Math.max(...reads.map((r) => r.at)), { timeout: 15_000 }).toBeGreaterThan(4_500);
   const from = Date.now();
   for (let i = 0; i < 10; i++) await asOmar(`threads/${room.id}/messages`, { text: `Note ${i}` });
   await expect.poll(() => reads.filter((r) => r.at > from).length, { timeout: 15_000 }).toBeGreaterThan(0);
@@ -536,7 +566,7 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
   await expect(inbox.getByText('Lunch at one?')).toBeVisible();
   await page.goto(`${hub.url}/inbox?lane=threads`);
-  await expect(page.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
+  await expect(inbox.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
   clean(page);
 });
 
@@ -550,7 +580,7 @@ test('settings: change the model a new agent uses; add a Cloud agent', async ({ 
   await expect(pick).toContainText(label);
   await expect.poll(async () => (await api<{ default: { model: string } }>(hub, 'providers')).default.model).not.toBe('');
 
-  await page.getByRole('button', { name: 'Add agent' }).click();
+  await target(page, 'team:add').click();
   await page.locator('[data-target="team:cloud"]').click();
   await page.locator('[data-target="cloud:claude"]').getByRole('button', { name: 'Add' }).click();
   await expect
@@ -577,7 +607,7 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
   await post(hub, 'humans/omar', { reports_to: 'priya' });
 
   const page = await open(browser, hub, '/settings/people?open=priya', DESKTOP);
-  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await target(page, 'person-remove:priya').click();
   const dialog = page.getByRole('alertdialog', { name: 'Remove Priya?' });
   const list = dialog.getByTestId('leaving');
   await expect(list).toContainText("Priya's Claude");
@@ -600,12 +630,12 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
 
 test("a read that failed says why in the page's one line; a restart has no Try again (it is read again by itself)", async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
-  await expect(page.locator('.pk-head h1')).toBeVisible();
+  await expect(anyTitle(page)).toBeVisible();
   // Tico restarting: Usage's reads answer 503 starting (said not to wait, so the page shows it at once)
   const starting = JSON.stringify({ error: { code: 'starting', detail: 'Tico is starting', retryable: false } });
   await page.route('**/api/v2/usage?**', (r) => r.fulfill({ status: 503, contentType: 'application/problem+json', body: starting }));
   await page.goto(`${hub.url}/company/usage`);
-  await expect(page.locator('.pk-head h1')).toHaveText('Usage');
+  await expect(title(page, '/company/usage')).toHaveText('Usage');
   await expect(page.getByRole('heading', { name: "Usage didn't load · server restarting" })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
@@ -624,18 +654,18 @@ test('phone: a case shows its page while it loads; Review in Comments opens the 
   });
   await page.goto(`${hub.url}${href}`);
   const over = modal(page);
-  await expect(over.locator('.tmd-task')).toBeVisible();
+  await expect(tid(over, 'task-page')).toBeVisible();
   const email = preview(page);
   await expect(email).toHaveCount(0);
   release();
   const chat = comments(over);
   await expect(chat).toBeVisible();
   await expect(approveEmail(over)).toHaveCount(0);
-  await chat.getByRole('region', { name: 'Waits on you', exact: true })
-    .getByRole('button', { name: 'Review ›', exact: true }).tap();
-  await expect(email.locator('.ap-subj')).toHaveText(subject);
+  await kind(chat, 'task-review').getByRole('button').tap();
+  await expect(subjectOf(email)).toHaveText(subject);
   await expect(approveEmail(email)).toBeEnabled();
-  await email.getByRole('button', { name: 'Close', exact: true }).tap();
+  // the layer the email opened in, over the task: its own Close
+  await layers(page).filter({ has: email }).getByRole('button', { name: 'Close', exact: true }).tap();
   await expect(email).toHaveCount(0);
   await expect(chat).toBeVisible();
   clean(page);
@@ -645,7 +675,7 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   const [draft, date] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/tasks/launch?view=list', PHONE);
   const board = `${hub.url}/tasks/launch?view=list`;
-  await page.locator('a.row.task', { hasText: draft!.title }).tap();
+  await target(page, `task:${draft!.number}`).tap();
   const over = modal(page, draft!.title);
   await expect(over).toBeVisible();
   expect(searchOf(page)).toMatchObject({ view: 'list', task: String(draft!.number), list: 'launch' });
@@ -653,7 +683,7 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   const detailsTab = over.getByRole('tab', { name: 'Details', exact: true });
   await expect(commentsTab).toHaveAttribute('aria-selected', 'true');
   await expect(comments(over)).toBeVisible();
-  await expect(over.locator('.tmd-task')).toBeHidden();
+  await expect(tid(over, 'task-page')).toBeHidden();
   // its fields at 16px or more: iOS zooms the page into a smaller one when it is typed in
   const fields = comments(over).locator('input:not([type=file]), textarea, [contenteditable="true"]');
   // Comments is picked as soon as the task arrives, and its thread loads after: wait for the editor to mount
@@ -663,26 +693,26 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
   await detailsTab.tap();
   await expect(detailsTab).toHaveAttribute('aria-selected', 'true');
-  await expect(over.locator('.tmd-task')).toBeVisible();
+  await expect(tid(over, 'task-page')).toBeVisible();
   await expect(comments(over)).toBeHidden();
   // the board's list pulls up from the bottom; another task from it opens in place
-  const list = over.locator('nav[aria-label="List"]');
+  const list = taskList(over);
   await expect(list).toBeHidden();
-  await over.locator('.tmd-more').tap();
+  await tid(over, 'task-list-open').tap();
   await expect(list).toBeVisible();
-  await list.locator('a.li', { hasText: date!.title }).tap();
+  await target(list, `task:${date!.number}`).tap();
   const next = modal(page, date!.title);
   await expect(next).toBeVisible();
   // the list under the task now open: drawn, and down again
-  const nextList = next.locator('nav[aria-label="List"]');
+  const nextList = taskList(next);
   await expect(nextList).toHaveCount(1);
   await expect(nextList).toBeHidden();
   // one Back closes it, however many tasks were opened in it
   await page.goBack();
   await expect(layers(page)).toHaveCount(0);
   await expect(page).toHaveURL(board);
-  await expect(page.locator('a.row.task', { hasText: draft!.title })).toBeVisible();
-  await page.locator('a.row.task', { hasText: date!.title }).tap();
+  await expect(target(page, `task:${draft!.number}`)).toBeVisible();
+  await target(page, `task:${date!.number}`).tap();
   await modal(page, date!.title).getByRole('button', { name: 'Close', exact: true }).tap();
   await expect(layers(page)).toHaveCount(0);
   await expect(page).toHaveURL(board);
@@ -714,9 +744,9 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
 
 test('startup: parked Tico defers chat reads, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
-  const dock = page.getByRole('navigation', { name: 'Threads', exact: true });
-  const tico = page.getByRole('complementary', { name: 'Tico', exact: true });
-  await expect(page.locator('.pk-head h1')).toBeVisible();
+  const assistant = target(page, 'nav:assistant');
+  const tico = target(page, 'sheet:tico');
+  await expect(anyTitle(page)).toBeVisible();
 
   const reads: URL[] = [];
   const settings = `${hub.url}/settings/general`;
@@ -729,12 +759,12 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   });
   const at = (path: string) => reads.filter((u) => u.pathname === path);
   await page.reload();
-  await expect(page.locator('.pk-head h1')).toBeVisible();
-  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+  await expect(anyTitle(page)).toBeVisible();
+  await expect(assistant.getByRole('button')).toBeVisible();
   await expect(tico).toBeHidden();
   // Tasks has the whole stage: Tico's column kept but hidden, the dock's Assistant row marked parked
-  await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
-  await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
+  await expect(tico).toHaveAttribute('hidden', '');
+  await expect(assistant).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
   await expect.poll(() => at('/api/v2/events').length).toBeGreaterThan(0);
   for (const path of ['/api/v2/threads', '/api/v2/assistant', '/api/v2/assistant/feed']) {
@@ -745,7 +775,7 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
 
   const learned = `${hub.url}/learned`;
   await page.goto(learned);
-  await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  await expect(title(page, '/learned')).toHaveText('Learned');
   // every page has the whole stage: Tico stays parked on Learned too
   await expect(tico).toBeHidden();
   const { mail } = hub.facts;
@@ -778,7 +808,7 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   });
   await page.goto(settings);
   expect(await (await count).json()).toMatchObject({ count: 0 });
-  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+  await expect(assistant.getByRole('button')).toBeVisible();
   await expect.poll(() => settingsReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
   expect(settingsReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String)).toEqual([]);
   clean(page);

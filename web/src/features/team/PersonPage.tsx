@@ -1,7 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { configQuery, meQuery, useActor, useActors, type Actor } from '@/data';
+import { configQuery, meQuery, useActorIdentity, useActors, type Actor } from '@/data';
 import { goalLink, goalsTreeQuery } from '@/features/company/exports';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -184,7 +184,7 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
   const self = me?.id === actor.id;
   const manage = !!reach?.you?.manage;
   const team = teamOf(groups.data ?? [], 'person', id);
-  const boss = useActor(p?.reports_to);
+  const boss = useActorIdentity(p?.reports_to);
   const company = config?.company_name || config?.app_name || 'the company';
   const title = p?.title ?? actor.title ?? '';
   return (
@@ -283,7 +283,7 @@ const SLACK_ROWS = 3;
 
 /** One DM with an agent through Tico's Slack app: its newest line, the agent, its age. Opens the thread. */
 function SlackRow({ t }: { t: SlackThread }) {
-  const agent = useActor(t.bot);
+  const agent = useActorIdentity(t.bot);
   return (
     <TaskRow
       title={slackTitle(t)}

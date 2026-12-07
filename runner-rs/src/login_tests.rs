@@ -1352,9 +1352,7 @@ fn key_server(
 
 #[test]
 fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
-    let _guard = crate::readiness::probe_tests::PATH_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::readiness::probe_tests::PATH_LOCK.blocking_lock();
     const CHILD: &str = "TICO_TEST_MODEL_KEYS";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
         // A process of its own: PATH, HOME and CODEX_HOME point at a stand-in CLI and a scratch home.

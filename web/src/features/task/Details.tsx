@@ -16,7 +16,7 @@ import { useCards } from '@/kit/Popover/sheet';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { LinkSync, SyncBanners } from '@/features/sync/exports';
 import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
@@ -208,7 +208,7 @@ function Reconcile({ task, keys }: { task: string; keys: string[] }) {
 
 /** Someone on the task: their face and full name, the name opening their page. */
 function Person({ id }: { id: string | null | undefined }) {
-  const actor = useActor(id);
+  const actor = useActorIdentity(id);
   if (!id) return <small>None</small>;
   return (
     <span className="dt-person">

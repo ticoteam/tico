@@ -1,5 +1,0 @@
-{
-  "web/src/features/settings/Basics.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

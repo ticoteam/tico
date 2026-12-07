@@ -129,7 +129,7 @@ NO_SQLITE_JOBS = {
     ('pr-checks.yml', 'plan'),  # plans the test shards from git and timing files
     ('flaky-tests.yml', 'detect'),  # reads workflow runs from the GitHub API
     ('stale-pr-sweep.yml', 'keep'),  # reads and requeues pull requests
-    ('pr-cache.yml', 'python-browser'),  # fills the pip, venv, npm and browser caches
+    ('pr-cache.yml', 'python'),  # fills the pip, venv and npm caches
 }
 SQLITE_CACHE = '~/.cache/tico-sqlite'
 

@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { flowQuery, needsYouIds, type Flow } from '@/features/tasks/routing';
 import { Fault } from '@/kit/Fault';
 import { passing, useFollow, useReadFault } from '@/live';
@@ -33,7 +33,7 @@ export function useOpenTasks(who: string | null) {
  * chat matches before and after a reload.
  */
 export function useDoneLines(who: string | undefined): ChatMessage[] {
-  const template = useActor(who)?.template;
+  const template = useActorIdentity(who)?.template;
   const on = who && !isAssistant(who, template) ? who : null;
   const roles = on ? dotRoles(on) : [];
   const done = useQueries({ queries: roles.map((r) => doneTasksQuery(r, on!)) });
@@ -59,7 +59,7 @@ export function useDoneLines(who: string | undefined): ChatMessage[] {
 }
 
 export function StatusDots({ who }: { who: string }) {
-  const template = useActor(who)?.template;
+  const template = useActorIdentity(who)?.template;
   if (isAssistant(who, template)) return null;
   // a fresh count per agent: switching agents in the same head neither keeps the list open nor flies old tasks up
   return <Dots key={who} who={who} />;

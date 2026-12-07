@@ -1,5 +1,0 @@
-{
-  "web/src/features/routines/DuePanel.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

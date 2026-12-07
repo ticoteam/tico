@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { DatePick } from '@/kit/DatePick';
@@ -33,7 +33,7 @@ const dateOf = (day: string | null | undefined) => (day ? new Date(`${day}T00:00
 
 /** Whom a line not company-wide may be put on: the teams and teammates every chosen line allows (finance-docs.ts finForSync). */
 function useForOptions(chosen: readonly (ChartLine | undefined)[]) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const scoped = chosen.filter((l): l is ChartLine => l?.company_wide === false);
   if (!scoped.length) return null;
   const key = (t: { team?: string; teammate?: string }) => (t.teammate ? `teammate:${t.teammate}` : `team:${t.team ?? ''}`);

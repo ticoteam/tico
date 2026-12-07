@@ -276,6 +276,9 @@ impl PlanLogin {
 /// How long Codex's request for a new plan token waits for the plan poll: Codex gives up after ten seconds.
 const RENEW_WAIT: Duration = Duration::from_secs(8);
 
+/// SIGTERM, then SIGKILL this long after, for an app-server that is stopped with its token blanked.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
 pub(crate) fn external_login(token: &Value, account: &Value) -> Value {
     json!({"type": "chatgptAuthTokens", "accessToken": token, "chatgptAccountId": account})
 }
@@ -317,10 +320,10 @@ struct Shared {
     tx: Mutex<Option<Events>>,
     env: Env,
     base_config: Map<String, Value>,
-    /// The keeper that may hold this process between its thread's turns (`with_keeper`), and the folder of the token
-    /// file it reads HUB_TOKEN from (crate::warm).
+    /// The keeper that may hold this process between its thread's turns (`with_keeper`), and the token file it reads
+    /// HUB_TOKEN from (crate::warm); a stop gives it STOP_GRACE once the file is blanked.
     keeper: Option<Arc<Keeper>>,
-    tokens: Option<PathBuf>,
+    lease: Option<crate::warm::LeaseToken>,
     /// What this turn starts the process with (`fingerprint`), once the turn's settings are known (`take_kept`).
     key: Mutex<Option<Inputs>>,
     /// This attempt went on in a kept process (Host::warm), and the scope that process was launched in.
@@ -433,7 +436,7 @@ impl CodexHost {
             env,
             base_config: mcp_disable_config(codex_home),
             keeper: None,
-            tokens: None,
+            lease: None,
             key: Mutex::new(None),
             warm: AtomicBool::new(false),
             unit: Mutex::new(None),
@@ -539,14 +542,15 @@ impl CodexHost {
     pub(crate) fn with_keeper(mut self, keeper: Arc<Keeper>) -> Result<Self, HostError> {
         let shared =
             Arc::get_mut(&mut self.0).ok_or_else(|| failed("Codex host already started"))?;
-        let tokens = keeper.folder().map_err(failed)?;
+        let lease =
+            crate::warm::LeaseToken::new(keeper.folder().map_err(failed)?, None, STOP_GRACE);
         if let Some(token) = shared.env.get("HUB_TOKEN").cloned() {
-            if !crate::warm::write_token_for(&tokens.join("lease-token"), &token, None) {
+            if !lease.lend(&token) {
                 return Err(failed("Could not write the turn's token file for Codex"));
             }
-            shared.env.insert("HUB_TOKEN".into(), token_ref(&tokens));
+            shared.env.insert("HUB_TOKEN".into(), lease.hub_token());
         }
-        shared.tokens = Some(tokens);
+        shared.lease = Some(lease);
         shared.keeper = Some(keeper);
         Ok(self)
     }
@@ -667,8 +671,8 @@ impl CodexHost {
         login: Option<(&str, i64)>,
     ) -> Option<CodexHost> {
         let keeper = self.0.keeper.clone()?;
-        if let (Some(dir), Some(token)) = (&self.0.tokens, settings.env.get("HUB_TOKEN")) {
-            crate::warm::write_token_for(&dir.join("lease-token"), token, None);
+        if let (Some(lease), Some(token)) = (&self.0.lease, settings.env.get("HUB_TOKEN")) {
+            lease.lend(token);
         }
         let key = self.signed_in(self.fingerprint(settings), login);
         *self.0.key.lock().unwrap() = Some(key.clone());
@@ -714,10 +718,10 @@ impl CodexHost {
     /// The hub has started the turn (`/started`): a kept process this attempt went on in now gets its token. Err when
     /// it could not be written: the turn fails before its prompt goes there, and the process is stopped, not kept.
     pub(crate) fn lend_started(&self, settings: &Settings) -> Result<(), HostError> {
-        if let (true, Some(dir), Some(token)) =
-            (self.warm(), &self.0.tokens, settings.env.get("HUB_TOKEN"))
+        if let (true, Some(lease), Some(token)) =
+            (self.warm(), &self.0.lease, settings.env.get("HUB_TOKEN"))
         {
-            if !crate::warm::write_token_for(&dir.join("lease-token"), token, None) {
+            if !lease.lend(token) {
                 return Err(failed(
                     "Could not give the kept Codex app-server the turn's token",
                 ));
@@ -889,12 +893,7 @@ impl CodexHost {
             // The stop blanks `lease-token` for the process it ends; the replacement reads the same file, so it gets
             // back the token the attempt had lent.
             // A file that cannot be read is refused here, before the stop blanks it, never taken as no token.
-            let lent = match self
-                .0
-                .tokens
-                .as_ref()
-                .map(|dir| read_lease_token(&dir.join("lease-token")))
-            {
+            let lent = match self.0.lease.as_ref().map(|l| read_lease_token(l.path())) {
                 Some(Ok(token)) => Some(token).filter(|token| !token.is_empty()),
                 Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(failed(format!(
@@ -904,8 +903,8 @@ impl CodexHost {
                 _ => None,
             };
             self.stop_and_reap().await.map_err(failed)?;
-            if let (Some(dir), Some(token)) = (&self.0.tokens, lent) {
-                if !crate::warm::write_token_for(&dir.join("lease-token"), &token, None) {
+            if let (Some(lease), Some(token)) = (&self.0.lease, lent) {
+                if !lease.lend(&token) {
                     return Err(failed(
                         "Could not give the restarted Codex app-server the turn's token",
                     ));
@@ -1114,15 +1113,10 @@ impl CodexHost {
             )
             .await;
         }
-        let revoked = self.revoke_token();
+        let grace = self.revoke_token();
         tokio::time::timeout_at(deadline, async {
             let child = self.0.child.lock().unwrap().take();
             if let Some((stopper, _)) = child {
-                let grace = if revoked {
-                    Duration::from_secs(5)
-                } else {
-                    Duration::ZERO
-                };
                 if self.0.sweep.lock().unwrap().is_some() {
                     stopper.terminate_child(grace);
                 } else {
@@ -2122,14 +2116,10 @@ impl CodexHost {
     /// The tokens one report adds: the first in this process counts `last`, later ones what the total grew by.
     fn token_increment(&self, thread: &str, usage: &Value) -> Value {
         let fields = |row: &Value| -> [i64; 3] {
+            // A bool is no count here (super::int_of reads true as 1).
             let c = |k: &str| match &row[k] {
-                Value::Number(n) => n
-                    .as_i64()
-                    .or_else(|| n.as_f64().map(|f| f as i64))
-                    .unwrap_or(0)
-                    .max(0),
-                Value::String(s) => s.trim().parse::<i64>().unwrap_or(0).max(0),
-                _ => 0,
+                Value::Bool(_) => 0,
+                v => super::int_of(v).max(0),
             };
             [c("inputTokens"), c("cachedInputTokens"), c("outputTokens")]
         };
@@ -2162,8 +2152,8 @@ impl CodexHost {
         let mut shell = settings.env.clone();
         // A process the keeper may hold reads the turn's token from its token file, as its commands and Tico's MCP
         // server do (crate::warm).
-        if let (Some(dir), true) = (&self.0.tokens, shell.contains_key("HUB_TOKEN")) {
-            shell.insert("HUB_TOKEN".into(), token_ref(dir));
+        if let (Some(lease), true) = (&self.0.lease, shell.contains_key("HUB_TOKEN")) {
+            shell.insert("HUB_TOKEN".into(), lease.hub_token());
         }
         // Its commands sign in from the plan home the process does: a kept one's is an earlier turn's, this turn's
         // own gone (model_subscriptions::go_on_in).
@@ -2527,16 +2517,13 @@ impl CodexHost {
         }
     }
 
-    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
-    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
-    fn revoke_token(&self) -> bool {
-        self.0.tokens.as_ref().is_none_or(|dir| {
-            let lease = dir.join("lease-token");
-            crate::warm::write_token_for(&lease, "", None) || {
-                let _ = std::fs::remove_file(&lease);
-                false
-            }
-        })
+    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token: the
+    /// grace its stop may give (crate::warm::LeaseToken::revoke), none when the file could not be blanked.
+    fn revoke_token(&self) -> Duration {
+        self.0
+            .lease
+            .as_ref()
+            .map_or(STOP_GRACE, crate::warm::LeaseToken::revoke)
     }
 
     /// Compacts a resumed thread (`thread/compact/start`) and returns once the app server says it is done, so the
@@ -2699,15 +2686,10 @@ impl CodexHost {
     }
 }
 
-/// HUB_TOKEN for a process that reads the turn's token from its token file in `dir` (crate::warm).
-fn token_ref(dir: &std::path::Path) -> String {
-    format!("tico-file:{}", dir.join("lease-token").display())
-}
-
 impl Drop for Shared {
     fn drop(&mut self) {
-        if let Some(dir) = &self.tokens {
-            let _ = std::fs::remove_dir_all(dir);
+        if let Some(lease) = &self.lease {
+            let _ = std::fs::remove_dir_all(lease.folder());
         }
     }
 }
@@ -2727,8 +2709,8 @@ impl Session for Kept {
     fn lend(&self, token: &str) -> bool {
         self.0
             .as_ref()
-            .and_then(|host| host.0.tokens.as_ref())
-            .is_some_and(|dir| crate::warm::write_token_for(&dir.join("lease-token"), token, None))
+            .and_then(|host| host.0.lease.as_ref())
+            .is_some_and(|lease| lease.lend(token))
     }
 
     fn background(&self) -> Option<crate::keeper::Probe> {
@@ -2812,13 +2794,9 @@ impl Drop for Kept {
     fn drop(&mut self) {
         let Some(host) = self.0.take() else { return };
         if host.alive() {
-            let revoked = host.revoke_token();
+            let grace = host.revoke_token();
             if let Some((stopper, _)) = host.0.child.lock().unwrap().as_ref() {
-                stopper.terminate(if revoked {
-                    Duration::from_secs(5)
-                } else {
-                    Duration::ZERO
-                });
+                stopper.terminate(grace);
             }
         }
     }
@@ -4664,7 +4642,7 @@ for line in sys.stdin:
                 .await,
             "kept after Codex ended the turn"
         );
-        let file = first.0.tokens.clone().unwrap().join("lease-token");
+        let file = first.0.lease.as_ref().unwrap().path().to_path_buf();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
         assert_eq!(keeper.count(), 1);
 
@@ -5163,7 +5141,7 @@ for line in sys.stdin:
             .unwrap();
         let two = turn_settings("turn-2", "gpt-5.5");
         let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
-        std::fs::remove_dir_all(kept.0.tokens.clone().unwrap()).unwrap();
+        std::fs::remove_dir_all(kept.0.lease.as_ref().unwrap().folder()).unwrap();
         assert!(kept.lend_started(&two).is_err());
         kept.finish_turn().await;
         drop((first, next, kept));
@@ -5704,7 +5682,7 @@ while True:
             .unwrap();
         let settings = turn_settings("secret-codex-tok", "gpt-5.5");
         host2.start().await.unwrap();
-        let lease_file = host2.0.tokens.as_ref().unwrap().join("lease-token");
+        let lease_file = host2.0.lease.as_ref().unwrap().path().to_path_buf();
         assert_eq!(
             std::fs::read_to_string(&lease_file).unwrap(),
             "secret-codex-tok"
@@ -5792,7 +5770,7 @@ while True:
             .with_keeper(keeper)
             .unwrap();
         host.start().await.unwrap();
-        let file = host.0.tokens.clone().unwrap().join("lease-token");
+        let file = host.0.lease.as_ref().unwrap().path().to_path_buf();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
         host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
         let by = tokio::time::Instant::now() + Duration::from_secs(10);

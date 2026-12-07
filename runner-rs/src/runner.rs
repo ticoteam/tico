@@ -1965,9 +1965,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_since_the_last_pass_is_the_first_thing_a_pass_sends() {
-        let _one = crate::panics::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _one = crate::panics::TEST_LOCK.lock().await;
         let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"ok": true}"#)]).await;
         let dir = std::env::temp_dir().join(format!(
             "tico-panic-report-{}",
@@ -2384,9 +2382,7 @@ mod tests {
     /// it is let through (finding 2).
     #[tokio::test]
     async fn a_probe_waits_at_the_gate_until_the_one_before_it_is_done() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!(
             "tico-runner-gate-{}",
             uuid::Uuid::new_v4().simple()
@@ -2420,9 +2416,7 @@ mod tests {
     /// An event's probe that changes a row asks for a heartbeat at once; a timer's probe asks for none (finding 4).
     #[tokio::test]
     async fn an_event_probe_that_changes_a_row_asks_for_a_heartbeat_at_once() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!(
             "tico-runner-heartbeat-{}",
             uuid::Uuid::new_v4().simple()
@@ -2473,9 +2467,7 @@ mod tests {
     /// and one more probe is asked for, which reads the new inputs (finding 1 of the re-review).
     #[tokio::test]
     async fn an_input_that_changes_during_a_probe_is_not_recorded_as_read_and_asks_for_another() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!(
             "tico-runner-midprobe-{}",
             uuid::Uuid::new_v4().simple()

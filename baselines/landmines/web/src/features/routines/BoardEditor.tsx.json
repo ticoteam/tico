@@ -1,5 +1,0 @@
-{
-  "web/src/features/routines/BoardEditor.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

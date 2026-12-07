@@ -25,7 +25,7 @@ import {
   toolsQuery,
   typesQuery,
 } from './queries';
-import { tagsQuery } from '@/features/tasks/exports';
+import { tagsQuery } from '@/features/tasks/routing';
 import type { ContactsSearch, FilesSearch, SkillsSearch, ToolsSearch } from './search';
 import { viewing } from './viewing';
 
@@ -120,6 +120,6 @@ export const loadContacts = (qc: QueryClient, s: Pick<ContactsSearch, 'type' | '
   return qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
 };
 
-export { libraryPageQuery, pageKinds } from './queries';
+export { fileQuery, libraryPageQuery, pageKinds } from './queries';
 // What the first run reads to know Google or a named tool is connected (start/SetupChat).
 export { googleQuery, myGoogleQuery, toolsQuery, type ToolRow } from './queries';
