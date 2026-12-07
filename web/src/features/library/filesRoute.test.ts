@@ -1,9 +1,9 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { loadFiles } from '@/features/library/routing';
-import { Route as DocsRoute } from './library.docs';
-import { Route } from './library.files';
-import { Route as PagesRoute } from './library.pages';
+import { Route as DocsRoute } from '@/routes/library.docs';
+import { Route } from '@/routes/library.files';
+import { Route as PagesRoute } from '@/routes/library.pages';
 
 afterEach(() => vi.unstubAllGlobals());
 

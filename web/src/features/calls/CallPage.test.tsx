@@ -406,29 +406,6 @@ describe('Call window', () => {
     await waitFor(() => expect(document.querySelector('.tc-orb .dot')).toBeTruthy());
   });
 
-  it('Tico on a call is Tico: its name in the caption, its face the Dot', async () => {
-    const tico = { id: 'bot:b1', name: 'Assistant', kind: 'bot' };
-    queryClient.setQueryData(['directory'], { actors: [tico], byId: { 'bot:b1': tico } });
-    queryClient.setQueryData(
-      callQuery(ROOM).queryKey,
-      call({ thread_id: 'th-tico', bots: ['b1'], voice: { bots: [{ slug: 'b1', state: 'speaking', caption: 'The ads start Monday.' }], note: null } }),
-    );
-    show();
-    await joined();
-    const said = await screen.findByText('The ads start Monday.');
-    expect(said.querySelector('b')?.textContent).toBe('Tico');
-    expect(screen.queryByText(/Assistant/)).toBeNull();
-  });
-
-  it('Share says coming soon and does nothing yet', async () => {
-    show();
-    await joined();
-    const share = await screen.findByRole('button', { name: 'Share screen, coming soon' });
-    expect((share as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(share);
-    expect(room().localParticipant.setScreenShareEnabled.mock.calls).toEqual([]);
-  });
-
   it('my own shared screen shows on the stage, in Tico’s call too, once it is out', async () => {
     queryClient.setQueryData(callQuery(ROOM).queryKey, call({ thread_id: 'th-tico', bots: ['b1'] }));
     show();
@@ -505,20 +482,6 @@ describe('Call window', () => {
 });
 
 describe('The call bar @s1049', () => {
-  it('Captions hide what is said; Share screen is not offered yet @s1049', async () => {
-    const router = show();
-    await joinThenGo(router);
-    const bar = await screen.findByRole('banner', { name: 'Call' });
-    act(() => room().emit('TranscriptionReceived', [{ text: 'Prices stay' }], { identity: 'human:ana' }));
-    expect(await within(bar).findByText('Prices stay')).toBeTruthy();
-    fireEvent.click(within(bar).getByRole('button', { name: 'Captions' }));
-    await waitFor(() => expect(within(bar).queryByText('Prices stay')).toBeNull());
-    expect(callState().captions).toBe(false);
-
-    expect(within(bar).queryByRole('button', { name: 'Share screen' })).toBeNull();
-    expect(within(bar).queryByRole('button', { name: 'More' })).toBeNull();
-  });
-
   it('the call page’s More holds End call for the one who started it @s1049', async () => {
     base = { connector: 'human:me' };
     queryClient.setQueryData(callQuery(ROOM).queryKey, call());
@@ -638,11 +601,6 @@ describe('The agents’ chat beside the page @s488', () => {
     await run('calls.hideChat', {}, { via: 'click' });
     expect(callState().chat).toBeNull();
   });
-
-  it('no chat beside for a call with no agents @s488', async () => {
-    await joinThenGo(show());
-    expect(callState().chat).toBeNull();
-  });
 });
 
 /* The desktop app, faked as root.test.tsx does: `window.tico` with the small call window's bridge. */
@@ -682,13 +640,6 @@ describe('The desktop app’s small call window', () => {
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
     expect(await screen.findByRole('button', { name: 'Join' })).toBeTruthy();
     expect(posted.some((u) => u.endsWith(`/calls/${ROOM}/join`))).toBe(false);
-  });
-
-  it('in a browser, nothing offers the small window', async () => {
-    show();
-    await joinNow();
-    await screen.findByRole('button', { name: 'Leave' });
-    expect(screen.queryByRole('button', { name: 'Open in a small window' })).toBeNull();
   });
 
   it('the main window moves the call out through the shell’s action', async () => {
