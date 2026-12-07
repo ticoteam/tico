@@ -62,7 +62,7 @@ export function Email({ task, send, part, at, lead }: { task: string; send: stri
       {/* What is read before the email: the case in brief, and the decision when it is shown on the matter. */}
       {lead}
       <div className="ap-env">
-        <h2 className="ap-subj">{s.subject}</h2>
+        <h2 className="ap-subj" data-target={`email:${send}#subject`}>{s.subject}</h2>
         <SendMark send={send} />
         <dl className="ap-hdr">
           {s.mailbox.includes('@') && (

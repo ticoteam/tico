@@ -61,9 +61,9 @@ export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox
   /* The Inbox and the Assistant's own row stay put: only the threads under it scroll. */
   return (
     <nav className="th-dock" aria-label="Threads">
-      <Row cls="is-inbox" label="Inbox" on={inInbox} icon={<Icon name="inbox" />} count={inbox} onClick={onInbox ?? (() => void navigate({ to: '/inbox' }))} />
+      <Row cls="is-inbox" target="nav:inbox" label="Inbox" on={inInbox} icon={<Icon name="inbox" />} count={inbox} onClick={onInbox ?? (() => void navigate({ to: '/inbox' }))} />
       <div className="th-head">
-        <Row cls="is-main" label="Assistant" on={!inInbox && shown === null} parked={parked} icon={<Dot size={18} still />} onClick={() => onOpen(null)} />
+        <Row cls="is-main" target="nav:assistant" label="Assistant" on={!inInbox && shown === null} parked={parked} icon={<Dot size={18} still />} onClick={() => onOpen(null)} />
         <Menu
           open={archivedUp}
           onOpenChange={setArchivedUp}
@@ -141,9 +141,9 @@ function ArchivedItem({ t, picks, onBack }: { t: AsstThread; picks: IconPicks; o
   return <MenuItem label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} keepOpen disabled={busy} onSelect={() => void back()} />;
 }
 
-function Row({ cls, label, icon, on = false, parked = false, count, onClick }: { cls: string; label: string; icon: ReactNode; on?: boolean; parked?: boolean; count?: string; onClick: () => void }) {
+function Row({ cls, target, label, icon, on = false, parked = false, count, onClick }: { cls: string; target: string; label: string; icon: ReactNode; on?: boolean; parked?: boolean; count?: string; onClick: () => void }) {
   return (
-    <div className={`th-row ${cls}${on ? (parked ? ' is-parked' : ' is-on') : ''}`}>
+    <div className={`th-row ${cls}${on ? (parked ? ' is-parked' : ' is-on') : ''}`} data-target={target}>
       <button type="button" className="th-go" aria-label={count ? `${label}, ${count}` : label} aria-current={on || undefined} onClick={onClick}>
         <span className="th-ic">{icon}</span>
         <span className="th-lb">{label}</span>

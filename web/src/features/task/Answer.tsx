@@ -92,7 +92,7 @@ function EmailShown({ task, send }: { task: string; send: string }) {
   if (!mail) return null;
   return (
     <>
-      <p className="askcard-what ap-subj">{mail.send.subject}</p>
+      <p className="askcard-what ap-subj" data-target={`email:${send}#subject`}>{mail.send.subject}</p>
       <div className="chat-ok-body" role="region" aria-label="Email body">
         {mail.body}
       </div>
