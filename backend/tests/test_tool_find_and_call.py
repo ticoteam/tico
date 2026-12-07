@@ -196,12 +196,27 @@ def test_route_form_and_tico_api_refuse_mcp_reentry_and_path_traversal():
             "%2E%2e%2fhealthz",
             "./tasks",
             "%2e/tasks",
+            "#/../mcp",
+            "#/../../../healthz",
         ):
             reply = _rpc_call(protocol, tool_name, {"method": "GET", "path": bad_path})
             assert reply["result"]["isError"] is True, (tool_name, bad_path)
             assert reply["result"]["structuredContent"]["error"] == "usage"
             assert "/api/v2/" in reply["result"]["structuredContent"]["detail"]
     assert api.calls == []
+
+    # Task number paths containing `#` (e.g. `tasks/#18945`) stay allowed.
+    task_num = _rpc_call(protocol, "tico_call", {"method": "GET", "path": "tasks/#18945"})
+    assert task_num["result"]["isError"] is False
+    assert task_num["result"]["structuredContent"]["path"] == "tasks/#18945"
+
+    # InProcessApi._send enforces the same normalized-path boundary independently of _api_path.
+    from backend.mcp import InProcessApi
+
+    in_process = InProcessApi(None, None, "Bearer tok", "http://127.0.0.1")
+    for escaped in ("#/../mcp", "#/../../../healthz", "../healthz", "mcp", "%6dcp"):
+        with pytest.raises(ValueError, match="/api/v2/"):
+            in_process._send("GET", escaped)
 
     # Empty body defaults to {} on POST/PUT/PATCH and stays None on DELETE/GET.
     for method, expected_body in (("POST", {}), ("PUT", {}), ("PATCH", {}), ("DELETE", None), ("GET", None)):
@@ -243,6 +258,33 @@ def test_unknown_kind_refuses_find_and_call_retryably_and_recovers_after_transie
     r_call = _rpc_call(protocol, "tico_call", {"tool": "tico_whoami"})
     assert r_call["result"]["isError"] is False
     assert r_call["result"]["structuredContent"]["kind"] == "bot"
+
+
+def test_profile_is_not_cached_while_me_is_failing():
+    """A transient /me 503 must not permanently cache an empty profile for a developer code agent."""
+
+    class FlakyDevApi(FakeApi):
+        def __init__(self):
+            super().__init__(me={"kind": "bot", "tool_profile": "developer"})
+            self.fail_me = True
+
+        def get(self, path, /, **query):
+            if path == "me" and self.fail_me:
+                raise APIError("unavailable", "Service Unavailable", status=503, retryable=True)
+            return super().get(path, **query)
+
+    api = FlakyDevApi()
+    protocol = hubtools.Protocol(api, api_error=APIError, local=True)
+    before = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    assert len(before) > len(hubtools.DEVELOPER_TOOLS)
+    assert protocol.profile() is None
+
+    api.fail_me = False
+    after = {
+        t["name"]
+        for t in protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"]["tools"]
+    }
+    assert after == hubtools.DEVELOPER_TOOLS - {"tico_bot_app_view"}
 
 
 def test_assistant_and_counsel_are_refused_both_tools():
@@ -446,6 +488,11 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     # Bodyless POST sends {} on the server door (same as stdio), avoiding 422 on empty-model routes.
     err, turned_on = call(api, "tico_call", {"method": "POST", "path": "assistant/turn-on"}, token="ana-test")
     assert not err and isinstance(turned_on, dict), turned_on
+    # Task-number paths containing `#` still reach their v2 route through both _api_path and InProcessApi._send.
+    made_task = post(api, "tasks", {"owner": "ops", "title": "Hash path", "body": "Check #id."}, token="ana-test")
+    number = (made_task.get("task") or made_task)["number"]
+    err, hash_shown = call(api, "tico_call", {"method": "GET", "path": f"tasks/#{number}"}, token="ana-test")
+    assert not err and hash_shown["task"]["number"] == number, hash_shown
 
     # Agent Ops: route form delegates to requester (matching tico_api), tool form runs as Agent Ops.
     err, ops_route = call(api, "tico_call", {"method": "GET", "path": "me"}, token=botops_token)

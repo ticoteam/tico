@@ -200,7 +200,10 @@ class Protocol:
         """The tool list a bot's own turn is offered (`GET /me` `tool_profile`: `developer` for a code bot, `feature` for a Feature Owner), or None for
         the whole list. Only a bot has one."""
         if self._profile is None:
-            self._profile = str(self.me().get("tool_profile") or "") if self.kind() == "bot" else ""
+            kind = self.kind()
+            if kind is None:
+                return None
+            self._profile = str(self.me().get("tool_profile") or "") if kind == "bot" else ""
         return self._profile or None
 
     def handle(self, message):

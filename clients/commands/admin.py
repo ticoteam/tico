@@ -420,7 +420,7 @@ def _api_path(path):
     raw = str(path or "").strip()
     rel = raw[len("/api/v2/") :] if raw.startswith("/api/v2/") else raw.lstrip("/")
     rel = rel.lstrip("/")
-    head = rel.split("?", 1)[0].split("#", 1)[0]
+    head = rel.split("?", 1)[0]
     decoded = unquote(head)
     if "\\" in head or "\\" in decoded:
         raise ValueError("Path must stay inside /api/v2/")
