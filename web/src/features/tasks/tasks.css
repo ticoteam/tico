@@ -313,10 +313,10 @@ html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold:hover{background:va
 html[data-layout="cards"] .tasks-page .col.is-fold .col-flow{flex-direction:row}
 html[data-layout="cards"] .tasks-page .col.is-done{margin:var(--s-2h) 0 0}
 html[data-layout="cards"] .tasks-page .col.is-done::before{display:none}
-/* the open stage's name reads as a title, a shut one's as a row; Done and Closed fainter */
+/* the open stage's name reads as a title, a shut one's as a row; shelves use readable muted text */
 html[data-layout="cards"] .tasks-page .col-head .sec-name{font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
 html[data-layout="cards"] .tasks-page .col.is-fold .col-head .sec-name{font-size:var(--t-base);font-weight:var(--w-text);color:var(--ink-2)}
-html[data-layout="cards"] .tasks-page .col.is-shelf .col-head .sec-name{color:var(--muted)}
+html[data-layout="cards"] .tasks-page .col.is-shelf .col-head :is(.sec-name,.stage-n){color:var(--muted)}
 html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base)}
 html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
