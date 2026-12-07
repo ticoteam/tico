@@ -137,35 +137,66 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
 
 /** The text as it reads; pressed (or reached by Tab), the same place takes typing, and leaving it saves. A refused
     save keeps what was typed. A link in the text still opens. */
+/** Text held by the iPhone keyboard's drag whose save on leaving is not answered yet, and the version it was typed on. */
+type HeldDraft = { text: string; version: number };
+
 function TypeHere({ doc }: { doc: Doc }) {
   // Text the iPhone keyboard's drag held is saved only once the doc is gone from the screen, so until that save is
-  // answered it is kept on this device too: refused, it comes back here the next time this person opens the doc.
+  // answered it is kept on this device too, with the version it was typed on. Refused, it comes back here the next
+  // time this person opens the doc: straight into the editor while the doc is still that version, and otherwise
+  // beside the newer text, which no blur may overwrite; the person uses it or drops it.
   const who = useQuery(meQuery).data?.id ?? '';
-  const heldKey = `doc-draft.v1:${who}:${doc.id}`;
+  const heldKey = `doc-draft.v2:${who}:${doc.id}`;
+  const [held, setHeld] = useState(() => readPref<HeldDraft | null>(heldKey, null));
+  const stale = held != null && held.text !== doc.body && held.version !== doc.version ? held : null;
   // The doc as typing began: a save shows at once and a refusal puts it back, but the version sent stays this one.
-  const [typing, setTyping] = useState<{ from: Doc; text: string; back?: true } | null>(() => {
-    const kept = readPref<string | null>(heldKey, null);
-    return kept != null && kept !== doc.body ? { from: doc, text: kept, back: true } : null;
-  });
+  const [typing, setTyping] = useState<{ from: Doc; text: string; back?: true } | null>(() =>
+    held != null && held.text !== doc.body && held.version === doc.version ? { from: doc, text: held.text, back: true } : null,
+  );
   const textRef = useRef(typing?.text ?? '');
   const focusedRef = useRef(false);
   // text the iPhone keyboard's drag left unsaved stays on screen, and is saved when the doc is left
   const { hold, release } = useKeyboardHold();
-  if (!typing)
-    return (
-      <div
-        className="doc-type"
-        tabIndex={0}
-        aria-label="Text"
-        onFocus={(e) => {
-          if (e.target !== e.currentTarget) return;
-          focusedRef.current = true;
-          textRef.current = doc.body;
-          setTyping({ from: doc, text: doc.body });
+  const drop = () => {
+    removePref(heldKey);
+    setHeld(null);
+  };
+  const kept = stale && !typing && (
+    <div className="doc-held" role="status">
+      <span>Your text from before was not saved: this doc changed meanwhile.</span>
+      <Button
+        variant="quiet"
+        onClick={() => {
+          textRef.current = stale.text;
+          setTyping({ from: doc, text: stale.text, back: true });
+          setHeld(null);
         }}
       >
-        <Markdown text={unTitled(doc.body, doc.title)} />
-      </div>
+        Use my text
+      </Button>
+      <Button variant="quiet" onClick={drop}>
+        Drop it
+      </Button>
+    </div>
+  );
+  if (!typing)
+    return (
+      <>
+        {kept}
+        <div
+          className="doc-type"
+          tabIndex={0}
+          aria-label="Text"
+          onFocus={(e) => {
+            if (e.target !== e.currentTarget) return;
+            focusedRef.current = true;
+            textRef.current = doc.body;
+            setTyping({ from: doc, text: doc.body });
+          }}
+        >
+          <Markdown text={unTitled(doc.body, doc.title)} />
+        </div>
+      </>
     );
   const done = async () => {
     const savedText = typing.text;
@@ -203,9 +234,9 @@ function TypeHere({ doc }: { doc: Doc }) {
         const later = () => {
           const text = textRef.current;
           if (text === from.body) return removePref(heldKey);
-          writePref(heldKey, text);
+          writePref<HeldDraft>(heldKey, { text, version: from.version });
           void keep(from, { body: text }, 'Not saved. Your text is kept: open the doc again to finish it.').then((saved) => {
-            if (saved && readPref<string | null>(heldKey, null) === text) removePref(heldKey);
+            if (saved && readPref<HeldDraft | null>(heldKey, null)?.text === text) removePref(heldKey);
           });
         };
         if (!hold(later)) void done();

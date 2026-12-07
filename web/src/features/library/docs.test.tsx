@@ -261,6 +261,38 @@ describe('a doc', () => {
     expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' })).value).toBe('Grow fast.');
   });
 
+  it('a held draft refused because someone saved meanwhile never overwrites their text; it waits to be used or dropped', async () => {
+    const sent = serve((url, method) =>
+      method === 'PATCH'
+        ? Response.json({ error: { code: 'doc_version_conflict', detail: 'Changed meanwhile' } }, { status: 409 })
+        : url === '/api/v2/docs/d1'
+          ? { doc: full({ body: 'Their newer text.', version: 4 }) }
+          : { docs: [], next_cursor: null, versions: [] },
+    );
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    act(() => text.focus());
+    act(() => closeKeyboard());
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    queryClient.setQueryData(docQuery('d1').queryKey, full({ body: 'Their newer text.', version: 4 }));
+    act(() => router.history.push('/library/d1'));
+    // the newer text is what shows, and pressing into it and leaving writes nothing
+    const shown = await screen.findByLabelText('Text');
+    expect(shown.textContent).toContain('Their newer text.');
+    fireEvent.focus(shown);
+    fireEvent.blur(await screen.findByRole('textbox', { name: 'Text' }));
+    expect(writes(sent)).toHaveLength(1);
+    // the held text is still there, for the person to take on purpose
+    fireEvent.click(await screen.findByRole('button', { name: 'Use my text' }));
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' })).value).toBe('Grow fast.');
+    expect(writes(sent)).toHaveLength(1);
+  });
+
   it('a held draft left while an earlier save is in flight is saved on top of that save, not against the old version', async () => {
     const first = holdResponse();
     const patches: unknown[] = [];
