@@ -64,7 +64,6 @@ vi.mock('@/tico', async (orig) => ({
    // the desk's dock and who the open thread pings (tico/TicoDock.tsx; shell/desk tests the lights)
    TicoDock: () => <nav aria-label="Threads">threads</nav>,
    useThreadPings: () => new Map(),
-   // tico/Intro.test.tsx tests the intros
    PageIntro: () => null }));
 vi.mock('@/conversation', async (orig) => ({
   ...(await orig<object>()),

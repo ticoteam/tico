@@ -1,6 +1,6 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -18,7 +18,8 @@ import { fakePdf } from '@/test/fakePdf';
 import { flowCountQuery, flowQuery, pipelinesQuery } from '@/features/tasks/routing';
 import { taskFilesQuery, type TaskData } from './queries';
 import { loadTask, openCold } from './routing';
-import { answered, answering } from './answered';
+import { answered, answering, onAnswered } from './answered';
+import { PageAnswers, useAnswering } from './AskCard';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
 import { plainTaskUrl } from '@/test/taskReads';
@@ -512,6 +513,20 @@ describe('the decision', () => {
     const okTwo = { requirement_id: 'r2', subject: 'email_send:s2', content: {}, shown_hash: 'h-grant-2', standing: 'waiting', task_id: 't1' };
     reply = (url) => (url.endsWith('/api/v2/email/sends/s2') ? { body: second } : url.endsWith('/api/v2/oks/r2') ? { body: okTwo } : null);
   };
+
+  it('off its preview an email’s OK is a pointer in Comments, its preview never read @approvals', async () => {
+    const got: string[] = [];
+    reply = (url) => {
+      got.push(url);
+      return null;
+    };
+    shown = task({ documents: [{ file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 }] as never });
+    show(<Modal />, '/tasks/p1/12');
+    const pointer = await screen.findByRole('region', { name: 'Waits on you' });
+    expect(within(pointer).getByRole('button', { name: 'Review ›' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
+    expect(got.filter((u) => u.includes('/api/v2/email/sends/'))).toEqual([]);
+  });
 
   it('Comments never approves an email unseen: beside an email’s preview it points to each @approvals', async () => {
     secondSend();
@@ -1090,6 +1105,15 @@ describe('an outbound action', () => {
     expect(within(box).getByRole('button', { name: 'Approve' })).toHaveProperty('disabled', true);
     expect(within(box).queryByRole('group', { name: 'The action' })).toBeNull();
   });
+
+  it('keeps Approve off when the action has no preview at all @approvals', async () => {
+    shown = actionTask();
+    reply = (url) => (url.endsWith('/api/v2/oks/r1') ? { status: 404, body: { error: { code: 'not_found' } } } : null);
+    show(<TaskChat task="12" />, '/tasks/p1/12');
+    const box = await decision();
+    expect(await within(box).findByText(/^Part of it (did not|didn't) load/)).toBeTruthy();
+    expect(within(box).getByRole('button', { name: 'Approve' })).toHaveProperty('disabled', true);
+  });
 });
 
 describe('an email waiting to send', () => {
@@ -1624,5 +1648,33 @@ describe('an open task reads itself afresh', () => {
     await screen.findByRole('region', { name: 'Chat with Legal Owner' });
     await waitFor(() => expect(queryClient.getQueryData<TaskData>(keys.tasks.detail('t1'))?.version).toBe(4));
     expect(queryClient.getQueryData<TaskData>(keys.tasks.detail('t1'))?.waits).toEqual([]);
+  });
+});
+
+/* A card that is a row of Comments' list can go while its answer is on its way (scrolled away, or its ask settled
+   first): the page still hears the answer. Anywhere else a card that went says nothing to the page. */
+describe('an answer that lands after its card went', () => {
+  const heard: unknown[] = [];
+  let off = () => {};
+  afterEach(() => {
+    off();
+    heard.length = 0;
+  });
+
+  const answerThenGo = (owned: boolean) => {
+    off = onAnswered((a) => heard.push(a));
+    const { result, unmount } = renderHook(() => useAnswering(), { wrapper: ({ children }) => <PageAnswers value={owned}>{children}</PageAnswers> });
+    unmount();
+    result.current.moveOn();
+  };
+
+  it('reaches the page when its row went from a list the page owns', () => {
+    answerThenGo(true);
+    expect(heard).toHaveLength(1);
+  });
+
+  it('says nothing when a card elsewhere went', () => {
+    answerThenGo(false);
+    expect(heard).toHaveLength(0);
   });
 });
