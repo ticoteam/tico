@@ -14,6 +14,8 @@ import { HEAD_MARKS, marksFor } from '@/conversation/headMarks';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
 import { ticoPowerQuery } from './queries';
+import { archive } from './threads/act';
+import { setOpenNow } from './threads/state';
 import { TicoSheet } from './TicoSheet';
 
 /** The last show()'s query client. */
@@ -251,9 +253,10 @@ describe("Tico's head", () => {
     expect(marksFor(11, 20)).toBe(1);
   });
 
-  it('shows a reply it queued for the person in its own chat, naming who it reaches, and sends it on their OK there', async () => {
-    // The send gate asks the OK as the person; `via` names the Assistant that wrote it (backend/task_calls.py). No
-    // message of the chat links its task.
+  /* A reply Tico queued for Ana, waiting on her OK: the send gate asks it as the person and `via` names the Assistant
+     that wrote it (backend/task_calls.py). `said` is the chat's timeline (Main, room1, unless `threads` names others);
+     `held` answers a request with a promise the test settles, keyed by method and path. */
+  function queuedReply({ said = [], threads, held = {} }: { said?: object[]; threads?: object[]; held?: Record<string, Promise<unknown>> } = {}) {
     const sent: { url: string; body: unknown }[] = [];
     const reply = { requirement_id: 'rs', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s9'], asked_by: 'human:ana', via: 'bot:assistant' };
     const title = 'Send: Re: Invoice 42 → Dana Price <dana@customer.example>';
@@ -271,15 +274,24 @@ describe("Tico's head", () => {
       '/api/v2/assistant/feed': { tz: 'UTC', days: [], blockers: [] },
       '/api/v2/tasks': { tasks: [], next_after: null },
     };
+    if (threads) replies['/api/v2/assistant/threads'] = { threads, next_cursor: null };
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const path = new URL(String(url), 'http://x').pathname;
-      if ((init?.method ?? 'GET') !== 'GET') sent.push({ url: path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      const body = replies[path] ?? (path.endsWith('/timeline') ? { messages: [], next_cursor: null } : {});
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') sent.push({ url: path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      await held[`${method} ${path}`];
+      const body = replies[path] ?? (path.endsWith('/timeline') ? { messages: said, next_cursor: null } : {});
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     onTestFinished(() => {
       vi.unstubAllGlobals();
     });
+    return sent;
+  }
+
+  it('shows a reply it queued for the person in its own chat, naming who it reaches, and sends it on their OK there', async () => {
+    // No message of the chat links its task.
+    const sent = queuedReply();
     await show(() => <TicoSheet />, false, 'room1');
     const dock = await screen.findByRole('region', { name: 'Waiting approval' });
     expect(dock.textContent).toContain('Send email to Dana Price');
@@ -290,6 +302,49 @@ describe("Tico's head", () => {
     await waitFor(() => expect((ok as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(ok);
     await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/tasks/t9/asks/rs/ok', body: { shown_hash: 'h-s9' } }));
+  });
+
+  it('takes the queued reply off a thread while it is archived, as its box is, and pins it again where the chat goes', async () => {
+    let answer = () => {};
+    const archiving = new Promise<void>((done) => (answer = done));
+    const other = { id: 'th2', title: 'Invoice 42', created_at: new Date().toISOString() };
+    queuedReply({ threads: [{ id: 'room1', title: 'Main', main: true }, other], held: { 'PATCH /api/v2/threads/th2': archiving } });
+    setOpenNow('th2');
+    onTestFinished(() => setOpenNow(null));
+    await show(() => <TicoSheet />, false, 'room1');
+    expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
+    let gone!: Promise<void>;
+    act(() => {
+      gone = archive(other);
+    });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Waiting approval' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Review & send' })).toBeNull();
+    await act(async () => {
+      answer();
+      await gone;
+    });
+    expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
+  });
+
+  it('shows a queued reply once when its message links the task: pinned over the box, the message keeping its words', async () => {
+    const said = [{ id: 'm1', seq: 1, sender_id: 'bot:assistant', sender_name: 'Tico', body: 'I wrote it: [Re: Invoice 42](/tasks/general/90).', created_at: new Date().toISOString() }];
+    // jsdom lays nothing out: a box tall enough for the chat's virtual list to draw its rows
+    const tall = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    const row = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(35);
+    onTestFinished(() => {
+      tall.mockRestore();
+      row.mockRestore();
+    });
+    queuedReply({ said });
+    await show(() => <TicoSheet />, false, 'room1');
+    const words = await screen.findByText('Re: Invoice 42');
+    const dock = await screen.findByRole('region', { name: 'Waiting approval' });
+    expect(dock.textContent).toContain('Send email to Dana Price');
+    // the card under a message that links an OK reads that OK's preview: let it draw what it would, then count
+    await waitFor(() => expect(shown.isFetching()).toBe(0));
+    expect(words.closest('a')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {

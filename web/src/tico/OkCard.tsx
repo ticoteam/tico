@@ -29,10 +29,12 @@ export function linkedOk<T extends FlowItem>(text: string, approvals: readonly T
   return found.size === 1 ? ([...found.values()][0] ?? null) : null;
 }
 
-export function OkCard({ m }: { m: ChatMessage }) {
+export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) => boolean }) {
   const text = m.body ?? '';
   // Observed, never fetched here: the status dots in Tico's head read it, and the stream keeps it current.
-  const ok = useQuery({ ...flowQuery, enabled: false, select: (f) => linkedOk(text, f.approvals ?? [], location.origin) }).data;
+  const linked = useQuery({ ...flowQuery, enabled: false, select: (f) => linkedOk(text, f.approvals ?? [], location.origin) }).data;
+  // One the chat pins over its box (`pinned`, its send card) is given there alone: the message keeps its link.
+  const ok = linked && !pinned?.(linked) ? linked : null;
   // An answer takes the OK out of Needs you before it is sent: the card it was given from stays, so a refusal (which
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
@@ -83,3 +85,6 @@ function OkHere({ ok, live }: { ok: ApprovalItem; live: boolean }) {
 
 /** What Tico's chat draws under a message: its approval card, when it links one. */
 export const okCard = (m: ChatMessage) => <OkCard m={m} />;
+
+/** The same, in a chat that pins some OKs over its box (`pinned`): a message linking one of those draws no card. */
+export const okCardBeside = (pinned: (it: FlowItem) => boolean) => (m: ChatMessage) => <OkCard m={m} pinned={pinned} />;

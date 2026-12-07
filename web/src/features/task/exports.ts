@@ -12,7 +12,7 @@ export { HeldBox } from './Held';
 export { holdQuery } from './holds';
 export { answerAsk, askKey, type AnswerKey } from './queries';
 export { askOf, reviewHref, targetOf, thingsOf } from './model';
-export { ChatApprovals } from './ChatApprovals';
+export { ChatApprovals, usePinnedBy } from './ChatApprovals';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard, requestFrom, requestTitle } from './Requests';
 export { questionLine } from './waits';

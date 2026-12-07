@@ -132,16 +132,24 @@ export interface ChatApprovalsProps {
   canPost?: boolean;
 }
 
+/** Which waiting approvals `agent`'s dock pins: its OKs and page asks. A chat that draws the dock uses it to draw each
+    of them there alone (Tico's card under a message that links one, OkCard). */
+export function usePinnedBy(agent: string): (it: FlowItem) => boolean {
+  const actorId = useActorIdentity(agent)?.id ?? agent;
+  const byId = useIdentities()?.byId;
+  return (it) => {
+    if (!actorId.startsWith('bot:') || (it.ask?.kind !== 'ok' && it.ask?.kind !== 'page')) return false;
+    const by = it.ask.by ?? (it.ask.kind === 'page' ? it.owner_id : null);
+    return !!by?.startsWith('bot:') && (byId?.[by]?.id ?? by) === actorId;
+  };
+}
+
 export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProps) {
   const actorId = useActorIdentity(agent)?.id ?? agent;
   const on = !!actorId?.startsWith('bot:') && canPost;
   const { data } = useQuery({ ...flowQuery, enabled: on });
-  const byId = useIdentities()?.byId;
-  const whose = (it: FlowItem) => {
-    const by = it.ask?.by ?? (it.ask?.kind === 'page' ? it.owner_id : null);
-    return by?.startsWith('bot:') ? (byId?.[by]?.id ?? by) : null;
-  };
-  const asks = on ? (data?.approvals ?? []).filter((it) => (it.ask?.kind === 'ok' || it.ask?.kind === 'page') && whose(it) === actorId) : [];
+  const pinned = usePinnedBy(agent);
+  const asks = on ? (data?.approvals ?? []).filter(pinned) : [];
   const subs = useQueries({ queries: asks.map((it) => ({ ...taskDetailQuery(it.id), retry: false })) });
 
   // Refresh a cached task read once if a newly arrived approval isn't in its `to_leave` yet.

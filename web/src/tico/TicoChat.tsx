@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { Composer, Conversation, sendMessage, type ConversationProps } from '@/conversation';
 import { meQuery } from '@/data';
-import { ChatApprovals } from '@/features/task/exports';
+import { ChatApprovals, usePinnedBy } from '@/features/task/exports';
 import { toast } from '@/kit/Toast';
 import { TicoChips } from './Chips';
-import { okCard } from './OkCard';
+import { okCard, okCardBeside } from './OkCard';
 import { ticoPowerQuery } from './queries';
 import { startThread, useBusy, useStarting } from './threads';
 
@@ -21,8 +21,12 @@ export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
   const archiving = useBusy(room);
   // An email Tico queued for the person waits on their own OK, which names Tico as `via` (backend/task_calls.py): its
   // send card is pinned over the box in every Tico thread, and Review & send shows the frozen email and sends it there.
+  // A thread being archived offers it no more than its box takes a message; a message linking its task keeps the link
+  // and no second card.
   const bot = useQuery({ ...ticoPowerQuery, enabled: false }).data?.bot;
-  const sends = bot ? <ChatApprovals agent={`bot:${bot}`} /> : null;
+  const agent = bot ? `bot:${bot}` : '';
+  const pinned = usePinnedBy(agent);
+  const sends = agent ? <ChatApprovals agent={agent} canPost={!archiving} /> : null;
   const foot = main ? (
     <>
       {sends}
@@ -31,7 +35,7 @@ export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
   ) : (
     sends
   );
-  return <Conversation id={room} variant="tico" from={from} foot={foot ?? undefined} below={okCard} extra={extra} feed={feed} canSend={!archiving} />;
+  return <Conversation id={room} variant="tico" from={from} foot={foot ?? undefined} below={agent ? okCardBeside(pinned) : okCard} extra={extra} feed={feed} canSend={!archiving} />;
 }
 
 const DRAFT = 'tico:new';
