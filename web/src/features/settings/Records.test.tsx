@@ -397,6 +397,10 @@ describe('Settings › Health on a desktop: a check with a fix keeps its reason 
     expect(cascaded(turns, 'height')).toBe('auto');
     expect(cascaded(sub(turns), 'white-space')).toBe('normal');
     expect(cascaded(fixes(turns), 'justify-content')).toBe('flex-start');
+    // a computer's name may be 100 characters with no space: the reason and its fix break it rather than overflow
+    expect(cascaded(sub(turns), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
   });
 
   it('lays a check with two fixes out the same way, and leaves a Fine row with no fix on its one line', async () => {

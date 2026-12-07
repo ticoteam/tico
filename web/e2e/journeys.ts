@@ -641,6 +641,53 @@ test("a read that failed says why in the page's one line; a restart has no Try a
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
 });
 
+test("Health: a check's reason and fix stay whole inside its card at every width, even naming a 100-character computer", async ({ browser, hub }) => {
+  // A computer's name may be 100 characters with no space (backend/models.py RunnerLabel); Health puts it in the
+  // Turns reason and in its fix. The page's own health answer is replaced so the row is the same on every hub.
+  const computer = `ci-${'x'.repeat(97)}`;
+  const health = {
+    checked: new Date().toISOString(),
+    attention: 2,
+    checks: [
+      { id: 'turns', label: 'Turns', status: 'bad', summary: `Since 09:12, checkout is on ${computer}`, fixes: [{ label: `Open ${computer}`, href: '#/bot/alpha/computer' }] },
+      { id: 'models', label: 'Models', status: 'bad', summary: 'Sign-in rejected', fixes: [{ label: 'Open Keys', href: '#/tools/keys?show=credentials' }, { label: 'Open Shared cloud machine', href: '#/bot/alpha/computer' }] },
+      { id: 'db', label: 'Database', status: 'ok', summary: 'Answers in 12 ms' },
+    ],
+    stuck: [],
+  };
+  for (const [name, options] of [
+    ['1024', { viewport: { width: 1024, height: 800 } }],
+    ['1280', { viewport: { width: 1280, height: 800 } }],
+    ['1920', { viewport: { width: 1920, height: 1000 } }],
+    ['phone', PHONE],
+  ] as const) {
+    const page = await open(browser, hub, '/tasks', options);
+    await page.route('**/api/v2/health', (r) => r.fulfill({ json: health }));
+    await page.goto(`${hub.url}/settings/health`);
+    for (const check of ['turns', 'models']) {
+      const row = target(page, `check:${check}`);
+      await expect(row.locator('.hl-act > *').first()).toBeVisible();
+      const box = await row.evaluate((el) => {
+        const sub = el.querySelector('.row-sub')!;
+        const card = el.closest('section') ?? el.parentElement!;
+        const s = sub.getBoundingClientRect();
+        const fixes = [...el.querySelectorAll('.hl-act > *')].map((f) => f.getBoundingClientRect());
+        return {
+          clipped: sub.scrollWidth > sub.clientWidth + 1,
+          right: Math.max(el.getBoundingClientRect().right, s.right, ...fixes.map((f) => f.right)),
+          edge: Math.min(card.getBoundingClientRect().right, el.getBoundingClientRect().right),
+          fixesBelow: fixes.every((f) => f.top >= s.bottom - 1),
+        };
+      });
+      expect(box.clipped, `${name} ${check}: the reason is cut`).toBe(false);
+      expect(box.right, `${name} ${check}: the row or its fix runs past its card`).toBeLessThanOrEqual(box.edge + 1);
+      expect(box.fixesBelow, `${name} ${check}: a fix shares the reason's line`).toBe(true);
+    }
+    clean(page);
+    await page.context().close();
+  }
+});
+
 test('phone: a case shows its page while it loads; Review in Comments opens the email with its Approve button', async ({ browser, hub }) => {
   const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);
