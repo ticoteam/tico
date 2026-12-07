@@ -25,4 +25,4 @@ month only, the task says it waits on the owner, and the task is marked done wit
 | a checklist item is not yours | name it in the note |
 | a variance line has a bill or entry that explains it | name that bill or entry |
 | no bill or entry explains a line | write it as unexplained; never guess |
-| no threshold is set | ask the owner once: `tico task ask` (see playbooks/commands.md). Until they answer, test the three largest lines by dollars |
+| no threshold is set | @mention the owner on the task and ask once. Until they answer, test the three largest lines by dollars |

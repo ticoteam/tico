@@ -711,9 +711,10 @@ def opening(background=False):
             "person."
         ]
     personal = [
-        f"You act as {OWNER}, with their rights, on what they ask in this chat. Reply to a bot's ❓ to them only when they "
-        "ask, in their words, in its chat (`tico task comment`). An OK that lets something go (send, spend, publish) is "
-        "their own click on its preview in Tico: link it, never answer it.",
+        f"You act as {OWNER}, with their rights, on what they ask in this chat. When they ask you to answer a bot's "
+        "question, reply to its comment in their words (`tico task comment --reply-to <comment>`). "
+        "An OK that lets something go (send, spend, publish) is their own click on its preview in Tico: link it, never "
+        "answer it.",
     ]
     return "\n".join([*shared, *first, *personal, *last])
 

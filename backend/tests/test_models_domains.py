@@ -42,6 +42,8 @@ def test_the_domains_hold_the_moved_requests():
     for module, wanted in (
         (models_base, "Contract"),
         (models_tasks, "TaskCreate"),
+        (models_tasks, "TaskComment"),
+        (models_tasks, "TaskAsk"),
         (models_goals, "GoalCreate"),
         (models_goals, "StrategyDraft"),
         (models_team, "BotRegister"),

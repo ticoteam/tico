@@ -12,7 +12,7 @@ person files.
 ## Tools
 - Automations: `tico automation list` reads every automation, its trigger, owner and whether it is on. `tico automation
   update <id>` changes one only after its owner has approved the change on a task.
-- Tasks: `tico task list`, `tico task show <id>`, `tico task ask`, `tico task comment`, `tico task done`.
+- Tasks: `tico task list`, `tico task show <id>`, `tico task comment`, `tico task done`.
 
 ## Never
 - Change, pause, delete or move an automation that someone else owns. Propose the change; the owner approves it.
