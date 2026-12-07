@@ -14,11 +14,12 @@ import { useNeedsYouRead } from '@/features/tasks/routing';
    turn Needs you is (said only to that person), and Paused's why and where it is fixed. */
 
 type Line = NonNullable<Task['status_line']>;
+/** A line that is said. Queued (`up_next`) says nothing: a task waiting its turn shows no line anywhere. */
+type Said = Exclude<Line, 'up_next'>;
 type Shown = Pick<Task, 'status_line' | 'turn'>;
 
-const WORDS: Record<Line, string> = {
+const WORDS: Record<Said, string> = {
   starting: 'Starting',
-  up_next: 'Up next',
   working: 'Working',
   needs_you: 'Waiting on you',
   paused: 'Paused',
@@ -30,7 +31,7 @@ const LIMIT_CAUSE = 'paused by a rate limit';
 export const pausedByLimit = (t: Shown): boolean => t.status_line === 'paused' && !!t.turn?.line?.includes(LIMIT_CAUSE);
 
 /** "Paused by a limit, until Today, 3:40 PM", or the line's own word. Past deadlines are omitted. */
-export function lineWords(line: Line, t: Shown): string {
+export function lineWords(line: Said, t: Shown): string {
   if (line !== 'paused' || !pausedByLimit(t)) return WORDS[line];
   const raw = t.turn?.until;
   const ts = raw ? Date.parse(raw) : NaN;
@@ -38,10 +39,11 @@ export function lineWords(line: Line, t: Shown): string {
   return until ? `Paused by a limit, until ${until}` : 'Paused by a limit';
 }
 
-/** The line this reader sees, or null: none, or Needs you for someone else. `waits`, where the caller knows it (a board
-    card): whether Needs you names the task, which then decides Needs you over the turn (Paused keeps its Fix). */
-export const lineFor = (t: Shown, me: string | undefined, waits?: boolean): Line | null => {
-  const line = t.status_line ?? null;
+/** The line this reader sees, or null: none, queued (Up next is never said), or Needs you for someone else. `waits`,
+    where the caller knows it (a board card): whether Needs you names the task, which then decides Needs you over the
+    turn (Paused keeps its Fix). */
+export const lineFor = (t: Shown, me: string | undefined, waits?: boolean): Said | null => {
+  const line = t.status_line === 'up_next' ? null : (t.status_line ?? null);
   if (waits !== undefined && line !== 'paused') return waits ? 'needs_you' : line === 'needs_you' ? null : line;
   return line === 'needs_you' && (!me || t.turn?.who !== me) ? null : line;
 };
