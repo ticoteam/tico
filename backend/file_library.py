@@ -736,8 +736,9 @@ def excerpt(text, tokens, width=240):
 
 
 def still_used(c, digest):
-    """Whether any stored row still needs these bytes: another blob row (another file, a meeting, a message) or the
-    team icon, which keeps a digest of its own."""
+    """Whether any stored row still needs these bytes: another blob row (another file, a meeting, a message), the
+    team icon (which keeps a digest of its own), or a pending org rule hold whose uploaded bytes are not registered
+    in `blobs` yet."""
     if c.execute("SELECT 1 FROM blobs WHERE digest=? LIMIT 1", (digest,)).fetchone():
         return True
     icon = c.execute("SELECT value FROM registry_metadata WHERE key='team_icon'").fetchone()
@@ -748,6 +749,13 @@ def still_used(c, digest):
             value = {}
         if digest in (value.get("digest"), value.get("retired_digest")):
             return True
+    if (
+        H._has_table(c, "org_rule_holds")
+        and c.execute(
+            "SELECT 1 FROM org_rule_holds WHERE state='held' AND instr(payload, ?) > 0 LIMIT 1", (digest,)
+        ).fetchone()
+    ):
+        return True
     return False
 
 

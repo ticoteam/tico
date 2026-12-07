@@ -9,10 +9,13 @@ Covers:
 """
 
 import base64
+import hashlib
+import json
 import uuid
 
+from backend import file_library
 from backend import visuals as V
-from backend.store import Problem
+from backend.store import H, Problem
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.org_rule_check import color_rule, ruled  # noqa: F401
@@ -394,3 +397,215 @@ def test_prepare_partial_failure_queues_staged_svg_and_direct_attach_fallback_wo
         out, report = V.attach(c, who, api.app.state.files, api.app.state.blobs, [f"{svg1}@1"], task_id=tid)
     assert out[0]["kind"] == "svg" and report[0]["ref"] == f"{svg1}@2"
     assert report[0]["unembedded"] == ["https://evil.example/track.png"]
+
+
+def test_still_used_protects_digest_referenced_in_pending_rule_hold(api):
+    """Pending org_rule_holds protect un-registered upload digests from queue_purge/drain, and prepare()
+    does not track already-referenced cleaned SVG digests for orphan cleanup."""
+    blobs = api.app.state.blobs
+    store = api.app.state.store
+    data = b"pending-rule-hold-upload-bytes"
+    digest = blobs.put(data, "image/png")
+
+    hold_id = f"hold-{uuid.uuid4().hex[:8]}"
+    payload = json.dumps({"replay": {"files": {"uploads": [{"digest": digest, "size": len(data), "name": "a.png"}]}}})
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO org_rule_holds(id, operation, payload, author, nonce, state, created_at) "
+            "VALUES(?, 'chat_upload', ?, 'human:ana', 'n1', 'held', ?)",
+            (hold_id, payload, H.now()),
+        )
+        assert file_library.still_used(c, digest) is True
+        file_library.queue_purge(c, digest, "", H.now())
+        assert c.execute("SELECT 1 FROM blob_purges WHERE digest=?", (digest,)).fetchone() is None
+        # Even if a purge row was already queued before the hold, drain keeps the bytes while held.
+        c.execute("INSERT INTO blob_purges(digest, kind, queued_at) VALUES(?, '', ?)", (digest, H.now()))
+
+    blobs._fresh.clear()
+    assert file_library.drain(store, blobs) == 0
+    assert blobs.get(digest) == data
+
+    # Once the hold is no longer pending ('kept'), still_used returns False.
+    with store.transaction() as c:
+        c.execute("UPDATE org_rule_holds SET state='kept' WHERE id=?", (hold_id,))
+        assert file_library.still_used(c, digest) is False
+
+    # Already-referenced cleaned SVG digest is not added to prepared.staged.
+    cleaned_bytes, _ = V.clean(DIRTY_SVG, "svg", base=False)
+    cleaned_digest = blobs.put(cleaned_bytes, "image/svg+xml")
+    task = post(api, "tasks", {"owner": "ops", "title": "Already referenced", "body": "body"}, "ana-test")
+    tid = task["id"]
+    svg_fid = _upload_task_file(api, tid, "already.svg", DIRTY_SVG)
+    with store.transaction() as c:
+        from backend.blobs import register
+
+        who = api.app.state.auth.identity_for_actor(c, "human:ana")
+        register(c, who, cleaned_digest, len(cleaned_bytes), "existing.svg", "image/svg+xml")
+    with store.read() as c:
+        who = api.app.state.auth.identity_for_actor(c, "human:ana")
+    prepared = V.prepare(store, who, api.app.state.files, blobs, [f"{svg_fid}@1"], task_id=tid)
+    assert cleaned_digest not in prepared.staged
+
+
+def test_savepoint_rollback_on_public_comment_with_svg_queues_orphan_purge(api, monkeypatch):
+    """When H.task_comment rolls back an inner savepoint (public comment with attachments) while the outer
+    transaction commits a refusal event, the newly staged cleaned SVG is still queued in blob_purges."""
+    task = post(api, "tasks", {"owner": "ops", "title": "Public savepoint", "body": "body"}, "ana-test")
+    tid = task["id"]
+    unique_dirty_svg = DIRTY_SVG.replace(b"track.png", b"savepoint-track.png")
+    svg_fid = _upload_task_file(api, tid, "pub.svg", unique_dirty_svg)
+    events = _instrument_storage(api, monkeypatch)
+
+    resp = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Public comment", "public": True, "attachments": [f"{svg_fid}@1"]},
+        headers=headers("ana-test", key="vis-public-savepoint-1"),
+    )
+    assert resp.status_code == 422, resp.text
+    staged = [digest for kind, digest in events if kind == "put"]
+    assert len(staged) == 1
+    staged_digest = staged[0]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT 1 FROM blobs WHERE digest=?", (staged_digest,)).fetchone() is None
+        assert c.execute("SELECT kind FROM blob_purges WHERE digest=?", (staged_digest,)).fetchone()["kind"] == "svg"
+
+
+def test_error_precedence_and_concurrent_idempotency_replay_during_storage_outage(ruled, monkeypatch):
+    """Storage errors captured during prepare() are re-raised inside attach() so 404s, concurrent idempotency
+    replays, and Send Anyway keep exact original precedence without in-lock storage I/O."""
+    api, _ = ruled
+    store = api.app.state.store
+    blobs = api.app.state.blobs
+
+    task = post(api, "tasks", {"owner": "ops", "title": "Precedence", "body": "body"}, "ana-test")
+    tid = task["id"]
+    png_fid = _upload_task_file(api, tid, "first.png", PNG)
+    svg_fid = _upload_task_file(api, tid, "second.svg", DIRTY_SVG)
+
+    # 1. Missing 1st attachment beats 503 storage outage on 2nd SVG (and prepare never touches storage).
+    get_calls = []
+
+    def failing_get(digest):
+        assert not store.writer.queue, "blobs.get must not run under WriterGate"
+        get_calls.append(digest)
+        raise Problem("blob_storage", "S3 outage", 503, True)
+
+    monkeypatch.setattr(blobs, "get", failing_get)
+    missing_first = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Missing first", "attachments": ["missing-file@1", f"{svg_fid}@1"]},
+        headers=headers("ana-test", key="vis-prec-missing-1"),
+    )
+    assert missing_first.status_code == 404
+    assert get_calls == []
+
+    # 2. TOCTOU: 1st attachment deleted between prepare() and attach() still yields 404 (beats deferred 503 on 2nd).
+    real_attach = V.attach
+
+    def detach_first_before_attach(c, who, files, b, items, **kwargs):
+        c.execute("UPDATE bot_files SET task_id=NULL WHERE id=?", (png_fid,))
+        return real_attach(c, who, files, b, items, **kwargs)
+
+    monkeypatch.setattr(V, "attach", detach_first_before_attach)
+    toctou_first = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Deleted first", "attachments": [f"{png_fid}@1", f"{svg_fid}@1"]},
+        headers=headers("ana-test", key="vis-prec-toctou-1"),
+    )
+    assert toctou_first.status_code == 404
+    assert len(get_calls) == 1
+    monkeypatch.setattr(V, "attach", real_attach)
+
+    # 3. Concurrent idempotency replay wins even when storage is down after prepare's saved() check missed.
+    monkeypatch.undo()
+    key = "vis-prec-replay-concurrent-1"
+    first_ok = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Committed once", "attachments": [f"{svg_fid}@1"]},
+        headers=headers("ana-test", key=key),
+    )
+    assert first_ok.status_code == 200, first_ok.text
+
+    monkeypatch.setattr(store, "saved", lambda *a, **kw: False)  # simulate concurrent commit after saved()
+    monkeypatch.setattr(blobs, "get", failing_get)
+    replayed = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Committed once", "attachments": [f"{svg_fid}@1"]},
+        headers=headers("ana-test", key=key),
+    )
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["comment"]["id"] == first_ok.json()["comment"]["id"]
+
+    # 4. Send Anyway during a storage outage does NOT fall back to calling blobs.get inside WriterGate.
+    monkeypatch.undo()
+    color_rule(api, if_broken="escalate")
+    held = api.post(
+        f"/api/v2/tasks/{tid}/comments",
+        json={"text": "Our favorite color is red", "attachments": [f"{svg_fid}@1"]},
+        headers=headers("ops-test", key="vis-prec-hold-1"),
+    )
+    assert held.status_code == 200, held.text
+    hold_id = held.json()["held"]["id"]
+    nonce = api.get(f"/api/v2/rule-holds/{hold_id}", headers=headers("ana-test")).json()["nonce"]
+
+    get_calls.clear()
+    monkeypatch.setattr(blobs, "get", failing_get)
+    replay_outage = api.post(
+        f"/api/v2/rule-holds/{hold_id}/send",
+        json={"nonce": nonce},
+        headers=headers("ana-test", key="vis-prec-hold-send-1"),
+    )
+    assert replay_outage.status_code == 503
+    assert len(get_calls) == 1  # ran once in prepare() outside WriterGate, zero times inside attach()
+
+
+def test_hosted_mode_visual_view_runs_s3_head_outside_writer_gate(api, monkeypatch):
+    """In hosted visual mode (visual_origin='' with blobs.edge), prepare() warms visual_ready outside WriterGate so
+    thread_api.py's visual_view runs zero S3 HEAD calls while holding the SQLite write lock."""
+    store = api.app.state.store
+    blobs = api.app.state.blobs
+    monkeypatch.setattr(store.settings, "visual_origin", "")
+
+    _, attempt = turn(api)
+    page_body = b"<html><body><p>Hosted page</p></body></html>"
+    made = publish(api, attempt, name="hosted.html", text=page_body.decode())
+    assert made.status_code == 200, made.text
+    page_fid = made.json()["file"]["id"]
+    page_digest = hashlib.sha256(page_body).hexdigest()
+
+    head_calls = []
+
+    class FakeSources:
+        def read_s3(self, operation, **options):
+            assert not store.writer.queue, f"S3 {operation} must not run while holding SQLite WriterGate"
+            head_calls.append((operation, options["Key"]))
+            checksum = base64.b64encode(bytes.fromhex(page_digest)).decode()
+            return (
+                {
+                    "ContentLength": len(page_body),
+                    "ChecksumSHA256": checksum,
+                    "ContentType": "text/html",
+                    "ContentDisposition": "attachment",
+                    "Metadata": {"sha256": page_digest},
+                },
+                None,
+            )
+
+    fake_settings = type("S", (), {"blob_bucket": "hosted-bucket", "blob_prefix": "c/acme"})()
+    monkeypatch.setattr(blobs, "edge", {"location": "hosted-bucket/c/acme"})
+    monkeypatch.setattr(blobs, "_edge_seen", {})
+    monkeypatch.setattr(
+        blobs, "place_at", lambda loc: (fake_settings, FakeSources()) if loc == "hosted-bucket/c/acme" else None
+    )
+    monkeypatch.setattr(blobs, "target", lambda: type("T", (), {"settings": fake_settings})())
+
+    conv_id = attempt["conversation_id"] if "conversation_id" in attempt else attempt["message"]["conversation_id"]
+    sent = api.post(
+        f"/api/v2/conversations/{conv_id}/messages",
+        json={"text": "Hosted visual", "attachments": [{"ref": f"{page_fid}@1", "title": "Hosted"}]},
+        headers=headers("ben-test", key="vis-hosted-head-1"),
+    )
+    assert sent.status_code == 200, sent.text
+    [att] = sent.json()["message"]["refs"]["attachments"]
+    assert att["kind"] == "page" and att["src"] and att["src"].startswith("/visuals/")
+    assert len(head_calls) == 1

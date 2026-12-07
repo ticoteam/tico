@@ -1878,6 +1878,32 @@ def message_services(request: Request) -> MessageServices:
 messages_router = api_routing.router()
 
 
+def _destination_room(c, auth, who, body, named_destination):
+    """Read-only lookup of the conversation `body` will land in (for `visuals.prepare`), or "" when none exists yet."""
+    cid = named_destination(c, who, body, create=False)
+    if cid:
+        return cid
+    from .shared_bots import route as shared_route
+
+    target = auth.target(c, who, body.to)
+    if target.startswith("bot:"):
+        target = shared_route(c, who.actor, target)
+    kind = "notice" if body.kind == "notice" else "chat"
+    if H.is_human(who.actor) and H.is_human(target):
+        return threads._open_dm(c, who.actor, [target]) or ""
+    if home := H.chat_home(c, who.actor, target, kind, create=False):
+        return home
+    want = {who.actor, target}
+    for row in c.execute(
+        "SELECT id, participants FROM conversations WHERE kind=? AND closed_at IS NULL AND task_id IS NULL "
+        "ORDER BY COALESCE(last_message_at, created_at) DESC LIMIT 200",
+        (kind,),
+    ):
+        if set(H._json(row["participants"], []) or []) == want:
+            return row["id"]
+    return ""
+
+
 @messages_router.post(
     "/api/v2/messages",
     **api_v2(
@@ -1899,7 +1925,7 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
         request.app.state.files,
         request.app.state.blobs,
         body.attachments,
-        resolve_conversation=lambda c: s.named_destination(c, who, body, create=False),
+        resolve_conversation=lambda c: _destination_room(c, deps.auth, who, body, s.named_destination),
         request=request,
         skip=bool(rc and org_rule_check.holds(rc)),
     ) as prepared:
@@ -1963,7 +1989,7 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
         request.app.state.files,
         request.app.state.blobs,
         sent.attachments,
-        resolve_conversation=lambda c: s.named_destination(c, who, sent, create=False),
+        resolve_conversation=lambda c: _destination_room(c, deps.auth, who, sent, s.named_destination),
         request=request,
         skip=bool(rc and org_rule_check.holds(rc)),
     ) as prepared:
@@ -2139,7 +2165,9 @@ def messages(
             app.state.files,
             app.state.blobs,
             held_body.attachments,
-            resolve_conversation=lambda c: named_destination(c, bot, routed_message(c, bot, held_body), create=False),
+            resolve_conversation=lambda c: _destination_room(
+                c, auth, bot, routed_message(c, bot, held_body), named_destination
+            ),
         )
 
     @org_rule_check.replayer("message", prepare=rule_message_replay_prepare)
