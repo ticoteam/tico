@@ -43,6 +43,18 @@ export function useAdmin(): boolean {
   return me.data?.role === 'owner' || access.data?.you === 'owner' || access.data?.you === 'admin';
 }
 
+/** Whether the signed-in person is an owner or admin, for a page they alone may see: undefined while the reads that
+    say so are on their way. A read that failed answers no even with an older answer cached, since a refused refetch
+    (403) is how a demotion shows. */
+export function useAdminAccess(): boolean | undefined {
+  const me = useQuery(meQuery);
+  const access = useQuery({ ...accessQuery, retry: false });
+  const owner = !me.isError && me.data?.role === 'owner';
+  const listed = !access.isError && (access.data?.you === 'owner' || access.data?.you === 'admin');
+  if (owner || listed) return true;
+  return me.isPending || access.isPending ? undefined : false;
+}
+
 /** Everyone, by each id form the directory answers, without status lines: an agent's status event does not redraw
     the reader. Empty until the directory is read. */
 export const useFaces = (): Record<string, Face> => useDirectory(facesOf) ?? NO_FACES;
