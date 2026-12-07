@@ -245,7 +245,7 @@ def _refusal_message(verdict: Verdict) -> str:
     why = f" {verdict.reason}." if verdict.reason else ""
     return (
         f"Refused by rule ({verdict.rule_text}):{why} "
-        "Handle it yourself, post an update on your own task, or ask a question with `tico task ask`."
+        "Handle it yourself, post an update on your own task, or @mention the person with your question on the task."
     )
 
 
