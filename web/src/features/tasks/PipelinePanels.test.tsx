@@ -393,7 +393,7 @@ describe('Inline Edit stage SidePanel', () => {
       ),
     };
     serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: extra } } : undefined));
-    showAt('/tasks/eng?panel=stage:review');
+    await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     expect(await within(panel).findByText('Moves on by hand')).toBeTruthy();
     expect(within(panel).queryByText('OK from anyone')).toBeNull();
@@ -428,7 +428,7 @@ describe('Inline Edit stage SidePanel', () => {
 
   it('names the person a Human approval asks when the stage is a person’s', async () => {
     serve();
-    showAt('/tasks/eng?panel=stage:release');
+    await showAt('/tasks/eng?panel=stage:release');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
     await within(panel).findByRole('textbox', { name: 'Goal' });
     fireEvent.click(panel.querySelector('[data-target="gate:release:add"]')!);
