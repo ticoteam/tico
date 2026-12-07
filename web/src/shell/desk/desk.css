@@ -21,7 +21,18 @@
 /* the list fades out above Help rather than cutting its last row in half; its end scrolls clear of the fade */
 .desk-tm>.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1) var(--s-8) 0;scrollbar-width:thin;
   -webkit-mask-image:linear-gradient(#000 calc(100% - var(--s-8)),transparent);mask-image:linear-gradient(#000 calc(100% - var(--s-8)),transparent)} /* stylelint-disable-line color-no-hex -- mask */
-.desk-tm .desk-mate{height:28px;padding-left:calc(var(--depth,0) * 12px + var(--s-2));color:var(--ink-2)}
+/* the rail's org chart: 13px a level, a faint hairline down from each manager's face past their reports */
+.desk-tm .desk-mate{height:28px;padding-left:calc(var(--depth,0) * 13px + var(--s-2));color:var(--ink-2)}
+.desk-tm .desk-line{--guide:color-mix(in srgb,var(--line) 60%,transparent)}
+.desk-tm .desk-line::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2) + 10px);width:calc(var(--depth,0) * 13px);background:repeating-linear-gradient(90deg,var(--guide) 0 1px,transparent 1px 13px);pointer-events:none}
+/* a row with reports: its chevron at the right closes them; closed, it shows how many */
+.desk-fold{position:absolute;top:0;right:0;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--faint);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
+.desk-fold>.ico{width:12px;height:12px;transition:rotate var(--dur-fast) var(--ease)}
+.desk-fold[aria-expanded="true"]>.ico{rotate:90deg}
+.desk-fold:hover{color:var(--ink-2)}
+.desk-fold:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.desk-line:has(>.desk-fold)>.desk-mate{padding-right:calc(var(--s-8) + var(--s-1))}
+.desk-line:has(>.desk-fold)>.desk-more{right:calc(var(--s-8) + var(--s-1))}
 .desk-tm .desk-mate.is-team{color:var(--muted);font-size:var(--t-xs)}
 /* the teammate whose view is open */
 .desk-mate[data-status="active"]{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
