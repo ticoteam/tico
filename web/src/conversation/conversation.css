@@ -134,23 +134,15 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
 button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
-/* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
+/* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. On a
+   same-sender message with no author row it may cover the end of the first line while shown, as Reply always has: no
+   room is kept at rest, so the chat sits as before and nothing moves. */
 .chat-body .msg{position:relative}
 .msg-acts{position:absolute;top:var(--s-2);right:0;display:flex;gap:var(--s-0);border-radius:var(--r-ctl);background:var(--surface-chat);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .msg.is-mine .msg-acts{right:auto;left:0}
 /* a click leaves the pressed button focused: only a keyboard's focus keeps the row in view once the pointer leaves */
 .msg:hover .msg-acts,.msg-acts:has(:focus-visible),.msg-acts:has([aria-expanded="true"]){opacity:1}
 @media (hover:none){.msg-acts{display:none}}
-/* With a pointer the row never covers words: it sits over the author row, and where there is none (the same sender
-   again) the first line of words ends short of it. Your bubble stops short of it on the left. The room is kept at rest
-   too, so nothing moves when the row appears. */
-@media (hover:hover){
-  .msg:has(> .msg-acts){--acts-w:var(--ctl-sm)}
-  .msg:has(> .msg-acts > .ib:nth-of-type(2)){--acts-w:calc(2 * var(--ctl-sm) + var(--s-0))}
-  .msg:has(> .msg-acts > .ib:nth-of-type(3)){--acts-w:calc(3 * var(--ctl-sm) + 2 * var(--s-0))}
-  .msg.is-cont:not(.is-mine) > .msg-acts + .msg-main::before{content:"";float:right;width:calc(var(--acts-w) + var(--s-1));height:calc(var(--s-2) + var(--ctl-sm) - 6px)}
-  .chat-body .msg.is-mine:has(> .msg-acts){padding-left:calc(max(0px, var(--acts-w) + var(--s-1) - 13%))}
-}
 /* a task's comments: Reply is the way to answer one, so a touch screen shows it, not only behind a long press. On a
    comment it ends level with the author row, in room kept above that row for its 44px target, never over the words
    (yours is a bubble at the right, with Reply in the room at its left). Copy stays a pointer's: the long press has it,
