@@ -31,7 +31,20 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import agents, api_routing, app_view, brand_icons, cloud_access, counsel, cors, mcp, mcp_oauth, oidc, owner_link
+from . import (
+    agents,
+    api_routing,
+    app_view,
+    brand_icons,
+    cloud_access,
+    comment_lend,
+    counsel,
+    cors,
+    mcp,
+    mcp_oauth,
+    oidc,
+)
+from . import owner_link
 from . import routine_principal, run_triggers, settings_catalog, setup_failures, team_rules, tools_delegation
 from . import task_privacy as privacy
 from . import task_text_keys, visuals, wake_rules, web_routes
@@ -945,6 +958,16 @@ class _Guard:
             and caller is not None
             and caller.role == "bot"
             and not caller.via
+            and comment_lend.task_ref(request.method, request.url.path)
+        ):
+            # A bot acting on a task for the person whose comment on it started its run (backend/comment_lend.py).
+            body = acting.parse_body(getattr(request, "_body", b""))
+            on_behalf = body.get("on_behalf_of") if isinstance(body, dict) else None
+        elif (
+            not on_behalf
+            and caller is not None
+            and caller.role == "bot"
+            and not caller.via
             and tools_delegation.route(request.method, request.url.path)
         ):
             # A Tools change by a bot: the Tools Owner makes it with the rights of the person who asked it
@@ -975,7 +998,9 @@ class _Guard:
         if acted is not None:
             request.state.identity = replace(acted, task_actor=caller.task_actor or caller.actor)
             if held.via is None:
-                held.via = H.VIA.set(acted.via if acted.via in tools_delegation.DELEGATE_VIAS else "botops")
+                held.via = H.VIA.set(
+                    acted.via if acted.via in (*tools_delegation.DELEGATE_VIAS, comment_lend.VIA) else "botops"
+                )
             if getattr(request.state, "delegation", None):
                 held.delegation = H.DELEGATION.set(request.state.delegation)
             if getattr(request.state, "delegation_origin", None) and held.origin is None:

@@ -157,10 +157,11 @@ CURRENT_CONFIRMED_IDENTITY: ContextVar[Identity | None] = ContextVar("tico_confi
 
 
 def delegated_unconfirmed(who: Identity) -> bool:
-    """Agent Ops or Tools Owner acting with a person's rights before the person's own click on its Confirm card. The
+    """Agent Ops, the Tools Owner, or a bot a person's comment lent their rights (backend/comment_lend.py), acting with
+    them before the person's own click on a Confirm card. The
     Assistant's turns are judged at the door (backend/assistant.py `allowed`), delegated ops turns are not, so a route
     that its class keeps from an unconfirmed turn refuses this one itself."""
-    return who.via in ("botops", "tools-owner") and not who.confirmed
+    return who.via in ("botops", "tools-owner", "comment") and not who.confirmed
 
 
 def not_in_person(who: Identity, tap: bool = False) -> bool:
