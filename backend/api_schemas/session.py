@@ -26,7 +26,7 @@ SCHEMAS.update(
                 "tool_packs": {
                     "type": ["array", "null"],
                     "items": {"type": "string"},
-                    "description": "MCP tool packs for this caller when short tool listing is enabled, or null for the full listing.",
+                    "description": "MCP tool packs for this caller ([] lists no tools), or null for the full listing.",
                 },
             },
             required=["actor", "role", "email"],
