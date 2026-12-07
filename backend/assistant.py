@@ -2813,7 +2813,7 @@ def _check_target_revision(c, settings, method, path, body, owner=None):
     if method == "PUT" and path == INBOX_RULES_PATH:
         from . import inbox
 
-        if inbox.rules_revision(inbox.rules_of(c, owner)["rules"]) != expected:
+        if owner is None or inbox.rules_revision(inbox.rules_of(c, owner)["rules"]) != expected:
             return 409, "Your Inbox Rules changed since this card was proposed; ask again"
         return None
     try:
@@ -3279,7 +3279,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     secret = secrets.token_urlsafe(24)
     confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
-    shown = set(body.shown) if body else set()
+    client_shows = set(body.shown) if body else set()
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
@@ -3293,7 +3293,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
-            if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in shown:
+            if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in client_shows:
                 # A client from before rules cards shows no lines: the person would confirm text they never saw.
                 raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)
             now = H.now()
