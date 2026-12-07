@@ -119,6 +119,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L55 | Let a tracker snooze's background list refresh settle before replacing the fetch fixture, and drive the Done swipe's animations with the test clock before checking its read budget. | 2026-12-03 a275d7f21c (queue run 47169398917 counted an extra Needs you read) | judgment | 1 | retired tracker removed | - |
 | L56 | Scope diagnostic assertions to the request under test. The process-wide warning count includes other components. | 2026-12-04 5ec084d994 (queue run 47425243188 counted a census write-lock warning as a disconnect failure) | judgment | 1 | open | `backend/tests/test_flight.py` |
 | L57 | Wait for a detached fake service to signal its listeners are bound before its first client connects. | 2026-12-06 1ad761c594 (release validation 47691334280 cloned before the fake Git server listened) | judgment | 1 | open | `runner_support/tests/test_isolation_docker.py` |
+| L58 | Drive the backstop clock while the stream is stopped, then open a fresh source before feeding its ready frame. | 2026-12-07 901aeb40d6 (connection timeout and randomized backoff could leave only a closed source at the tick) | judgment | 1 | open | `web/src/live/fault.test.tsx` |
 
 ## Ids not used
 

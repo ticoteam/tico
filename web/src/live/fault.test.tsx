@@ -93,10 +93,11 @@ describe('a read that failed', () => {
 
   it('meanwhile is read again every 5 minutes only while the stream is live', () => {
     const retry = vi.fn();
-    startLive();
     render(<Read error={starting()} retry={retry} />);
+    // Start the transport after the disconnected tick so its reconnect timers cannot close the source we feed.
     vi.advanceTimersByTime(FIVE_MIN);
     expect(retry).not.toHaveBeenCalled();
+    startLive();
     FakeEventSource.last.feed(opening(900));
     expect(retry).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(FIVE_MIN);
