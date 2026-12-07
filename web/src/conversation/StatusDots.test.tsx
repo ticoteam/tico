@@ -211,7 +211,8 @@ describe("an agent's status dots", () => {
 describe("Tico's status dots", () => {
   it('are the open tasks the person asked for that someone else holds, unowned ones included with no face', async () => {
     asking('t1', 't2', 't3');
-    lists = { 'requester:open': [task('t1', { owner_id: ANA }), task('t2', { owner_id: 'bot:ops' }), task('t3', { owner_id: null })] };
+    // Newest first: t2 moved 5 minutes ago, t3 20 (the same ago() twice differs by the millisecond between the calls).
+    lists = { 'requester:open': [task('t1', { owner_id: ANA }), task('t2', { owner_id: 'bot:ops', updated_at: ago(5) }), task('t3', { owner_id: null, updated_at: ago(20) })] };
     wrap(<StatusDots who={ANA} />);
     await waitFor(() => expect(dots().sort()).toEqual(['t2', 't3']));
     expect(tasksRead('open').map((u) => Object.fromEntries(new URL(u, 'http://x').searchParams))).toEqual([expect.objectContaining({ requester: ANA, status: 'open' })]);
