@@ -2,7 +2,8 @@
 //! (antigravity.rs) speaks it; what is the protocol's own is here, and what it does with a turn stays there.
 //!
 //! - The process: `command` (the agent alone in its environment, its streams piped, in a group of its own) and `own`
-//!   (owned by the shared process owner, its exit code watched once reaped, `exit` and `exit_within` waiting for it).
+//!   (owned by the shared process owner, its exit code watched once reaped: super::exit and super::exit_within wait
+//!   for it).
 //! - Framing: `write` puts one message on the agent's input as one line; `Reader` reads the agent's output a line at a
 //!   time, a JSON message or the text of a line that is not one (a banner, a sign-in link), and `classify` says
 //!   whether a message answers a request, asks the client something, or tells it something.
@@ -13,8 +14,6 @@
 //! - A turn's updates as its events: `chunk` and `new_message` (a chunk's text, and whether it starts a message),
 //!   `text_delta`, `thought_delta` and `tool_started`; `usage` (a prompt's token counts) and `completed_status`.
 //! - `cancel_by`: `session/cancel` given up at a deadline, as an agent may have stopped reading its input.
-
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
@@ -42,18 +41,13 @@ pub fn command(argv: &[String], env: &Env) -> tokio::process::Command {
 }
 
 /// Hand a started agent to the shared process owner (super::own): how to stop it, and its exit code once it is reaped
-/// and `then` has run on it (None until then). Take its pipes first. With `sweep`, whatever is left of its group when
-/// it exits, however it exits, is killed before it is reaped, while the group's number is still its own: a tool it
-/// started never outlives it.
-pub fn own<F, Fut>(
+/// (super::exit_code). Take its pipes first. With `sweep`, whatever is left of its group when it exits, however it
+/// exits, is killed before it is reaped, while the group's number is still its own: a tool it started never outlives
+/// it.
+pub fn own(
     child: tokio::process::Child,
     sweep: bool,
-    then: F,
-) -> (super::Stopper, watch::Receiver<Option<i32>>)
-where
-    F: FnOnce(i32) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send,
-{
+) -> (super::Stopper, watch::Receiver<Option<i32>>) {
     let group = child.id().map(|p| p as i32).filter(|_| sweep);
     let swept = group.map(|g| {
         move || {
@@ -62,29 +56,7 @@ where
         }
     });
     let (stopper, status) = super::own_with_before_reap(child, swept);
-    let (done, exited) = watch::channel(None);
-    tokio::spawn(async move {
-        let code = match status.await {
-            Ok(status) => super::return_code(&status),
-            Err(_) => -1,
-        };
-        then(code).await;
-        let _ = done.send(Some(code));
-    });
-    (stopper, exited)
-}
-
-/// The exit code `exited` (from `own`) gets once the agent has gone; None when its owner went first.
-pub async fn exit(mut exited: watch::Receiver<Option<i32>>) -> Option<i32> {
-    exited.wait_for(Option::is_some).await.ok().and_then(|e| *e)
-}
-
-/// `exit`, waited for up to `wait`: None when the agent has not gone by then.
-pub async fn exit_within(exited: watch::Receiver<Option<i32>>, wait: Duration) -> Option<i32> {
-    tokio::time::timeout(wait, exit(exited))
-        .await
-        .ok()
-        .flatten()
+    (stopper, super::exit_code(status))
 }
 
 /// `initialize`'s parameters: the client reads and writes no files for the agent.
@@ -423,6 +395,7 @@ pub fn completed_status(stop: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{duplex, DuplexStream};
 
     #[tokio::test]

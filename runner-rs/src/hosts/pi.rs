@@ -30,8 +30,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::oneshot::{base_env, int_of, Thread, Turn};
-use super::{event, failed, hub_mcp_server_by_name, is_limit, Events, HostError, Settings};
+use super::{event, failed, hub_mcp_server_by_name, int_of, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::util::{log, text_of, truthy};
 
@@ -616,6 +615,40 @@ fn assistant_text(message: &Value) -> String {
     }
 }
 
+/// A thread pi has run or will run: its bot and settings, and whether pi has its session.
+#[derive(Clone)]
+pub struct Thread {
+    pub bot: String,
+    pub settings: Settings,
+    /// The harness has this session (Pi's `session` event; a resumed thread).
+    pub started: bool,
+}
+
+/// What one turn's lines have said so far.
+#[derive(Default)]
+pub struct Turn {
+    pub reply: String,
+    pub error: String,
+    /// The harness said the turn is over (Pi `agent_end`).
+    pub ended: bool,
+    /// The harness confirmed its session (the thread is `started` from now on).
+    pub session: bool,
+    /// The harness compacted the session during this turn (Pi's `compaction_end` with a result).
+    pub compacted: bool,
+    /// The session's size after the turn's newest model request, when the wire says (Host::context_tokens).
+    pub context: Option<i64>,
+    /// Events to emit, as (kind, fields).
+    pub out: Vec<(&'static str, Value)>,
+    /// What the wire keeps between lines of one turn.
+    pub extra: Value,
+}
+
+impl Turn {
+    pub fn emit(&mut self, kind: &'static str, fields: Value) {
+        self.out.push((kind, fields));
+    }
+}
+
 pub struct Pi;
 
 impl Pi {
@@ -652,7 +685,8 @@ impl Pi {
     }
 
     fn env(settings: &Settings) -> Env {
-        let mut env = base_env(settings);
+        let mut env = super::bot_env(settings);
+        super::fill_home(&mut env);
         if is_gateway(settings.model.as_deref()) {
             if let Some(dir) = gateway_agent_dir(settings, &env) {
                 env.insert("PI_CODING_AGENT_DIR".into(), dir.display().to_string());
@@ -990,7 +1024,7 @@ struct Proc {
     /// The leased turn user it runs as, who alone (with this runner) reads its token file.
     identity: Option<(u32, u32)>,
     /// The running turn's host's events, for the process's stderr.
-    sink: Arc<Mutex<Option<Events>>>,
+    sink: super::StderrSink,
     live: Mutex<Live>,
 }
 
@@ -1269,7 +1303,7 @@ impl Proc {
     fn settle(&self, mut live: std::sync::MutexGuard<'_, Live>) {
         let run = live.run.take();
         drop(live);
-        *self.sink.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.sink.attach(None);
         if let Some(run) = run {
             run.host.clone().finish(run, None);
         }
@@ -1535,17 +1569,8 @@ impl PiHost {
         let mut child = self.command(argv, settings, env)?.spawn()?;
         self.0.allocation.mark();
         let unit = crate::turn_limits::launch_unit(env, child.id());
-        let sink: Arc<Mutex<Option<Events>>> = Arc::default();
-        let to = sink.clone();
-        let stderr = crate::run_diagnostics::Stderr::capture_with(
-            &mut child,
-            move |value| {
-                if let Some(tx) = to.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                    let _ = tx.send(value);
-                }
-            },
-            env,
-        );
+        let sink = super::StderrSink::default();
+        let stderr = crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), env);
         log(&format!(
             "pi[{}]: started pid {}",
             self.0.bot,
@@ -1727,7 +1752,7 @@ impl PiHost {
             live.thinking = thinking.into();
         }
         let ask = uuid::Uuid::new_v4().to_string();
-        *proc.sink.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.0.tx.clone());
+        proc.sink.attach(Some(self.0.tx.clone()));
         live.queued.clear();
         let state = Turn::default();
         live.run = Some(Run {
@@ -2146,10 +2171,26 @@ while True:
 
 #[cfg(test)]
 mod tests {
-    use super::super::oneshot::testing::turn_events;
     use super::testing::{fake, logged};
     use super::*;
     use tokio::sync::mpsc;
+
+    /// One turn's events, without their thread and turn ids, up to the closing `status idle`.
+    async fn turn_events(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        let mut got = vec![];
+        while let Ok(Some(mut ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await
+        {
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            ev.as_object_mut()
+                .unwrap()
+                .retain(|k, _| k != "thread_id" && k != "turn_id");
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        got
+    }
 
     const OWNER: &str = "acme\nchat:c1";
 
@@ -3391,7 +3432,7 @@ mod tests {
             exited: watch::channel(false).1,
             home: leased.clone(),
             identity: Some((10100, 10002)),
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -3478,7 +3519,7 @@ mod tests {
             exited: watch::channel(false).1,
             home: home.clone(),
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::default(),
         };
         drop(proc);
@@ -3526,7 +3567,7 @@ mod tests {
             exited: watch::channel(true).1,
             home: dir,
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -3725,7 +3766,7 @@ while True:
             exited: watch::channel(true).1,
             home,
             identity: None,
-            sink: Arc::default(),
+            sink: Default::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()

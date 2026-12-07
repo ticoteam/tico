@@ -2122,14 +2122,10 @@ impl CodexHost {
     /// The tokens one report adds: the first in this process counts `last`, later ones what the total grew by.
     fn token_increment(&self, thread: &str, usage: &Value) -> Value {
         let fields = |row: &Value| -> [i64; 3] {
+            // A bool is no count here (super::int_of reads true as 1).
             let c = |k: &str| match &row[k] {
-                Value::Number(n) => n
-                    .as_i64()
-                    .or_else(|| n.as_f64().map(|f| f as i64))
-                    .unwrap_or(0)
-                    .max(0),
-                Value::String(s) => s.trim().parse::<i64>().unwrap_or(0).max(0),
-                _ => 0,
+                Value::Bool(_) => 0,
+                v => super::int_of(v).max(0),
             };
             [c("inputTokens"), c("cachedInputTokens"), c("outputTokens")]
         };

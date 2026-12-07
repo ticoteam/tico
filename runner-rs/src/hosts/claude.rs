@@ -238,15 +238,7 @@ pub fn model_for(model: Option<&str>) -> Option<String> {
 }
 
 fn count(u: &Value, key: &str) -> i64 {
-    match &u[key] {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Value::String(s) => s.trim().parse().unwrap_or(0),
-        Value::Bool(b) => *b as i64,
-        _ => 0,
-    }
+    super::int_of(&u[key])
 }
 
 /// (input, output) from a Claude usage object; cached prompt tokens count as input.
@@ -468,9 +460,6 @@ fn revoke(lease: &std::path::Path) -> bool {
 /// Claude's stdin, which each turn's writer shares while the process lasts.
 type Stdin = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 
-/// Where a process's stderr goes: the events of the host holding it, none while it is kept between turns.
-type Sink = Arc<Mutex<Option<Events>>>;
-
 /// How long a kept Claude has to exit once its stdin closed before it is stopped.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
@@ -481,7 +470,7 @@ struct Live {
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
     stderr: crate::run_diagnostics::Stderr,
-    sink: Sink,
+    sink: super::StderrSink,
     /// What its stderr is masked of: each turn's secrets are added as it goes on in it.
     scrub: Arc<crate::redact::Redactor>,
     /// The process the runner started: Claude, or the reaping parent it runs under (`reaping`).
@@ -524,7 +513,7 @@ struct Live {
 
 impl Live {
     fn attach(&self, tx: Option<Events>) {
-        *self.sink.lock().unwrap_or_else(|p| p.into_inner()) = tx;
+        self.sink.attach(tx);
     }
 
     fn running(&self) -> bool {
@@ -574,9 +563,7 @@ impl Live {
 
     /// Its exit code, once it has exited.
     async fn exit_code(&self) -> i32 {
-        let mut exited = self.exited.clone();
-        let code = exited.wait_for(|e| e.is_some()).await.ok().and_then(|e| *e);
-        code.unwrap_or(-1)
+        super::exit(self.exited.clone()).await.unwrap_or(-1)
     }
 
     /// What its turns may have left running, it and all it runs aside when `spare` names it (crate::turn_sweep).
@@ -654,14 +641,12 @@ impl Session for Live {
             if let Ok(mut stdin) = tokio::time::timeout(CLOSE_WAIT, self.stdin.lock()).await {
                 drop(stdin.take());
             }
-            let mut exited = self.exited.clone();
-            let closed = matches!(
-                tokio::time::timeout(CLOSE_WAIT, exited.wait_for(|e| e.is_some())).await,
-                Ok(Ok(_))
-            );
-            if !closed {
+            if super::exit_within(self.exited.clone(), CLOSE_WAIT)
+                .await
+                .is_none()
+            {
                 self.stopper.terminate(CLOSE_WAIT);
-                let _ = exited.wait_for(|e| e.is_some()).await;
+                let _ = super::exit(self.exited.clone()).await;
             }
             let _ = crate::turn_sweep::finish(self.leftovers(false), "claude", None).await;
         })
@@ -672,9 +657,9 @@ impl Session for Live {
         let (stopper, exited) = (self.stopper.clone(), self.exited.clone());
         Arc::new(move || {
             stopper.terminate(Duration::ZERO);
-            let mut exited = exited.clone();
+            let exited = exited.clone();
             Box::pin(async move {
-                let _ = exited.wait_for(|e| e.is_some()).await;
+                let _ = super::exit(exited).await;
             })
         })
     }
@@ -2092,18 +2077,13 @@ impl ClaudeHost {
             }
         };
         self.0.allocation.mark();
-        let sink: Sink = Arc::new(Mutex::new(Some(self.0.tx.clone())));
-        let to = sink.clone();
+        let sink = super::StderrSink::to(self.0.tx.clone());
         let scrub = Arc::new(crate::redact::Redactor::new(&crate::redact::env_secrets(
             &env,
         )));
         let stderr = crate::run_diagnostics::Stderr::capture_scrubbed(
             &mut child,
-            move |value| {
-                if let Some(tx) = to.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                    let _ = tx.send(value);
-                }
-            },
+            sink.sender(),
             scrub.clone(),
         );
         let pid = child.id();
@@ -2113,14 +2093,7 @@ impl ClaudeHost {
             .ok_or_else(|| std::io::Error::other("claude has no stdout"))?;
         let stdin = child.stdin.take();
         let (stopper, status) = super::own(child);
-        let (done, exited) = watch::channel(None);
-        tokio::spawn(async move {
-            let code = match status.await {
-                Ok(status) => super::return_code(&status),
-                Err(_) => -1,
-            };
-            let _ = done.send(Some(code));
-        });
+        let exited = super::exit_code(status);
         Ok(Live {
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             stdout: BufReader::new(stdout).lines(),
@@ -4388,11 +4361,7 @@ fn turn_env(settings: &Settings) -> crate::env::Env {
         env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), tokens.to_string());
     }
     // The login and the session files live under HOME; a trimmed environment must keep it.
-    if env.get("HOME").is_none_or(|h| h.is_empty()) {
-        if let Ok(home) = std::env::var("HOME") {
-            env.insert("HOME".into(), home);
-        }
-    }
+    super::fill_home(&mut env);
     // Claude reads CLAUDE_CONFIG_DIR ahead of HOME: one inherited from this process (or brought by a grant) would run
     // the turn on some other folder's login, not the one its sign-in and readiness check wrote under HOME. The one
     // exception is the home of a full Claude login handed to this turn (model_subscriptions.rs), which links the rest

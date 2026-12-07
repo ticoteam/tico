@@ -492,7 +492,7 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
         .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
         .cloned()
         .collect();
-    let mut env = env_of(settings);
+    let mut env = super::bot_env(settings);
     // hub_mcp_server's own test (an empty token is none) before the token becomes the file's name.
     let held = env.get("HUB_TOKEN").is_some_and(|t| !t.is_empty());
     if let (Some(file), true) = (token, held) {
@@ -1005,19 +1005,9 @@ fn usage(result: &Value) -> (i64, i64, i64) {
     (input, output, cached)
 }
 
-/// Python's `int(value or 0)` for a usage count, never below 0: a number, a string of one with space around it, or a
-/// bool.
+/// A usage count (super::int_of), never below 0.
 fn count(v: &Value) -> i64 {
-    let n = match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Value::String(s) => s.trim().parse().unwrap_or(0),
-        Value::Bool(b) => *b as i64,
-        _ => 0,
-    };
-    n.max(0)
+    super::int_of(v).max(0)
 }
 
 /// `error`, followed by the last ERROR_CHARS of what agy `said` (stderr, skipped lines) when it said anything.
@@ -1027,15 +1017,6 @@ fn with_said(error: &str, said: &str) -> String {
     }
     let skip = said.chars().count().saturating_sub(ERROR_CHARS);
     format!("{error}: {}", said.chars().skip(skip).collect::<String>())
-}
-
-/// The environment the turn's agy starts from: the turn's own, else this runner's.
-fn env_of(settings: &Settings) -> Env {
-    if settings.env.is_empty() {
-        crate::env::process_environment()
-    } else {
-        settings.env.clone()
-    }
 }
 
 /// The turn's `--gemini-dir`: its plan's home, else the bot's own `~/.gemini`.
@@ -1086,7 +1067,7 @@ impl Proc {
     /// runs.
     async fn reap(&self) {
         self.terminate();
-        let _ = acp::exit(self.exited.clone()).await;
+        let _ = super::exit(self.exited.clone()).await;
     }
 }
 
@@ -1312,15 +1293,12 @@ struct Steering {
     open: Vec<i64>,
 }
 
-/// Where a process's stderr goes: the events of the host holding it, none while it is kept between turns.
-type Sink = Arc<Mutex<Option<Events>>>;
-
 /// A running `agy acp`: its stream, its stderr, and what a later turn needs to go on in it.
 struct Agent {
     proc: Proc,
     io: Io,
     stderr: crate::run_diagnostics::Stderr,
-    sink: Sink,
+    sink: super::StderrSink,
     /// What it was started with (`fingerprint`); None when it is not to be kept (a plan whose home it cannot hold).
     key: Option<Inputs>,
     /// Its `--gemini-dir`, and a plan's home held while it runs.
@@ -1377,7 +1355,7 @@ impl Agent {
 
 impl Agent {
     fn attach(&self, tx: Option<Events>) {
-        *self.sink.lock().unwrap_or_else(|p| p.into_inner()) = tx;
+        self.sink.attach(tx);
     }
 }
 
@@ -1435,7 +1413,7 @@ impl Session for Agent {
             proc.stopper.terminate(Duration::ZERO);
             let exited = proc.exited.clone();
             Box::pin(async move {
-                let _ = acp::exit(exited).await;
+                let _ = super::exit(exited).await;
             })
         })
     }
@@ -2155,7 +2133,7 @@ impl AntigravityHost {
                 .map_err(failed)?;
         }
         let argv = acp_argv(&self.0.cmd, home);
-        let mut env = env_of(settings);
+        let mut env = super::bot_env(settings);
         if let (Some(file), true) = (token, env.contains_key("HUB_TOKEN")) {
             env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
         }
@@ -2178,7 +2156,7 @@ impl AntigravityHost {
         };
         let key = key.filter(|_| settings.plan_home.is_none() || plan.is_some());
         let tokens = self.0.keeper.folder().map_err(failed)?;
-        let env = env_of(settings);
+        let env = super::bot_env(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
         let started = self.command(settings, home, Some(&file)).and_then(|mut c| {
             c.spawn()
@@ -2192,18 +2170,10 @@ impl AntigravityHost {
             }
         };
         self.0.allocation.mark();
-        let unit = crate::turn_limits::launch_unit(&env_of(settings), child.id());
-        let sink: Sink = Arc::new(Mutex::new(Some(self.inner().tx.clone())));
-        let to = sink.clone();
-        let stderr = crate::run_diagnostics::Stderr::capture_with(
-            &mut child,
-            move |value| {
-                if let Some(tx) = to.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                    let _ = tx.send(value);
-                }
-            },
-            &settings.env,
-        );
+        let unit = crate::turn_limits::launch_unit(&super::bot_env(settings), child.id());
+        let sink = super::StderrSink::to(self.inner().tx.clone());
+        let stderr =
+            crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), &settings.env);
         log(&format!(
             "antigravity: agy started pid {}",
             child.id().map_or("?".into(), |p| p.to_string())
@@ -2214,7 +2184,7 @@ impl AntigravityHost {
             .ok_or_else(|| failed("agy has no stdout"))?;
         let stdin = child.stdin.take();
         // Whatever is left of its group when agy exits, however it exits, goes with it.
-        let (stopper, exited) = acp::own(child, true, |_| async {});
+        let (stopper, exited) = acp::own(child, true);
         Ok(Agent {
             proc: Proc {
                 stopper,
@@ -2260,12 +2230,12 @@ impl AntigravityHost {
         let key = named.map(|named| {
             fingerprint(
                 &acp_argv(&self.0.cmd, &named),
-                &env_of(settings),
+                &super::bot_env(settings),
                 settings,
                 &self.0.home,
             )
         });
-        let env = env_of(settings);
+        let env = super::bot_env(settings);
         let token = env.get("HUB_TOKEN").map_or("", String::as_str);
         let held = self.inner().agent.take();
         let (held, pooled) = match (held, &key) {
@@ -2379,7 +2349,8 @@ impl AntigravityHost {
         let mut stream = Stream::default();
         let settings = self.inner().settings.clone().unwrap_or_default();
         let scrub = crate::redact::Redactor::new(&crate::redact::env_secrets(&settings.env));
-        let oauth = auth_method(&env_of(&settings), settings.plan_home.is_some()) == AUTH_METHOD;
+        let oauth =
+            auth_method(&super::bot_env(&settings), settings.plan_home.is_some()) == AUTH_METHOD;
         let end = loop {
             let end = {
                 let mut c = Conv {
@@ -2453,7 +2424,7 @@ impl AntigravityHost {
                 } else {
                     EXIT_WAIT
                 };
-                code = acp::exit_within(agent.proc.exited.clone(), wait).await;
+                code = super::exit_within(agent.proc.exited.clone(), wait).await;
             }
             // Gone, its group with it, before the turn ends: the next turn is never admitted beside it.
             agent.proc.reap().await;
@@ -2557,7 +2528,7 @@ impl AntigravityHost {
             Err(why) => return Err(End::Closed(why)),
         };
         c.agent.steers = steers_with_prompt(&init);
-        let method = auth_method(&env_of(settings), plan);
+        let method = auth_method(&super::bot_env(settings), plan);
         match self
             .call(
                 c,
