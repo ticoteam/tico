@@ -270,6 +270,7 @@ jobs:
             TICO_VERSION=${{ needs.candidate.outputs.version }}
             TICO_COMMIT=${{ needs.candidate.outputs.sha }}
             TICO_REPOSITORY=${{ github.repository }}
+            PREVIOUS_RELEASE=ghcr.io/ticoteam/tico:${{ needs.candidate.outputs.previous }}
           push: false
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
       - name: Wait for the release Linux binaries
