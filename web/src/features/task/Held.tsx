@@ -64,12 +64,13 @@ export function HeldDecision({ t, dock = false }: { t: TaskData; dock?: boolean 
   if (!first) return null;
   return (
     <Docked dock={dock}>
-      <HeldBox key={first.id} t={t} summary={first} />
+      <HeldBox key={first.id} task={t.id} summary={first} />
     </Docked>
   );
 }
 
-function HeldBox({ t, summary }: { t: TaskData; summary: Hold }) {
+/** One held write and its decision, on its review task `task`. */
+export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
   const opened = useQuery(holdQuery(summary.id));
   const keep = useAction('task.keepHold');
   const send = useAction('task.sendHold');
@@ -85,9 +86,9 @@ function HeldBox({ t, summary }: { t: TaskData; summary: Hold }) {
   const sendable = whole && h.can_send && !!h.nonce;
 
   const decide = async (how: 'keep' | 'send') => {
-    const more = othersHeld(t.id, h.id);
-    start(t.id, more ? h.id : null);
-    const res = how === 'send' ? await send.run({ task: t.id, hold: h.id, nonce: h.nonce }) : await keep.run({ task: t.id, hold: h.id });
+    const more = othersHeld(task, h.id);
+    start(task, more ? h.id : null);
+    const res = how === 'send' ? await send.run({ task, hold: h.id, nonce: h.nonce }) : await keep.run({ task, hold: h.id });
     if (!res.ok) return refused(res);
     toast({ text: how === 'send' ? 'Sent anyway' : 'Kept blocked', name: holdName(h) });
     // Another hold of the rule waits: it takes this one's place in the box. Else the review is done.
@@ -98,7 +99,7 @@ function HeldBox({ t, summary }: { t: TaskData; summary: Hold }) {
     <AskCard
       name={holdName(h)}
       who={h.author}
-      target={`task-answer:${t.id}`}
+      target={`task-answer:${task}`}
       actions={
         <>
           <Button busy={keep.pending} disabled={busy} onClick={() => decide('keep')}>

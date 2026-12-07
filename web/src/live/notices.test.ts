@@ -69,7 +69,7 @@ describe('asks', () => {
   it('notifies a new ask once, never what already waited', async () => {
     list = [ask('old'), ask('a1')];
     await needs('a1');
-    expect(titles()).toEqual(['Needs you']);
+    expect(titles()).toEqual(['Waiting on you']);
     expect(FakeNote.shown[0]!.opts).toMatchObject({ body: 'Approve the plan a1', tag: 'need-a1' });
     // both change again later: neither is new
     await needs('old', 'a1');
@@ -81,10 +81,10 @@ describe('asks', () => {
     list = [ask('old'), ask('a1')];
     queryClient.setQueryData(['flow'], { count: 1, items: [], requests: [], itemIds: ['old'] });
     await needs('a1');
-    expect(titles()).toEqual(['Needs you']);
+    expect(titles()).toEqual(['Waiting on you']);
     // what already waited stays quiet when it moves
     await needs('old');
-    expect(titles()).toEqual(['Needs you']);
+    expect(titles()).toEqual(['Waiting on you']);
     expect(reads()).toEqual([]);
     // read and empty: nothing waited, still no read
     resetNotices();
@@ -92,7 +92,7 @@ describe('asks', () => {
     queryClient.setQueryData(['flow'], { count: 0, items: [], requests: [], itemIds: [] });
     list = [ask('b1')];
     await needs('b1');
-    expect(titles()).toEqual(['Needs you', 'Needs you']);
+    expect(titles()).toEqual(['Waiting on you', 'Waiting on you']);
     expect(reads()).toEqual([]);
   });
 
@@ -101,7 +101,7 @@ describe('asks', () => {
     list = [ask('a1')];
     localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 60_000));
     await needs('a1');
-    expect(titles()).toEqual(['Needs you']);
+    expect(titles()).toEqual(['Waiting on you']);
     expect(reads()).toEqual([]);
     resetNotices();
     localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 31 * 60_000));
@@ -257,7 +257,7 @@ describe('in the desktop app', () => {
     });
     list = [ask('a1')];
     await needs('a1');
-    expect(titles()).toEqual(['Fernhill · Needs you']);
+    expect(titles()).toEqual(['Fernhill · Waiting on you']);
     FakeNote.shown[0]!.onclick!();
     await vi.waitFor(() => expect(order).toEqual(['switch co1', 'go /task/12']));
   });
@@ -283,6 +283,6 @@ describe('in the desktop app', () => {
     } as unknown as TicoDesktop;
     list = [ask('a1')];
     await needs('a1');
-    expect(titles()).toEqual(['Needs you']);
+    expect(titles()).toEqual(['Waiting on you']);
   });
 });

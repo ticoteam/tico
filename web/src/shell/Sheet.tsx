@@ -16,6 +16,8 @@ export interface SheetControls {
   close?: () => void;
   /* sheets out of the row that wait behind a button in this sheet's head (only the stretching sheet has them) */
   tucked: { id: SheetId; label: string; open: () => void }[];
+  /* the desk's Workspace: ⤢ hides Tico's column for this rail page, ⤡ brings it back */
+  maximize?: { on: boolean; toggle: () => void };
 }
 
 const NONE: SheetControls = { id: null, state: 'open', peek: false, folded: false, canFold: false, toggleFold: () => {}, tucked: [] };

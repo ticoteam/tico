@@ -20,7 +20,7 @@ const WORDS: Record<Line, string> = {
   starting: 'Starting',
   up_next: 'Up next',
   working: 'Working',
-  needs_you: 'Needs you',
+  needs_you: 'Waiting on you',
   paused: 'Paused',
 };
 

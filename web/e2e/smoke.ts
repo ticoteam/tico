@@ -313,12 +313,7 @@ async function phone(browser: Browser, name: string) {
   // a task: it opens full screen over its board, the task and its chat as tabs; Close goes back to the board
   await page.goto(`${APP}/tasks`);
   await settle(page, 2500);
-  // Tasks lists the pipelines under Needs you: the first one's board
-  const board = await page.evaluate(() => [...document.querySelectorAll('section[aria-label="Pipelines"] a[href]')].map((a) => a.getAttribute('href') ?? '')[0]);
-  if (board) {
-    await page.goto(`${APP}${board}`);
-    await settle(page, 2500);
-  }
+  // Tasks opens a list: the one opened last, else General, else the first pipeline's board
   const list = new URL(page.url()).pathname;
   const href = await page.evaluate(() =>
     [...document.querySelectorAll('a[href]')].map((a) => a.getAttribute('href') ?? '').find((h) => /^\/tasks\/[^/]+\/[^/]+/.test(h) && !h.endsWith('/edit')),
@@ -383,7 +378,7 @@ async function responsive(browser: Browser) {
     await ctx.close();
   }
 
-  const mobile = await open(browser, true, '/needs-you', true);
+  const mobile = await open(browser, true, '/inbox?lane=tasks', true);
   try {
     await mobile.page.locator('main a[href^="/task/"]').first().click();
     const back = mobile.page.locator('.vw:has(.tmd)').getByRole('button', { name: 'Close', exact: true });
@@ -412,7 +407,7 @@ async function responsive(browser: Browser) {
   } finally {
     await mobile.ctx.close();
   }
-  ok('P&L, Calendar, a task opened from Needs you and the Model dialog fit their sheets');
+  ok('P&L, Calendar, a task opened from the Inbox and the Model dialog fit their sheets');
 }
 
 async function dev(browser: Browser) {

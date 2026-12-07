@@ -53,7 +53,6 @@
    takes at most half a shared bar, so the menu's foot (Help, the way back open) always shows */
 .shell-bar-tico{display:flex;flex-direction:column;align-items:center;gap:var(--s-1);padding:var(--s-2) 0;flex:0 1 auto;min-height:0;width:100%}
 .shell-bar[data-bar="tico menu"]>.shell-bar-tico{max-height:50%}
-.shell-bar-turns{flex:0 1 auto;min-height:0;width:100%;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;align-items:center;gap:var(--s-1)}
 /* Tico alone: its part is the whole bar, and a press on it anywhere opens Tico */
 .shell-bar[data-bar="tico"]>.shell-bar-tico{flex:1 1 auto;cursor:pointer}
 .shell-bar-dot{flex:none;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;cursor:pointer;

@@ -1,15 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { useContext, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS, useCommits } from './commits';
 import { InboxCard } from './InboxCard';
-import { InboxDeck } from './InboxDeck';
+import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
+import type * as TaskExports from '@/features/task/exports';
 import { leftCount, markRead, pendingKey, visible, type Pending, type Triage } from './triage';
 
 /* The Inbox's cards: a thread is read in place without being marked read by it (only Mark read does that, after its
@@ -23,6 +24,27 @@ vi.mock('@/conversation', async (actual) => ({
     return <div data-testid="chat" />;
   },
 }));
+
+// The task's own decision (its tests are the task's): Approve tells the card its answer was taken, Refused that it was not.
+vi.mock('@/features/task/exports', async (actual) => {
+  const real = await actual<typeof TaskExports>();
+  return {
+    ...real,
+    Decision: ({ requirement }: { requirement: string }) => {
+      const done = useContext(real.AnswerDone);
+      return (
+        <div aria-label={`decision ${requirement}`}>
+          <button type="button" onClick={() => done?.(true)}>
+            Approve
+          </button>
+          <button type="button" onClick={() => done?.(false)}>
+            Refused
+          </button>
+        </div>
+      );
+    },
+  };
+});
 
 interface Sent {
   method: string;
@@ -91,6 +113,7 @@ function shown(root: string, seqs: number[]) {
 function draw(ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(keys.directory(), { actors: [], byId: {} });
+  client.setQueryData(keys.tasks.detail('k1'), { id: 'k1', version: 3 });
   client.setQueryData(['flow'], { items: [], requests: [], order: [], waits: {} });
   const root = createRootRoute({
     component: () => (
@@ -133,6 +156,52 @@ describe('an Inbox card', () => {
   it('reviews a held write where it waits', async () => {
     draw(<InboxDeck items={[HOLD]} current={HOLD} triage={triage()} onStep={() => undefined} />);
     expect((await screen.findByRole('button', { name: 'Review' })).hasAttribute('disabled')).toBe(false);
+  });
+});
+
+describe('answered on the card', () => {
+  const APPROVAL: InboxItem = { ...ASK, item_ref: 'ask:v1:r2', needs_id: 'v1:r2', requirement_id: 'r2', title: 'Approve the launch note' };
+  const TASK: InboxItem = { ...base, item_ref: 'k1', lane: 'tasks', kind: 'task', needs_id: 'k1', task_id: 'k1', task_number: 7, title: 'Ship the launch note' };
+
+  it('an approval is decided on the card: once taken the card leaves (the next shows) and is let go after the read', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL, THREAD]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    expect(await screen.findByLabelText('decision r2')).toBeTruthy();
+    // its bar puts it aside or pushes it back, Approve is the card's; the quiet link opens the task
+    const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
+    expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
+    expect(screen.getByRole('link', { name: 'Open task ↗' }).getAttribute('href')).toBe('/task/7');
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(t.held).toEqual(['ask:v1:r2']);
+    await waitFor(() => expect(t.release).toHaveBeenCalledWith(APPROVAL));
+    expect(t.release).not.toHaveBeenCalledWith(APPROVAL, true);
+  });
+
+  it('Push back sends the ask back as changes asked, in its set words, and the card leaves', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL, THREAD]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Push back' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/asks/r2/answer'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/asks/r2/answer'))?.body).toMatchObject({ value: 'no', note: PUSH_BACK });
+    await waitFor(() => expect(t.held).toEqual(['ask:v1:r2']));
+  });
+
+  it('a refused answer keeps the card on screen, never taken out, and a toast says so', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t} onStep={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Refused' }));
+    expect(t.held).toEqual([]);
+    expect(t.release).toHaveBeenCalledWith(APPROVAL, true);
+    expect(await screen.findByText("Couldn't save that answer")).toBeTruthy();
+  });
+
+  it('a task is marked done from the bar, then leaves', async () => {
+    const t = triage();
+    draw(<InboxDeck items={[TASK]} current={TASK} triage={t} onStep={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await waitFor(() => expect(sent.some((s) => s.method === 'POST' && s.url.endsWith('/api/v2/tasks/k1/done'))).toBe(true));
+    await waitFor(() => expect(t.held).toEqual(['k1']));
+    expect(screen.getByRole('link', { name: 'Open task ↗' })).toBeTruthy();
   });
 });
 

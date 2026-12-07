@@ -1,4 +1,3 @@
-import { Tabs } from '@base-ui/react/tabs';
 import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
 import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
@@ -14,12 +13,10 @@ import './Menu.css';
 
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes.
    Calendar holds Meetings, so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
-   the conversation area (plan/threads-team.html): two small tabs, Team | Threads, with Message and Call beside them.
-   Team is the org chart and your DMs; Threads every other conversation. No counts there: bold is new, and the Dot on
-   a row marks a conversation that asks you (never on a tab or a folded row). */
+   Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
+   No counts, dots or asks there: a face's spinner is its one signal. */
 
 export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
-export type MenuTalk = 'team' | 'threads';
 
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
@@ -40,8 +37,6 @@ export interface MenuMate {
   kind: 'person' | 'agent';
   to: string;
   live?: boolean;
-  /* their chat with you asks you something */
-  needs?: boolean;
 }
 export interface MenuTeam {
   id: string;
@@ -98,12 +93,8 @@ export interface MenuProps {
      and its fold, and the folded rail has no head. A phone's menu card keeps its pick. */
   titleBar?: boolean;
   onHelp?: () => void;
-  /* the Threads tab's list: every conversation but your DMs, newest first, Archived folded at its foot */
-  threads?: ReactNode;
   onMessage?: () => void;
   onCall?: () => void;
-  /* the Threads tab's ⋯: its one item, Automations (filters are automations, in Routines) */
-  onAutomations?: () => void;
 }
 
 const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
@@ -142,7 +133,6 @@ function Face({ m, size }: { m: MenuMate; size: 16 | 22 }) {
   const live = useLive(m.id) || m.live;
   return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={live} />;
 }
-const Asks = () => <FlowMark label="Asks you" />;
 /* a folded row's hint: a person mark and how many are underneath */
 function Under({ n }: { n: number }) {
   return (
@@ -156,10 +146,6 @@ function Under({ n }: { n: number }) {
 function shownMates(nodes: readonly MenuNode[], open: (key: string) => boolean): MenuMate[] {
   return nodes.flatMap(n => [...(n.kind === 'mate' ? [n.mate] : []), ...(open(n.key) ? shownMates(n.kids, open) : [])]);
 }
-const TALK = [
-  { id: 'team', label: 'Team' },
-  { id: 'threads', label: 'Threads' },
-] as const;
 
 /* a control that opens a kit menu of the given rows, or the bare control when there are none */
 function dropIf(rows: ReactNode, trigger: ReactElement, side: 'top' | 'bottom' | 'right', align: 'start' | 'end') {
@@ -193,15 +179,9 @@ export function Menu(p: MenuProps) {
   useEffect(() => {
     if (keepSections) setSections({ [topOf(first)]: true });
   }, [keepSections, first, setSections]);
-  // Your last tab stays; the Threads page with no thread open says its list is here, so it shows that tab.
-  const [talk, setTalk] = usePref<MenuTalk>('menu.talk.v1', 'team');
-  const onThreads = path === '/threads' || path === '/threads/';
-  useEffect(() => {
-    if (onThreads) setTalk('threads');
-  }, [onThreads, setTalk]);
   const isOpen = (key: string) => rowsShown[key] === true;
   const flip = (key: string) => setRowsShown({ ...rowsShown, [key]: !isOpen(key) });
-  // `?team=`: once the tree is read, open down to the team, show the Team tab (on a phone, the menu card) and bring
+  // `?team=`: once the tree is read, open down to the team (on a phone, the menu card's Team section) and bring
   // its first row into view. A team named is opened once while the address names it; then its rows are the person's.
   const reveal = p.reveal ? revealTeam(p.org, p.reveal) : null;
   const revealing = reveal?.first ? p.reveal : undefined;
@@ -211,13 +191,12 @@ export function Menu(p: MenuProps) {
     if (!revealing || !reveal?.first || revealed.current === revealing) return;
     revealed.current = revealing;
     setRowsShown({ ...rowsShown, ...Object.fromEntries(reveal.open.map(k => [k, true])) });
-    setTalk('team');
     // on a phone the Team section of ≡ opens too, so the row is there to bring into view
     if (phone) setSections({ ...(sections ?? { [topOf(first)]: true }), 'talk:team': true });
     phone?.raise('menu');
     const row = reveal.first;
     requestAnimationFrame(() => document.querySelector(`[data-row="${CSS.escape(row)}"]`)?.scrollIntoView?.({ block: 'center' }));
-  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, setTalk, phone, sections, first, setSections]);
+  }, [p.reveal, revealing, reveal, rowsShown, setRowsShown, phone, sections, first, setSections]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
   const kidsOf = (id: MenuRowId) =>
@@ -322,7 +301,6 @@ export function Menu(p: MenuProps) {
               {faces.map(m => (
                 <Link key={m.id} className="tree-row" to={to(m.to)} activeProps={ACTIVE} aria-label={m.name} title={m.name}>
                   <Face m={m} size={22} />
-                  {m.needs ? <Asks /> : null}
                 </Link>
               ))}
             </div>
@@ -434,21 +412,10 @@ export function Menu(p: MenuProps) {
   const items = itemsOf(rows);
   const tabs = (
     <div className="cat">
-      <Tabs.List className="cat-tabs" aria-label="Conversations" activateOnFocus>
-        {TALK.map(x => (
-          <Tabs.Tab key={x.id} value={x.id} className={talk === x.id ? 'is-on' : undefined}>
-            {x.label}
-          </Tabs.Tab>
-        ))}
-      </Tabs.List>
+      <b className="cat-title">Team</b>
       <span className="acts">
         <IconButton icon="message" label="Message" size="sm" quiet onClick={p.onMessage} />
         <IconButton icon="call" label="Call" size="sm" quiet onClick={p.onCall} />
-        {talk === 'threads' && p.onAutomations && can('company/routines') ? (
-          <Drop trigger={<IconButton icon="more" label="More" size="sm" quiet />} side="bottom" align="end">
-            <MenuItem label="Automations" icon="refresh" onSelect={p.onAutomations} />
-          </Drop>
-        ) : null}
       </span>
     </div>
   );
@@ -505,7 +472,6 @@ export function Menu(p: MenuProps) {
               <Face m={n.mate} size={22} />
               <span className="tree-name">{n.mate.name}</span>
               {n.label ? <span className="tree-label">{n.label}</span> : null}
-              {n.mate.needs ? <Asks /> : null}
             </Link>,
           )}
           {more}
@@ -533,27 +499,19 @@ export function Menu(p: MenuProps) {
       </div>
     );
   };
-  const team = (
-    <Tabs.Panel className="ca-list tree-org" value="team" tabIndex={-1}>
-      {p.org.map(row)}
-    </Tabs.Panel>
-  );
   const tree = (
-    <Tabs.Root className="ca" value={talk} onValueChange={value => setTalk(value as MenuTalk)}>
+    <section className="ca" aria-label="Team">
       {tabs}
-      {team}
-      <Tabs.Panel className="ca-panel" value="threads" tabIndex={-1}>
-        {p.threads}
-      </Tabs.Panel>
-    </Tabs.Root>
+      <div className="ca-list tree-org">{p.org.map(row)}</div>
+    </section>
   );
   /* On the phone the menu is ≡'s sheet (tico-chat-first-t1.html, pass four): every page (Inbox, Tasks, Calendar, Company,
-     Library, Alignment, Improve, Rules, Automations, Permissions, Limits), then Team and
-     Threads, each opening in place as Company does (Team with Message and Call), then Help, and at the foot the pick:
+     Library, Alignment, Improve, Rules, Automations, Permissions, Limits), then Team, opening in place as Company
+     does (with Message and Call), then Help, and at the foot the pick:
      the companies, this one's settings, you. Search and the page owner's chat sit over it (PhoneCards). */
   if (phone) {
-    const talkOpen = (id: MenuTalk) => shownSections[`talk:${id}`] === true;
-    const talk = (id: MenuTalk, label: string, icon: IconName, body: ReactNode) => {
+    const talkOpen = (id: string) => shownSections[`talk:${id}`] === true;
+    const talk = (id: string, label: string, icon: IconName, body: ReactNode) => {
       const open = talkOpen(id);
       return (
         <>
@@ -593,7 +551,6 @@ export function Menu(p: MenuProps) {
                 <div className="tree-org">{p.org.map(row)}</div>
               </>,
             )}
-            {talk('threads', 'Threads', 'threads', p.threads)}
             <hr className="m-rule" />
             <button type="button" className="nav-item" onClick={p.onHelp}>
               <Icon name="help" />

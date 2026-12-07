@@ -11,6 +11,13 @@ the rail: you ask the Assistant, and it hands its helpers what needs them (below
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
 
+On a computer the desk is four columns: the Dock, Tico (your Assistant chat), one Workspace and the rail. The
+Workspace shows Team at `/`; a rail icon (Team, Tasks, Calendar, Company, Library, Alignment, Improve, Rules,
+Automations, Permissions, Limits, and Help at its foot) opens its page there, and the same icon again, or ×, brings
+Team back. The Dock's Inbox counts what waits in your Inbox. Tico steps aside only while a page is maximized (each rail
+page keeps its own Maximize; ⌘J brings Tico back) or while a teammate is open at `/team/<who>`, their chat beside their
+page. Under 1280 px the Workspace lies over Tico.
+
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
 turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
@@ -257,9 +264,8 @@ finished: the day's first three get a line each ("<title> — done"), the rest a
 today"). Housekeeping you never asked for (a routine's own task, or a task labelled `dream`) never shows. Notices sent
 where there is no chat (a spending limit, a stuck setup, GitHub) are one line a day that opens to them ("3 notices
 today"), except a hold you can lift now, such as a bot of yours stopped by its own spending limit: that shows with Fix,
-which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in For you too. The
-dots by Tico's name are what waits on you, the same items in the same order as For you, up to eight with "+N" for the
-rest; tapping them opens the list. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
+which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in your Inbox too.
+What waits on you is in the Inbox, not over the chat. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
 with any agent.
 
 ## Undo

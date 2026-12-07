@@ -23,15 +23,8 @@
 .nav-scroll>.nav-items{flex:none}
 .ca{flex:1;min-height:0;display:flex;flex-direction:column;margin:var(--s-3h) var(--s-2) 0}
 .cat{height:var(--ctl);flex:none;display:flex;align-items:center;gap:var(--s-3h);padding:0 0 0 var(--s-2);margin-bottom:var(--s-1h);border-bottom:1px solid var(--line)}
-.cat-tabs{display:flex;gap:inherit}
-.cat [role="tab"]{height:var(--ctl);border:0;padding:0;background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);display:inline-flex;align-items:center;gap:var(--s-1);position:relative;cursor:pointer}
-.cat [role="tab"]:hover{color:var(--ink)}
-.cat [role="tab"].is-on{color:var(--ink);font-weight:var(--w-strong)}
-.cat [role="tab"].is-on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:var(--r-chip);background:var(--ink)}
-.cat [role="tab"]:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.cat-title{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .cat .acts{margin:0 calc(var(--s-2) * -1) 0 auto;display:flex;gap:calc(var(--s-0) / 2)}
-.ca-panel{display:flex;flex:1;min-height:0;flex-direction:column}
-.ca :is(.ca-list,.ca-panel)[hidden]{display:none}
 .ca-list{flex:1;min-height:var(--s-18);overflow:auto;scrollbar-width:none;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);align-content:start;padding-bottom:var(--s-2);margin:0;border-top:0}
 .ca .tree-team{font-size:inherit;font-weight:var(--w-text)}
 .ca .tree-row.is-new,.ca .tree-team.is-new{color:var(--ink);font-weight:var(--w-strong)}
@@ -116,8 +109,7 @@
 .qchip:hover{color:var(--ink)}
 .qchip:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 :root[data-layout="cards"] .qchip{height:var(--ctl-sm);padding:0 var(--s-4);font-size:var(--t-md)}
-.phone .cat [role="tab"]{font-size:var(--t-md)}
-.phone .tree-fold{height:44px;min-width:44px;justify-content:flex-end;padding-right:var(--s-2)}
+.phone .phone .tree-fold{height:44px;min-width:44px;justify-content:flex-end;padding-right:var(--s-2)}
 .phone .tree-n{font-size:var(--t-sm)}
 .phone .tree-n .ico{width:14px;height:14px}
 .phone .tree-label{font-size:var(--t-sm)}

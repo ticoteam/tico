@@ -51,7 +51,7 @@ const REFETCH_GAP_MS = 1000;
     asked for waits until the read out settles and this long after it, so a burst of changes never reads them back to
     back. The person's own writes read them at once (they invalidate directly, not through here). */
 export const HEAVY_GAP_MS = 4000;
-const HEAVY: readonly QueryKey[] = [['flow'], ['flow-snoozed'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up']];
+const HEAVY: readonly QueryKey[] = [['flow'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up']];
 const isHeavy = (key: QueryKey) => HEAVY.some((root) => under(key, root));
 const refetchedAt = new Map<string, number>();
 const trailing = new Map<string, ReturnType<typeof setTimeout>>();
@@ -692,14 +692,6 @@ export function installPatchers(): void {
   // An event naming the version of the list already held (and not mid-sort, whose end may keep the order) changed
   // none of its rows: the list is not read again, only the rest under ['flow'] (the count, a row's origin).
   onRefetch<{ version?: string | null }>('needs', (e) => [...(heldNeedsVersion(e.version) ? [['flow', 'count'], ['flow', 'origin']] : [['flow']]), ['needs'], ['rules', 'holds']], true);
-  // The snoozed asks (a slow read, off ['flow']) move only by a snooze or its end, which read them again themselves: a
-  // `needs` event marks them stale, for the next page that shows them (again once a read out settles: its answer
-  // clears the mark and may predate the change).
-  onTopic('needs', () => {
-    const stale = () => void queryClient.invalidateQueries({ queryKey: ['flow-snoozed'], refetchType: 'none' });
-    stale();
-    void readsOut(['flow-snoozed'])?.then(stale);
-  });
   onTopic<BotEvent>('bots', patchDirectory);
   // A task left the reader (who may read it changed, or it went): a page pinned to an agent's sidebar may have gone
   // with it, so the sidebars and their pins read again (backend/bot_task_tabs.py, cards.py place_view). A task's file

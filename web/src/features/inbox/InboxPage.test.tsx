@@ -1,16 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { useInboxAsker } from './asker';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
 
 /* The Inbox page as Decide's answers land: a read again (the live `inbox` signal) reorders the list, and the card on
    screen stays the one the person was reading, past the pages loaded too; a page read after the order moved starts
-   the list again (`reset`) with no card twice; the page says when it is still sorting by their rules, and when their
-   rules are paused. The card itself is its own tests' (InboxCard.test.tsx). Fictional people only. */
+   the list again (`reset`) with no card twice; the next page is read as the cards near the end, with no More; one feed,
+   with no lanes or Deck and List, its narrowed views (Snoozed, All threads, a lane an address names) under the ⋯ and a
+   way back; the page says when it is still sorting by their rules, and when their rules are paused. The card itself is
+   its own tests' (InboxCard.test.tsx). Fictional people only. */
 const chose = vi.hoisted(() => vi.fn());
 vi.mock('./InboxCard', () => ({
   InboxCard: ({ item }: { item: InboxItem }) => (
@@ -26,6 +27,12 @@ vi.mock('./InboxCard', () => ({
 }));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 vi.mock('./RulesSheet', () => ({ RulesSheet: () => null }));
+// every thread, as All threads draws them (features/threads tests the list itself)
+vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => <p>every thread</p> }));
+vi.mock('@/features/threads/routing', async (real) => ({
+  ...(await real<object>()),
+  catchUpQuery: { queryKey: ['catch-up', 'test'], queryFn: async () => ({ count: 0, items: [] }) },
+}));
 
 const base = { created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, section: 'main', line: '' } as const;
 const item = (n: number, score: number): InboxItem => ({ ...base, item_ref: `thread:t${n}`, lane: 'threads', kind: 'thread', thread_id: `t${n}`, title: `Thread ${n}`, score });
@@ -50,14 +57,15 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
 }
 
 let answer: Inbox = page([]);
-/** The answer to a read with `cursor`, when one is set; `answer` otherwise. */
-let paged: ((cursor: string | null) => Inbox) | null = null;
+/** The answer to a read with `cursor`, when one is set (null: a read that never answers); `answer` otherwise. */
+let paged: ((cursor: string | null) => Inbox | null) | null = null;
 beforeEach(() => {
   queryClient.clear();
   paged = null;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const cursor = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('cursor');
     const body = paged ? paged(cursor) : answer;
+    if (!body) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
@@ -67,9 +75,9 @@ afterEach(() => {
   queryClient.clear();
 });
 
-function draw() {
+function draw(open: Parameters<typeof InboxPage>[0] = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const root = createRootRoute({ component: InboxPage });
+  const root = createRootRoute({ component: () => <InboxPage {...open} /> });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
   render(
     <QueryClientProvider client={client}>
@@ -100,15 +108,19 @@ describe('the Inbox page', () => {
     paged = (cursor) => (cursor === 'c1' ? page([item(3, 0.3)]) : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c1' }));
     const client = draw();
     await screen.findByTestId('card');
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'More' })).toBeNull());
+    // near the end of what is loaded, the next page is read with no More
+    await waitFor(() => expect(client.getQueryData<{ pages: Inbox[] }>(['inbox', 'list', 'all', 'main'])?.pages).toHaveLength(2));
     fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
     // Answers landed between the two reads of the refetch: the second page is the first again (reset), Thread 3 now
-    // past it.
+    // past it, and the page after that still being read.
     paged = (cursor) =>
-      cursor ? page([item(4, 0.9), item(1, 0.5)], { reset: true, next_cursor: 'c3' }) : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c2' });
+      cursor === 'c3'
+        ? null
+        : cursor
+          ? page([item(4, 0.9), item(1, 0.5)], { reset: true, next_cursor: 'c3' })
+          : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c2' });
     await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
     await waitFor(() => expect(client.getQueryData<{ pages: Inbox[] }>(['inbox', 'list', 'all', 'main'])?.pages).toHaveLength(1));
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
@@ -125,34 +137,65 @@ describe('the Inbox page', () => {
     expect(screen.queryByText('Sorting by your rules')).toBeNull();
   });
 
-  it('reads a lane from its pill, answers the card on screen with 1 and 2, and names its asker for the Team column', async () => {
+  it('is one feed: no lanes, no Deck or List, no More; 1 and 2 answer the card on screen and J moves on', async () => {
     answer = page([{ ...item(1, 0.5), sender: 'bot:builder' }, item(2, 0.4)]);
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
-    expect(renderHook(() => useInboxAsker()).result.current).toBe('bot:builder');
+    for (const name of [/^Tasks/, /^Threads/, /^Mail/, 'List', 'Deck']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Lanes' })).toBeNull();
     fireEvent.keyDown(window, { key: '2' });
     expect(chose).toHaveBeenCalledWith('Thread 1', 'Thursday');
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
-    const threads = screen.getByRole('button', { name: /^Threads/ });
-    expect(threads.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(threads);
-    expect(threads.getAttribute('aria-pressed')).toBe('true');
-    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u instanceof Request ? u.url : u).includes('lane=threads'))).toBe(true));
-    cleanup();
-    expect(renderHook(() => useInboxAsker()).result.current).toBeNull();
+    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls.every((u) => !u.includes('lane='))).toBe(true);
   });
 
-  it('opens as the deck; List is one click away, and a row opens the deck on it', async () => {
-    localStorage.clear();
-    answer = page([item(1, 0.5), item(2, 0.4)]);
+  it('All threads, from the ⋯, lists every thread in the deck’s place; Back to Inbox brings the deck back', async () => {
+    answer = page([item(1, 0.5)]);
     draw();
-    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
-    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /All threads/ }));
+    expect(await screen.findByText('every thread')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('All threads');
     expect(screen.queryByTestId('card')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Thread 2/ }));
-    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
-    localStorage.clear();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }));
+    expect(await screen.findByTestId('card')).toBeTruthy();
+    expect(screen.queryByText('every thread')).toBeNull();
+  });
+
+  it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ as the read is capped', async () => {
+    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+    draw();
+    await screen.findByTestId('card');
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect((await screen.findByRole('menuitem', { name: /Hidden/ })).textContent).toContain('99+');
+    fireEvent.click(screen.getByRole('menuitem', { name: /Snoozed/ }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Snoozed'));
+    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls.some((u) => u.includes('section=snoozed'))).toBe(true);
+  });
+
+  it('opens on what the address names: an old Threads link on All threads, Snoozed, a lane narrowed with the way back', async () => {
+    answer = page([item(1, 0.5)]);
+    draw({ lane: 'threads' });
+    expect(await screen.findByText('every thread')).toBeTruthy();
+    cleanup();
+    draw({ section: 'snoozed' });
+    await screen.findByTestId('card');
+    expect(screen.getByRole('status').textContent).toContain('Snoozed');
+    cleanup();
+    vi.mocked(fetch).mockClear();
+    draw({ lane: 'tasks' });
+    await screen.findByTestId('card');
+    expect(screen.getByRole('status').textContent).toContain('Tasks only');
+    const urls = () => vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls().some((u) => u.includes('lane=tasks'))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }));
+    await waitFor(() => expect(screen.queryByText('Tasks only')).toBeNull());
+    expect(urls().some((u) => !u.includes('lane='))).toBe(true);
   });
 
   it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {
@@ -170,40 +213,5 @@ describe('the Inbox page', () => {
     fireEvent.keyDown(window, { key: '1' });
     fireEvent.keyDown(window, { key: '1', repeat: true });
     expect(chose).toHaveBeenCalledOnce();
-  });
-
-  it('the pills count every lane though one lane is read; the deck counts the lane read', async () => {
-    const lanes = { tasks: 4, threads: 2, mail: 0 };
-    vi.mocked(fetch).mockImplementation(async (input) => {
-      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
-      const body =
-        lane === 'threads'
-          ? page([item(1, 0.5), item(2, 0.4)], { lane: 'threads', counts: { main: 2, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 2, mail: 0 } } })
-          : page([item(1, 0.5), item(2, 0.4)], { counts: { main: 6, hidden: 0, snoozed: 0, capped: false, lanes } });
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    });
-    draw();
-    await screen.findByTestId('card');
-    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^All/ }).textContent).toContain('6'));
-    expect(screen.getByRole('button', { name: /^Tasks/ }).textContent).toContain('4');
-  });
-
-  it('counts read from every lane (Hidden, the other pills) say 99+ as that read is capped, though the lane read is not', async () => {
-    vi.mocked(fetch).mockImplementation(async (input) => {
-      const lane = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('lane');
-      const body =
-        lane === 'threads'
-          ? page([item(1, 0.5)], { lane: 'threads', counts: { main: 1, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 1, mail: 0 } } })
-          : page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 0, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    });
-    draw();
-    await screen.findByTestId('card');
-    fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Threads/ }).getAttribute('aria-pressed')).toBe('true'));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Hidden/ }).textContent).toBe('Hidden 99+'));
-    expect(screen.getByRole('button', { name: /^Tasks/ }).querySelector('.count')?.getAttribute('aria-label')).toBe('99+');
   });
 });

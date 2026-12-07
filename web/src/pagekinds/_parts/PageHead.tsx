@@ -120,6 +120,15 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       {sheet.tucked.map((t) => (
         <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
       ))}
+      {sheet.maximize && !over ? (
+        <IconButton
+          icon={sheet.maximize.on ? 'shrink' : 'expand'}
+          label={sheet.maximize.on ? 'Restore' : 'Maximize'}
+          quiet
+          className="pk-max"
+          onClick={sheet.maximize.toggle}
+        />
+      ) : null}
       {/* the desk's panel or a page in Tico's place: its ✕ puts it away (shell/desk) */}
       {closes ? (
         <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />

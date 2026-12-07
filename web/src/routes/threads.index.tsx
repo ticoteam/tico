@@ -1,9 +1,9 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { ThreadsIndex } from '@/features/threads/exports';
-import { loadThreads } from '@/features/threads/routing';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 
-/* No thread open: the list is the menu's Threads tab. */
+/* Threads' old list: the Inbox's Threads lane, where every thread is (its All threads). */
 export const Route = createFileRoute('/threads/')({
-  loader: ({ context: { queryClient } }) => loadThreads(queryClient),
-  component: ThreadsIndex,
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: '/inbox', search: { ...(search as Record<string, unknown>), lane: 'threads' } as never, replace: true });
+  },
+  component: () => null,
 });

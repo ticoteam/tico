@@ -2,18 +2,21 @@ import { useQuery } from '@tanstack/react-query';
 import { Composer, readDraft, sendFailed, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
+import { answerAsk } from '@/features/task/exports';
 import { replyMail, senderName } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { toast } from '@/kit/Toast';
-import type { InboxItem } from './queries';
+import { commentOnTask, type InboxItem } from './queries';
 import { settleReply, startReply, useReply } from './replies';
+import { inlineOf } from './triage';
 
 /** What became of a reply: sent, held by a company rule (nothing sent yet, why), or failed (kept for Retry). */
 type Outcome = 'sent' | 'failed' | { held: string };
 
 /** How the box under the deck answers a card: to whom, and the lane's own route for free words, each sent under the
     request identity `id` (the same again for a Retry). A Threads card writes in the thread; a Mail card replies by
-    Gmail. A Tasks card (an approval or a held write) has no words to send: no box. */
+    Gmail; a Tasks card on an ask asks for changes in the person's words, and on any other task comments on it. A Tasks
+    card with no task (a request alone) has no box. */
 export function useReplyTo(item: InboxItem | undefined): { to: string; send: (text: string, id: string) => Promise<Outcome> } | null {
   const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(item?.lane === 'mail' ? null : item?.sender);
@@ -44,13 +47,23 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; send: (te
       },
     };
   }
-  return null;
+  const task = item.task_id;
+  const asked = inlineOf(item) === 'ask' ? item.requirement_id : undefined;
+  if (!task) return null;
+  return {
+    to,
+    send: async (text, id) => {
+      await (asked ? answerAsk(task, asked, 'no', text) : commentOnTask(task, text, id));
+      return 'sent';
+    },
+  };
 }
 
 /** The box under the deck (tico-chat-first-t1.html, Inbox mode): "Reply to <asker>", one per card. On a phone it is
     the bar's box (shell/phone: `.bar-box`). Busy until the server answers, on whichever card the person is by then; a
-    failed send keeps the words and a Retry that sends the same request. */
-export function ReplyBar({ item }: { item: InboxItem | undefined }) {
+    failed send keeps the words and a Retry that sends the same request. A reply that went is told to `onSent` with its
+    card (the Inbox marks it read and moves on; Undo brings the card back, never the reply). */
+export function ReplyBar({ item, onSent }: { item: InboxItem | undefined; onSent?: (item: InboxItem) => void }) {
   const me = useQuery(meQuery).data?.id;
   const reply = useReplyTo(item);
   const card = item?.item_ref ?? '';
@@ -75,6 +88,7 @@ export function ReplyBar({ item }: { item: InboxItem | undefined }) {
     if (readDraft(me, draft) === text) writeDraft(me, draft, '');
     settleReply(card, false);
     if (out !== 'sent') toast({ text: `Held · ${out.held}` });
+    else onSent?.(item);
     return true;
   };
   return (

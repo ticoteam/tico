@@ -25,13 +25,11 @@ import { BoardFit } from './BoardFit';
 import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
-import { forYouCount, useNeedsYou, yoursFirst } from './needs';
-import { ForYouList } from './ForYou';
+import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe } from './parts';
 import {
-  flowQuery,
   isFiltered,
   listParams,
   loadMore,
@@ -55,7 +53,8 @@ import {
   type TaskItem,
 } from './queries';
 import { stripTitleTags } from '@/lib/titleTags';
-import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type PipelinePill, type TasksSearch, type View } from './search';
+import { roadmapPipeline } from './roadmap';
+import { ALL_TASKS, filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type PipelinePill, type TasksSearch, type View } from './search';
 import { StepSwipe } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
@@ -170,15 +169,13 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   ) : undefined;
 
   const pills = usePills(pipeline, p, search, filters, rows, countOf);
-  // For you lists what waits on you here, whatever the filters: it has no search or filter to set
-  const forYou = typeof pills.on === 'object' && 'pill' in pills.on && pills.on.pill === 'for-you';
   // One line: "Tasks › <pipeline>", the pipeline's name the pick to another; then only ＋ and "⋯", which holds the rest.
   const page = {
     ...head,
     title: p?.name ?? 'Tasks',
-    crumb: p ? <PipelinePick pipelines={pipes} current={p} /> : true,
+    crumb: p ? <PipelinePick pipelines={pipes} current={p.id} /> : true,
     tabs: pills.tabs,
-    search: !forYou && (finding || search.q) ? <TaskFind search={search} focus={finding || cards} /> : undefined,
+    search: finding || search.q ? <TaskFind search={search} focus={finding || cards} /> : undefined,
     actions: <IconButton icon="plus" label="New task" onClick={onNew} data-target="tasks:new" data-phone="" />,
     more: p && (
       <MoreMenu
@@ -188,7 +185,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         onLog={() => setLogOpen(true)}
         view={view}
         search={search}
-        onFind={forYou ? undefined : () => setFinding(true)}
+        onFind={() => setFinding(true)}
       />
     ),
     state: p ? ('ready' as const) : ('empty' as const),
@@ -196,7 +193,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     filter:
       picking && p ? (
         <SelectBar p={p} ids={[...picking]} onDone={() => setPicked(null)} />
-      ) : forYou ? undefined : (
+      ) : (
         <Chips search={search} />
       ),
     panel: editorPanel,
@@ -337,8 +334,7 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
 
 /* ---------------------------------------------------------------- the pills */
 
-/** The pill a pipeline has open: All (its stages, as the board or the list), what waits on you there, one stage, or a
-    shelf. */
+/** The pill a pipeline has open: All (its stages, as the board or the list), one stage, or a shelf. */
 type PillOn = 'all' | { pill: PipelinePill } | { stage: Stage };
 
 /** The shelves' pills: Snoozed and Closed only while they hold a task (or are open), Done always. */
@@ -349,17 +345,15 @@ const SHELF_PILLS: readonly { shelf: Shelf; label: string; always: boolean }[] =
 ];
 
 /**
- * A pipeline's pills: All · For you · each stage that has tasks · Snoozed · Done · Closed. Each counts the rows of its
- * own list: All and a stage the open tasks under the filters (the server's count), For you one row per item that waits
- * on the person on this pipeline (the same rows its list draws), a shelf the server's total while it is not open and its
- * list's own once it is. Snoozed here is the pipeline's snoozed tasks, never the asks the person snoozed (Tasks' own
- * Snoozed). A pill keeps the address's filters and view.
+ * A pipeline's pills: All · each stage that has tasks · Snoozed · Done · Closed. Each counts the rows of its own list:
+ * All and a stage the open tasks under the filters (the server's count), a shelf the server's total while it is not
+ * open and its list's own once it is. Snoozed here is the pipeline's snoozed tasks; the asks the person snoozed are the
+ * Inbox's. What waits on the person is the Inbox's too. A pill keeps the address's filters and view.
  */
 function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch, filters: Filters, rows: readonly TaskItem[], countOf: BodyProps['countOf']) {
-  const flow = useQuery(flowQuery).data;
   const stage = search.stage ? p?.stages.find((s) => s.id === search.stage) : undefined;
   const on: PillOn = search.pill ? { pill: search.pill } : stage ? { stage } : 'all';
-  const openShelf = typeof on === 'object' && 'pill' in on && on.pill !== 'for-you' ? on.pill : null;
+  const openShelf = typeof on === 'object' && 'pill' in on ? on.pill : null;
   const probes = {
     snoozed: useQuery({ ...shelfCountQuery(pipeline, 'snoozed', filters), enabled: !!p && openShelf !== 'snoozed' }).data,
     done: useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: !!p && openShelf !== 'done' }).data,
@@ -382,7 +376,6 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
   const shown = (n: number | undefined) => (n ? n : undefined);
   const tabs: PageTab[] = [
     { label: 'All', to, search: keep, on: on === 'all', count: shown(all), target: 'tasks:all' },
-    { label: 'For you', to, search: { ...keep, pill: 'for-you' }, on: isOn('for-you'), count: flow ? shown(forYouCount(flow, p.id)) : undefined, target: 'tasks:for-you' },
     ...p.stages.flatMap((s, i) => {
       const here = typeof on === 'object' && 'stage' in on && on.stage.id === s.id;
       const own = here && staged ? (stageCount(staged, s.id, staged.tasks.length) ?? (staged.next_after ? undefined : staged.tasks.length)) : undefined;
@@ -397,31 +390,40 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
   return { on, tabs };
 }
 
-/** The open pill's list (not All): what waits on you here, one stage's rows, or a shelf's. */
+/** The open pill's list (not All): one stage's rows, or a shelf's. */
 function PillRows({ on, body, filters }: { on: Exclude<PillOn, 'all'>; body: BodyProps; filters: Filters }) {
-  const flow = useQuery(flowQuery);
   if ('stage' in on) return <StageRows {...body} stage={on.stage} filters={filters} />;
-  if (on.pill !== 'for-you') return <ShelfRows p={body.p} filters={filters} shelf={on.pill} />;
-  if (flow.data) return <ForYouList bare pipeline={body.p.id} none={<p className="flow-shelf-state">Nothing in {body.p.name} waits on you</p>} />;
-  return <p className="flow-shelf-state" role="status">Loading</p>;
+  return <ShelfRows p={body.p} filters={filters} shelf={on.pill} />;
 }
 
 /* ---------------------------------------------------------------- the head */
 
-function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: Pipeline }) {
+/** The head's pick: All tasks, every pipeline, then the Roadmap where the company has one. `current` is the open
+    pipeline's id, or All tasks' and the Roadmap's own word. */
+export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: string }) {
   const open = useAction('tasks.open');
+  const navigate = useNavigate();
+  const name = current === ALL_TASKS ? 'All tasks' : current === 'roadmap' ? 'Roadmap' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
   return (
     <Menu
       align="start"
       trigger={
         <ValueButton look="scope" data-target="tasks:pipeline">
-          {current.name}
+          {name}
         </ValueButton>
       }
     >
+      <MenuItem label="All tasks" on={current === ALL_TASKS} onSelect={() => void navigate({ to: '/tasks/all' })} />
+      <MenuRule />
       {pipelines.map((x) => (
-        <MenuItem key={x.id} label={x.name} on={x.id === current.id} onSelect={() => void open.run({ pipeline: x.id })} />
+        <MenuItem key={x.id} label={x.name} on={x.id === current} onSelect={() => void open.run({ pipeline: x.id })} />
       ))}
+      {roadmapPipeline(pipelines) && (
+        <>
+          <MenuRule />
+          <MenuItem label="Roadmap" on={current === 'roadmap'} onSelect={() => void navigate({ to: '/roadmap' })} />
+        </>
+      )}
     </Menu>
   );
 }
@@ -460,7 +462,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
   );
 }
 
-/** The page's "⋯" (list.js moreItems), since the head keeps only ＋ and "⋯": Search and Filter (not on For you), the
+/** The page's "⋯" (list.js moreItems), since the head keeps only ＋ and "⋯": Search and Filter, the
     other view, then Archived, Select, Log (what changed on the board), then Edit
     pipeline, and New pipeline (not drawn in the mock; quiet here) for whoever may make one: the company's owner, or who
     may change every pipeline (an Admin). */
@@ -479,8 +481,7 @@ function MoreMenu({
   onLog: () => void;
   view: 'board' | 'list';
   search: TasksSearch;
-  /** Search and Filter, where the open list takes them (not For you). */
-  onFind?: () => void;
+  onFind: () => void;
 }) {
   const setView = useAction('tasks.setView');
   const edit = useAction('tasks.editPipeline');
@@ -489,14 +490,10 @@ function MoreMenu({
   const mayMake = owner || (pipes.length > 0 && pipes.every((x) => x.mayChange));
   return (
     <PageMore target="tasks:more">
-      {onFind && (
-        <>
-          <MenuItem icon="search" label="Search" onSelect={onFind} />
-          <MenuSub icon="filter" label="Filter">
-            <FilterItems filters={search} />
-          </MenuSub>
-        </>
-      )}
+      <MenuItem icon="search" label="Search" onSelect={onFind} />
+      <MenuSub icon="filter" label="Filter">
+        <FilterItems filters={search} />
+      </MenuSub>
       {view === 'list' ? (
         <MenuItem icon="columns" label="Columns" onSelect={() => void setView.run({ pipeline: p.id, view: 'board' })} />
       ) : (
@@ -795,7 +792,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
 
 /** A task's row in the list: its mark (the Dot, or Select's box while picking), title, the card's pills (paid
     shots to reconcile, Blocks), owner and age. */
-function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
+export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
     <Movable task={t} stages={p.stages}>
       <TaskRow

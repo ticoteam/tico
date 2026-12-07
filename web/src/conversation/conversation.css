@@ -296,10 +296,6 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .ask-held>.an-err{margin-top:var(--s-1)}
 .chat-ask{padding-top:var(--s-3)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
-.your-turn{align-self:center;display:inline-flex;align-items:center;gap:var(--s-1h);padding:var(--s-1) var(--s-3);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
-.your-turn>span[aria-hidden]{display:inline-flex}
-.your-turn-n{color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums}
-.your-turn>.ico{width:12px;height:12px;color:var(--muted)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}

@@ -224,7 +224,7 @@ function banner(f: SyncField, w: Words, url: string): Banner | null {
     case 'remap':
       return { ...base, kind: 'unmapped', title: `${w.status} not mapped`, actions: [{ choice: 'map', label: 'Map it', primary: true }, { choice: 'wait', label: 'Wait' }] };
     default:
-      return { ...base, kind: 'unsure', title: 'Needs you', actions: [{ choice: 'retry', label: 'Check again' }, keepTico, keepThem] };
+      return { ...base, kind: 'unsure', title: 'Check needed', actions: [{ choice: 'retry', label: 'Check again' }, keepTico, keepThem] };
   }
 }
 

@@ -25,7 +25,7 @@ export function Capped<T extends { id: string }>({
   keyOf = (t) => t.id,
 }: {
   list: readonly T[];
-  /** Each row's own key, when two rows may share an id (For you's: two asks on one task are two rows). */
+  /** Each row's own key, when two rows may share an id (Needs you's: two asks on one task are two rows). */
   keyOf?: (t: T) => string;
   cap: number;
   show: number;

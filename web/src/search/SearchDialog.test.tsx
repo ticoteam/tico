@@ -103,7 +103,7 @@ describe('Search @s1209', () => {
       expect(within(list).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Recent', 'Go to', 'Team']);
       expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Strategy']);
       const go = within(screen.getByRole('group', { name: 'Go to' })).getAllByRole('option');
-      expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Threads']);
+      expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Inbox']);
       // a section's page by its own name, set in under it
       const strategy = go.find((o) => o.textContent === 'Strategy')!;
       expect(strategy.classList.contains('is-sub')).toBe(true);

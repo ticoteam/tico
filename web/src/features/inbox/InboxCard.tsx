@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
+import { AnswerDone, Decision, HeldBox, holdQuery, RequestCard, taskDetailQuery } from '@/features/task/exports';
+import { flowQuery } from '@/features/tasks/routing';
 import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -8,7 +10,7 @@ import { Button } from '@/kit/Button';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import type { InboxItem } from './queries';
-import { nativeHref } from './triage';
+import { answeredHere, inlineOf, nativeHref, type Triage } from './triage';
 
 const LANE: Record<InboxItem['lane'], string> = { tasks: 'Tasks', threads: 'Threads', mail: 'Mail' };
 
@@ -36,17 +38,46 @@ export function CardHead({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Tasks item: the ask and the task it is on. It is answered (or approved) there, never marked Done: it leaves when
-    its cause clears. */
-function TaskBody({ item }: { item: InboxItem }) {
+const Loading = () => <MessageBones label="Loading what it asks" className="ibx-bones" />;
+
+/** An ask on a task, an approval among them: the task's own decision, its preview, Approve and Request changes. */
+function AskHere({ task, requirement }: { task: string; requirement: string }) {
+  const t = useQuery(taskDetailQuery(task));
+  if (t.isError) return null;
+  return t.data ? <Decision t={t.data} requirement={requirement} preview /> : <Loading />;
+}
+
+/** A held write: what was held, the rule it broke, Keep blocked or Send anyway, decided on its review task. */
+function HoldHere({ id }: { id: string }) {
+  const h = useQuery(holdQuery(id));
+  if (h.isError) return null;
+  if (!h.data) return <Loading />;
+  return h.data.task_id ? <HeldBox task={h.data.task_id} summary={h.data} /> : null;
+}
+
+/** A request with no task (access, a key, a key proposal, a paused agent): its own card, as Needs you holds it. */
+function RequestHere({ id }: { id: string }) {
+  const it = useQuery({ ...flowQuery, select: (f) => f.requests?.find((r) => r.id === id) }).data;
+  return it ? <RequestCard it={it} /> : null;
+}
+
+/** A Tasks item, answered on the card where it can be: the card leaves once its answer is taken (answeredHere). A task
+    itself is marked done from the bar; anything else is answered on its task, a quiet link away. */
+function TaskBody({ item, triage }: { item: InboxItem; triage: Triage }) {
   const href = nativeHref(item);
+  const inline = inlineOf(item);
   return (
     <div className="ibx-body">
       <h2 className="ibx-title">{item.title}</h2>
       {item.line && item.line !== item.title && <p className="ibx-ask">{item.line}</p>}
+      <AnswerDone value={(ok) => void answeredHere(triage, item, ok)}>
+        {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} />}
+        {inline === 'hold' && <HoldHere id={item.hold_id!} />}
+        {inline === 'request' && <RequestHere id={item.needs_id!} />}
+      </AnswerDone>
       {href && (
         <Link className="ibx-context" href={href}>
-          Open the task
+          {item.task_id ? 'Open task ↗' : 'Open ↗'}
         </Link>
       )}
     </div>
@@ -93,11 +124,11 @@ function MailBody({ item }: { item: InboxItem }) {
   );
 }
 
-export function InboxCard({ item }: { item: InboxItem }) {
+export function InboxCard({ item, triage }: { item: InboxItem; triage: Triage }) {
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title}>
       <CardHead item={item} />
-      {item.lane === 'tasks' ? <TaskBody item={item} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}
+      {item.lane === 'tasks' ? <TaskBody item={item} triage={triage} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}
     </article>
   );
 }

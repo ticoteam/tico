@@ -48,8 +48,6 @@ export interface FrameProps {
   onSearch?: () => void;
   /* the Inbox is the page: on the phone the mark is its tray and its reply box the bar's */
   inbox?: boolean;
-  /* on a desktop: under Tico's Dot on its bar, what waits on you (tico/YourTurn) */
-  turns?: ReactNode;
   /* the trail (Trail.tsx): on the ground over the sheets; a page's head reads it too (on a phone, only that) */
   trail?: readonly TrailPart[];
   /* on a desktop: the title bar's middle and end, right of the trail (shell/TitleBar: search, the companies, you) */
@@ -62,10 +60,10 @@ export interface FrameProps {
      and name instead of closing. `fold`: the person's choice for this page; `ask`: an ask from the owner waits on them,
      which opens it on a computer; a phone keeps the page up. */
   bar?: AgentBar;
-  /* On a desktop, the chat-first layout (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's
-     chat the largest column, the Team column, the strip of pages. The page's Agent bar has no place there. */
+  /* On a desktop, the desk (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's chat, one
+     Workspace and the rail of pages. The page's Agent bar has no place there. */
   desk?: DeskParts;
-  /* the second chat's address (`?chat=`): the desk's Team column marks whose chat it is */
+  /* the second chat's address (`?chat=`): on the desk a thread's opens in the Workspace */
   chatKey?: string;
 }
 
@@ -525,7 +523,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
             <button className="shell-bar-dot" type="button" data-edge="tico" aria-label="Open Tico" title="Open Tico" onClick={openTico}>
               <Dot size={TICO_MARK} />
             </button>
-            {p.turns ? <div className="shell-bar-turns">{p.turns}</div> : null}
           </div>
         ) : null}
         {menu && s.id === 'tico' ? <hr className="shell-bar-rule" /> : null}

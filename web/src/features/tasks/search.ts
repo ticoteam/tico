@@ -9,12 +9,14 @@ export type View = 'board' | 'list' | 'archived';
 
 /** `tico-next:tasks.view.v1:<pipeline>`: the view each pipeline was last shown in (board or list, never Archived). */
 export const VIEW_PREF = 'tasks.view.v1';
-/** `tico-next:tasks.pipeline.v1`: the pipeline Tasks opened last. */
+/** `tico-next:tasks.pipeline.v1`: the pipeline Tasks opened last, or All tasks' word. */
 export const LAST_PREF = 'tasks.pipeline.v1';
+/** What LAST_PREF holds when All tasks was the list opened last. */
+export const ALL_TASKS = 'all';
 
-/** A pipeline's pill other than All and its stages': what waits on you there, and its snoozed, done and closed tasks. */
-export type PipelinePill = 'for-you' | 'snoozed' | 'done' | 'closed';
-const PILLS: readonly PipelinePill[] = ['for-you', 'snoozed', 'done', 'closed'];
+/** A pipeline's pill other than All and its stages': its snoozed, done and closed tasks. */
+export type PipelinePill = 'snoozed' | 'done' | 'closed';
+const PILLS: readonly PipelinePill[] = ['snoozed', 'done', 'closed'];
 
 /** The history state's key for the title search's Add opens the New task box with (`tasks.compose`). */
 export const NEW_TITLE = 'newTitle';
@@ -46,7 +48,7 @@ const panelOf = (v: unknown) => {
   return undefined;
 };
 
-/** `?view=board|list|archived&pill=for-you|snoozed|done|closed&stage=<id>&panel=pipeline|new-pipeline|stage:<id>&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&q=checkout&new=1`. */
+/** `?view=board|list|archived&pill=snoozed|done|closed&stage=<id>&panel=pipeline|new-pipeline|stage:<id>&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&q=checkout&new=1`. */
 export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
   const out: TasksSearch = {};
   if (raw.view === 'board' || raw.view === 'list' || raw.view === 'archived') out.view = raw.view;

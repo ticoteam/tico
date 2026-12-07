@@ -30,7 +30,7 @@ export const sheetName: Record<string, string> = {
 export const pages: ReadonlyArray<readonly [string, string]> = [
   ['/tasks', 'Tasks'],
   ['/calendar', 'Calendar'],
-  ['/threads', 'Threads'],
+  ['/inbox', 'Inbox'],
   ['/alignment', 'Alignment'],
   ['/company', 'Company'],
   ...['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'].map(

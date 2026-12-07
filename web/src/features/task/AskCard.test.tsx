@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { onAnswered } from './answered';
-import { AskCard, PageAnswers, useAnswering } from './AskCard';
+import { AnswerDone, AskCard, PageAnswers, useAnswering } from './AskCard';
 
 /* On a computer the note sits in the buttons' row, at its left, only while that row is the card's last line: with no
    buttons, or with what went wrong said under them, it stays in the card's top line. On a phone it is always there. */
@@ -72,5 +72,22 @@ describe('useAnswering', () => {
   it('says nothing of an answer that lands after a card elsewhere went', () => {
     answerThenGo(false);
     expect(heard).toHaveLength(0);
+  });
+
+  it('tells a card answered away from its task (the Inbox) whether its answer was taken or refused', () => {
+    const done = vi.fn();
+    let card!: ReturnType<typeof useAnswering>;
+    function Card() {
+      card = useAnswering();
+      return null;
+    }
+    render(
+      <AnswerDone value={done}>
+        <Card />
+      </AnswerDone>,
+    );
+    card.refused({ error: 'not_allowed' });
+    card.moveOn();
+    expect(done.mock.calls).toEqual([[false], [true]]);
   });
 });

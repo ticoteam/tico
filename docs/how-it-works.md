@@ -605,11 +605,12 @@ pulls or clones any `reads:` sibling repos beside it.
 `tico task ask <id> --to <you> --kind ok` for an OK) or files a sub-task for you to do. The question, or the first paragraph of a task it gives you, must say in one
 or two plain sentences what it needs and what happens after, with no ids, file paths or tool names; Tico refuses
 it otherwise. An OK holds the task in its stage until you answer ([Asks and OKs](tasks.md#asks-and-oks)).
-**Needs you** at the top of **Tasks** lists every ask with your name and every task that is your turn, across
-all pipelines ([Needs you](tasks.md#needs-you)). The tab and Tasks badges share one count and hide at zero.
-The **Inbox** (`/inbox`, `GET /api/v2/inbox`) reads the same asks as its Tasks lane, beside the threads with an open @
-of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail as headers and never stored), as a deck
-of cards or a list. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
+**Needs you** (`GET /api/v2/needs-you`) lists every ask with your name and every task that is your turn, across
+all pipelines ([Needs you](tasks.md#needs-you)); you answer it in the Inbox, and the Dock's Inbox badge counts what
+waits there, hidden at zero.
+The **Inbox** (`/inbox`, `GET /api/v2/inbox`) reads the same asks (its Tasks lane), beside the threads with an open @
+of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail as headers and never stored), as one
+feed of cards. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
 version you saw, so a new message or a new ask brings the item back; a snooze there is the Needs-you snooze. Your Inbox
 Rules (your own words, kept with the text they replaced) are read by Decide against each of the first 150 items of the
 whole main list, whichever lane you look at, when you open the Inbox: how much it matters, whether it needs you, and

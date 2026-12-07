@@ -16,7 +16,7 @@ export interface FeedGroup {
   more: number;
 }
 
-/** A hold the person can lift: its words and where they fix it (none: For you holds it). */
+/** A hold the person can lift: its words and where they fix it (none: the Inbox holds it). */
 export interface FeedBlocker {
   line: string;
   href: string | null;

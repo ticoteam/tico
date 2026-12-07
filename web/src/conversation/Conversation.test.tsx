@@ -13,7 +13,6 @@ import { Conversation } from './Conversation';
 import { jumpTo } from './Outline';
 import { Message } from './Message';
 import { TicoDot } from './TicoDot';
-import { YourTurn } from './Stream';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
 import { markRead, waitsQuery, type Timeline } from './queries';
@@ -1594,16 +1593,6 @@ describe("a task's Comments (R1 to R4)", () => {
     comments({ asks: [{ key: 'r-b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> }] });
     expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
-  });
-
-  it('says Your turn with its count and a drawn arrow up, no middle dot or typed arrow', () => {
-    const onGo = vi.fn();
-    render(<YourTurn n={3} onGo={onGo} />);
-    const go = screen.getByRole('button', { name: 'Your turn (3)' });
-    expect(go.textContent).toBe('Your turn3');
-    expect(go.querySelector('svg.ico.flip')).toBeTruthy();
-    fireEvent.click(go);
-    expect(onGo).toHaveBeenCalledOnce();
   });
 
   it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {

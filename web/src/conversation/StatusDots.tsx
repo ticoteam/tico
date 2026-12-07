@@ -20,8 +20,7 @@ import './statusDots.css';
 /** The Assistant is a shared bot: its own tasks are everyone's, so it shows none. */
 const isAssistant = (who: string, template: string | undefined) => who === 'bot:assistant' || template === 'assistant';
 
-/** The open tasks `who` has, one row per task; null until every role's list is read. Tico's tracker reads a person's
-    (tico/AskStrip.tsx): the ones they asked for that someone else holds. */
+/** The open tasks `who` has, one row per task; null until every role's list is read. */
 export function useOpenTasks(who: string | null) {
   const reads = useQueries({ queries: (who ? dotRoles(who) : []).map((r) => openTasksQuery(r, who!)) });
   const rows = who && reads.every((r) => r.data) ? openOf(reads.map((r) => r.data!.tasks), who) : null;

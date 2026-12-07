@@ -318,6 +318,7 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'tasks.$pipeline.$task.index.tsx': ['/tasks/eng/7', null],
   'tasks.$pipeline.edit.tsx': ['/tasks/eng/edit', 'pipeline'],
   'tasks.$pipeline.index.tsx': ['/tasks/eng', 'tasks'],
+  'tasks.all.tsx': ['/tasks/all', 'tasks'],
   'tasks.index.tsx': ['/tasks', 'tasks'],
   'team.$who.tsx': ['/team/scout', 'who'],
   // one thread is a conversation: never interrupted

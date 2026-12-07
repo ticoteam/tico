@@ -15,22 +15,15 @@
   font-size: var(--t-md);
   font-weight: var(--w-title);
 }
-/* the lane pills, Hidden and Snoozed on their right */
-.ibx-lanes {
+/* the view the feed is narrowed to (Snoozed, All threads, a lane an address named), and the way back */
+.ibx-view {
   display: flex;
   align-items: center;
   gap: var(--s-1);
-  padding: 0 var(--s-2);
-}
-.ibx-lanes button.doc-tab {
-  border: 0;
-  background: none;
-  font: inherit;
-  cursor: pointer;
-}
-.ibx-lanes .btn.is-on {
-  color: var(--ink);
-  font-weight: var(--w-strong);
+  margin: 0;
+  padding: 0 var(--s-3);
+  color: var(--muted);
+  font-size: var(--t-sm);
 }
 /* the deck and what is under it scroll; the box stays at the foot */
 .ibx-main {
@@ -179,49 +172,17 @@
   font-size: var(--t-sm);
 }
 
-/* the list, and the Hidden drawer's rows */
-.ibx-list,
+/* the Hidden drawer's rows */
 .ibx-hidden {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-.ibx-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  width: 100%;
-  min-height: var(--row);
-  padding: 0 var(--s-2);
-  border: 0;
-  border-radius: var(--r-row);
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  text-align: left;
-}
-.ibx-row:hover,
-.ibx-row.is-current {
-  background: var(--hover);
 }
 .ibx-row-title {
   font-weight: var(--w-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.ibx-row-line {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ibx-row time {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: var(--t-sm);
 }
 .ibx-hidden-row {
   display: flex;
@@ -238,9 +199,6 @@
   }
   .ibx-bar > * {
     flex: 1;
-  }
-  .ibx-row-line {
-    display: none;
   }
 }
 /* a reply that failed: its words stay in the box, and Retry sends the same request */

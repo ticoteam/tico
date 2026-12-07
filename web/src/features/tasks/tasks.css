@@ -210,29 +210,8 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .rq-line{margin:0;font-size:var(--t-sm);color:var(--muted)}
 .rq-form{display:grid;gap:var(--s-3)}
 
-
-/* the end column is as wide as Why here's ⓘ at least, so an ask's row (no ⓘ) ends its age where a task's row does */
-.flow-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(var(--ctl-sm),auto);align-items:center}
-.flow-reason{align-self:center;max-width:24ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm);color:var(--muted)}
-.flow-why{display:grid;gap:var(--s-2);max-width:min(36ch,85vw);padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
-.flow-archive{margin-top:var(--s-3)}
-.flow-archive .stage .stage-head{padding-inline-start:calc(var(--page-x) + var(--s-2))}
+/* a shelf's own state line (Archived), set in from the page's edge */
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
-:where(html[data-layout="cards"]) .flow-reason{max-width:none;white-space:normal}
-/* For you (ForYou.tsx): a relationship's name beside a row */
-.flow-contact{align-self:center;max-width:16ch;overflow:hidden;text-overflow:ellipsis}
-/* one task, several items that wait on the person: one card, a line for each, those after the first set in under it */
-.flow-wait-line+.flow-wait-line{margin-inline-start:var(--s-4);border-top:1px solid var(--line)}
-/* An ask with no task: its sheet over For you (AskSheet.tsx). Who asks and when on one line over the title; the
-   sheet's grid spaces the body, so the card's own margins go */
-.ask-sheet-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;font-size:var(--t-sm);color:var(--muted)}
-.ask-sheet :is(.askcard-what,.askcard-field,.askcard-rows,.askcard-help,.an-err){margin:0}
-.ask-sheet .askcard-help{justify-self:start}
-/* For you on Tasks: its rows straight under the pills. On a phone Why here's ⓘ keeps a whole tap in the row's end
-   slot, apart from the swipe; an ask's row keeps the same slot, so their ages line up. */
-.ny-list{display:contents}
-:where(html[data-layout="cards"]) .flow-row{grid-template-columns:minmax(0,1fr) minmax(var(--tap),auto)}
-:where(html[data-layout="cards"]) .flow-row>.flow-why-btn{width:var(--tap);height:var(--tap)}
 
 /* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
 .board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }

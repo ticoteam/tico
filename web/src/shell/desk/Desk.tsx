@@ -1,41 +1,33 @@
-import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
+import { useEffect, useEffectEvent, useLayoutEffect, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon, type IconName } from '@/kit/Icon';
-import { motionLevel } from '@/motion';
+import { usePref } from '@/prefs';
 import type { Arrangement } from '@/shell/layout';
 import { KIDS } from '@/shell/Menu';
-import { OpenSheetsContext, SheetContext, useSheet, type SheetControls } from '@/shell/Sheet';
-import { IconButton } from '@/kit/IconButton';
+import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, useDesk, type DeskControls } from './context';
-import { deskSlot, isInbox } from './model';
+import { isInbox, railPage, teammateOf } from './model';
 import './desk.css';
 
-/* The chat-first desktop (tico-chat-first-t1.html, pass four; memory: chat-first layout, Dec 5). Four columns on the
-   ground under the title bar:
-   1. the dock of Tico's threads (Tico's own part, tico/threads);
-   2. Tico's chat: the largest column and the one raised card. A wide page (Tasks, a call, Settings), a teammate's chat
-      (`?chat=`) or a teammate's own page (`/team/<who>`) takes its place; Tico is parked then, its tile in the dock
-      ringed grey, and the thread's tile, × or the dock's Main bring it back. The Inbox (`/inbox`) is a mode: its deck
-      takes the place, the dock's Inbox lit, and Main or a thread leaves it;
-   3. the Team column, the org chart the open thread lights (Team.tsx). With a teammate's chat in Tico's place it moves
-      left of it, next to the dock;
-   4. a strip of the company's pages. Each opens as a 400px panel left of the strip (Tasks wide, in Tico's place), and
-      a page the address names opens there too.
-   Under 1280 the Team column is faces alone and a panel lies over the chat instead of pushing it (desk.css). Nothing
-   here is resized or folded by hand. Motion: a panel or a card arriving fades in from a short way right, the Team
-   column slides to its new place (under 300ms, eased out, transform and opacity only); none with motion off. */
+/* The desktop: Dock | Tico | one Workspace | the rail, on the ground under the title bar.
+   1. the dock of Tico's threads (Tico's own part, tico/threads), its Inbox lit while the Inbox is in the Workspace;
+   2. Tico's chat, always open, except while the Workspace is maximized (⤢, kept per rail page; ⤡ restores) or on a
+      teammate's view;
+   3. the Workspace: Team at `/`, else the page the address names (a rail page, the Inbox, Tasks, a call, Settings, a
+      thread). A rail icon opens its page here; its icon again, or ×, brings Team back. A teammate's view
+      (`/team/<who>`) takes both middle columns: your chat with them, their page beside it, × or Esc back;
+   4. the rail of the company's pages, Team first, Help at the foot.
+   Under 1280 the Workspace lies over Tico while it holds a page (desk.css). */
 
 export interface DeskParts {
   /** the dock of Tico's threads */
   dock: ReactNode;
-  /** the Team column (TeamColumn, with what the root reads for it) */
+  /** the Team page (TeamColumn, with what the root reads for it): the Workspace's at `/` */
   team: ReactNode;
-  /** the strip of pages (DeskStrip, with its counts) */
+  /** the rail of pages (DeskStrip, with its counts) */
   strip: ReactNode;
-  /** the list of every other conversation, the panel at /threads (the old menu's Threads tab) */
-  threads?: ReactNode;
   /** whether the person may open a page ('tasks', 'company/finance', …): Company's and Library's pills */
   can?: (page: string) => boolean;
 }
@@ -46,7 +38,7 @@ export interface DeskProps {
   tico: ReactNode;
   page: ReactNode;
   chat?: ReactNode;
-  /** the chat address the chat in Tico's place is (`?chat=`), for the Team column's mark */
+  /** the chat address the address keeps (`?chat=`): a support or team thread opens in the Workspace */
   chatKey?: string;
   widgets?: ReactNode;
   side?: ReactNode;
@@ -59,49 +51,59 @@ export interface DeskProps {
   holdFold: (fn: ((id: string, folded?: boolean) => void) | null) => void;
 }
 
-type Center = 'tico' | 'chat' | 'agent' | 'wide' | 'inbox';
+/** What stands left of the rail: Tico and the Workspace, or a teammate's view across both. */
+export type Center = 'tico' | 'teammate';
+
+/** `tico-next:desk.max.v1`: the rail pages whose Workspace the person maximized. */
+const MAX_PREF = 'desk.max.v1';
 
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
-const EASE_OUT = 'cubic-bezier(.23,1,.32,1)';
+const blocked = () => !!document.querySelector('.vw, [role="dialog"], [role="alertdialog"], [data-state="open"][role="menu"]');
 
 export function Desk(p: DeskProps) {
   const navigate = useNavigate();
+  const router = useRouter();
   const path = useLocation({ select: (l) => at(l.pathname) });
-  const slot = deskSlot(path);
-  // a wide page wins over a chat the address keeps (`/tasks/eng?chat=…`, opened from it): closing the page shows it again.
-  // The Inbox is a mode: its deck stands in Tico's place, the dock's Inbox lit (not Tico's thread parked)
-  const center: Center = p.arr === 'agent' ? 'agent' : p.arr === 'call' ? 'wide' : isInbox(path) ? 'inbox' : slot === 'wide' ? 'wide' : p.chat ? 'chat' : 'tico';
-  const parked = center !== 'tico';
-  // a teammate's chat or page in Tico's place: the Team column moves beside the dock
-  const teamFirst = center === 'chat' || center === 'agent';
-  const top = path.split('/')[1] ?? '';
-  // the panel: a teammate's own page beside their chat; else the page the address names, unless it opens wide
-  const threadsList = (path === '/threads' || path === '/threads/') && !!p.parts.threads;
-  const panelBody = p.arr === 'agent' ? p.widgets : slot === 'panel' && center !== 'wide' ? (threadsList ? <ThreadsPanel list={p.parts.threads} /> : p.page) : null;
+  const top = railPage(path);
+  const center: Center = p.arr === 'agent' ? 'teammate' : 'tico';
+  // a teammate's chat in the address is their view now: `?chat=agent:…` and the like go to `/team/<who>`
+  const mateChat = useLocation({ select: (l) => {
+    const c = (l.search as Record<string, unknown>).chat;
+    return typeof c === 'string' ? teammateOf(c) : null;
+  } });
+  useEffect(() => {
+    if (mateChat) void navigate({ to: to(mateChat), replace: true });
+  }, [mateChat, navigate]);
+  // a support or team thread opens in the Workspace; a teammate's chat (a call's with its agents too) never stands there
+  const thread = p.chatKey && !teammateOf(p.chatKey) ? p.chat : null;
+  const [maxed, setMaxed] = usePref<string[]>(MAX_PREF, []);
+  const home = top === '' && !thread;
+  const maximized = center === 'tico' && !home && maxed.includes(top);
+  const parked = center === 'teammate' || maximized;
 
-  const home = () => {
-    if (!parked) return;
-    if (center === 'agent' || center === 'wide' || center === 'inbox') void navigate({ to: '/' });
-    else p.onCloseChat?.();
+  const toTeam = () => void navigate({ to: '/' });
+  // a teammate's view goes back where the person came from, else to Team
+  const leaveMate = () => (router.history.canGoBack() ? router.history.back() : toTeam());
+  const toggleMax = () => setMaxed(maximized ? maxed.filter((x) => x !== top) : [...maxed.filter((x) => x !== top), top]);
+  const showTico = () => {
+    if (center === 'teammate') leaveMate();
+    else if (maximized) toggleMax();
   };
-  // a panel's ×: the chat beside it stays
-  const closePanel = () => void navigate({ to: '/', search: (prev: Record<string, unknown>) => (typeof prev.chat === 'string' ? { chat: prev.chat } : {}) } as never);
-  const desk: DeskControls = { parked, inbox: center === 'inbox', home, closePage: closePanel, chat: p.chatKey, onPage: center === 'agent', wide: center === 'wide' };
+  const closePage = thread ? () => p.onCloseChat?.() : toTeam;
+  const desk: DeskControls = { parked, inbox: isInbox(path), home: showTico, closePage };
 
-  // Cmd/Ctrl+J: to Tico's box, bringing Tico back first, with no motion (a key done many times a day snaps): the Team
-  // column does not slide, and the card arriving finishes at once
-  const snap = useRef(false);
+  // Cmd/Ctrl+J: to Tico's box, bringing Tico back first. Esc leaves a teammate's view.
   const onKey = useEffectEvent((e: KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'j') return;
-    if (document.querySelector('.vw, [role="dialog"], [role="alertdialog"]')) return;
+    if (e.key === 'Escape' && center === 'teammate' && !e.defaultPrevented && !blocked()) {
+      e.preventDefault();
+      leaveMate();
+      return;
+    }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'j' || blocked()) return;
     e.preventDefault();
-    snap.current = parked && teamFirst;
-    home();
-    requestAnimationFrame(() => {
-      for (const el of document.querySelectorAll<HTMLElement>('.desk-tico, .desk-card')) for (const a of el.getAnimations?.() ?? []) a.finish();
-      document.querySelector<HTMLElement>('.desk-tico textarea, .desk-tico [contenteditable="true"]')?.focus();
-    });
+    showTico();
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.desk-tico textarea, .desk-tico [contenteditable="true"]')?.focus());
   });
   useEffect(() => {
     const on = (e: KeyboardEvent) => onKey(e);
@@ -109,7 +111,7 @@ export function Desk(p: DeskProps) {
     return () => document.removeEventListener('keydown', on);
   }, []);
   const onFold = useEffectEvent((id: string, folded?: boolean) => {
-    if (id === 'tico' && folded !== true) home();
+    if (id === 'tico' && folded !== true) showTico();
   });
   const { holdFold } = p;
   useEffect(() => {
@@ -122,22 +124,7 @@ export function Desk(p: DeskProps) {
     document.documentElement.dataset.layout = 'sheets';
   }, []);
 
-  // The Team column moves beside the dock while a teammate's chat is in Tico's place: it slides there (FLIP).
-  const teamRef = useRef<HTMLDivElement>(null);
-  const teamX = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const el = teamRef.current;
-    if (!el) return;
-    const x = el.getBoundingClientRect().left;
-    const was = teamX.current;
-    teamX.current = x;
-    const snapped = snap.current;
-    snap.current = false;
-    if (snapped || was == null || was === x || motionLevel() === 'off' || typeof el.animate !== 'function') return;
-    el.animate([{ transform: `translateX(${was - x}px)` }, { transform: 'none' }], { duration: 220, easing: EASE_OUT });
-  }, [teamFirst]);
-
-  const sheet = (id: SheetControls['id'], close?: () => void, shut = false): SheetControls => ({
+  const sheet = (id: SheetControls['id'], close?: () => void, shut = false, extra?: Partial<SheetControls>): SheetControls => ({
     id,
     state: shut ? 'fold' : 'open',
     peek: false,
@@ -146,50 +133,61 @@ export function Desk(p: DeskProps) {
     toggleFold: () => {},
     close,
     tucked: [],
+    ...extra,
   });
-  const centerNode = center === 'chat' ? p.chat : center === 'agent' || center === 'wide' || center === 'inbox' ? p.page : null;
   const section = top === 'company' || top === 'library' ? top : null;
+  const max = { on: maximized, toggle: toggleMax };
 
   return (
     <CardsContext value={false}>
       <OpenSheetsContext value={parked ? '' : 'tico'}>
         <DeskContext value={desk}>
-          <div className="app-tico shell-frame has-trail desk" data-arrangement={p.arr} data-center={center} data-panel={panelBody ? '' : undefined}>
+          <div className="app-tico shell-frame has-trail desk" data-arrangement={p.arr} data-center={center} data-home={home || undefined} data-max={maximized || undefined}>
             <header className="shell-title">
               {p.trail ? <Trail parts={p.trail} /> : <span />}
               {p.titleBar}
             </header>
             <div className="desk-row">
               <div className="desk-dock">{p.parts.dock}</div>
-              <div className="desk-main">
-                {/* Tico stays drawn while parked (its chat keeps its place), folded so its slow reads wait */}
-                <div className="desk-tico" hidden={parked}>
-                  <SheetContext value={sheet('tico', undefined, parked)}>{p.tico}</SheetContext>
-                </div>
-                {centerNode ? (
-                  <div className="desk-card" key={center === 'chat' ? `chat:${p.chatKey ?? ''}` : center}>
-                    {/* a wide page's × puts it away keeping the chat it was opened from; a chat's, Tico back */}
-                    <SheetContext value={sheet(center === 'chat' || center === 'agent' ? 'chat' : 'page', center === 'wide' ? closePanel : home)}>{centerNode}</SheetContext>
+              {/* Tico stays drawn while hidden (its chat keeps its place), folded so its slow reads wait */}
+              <div className="desk-tico" hidden={parked}>
+                <SheetContext value={sheet('tico', undefined, parked)}>{p.tico}</SheetContext>
+              </div>
+              {center === 'teammate' ? (
+                <div className="desk-ws desk-mateview">
+                  <div className="desk-matechat">
+                    <SheetContext value={sheet('chat')}>{p.page}</SheetContext>
                   </div>
-                ) : null}
-              </div>
-              {p.arr === 'call' && p.side ? <div className="desk-side">{p.side}</div> : null}
-              {(center === 'wide' || center === 'inbox') && p.panel ? (
-                <div className="desk-record">
-                  <SheetContext value={sheet('panel', p.onClosePanel)}>{p.panel}</SheetContext>
+                  {p.widgets ? (
+                    <div className="desk-matepage">
+                      <SheetContext value={sheet('page', leaveMate)}>{p.widgets}</SheetContext>
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-              <div className="desk-team-place" ref={teamRef} data-first={teamFirst || undefined}>
-                {p.parts.team}
-              </div>
-              {panelBody ? (
-                <div className="desk-panel" key={p.arr === 'agent' ? 'agent' : (section ?? top)}>
-                  <SheetContext value={sheet('page', p.arr === 'agent' ? home : closePanel)}>
-                    {section && <SectionPills section={section} can={p.parts.can} path={path} />}
-                    {panelBody}
-                  </SheetContext>
+              ) : (
+                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : home ? 'team' : (section ?? top)}>
+                  {thread ? (
+                    <SheetContext value={sheet('chat', closePage)}>{thread}</SheetContext>
+                  ) : home ? (
+                    <SheetContext value={sheet('page')}>{p.parts.team}</SheetContext>
+                  ) : (
+                    <>
+                      <div className="desk-wspage">
+                        <SheetContext value={sheet('page', closePage, false, { maximize: max })}>
+                          {section && <SectionPills section={section} can={p.parts.can} path={path} />}
+                          {p.page}
+                        </SheetContext>
+                      </div>
+                      {p.arr === 'call' && p.side ? <div className="desk-side">{p.side}</div> : null}
+                      {p.panel ? (
+                        <div className="desk-record">
+                          <SheetContext value={sheet('panel', p.onClosePanel)}>{p.panel}</SheetContext>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </div>
-              ) : null}
+              )}
               {p.parts.strip}
             </div>
           </div>
@@ -199,8 +197,6 @@ export function Desk(p: DeskProps) {
   );
 }
 
-/* ---------------------------------------------------------------- the strip of pages */
-
 interface StripItem {
   id: string;
   label: string;
@@ -208,13 +204,14 @@ interface StripItem {
   to: string;
   /** whether the open address is this page */
   on: (path: string) => boolean;
-  count?: 'flow' | 'improve';
+  count?: 'improve';
 }
 const under = (base: string) => (path: string) => path === base || path.startsWith(`${base}/`);
-/* Tasks and Calendar; then the company's pages, in the old menu's order with Automations among them; then Threads (the
-   old menu's Threads tab). Help sits at the foot. */
+/* Team (the Workspace's own at `/`), Tasks and Calendar; then the company's pages, in the old menu's order with
+   Automations among them. Help sits at the foot. */
 const STRIP: (StripItem | 'rule')[] = [
-  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/needs-you', '/roadmap'].some((b) => under(b)(p)), count: 'flow' },
+  { id: 'team', label: 'Team', icon: 'people', to: '/', on: (p) => p === '/' || under('/team')(p) },
+  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/roadmap', '/tags'].some((b) => under(b)(p)) },
   { id: 'calendar', label: 'Calendar', icon: 'calendar', to: '/calendar', on: under('/calendar') },
   'rule',
   { id: 'company', label: 'Company', icon: 'company', to: '/company', on: (p) => under('/company')(p) && !under('/company/routines')(p) },
@@ -225,17 +222,15 @@ const STRIP: (StripItem | 'rule')[] = [
   { id: 'company/routines', label: 'Automations', icon: 'refresh', to: '/company/routines', on: under('/company/routines') },
   { id: 'permissions', label: 'Permissions', icon: 'lock', to: '/permissions', on: under('/permissions') },
   { id: 'limits', label: 'Limits', icon: 'sliders', to: '/limits', on: under('/limits') },
-  'rule',
-  { id: 'threads', label: 'Threads', icon: 'threads', to: '/threads', on: under('/threads') },
 ];
 
 export interface DeskStripProps {
   can?: (page: string) => boolean;
-  counts?: { flow?: number; improve?: number; support?: number };
+  counts?: { improve?: number; support?: number };
   onHelp?: () => void;
 }
 
-/** The desk's fourth column: the company's pages as icons, Help at the foot. The open page's icon again puts it away. */
+/** The desk's rail: the company's pages as icons, Help at the foot. The open page's icon again puts it away (Team). */
 export function DeskStrip({ can = () => true, counts: c = {}, onHelp }: DeskStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   const desk = useDesk();
@@ -255,13 +250,13 @@ export function DeskStrip({ can = () => true, counts: c = {}, onHelp }: DeskStri
             aria-current={on ? 'page' : undefined}
             title={r.label}
             onClick={(e) => {
-              if (!on || !desk || e.metaKey || e.ctrlKey || e.shiftKey) return;
+              if (!on || !desk || r.to === '/' || e.metaKey || e.ctrlKey || e.shiftKey) return;
               e.preventDefault();
               desk.closePage();
             }}
           >
             <Icon name={r.icon} />
-            {n ? <span className={r.count === 'flow' ? 'desk-n' : 'desk-n is-quiet'}>{n > 99 ? '99+' : n}</span> : null}
+            {n ? <span className="desk-n is-quiet">{n > 99 ? '99+' : n}</span> : null}
           </Link>
         );
       })}
@@ -275,8 +270,6 @@ export function DeskStrip({ can = () => true, counts: c = {}, onHelp }: DeskStri
     </nav>
   );
 }
-
-/* ---------------------------------------------------------------- the panel's parts */
 
 /** Company's and Library's own pages as pills over the panel (the old menu's rows under each). */
 function SectionPills({ section, can = () => true, path }: { section: 'company' | 'library'; can?: (page: string) => boolean; path: string }) {
@@ -293,20 +286,5 @@ function SectionPills({ section, can = () => true, path }: { section: 'company' 
         ))}
       </div>
     </nav>
-  );
-}
-
-/** /threads on the desk: every other conversation, the old menu's Threads tab, as a page. */
-function ThreadsPanel({ list }: { list: ReactNode }) {
-  const { close } = useSheet();
-  return (
-    <main className="pane page desk-threads" aria-label="Threads">
-      <header className="page-head pk-head">
-        <h1>Threads</h1>
-        <span className="grow" />
-        {close && <IconButton icon="close" label="Close" quiet onClick={close} />}
-      </header>
-      <div className="desk-threads-list">{list}</div>
-    </main>
   );
 }

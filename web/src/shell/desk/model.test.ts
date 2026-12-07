@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { deskSlot, flatOrg, isInbox, lightsOf, pingsOf } from './model';
+import { flatOrg, isInbox, pingsOf, railPage, teammateOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -11,16 +11,24 @@ const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
 });
 
 describe('the desk', () => {
-  it('opens Tasks, a call and Settings wide, the chat alone at the root, and every other page as the panel', () => {
-    expect(deskSlot('/')).toBe('none');
-    expect(deskSlot('/next')).toBe('none');
-    for (const p of ['/tasks', '/tasks/launch/3', '/needs-you', '/inbox', '/call/r1', '/settings/account', '/next/roadmap']) expect(deskSlot(p)).toBe('wide');
-    for (const p of ['/company', '/company/strategy', '/library/files', '/alignment', '/calendar', '/threads', '/team/ana', '/rules']) expect(deskSlot(p)).toBe('panel');
+  it('keeps a Workspace maximize per rail page, every address under it sharing it; Team at the root', () => {
+    expect(railPage('/')).toBe('');
+    expect(railPage('/next')).toBe('');
+    expect(railPage('/tasks/launch/3')).toBe('tasks');
+    expect(railPage('/next/roadmap')).toBe('roadmap');
+    expect(railPage('/company/strategy')).toBe('company');
   });
 
-  it('turns the chat column into the Inbox at /inbox alone', () => {
+  it('lights the dock’s Inbox at /inbox alone', () => {
     for (const p of ['/inbox', '/next/inbox']) expect(isInbox(p)).toBe(true);
     for (const p of ['/', '/tasks', '/inboxes', '/settings/inbox']) expect(isInbox(p)).toBe(false);
+  });
+
+  it('sends a teammate’s chat address to their view, and leaves a thread’s own (support, a team thread) where it is', () => {
+    expect(teammateOf('bot:qa')).toBe('/team/qa');
+    expect(teammateOf('agent:em')).toBe('/team/em');
+    expect(teammateOf('human:ana b')).toBe('/team/ana%20b');
+    for (const c of ['support', 'team:eng', 'room1']) expect(teammateOf(c)).toBeNull();
   });
 });
 
@@ -37,20 +45,6 @@ describe('who the thread pings', () => {
     ];
     expect(Object.fromEntries(pingsOf(tasks, new Set(['t3'])))).toEqual({ 'bot:em': 'work', 'bot:fo': 'ask', 'bot:ro': 'done' });
     expect(pingsOf(tasks, undefined).get('bot:fo')).toBe('work');
-  });
-
-  it('lights the pinged, half lights each one’s boss unless lit itself, and leaves the rest dim', () => {
-    const org = [mate('bot:gm', [mate('bot:em', [mate('bot:b1'), mate('bot:b2')]), mate('bot:fo')]), mate('bot:solo')];
-    const lights = lightsOf(org, new Map([['bot:b1', 'work'], ['bot:fo', 'ask'], ['bot:em', 'done']]));
-    expect(Object.fromEntries(lights)).toEqual({
-      'bot:gm': 'boss',
-      'bot:em': { lit: 'done' },
-      'bot:b1': { lit: 'work' },
-      'bot:b2': null,
-      'bot:fo': { lit: 'ask' },
-      'bot:solo': null,
-    });
-    expect([...lightsOf(org, new Map()).values()].every((l) => l === null)).toBe(true);
   });
 
   it('draws the whole chart top to bottom with each row’s depth', () => {

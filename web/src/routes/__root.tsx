@@ -26,7 +26,6 @@ import {
   useInitialReleaseRefresh,
   useWorking,
   type Actor,
-  type Directory,
 } from '@/data';
 import { callQuery, isCallActive, ringingQuery, useCall } from '@/features/calls/routing';
 import { useFileOpen } from '@/features/library/routing';
@@ -35,10 +34,9 @@ import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routin
 import { SUPPORT_CHAT, supportUnreadQuery } from '@/features/support/routing';
 import { improvePendingQuery } from '@/features/improve/routing';
 import { TaskModal } from '@/features/task/exports';
-import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive, useForYouCount } from '@/features/tasks/routing';
+import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
-import { ChatSheet, MenuThreads, MessagePick } from '@/features/threads/exports';
-import { asksOf, catchUpQuery, type Asks } from '@/features/threads/routing';
+import { ChatSheet, MessagePick } from '@/features/threads/exports';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -90,7 +88,7 @@ import {
 } from '@/shell';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
-import { PageIntro, TicoDock, TicoSheet, YourTurn, useThreadPings, useTicoPower } from '@/tico';
+import { PageIntro, TicoDock, TicoSheet, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, notePlace, openOf, pageSearch } from '@/lib';
@@ -207,7 +205,7 @@ function CallWindow() {
   );
 }
 
-/* In the desktop app: who is signed in here, this company's Needs you count for the Dock badge, its files origin.
+/* In the desktop app: who is signed in here, this company's Inbox count for the Dock badge, its files origin.
    Nothing is read or sent in a browser, and the small call window sends none of them: the app takes them only from a
    company's main page (its call is known to the app already). */
 function useDesktopReports(signedOut: boolean, callWindow: boolean) {
@@ -218,7 +216,7 @@ function useDesktopReports(signedOut: boolean, callWindow: boolean) {
   }, [on, callLive]);
   const me = useQuery({ ...meQuery, enabled: on });
   const config = useQuery({ ...configQuery, enabled: on });
-  const needs = useForYouCount(on && me.isSuccess);
+  const needs = useQuery({ ...inboxCountQuery, enabled: on && me.isSuccess, select: (d) => d.main }).data;
   const signedIn = me.isSuccess && config.isFetched ? true : signedOut ? false : null;
   const name = config.data?.company_name || config.data?.app_name || '';
   const email = me.data?.email ?? '';
@@ -380,7 +378,6 @@ function App() {
             dock: <TicoDock />,
             team: <AppTeam note={note} />,
             strip: <AppStrip />,
-            threads: <AppThreads />,
             can: pageShown(modulesOff(config)),
           }}
           chatKey={at.chat ?? callChat ?? undefined}
@@ -395,7 +392,6 @@ function App() {
           marks={{ inbox: <InboxCount />, chat: <ChatFace id={chatWho} /> }}
           onSearch={() => openSearch()}
           inbox={at.path === '/inbox'}
-          turns={<YourTurn />}
           titleBar={<AppTitleBar />}
           onCloseChat={callChat ? hideCallChat : closeChat}
           onClosePanel={closePanel}
@@ -497,18 +493,13 @@ const mate = (a: Actor): MenuMate => ({
   live: a.working,
 });
 
-/* The teammates whose DM asks you, by actor id, as one sorted key: a DM names an agent by its id or slug, and the
-   directory knows both. The same text while the same ones ask, so the menu's rows are not drawn again. */
-const askingKey = (d: Directory, asks: Asks): string => [...new Set([...asks.mates].map((x) => d.byId[x]?.id ?? x))].sort().join('\n');
-
-/* The Team tab's tree (shell/orgTree.ts), its rows as the menu draws them: each person's or agent's DM, and the Dot
-   on whoever asks you something. Built from the directory's shape, so an agent's turn changes none of it (each face
-   reads its own live dot, MateLive). */
-function menuOrg(tree: readonly OrgNode[], asking: ReadonlySet<string>): MenuNode[] {
+/* The Team tree (shell/orgTree.ts), its rows as the menu draws them: each person's or agent's view. Built from the
+   directory's shape, so an agent's turn changes none of it (each face reads its own live spinner, MateLive). */
+function menuOrg(tree: readonly OrgNode[]): MenuNode[] {
   const draw = (n: OrgNode): MenuNode =>
     n.kind === 'team'
       ? { ...n, kids: n.kids.map(draw) }
-      : { kind: 'mate', key: n.key, mate: { ...mate(n.actor), needs: asking.has(n.actor.id) }, team: n.team, label: n.label, kids: n.kids.map(draw), size: n.size };
+      : { kind: 'mate', key: n.key, mate: mate(n.actor), team: n.team, label: n.label, kids: n.kids.map(draw), size: n.size };
   return tree.map(draw);
 }
 
@@ -572,16 +563,11 @@ function AppTitleBar() {
 function AppMenu({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  // Catch up and Support read whole feeds. Give the first page's loader the connection before warming those caches.
+  // Support reads a whole feed. Give the first page's loader the connection before warming its cache.
   const badgesEnabled = usePageOpened() && !!me;
-  // Its Dots come from Catch up's count alone (its mentions and DMs from a person); the ranked thread list is read only
-  // where it is drawn (the Threads tab and page).
-  const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: badgesEnabled });
-  const asks = asksOf(catchUp);
   const shape = useDirectoryShape();
   const tree = useMemo(() => (shape ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
-  const asking = useDirectory((d) => askingKey(d, asks)) ?? '';
-  const org = useMemo(() => tree && menuOrg(tree, new Set(asking.split('\n'))), [tree, asking]);
+  const org = useMemo(() => tree && menuOrg(tree), [tree]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
   const { data: pipelines } = useQuery(pipelinesQuery);
@@ -611,16 +597,10 @@ function AppMenu({ note }: { note: ReactNode }) {
           counts={{ inbox, support: some(support), improve: some(improving) }}
           // a module the company runs off has no page in the menu (Company › Finance)
           can={pageShown(modulesOff(config))}
-          threads={
-            <Suspense fallback={null}>
-              <MenuThreads asks={asks.threads} />
-            </Suspense>
-          }
           note={note}
           onHelp={press('support.open')}
           onMessage={() => setMessaging(true)}
           onCall={() => setCalling(true)}
-          onAutomations={press('shell.goTo', { to: '/company/routines' })}
           companyMenu={<CompanyRows name={name} all={companies} />}
           accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
           // on a desktop the company and you are in the title bar; a phone's menu card keeps its pick
@@ -638,17 +618,13 @@ function AppMenu({ note }: { note: ReactNode }) {
   );
 }
 
-/* The desk's Team column (shell/desk/Team.tsx): the same tree as the menu's Team tab, every row drawn, lit by who the
-   thread open with Tico pings; its "+" starts a new chat (Message), its phone a call (Call), and a team's row keeps its
-   Add teammate, Rules and Access (its More, and a right click). An old team link (`?team=`) scrolls to its team. */
+/* The desk's Team page (shell/desk/Team.tsx), the Workspace's at `/`: the same tree as the menu's Team tab, every row
+   drawn; its "+" starts a new chat (Message), its phone a call (Call), and a team's row keeps its Add teammate, Rules
+   and Access (its More, and a right click). An old team link (`?team=`) scrolls to its team. */
 function AppTeam({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
-  // the menu's Dots on a teammate who asks you something (Catch up's count), read once the first page has opened
-  const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: usePageOpened() && !!me });
-  const asking = useDirectory((d) => askingKey(d, asksOf(catchUp))) ?? '';
   const shape = useDirectoryShape();
-  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id), new Set(asking.split('\n'))) : []), [shape, me?.id, asking]);
-  const pings = useThreadPings();
+  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id), NO_ASKS) : []), [shape, me?.id]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [messaging, setMessaging] = useState(false);
   const [calling, setCalling] = useState(false);
@@ -657,7 +633,6 @@ function AppTeam({ note }: { note: ReactNode }) {
     <MateLive.Provider value={useWorking}>
       <TeamColumn
         org={org}
-        pings={pings}
         reveal={reveal}
         onMessage={() => setMessaging(true)}
         onCall={() => setCalling(true)}
@@ -674,32 +649,16 @@ function AppTeam({ note }: { note: ReactNode }) {
     </MateLive.Provider>
   );
 }
+const NO_ASKS: ReadonlySet<string> = new Set();
 
-/* The desk's strip of pages, with the menu's counts: what waits on you on Tasks, Improve's changes, support's replies. */
+/* The desk's rail of pages, with its quiet counts: Improve's changes, support's replies. */
 function AppStrip() {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const badgesEnabled = usePageOpened() && !!me;
-  const flow = useForYouCount();
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
   const { data: improving } = useQuery({ ...improvePendingQuery, enabled: badgesEnabled });
-  return (
-    <DeskStrip
-      can={pageShown(modulesOff(config))}
-      counts={{ flow: some(flow), support: some(support), improve: some(improving) }}
-      onHelp={press('support.open')}
-    />
-  );
-}
-
-/* The desk's /threads: every conversation but your DMs, the menu's Threads tab as a page. */
-function AppThreads() {
-  const { data: catchUp } = useQuery(catchUpQuery);
-  return (
-    <Suspense fallback={null}>
-      <MenuThreads asks={asksOf(catchUp).threads} />
-    </Suspense>
-  );
+  return <DeskStrip can={pageShown(modulesOff(config))} counts={{ support: some(support), improve: some(improving) }} onHelp={press('support.open')} />;
 }
 
 /* The pick's companies: every company the desktop app holds, this one checked, then Add company. A browser holds one

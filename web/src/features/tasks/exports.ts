@@ -4,8 +4,8 @@ export type { Pipeline, Stage, TaskItem, Filters, FlowItem, FlowRequest } from '
 export { validateTasksSearch, validateRoadmapSearch, filtersOf, LAST_PREF, VIEW_PREF } from './search';
 export type { TasksSearch, RoadmapSearch, View } from './search';
 export { TasksPage } from './TasksPage';
-export { TasksHome } from './TasksHome';
-export { TasksHomePending, TasksPending } from './Pending';
+export { TasksPending } from './Pending';
+export { AllTasksPage } from './AllTasks';
 export { TagsPage, TagPage } from './TagsPages';
 export { firstPipeline } from './home';
 export { RoadmapPage } from './RoadmapPage';

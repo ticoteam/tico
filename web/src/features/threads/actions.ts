@@ -96,7 +96,7 @@ export const archiveThreadAction = defineAction({
   run: async ({ router }, { thread, archived = true }) => {
     await archiveThread(thread, archived);
     const open = router.state.location.pathname.endsWith(`/threads/${encodeURIComponent(thread)}`);
-    if (archived && open) await router.navigate({ to: '/threads' });
+    if (archived && open) await router.navigate({ to: '/inbox' });
   },
   did: ({ archived = true }) => (archived ? 'Archived' : 'Moved back'),
   target: ({ thread }) => ({ kind: 'thread', id: thread }),
@@ -120,7 +120,7 @@ export const markThreadsRead = defineAction({
   input: z.strictObject({ threads: z.array(thread).check(z.maxLength(100)) }),
   run: (_ctx, { threads }) => readAll(threads),
   did: () => 'Marked read',
-  target: () => ({ kind: 'page', id: '/threads' }),
+  target: () => ({ kind: 'page', id: '/inbox' }),
 });
 
 export const removePersonAction = defineAction({
@@ -203,10 +203,10 @@ export const deleteThreadAction = defineAction({
   tico: false,
   run: async ({ router }, { thread }) => {
     await deleteThread(thread);
-    await router.navigate({ to: '/threads' });
+    await router.navigate({ to: '/inbox' });
   },
   did: () => 'Deleted',
-  target: () => ({ kind: 'page', id: '/threads' }),
+  target: () => ({ kind: 'page', id: '/inbox' }),
 });
 
 export const joinThreadAction = defineAction({

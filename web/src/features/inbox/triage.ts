@@ -23,8 +23,21 @@ export function snoozeTimes(now = new Date()): { label: string; until: string }[
   ];
 }
 
-/** What the primary button of a Tasks item says: it is answered, approved or reviewed where it waits, never Done. */
-export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : item.kind === 'approval' || item.kind === 'ok' ? 'Approve' : 'Answer');
+/** What the primary button of a Tasks item answered on its task says: reviewed or answered where it waits. */
+export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : 'Answer');
+
+const REQUESTS = new Set(['access', 'key', 'key_drop', 'paused']);
+
+/** How a Tasks item is answered on its own card: an ask (an approval among them) by its task's decision, a held write
+    by its review, a request by its card, a task by Mark done. Null: it is answered where it waits. */
+export function inlineOf(item: InboxItem): 'ask' | 'hold' | 'request' | 'task' | null {
+  if (item.lane !== 'tasks') return null;
+  if (item.kind === 'hold' && item.hold_id) return 'hold';
+  if (REQUESTS.has(item.kind) && item.needs_id) return 'request';
+  if (item.kind === 'ask' && item.task_id && item.requirement_id) return 'ask';
+  if (item.kind === 'task' && item.task_id) return 'task';
+  return null;
+}
 
 /** What a pending triage does to its card: a read leaves every view; a snooze leaves all but Snoozed. */
 export type Pending = 'read' | 'snooze';
@@ -100,6 +113,23 @@ export function markRead(t: Triage, item: InboxItem, archive = false) {
     }
   };
   t.commits.schedule(pendingKey(item), archive ? 'Read and archived' : 'Marked read', run, () => t.release(item, true));
+}
+
+/** A card answered in place (Approve, Request changes, a hold's decision, a request's, Mark done), once the server
+    answered: taken, it leaves at once and is let go once the Inbox is read again without it; refused, the card is shown
+    again, saying why, and a toast says so too. */
+export async function answeredHere(t: Triage, item: InboxItem, ok: boolean) {
+  if (!ok) {
+    t.release(item, true);
+    toast({ text: "Couldn't save that answer", kind: 'failed' });
+    return;
+  }
+  t.hold(item, 'read');
+  try {
+    await rereadInbox();
+  } finally {
+    t.release(item);
+  }
 }
 
 /** Snooze until `until`: written at once at the version the person saw; Undo brings it back. */

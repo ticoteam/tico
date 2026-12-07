@@ -30,7 +30,7 @@ import { SessionLine, type Session } from './Session';
 import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
-import { StreamLineRow, YourTurn } from './Stream';
+import { StreamLineRow } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
 import { dotFor, useDot } from './TicoDot';
@@ -721,22 +721,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   });
   useEffect(() => land(), [drawn, focusKey, items.length]);
 
-  /* ---- Your turn and its count over the box while an open ask is out of view (N: every open ask on it) */
-  const askKeys = (asks ?? []).map(askItem);
-  const askSig = askKeys.join(' ');
-  const [away, setAway] = useState(false);
-  const lookForAsks = () => {
-    const out = askKeys.some((k) => !scroller.current?.inView(k));
-    if (out !== away) setAway(out);
-  };
-  const lookNow = useEffectEvent(lookForAsks);
-  useEffect(() => lookNow(), [askSig, items.length]);
-  const toAsk = () => {
-    go();
-    const key = askKeys.findLast((k) => !scroller.current?.inView(k)) ?? askKeys.at(-1);
-    if (key && scroller.current?.scrollToKey(key)) setLit(key);
-  };
-
   /* ---- the Dot, for Tico's own chat only */
   useDot(!hide && variant === 'tico' ? dotFor(rows, answering) : null);
 
@@ -812,7 +796,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
         onScroll={() => {
           readAtEnd();
           followPlace();
-          if (askKeys.length) lookForAsks();
         }}
         onReachStart={() => {
           if (timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
@@ -902,7 +885,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           </i>
         )}
       </div>
-      {!hide && away && askKeys.length > 0 && <YourTurn n={askKeys.length} onGo={toAsk} />}
       {foot}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
       {myId && canPost && empty && (
