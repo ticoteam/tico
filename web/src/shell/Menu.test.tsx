@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuItem } from '@/kit/Menu';
-import { MateRecent, Menu, type MenuNode, type MenuProps } from './Menu';
+import { MateLive, MateRecent, Menu, type MenuNode, type MenuProps } from './Menu';
 import { PhoneCards } from './phone';
 import { SheetContext, type SheetControls } from './Sheet';
 
@@ -346,6 +346,29 @@ describe('Menu', () => {
   });
 
   /* J1c (Dec 2): on a desktop the company and you live in the title bar (TitleBar.tsx). */
+
+  it('on a phone, the Inbox count is the amber pill, and Team shows who is busy, ringed, until it is opened', async () => {
+    localStorage.clear();
+    const busy = new Set(['qa', 'iris']);
+    const root = createRootRoute({
+      component: () => (
+        <MateLive value={(id) => busy.has(id)}>
+          <PhoneCards page={<h1>Tasks</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} counts={{ inbox: '30' }} />} />
+        </MateLive>
+      ),
+    });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    const nav = within(screen.getByRole('dialog', { name: 'Menu' })).getByRole('navigation', { name: 'Main' });
+    const inbox = within(nav).getByRole('link', { name: /Inbox/ });
+    expect(inbox.querySelector('.nav-n')?.textContent).toBe('30');
+    expect(inbox.querySelector('.ico.is-ask')).toBeTruthy();
+    const team = within(nav).getByRole('button', { name: 'Team' });
+    expect(team.querySelectorAll('.m-busy .av.is-live')).toHaveLength(2);
+    fireEvent.click(team);
+    expect(team.querySelector('.m-busy')).toBeNull();
+    localStorage.clear();
+  });
 
   it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
     localStorage.clear();

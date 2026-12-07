@@ -118,3 +118,10 @@
 /* on a phone the whole card scrolls: the list is not a scroller of its own */
 .m-scroll .ca{flex:none}
 .m-scroll .ca-list{overflow:visible;-webkit-mask-image:none;mask-image:none}
+/* what waits in the Inbox: the amber pill and mark, as on the desktop's rail (tico/threads .th-n) */
+.nav-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1);font-variant-numeric:tabular-nums}
+.nav-item>.ico.is-ask{color:var(--st-ask)}
+/* a phone's closed Team row: who is busy now, ringed, four at most */
+.m-busy{flex:none;display:flex;align-items:center;gap:var(--s-2h);margin-left:auto;padding-right:var(--s-1)}
+.m-busy:empty{display:none}
+.m-busy>:nth-child(n+5){display:none}
