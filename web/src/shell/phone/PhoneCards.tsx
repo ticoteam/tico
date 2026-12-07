@@ -1,5 +1,5 @@
 /* The phone (tico-chat-first-t1.html, pass four): the page, three cards that can stand over it (Tico, the menu, an open
-   chat) and one bar at the bottom: Tico's mark (what waits in the Inbox on it), the message box, ≡.
+   chat) and one bar at the bottom: Tico's mark, the message box, ≡.
    - The mark brings Tico's card up with the sheet of its threads (tico/threads), where Inbox, Main and search are.
      With the Inbox open (`inbox`) it is the Inbox's tray, amber.
    - The box is the box of what is up: Tico's own (its card reaches down into the bar), an open chat's, the Inbox's
@@ -19,7 +19,6 @@ import { setOfflineSlot } from '@/kit/OfflineBar';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
-import { TICO_MARK } from '@/shell/layout';
 import './phone.css';
 
 /** A link that opens a task over the page (`?task=`, or a task's own address), not a page of its own. */
@@ -48,7 +47,8 @@ export interface PhoneCardsProps {
   menu: ReactNode;
   /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
-  /** What the bar shows: on Tico's mark, what waits in the Inbox (a count); the page owner's face, at the top of ≡. */
+  /** What the bar shows: with the Inbox open, what waits in it (a count) on its tray; the page owner's face, at the top
+      of ≡. Tico's own mark never carries the count. */
   faces?: { count?: ReactNode; chat?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
@@ -81,6 +81,9 @@ export interface PhoneCardsControls {
   /** A face under Tico's thread title: the chat it opens lies on Tico's card as a sheet. */
   overTico: () => void;
 }
+
+/** Tico's mark on the bar (the desktop's is TICO_MARK, 22). */
+const PHONE_MARK = 20;
 
 const Ctx = createContext<PhoneCardsControls | null>(null);
 /** Inside the phone cards: which card is up, and a way to raise or tuck one (a close button, Tico dropping its card
@@ -504,8 +507,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
               </Tab>
             ) : (
               <Tab name="tico" label="Tico" on={card === 'tico' && threadsUp} onClick={toThreads}>
-                <Dot size={TICO_MARK} />
-                {faces.count ? <span className="tab-n">{faces.count}</span> : null}
+                {/* a little smaller than the desktop's mark, and no count on it: the Inbox has its own */}
+                <Dot size={PHONE_MARK} />
               </Tab>
             )}
             {/* Tico's box while what is up has none of its own: a tap brings Tico up, typing */}
