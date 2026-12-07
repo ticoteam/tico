@@ -9,6 +9,7 @@ reader can still open the file. Nothing on that route reads or sets the app's co
 from fastapi import Request
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import base64
 import errno
 import hashlib
@@ -583,6 +584,258 @@ def _head(blobs, digest):
         return b""
 
 
+def _needs_head(mime, size):
+    kind = KINDS.get(mime)
+    return bool(kind and size is not None and size <= LIMITS[kind] and (mime in MAGIC or mime == "image/webp"))
+
+
+@dataclass(frozen=True)
+class PreparedSvg:
+    digest: str | None
+    size: int
+    unembedded: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PreparedBlob:
+    head: bytes = b""
+    svg: PreparedSvg | None = None
+    error: Exception | None = None
+
+
+class PreparedVisuals:
+    """Storage headers and sanitized SVG uploads staged outside SQLite's WriterGate for `attach`."""
+
+    def __init__(self) -> None:
+        self._entries: dict[tuple[str, str, int], PreparedBlob] = {}
+        self.staged: set[str] = set()
+
+    def get(self, digest: str | None, mime: str, size: int | None) -> PreparedBlob | None:
+        if not digest or size is None:
+            return None
+        return self._entries.get((digest, mime, int(size)))
+
+    def release_uncommitted(self, store) -> None:
+        if self.staged:
+            _queue_orphan_purges(store, self.staged)
+
+
+def _queue_orphan_purges(store, digests):
+    """Queue newly staged SVG digests that are not referenced in `blobs` (handling outer rollbacks, inner
+    savepoint rollbacks, held writes, and aborted prepares) via `file_library.queue_purge` instead of eager
+    deletion."""
+    try:
+        from . import file_library
+        from .store import H
+
+        with store.read() as c:
+            unreferenced = [
+                digest
+                for digest in sorted(digests)
+                if not c.execute("SELECT 1 FROM blobs WHERE digest=? LIMIT 1", (digest,)).fetchone()
+            ]
+        if not unreferenced:
+            return
+        with store.transaction() as c:
+            now = H.now()
+            for digest in unreferenced:
+                file_library.queue_purge(c, digest, "svg", now)
+    except Exception:  # noqa: BLE001 - best-effort GC enqueue must not mask the transaction error
+        logging.getLogger("tico.visuals").warning(
+            "Failed to queue orphaned visual blobs %s for purge", sorted(digests), exc_info=True
+        )
+
+
+def _resolve_prepared_item(c, who, files, fid, number, *, task_id=None, conversation_id=None):
+    """Read-only lookup of (digest, mime, size, is_versioned, page_kit) for an attachment `who` may open, or None."""
+    from .bot_home_merge import file_in_room
+    from .files import file_version
+    from .store import Problem
+
+    if task_id is not None:
+        try:
+            version = file_version(c, task_id, fid, number, auth=files.auth, who=who)
+            is_versioned = bool(c.execute("SELECT 1 FROM bot_files WHERE id=?", (fid,)).fetchone())
+        except Problem:
+            if (
+                number != 1
+                or who.role not in ("owner", "human")
+                or c.execute(
+                    "SELECT 1 FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id WHERE v.blob_id=? "
+                    "AND f.identity NOT LIKE 'chat-file:%'",
+                    (fid,),
+                ).fetchone()
+            ):
+                return None
+            from .media import blob_for
+
+            try:
+                source = blob_for(c, files.auth, who, fid)
+            except Problem:
+                return None
+            version = {"digest": source["digest"], "size": source["size"], "mime": source["content_type"]}
+            is_versioned = True
+    else:
+        row = c.execute(
+            "SELECT id, bot_id, scope, task_id, conversation_id, archived, state, identity FROM bot_files WHERE id=?",
+            (fid,),
+        ).fetchone()
+        if not row or row["archived"] or not files.visible(c, who, row, {}):
+            return None
+        if conversation_id is not None:
+            if not file_in_room(c, row["scope"], conversation_id):
+                return None
+        elif not (row["scope"] or "").startswith("conversation:"):
+            return None
+        version_row = c.execute(
+            "SELECT digest, mime, size, page_kit FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)
+        ).fetchone()
+        if not version_row:
+            return None
+        version = dict(version_row)
+        is_versioned = True
+    digest = version.get("digest")
+    size = version.get("size")
+    if not digest or size is None:
+        return None
+    mime = (version.get("mime") or "").split(";", 1)[0].strip().lower()
+    return digest, mime, int(size), is_versioned, version.get("page_kit")
+
+
+def prepare(
+    store,
+    who,
+    files,
+    blobs,
+    items,
+    *,
+    task_id=None,
+    conversation_id=None,
+    resolve_task=None,
+    resolve_conversation=None,
+    request=None,
+    skip=False,
+) -> PreparedVisuals:
+    """Stage storage range reads, cleaned SVG uploads, and hosted-visual readiness checks outside SQLite's WriterGate.
+
+    Visibility and room membership are re-checked inside `attach`'s write transaction (zero TOCTOU).
+    Storage errors are captured on `PreparedBlob.error` and re-raised inside `attach` so auth, idempotency
+    replay/conflict, missing/wrong-room 404s, and rule holds keep their exact original precedence.
+    Any newly uploaded cleaned SVG digest that is not committed to `blobs` is queued for GC via
+    `file_library.queue_purge` instead of eager deletion.
+    """
+    from .counsel import is_counsel
+    from .store import Problem
+
+    prepared = PreparedVisuals()
+    if skip or not items or is_counsel(who):
+        return prepared
+
+    candidates: dict[tuple[str, str, int], tuple[bool, object]] = {}
+    with store.read() as c:
+        if request is not None and store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
+            return prepared
+        resolved_task = task_id
+        if resolve_task is not None:
+            try:
+                resolved_task = resolve_task(c)
+            except Problem:
+                return prepared
+        resolved_conv = conversation_id
+        if resolve_conversation is not None:
+            try:
+                resolved_conv = resolve_conversation(c)
+            except Problem:
+                return prepared
+        for item in items:
+            try:
+                fid, number, _ = parse(item)
+            except ValueError:
+                break
+            found = _resolve_prepared_item(
+                c, who, files, fid, number, task_id=resolved_task, conversation_id=resolved_conv
+            )
+            if found is None:
+                # `attach` stops at the first invalid/unreadable/wrong-room attachment; do not stage later items.
+                break
+            digest, mime, size, is_versioned, page_kit = found
+            key = (digest, mime, size)
+            prev_ver, prev_kit = candidates.get(key, (False, page_kit))
+            candidates[key] = (prev_ver or is_versioned, page_kit if page_kit is not None else prev_kit)
+
+    warm_hosted = mode(store.settings) != "full" and getattr(blobs, "edge", None) is not None
+    frames = ancestors(store.settings) if warm_hosted else ()
+    for (digest, mime, size), (is_versioned, page_kit) in candidates.items():
+        if not is_versioned:
+            prepared._entries[(digest, mime, size)] = PreparedBlob()
+            continue
+        head = b""
+        try:
+            head = _head(blobs, digest) if _needs_head(mime, size) else b""
+            kind = kind_of(mime, size, head)
+            svg = None
+            final_digest, final_size = digest, size
+            if kind == "svg":
+                data = blobs.get(digest)
+                cleaned, unembedded = clean(data, kind, base=False)
+                if cleaned != data:
+                    candidate_digest = hashlib.sha256(cleaned).hexdigest()
+                    with store.read() as c:
+                        already_referenced = bool(
+                            c.execute("SELECT 1 FROM blobs WHERE digest=? LIMIT 1", (candidate_digest,)).fetchone()
+                        )
+                    cleaned_digest = blobs.put(cleaned, mime)
+                    if not already_referenced:
+                        prepared.staged.add(cleaned_digest)
+                    svg = PreparedSvg(digest=cleaned_digest, size=len(cleaned), unembedded=tuple(unembedded))
+                    final_digest, final_size = cleaned_digest, len(cleaned)
+                else:
+                    svg = PreparedSvg(digest=None, size=len(data), unembedded=tuple(unembedded))
+            if warm_hosted and kind in ("page", "svg"):
+                from .tico_storage import visual_ready
+
+                visual_ready(blobs, final_digest, final_size, mime, frames, kit=page_kit)
+            prepared._entries[(digest, mime, size)] = PreparedBlob(head=head, svg=svg)
+        except Exception as exc:  # noqa: BLE001 - re-raised inside attach() to preserve exact error/replay precedence
+            prepared._entries[(digest, mime, size)] = PreparedBlob(head=head, error=exc)
+    return prepared
+
+
+@contextmanager
+def preparing(
+    store,
+    who,
+    files,
+    blobs,
+    items,
+    *,
+    task_id=None,
+    conversation_id=None,
+    resolve_task=None,
+    resolve_conversation=None,
+    request=None,
+    skip=False,
+):
+    """Stage visual storage I/O before a write transaction and queue GC for any uncommitted SVG blobs on exit."""
+    prepared = prepare(
+        store,
+        who,
+        files,
+        blobs,
+        items,
+        task_id=task_id,
+        conversation_id=conversation_id,
+        resolve_task=resolve_task,
+        resolve_conversation=resolve_conversation,
+        request=request,
+        skip=skip,
+    )
+    try:
+        yield prepared
+    finally:
+        prepared.release_uncommitted(store)
+
+
 # A visual is a file of this conversation; any other file one may open is shared in its thread (thread_api.shared_files).
 NOT_IN_ROOM = (
     "File version not found in this conversation. To share another file you can open, post it in the thread: "
@@ -590,7 +843,7 @@ NOT_IN_ROOM = (
 )
 
 
-def attach(c, who, files, blobs, items, *, task_id=None, conversation_id=None):
+def attach(c, who, files, blobs, items, *, task_id=None, conversation_id=None, prepared=None):
     """The stored attachments for a message, in the order given, and what each page left unembedded.
 
     Each is a version of a file on that task (files.comment_file's rule) or in that conversation. A page is posted
@@ -624,16 +877,34 @@ def attach(c, who, files, blobs, items, *, task_id=None, conversation_id=None):
             version = dict(version)
         digest = version.get("digest")
         mime = (version.get("mime") or "").split(";", 1)[0].strip().lower()
-        kind = kind_of(mime, version.get("size"), _head(blobs, digest) if digest else b"")
-        if not c.execute("SELECT 1 FROM bot_files WHERE id=?", (fid,)).fetchone():
+        size = version.get("size")
+        is_versioned = bool(c.execute("SELECT 1 FROM bot_files WHERE id=?", (fid,)).fetchone())
+        entry = prepared.get(digest, mime, size) if prepared is not None else None
+        if not is_versioned:
             kind = "file"  # a legacy task attachment (task_assets) is not a versioned file: it stays a chip
+        else:
+            if entry is not None:
+                head = entry.head
+            elif digest and _needs_head(mime, size):
+                head = _head(blobs, digest)
+            else:
+                head = b""
+            kind = kind_of(mime, size, head)
         unembedded = []
         if kind == "svg":
-            data = blobs.get(digest)
-            cleaned, unembedded = clean(data, kind, base=False)
-            if cleaned != data:
-                version = _clean_version(c, who, files, blobs, fid, version, cleaned, mime)
-                kind = kind_of(mime, version["size"]) if len(cleaned) <= LIMITS[kind] else "file"
+            if entry is not None and entry.error is not None:
+                raise entry.error
+            if entry is not None and entry.svg is not None:
+                unembedded = list(entry.svg.unembedded)
+                if entry.svg.digest is not None:
+                    version = _record_clean_version(c, who, files, fid, version, entry.svg.digest, entry.svg.size, mime)
+                    kind = kind_of(mime, version["size"]) if entry.svg.size <= LIMITS[kind] else "file"
+            else:
+                data = blobs.get(digest)
+                cleaned, unembedded = clean(data, kind, base=False)
+                if cleaned != data:
+                    version = _clean_version(c, who, files, blobs, fid, version, cleaned, mime)
+                    kind = kind_of(mime, version["size"]) if len(cleaned) <= LIMITS[kind] else "file"
         number = int(version["version"])
         out.append(linked(fid, version, title, kind, unembedded))
         report.append({"ref": f"{fid}@{number}", "kind": kind, "unembedded": unembedded})
@@ -663,16 +934,13 @@ def linked(fid, version, title="", kind=None, unembedded=()):
     }
 
 
-def _clean_version(c, who, files, blobs, fid, version, cleaned, mime):
+def _record_clean_version(c, who, files, fid, version, digest, size, mime):
     from .store import H
     from .blobs import register
 
-    digest = blobs.put(cleaned, mime)
-    item = register(c, who, digest, len(cleaned), version["name"], mime)
+    item = register(c, who, digest, size, version["name"], mime)
     number = c.execute("SELECT current_version FROM bot_files WHERE id=?", (fid,)).fetchone()[0] + 1
-    files.insert_task_version(
-        c, fid, number, item["id"], digest, len(cleaned), version["name"], mime, who.actor, H.now()
-    )
+    files.insert_task_version(c, fid, number, item["id"], digest, size, version["name"], mime, who.actor, H.now())
     c.execute("UPDATE bot_files SET current_version=?,last_activity_at=? WHERE id=?", (number, H.now(), fid))
     files.activity(
         c,
@@ -684,6 +952,11 @@ def _clean_version(c, who, files, blobs, fid, version, cleaned, mime):
         detail={"reason": "visual: references that would load from elsewhere removed"},
     )
     return dict(c.execute("SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone())
+
+
+def _clean_version(c, who, files, blobs, fid, version, cleaned, mime):
+    digest = blobs.put(cleaned, mime)
+    return _record_clean_version(c, who, files, fid, version, digest, len(cleaned), mime)
 
 
 # ---------------------------------------------------------------------------------------------- read

@@ -1756,7 +1756,7 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
     def named_destination(c, who, body, create=True):
         return recipient_gate.named_destination(c, who, body, auth, create=create)
 
-    def send(c, who, body):
+    def send(c, who, body, prepared=None):
         body = routed_message(c, who, body)
         check_refs(c, who, body.refs)
         body = recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
@@ -1824,7 +1824,13 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
         if body.attachments:
             # The visuals go on the message it was sent as: versions of files in this conversation (backend/visuals.py).
             attached, report = visuals.attach(
-                c, who, app.state.files, app.state.blobs, body.attachments, conversation_id=message["conversation_id"]
+                c,
+                who,
+                app.state.files,
+                app.state.blobs,
+                body.attachments,
+                conversation_id=message["conversation_id"],
+                prepared=prepared,
             )
             stored = {**(message.get("refs") or {}), "attachments": attached}
             c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(stored), message["id"]))
@@ -1872,6 +1878,32 @@ def message_services(request: Request) -> MessageServices:
 messages_router = api_routing.router()
 
 
+def _destination_room(c, auth, who, body, named_destination):
+    """Read-only lookup of the conversation `body` will land in (for `visuals.prepare`), or "" when none exists yet."""
+    cid = named_destination(c, who, body, create=False)
+    if cid:
+        return cid
+    from .shared_bots import route as shared_route
+
+    target = auth.target(c, who, body.to)
+    if target.startswith("bot:"):
+        target = shared_route(c, who.actor, target)
+    kind = "notice" if body.kind == "notice" else "chat"
+    if H.is_human(who.actor) and H.is_human(target):
+        return threads._open_dm(c, who.actor, [target]) or ""
+    if home := H.chat_home(c, who.actor, target, kind, create=False):
+        return home
+    want = {who.actor, target}
+    for row in c.execute(
+        "SELECT id, participants FROM conversations WHERE kind=? AND closed_at IS NULL AND task_id IS NULL "
+        "ORDER BY COALESCE(last_message_at, created_at) DESC LIMIT 200",
+        (kind,),
+    ):
+        if set(H._json(row["participants"], []) or []) == want:
+            return row["id"]
+    return ""
+
+
 @messages_router.post(
     "/api/v2/messages",
     **api_v2(
@@ -1887,7 +1919,17 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
     who = request.state.identity
     rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
 
-    return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc))
+    with visuals.preparing(
+        deps.store,
+        who,
+        request.app.state.files,
+        request.app.state.blobs,
+        body.attachments,
+        resolve_conversation=lambda c: _destination_room(c, deps.auth, who, body, s.named_destination),
+        request=request,
+        skip=bool(rc and org_rule_check.holds(rc)),
+    ) as prepared:
+        return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc, prepared=prepared))
 
 
 @messages_router.get("/api/v2/messages/{mid}", **api_v2("Conversations", "getMessage", "One message", Message))
@@ -1928,9 +1970,9 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
     # the same way, and replayed by Send anyway as one.
     rc = s.message_checks(who, sent, retry=s.saved_retry(request, who), place=s.chat_place(who, bot))
 
-    def work(c):
+    def work(c, prepared):
         cleared = topic_change.apply(c, deps.settings, who, bot, topic)
-        message = s.message_write(c, who, sent, rc)
+        message = s.message_write(c, who, sent, rc, prepared=prepared)
         if "id" not in message:
             return message  # held by an org rule: the answer is the hold alone, and nothing was sent
         # What the check tells the sender (a warning) rides beside the message, not in it.
@@ -1941,7 +1983,17 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
         request.app.state.onboarding.start_setup(c, who, bot)
         return {"conversation": H.conversation(c, message["conversation_id"]), "message": message, **extra}
 
-    return deps.mutate(request, body, work)
+    with visuals.preparing(
+        deps.store,
+        who,
+        request.app.state.files,
+        request.app.state.blobs,
+        sent.attachments,
+        resolve_conversation=lambda c: _destination_room(c, deps.auth, who, sent, s.named_destination),
+        request=request,
+        skip=bool(rc and org_rule_check.holds(rc)),
+    ) as prepared:
+        return deps.mutate(request, body, lambda c: work(c, prepared))
 
 
 def topic_check(request, deps, who, bot, body):
@@ -1998,7 +2050,7 @@ def messages(
     def routed_message(c, who, body):
         return body.model_copy(deep=True)
 
-    def message_write(c, who, body, rc=None, files=None):
+    def message_write(c, who, body, rc=None, files=None, prepared=None):
         """One message, as every route that sends one writes it (`/messages`, a conversation's `/messages`) and Send
         anyway replays it: the org rule check's verdict, then the send. A hold names the audience the
         check read, so the audience is read again here, inside the write: a caller who lost access gets 404, and an
@@ -2023,7 +2075,7 @@ def messages(
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
         sent = body.model_copy(update={"text": org_rule_check.warned_text(rule, body.text)}) if rule else body
-        message = send(c, who, sent)
+        message = send(c, who, sent, prepared=prepared)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
@@ -2105,10 +2157,29 @@ def messages(
             ),
         )
 
-    @org_rule_check.replayer("message")
+    def rule_message_replay_prepare(store, bot, replay):
+        held_body = M.MessageCreate.model_validate(replay["body"])
+        return visuals.prepare(
+            store,
+            bot,
+            app.state.files,
+            app.state.blobs,
+            held_body.attachments,
+            resolve_conversation=lambda c: _destination_room(
+                c, auth, bot, routed_message(c, bot, held_body), named_destination
+            ),
+        )
+
+    @org_rule_check.replayer("message", prepare=rule_message_replay_prepare)
     def rule_replay_message(c, bot, hold, replay, prepared, gate=None):
         # `send` checks the destination as the bot and its run (task_privacy.require_destination).
-        return message_write(c, bot, M.MessageCreate.model_validate(replay["body"]), org_rule_check.decided(gate))
+        return message_write(
+            c,
+            bot,
+            M.MessageCreate.model_validate(replay["body"]),
+            org_rule_check.decided(gate),
+            prepared=prepared if isinstance(prepared, visuals.PreparedVisuals) else None,
+        )
 
     def chat_upload_checks(request, who, bot, sent):
         """The checks of a person's chat message with files, outside the write: `message_checks` under its own operation,

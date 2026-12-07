@@ -12,6 +12,7 @@ from clients.commands._registry import tool
 from clients.commands._schemas import _key, _s, _target
 from clients.commands._requester import _as_person
 from clients.commands._shared import text_file
+from clients.renderers import growth_text
 
 
 # ----------------------------------------------------------------------------- strategy
@@ -1077,9 +1078,7 @@ def growth_setup(api, args):
 
 
 def _growth_text(args, result):
-    from clients import remotecli  # tables and indented lines, shared with `tico brand`
-
-    return remotecli.growth_text(args.fn, result)
+    return growth_text(args.fn, result)
 
 
 _RETIRED = Arg("include_retired", "--retired", default=None)

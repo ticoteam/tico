@@ -71,8 +71,19 @@ def wire(
     def rule_comment_replay_audience(c, bot, replay):
         return _comment_audience(auth, rule_comment_audience, c, bot, replay["task"], _held(replay["body"]))
 
-    @org_rule_check.replayer("comment", audience=rule_comment_replay_audience)
-    def rule_replay_comment(c, bot, hold, replay, ingest, gate=None):
+    def rule_comment_replay_prepare(store, bot, replay):
+        held_body = _held(replay["body"])
+        return visuals.prepare(
+            store,
+            bot,
+            app.state.files,
+            app.state.blobs,
+            held_body.attachments,
+            resolve_task=lambda c: auth.resolve_task(c, bot, replay["task"]),
+        )
+
+    @org_rule_check.replayer("comment", prepare=rule_comment_replay_prepare, audience=rule_comment_replay_audience)
+    def rule_replay_comment(c, bot, hold, replay, prepared, gate=None):
         return _comment_write(
             app,
             auth,
@@ -82,6 +93,7 @@ def wire(
             replay["task"],
             _held(replay["body"]),
             org_rule_check.decided(gate),
+            prepared=prepared if isinstance(prepared, visuals.PreparedVisuals) else None,
         )
 
 
@@ -175,7 +187,7 @@ def _addressed_bot(c, who, row, text, replied):
     return next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
 
 
-def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None):
+def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepared=None):
     """One task comment, as `POST /api/v2/tasks/{tid}/comments` writes it and Send anyway replays it."""
     reader = reader or who
     mark = H.jobs_mark(c)
@@ -202,7 +214,9 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None):
     if rule and rule.get("held"):
         return org_rule_check.held_answer(c, who, rule, auth=auth)
     text = org_rule_check.warned_text(rule, body.text)
-    attached, report = visuals.attach(c, who, app.state.files, app.state.blobs, body.attachments, task_id=task_id)
+    attached, report = visuals.attach(
+        c, who, app.state.files, app.state.blobs, body.attachments, task_id=task_id, prepared=prepared
+    )
     # A comment reaches its @mentions and the author it replies to (threads.plan); a plain one reaches nobody.
     # Steer and queue wake the bots among them, so they take the right to direct the task (a bot's is its
     # needs_action); anyone may defer. Defer and goal wake none: a goal's own control does (set_goal below), on
@@ -413,11 +427,23 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, body),
         place=org_rule_check.bot_asks(who, s.task_place(who, tid), lambda c: _asks_person(auth, c, who, tid, body)),
     )
-    result = mutate(
-        request,
-        body,
-        lambda c: _comment_write(request.app, auth, s, c, who, tid, body, rc, request.state.identity),
-    )
+    with visuals.preparing(
+        store,
+        who,
+        request.app.state.files,
+        request.app.state.blobs,
+        body.attachments,
+        resolve_task=lambda c: auth.resolve_task(c, who, tid),
+        request=request,
+        skip=bool(rc and org_rule_check.holds(rc)),
+    ) as prepared:
+        result = mutate(
+            request,
+            body,
+            lambda c: _comment_write(
+                request.app, auth, s, c, who, tid, body, rc, request.state.identity, prepared=prepared
+            ),
+        )
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a chat file shared here is a new task copy: preview it now
     return result
