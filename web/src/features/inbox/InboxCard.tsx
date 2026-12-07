@@ -200,7 +200,7 @@ export function InboxCard({ item, triage, slot }: { item: InboxItem; triage: Tri
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title}>
       <CardHead item={item} />
-      {item.lane !== 'threads' && <h2 className="ibx-title">{title}</h2>}
+      <h2 className="ibx-title">{title}</h2>
       {item.lane === 'tasks' ? <TaskBody item={item} triage={triage} slot={slot} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}
     </article>
   );

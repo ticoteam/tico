@@ -187,13 +187,32 @@
   color: var(--ink);
 }
 .ibx-activity-chat {
-  height: 220px;
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
 }
 .ibx-context {
   font-size: var(--t-sm);
 }
 .ibx-chat {
-  height: min(52vh, 520px);
+  display: flex;
+  flex-direction: column;
+  max-height: min(52vh, 460px);
+}
+.ibx-chat > .side-head,
+.ibx-activity-chat > .side-head {
+  display: none;
+}
+.ibx-chat > .chat-body,
+.ibx-activity-chat > .chat-body {
+  padding: var(--s-1) 0;
+}
+.ibx-chat > .chat-body > :first-child,
+.ibx-activity-chat > .chat-body > :first-child {
+  margin-top: 0;
+}
+.ibx-src-on {
+  color: var(--st-ask);
 }
 .ibx-letter {
   display: flex;

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { mailboxesQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { Icon, type IconName } from '@/kit/Icon';
+import { IconButton } from '@/kit/IconButton';
 import { Popover } from '@/kit/Popover';
 import { Switch } from '@/kit/Switch';
 import { usePref } from '@/prefs';
@@ -47,9 +48,7 @@ export function Sources({ counts, off, onChange }: { counts?: Partial<Record<Sou
       className="ibx-sources"
       label="Inbox sources"
       trigger={
-        <Button variant="quiet" icon="sliders" aria-label={off.size ? `Sources, ${off.size} off` : 'Sources'}>
-          Sources
-        </Button>
+        <IconButton icon="sliders" label={off.size ? `Sources, ${off.size} off` : 'Sources'} quiet className={off.size ? 'ibx-src-on' : undefined} />
       }
     >
       <p className="ibx-sources-t">What feeds your Inbox</p>
