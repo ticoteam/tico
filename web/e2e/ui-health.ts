@@ -81,17 +81,20 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
 
       if (scheme === 'dark') {
         // Resize with a task modal open (1000 -> 1300 px) must not leave active shell panes locked inert after close.
-        await page.goto(`${hub.url}/tasks`);
-        // the seeded company always has tasks waiting: the check never skips
-        const firstTask = page.locator('.tk-item a.card').first();
+        const { pipeline, tasks: [draft] } = hub.facts.board;
+        await page.goto(`${hub.url}/tasks/${encodeURIComponent(pipeline)}?view=list`);
+        const firstTask = page.locator('a.row.task', { hasText: draft!.title });
+        const task = page.locator('.vw:has(.tmd)');
         await expect(firstTask).toBeVisible();
         {
           await page.setViewportSize({ width: 1000, height: 900 });
           await firstTask.click();
-          await expect(page.getByRole('dialog')).toBeVisible();
+          await expect(task).toBeVisible();
           await page.setViewportSize({ width: 1300, height: 900 });
+          await expect(task).toBeVisible();
           await page.keyboard.press('Escape');
-          await expect(page.getByRole('dialog')).toHaveCount(0);
+          await expect(task).toHaveCount(0);
+          await firstTask.click({ trial: true });
           // nothing of the desk (or an open shell pane) stays locked inert once the task is closed
           const lockedActive = await page.evaluate(() =>
             Array.from(document.querySelectorAll('.desk, .desk *, .shell-place:not([data-shut])')).filter((el) => (el as HTMLElement).inert).length,

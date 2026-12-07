@@ -502,9 +502,12 @@ test("the desk counts the Inbox without reading its cards, at most once a second
     return (await r.json()) as { id: string };
   };
   const page = await open(browser, hub, '/tasks');
+  const catchUp = '/api/v2/threads/catch-up';
   const reads: { path: string; at: number }[] = [];
+  const catchUpReads: string[] = [];
   page.on('request', (r) => {
     const path = new URL(r.url()).pathname;
+    if (path.startsWith(catchUp)) catchUpReads.push(path);
     if (path === '/api/v2/inbox' || path.startsWith('/api/v2/inbox/')) reads.push({ path, at: Date.now() });
   });
   await page.reload();
@@ -535,8 +538,25 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   await badge.click();
   const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
   await expect(inbox.getByText('Lunch at one?')).toBeVisible();
-  await page.goto(`${hub.url}/inbox?lane=threads`);
+  const catchUpCount = () => page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `${catchUp}/count`,
+  );
+  await inbox.getByRole('button', { name: 'More', exact: true }).click();
+  const first = catchUpCount();
+  await page.getByRole('menuitem', { name: 'All threads', exact: true }).click();
+  const initial = await first;
+  expect(initial.ok()).toBe(true);
+  expect(await initial.json()).toMatchObject({
+    mentions: expect.arrayContaining([expect.objectContaining({ id: room.id })]),
+    dms: expect.arrayContaining([expect.objectContaining({ id: hub.facts.thread, with: 'human:omar' })]),
+  });
   await expect(page.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
+
+  const updated = catchUpCount();
+  await asOmar(`threads/${room.id}/messages`, { text: 'Here is the revised copy.' });
+  // An unchanged count can answer 304 to the tag from the initial read.
+  expect([200, 304]).toContain((await updated).status());
+  expect(catchUpReads.filter((path) => path !== `${catchUp}/count`), 'no read of Catch up cards').toEqual([]);
   clean(page);
 });
 
@@ -715,7 +735,8 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
 test('startup: parked Tico defers chat reads, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   const dock = page.getByRole('navigation', { name: 'Threads', exact: true });
-  const tico = page.getByRole('complementary', { name: 'Tico', exact: true });
+  const tico = page.getByRole('textbox', { name: 'Message Tico' });
+  const assistant = dock.getByRole('button', { name: 'Assistant', exact: true });
   await expect(page.locator('.pk-head h1')).toBeVisible();
 
   const reads: URL[] = [];
@@ -730,9 +751,9 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   const at = (path: string) => reads.filter((u) => u.pathname === path);
   await page.reload();
   await expect(page.locator('.pk-head h1')).toBeVisible();
-  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+  await expect(assistant).toBeVisible();
   await expect(tico).toBeHidden();
-  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Assistant row marked parked
+  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Assistant marked parked
   await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
   await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
@@ -778,7 +799,7 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   });
   await page.goto(settings);
   expect(await (await count).json()).toMatchObject({ count: 0 });
-  await expect(dock.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
+  await expect(assistant).toBeVisible();
   await expect.poll(() => settingsReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
   expect(settingsReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String)).toEqual([]);
   clean(page);
