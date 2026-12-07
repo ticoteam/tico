@@ -1233,6 +1233,12 @@ def task_comments(
                 out.append(m)
         if not limit or len(out) >= limit or len(rows) < chunk:
             break
+    from . import approval_asks
+
+    approvals = approval_asks.views(conn, [m["id"] for m in out], actor)  # the line under a reply to a Human approval
+    for m in out:
+        if m["id"] in approvals:
+            m["approval"] = approvals[m["id"]]
     return out
 
 

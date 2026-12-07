@@ -373,14 +373,18 @@ def related_input(ctx: Context) -> tuple[str | None, bool]:
 
 def task_verdicts(ctx: Context) -> tuple[str | None, bool]:
     # The decision model's checks on tasks and stage skips (backend/task_verdicts.py): owed in one short write, a few
-    # asked a beat with no transaction held, each recorded in its own short write.
+    # asked a beat with no transaction held, each recorded in its own short write. Then the replies to a Human
+    # approval it reads the same way (backend/approval_asks.py).
+    from . import approval_asks
     from . import task_verdicts as TV
 
     at = ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
     given = TV.run(ctx.store, at)
-    if not given:
+    read = approval_asks.run(ctx.store, at)
+    said = [f"gave {given} task verdicts"] * bool(given) + [f"read {read} approval replies"] * bool(read)
+    if not said:
         return None, True
-    return f"Decision model gave {given} task verdicts", False
+    return f"Decision model {' and '.join(said)}", False
 
 
 def monitors(ctx: Context) -> tuple[str | None, bool]:

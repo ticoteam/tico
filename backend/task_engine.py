@@ -21,7 +21,7 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from . import hubdb_core, stage_effects, stage_pick, task_effects
+from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
@@ -921,6 +921,8 @@ def _wake_turn(
     # A snoozed or ended task wakes nobody, and its span needs no waits worked out (wait_spans._settled).
     waits = W.of(conn, row) if row["status"] == "open" and not row.get("snooze") else None
     wait_spans.sync(conn, str(row["id"]), row, waits)
+    if waits:
+        approval_asks.sync(conn, row, waits)  # a Human approval ready on entry is asked in a comment
     refs, instructions = task_wakes.split_instructions(refs)
     if row["stage"]["kind"] != "work":
         task_wakes.keep_instructions(conn, row, instructions)
@@ -975,6 +977,7 @@ def _drop_stale(conn: "sqlite3.Connection", task_id: str) -> int:
         return task_wakes.drop(conn, task_id)
     waits = W.of(conn, row)
     wait_spans.sync(conn, task_id, row, waits)
+    approval_asks.sync(conn, row, waits)  # a Human approval the change made ready is asked in a comment
     return task_wakes.drop(conn, task_id, keep=W.turns(conn, row, waits))
 
 
@@ -2574,6 +2577,8 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
     conn.execute(f"DELETE FROM task_verdicts WHERE task_id IN ({marks})", ids)  # and the decision model's verdicts
     conn.execute(f"DELETE FROM task_verdict_wakes WHERE task_id IN ({marks})", ids)
     conn.execute(f"DELETE FROM stage_skips WHERE task_id IN ({marks})", ids)  # and its skips: a restore starts clean
+    conn.execute(f"DELETE FROM approval_asks WHERE task_id IN ({marks})", ids)  # and its Human approval comments' rows
+    conn.execute(f"DELETE FROM approval_replies WHERE task_id IN ({marks})", ids)
     return conn.execute(f"DELETE FROM visits WHERE task_id IN ({marks}) AND NOT {acted}", ids).rowcount
 
 

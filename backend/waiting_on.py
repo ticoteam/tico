@@ -1636,6 +1636,8 @@ def _lists(
     fixers: dict[str, str | None] = {}
     from . import paid_renders
 
+    from . import approval_asks
+
     cards = paid_renders.cards(conn) if shots else {}
     # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
     # lists alone, where every candidate is read; a pass that reads no page would pay for it.
@@ -1666,6 +1668,13 @@ def _lists(
             work = [wait for wait in mine if not wait.ask and wait.share]
             for wait in [wait for wait in mine if wait.ask] + work[:1]:
                 asked = asks.get(str(wait.requirement_id))
+                if (
+                    wait.ask
+                    and asked
+                    and approval_asks.gate(asked)
+                    and not approval_asks.carded(conn, row, standings, asked)
+                ):
+                    continue  # a stage's Human approval is asked in a comment on the task (approval_asks)
                 until = snoozed_until(conn, snoozes, person, row, wait, asked) if snoozes else None
                 if (snoozed == "hide" and until) or (snoozed == "only" and not until):
                     continue

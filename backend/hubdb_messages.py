@@ -520,6 +520,9 @@ def _write_message(
             # Writing in an archived Assistant thread of their own brings it back to their open threads.
             conn.execute("UPDATE conversations SET archived_at=NULL, updated_at=? WHERE id=?", (H.now(), room["id"]))
         person_asks.replied(conn, row, room, actor)  # their reply to a question put to them resumes its task
+        from . import approval_asks
+
+        approval_asks.heard(conn, row, room, actor)  # a reply to a Human approval: the decision model reads it
         if room.get("task_id"):
             from . import setup_drafts
 

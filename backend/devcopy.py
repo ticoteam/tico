@@ -628,6 +628,10 @@ KEEP = frozenset(
         "task_verdicts",
         "task_verdict_wakes",
         "stage_skips",
+        # A stage's Human approval asked in a comment, and the replies the decision model read
+        # (backend/approval_asks.py): kept with their tasks.
+        "approval_asks",
+        "approval_replies",
         # Each sweep Monitor's state on a task, and the messages a wake Monitor still holds (backend/monitor_core.py):
         # kept with their tasks and messages.
         "monitor_checks",

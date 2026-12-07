@@ -387,6 +387,15 @@ export async function undoRuleBreak(id: string): Promise<RuleBreak> {
   return r.break;
 }
 
+/** Take back what your reply to a Human approval counted as (POST /api/v2/approvals/{message_id}/undo): the OK waits
+    on you again. Every open chat shows "Taken back" from the server's message update (live/patch.ts), as it shows the
+    verdict. A task that already left that stage rejects with the server's words, and nothing moves back. */
+export async function undoApproval(messageId: string): Promise<void> {
+  const r = await operation('POST /api/v2/approvals/{message_id}/undo', { path: { message_id: messageId }, body: {} }, { idempotencyKey: newId() });
+  void queryClient.invalidateQueries({ queryKey: ['flow'] });
+  if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
+}
+
 const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMessage[]): Timeline | undefined => {
   if (!d?.pages.length) return d;
   const first = d.pages[0] as TimelinePage;
