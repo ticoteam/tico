@@ -373,6 +373,11 @@ class Client:
         return self.request("GET", "/api/v2/files/" + file_id, binary=True)
 
 
+def tool_mark(client, name, door="local"):
+    """Context manager marking the first request of a tool call when `client` is a real `Client`."""
+    return client.tool_call(name, door) if isinstance(client, Client) else contextlib.nullcontext()
+
+
 class MultipartBody:
     """A replayable iterable; each retry opens the same files and uses bounded reads."""
 

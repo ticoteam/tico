@@ -5,7 +5,7 @@ Moved from clients/hubtools.py; clients/commands/__init__.py says how the table 
 import contextlib
 import json
 import re
-from clients.tico import APIError
+from clients.tico import APIError, tool_mark
 
 from clients.commands._registry import INSTRUCTIONS, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version
 from clients.commands._requester import kind_of
@@ -267,11 +267,7 @@ class Protocol:
         if error := argument_error(args, entry["inputSchema"]):
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
-        mark = (
-            self.api.tool_call(name, "local")
-            if self.local and hasattr(self.api, "tool_call")
-            else contextlib.nullcontext()
-        )
+        mark = tool_mark(self.api, name, "local") if self.local else contextlib.nullcontext()
         try:
             with mark:
                 result = entry["fn"](self.api, args)

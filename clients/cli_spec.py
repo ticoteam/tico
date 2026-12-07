@@ -45,7 +45,6 @@ runner's command lists from the parser: a spec'd leaf is read-only when none of 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -178,10 +177,10 @@ class Command:
     def call(self, client, args):
         """Run the tool (or `run`) with the parsed line's arguments; the answer is its answer."""
         from clients import hubtools
+        from clients.tico import tool_mark
 
         tool, fields = self.prepare(args)
-        mark = client.tool_call(tool, "cli") if hasattr(client, "tool_call") else contextlib.nullcontext()
-        with mark:
+        with tool_mark(client, tool, "cli"):
             if self.run:
                 # A local flag reaches `run` as a keyword: it shapes what runs on this computer, never what is sent.
                 return self.run(client, fields, **{a.name: getattr(args, a.name, None) for a in self.args if a.local})
