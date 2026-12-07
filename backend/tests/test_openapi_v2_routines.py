@@ -10,14 +10,14 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import as_member, headers
 from backend.tests.helpers.automation_runs import EVENT, make
 from backend.tests.helpers.inbound import no_live_inbound, page, seed  # noqa: F401  (autouse: no live HQ)
-from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.openapi_v2 import conforms, served
 from backend.tests.helpers.org_rules import org
 from backend.tests.helpers.triggers import hook
 
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who="ana-test", **kw):

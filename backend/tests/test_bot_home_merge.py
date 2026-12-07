@@ -1,9 +1,9 @@
-"""Everyone's old personal chat with a bot moves into that bot's Home (backend/bot_home_merge.py): two people's rooms
-and the bot's empty Home become one Home with both histories in seq order, read by anyone who reads the bot; a bot whose
-Home is its migrated shared room keeps that history's old readers; the Assistant's rooms stay; a second run changes
-nothing; `threads.home` is the merged Home, `threads._open_dm` no longer finds an old room, and a write that names an
-old room lands in the Home, whichever path writes it: the API, the central writer, a person's new chat, a task's history.
-Fictional people only: ana (owner), ben and cara; the bots come from the api fixture.
+"""What the one-time move of personal chats into each bot's Home left, read (backend/bot_home_merge.py). The move is
+built as rc.1 ran it (backend/tests/helpers/bot_home_merge.py); what is tested is the read side that still runs: two
+people's rooms and the bot's Home read as one Home in seq order, by anyone who reads the bot; a Home that is a migrated
+shared room keeps that history's old readers; `threads.home` is the merged Home, `threads._open_dm` no longer finds an
+old room, and a write that names an old room lands in the Home, whichever path writes it: the API, the central writer, a
+person's new chat, a task's history. Fictional people only: ana (owner), ben and cara; the bots come from the api fixture.
 """
 
 import json
@@ -160,18 +160,6 @@ def personal_rooms_left(c, bot):
     ]
 
 
-def test_a_bot_without_a_home_gets_one_made(api):
-    with store(api).transaction() as c:
-        assert threads.home(c, "bot:finance", create=False) is None
-        cid = room(c, "human:ben", "finance")
-        first = say(c, "human:ben", "bot:finance", "Budget?", cid)["id"]
-    summary = merge(api)
-    assert summary["homes_made"] == 1 and summary["rooms"] == 1, summary
-    with store(api).read() as c:
-        home = threads.home(c, "bot:finance", create=False)
-        assert home and seqs(c, home["id"]) == [first]
-
-
 def test_a_shared_room_home_keeps_its_legacy_readers(api):
     """cpo's Home is its shared room, whose history only its old members read. Personal rooms merged in are read by the
     Home's readers; the legacy history keeps exactly its old readers."""
@@ -197,55 +185,6 @@ def test_a_shared_room_home_keeps_its_legacy_readers(api):
         assert "human:ana" in home_readers
         assert readers(c, mine) == home_readers
         assert threads.home(c, "bot:cpo", create=False)["id"] == shared
-
-
-def test_assistant_rooms_and_other_rows_stay(api):
-    with store(api).transaction() as c:
-        assistant = H.open_conversation(
-            c,
-            "human:ana",
-            ["human:ana", "bot:assistant"],
-            kind="chat",
-            subject="Assistant",
-            scope=rooms.PERSONAL,
-            owner_actor="human:ana",
-            room_key=rooms.ASSISTANT_ROOM,
-        )["id"]
-        dm = H.open_conversation(c, "human:ana", ["human:ana", "bot:ops"], kind="chat", subject="Direct")["id"]
-        closed = room(c, "human:cara", "ops")
-        say(c, "human:cara", "bot:ops", "Old", closed)
-        c.execute("UPDATE conversations SET closed_at=? WHERE id=?", (H.now(), closed))
-    summary = merge(api)
-    assert summary["rooms"] == 0, summary
-    with store(api).read() as c:
-        for cid in (assistant, dm):
-            row = threads.thread_row(c, cid)
-            assert not row["closed_at"], cid
-            assert bot_home_merge.home_for(c, cid) is None
-        assert seqs(c, closed)
-        assert threads.home(c, "bot:assistant", create=False) is None
-
-
-def test_a_second_run_changes_nothing(api, ops_rooms):
-    merge(api)
-    with store(api).read() as c:
-        first = {
-            t: [tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY 1")]
-            for t in ("messages", "home_merges", "thread_followers", "message_deliveries")
-        }
-    again = merge(api)
-    assert again["rooms"] == 0 and again["messages"] == 0 and not again["errors"], again
-    with store(api).transaction() as c:
-        # The start-up step: done once, then a no-op.
-        c.execute("DELETE FROM registry_metadata WHERE key=?", (bot_home_merge.KEY,))
-        assert bot_home_merge.run_once(c)["rooms"] == 0
-        assert bot_home_merge.done(c)
-        assert bot_home_merge.run_once(c) is None
-    with store(api).read() as c:
-        assert first == {
-            t: [tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY 1")]
-            for t in ("messages", "home_merges", "thread_followers", "message_deliveries")
-        }
 
 
 def test_a_write_that_names_an_old_room_lands_in_the_home(api, ops_rooms):
@@ -399,50 +338,6 @@ def test_a_tasks_history_is_read_from_its_room_and_the_homes_it_is_in(api, ops_r
     with store(api).read() as c:
         ids = [m["id"] for m in H.task_comments(c, task_id)]
         assert note in ids and later in ids and ids.index(note) < ids.index(later), ids
-
-
-def test_a_bot_that_waits_on_a_person_keeps_the_install_marker_unset(api, ops_rooms, monkeypatch):
-    """Finding 6: a bot that waits on a person (a Skip: two open Homes with messages, say) is not finished. The install is
-    not marked done while that skip stands, its rooms stay where they are, and the next start moves them. The Home pick
-    is stubbed to wait: two open Homes of one owner cannot exist (threads_one_home)."""
-    real_home = bot_home_merge._home
-
-    def waiting(c, bot, summary):
-        raise bot_home_merge.Skip("two open Homes have messages: waits for a person")
-
-    monkeypatch.setattr(bot_home_merge, "_home", waiting)
-    with store(api).transaction() as c:
-        c.execute("DELETE FROM registry_metadata WHERE key=?", (bot_home_merge.KEY,))
-        summary = bot_home_merge.run_once(c)
-        assert summary["pending"] == ["ops"], summary
-        assert summary["rooms"] == 0 and not summary["errors"], summary
-        assert not bot_home_merge.done(c)
-        assert thread_is_open(c, ops_rooms["ana"]) and thread_is_open(c, ops_rooms["ben"])
-    monkeypatch.setattr(bot_home_merge, "_home", real_home)
-    with store(api).transaction() as c:
-        summary = bot_home_merge.run_once(c)
-        assert not summary["pending"] and not summary["errors"] and summary["rooms"] == 2, summary
-        assert bot_home_merge.done(c)
-
-
-def thread_is_open(c, thread_id):
-    return not threads.thread_row(c, thread_id)["closed_at"]
-
-
-def test_each_keyed_table_moves_in_one_statement_per_bot(api):
-    """Finding 7: a bot's rooms move in bulk. Each table keyed by a room is updated once for the bot, not once per room."""
-    with store(api).transaction() as c:
-        threads.home(c, "bot:ops", create=True)
-        for person in PEOPLE:
-            say(c, person, "bot:ops", "Hello", room(c, person, "ops"))
-    with store(api).transaction() as c:
-        recorded = Recorded(c)
-        summary = bot_home_merge.merge(recorded)
-    assert summary["rooms"] == 3 and not summary["errors"], summary
-    for table, _column in bot_home_merge.KEYED:
-        updates = [s for s in recorded.statements if s.startswith(f"UPDATE {table} ")]
-        assert len(updates) <= 1, (table, updates)
-    assert sum(s.startswith("UPDATE feedbacks ") for s in recorded.statements) == 1
 
 
 def test_a_private_runs_message_to_its_requester_with_no_room_named_lands_in_the_home(api, ops_rooms):
@@ -724,35 +619,6 @@ def test_a_new_chat_with_an_owner_with_no_viewer_is_the_home(api, ops_rooms, fay
         assert [row["id"] for row in H.chats_with(c, "human:fay", "bot:ops")] == [home]
     with store(api).read() as c:
         assert not seqs(c, fay_room["room"])
-
-
-def test_the_one_time_move_carries_an_owner_with_no_viewer_old_chat_into_the_home(api, ops_rooms, fay_room):
-    summary = merge(api)
-    assert not summary["errors"] and not summary["skipped"], summary
-    home = ops_rooms["home"]
-    with store(api).read() as c:
-        assert fay_room["message"] in seqs(c, home)
-        assert not seqs(c, fay_room["room"])
-        assert c.execute("SELECT 1 FROM home_merges WHERE conversation_id=?", (fay_room["room"],)).fetchone()
-
-
-def test_an_owner_whose_viewer_is_refused_the_home_keeps_none_and_is_not_moved(api, ops_rooms):
-    with store(api).transaction() as c:
-        cara_room = room(c, "human:cara", "ops")
-        cara_message = say(c, "human:cara", "bot:ops", "Cara before the move", cara_room)["id"]
-        restrict(
-            c,
-            "ops",
-            see={"people": ["ana", "ben", "cara"]},
-            read={"people": ["ana", "ben"]},
-            write={"people": ["ana", "ben"]},
-        )
-    summary = merge(api)
-    assert {"bot": "ops", "room": cara_room, "reason": "its owner may not read the Home"} in summary["skipped"], summary
-    with store(api).transaction() as c:
-        assert bot_home_merge.home_for_chat(c, "human:cara", "ops", create=False) is None
-        assert seqs(c, cara_room) == [cara_message]
-        assert not c.execute("SELECT 1 FROM home_merges WHERE conversation_id=?", (cara_room,)).fetchone()
 
 
 def test_an_actor_that_is_not_a_person_with_no_viewer_keeps_none(api, ops_rooms):

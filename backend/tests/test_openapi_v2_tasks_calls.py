@@ -14,14 +14,14 @@ from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - fixture
 from backend.tests.helpers.inbox_snooze import version_of
 from backend.tests.helpers.media import import_meeting
 from backend.tests.helpers.meeting_items import add, record
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 from backend.tests.helpers.org_rule_check import COLOR, NEEDLE, ruled  # noqa: F401 - fixture
 from backend.tests.helpers.org_rules import rule
 
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who="ana-test", **kw):
@@ -106,7 +106,7 @@ def test_a_sent_meeting_answers_its_transcript_sources_and_follow_up_counts(api,
             (made["id"], "granola", "meeting", "g-7", 0, "h", H.now(), turns, "Ana: Ship it.", "Ship", H.now()),
         )
     shown = call("getMeeting", "get", f"/api/v2/meetings/{made['id']}")
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     schema = document["paths"]["/api/v2/meetings/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
     # The record's own stored fields pass through an open object; these two parts are computed, and declared in full.
     named = undeclared(shown, schema["schema"], document)

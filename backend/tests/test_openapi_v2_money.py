@@ -11,7 +11,7 @@ from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.finance_fixtures import AT, OWNER, _seed, account, act, open_views, spend
 from backend.tests.helpers.finance_tab import _bank
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 
 OCT = {"start": "2026-10-01", "end": "2026-10-31"}
 
@@ -52,7 +52,7 @@ ACCESS_READS = ("$.finance_approver",) + tuple(
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who="ana-test", reads=(), **kw):

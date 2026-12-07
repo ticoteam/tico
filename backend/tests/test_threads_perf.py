@@ -1,5 +1,5 @@
-"""The live stream's shortcuts decide exactly what the long way decides: threads.readable_ids asked about one thread at
-a time (rendering only the terms that thread can take) agrees with C1 in Python, one stored message shared between
+"""The live stream's shortcuts decide exactly what the long way decides (threads.readable_ids asked about one thread at
+a time agrees with C1 in Python on the demo world in test_threads_core.py): one stored message shared between
 streams is still decided per viewer, a `?thread=` follow's subtree (an index range) is the subtree, and a round of streams
 reads for each what that stream's own read would."""
 
@@ -11,45 +11,11 @@ from backend import read_cache, threads
 from backend.store import H, Problem, encode
 from backend.tests.helpers.api import headers  # noqa: F401  (the fixture and its helper)
 from backend.tests.helpers.thread_events import cursor, new_thread, say, who
-from backend.tests.helpers.threads_core import demo_template, made_threads, world  # noqa: F401  (the fixtures)
 
 
 def no_views(rows, c, who, visible_sql="1"):
     """The task views these reads build: none (one function, as the app installs one for every stream)."""
     return []
-
-
-def test_one_thread_at_a_time_the_sse_rendering_agrees_with_c1_for_every_teammate(world):  # noqa: F811
-    store, auth, people = world
-    with store.transaction() as c:
-        made = made_threads(c, auth, people)
-    with store.read_transaction() as c:
-        ids = [
-            r[0]
-            for r in c.execute("SELECT id FROM conversations WHERE COALESCE(room_key,'') NOT LIKE 'live-meeting:%'")
-        ]
-        assert set(made.values()) <= set(ids)
-        checked = set()
-        for actor, identity in people.items():
-            v = threads.viewer(auth, identity)
-            python = {i for i in ids if threads.readable(c, v, i)}
-            if actor.startswith("bot:"):
-                # Every person is checked. Bots alike in group chain and in the threads they read give the one-by-one
-                # rendering the same input, so the first of each class stands for it.
-                names = sorted(v.member_names(c))
-                members = frozenset(
-                    r[0]
-                    for r in c.execute(
-                        "SELECT thread_id FROM thread_members WHERE actor IN ({})".format(",".join("?" * len(names))),
-                        names,
-                    )
-                )
-                kind = (tuple(v.chain(c)), frozenset(python), members, tuple(sorted(v.hidden_read(c) or ())))
-                if kind in checked:
-                    continue
-                checked.add(kind)
-            one_by_one = {i for i in ids if threads.readable_ids(c, threads.viewer(auth, identity), [i])}
-            assert one_by_one == python, (actor, sorted(one_by_one ^ python)[:5])
 
 
 def read_shared(api, person, after, shared, threads_scope=()):

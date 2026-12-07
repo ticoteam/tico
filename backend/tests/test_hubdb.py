@@ -8,9 +8,25 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from backend import hubdb as H
+from backend import (
+    hubdb_audit,
+    hubdb_conversations,
+    hubdb_identity,
+    hubdb_messages,
+    hubdb_reads,
+    hubdb_severity,
+    hubdb_tags,
+    hubdb_task_access,
+    hubdb_task_calls,
+    hubdb_task_rooms,
+    hubdb_tasks,
+)
 from backend import bot_settings as BS
 from backend.tests.helpers.hubdb import ANA, CMO, EMPLOYEES, HubCase, PEOPLE
 
@@ -442,3 +458,350 @@ def test_connect_closes_the_connection_when_the_wal_switch_fails(tmp_path, monke
         H.connect(tmp_path / "hub.sqlite")
     with pytest.raises(sqlite3.ProgrammingError):  # closed: no handle left on the file
         opened[0].execute("SELECT 1")
+
+
+# The domain modules split out of hubdb.py (hubdb_tasks, hubdb_messages...) still reach hubdb's own helpers at call
+# time, so a test that patches `H.now`, `H.new_id` or `H.event` patches them too, and their guards still refuse.
+
+
+@pytest.fixture(scope="module")
+def initialized_hub(tmp_path_factory):
+    # Store.initialize is most of each test's time here: start it once and copy the file per test.
+    from backend.store import Store
+    from backend.tests.helpers.api import api_settings
+
+    folder = tmp_path_factory.mktemp("hub-template")
+    Store(api_settings(folder)).initialize()
+    snapshot = folder / "snapshot.db"
+    with closing(sqlite3.connect(folder / "hub.db")) as source, closing(sqlite3.connect(snapshot)) as target:
+        source.backup(target)
+    return snapshot
+
+
+@pytest.fixture
+def conn(tmp_path, initialized_hub):
+    with closing(sqlite3.connect(initialized_hub)) as source, closing(sqlite3.connect(tmp_path / "hub.db")) as target:
+        source.backup(target)
+    c = H.connect(tmp_path / "hub.db")
+    H.sync_registry(c, EMPLOYEES, PEOPLE)
+    yield c
+    c.close()
+
+
+def test_writers_read_hubdb_now_and_new_id_when_they_run(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-27T06:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: "fixed-id")
+    note = H.note_create(conn, H.human_actor("ana"), "cmo", "Cancellations are flat.")
+    assert (note["id"], note["created_at"]) == ("fixed-id", "2026-11-27T06:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: "fixed-event")
+    H.history_event(conn, "goal", "g1", H.human_actor("ana"), "title", "old", "new")
+    row = conn.execute("SELECT id, created_at FROM history_events WHERE subject_id='g1'").fetchone()
+    assert tuple(row) == ("fixed-event", "2026-11-27T06:00:00.000000Z")
+
+
+def test_a_writer_still_refuses_through_hubdb(conn):
+    with pytest.raises(H.Refused) as got:
+        H.note_create(conn, H.human_actor("ana"), "cmo", "")
+    assert (got.value.rule, got.value.detail) == ("note", "the note is empty")
+
+
+def test_schedule_and_turn_writers_read_hubdb_now_and_new_id(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-28T06:00:00.000000Z")
+    ids = iter(f"fixed-{n}" for n in range(10))
+    monkeypatch.setattr(H, "new_id", lambda: next(ids))
+    [row] = H.schedule_sync(conn, H.TICO_ACTOR, [{"bot": "cmo", "cron": "0 6 * * *", "title": "Daily"}])
+    started = H.turn_start(conn, H.TICO_ACTOR, "cmo", trigger="schedule")
+    done = H.turn_finish(conn, H.TICO_ACTOR, started["id"])
+    assert (row["id"], started["id"]) == ("fixed-0", "fixed-2")
+    assert (started["started_at"], done["finished_at"]) == ("2026-11-28T06:00:00.000000Z",) * 2
+
+
+def test_schedule_reads_and_fired_round_trip(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-28T06:00:00.000000Z")
+    entries = [
+        {"bot": "cmo", "cron": "0 6 * * *", "title": "Daily"},
+        {"bot": "seo", "cron": "0 7 * * 1", "title": "Weekly"},
+    ]
+    cmo, seo = H.schedule_sync(conn, H.TICO_ACTOR, entries)
+    fired = H.schedule_fired(conn, H.TICO_ACTOR, cmo["id"], next_due="2026-11-29T06:00:00.000000Z")
+    assert (fired["last_fired_at"], fired["next_due_at"]) == (
+        "2026-11-28T06:00:00.000000Z",
+        "2026-11-29T06:00:00.000000Z",
+    )
+    assert [r["id"] for r in H.schedules(conn, "cmo")] == [cmo["id"]]
+    assert [r["id"] for r in H.schedules(conn)] == [cmo["id"], seo["id"]]
+    unfired = H.schedule_fired(conn, H.TICO_ACTOR, seo["id"])
+    assert (unfired["last_fired_at"], unfired["next_due_at"]) == ("2026-11-28T06:00:00.000000Z", None)
+
+
+def test_status_writer_still_refuses_through_hubdb(conn):
+    with pytest.raises(H.Refused) as got:
+        H.status_set(conn, H.TICO_ACTOR, "nobody-here", state="idle")
+    assert (got.value.rule, got.value.detail) == ("not-found", "no bot nobody-here")
+
+
+def test_sql_helpers_build_the_same_sql():
+    assert H.unheld_sql("q") == "coalesce(q.held,0)=0"
+    assert H.refs_task_id({"task": ["", "t-1"]}) == "t-1"
+    assert "json_each(m.refs,'$.task')" in H.task_ref_sql("m.refs")
+    assert all(f"'{via}'" in H.typed_by_person_sql() for via in H.OWN_HAND_VIA)
+
+
+def test_run_now_keeps_its_private_task_guard(conn):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    with pytest.raises(H.Refused) as got:
+        H.task_run_now(conn, ana, row["id"])
+    assert (got.value.rule, got.value.private) == ("run-now", True)
+
+
+def test_a_patch_of_hubdb_event_reaches_refuse(conn, monkeypatch):
+    # The domain modules call even their own names through hubdb (`H.event`), so a patch of H.event reaches refuse.
+    seen = []
+    monkeypatch.setattr(H, "event", lambda conn, actor, action, target="", detail=None: seen.append((action, target)))
+    with pytest.raises(H.Refused) as got:
+        H.refuse(conn, H.bot_actor("cmo"), "lint", "the title is empty")
+    assert got.value.rule == "lint"
+    assert ("refused", "lint") in seen
+
+
+def test_a_hook_still_logs_under_hubdbs_logger(conn, monkeypatch, caplog):
+    from backend import webhooks
+
+    def broken(conn):
+        raise RuntimeError("webhooks down")
+
+    monkeypatch.setattr(webhooks, "listening", broken)
+    with caplog.at_level("WARNING", logger=H.__name__):
+        H.hook(conn, "task.updated", "t-1", lambda: {}, H.TICO_ACTOR)
+    assert [(r.name, r.getMessage()) for r in caplog.records if "not queued" in r.getMessage()] == [
+        (H.__name__, "webhook event task.updated was not queued")
+    ]
+
+
+def test_tag_writers_and_reads_round_trip(conn):
+    ana = H.human_actor("ana")
+    made = H.tag_create(conn, ana, "renewals", owner=ana)
+    assert H.tag_by_key(conn, "renewals")["id"] == made["id"]
+    assert H.tag(conn, made["id"])["key"] == "renewals"
+    assert "renewals" in [t["key"] for t in H.tags(conn)]
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, labels=["renewals", "pricing"])
+    [read] = [dict(H.task(conn, row["id"]))]
+    H.hydrate_task_tags(conn, [read])
+    assert [t["key"] for t in read["tags"]] == ["renewals", "pricing"]
+
+
+def test_severity_reads_classify_and_mask(conn):
+    assert H.escape_found("read secrets/api.txt", H.bot_actor("cmo"), conn) == "secrets/"
+    assert "sk-live-0123456789abcdef0123" not in H.escape_preview("key sk-live-0123456789abcdef0123")
+    assert H.quarantine_hold(conn, "cmo") is None
+    assert H.quarantine_reason(conn, "cmo") == ""
+
+
+def test_identity_reads_resolve_and_reach(conn):
+    assert H.resolve_actor(conn, "cmo") == H.bot_actor("cmo")
+    assert H.default_human(conn)
+    assert H._actor_exists(conn, H.bot_actor("cmo")) and not H._actor_exists(conn, H.bot_actor("nobody-here"))
+    assert H.recruiting(conn, H.bot_actor("cmo")) is None
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        hubdb_audit,
+        hubdb_severity,
+        hubdb_identity,
+        hubdb_tags,
+        hubdb_conversations,
+        hubdb_messages,
+        hubdb_reads,
+        hubdb_task_access,
+        hubdb_tasks,
+    ],
+    ids=lambda m: m.__name__,
+)
+def test_every_hubdb_name_a_domain_module_reads_is_on_hubdb(module):
+    # The domain modules reach hubdb's names at call time (`H.isolated`, `H.LINT_CODES`): an import hubdb does not
+    # use itself must stay, or the domain code fails only when it runs.
+    import re
+
+    read = set(re.findall(r"\bH\.(\w+)", Path(module.__file__).read_text()))
+    assert sorted(name for name in read if not hasattr(H, name)) == []
+
+
+def test_conversation_opener_reads_hubdb_now_and_new_id(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T06:00:00.000000Z")
+    monkeypatch.setattr(H, "new_id", lambda: "fixed-room")
+    ana = H.human_actor("ana")
+    room = H.open_conversation(conn, ana, [H.bot_actor("cmo")], subject="Renewals")
+    assert (room["id"], room["created_at"], room["scope"]) == ("fixed-room", "2026-11-29T06:00:00.000000Z", "direct")
+    assert H._opener(conn, "fixed-room") == ana
+
+
+def test_a_conversation_opener_still_refuses_through_hubdb(conn):
+    with pytest.raises(H.Refused) as got:
+        H.open_conversation(conn, H.human_actor("ana"), [H.bot_actor("cmo")], kind="gossip")
+    assert got.value.rule == "kind"
+
+
+def test_say_reads_and_marks_round_trip(conn):
+    ana, cmo = H.human_actor("ana"), H.bot_actor("cmo")
+    said = H.say(conn, ana, cmo, "Are Acme's renewal terms ready?")
+    assert H.message(conn, said["id"])["body"] == "Are Acme's renewal terms ready?"
+    assert [m["id"] for m in H.messages(conn, said["conversation_id"])] == [said["id"]]
+    assert said["conversation_id"] in [c["id"] for c in H.conversations_for(conn, ana)]
+    assert said["id"] in [m["id"] for m in H.undelivered(conn, cmo)]
+    H.mark_delivered(conn, H.TICO_ACTOR, said["id"])
+    assert H.message(conn, said["id"])["delivered_at"]
+    H.mark_read(conn, cmo, said["id"])
+    assert H.message(conn, said["id"])["read_at"]
+
+
+def test_a_notice_keeps_its_default_expiry_and_reads_hubdb_say(conn, monkeypatch):
+    # `notice` takes NOTICE_DAYS as its default at load, so the constant lives beside it; it writes through H.say.
+    assert H.NOTICE_DAYS == hubdb_messages.NOTICE_DAYS == 14
+    said = []
+    real = H.say
+    monkeypatch.setattr(H, "say", lambda *a, **k: said.append(k["kind"]) or real(*a, **k))
+    sent = H.notice(conn, H.TICO_ACTOR, H.human_actor("ana"), "Acme renewal moved to Review.")
+    assert said == ["notice"]
+    assert sent["expires_at"] == H.shift(sent["created_at"], days=14)
+
+
+def test_session_of_sets_and_resets_hubdbs_session():
+    before = H.SESSION.get()
+    with H.session_of("cmo", sender=H.bot_actor("cmo")):
+        assert H.SESSION.get() == ("cmo", H.bot_actor("cmo"))
+    assert H.SESSION.get() == before
+
+
+def test_task_reads_list_and_page(conn):
+    ana = H.human_actor("ana")
+    first = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    second = H.task_create(conn, ana, "Acme pricing page", "", ana)
+    assert H.task(conn, first["id"])["title"] == "Acme renewal terms"
+    listed = [t["id"] for t in H.tasks(conn, owner=ana)]
+    assert sorted(listed) == sorted([first["id"], second["id"]])
+    [page_one] = H.tasks(conn, owner=ana, limit=1)
+    [page_two] = H.tasks(conn, owner=ana, limit=1, after=H.task_sort_key(page_one))
+    assert {page_one["id"], page_two["id"]} == {first["id"], second["id"]}
+    assert H.bot(conn, "cmo")["id"] == "cmo"
+    assert H.human(conn, "ana")["id"] == "ana"
+
+
+def test_task_create_and_update_read_hubdb_now(conn, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T06:00:00.000000Z")
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "Send Acme the renewal terms.", ana)
+    assert row["created_at"] == "2026-11-29T06:00:00.000000Z"
+    assert H.task_request(conn, row["id"])["text"] == "Send Acme the renewal terms."
+    monkeypatch.setattr(H, "now", lambda: "2026-11-29T07:00:00.000000Z")
+    H.task_update(conn, ana, row["id"], due="2026-12-01")
+    read = H.task(conn, row["id"])
+    assert (read["due_at"], read["updated_at"]) == ("2026-12-01", "2026-11-29T07:00:00.000000Z")
+
+
+def test_a_task_update_keeps_its_private_task_guard(conn):
+    # task_update runs under the lazy twin of hubdb's private_task_write: a refused write on a private task says so
+    # (`private`), so its audit keeps no content.
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    with pytest.raises(H.Refused) as got:
+        H.task_update(conn, ana, row["id"], due="2026-12-01", seen_version=99)
+    assert (got.value.rule, got.value.private) == ("task_changed", True)
+    public = H.task_create(conn, ana, "Acme pricing page", "", ana)
+    with pytest.raises(H.Refused) as got:
+        H.task_update(conn, ana, public["id"], due="2026-12-01", seen_version=99)
+    assert (got.value.rule, bool(got.value.private)) == ("task_changed", False)
+
+
+def test_private_task_readers_decide_who_reads(conn):
+    ana, ben = H.human_actor("ana"), H.human_actor("ben")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    assert H.task_private(conn, row)
+    assert H.task_private_readable(conn, ana, row)
+    assert not H.task_private_readable(conn, ben, row)
+    assert H.set_task_readers(conn, ana, row["id"], add=[ben]) == [ben]
+    read = H.task(conn, row["id"])
+    assert H.task_readers(read) == [ben]
+    assert H.task_private_readable(conn, ben, read)
+
+
+def test_task_links_round_trip(conn):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    url = "https://github.com/acme/site/pull/12"
+    assert H.link_kind(url) == "pr"
+    assert H.link_kind("https://acme.example/terms") == "url"
+    link = H.task_link(conn, ana, row["id"], url)
+    assert [(x["id"], x["kind"]) for x in H.task_links(conn, row["id"])] == [(link["id"], "pr")]
+    H.task_unlink(conn, ana, row["id"], link["id"])
+    assert H.task_links(conn, row["id"]) == []
+
+
+def test_task_comments_round_trip_through_hubdb_event(conn, monkeypatch):
+    ana = H.human_actor("ana")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana)
+    seen = []
+    real = H.event
+    monkeypatch.setattr(H, "event", lambda *a, **k: seen.append(a[2]) or real(*a, **k))
+    H.task_comment(conn, ana, row["id"], "The renewal terms are ready.")
+    assert "The renewal terms are ready." in [c["body"] for c in H.task_comments(conn, row["id"])]
+    assert seen
+
+
+def test_task_tree_reads_children(conn):
+    ana = H.human_actor("ana")
+    parent = H.task_create(conn, ana, "Acme renewal", "", ana)
+    child = H.task_create(conn, ana, "Acme renewal terms", "", ana, parent_id=parent["id"])
+    assert [(r["id"], r["parent_id"]) for r in H.descendants(conn, parent["id"])] == [(child["id"], parent["id"])]
+    assert [n["id"] for n in H.task_tree(conn, parent["id"])] == [child["id"]]
+
+
+def test_a_run_principal_equals_its_actor():
+    seat = H.RunPrincipal(H.bot_actor("assistant"))
+    assert seat == H.bot_actor("assistant") and isinstance(seat, H.RunPrincipal)
+    assert H.RunPrincipal is hubdb_task_access.RunPrincipal
+
+
+def test_the_author_edits_and_takes_back_a_comment_on_a_private_task(conn):
+    # _own_comment looks up hubdb's private-read rule by name; if that lookup misses, every private task's comments
+    # refuse their own author ("This task is not available to you").
+    ana, ben = H.human_actor("ana"), H.human_actor("ben")
+    row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
+    said = H.task_comment(conn, ana, row["id"], "The renewal terms are ready.")
+    H.task_comment_edit(conn, ana, row["id"], said["id"], "The renewal terms are ready for Acme.")
+    assert [c["body"] for c in H.task_comments(conn, row["id"])] == ["The renewal terms are ready for Acme."]
+    with pytest.raises(H.Refused) as got:
+        H.task_comment_edit(conn, ben, row["id"], said["id"], "Not mine to change.")
+    assert got.value.detail == "This task is not available to you"
+    H.task_comment_delete(conn, ana, row["id"], said["id"])
+    assert H.task_comments(conn, row["id"]) == []
+
+
+def test_a_patch_of_hubdb_actor_helpers_reaches_task_access(monkeypatch):
+    row = {"requester_id": H.human_actor("ana"), "owner_id": H.human_actor("ana"), "readers": []}
+    assert not H.bot_only(row)
+    monkeypatch.setattr(H, "is_bot", lambda actor: True)
+    monkeypatch.setattr(H, "is_human", lambda actor: False)
+    assert H.bot_only(row)
+
+
+def test_a_patch_of_hubdb_actor_helpers_reaches_task_operations(conn, monkeypatch):
+    assert H.actor_name(conn, H.TICO_ACTOR) == "Tico"
+    monkeypatch.setattr(H, "TICO_ACTOR", "bot:stand-in")
+    monkeypatch.setattr(H, "actor_id", lambda actor: "ana")
+    assert H.actor_name(conn, "bot:stand-in") == "Tico"
+    assert H.actor_name(conn, H.human_actor("someone-else")) == H.human(conn, "ana")["name"]
+
+
+def test_task_calls_and_task_rooms_read_through_hubdb(conn):
+    # The task calls live in backend/task_calls.py; hubdb takes them through hubdb_task_calls, as their own objects.
+    from backend import task_calls
+
+    assert H.task_move is hubdb_task_calls.task_move is task_calls.task_move
+    assert H.TASK_DONE is hubdb_task_calls.TASK_DONE is task_calls.DONE
+    assert (H.task_from_chat, H.give_task_room) == (hubdb_task_rooms.task_from_chat, hubdb_task_rooms.give_task_room)
+    row = H.task_create(conn, "human:ana", "Renewals", "Check the renewals.", "bot:cmo", lint=False)
+    assert not H.task_from_chat(conn, row["id"])  # filed straight to the bot, not from a chat
+    assert H.give_task_room(conn, row) == row  # not in a chat room: nothing to move

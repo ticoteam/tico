@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from backend import events as E
+from backend import events_runner_triggers, events_thread_triggers, events_triggers
 from backend import hubdb as H
 from backend.auth import Identity
 from backend.store import Problem
@@ -910,3 +911,28 @@ def test_a_read_sizes_run_steps_the_same_whether_or_not_another_stream_of_its_ro
     cold = E._within_budget(Steps(), rows)
     warm = E._within_budget(Steps(), rows, {str(n): 10 for n in range(16)})
     assert len(cold) == len(warm) == 16
+
+
+def test_ensure_installs_every_domain_s_triggers_in_their_order():
+    # E.TRIGGERS is events_triggers' list, extended in place by events with the other domains' lists: one list
+    # object, so a patch of E.TRIGGERS reaches ensure.
+    assert E.TRIGGERS is events_triggers.TRIGGERS
+    # The whole list, in order: nothing before, between or after the four domains' own sequences.
+    assert E.TRIGGERS == [
+        *events_triggers.OWN_TRIGGERS,
+        *events_runner_triggers.RUNNER_TRIGGERS,
+        *events_thread_triggers.THREAD_TRIGGERS,
+        *events_triggers.SETUP_TRIGGERS,
+    ]
+    names = [name for name, *_ in E.TRIGGERS]
+    assert len(names) == len(set(names))
+    # Every trigger NEEDS names is one ensure knows, whichever domain defines it.
+    assert sorted(set(E.NEEDS) - set(names)) == []
+
+
+def test_each_trigger_is_five_strings_in_the_shape_ensure_reads():
+    for trigger in E.TRIGGERS:
+        name, event, table, when, body = trigger
+        assert all(isinstance(part, str) for part in (name, event, table, body)), name
+        assert when is None or isinstance(when, str), name
+        assert event in ("INSERT", "UPDATE", "DELETE") or event.startswith("UPDATE OF "), name

@@ -83,6 +83,7 @@ def test_the_threads_contracts_on_the_demo_world(tmp_path, demo_template, subtes
     template and gets its own monkeypatch, as when it was a test of its own."""
     checks = (
         _python_sql_and_sse_renderings_agree_for_every_teammate,
+        _one_thread_at_a_time_the_sse_rendering_agrees_with_c1_for_every_teammate,
         _an_agent_reads_company_threads_only_in_a_turn_and_a_bot_writes_a_home_only_with_write,
         _internal_bots_read_company_and_their_groups_threads_and_external_agents_do_not,
         _a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing,
@@ -313,6 +314,39 @@ def _a_members_thread_reaches_only_its_members_and_a_mention_grants_nothing(worl
         with pytest.raises(Problem) as hidden:
             threads.require(c, threads.viewer(auth, who[outsider]), tid)
         assert hidden.value.status == 404
+
+
+def _one_thread_at_a_time_the_sse_rendering_agrees_with_c1_for_every_teammate(world):
+    store, auth, people = world
+    with store.transaction() as c:
+        made = made_threads(c, auth, people)
+    with store.read_transaction() as c:
+        ids = [
+            r[0]
+            for r in c.execute("SELECT id FROM conversations WHERE COALESCE(room_key,'') NOT LIKE 'live-meeting:%'")
+        ]
+        assert set(made.values()) <= set(ids)
+        checked = set()
+        for actor, identity in people.items():
+            v = threads.viewer(auth, identity)
+            python = {i for i in ids if threads.readable(c, v, i)}
+            if actor.startswith("bot:"):
+                # Every person is checked. Bots alike in group chain and in the threads they read give the one-by-one
+                # rendering the same input, so the first of each class stands for it.
+                names = sorted(v.member_names(c))
+                members = frozenset(
+                    r[0]
+                    for r in c.execute(
+                        "SELECT thread_id FROM thread_members WHERE actor IN ({})".format(",".join("?" * len(names))),
+                        names,
+                    )
+                )
+                kind = (tuple(v.chain(c)), frozenset(python), members, tuple(sorted(v.hidden_read(c) or ())))
+                if kind in checked:
+                    continue
+                checked.add(kind)
+            one_by_one = {i for i in ids if threads.readable_ids(c, threads.viewer(auth, identity), [i])}
+            assert one_by_one == python, (actor, sorted(one_by_one ^ python)[:5])
 
 
 # ----------------------------------------------------------------------------- the write door

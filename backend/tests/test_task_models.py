@@ -7,6 +7,7 @@ import json
 import pytest
 
 from backend import bot_settings as BS
+from backend import models, models_base, models_goals, models_tasks, models_team
 from backend import usage_limits
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -976,3 +977,16 @@ def test_the_task_model_answer_and_the_bots_row_match_their_declared_shapes_and_
     cleared = set_task_model(api, None)
     assert cleared["task_model"] is None and cleared["readiness"] is None
     assert conforms(cleared, schemas["BotTaskModelSaved"], document) is None
+
+
+def test_a_validator_runs_through_models():
+    # One validator per domain, called through the name every caller uses, each the domain module's own.
+    assert (models.TaskUpdate, models.repo_reference) == (models_tasks.TaskUpdate, models_base.repo_reference)
+    assert (models.BotDefinitionCreate, models.GoalCreate) == (models_team.BotDefinitionCreate, models_goals.GoalCreate)
+    with pytest.raises(ValueError, match="no description"):
+        models.TaskUpdate.model_validate({"body": "text"})
+    assert models.repo_reference(" owner/name ") == "owner/name"
+    with pytest.raises(ValueError, match="https"):
+        models.BotDefinitionCreate.model_validate({"display_name": "Sales", "repo": "http://example.com/r"})
+    with pytest.raises(ValueError, match="title"):
+        models.GoalCreate.model_validate({"owner": "me"})
