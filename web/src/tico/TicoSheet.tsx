@@ -38,8 +38,8 @@ let loadedChatModule: TicoChatModule | null = null;
    button that drops their list over the chat (AskStrip). Among the messages, what the server says of each day (feed.ts): a line for each of the
    first three tasks they asked for that finished, the rest in one group, the notices in another, a hold they can lift
    with Fix; housekeeping never shows. Every message reaches Tico, so its box has no @ list. Under a message that
-   links one OK waiting on the person, a card that opens it (OkCard). In the head, a call with Tico (AssistantCall). A
-   page's first-visit intro is one more of Tico's messages (Intro.tsx useIntroLines).
+   links one OK waiting on the person, that OK with its preview and Approve, given by their own press (OkCard). In the
+   head, a call with Tico (AssistantCall). A page's first-visit intro is one more of Tico's messages (Intro.tsx useIntroLines).
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
    life.
