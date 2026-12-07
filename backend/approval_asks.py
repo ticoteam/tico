@@ -218,42 +218,59 @@ def _waiting(conn: "sqlite3.Connection", visit_id: str, requirement_id: str) -> 
     return (R.newest_answers(conn, visit_id).get(requirement_id) or {}).get("answer") not in ("ok", "no")
 
 
+def _live(conn: "sqlite3.Connection", ask: Row, requirement: Row) -> bool:
+    """Whether the ask still stands for its OK: the OK a Human approval still (`gate`: not since given its own question,
+    which makes it a card), not withdrawn, unanswered on the ask's visit, and not since given to someone else than the
+    person asked (R.person_of: the one it waits on now)."""
+    if requirement.get("withdrawn_at") or not gate(requirement):
+        return False
+    if not _waiting(conn, str(ask["visit_id"]), str(ask["requirement_id"])):
+        return False
+    who = R.person_of(conn, requirement, str(ask["visit_id"]))
+    return not who or who == ask["person_id"]
+
+
 def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> None:
     """A person posted on a task's thread: a post by the person a Human approval asked, after the ask, or their reply to
     the ask comment by another person who could answer it, is owed to the decision model while the OK still waits.
-    Only a person's own words count: never the Assistant's, Agent Ops' or a token's in their name."""
+    Only a person's own words count: never the Assistant's, Agent Ops' or a token's in their name. The task is the one
+    the message names (a chat several tasks share names each comment's), and a reply to an ask is about that ask's
+    task: a comment on one task never answers another's approval."""
     H = _h()
-    task_id = room.get("task_id") or _task_of(message)
     body = str(message.get("body") or "").strip()
-    if not task_id or not body or message.get("kind") != "say" or not H.by_own_hand(actor):
+    if not body or message.get("kind") != "say" or not H.by_own_hand(actor):
+        return
+    target = str(message.get("in_reply_to") or "")
+    replied_task = _ask_task(conn, target) if target else None
+    named = _task_of(message)
+    if named and replied_task and named != replied_task:
+        return
+    task_id = named or replied_task or room.get("task_id")
+    if not task_id:
         return
     found = _rows(
         conn,
-        "SELECT a.* FROM approval_asks a JOIN visits v ON v.id = a.visit_id AND v.left_at IS NULL "
+        "SELECT a.*, coalesce((SELECT rowid FROM messages WHERE id=a.message_id) < "
+        "(SELECT rowid FROM messages WHERE id=?), 0) AS before FROM approval_asks a "
+        "JOIN visits v ON v.id = a.visit_id AND v.left_at IS NULL "
         "WHERE a.task_id=? AND a.message_id<>? ORDER BY a.created_at DESC, a.id",
-        (str(task_id), str(message["id"])),
+        (str(message["id"]), str(task_id), str(message["id"])),
     )
     seen: set[str] = set()
     for ask in found:
         if ask["requirement_id"] in seen:
             continue  # only the newest round of each OK
         seen.add(ask["requirement_id"])
+        if not ask["before"]:
+            continue  # asked after the message was written (by a write it set off): it never saw that ask
         requirement = R.get(conn, str(ask["requirement_id"]))
-        if (
-            not requirement
-            or requirement.get("withdrawn_at")
-            or not _waiting(conn, ask["visit_id"], ask["requirement_id"])
-        ):
+        if not requirement or not _live(conn, ask, requirement):
             continue
-        target = message.get("in_reply_to")
-        if target and target != ask["message_id"] and _is_ask(conn, str(task_id), str(target)):
+        if target and target != ask["message_id"] and _is_ask(conn, str(task_id), target):
             continue  # a reply to an earlier ask answers the work as it was then, never the work now
-        # A named approver who still has it alone answers by a reply; once it fell to someone else, anyone who
-        # could answer the OK may (task_calls.task_answer checks them).
-        named = requirement.get("person_id")
-        replied = message.get("in_reply_to") == ask["message_id"] and (
-            not named or named == actor or named != ask["person_id"]
-        )
+        # The person it waits on answers by a post or a reply; once it waits on nobody named (it fell to the task's
+        # person, waiting_on.person_for), anyone who could answer the OK may reply (task_calls.task_answer checks them).
+        replied = target == ask["message_id"] and not R.person_of(conn, requirement, str(ask["visit_id"]))
         if actor != ask["person_id"] and not replied:
             continue
         now = H.now()
@@ -272,15 +289,23 @@ def _is_ask(conn: "sqlite3.Connection", task_id: str, message_id: str) -> bool:
     )
 
 
+def _ask_task(conn: "sqlite3.Connection", message_id: str) -> str | None:
+    """The task of the approval ask this message is, or None when it is no ask."""
+    found = conn.execute("SELECT task_id FROM approval_asks WHERE message_id=?", (message_id,)).fetchone()
+    return str(found[0]) if found else None
+
+
 def _task_of(message: Row) -> str | None:
-    """The task a comment in a shared chat is on (`refs.task`), for a task with no thread of its own."""
+    """The task a message names in its refs (hubdb_message_refs.refs_task_id), or None."""
+    from .hubdb_message_refs import refs_task_id
+
     refs: Any = message.get("refs")
     if isinstance(refs, str):
         try:
             refs = json.loads(refs)
         except ValueError:
             return None
-    found = refs.get("task") if isinstance(refs, dict) and refs.get("comment") else None
+    found = refs_task_id(refs)
     return str(found) if found else None
 
 
@@ -300,7 +325,7 @@ def _stands(conn: "sqlite3.Connection", reply: Row) -> tuple[Row, Row, Row] | No
     if not ask or not task or task["status"] != "open" or (task.get("visit") or {}).get("id") != ask["visit_id"]:
         return None
     requirement = R.get(conn, str(ask["requirement_id"]))
-    if not requirement or requirement.get("withdrawn_at") or not _waiting(conn, ask["visit_id"], ask["requirement_id"]):
+    if not requirement or not _live(conn, ask, requirement):
         return None
     if ask["round"] != _round(conn, requirement, str(ask["visit_id"])):
         return None  # asked again since: a reply to an earlier round never answers the work as it is now
@@ -315,7 +340,8 @@ def _job(task: Row, ask: Row, message: Row, asked_line: str) -> tuple[Row, Row]:
     """(requirement, attachment) for pipeline_judges.judge_many: the question, and what was asked and replied."""
     from . import task_snapshots as TS
 
-    said = str(message.get("body") or "")[:TEXT_MAX]
+    body = str(message.get("body") or "")
+    said = body[:TEXT_MAX]
     text = json.dumps({"asked": asked_line, "reply": said}, ensure_ascii=False, indent=1)
     asked: Row = {
         "id": f"approval:{ask['requirement_id']}",
@@ -329,7 +355,7 @@ def _job(task: Row, ask: Row, message: Row, asked_line: str) -> tuple[Row, Row]:
         "source": f"message:{message['id']}",
         "digest": hashlib.sha256(text.encode()).hexdigest(),
         "text": text,
-        "truncated": False,
+        "truncated": len(body) > TEXT_MAX,  # the judge stays unsure of words it was not all shown
         "task_title": TS.fence("title", task.get("title")),
         "task_spec": "",
         "task_work_version": int(task.get("version") or 0),
@@ -347,10 +373,22 @@ def _asked_line(conn: "sqlite3.Connection", ask: Row) -> str:
 def _settle(
     conn: "sqlite3.Connection", message_id: str, verdict: str, reason: str = "", answer_id: str | None = None
 ) -> None:
-    conn.execute(
+    settled = conn.execute(
         "UPDATE approval_replies SET verdict=?, reason=?, answer_id=?, due_at=NULL, judged_at=? "
         "WHERE message_id=? AND verdict='pending'",
         (verdict, reason, answer_id, _h().now(), message_id),
+    ).rowcount
+    if settled and verdict in JUDGED:
+        _shown(conn, message_id)
+
+
+def _shown(conn: "sqlite3.Connection", message_id: str) -> None:
+    """Tell every open chat the reply's line changed: a `messages` update, which each viewer's stream sends with the
+    line as that viewer reads it (events._messages), so the verdict and Undo show without a reload."""
+    conn.execute(
+        "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
+        "SELECT 'messages','update',id,conversation_id,? FROM messages WHERE id=?",
+        (_h().now(), message_id),
     )
 
 
@@ -484,7 +522,9 @@ def undo(conn: "sqlite3.Connection", actor: str, task_id: str, message_id: str) 
         return E.task(conn, task_id) or {}
     if reply["left_at"]:
         raise Problem("task_changed", MOVED_ON, 409)
-    return task_calls.task_answer_undo(conn, actor, str(reply["answer_id"]))
+    undone = task_calls.task_answer_undo(conn, actor, str(reply["answer_id"]))
+    _shown(conn, message_id)
+    return undone
 
 
 def views(conn: "sqlite3.Connection", message_ids: Sequence[str], actor: object = None) -> dict[str, Row]:

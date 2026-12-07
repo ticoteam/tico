@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { ApprovalLine } from './Message';
-import { timelineKey, undoApproval, type Timeline } from './queries';
 import type { ChatMessage, MessageApproval } from './types';
 
 const reply = (approval?: MessageApproval): ChatMessage => ({
@@ -52,17 +51,5 @@ describe('ApprovalLine', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain(moved));
     expect(calls).toEqual([{ url: expect.stringContaining('/api/v2/approvals/m1/undo'), method: 'POST' }]);
-  });
-
-  it('marks the reply taken back in every chat that shows it', async () => {
-    serve(200, { task: { id: 'task1' } });
-    const counted = reply({ state: 'approved', line: 'Counted as approval', by: 'human:ana', can_undo: true });
-    const page = (messages: ChatMessage[]): Timeline => ({ pages: [{ messages }], pageParams: [null] });
-    queryClient.setQueryData(timelineKey('t1'), page([counted]));
-    queryClient.setQueryData(timelineKey('t2'), page([{ ...counted, id: 'other' }]));
-    await undoApproval('m1');
-    const shown = queryClient.getQueryData<Timeline>(timelineKey('t1'))?.pages[0]?.messages[0]?.approval;
-    expect(shown).toEqual({ state: 'undone', line: 'Taken back', by: 'human:ana', can_undo: false });
-    expect(queryClient.getQueryData<Timeline>(timelineKey('t2'))?.pages[0]?.messages[0]?.approval?.state).toBe('approved');
   });
 });

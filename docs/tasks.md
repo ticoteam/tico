@@ -175,7 +175,8 @@ Only that person's posts after the ask, or a reply to the ask by someone who cou
 comment is. A counted reply shows "Counted as approval" or "Sent back", with Undo for whoever wrote it. Undo opens the
 OK again while the task is still in that stage. Once it has moved on, Undo moves nothing back and says so. A stage OK
 with its own question, an ask added to one task, and an OK bound to what is spent, sent or published stay as they are.
-An OK that was open before this has its comment posted on the next never-stuck pass. Until a comment is posted (no bot
+An OK that was open before this has its comment posted on the next never-stuck pass. That pass skips a stage moved
+by hand, so a ready Human approval left open there stays a Needs you card. Until a comment is posted (no bot
 could write it), the OK stays in Needs you.
 
 ### Questions

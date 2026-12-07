@@ -272,3 +272,67 @@ def test_a_reply_to_an_earlier_round_never_answers_the_work_sent_back_and_done_a
     with store.read() as c:
         assert c.execute("SELECT verdict FROM approval_replies WHERE message_id=?", (earlier,)).fetchone()[0] == "moot"
         assert E.task(c, task_id)["stage_id"] == REVIEW
+
+
+def test_a_comment_on_another_task_sharing_the_chat_never_answers_this_ones_approval(store):
+    task_id = _task(store)
+    with store.transaction() as c:
+        room = E.task(c, task_id)["conversation_id"]
+        other = H.task_create(
+            c, ANA, "Check the Acme rates", "Read them.", CARA, conversation_id=room, pipeline="general", lint=False
+        )
+        assert E.task(c, other["id"])["conversation_id"] == room, "a person's task filed into the same chat"
+    _say(store, BEN, other["id"], "Looks good")
+    assert _owed(store, task_id) == [], "the comment names the other task"
+
+
+def test_a_post_written_before_the_ask_never_answers_it(store):
+    task_id = _task(store, done=False)
+    early = _say(store, BEN, task_id, "Looks good")
+    with store.transaction() as c:
+        _done(c, task_id)  # asked after the post, as a write the post set off may ask it
+        AA.heard(c, H.message(c, early), H.conversation(c, E.task(c, task_id)["conversation_id"]), BEN)
+    assert len(_asks(store, task_id)) == 1
+    assert _owed(store, task_id) == []
+
+
+def test_an_approval_given_its_own_question_since_the_ask_takes_no_reply(store, monkeypatch):
+    task_id = _task(store)
+    owed = _say(store, BEN, task_id, "Looking now")
+    with store.transaction() as c:
+        c.execute("UPDATE requirements SET line=? WHERE stage_id=? AND kind='ok'", ("Is the copy right?", REVIEW))
+    _say(store, BEN, task_id, "Approved")
+    assert _owed(store, task_id) == [(BEN, "pending")], "only the reply from before the change is owed"
+    _judge(store, monkeypatch, APPROVE)
+    assert _ok(store, task_id) is None
+    with store.read() as c:
+        assert c.execute("SELECT verdict FROM approval_replies WHERE message_id=?", (owed,)).fetchone()[0] == "moot"
+
+
+def test_the_verdict_and_undo_reach_an_open_chat_as_a_message_update(api, store, monkeypatch):
+    from backend.tests.helpers.thread_events import cursor, read_as, who
+
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (REVIEW,))  # stays in Review once approved
+    task_id = _task(store)
+    reply = _say(store, BEN, task_id, "Approved")
+
+    def line():
+        sent = [d for _s, topic, d in read_as(api, who(api, "ben-test"), after, ("messages",)) if topic == "messages"]
+        return [d["message"].get("approval") for d in sent if d.get("id") == reply]
+
+    after = cursor(api)
+    _judge(store, monkeypatch, APPROVE)
+    assert [a and (a["state"], a["can_undo"]) for a in line()] == [("approved", True)]
+    after = cursor(api)
+    taken = api.post(f"/api/v2/approvals/{reply}/undo", json={}, headers=headers("ben-test"))
+    assert taken.status_code == 200, taken.text
+    assert [a and (a["state"], a["can_undo"]) for a in line()] == [("undone", False)]
+
+
+def test_a_reply_too_long_to_read_whole_is_not_counted(store, monkeypatch):
+    task_id = _task(store)
+    _say(store, BEN, task_id, "Approved. " + "More notes on the totals. " * (AA.TEXT_MAX // 20))
+    _judge(store, monkeypatch, APPROVE)
+    assert _ok(store, task_id) is None
+    assert _owed(store, task_id) == [(BEN, "unsure")]

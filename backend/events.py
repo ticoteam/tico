@@ -1295,6 +1295,10 @@ def _messages(view, rows, shared=None):
         ],
         shared,
     )
+    from . import approval_asks
+
+    # What a reply to a Human approval counted as, for this viewer (`can_undo`): the line under it, live as on a read.
+    approvals = approval_asks.views(c, [subject for (goal, subject) in last if not goal], view.who.actor)
     for (goal, subject), row in last.items():
         cid = row["conversation_id"]
         conversation = view.conversation(cid) if cid else None
@@ -1332,7 +1336,13 @@ def _messages(view, rows, shared=None):
 
             original_refs = refs
             refs = readable_page_refs(c, view.auth, view.who, refs)
-            if shown != whole or refs != original_refs or (isinstance(refs, dict) and refs.get("attachments")):
+            approval = approvals.get(subject)
+            if (
+                shown != whole
+                or refs != original_refs
+                or (isinstance(refs, dict) and refs.get("attachments"))
+                or approval
+            ):
                 out.append(
                     (
                         row,
@@ -1340,7 +1350,13 @@ def _messages(view, rows, shared=None):
                             "id": subject,
                             "conversation_id": cid,
                             **place,
-                            "message": {**_served(shown), "refs": refs, "thread_id": cid, "root_id": place["root_id"]},
+                            "message": {
+                                **_served(shown),
+                                "refs": refs,
+                                "thread_id": cid,
+                                "root_id": place["root_id"],
+                                **({"approval": approval} if approval else {}),
+                            },
                         },
                     )
                 )
