@@ -391,20 +391,25 @@ export async function undoRuleBreak(id: string): Promise<RuleBreak> {
     on you again. A task that already left that stage rejects with the server's words, and nothing moves back. */
 export async function undoApproval(messageId: string): Promise<void> {
   const r = await operation('POST /api/v2/approvals/{message_id}/undo', { path: { message_id: messageId }, body: {} }, { idempotencyKey: newId() });
-  // only the chats whose read holds this reply: another chat's read, still loading, is left to finish
+  // Every chat that shows the reply has it patched; a read still under way (a first read, an older page) is never
+  // cancelled: it finishes, and what it brings is patched as it lands, so it cannot put the line before Undo back.
   const holds = (d: unknown) => !!(d as Timeline | undefined)?.pages?.some((p) => p.messages?.some((m) => m.id === messageId));
-  const timelines = {
-    predicate: (q: { queryKey: readonly unknown[]; state: { data: unknown } }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && holds(q.state.data),
-  };
-  await queryClient.cancelQueries(timelines);
+  const timeline = (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline';
   const swap = (m: ChatMessage) => (m.id === messageId && m.approval ? { ...m, approval: { ...m.approval, state: 'undone' as const, line: 'Taken back', can_undo: false } } : m);
-  queryClient.setQueriesData<Timeline>(timelines, (d) =>
-    d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
-  );
-  // a chat read still under way (a first read, or an older page) may hold the reply as it was before Undo: read it again
-  void queryClient.invalidateQueries({
-    predicate: (q) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline' && q.state.fetchStatus === 'fetching',
-  });
+  const patch = (d: Timeline | undefined) => (d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d);
+  queryClient.setQueriesData<Timeline>({ predicate: (q) => timeline(q) && holds(q.state.data) }, patch);
+  const cache = queryClient.getQueryCache();
+  const busy = new Set(cache.findAll({ predicate: (q) => timeline(q) && q.state.fetchStatus === 'fetching' }).map((q) => q.queryHash));
+  if (busy.size) {
+    const stop = cache.subscribe((e) => {
+      if (!busy.has(e.query.queryHash)) return;
+      const landed = e.type === 'updated' && (e.action.type === 'success' || e.action.type === 'error');
+      if (!landed && e.type !== 'removed') return;
+      busy.delete(e.query.queryHash);
+      if (landed && holds(e.query.state.data)) queryClient.setQueryData<Timeline>(e.query.queryKey, patch);
+      if (!busy.size) stop();
+    });
+  }
   void queryClient.invalidateQueries({ queryKey: ['flow'] });
   if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
 }
