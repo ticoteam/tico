@@ -1141,7 +1141,8 @@ def _leave_entry(
 
 def _written_via(conn: "sqlite3.Connection", requirement: Row, shows: list[Any]) -> str | None:
     """The agent that wrote what an OK lets go, when it wrote it for the person in their own chat: the shared Assistant,
-    for an email it queued as them (`outbound_email.via` "assistant"). The OK is asked as the person, who sends it (the
+    for an email it queued as them (`outbound_email.via` "assistant"), on the OK the send gate asked for it (its
+    `approval_id`), never another OK that only shows the email. The OK is asked as the person, who sends it (the
     send gate uses an OK only from whoever queued it), so its asker is them; this names the chat its card goes in
     (views_needs.needs_actor). None for anything else, and for a reader who may not see what the OK shows."""
     if requirement["kind"] != "ok":
@@ -1152,8 +1153,9 @@ def _written_via(conn: "sqlite3.Connection", requirement: Row, shows: list[Any])
     from . import hubdb_task_access
 
     found = conn.execute(
-        "SELECT 1 FROM outbound_email WHERE id IN (SELECT value FROM json_each(?)) AND via='assistant' LIMIT 1",
-        (json.dumps(sends),),
+        "SELECT 1 FROM outbound_email WHERE id IN (SELECT value FROM json_each(?)) AND approval_id=? "
+        "AND via='assistant' LIMIT 1",
+        (json.dumps(sends), str(requirement["id"])),
     ).fetchone()
     return str(hubdb_task_access.assistant_actor(conn)) if found else None
 

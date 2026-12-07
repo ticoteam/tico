@@ -502,7 +502,7 @@ def test_an_email_the_assistant_queued_waits_on_the_persons_ok_in_its_chat(inbox
     """A reply the person's Assistant queues for them waits on their own OK, and that OK names the Assistant as the
     agent it goes with (`via`), so the Assistant's chat shows it as the send card. One they queued themselves names
     none, and the OK is still the person's own click on the preview, given and used as before."""
-    from backend import views_needs
+    from backend import task_calls, views_needs
     from backend.auth import Identity
 
     policy(inbox, undo_seconds=0, pacing_seconds=0)
@@ -537,6 +537,10 @@ def test_an_email_the_assistant_queued_waits_on_the_persons_ok_in_its_chat(inbox
     assert card["ask"]["via"] == "bot:assistant" and "via" not in mine["ask"]
     assert views_needs.needs_actor(card, "human:ana") == "bot:assistant"
     assert views_needs.needs_actor(mine, "human:ana") is None
+    with inbox.app.state.store.read() as c:
+        # Only the OK the send gate asked for this send names the Assistant: another OK that shows the same email does not.
+        other = {"id": own["approval_id"], "kind": "ok"}
+        assert task_calls._written_via(c, other, ["email:" + assisted["id"]]) is None
     approved(inbox, assisted)
     assert len(dispatch(inbox) + dispatch(inbox)) == 1  # the first pass lets it go, a later one sends it
     with inbox.app.state.store.read() as c:
