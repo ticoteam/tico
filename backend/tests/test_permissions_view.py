@@ -885,3 +885,33 @@ def test_round2_recorded_meeting_bot_private_reason_and_unregistered_repo(acme):
         synthetic = {"full_name": "acme/stealth-only", "enabled": 1, "bot_repo": 1}
         assert PV._caller_can_see_repo(c, api.app.state.auth, eve_ident, synthetic, "acme") is False
         assert PV._caller_can_see_repo(c, api.app.state.auth, ana_ident, synthetic, "acme") is True
+
+
+def test_a_read_write_grant_on_a_read_key_reads_as_the_proxy_reads_it(acme):
+    """The Permissions page reads a grant's level by the rule the tool's proxy enforces (credentials.grant_level): a
+    Read & write grant on a read-only key is Read, on the subject's page and in Explain."""
+    api, _ = acme
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO credentials(id,name,kind,created_at,updated_at,updated_by,created_by,access_level) "
+            "VALUES('cred-read-key','Read Key','api_key',?,?,'human:ana','human:ana','read')",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at,access_level) "
+            "VALUES(?,'cred-read-key','human:eve','human:ana',?,'read_write')",
+            (H.new_id(), now),
+        )
+    me = api.get("/api/v2/permissions/me", headers=headers("eve-test")).json()
+    assert [(k["level"], k["source"]) for k in me["credentials"] if k["id"] == "cred-read-key"] == [
+        ("read", "Direct grant")
+    ]
+    for action, allowed in (("read", True), ("write", False)):
+        got = api.get(
+            "/api/v2/permissions/explain",
+            params={"actor": "human:eve", "kind": "credential", "id": "cred-read-key", "action": action},
+            headers=headers("ana-test"),
+        )
+        assert got.status_code == 200, got.text
+        assert got.json()["allowed"] is allowed, got.json()

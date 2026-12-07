@@ -129,17 +129,11 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     else:
         gate, what = owner_only, "changes the team's rules"
     gate(who, what)
-    # A retry matches its receipt as the release that saved it hashed the body. Since the rename an old name
-    # (team_rules.OLD_NAMES) was read as the new one, so it hashes under the new name; pre-rename retries hashed the
-    # old names, and pre-Wave-3b retries hashed AccessRules without the newly added None fields (Should-fix 7).
-    legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
+    # A retry matches its receipt as the release that saved it hashed the body: the receipt leaves out the Wave 3b
+    # fields when unset, as releases before Wave 3b hashed it (Should-fix 7); the Wave 3b release itself hashed every
+    # field, those too, so a retry it saved matches that (`retry_body`).
     new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
-    fingerprint = {k: v for k, v in dumped.items() if k not in team_rules.OLD_NAMES}
-    for old, new in team_rules.OLD_NAMES.items():
-        if fingerprint[new] is None:
-            fingerprint[new] = dumped[old]
-    wave3b = dict(fingerprint)
-    fingerprint = {k: v for k, v in fingerprint.items() if k not in new_fields or v is not None}
+    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
 
     class _RulesReceipt:
         def model_dump(self):
@@ -153,31 +147,12 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
             "retired_overrides": team_rules.retired_overrides(c),
         }
 
-    def _rules_retry_body(c, _result):
-        from . import store as store_mod
-
-        candidates = (
-            {legacy.get(k, k): v for k, v in fingerprint.items()},
-            {legacy.get(k, k): v for k, v in wave3b.items()},
-        )
-        key = request.headers.get("idempotency-key") or ""
-        if key:
-            row = c.execute(
-                "SELECT request_hash FROM idempotency WHERE binding IS NULL AND operation='/api/v2/access/rules' AND key=?",
-                (key,),
-            ).fetchone()
-            if row:
-                for cand in candidates:
-                    if row["request_hash"] == store_mod.digest(store_mod.encode(cand)):
-                        return cand
-        return candidates[0]
-
     result = mutate(
         request,
         _RulesReceipt(),
         work,
         check=_again(auth, gate, who, what),
-        retry_body=_rules_retry_body,
+        retry_body=lambda _c, _result: dumped,
     )
     with store.read() as c:
         auth.sync_access(c)  # who is a credential administrator follows the rule

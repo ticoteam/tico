@@ -1013,9 +1013,6 @@ class Store:
             from . import start_places as _start_places
 
             _start_places.restore_waits(c)
-            from . import teammate_access as _teammate_access
-
-            _teammate_access.ensure(c)  # people's and groups' See/Read/Write (docs/permissions.md)
             from . import rules as _rules
 
             _rules.ensure_schema(c)

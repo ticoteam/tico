@@ -51,10 +51,10 @@ RELOCATED_DEFAULTS = {
 }
 
 # Legacy keys consolidated into the 5 canonical permission toggles.
-DELEGATED_DIRECT_LEGACY = ("assistant_direct", "assistant_approvals", "agent_ops_direct", "botops_direct")
+DELEGATED_DIRECT_LEGACY = ("assistant_direct", "assistant_approvals", "agent_ops_direct")
 MEMBERS_BOTS_KEYS_LEGACY = ("members_store_credentials",)
 # Every pre-consolidation name a stored record may still hold: read, never written (`save` refuses them).
-LEGACY_ALIASES = (*DELEGATED_DIRECT_LEGACY, *MEMBERS_BOTS_KEYS_LEGACY, "botops_manages_bots")
+LEGACY_ALIASES = (*DELEGATED_DIRECT_LEGACY, *MEMBERS_BOTS_KEYS_LEGACY)
 
 # Rules removed outright (nothing read them): AccessRules still parses them so an old retry finds its receipt, and
 # `save` refuses them.
@@ -80,9 +80,6 @@ RETIRED_META = {
 # Active boolean rules (5 permission toggles + relocated operational shims).
 DEFAULTS = {**PERMISSION_RULES, **RELOCATED_DEFAULTS}
 
-# The names two rules had before the rename to Agent Ops (#4863): kept for idempotency retry hashing and old cards.
-OLD_NAMES = {"botops_direct": "agent_ops_direct", "botops_manages_bots": "agent_ops_manages_bots"}
-
 # Rules an admin may change too, not only the owner (Settings > General / Rules).
 ADMIN_RULES = ("topic_fresh", "org_rule_checks")
 
@@ -102,9 +99,7 @@ OWN_POWER_RULES = (
     "assistant_direct",
     "assistant_approvals",
     "agent_ops_direct",
-    "botops_direct",
     "agent_ops_manages_bots",
-    "botops_manages_bots",
     "managers_manage_reports",
 )
 
@@ -210,10 +205,6 @@ def migrate_stored_dict(stored):
         out["delegated_bots_direct"] = _resolve_delegated_direct(out)
     for k in DELEGATED_DIRECT_LEGACY:
         out.pop(k, None)
-    if "botops_manages_bots" in out:
-        if "agent_ops_manages_bots" not in out:
-            out["agent_ops_manages_bots"] = bool(out["botops_manages_bots"])
-        out.pop("botops_manages_bots", None)
     if "members_add_bots_and_keys" not in out and "members_store_credentials" in out:
         out["members_add_bots_and_keys"] = bool(out["members_store_credentials"])
     out.pop("members_store_credentials", None)

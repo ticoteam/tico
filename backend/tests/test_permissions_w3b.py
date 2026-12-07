@@ -510,9 +510,7 @@ def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(a
         "assistant_direct",
         "assistant_approvals",
         "agent_ops_direct",
-        "botops_direct",
         "agent_ops_manages_bots",
-        "botops_manages_bots",
         "managers_manage_reports",
         "support_access",
     ):

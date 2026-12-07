@@ -281,7 +281,18 @@ def test_dynamic_route_body_refiners_are_consistent():
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "person"
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"team": "Ops"}) == "run"
 
-    # 6. /me/signature stays person-only and excluded from Agent Ops proposable routes
+    # 6. POST finance/actions: the kinds with a person-only route of their own stay person-only; a dry run and every
+    # other kind are left to Finance's own approval engine.
+    for body, verdict in (
+        ({"kind": "bills_address_set", "payload": {"address": "a@b.com"}}, "person"),
+        ({"kind": "books_disconnect", "payload": {"connection_id": "c1"}}, "person"),
+        ({"kind": "bills_address_set", "dry_run": True}, "run"),
+        ({"kind": "budget_update", "payload": {"budget_id": "b1", "amount": 100}}, "run"),
+        ({}, "run"),
+    ):
+        assert route_policy.assistant_verdict("POST", "/api/v2/finance/actions", body) == verdict, body
+
+    # 7. /me/signature stays person-only and excluded from Agent Ops proposable routes
     assert assistant.allowed("PUT", "/api/v2/me/signature", {"signature": "hi"}) == "person"
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "botops") is False
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "assistant") is False

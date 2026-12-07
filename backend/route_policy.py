@@ -558,6 +558,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", r"finance/bills-address", assistant="person"),
     _p("POST", rf"finance/books/{_S}/disconnect", assistant="person"),
     _p("POST", r"finance/turn-off/(?:acknowledge|freeze-cards)", assistant="person"),
+    # Finance's own approval engine (`finance.act`) gates most kinds; the two with a person-only route of their own
+    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too.
+    _p("POST", r"finance/actions", body_refiner="finance_actions"),
     _p("POST", rf"hosted-servers/{_S}/start", assistant="person"),
     _p("POST", rf"letters/{_S}/send", assistant="person"),
     _p("POST", rf"pages/{_S}/(?:convert|share)", assistant="person"),
@@ -665,8 +668,7 @@ def _delegated_direct_enabled(rules: dict[str, Any] | None) -> bool:
 
 def own_powers(body: Any) -> bool:
     """Whether a `PUT access/rules` body touches a rule controlling delegated bots' own powers."""
-    names = (*team_rules.OWN_POWER_RULES, *team_rules.OLD_NAMES)
-    return isinstance(body, dict) and any(body.get(name) is not None for name in names)
+    return isinstance(body, dict) and any(body.get(name) is not None for name in team_rules.OWN_POWER_RULES)
 
 
 def confirm_rules(body: Any) -> bool:
@@ -735,6 +737,22 @@ def refine_access_humans(body: Any) -> str | None:
     return None
 
 
+# Finance action kinds whose dedicated routes are person-only on an Assistant turn.
+FINANCE_PERSON_KINDS = ("bills_address_set", "books_disconnect")
+
+
+def refine_finance_actions(body: Any) -> str | None:
+    """Body refiner for `POST /api/v2/finance/actions`: a dry run is a read-only preview; a kind whose own route is
+    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; every
+    other kind is left to Finance's own approval engine."""
+    fields = body if isinstance(body, dict) else {}
+    if fields.get("dry_run") is True:
+        return "run"
+    if fields.get("kind") in FINANCE_PERSON_KINDS:
+        return "person"
+    return None
+
+
 BODY_REFINERS = {
     "access_rules": refine_access_rules,
     "messages": refine_messages,
@@ -742,6 +760,7 @@ BODY_REFINERS = {
     "limits": refine_limits,
     "system_suggestions": refine_system_suggestions,
     "access_humans": refine_access_humans,
+    "finance_actions": refine_finance_actions,
 }
 
 
@@ -899,6 +918,9 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
         refined = refine_access_humans(fields)
         if refined:
             return refined
+    # Only "person" short-circuits: a dry run ("run") still takes the secret check below.
+    if any(h.body_refiner == "finance_actions" for h in hits) and refine_finance_actions(fields) == "person":
+        return "person"
     if canon == API + "limits" and m == "PATCH":
         refined = refine_limits("assistant", fields)
         if refined:

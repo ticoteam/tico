@@ -481,7 +481,7 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
                 croot = threads.root_of(c, crow) if crow else None
                 if croot:
                     no_chain_who = _strip_direct_human(v.who)
-                    if threads.denial(c, threads.Viewer(v.auth, no_chain_who), croot) is not None:
+                    if threads.denial(c, Viewer(v.auth, no_chain_who), croot) is not None:
                         return False
             elif call_lmid and H._has_table(c, "live_meetings"):
                 lm = c.execute(
@@ -546,7 +546,7 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
         from .. import threads
 
         no_chain_who = _strip_direct_human(v.who)
-        direct_thread_sql = threads.readable_sql(c, threads.Viewer(v.auth, no_chain_who), alias="cf_r")
+        direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, no_chain_who), alias="cf_r")
         lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
         clauses.append(
             "NOT EXISTS ("
@@ -574,7 +574,7 @@ def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any]
     if not row or not is_direct_human(viewer_or_principal):
         return False
     v = viewer_for(c, auth, viewer_or_principal)
-    if not v.direct_human or not v.in_good_standing:
+    if not v.direct_human or not v.in_good_standing():
         return False
     tid = row.get("id")
     # Should-fix 5: partial task projections may omit owner_id/requester_id/assignee_id/live_meeting_id;
@@ -614,7 +614,7 @@ def task_chain_only(c: Any, auth: Any, who: Any, row: Mapping[str, Any] | None) 
 
 def task_chain_sql(c: Any, v: Viewer, alias: str = "") -> str:
     """SQL boolean over a `tasks` row: readable via No-Privacy-Sanctuary chain/Owner/Admin authority."""
-    if not (v.direct_human and v.in_good_standing):
+    if not (v.direct_human and v.in_good_standing()):
         return "0"
     contained = _task_meeting_contained_sql(c, v, alias=alias)
     if v.chain_all:
@@ -642,7 +642,7 @@ def thread_chain_readable(c: Any, v: Viewer, root: Mapping[str, Any] | None) -> 
     - Guard S11 + Blocker 8: departed-owner (`hidden=1`) threads are Owner/Admin-only — former managers NEVER
       read them via active co-participants/co-members.
     """
-    if not root or not (v.direct_human and v.in_good_standing):
+    if not root or not (v.direct_human and v.in_good_standing()):
         return False
     audience = str(root.get("audience") or "participants")
     if audience not in _PRIVATE_THREAD_AUDIENCES:
@@ -677,7 +677,7 @@ def thread_chain_sql(
     inner: Callable[[str], str] | None = None,
 ) -> str:
     """SQL twin of `thread_chain_readable` over root conversation alias `root_alias`."""
-    if not (v.direct_human and v.in_good_standing):
+    if not (v.direct_human and v.in_good_standing()):
         return "0"
     t = inner or (lambda name: name)
     r = root_alias
