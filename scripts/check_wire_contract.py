@@ -3,7 +3,7 @@ snapshot it at a release, and refuse a change that breaks a runner or server ins
 
     python scripts/check_wire_contract.py                    # the check: current contract against each kept release
     python scripts/check_wire_contract.py --write-requests   # regenerate requests.json from backend/models.py
-    python scripts/check_wire_contract.py --snapshot 0.6.450 # keep the current contract as that release's copy
+    python scripts/check_wire_contract.py --snapshot 0.6.458 # keep the current contract as that release's copy
 
 The window is the server's runner floor (backend/runner_versions.py): the release copies from MIN_RUNNER_RELEASE on and
 at most MAX_RUNNER_LAG patch releases behind the newest copy, on its minor line. For every release copy inside the

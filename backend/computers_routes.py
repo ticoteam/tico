@@ -243,7 +243,6 @@ def restart_runner(request: Request, deps: Injected, rid: str, body: M.Empty):
 
 
 @router.post("/api/v2/computers/{rid}/inbox-only")
-@router.post("/api/v2/runners/{rid}/inbox-only", deprecated=True)  # a kept old spelling (backend/legacy_spellings.py)
 def inbox_only(request: Request, deps: Injected, rid: str, body: M.InboxOnly):
     """Keep this computer for inbox bots, or stop (backend/inbox_isolation.py)."""
     auth = deps.auth

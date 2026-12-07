@@ -72,7 +72,7 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/sql", {"query": "SELECT 1"}, "person"),
         ("PUT", "/api/v2/postal/addresses/a1/grants/bot/assistant", {}, "person"),
         ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "person"),
-        ("POST", "/api/v2/access/people/ben", {"bot_admin": True}, "person"),
+        ("POST", "/api/v2/access/humans/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
         ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
         ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),

@@ -41,7 +41,7 @@ _SAVING = [
         r"/api/v2/goals",
         r"/api/v2/goals/(?!refresh$|read-back$)[^/]+",
         r"/api/v2/goals/[^/]+/why",
-        r"/api/v2/(?:goal-)?proposals/[^/]+/decide",  # a kept old spelling (backend/legacy_spellings.py)
+        r"/api/v2/proposals/[^/]+/decide",
     )
 ]
 
@@ -91,10 +91,7 @@ def saving(method, path):
 def turns_down(method, path):
     """Whether this write is the owner's "no" to a suggestion (goal_routes.py `turned-down`). It is admitted on the owner's
     cited turn whatever the team's autonomous-action setting says: a rejection they asked for in words, nothing else."""
-    return method == "POST" and str(path or "") in (
-        "/api/v2/proposals/turned-down",
-        "/api/v2/goal-proposals/turned-down",
-    )
+    return method == "POST" and str(path or "") == "/api/v2/proposals/turned-down"
 
 
 def strategy_turn(who):

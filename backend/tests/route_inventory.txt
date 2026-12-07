@@ -113,7 +113,6 @@ POST /api/v2/access/humans/{pid}/invite
 POST /api/v2/access/humans/{pid}/password
 POST /api/v2/access/owner
 POST /api/v2/access/owner/email
-POST /api/v2/access/people/{pid}
 POST /api/v2/agents/heartbeat
 POST /api/v2/agents/pairings
 POST /api/v2/agents/pairings/approve
@@ -342,8 +341,6 @@ POST /api/v2/github/repos
 POST /api/v2/github/reviews
 POST /api/v2/github/token
 POST /api/v2/github/webhook
-POST /api/v2/goal-proposals/turned-down
-POST /api/v2/goal-proposals/{pid}/decide
 POST /api/v2/goals
 POST /api/v2/goals/read-back
 POST /api/v2/goals/read-back/{mid}/save
@@ -601,7 +598,6 @@ POST /api/v2/runners/me/session-tasks
 POST /api/v2/runners/me/worktrees/{link_id}/token
 POST /api/v2/runners/performance
 POST /api/v2/runners/watchers
-POST /api/v2/runners/{rid}/inbox-only
 POST /api/v2/screen-actions
 POST /api/v2/screen-actions/{ident}/result
 POST /api/v2/screening/test

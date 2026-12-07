@@ -29,6 +29,24 @@ def test_a_role_change_waits_for_the_owners_tap_and_then_runs(api, agent_ops):
     assert "cara@acme.example" in auth.bot_admins
 
 
+def test_a_card_stored_under_an_old_spelling_runs_as_its_route_now(api, agent_ops):
+    from backend.assistant import saved_spelling
+
+    ana = turn(api, agent_ops, person="ana-test", text="Make Cara an admin")
+    card = act(api, ana, "POST", "access/humans/cara", {"role": "admin"}).json()
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE assistant_actions SET path='/api/v2/access/people/cara' WHERE id=?", (card["action"]["id"],))
+    assert confirm(api, card, "ana-test")["action"]["status"] == "done"
+    assert "cara@acme.example" in api.app.state.auth.bot_admins
+    with api.app.state.store.read() as c:
+        stored = c.execute("SELECT path FROM assistant_actions WHERE id=?", (card["action"]["id"],)).fetchone()[0]
+    assert stored == "/api/v2/access/humans/cara"
+    assert saved_spelling("/api/v2/goal-proposals/p1/decide") == "/api/v2/proposals/p1/decide"
+    assert saved_spelling("/api/v2/goal-proposals/turned-down") == "/api/v2/proposals/turned-down"
+    assert saved_spelling("/api/v2/runners/r1/inbox-only") == "/api/v2/computers/r1/inbox-only"
+    assert saved_spelling("/api/v2/runners/r1/restart") == "/api/v2/runners/r1/restart"
+
+
 def test_agent_ops_direct_off_turns_providers_and_raised_limits_into_cards(api, agent_ops):
     before = get(api, "providers")
     ana = turn(api, agent_ops, person="ana-test", text="Turn on OpenAI")

@@ -391,7 +391,7 @@ SUMMARY_FIELDS = {
 }
 
 
-def heavy_heartbeat(api, r, bots, n, release="0.6.452", update=None, huge=""):
+def heavy_heartbeat(api, r, bots, n, release="0.6.459", update=None, huge=""):
     """What a busy computer reports: runtime catalogs, every bot's readiness with instruction warnings, a long error
     history and its repositories (synthetic, at the sizes the models allow)."""
     models = ["model-" + str(m) for m in range(30)]
@@ -488,10 +488,10 @@ def eleven_computers(api):
             r,
             mine,
             n,
-            release="0.6.451" if n == 1 else "0.6.452",
+            release="0.6.458" if n == 1 else "0.6.459",
             update={"state": "failed", "error": "download refused"}
             if n == 2
-            else {"state": "updating", "target": "0.6.452"}
+            else {"state": "updating", "target": "0.6.459"}
             if n == 3
             else None,
             huge="bot-13",
@@ -501,7 +501,7 @@ def eleven_computers(api):
 
 
 def test_the_computer_list_is_a_short_summary_and_one_computer_reads_in_capped_pages(api, monkeypatch):
-    monkeypatch.setenv("TICO_VERSION", "0.6.452")
+    monkeypatch.setenv("TICO_VERSION", "0.6.459")
     computers = eleven_computers(api)
     add_bots(api, [f"helper-with-a-long-name-{k:03d}" for k in range(300)], computers[5]["runner_id"])
     assert len(json.dumps(get(api, "computers"))) > 200_000  # the Computers page keeps everything

@@ -670,7 +670,8 @@ def test_a_retired_field_excuses_only_itself_and_only_while_a_kept_copy_names_it
         without = json.loads(json.dumps(CONTRACT))
         del without["wire"]["retired"][key]
         assert W.breaks(without, copy), key
-    named = {**RETIRED, "heartbeat.answer": {"fields": [*RETIRED["heartbeat.answer"]["fields"], "never_sent"]}}
+    entry = RETIRED.get("heartbeat.answer", {})
+    named = {**RETIRED, "heartbeat.answer": {**entry, "fields": [*entry.get("fields", []), "never_sent"]}}
     assert W.stale(named, W.retire(copy, named)[1]) == {("heartbeat.answer", "never_sent")}
 
 

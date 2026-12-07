@@ -40,7 +40,7 @@ DETAIL_PERSON_ONLY = ": its value never goes to a bot, so Agent Ops does not do 
 # Team rules governing delegated bots' own powers or inbound support access: never changed by an Assistant turn.
 ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access")
 
-# Fields on POST /api/v2/access/(humans|people)/{pid} that only the owner signed in may change on an Assistant turn.
+# Fields on POST /api/v2/access/humans/{pid} that only the owner signed in may change on an Assistant turn.
 ROLE_FIELDS = ("role", "bot_admin")
 
 
@@ -143,7 +143,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"access/humans", agent_ops="do", proposable=("assistant", "botops")),
     _p(
         "POST",
-        rf"access/(?:people|humans)/{_S}",
+        rf"access/humans/{_S}",
         body_refiner="access_humans",
         agent_ops="do",
         proposable=("assistant", "botops"),
@@ -342,7 +342,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"runners/enroll", assistant="person"),
     _p(None, r"runners/adopt", assistant="person"),
     _p("POST", r"agents/pairings/(?:approve|decline)", support_cap="none", agent_ops="do", assistant="person"),
-    _p("POST", rf"(?:runners|computers)/{_S}/inbox-only", agent_ops="do"),
+    _p("POST", rf"computers/{_S}/inbox-only", agent_ops="do"),
     _p("POST", rf"computers/{_S}/restart", support_cap="app", agent_ops="do", proposable=("botops",)),
     _p("POST", rf"computers/{_S}/(?:screen|label|turns-at-once)", agent_ops="do"),
     _p("POST", rf"computers/{_S}/logins", support_read_refused=True, agent_ops="do", assistant="person"),
@@ -441,7 +441,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"kpis/{_S}", agent_ops="do", carried=True),
     _p("POST", rf"kpis/{_S}/readings", agent_ops="do", carried=True),
     _p("POST", r"proposals", agent_ops="do"),
-    _p("POST", rf"(?:goal-proposals|proposals)/{_S}/decide", agent_ops="confirm", proposable=("botops",)),
+    _p("POST", rf"proposals/{_S}/decide", agent_ops="confirm", proposable=("botops",)),
     _p("POST", r"seats/batch", proposable=("assistant", "botops")),
     _p("POST", r"market/spend/research", assistant="card"),
     _p(
@@ -628,14 +628,6 @@ def normalize_path(path: Any) -> str | None:
     return strict_path(raw)
 
 
-def canonical_path(path: Any) -> str | None:
-    """Canonical path spelling (resolves deprecated legacy spellings like `runners/{id}/inbox-only`)."""
-    from .legacy_spellings import canonical as _canonical
-
-    norm = normalize_path(path)
-    return (_canonical(norm) or norm) if norm else None
-
-
 def _matches(table: tuple[RoutePolicy, ...], method: str, path: str) -> list[RoutePolicy]:
     return [p for p in table if (p.method is None or p.method == method) and p.compiled.fullmatch(path)]
 
@@ -736,7 +728,7 @@ def refine_limits(surface: str, body: Any) -> str | None:
 
 
 def refine_access_humans(body: Any) -> str | None:
-    """Body refiner for `POST /api/v2/access/(humans|people)/{pid}`: role/admin edits stay person-only for Assistant."""
+    """Body refiner for `POST /api/v2/access/humans/{pid}`: role/admin edits stay person-only for Assistant."""
     fields = body if isinstance(body, dict) else {}
     if any(fields.get(k) is not None for k in ROLE_FIELDS):
         return "person"
@@ -895,7 +887,7 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
     from . import agent_ops_act, assistant as assistant_mod
 
     m = str(method or "").upper()
-    canon = canonical_path(path)
+    canon = normalize_path(path)
     if not canon or m not in ("POST", "PUT", "PATCH", "DELETE"):
         return "person"
     parsed = _parse_json_body(body)

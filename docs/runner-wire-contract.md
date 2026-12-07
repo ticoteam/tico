@@ -52,7 +52,7 @@ and receives an attach ticket. The exit redeems its one-use ticket with its runn
 `model_exit_offline` for a missing link or `model_exit_stale` for a stale binding.
 
 A runner and a server work together, in either direction, when the runner is at or above the server's floor:
-`MIN_RUNNER_RELEASE` (0.6.450) and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its
+`MIN_RUNNER_RELEASE` (0.6.458) and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its
 minor line (below). The server pauses any runner below it, which can still read the update feed to update.
 `scripts/check_wire_contract.py` checks the current contract, both ways, against each kept release copy inside that
 window and fails on any break.
@@ -132,7 +132,7 @@ Older runners ignore the field. Newer runners can use the ordinary history page 
 
 The oldest runner release the server gives work to (`floor` in `backend/runner_versions.py`) is the later of two:
 
-- `MIN_RUNNER_RELEASE` (0.6.450), a fixed floor, its release candidates below it. Raise it in the release that breaks
+- `MIN_RUNNER_RELEASE` (0.6.458), a fixed floor, its release candidates below it. Raise it in the release that breaks
   the contract.
 - The standing window: at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release, on the server's
   minor line. A runner on an older minor or major release than the server's is outside it. The window compares

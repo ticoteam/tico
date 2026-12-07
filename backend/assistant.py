@@ -217,22 +217,13 @@ def _fields(body):
     return body if isinstance(body, dict) else {}
 
 
-def canonical(path):
-    """The canonical spelling of a request path (`legacy_spellings`): a kept old spelling (`/api/v2/runners/{id}/inbox-only`)
-    is checked as the route it answers, so no gate check is skipped by using the old name. None when the path is not one."""
-    from .legacy_spellings import canonical as canonical_of
-
-    p = route_policy.strict_path(path)
-    return (canonical_of(p) or p) if p else None
-
-
 def catalogue_setting(method, path, body=None):
     """Whether this write is one setting from the catalogue, exactly as `tico settings set` makes it (backend/settings_
     catalog.py). Its class decides it in `require_direct_setting`. Two settings at once, or anything the catalogue does
     not list, is not one."""
     from . import settings_catalog
 
-    path = canonical(path)
+    path = route_policy.strict_path(path)
     if isinstance(body, (bytes, str)):
         try:
             body = json.loads(body or b"{}")
@@ -250,7 +241,7 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     as the person's own click, `trial`), with the same full link (`base`, the public URL)."""
     from . import settings_catalog
 
-    p = canonical(path) or ""
+    p = route_policy.strict_path(path) or ""
     fields = _fields(body)
     found = settings_catalog.stored_class(c, method, p, fields, trial)
     if allowed(method, p, fields) == PERSON_VERDICT:
@@ -319,7 +310,7 @@ def automation_sends_outside(store, method, path, body=None):
     `OUTSIDE_ACTIONS`, or a chooser in Reply mode): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
     run of one, and a restore of a version that holds one. Only the person's own tap does those, so a turn's change is a
     card (`confirm_required`)."""
-    p = canonical(path) or ""
+    p = route_policy.strict_path(path) or ""
     fields = _fields(body)
     if p == "/api/v2/automations":
         return method == "POST" and _body_sends(fields)
@@ -354,7 +345,7 @@ def settings_route_unmatched(method, path, body=None):
     those are no setting's write, so they are admitted on the turn like any other, and the route's own checks decide."""
     from . import settings_catalog
 
-    p = canonical(path)
+    p = route_policy.strict_path(path)
     if not p or not settings_catalog.routed(method, p):
         return False
     fields = _json(body) if isinstance(body, (bytes, str)) else body
@@ -907,7 +898,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             ),
         ),
         (
-            r"/api/v2/access/(?:people|humans)/([^/]+)",
+            r"/api/v2/access/humans/([^/]+)",
             lambda g: (
                 "Change " + who("human:" + g[0]) + ": " + ", ".join(f"{spoken(k)} to {v}" for k, v in body.items())
             ),
@@ -962,7 +953,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/system/update", lambda g: "Update this Tico to the newest version"),
         (
-            r"/api/v2/(?:goal-proposals|proposals)/[^/]+/decide",
+            r"/api/v2/proposals/[^/]+/decide",
             lambda g: str(body.get("decision") or "Decide").title() + " a goal proposal",
         ),
         # A plain title only: the card shows the whole message under it, and what is sent is exactly that. "Tico
@@ -1401,6 +1392,24 @@ def runnable(c, method, path, body):
     if to:
         return task + "/move", {"to": to, **why, "version": body["version"]}
     return task + "/owner", {"owner": body["owner"], **why, "version": body["version"]}
+
+
+# Paths a card stored before the old spellings went may hold, and the route each now answers as.
+_SAVED_SPELLINGS = (
+    (re.compile(r"/api/v2/access/people/([^/]+)"), r"/api/v2/access/humans/\1"),
+    (re.compile(r"/api/v2/goal-proposals/(turned-down|[^/]+/decide)"), r"/api/v2/proposals/\1"),
+    (re.compile(r"/api/v2/runners/([^/]+)/inbox-only"), r"/api/v2/computers/\1/inbox-only"),
+)
+
+
+def saved_spelling(path):
+    """A stored card's path as its route is spelled now, so a card proposed under an old spelling is checked and sent
+    as the route that answers it; any other path is returned as it is."""
+    for old, new in _SAVED_SPELLINGS:
+        found = old.fullmatch(path) if isinstance(path, str) else None
+        if found:
+            return found.expand(new)
+    return path
 
 
 def runnable_step(c, step):
@@ -3246,9 +3255,14 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 keep_rows(c, row, drop)
             # A card stored before its task change was made runnable (`runnable`) still runs, read as it is now.
             sent = json.loads(row["body"] or "{}")
-            path = row["path"]
+            path = saved_spelling(row["path"])
             if path == BATCH_PATH and isinstance(sent, dict) and isinstance(sent.get("actions"), list):
-                sent = {"actions": [runnable_step(c, s) if isinstance(s, dict) else s for s in sent["actions"]]}
+                sent = {
+                    "actions": [
+                        runnable_step(c, {**s, "path": saved_spelling(s.get("path"))}) if isinstance(s, dict) else s
+                        for s in sent["actions"]
+                    ]
+                }
             else:
                 path, sent = runnable(c, row["method"], path, sent)
             # Atomic live caller authority + target revision check right before claiming the card.
