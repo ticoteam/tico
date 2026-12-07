@@ -465,8 +465,12 @@ class RemoteRegistry:
                 if prune:
                     browser_exit.prune(c)
                 if model_links_changed:
+                    from .store import hold_writer
+
                     self._model_links_changed(c, links, epoch)
-                    c.after_commit.append(lambda snapshot=(epoch, links): setattr(self, "model_links", snapshot))
+                    c.after_commit.append(
+                        hold_writer(lambda snapshot=(epoch, links): setattr(self, "model_links", snapshot))
+                    )
             if prune:
                 self.pruned = time.monotonic()
             with self.lock:

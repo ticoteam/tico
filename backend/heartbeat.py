@@ -38,7 +38,7 @@ from . import background
 from . import models as M
 from . import scheduler as S
 from . import system_routines as SR
-from .store import H, Problem
+from .store import H, Problem, hold_writer
 from .api_contract import api_v2
 from .deps import Injected
 
@@ -892,19 +892,6 @@ def _write_steps(c: "sqlite3.Connection", taken: dict[str, dict[str, Any]], at: 
         )
 
 
-def _give_back(mem: _Memory, taken: dict[str, dict[str, Any]]) -> None:
-    """A write that failed: what it took goes back into memory, under anything noted since (the caller holds mem.lock)."""
-    for key, p in taken.items():
-        cur = mem.pending.get(key)
-        if cur is None:
-            mem.pending[key] = p
-            continue
-        for f in STEP_COUNTS:
-            cur[f] += p[f]
-        for col, value in p["set"].items():
-            cur["set"].setdefault(col, value)
-
-
 def merged_steps(c: "sqlite3.Connection", store: "Store", at: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Every stored step row with what memory noted since laid over it ({key: row}), as the screen shows them."""
     at = at or datetime.now(timezone.utc)
@@ -981,7 +968,9 @@ def merged_state(c: "sqlite3.Connection", store: "Store", at: datetime | None = 
         state["beats_count"] = int(state.get("beats_count") or 0) + extra_beats
         state["quiet_beats_count"] = int(state.get("quiet_beats_count") or 0) + extra_quiet
         if extra_last is not None:
-            state["last_beat_at"] = S.stamp(extra_last)
+            candidate = S.stamp(extra_last)
+            existing = state.get("last_beat_at") or ""
+            state["last_beat_at"] = max(existing, candidate)
         if extra_quiet and not state.get("quiet_since_at") and extra_since is not None:
             state["quiet_since_at"] = S.stamp(extra_since)
     return state
@@ -1011,7 +1000,9 @@ def _state_write(
     if include_current:
         state["last_beat_at"] = now
     elif extra_last_beat is not None:
-        state["last_beat_at"] = S.stamp(extra_last_beat)
+        candidate = S.stamp(extra_last_beat)
+        existing = state.get("last_beat_at") or ""
+        state["last_beat_at"] = max(existing, candidate)
     if include_current and working:
         state["quiet_beats_count"] += extra_quiet
         state["quiet_since_at"] = None
@@ -1036,9 +1027,16 @@ def _state_write(
         "created_at",
         "updated_at",
     )
+    updates = [
+        "last_beat_at=NULLIF(MAX(COALESCE(heartbeat_states.last_beat_at,''),COALESCE(excluded.last_beat_at,'')),'')"
+        if col == "last_beat_at" and not include_current
+        else f"{col}=excluded.{col}"
+        for col in cols[1:]
+        if col != "created_at"
+    ]
     c.execute(
         f"INSERT INTO heartbeat_states({','.join(cols)}) VALUES({','.join('?' * len(cols))}) "
-        "ON CONFLICT(id) DO UPDATE SET " + ",".join(f"{col}=excluded.{col}" for col in cols[1:] if col != "created_at"),
+        "ON CONFLICT(id) DO UPDATE SET " + ",".join(updates),
         [state.get(col) for col in cols],
     )
 
@@ -1052,7 +1050,9 @@ def _commit(
     beat: bool = False,
 ) -> None:
     """One write transaction when work happened, a step changed, or the keepalive/flush window elapsed.
-    A quiet beat within STATE_KEEPALIVE buffers its counts in `_Memory` and takes no SQLite write lock."""
+    A quiet beat within STATE_KEEPALIVE buffers its counts in `_Memory` and takes no SQLite write lock.
+    Pending counts stay in `_Memory` until commit succeeds (subtracted inside a `hold_writer` `after_commit`
+    callback), so concurrent readers never observe a transient drop and rolled-back writes lose nothing."""
     mem = _memory(store)
     with mem.lock:
         steps_changed = mem.stored is None or any(
@@ -1079,55 +1079,73 @@ def _commit(
     extra_last_beat: datetime | None = None
     extra_quiet_since: datetime | None = None
     wrote_state = False
-    try:
-        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-            with mem.lock:
-                if mem.stored is None:
-                    mem.stored = {k: v for k, v in c.execute("SELECT key, last_result FROM heartbeat_steps")}
-                changed = any(
-                    "last_result" in p["set"] and p["set"]["last_result"] != mem.stored.get(k)
-                    for k, p in mem.pending.items()
-                )
-                if urgent or lines or changed or mem.flushed is None or abs(at - mem.flushed) >= FLUSH_EVERY:
-                    taken, mem.pending = mem.pending, {}
-                if beat or mem.pending_beats:
-                    extra_beats, mem.pending_beats = mem.pending_beats, 0
-                    extra_quiet, mem.pending_quiet = mem.pending_quiet, 0
-                    extra_last_beat, mem.pending_last_beat_at = mem.pending_last_beat_at, None
-                    extra_quiet_since, mem.pending_quiet_since_at = mem.pending_quiet_since_at, None
-            if taken:
-                _write_steps(c, taken, at)
-            if lines:
-                _beat_row(c, at, lines, total_ms)
-            if beat or extra_beats:
-                _state_write(
-                    c,
-                    at,
-                    bool(lines),
-                    include_current=beat,
-                    extra_beats=extra_beats,
-                    extra_quiet=extra_quiet,
-                    extra_quiet_since=extra_quiet_since,
-                    extra_last_beat=extra_last_beat,
-                )
-                wrote_state = True
-    except BaseException:
+    registered = False
+
+    def _apply_flushed() -> None:
         with mem.lock:
-            _give_back(mem, taken)
-            if extra_beats:
-                mem.pending_beats += extra_beats
-                mem.pending_quiet += extra_quiet
-                if mem.pending_last_beat_at is None:
-                    mem.pending_last_beat_at = extra_last_beat
-                if extra_quiet_since is not None:
-                    mem.pending_quiet_since_at = extra_quiet_since
-        raise
-    with mem.lock:
+            if taken:
+                for key, snap in taken.items():
+                    cur = mem.pending.get(key)
+                    if cur is None:
+                        continue
+                    for f in STEP_COUNTS:
+                        cur[f] = max(0, cur[f] - snap[f])
+                    for col, val in snap["set"].items():
+                        if cur["set"].get(col) == val:
+                            del cur["set"][col]
+                    if not cur["set"] and not any(cur[f] for f in STEP_COUNTS):
+                        del mem.pending[key]
+                mem.flushed = at
+                if mem.stored is not None:
+                    mem.stored.update(
+                        {k: p["set"]["last_result"] for k, p in taken.items() if "last_result" in p["set"]}
+                    )
+            if wrote_state:
+                mem.pending_beats = max(0, mem.pending_beats - extra_beats)
+                mem.pending_quiet = max(0, mem.pending_quiet - extra_quiet)
+                if mem.pending_beats == 0:
+                    mem.pending_last_beat_at = None
+                if mem.pending_quiet == 0:
+                    mem.pending_quiet_since_at = None
+                mem.state_flushed = at if beat else (extra_last_beat or at)
+
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        with mem.lock:
+            if mem.stored is None:
+                mem.stored = {k: v for k, v in c.execute("SELECT key, last_result FROM heartbeat_steps")}
+            changed = any(
+                "last_result" in p["set"] and p["set"]["last_result"] != mem.stored.get(k)
+                for k, p in mem.pending.items()
+            )
+            if urgent or lines or changed or mem.flushed is None or abs(at - mem.flushed) >= FLUSH_EVERY:
+                taken = {k: {**p, "set": dict(p["set"])} for k, p in mem.pending.items()}
+            if beat or mem.pending_beats:
+                extra_beats = mem.pending_beats
+                extra_quiet = mem.pending_quiet
+                extra_last_beat = mem.pending_last_beat_at
+                extra_quiet_since = mem.pending_quiet_since_at
         if taken:
-            mem.flushed = at
-            mem.stored.update({k: p["set"]["last_result"] for k, p in taken.items() if "last_result" in p["set"]})
-        if wrote_state:
-            mem.state_flushed = at if beat else (extra_last_beat or at)
+            _write_steps(c, taken, at)
+        if lines:
+            _beat_row(c, at, lines, total_ms)
+        if beat or extra_beats:
+            _state_write(
+                c,
+                at,
+                bool(lines),
+                include_current=beat,
+                extra_beats=extra_beats,
+                extra_quiet=extra_quiet,
+                extra_quiet_since=extra_quiet_since,
+                extra_last_beat=extra_last_beat,
+            )
+            wrote_state = True
+        hooks = getattr(c, "after_commit", None)
+        if hooks is not None:
+            hooks.append(hold_writer(_apply_flushed))
+            registered = True
+    if not registered:
+        _apply_flushed()
 
 
 def record(store: "Store", at: datetime, ran: list[Ran], total_ms: int) -> None:

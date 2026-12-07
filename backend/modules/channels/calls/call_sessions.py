@@ -15,9 +15,11 @@ from backend import providers as _providers
 from backend import shared_bots as _shared_bots
 from backend.auth import Identity
 from backend.store import H as _H
+from backend.store import hold_writer as _hold_writer
 
 # The execution and model catalogs still return untyped rows and configuration records.
 H: Any = _H
+hold_writer: Any = _hold_writer
 harnesses: Any = _harnesses
 live_meetings: Any = _live_meetings
 providers: Any = _providers
@@ -247,7 +249,9 @@ def output(c: Any, attempt: Any, origin: dict[str, Any], events: list[tuple[str,
         if kind == "delta":
             text = payload.get("text")
             if isinstance(text, str) and machine is not None:
-                c.after_commit.append(lambda tid=tid, text=text: machine.voice.delta(call_id, bot, tid, text))
+                c.after_commit.append(
+                    hold_writer(lambda tid=tid, text=text: machine.voice.delta(call_id, bot, tid, text))
+                )
         elif kind == "message" and payload.get("final") is True:
             _log_timing(call_id, tid, payload.get("timing"))
             model = payload.get("model")

@@ -114,6 +114,24 @@ def _is_owner_or_admin(auth: Auth, who: Identity) -> bool:
     )
 
 
+def _can_list_resource_roster(auth: Auth, who: Identity) -> bool:
+    """Whether `who` may view other actors' entries on `/api/v2/permissions/resource`.
+
+    Live browser humans (`is_direct_human`) always qualify; supported local loopback owner sessions
+    (`auth.py` `local_session` / `owner_identity`, which deliberately keep `direct_human=False` under
+    Guard S4/B1) also qualify as undelegated, non-token owners so the Permissions UI keeps working locally.
+    """
+    if is_direct_human(who):
+        return True
+    return (
+        who.role == "owner"
+        and _is_owner_or_admin(auth, who)
+        and not getattr(who, "via_token", False)
+        and not getattr(who, "scope", "")
+        and not getattr(who, "attempt_id", "")
+    )
+
+
 def _credential_admin(c: Any, who: Identity, admins: Any) -> bool:
     """A credential administrator acting in person: never Tico support, a delegated turn, an agent or a view."""
     return not _is_support(who) and not _is_delegated(who) and bool(Creds.administrator(c, who, admins))
@@ -1348,11 +1366,11 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
     candidates = _visible_candidate_actors(c, auth, who)
 
     # Apply resource-specific grant-list visibility rules (Blocker 7 & Blocker 8) and restrict
-    # non-direct-human callers (delegated, bot, MCP/token, Support) to their own row so they
-    # cannot enumerate other actors' access via `/resource`.
+    # non-browser callers (delegated, bot, CLI/API personal token, Support) to their own row so they
+    # cannot enumerate other actors' access via `/resource`, while keeping local loopback owner sessions intact.
     can_list_others = bool(res.get("caller_can_list_others", True))
     granted_by_caller: set[str] = res.get("caller_granted_subjects") or set()
-    if not is_direct_human(who):
+    if not _can_list_resource_roster(auth, who):
         candidates = [(a, k, n) for a, k, n in candidates if a == who.actor]
     elif not can_list_others:
         candidates = [(a, k, n) for a, k, n in candidates if a == who.actor or a in granted_by_caller]

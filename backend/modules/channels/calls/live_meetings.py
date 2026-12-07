@@ -32,21 +32,24 @@ log = logging.getLogger("tico.live_meetings")
 # Tests set it to 0 rather than replacing asyncio.sleep, which is process-wide.
 EVENT_POLL_SECONDS = 15
 STREAM_MAX_SECONDS = 55
+EVENT_PAGE_LIMIT = 200
 
 
 class _MeetingBells:
-    """Per-meeting doorbell rung from `_event`'s `after_commit` hook so SSE streams wake immediately on mutations
-    instead of polling SQLite every second."""
+    """Per-meeting doorbell rung from `_event` / access restriction `after_commit` hooks so SSE streams wake
+    immediately on mutations instead of polling SQLite every second."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._seq = 0
+        # Monotonic floor bumped on eviction so an evicted meeting never resets back to 0 and drops a wakeup.
+        self._evict_floor = 0
         self._generations: dict[str, int] = {}
         self._waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 
     def generation(self, rid: str) -> int:
         with self._lock:
-            return self._generations.get(rid, 0)
+            return self._generations.get(rid, self._evict_floor)
 
     def ring(self, rid: str) -> None:
         with self._lock:
@@ -54,6 +57,7 @@ class _MeetingBells:
             self._generations[rid] = self._seq
             if len(self._generations) > 4096:
                 self._generations = {k: v for k, v in self._generations.items() if k in self._waiters or k == rid}
+                self._evict_floor = self._seq
             waiters = list(self._waiters.get(rid, ()))
         for loop, event in waiters:
             try:
@@ -68,7 +72,7 @@ class _MeetingBells:
             return self.generation(rid) != generation
         entry = (asyncio.get_running_loop(), asyncio.Event())
         with self._lock:
-            if self._generations.get(rid, 0) != generation:
+            if self._generations.get(rid, self._evict_floor) != generation:
                 return True
             self._waiters.setdefault(rid, set()).add(entry)
         try:
@@ -87,6 +91,15 @@ class _MeetingBells:
 
 
 _BELLS = _MeetingBells()
+
+
+def ring_after_commit(c, rid: str) -> None:
+    """Wake open SSE streams for `rid` once `c` commits (or immediately on a bare connection)."""
+    hooks = getattr(c, "after_commit", None)
+    if hooks is not None:
+        hooks.append(lambda rid=rid: _BELLS.ring(rid))
+    else:
+        _BELLS.ring(rid)
 
 
 def bot_name_sql(bot_column):
@@ -209,11 +222,7 @@ def _event(c, rid, kind, payload):
     created = H.now()
     c.execute("UPDATE live_meetings SET next_event_id=?,updated_at=? WHERE id=?", (event_id, created, rid))
     c.execute("INSERT INTO live_meeting_events VALUES(?,?,?,?,?)", (rid, event_id, kind, encode(payload), created))
-    hooks = getattr(c, "after_commit", None)
-    if hooks is not None:
-        hooks.append(lambda rid=rid: _BELLS.ring(rid))
-    else:
-        _BELLS.ring(rid)
+    ring_after_commit(c, rid)
     return event_id
 
 
@@ -2761,7 +2770,7 @@ async def events(request: Request, rid: str, after: int = 0):
             _require_read(c, auth, who, rid)
             rows = c.execute(
                 "SELECT event_id,type,payload FROM live_meeting_events "
-                "WHERE meeting_id=? AND event_id>? ORDER BY event_id LIMIT 200",
+                f"WHERE meeting_id=? AND event_id>? ORDER BY event_id LIMIT {EVENT_PAGE_LIMIT}",
                 (rid, current),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -2784,6 +2793,9 @@ async def events(request: Request, rid: str, after: int = 0):
                 current = row["event_id"]
                 payload = json.loads(row["payload"])
                 yield f"id: {current}\nevent: {row['type']}\ndata: {encode(payload)}\n\n"
+            if len(rows) == EVENT_PAGE_LIMIT:
+                # Full page: immediately fetch the next batch instead of waiting on the doorbell.
+                continue
             yield ": keep-alive\n\n"
             iterations += 1
             if EVENT_POLL_SECONDS <= 0:

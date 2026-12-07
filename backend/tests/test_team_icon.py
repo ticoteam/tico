@@ -119,8 +119,26 @@ def test_icon_storage_io_runs_outside_writer_gate_and_handles_failures(api, monk
     fake_s3.fail_delete = False
     assert api.post("/api/v2/team/icon", content=image("PNG", "yellow"), headers=headers()).status_code == 200
 
-    # If DB mutation fails after upload succeeds, the newly uploaded orphan blob is cleaned up from S3 and disk.
-    before_objects = set(fake_s3.objects)
+    # Idempotency replay returns the cached receipt without calling storage.put (even during a storage outage!).
+    replay_key = "team-icon-replay-key-1"
+    yellow = image("PNG", "yellow")
+    assert api.post("/api/v2/team/icon", content=yellow, headers=headers(key=replay_key)).status_code == 200
+    put_count_before = sum(1 for kind, _ in events if kind == "put")
+    monkeypatch.setattr(storage, "put", lambda *a, **kw: (_ for _ in ()).throw(Problem("blob_storage", "outage", 503)))
+    assert api.post("/api/v2/team/icon", content=yellow, headers=headers(key=replay_key)).status_code == 200
+    assert sum(1 for kind, _ in events if kind == "put") == put_count_before
+    monkeypatch.setattr(storage, "put", checked_put)
+
+    # Concurrent upload touching the retired digest defers deletion to blob_purges instead of deleting live bytes!
+    yellow_digest = api.get("/api/v2/config", headers=headers()).json()["team_icon"]
+    storage.touch(yellow_digest)  # simulates a concurrent files.py upload of the same content-addressed digest
+    yellow_key = storage.s3_key(yellow_digest)
+    assert api.post("/api/v2/team/icon", content=image("PNG", "orange"), headers=headers()).status_code == 200
+    assert yellow_key in fake_s3.objects, "concurrently touched digest must not be deleted eagerly"
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM blob_purges WHERE digest=?", (yellow_digest,)).fetchone() is not None
+
+    # If DB mutation fails after upload succeeds, the newly uploaded blob is queued for GC rather than eagerly deleted.
     before_resp = api.get("/api/v2/team/icon")
     assert before_resp.status_code == 200, before_resp.text
     before_etag = before_resp.headers["etag"]
@@ -131,5 +149,6 @@ def test_icon_storage_io_runs_outside_writer_gate_and_handles_failures(api, monk
     monkeypatch.setattr(store, "mutate", failing_mutate)
     resp = api.post("/api/v2/team/icon", content=image("PNG", "purple"), headers=headers())
     assert resp.status_code == 503
-    assert set(fake_s3.objects) == before_objects
     assert api.get("/api/v2/team/icon").headers["etag"] == before_etag
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM blob_purges").fetchone()[0] >= 2

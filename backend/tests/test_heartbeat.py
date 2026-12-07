@@ -873,9 +873,27 @@ def test_idle_beats_skip_sqlite_writes_inside_keepalive_and_preserve_liveness(ap
     assert state["beats_count"] == 4 and state["quiet_beats_count"] == 4
     assert state["last_beat_at"] == HB.S.stamp(AT + HB.STATE_KEEPALIVE + timedelta(seconds=10))
 
-    # A non-beat working write flushes any buffered quiet beats in the same transaction.
+    # A non-beat working write flushes any buffered quiet beats in the same transaction,
+    # and never overwrites a newer last_beat_at persisted by another process.
     HB.record(store, AT + HB.STATE_KEEPALIVE + timedelta(seconds=20), quiet, 1)
     assert tx_count == 2
+    newer_stamp = HB.S.stamp(AT + HB.STATE_KEEPALIVE + timedelta(seconds=90))
+    with real_tx() as c:
+        c.execute("UPDATE heartbeat_states SET last_beat_at=? WHERE id=1", (newer_stamp,))
+
+    mid_tx_counts = []
+
+    @contextlib.contextmanager
+    def observing_tx(*args, **kwargs):
+        nonlocal tx_count
+        tx_count += 1
+        with real_tx(*args, **kwargs) as c:
+            yield c
+            # Before commit completes, pending counts remain in _Memory so concurrent readers never see a drop.
+            with store.read() as r:
+                mid_tx_counts.append(HB.merged_state(r, store)["beats_count"])
+
+    monkeypatch.setattr(store, "transaction", observing_tx)
     HB._commit(
         store,
         AT + HB.STATE_KEEPALIVE + timedelta(seconds=25),
@@ -885,5 +903,7 @@ def test_idle_beats_skip_sqlite_writes_inside_keepalive_and_preserve_liveness(ap
         beat=False,
     )
     assert tx_count == 3
+    assert mid_tx_counts == [5], "pending counts stay visible in memory until commit succeeds"
     (state,) = rows(api, "SELECT * FROM heartbeat_states")
     assert state["beats_count"] == 5 and state["quiet_beats_count"] == 5
+    assert state["last_beat_at"] == newer_stamp, "buffered late flush must not overwrite newer last_beat_at"

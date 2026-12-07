@@ -1597,3 +1597,115 @@ def test_events_stream_wakes_immediately_on_doorbell_without_1s_polling(live, mo
     # Idle wait times out cleanly when nothing rings.
     gen = lm._BELLS.generation("idle-meeting")
     assert asyncio.run(lm._BELLS.wait("idle-meeting", gen, 0.01)) is False
+
+    # Evicting >4096 other meetings bumps _evict_floor so a pre-eviction generation never collides with 0.
+    bells = lm._MeetingBells()
+    before_gen = bells.generation("target-meeting")
+    bells.ring("target-meeting")
+    for idx in range(4100):
+        bells.ring(f"other-{idx}")
+    assert asyncio.run(bells.wait("target-meeting", before_gen, 10.0)) is True
+
+
+def test_events_stream_paginates_over_200_events_without_doorbell_pause_and_wakes_on_restrict_source(live, monkeypatch):
+    """Replay batches of 200 events drain immediately without sleeping on the doorbell, and
+    meeting_review.restrict_source rings the doorbell so revoked viewers expire right away."""
+    import asyncio
+
+    from starlette.requests import Request
+
+    from backend.auth import Identity
+    from backend.modules.channels.calls import live_meetings as lm
+    from backend.modules.channels.calls import meeting_review
+    from backend.store import H
+
+    mid = connect(live, title="Paginated meeting")["id"]
+    with live.app.state.store.transaction() as c:
+        now = H.now()
+        for seq in range(1, 206):
+            lm._event(c, mid, "meeting.chunk", {"seq": seq, "text": f"line {seq}"})
+        c.execute("UPDATE live_meetings SET imported_meeting_id='imp-1',updated_at=? WHERE id=?", (now, mid))
+
+    event_route = next(r for r in live.app.routes if getattr(r, "path", "") == "/api/v2/live-meetings/{rid}/events")
+    path = f"/api/v2/live-meetings/{mid}/events"
+
+    def make_req(ident, token):
+        req = Request(
+            {
+                "type": "http",
+                "app": live.app,
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": b"",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+                "client": ("testclient", 50000),
+                "server": ("testserver", 80),
+            }
+        )
+        req.state.identity = ident
+        return req
+
+    async def connected(_request):
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+
+    # 1. All 205+ events drain before a single doorbell wait is entered.
+    async def drain_pages():
+        waits = 0
+        real_wait = lm._BELLS.wait
+
+        async def counted_wait(*args, **kwargs):
+            nonlocal waits
+            waits += 1
+            return await real_wait(*args, **kwargs)
+
+        monkeypatch.setattr(lm._BELLS, "wait", counted_wait)
+        response = await event_route.endpoint(
+            make_req(Identity("human:ana", "owner", "ana@acme.example"), "ana-test"), mid
+        )
+        iterator = response.body_iterator
+        frames = []
+        while True:
+            frame = await iterator.__anext__()
+            if frame.startswith(": keep-alive"):
+                break
+            frames.append(frame)
+        await iterator.aclose()
+        return frames, waits
+
+    frames, waits = asyncio.run(drain_pages())
+    assert len(frames) >= 205 and waits == 0
+
+    # 2. meeting_review.restrict_source rings the doorbell and immediately expires Ben's live SSE stream.
+    async def expire_on_restrict():
+        entered_wait = asyncio.Event()
+        real_wait = lm._BELLS.wait
+
+        async def observed_wait(rid, generation, wait_seconds):
+            entered_wait.set()
+            return await real_wait(rid, generation, wait_seconds)
+
+        monkeypatch.setattr(lm._BELLS, "wait", observed_wait)
+        response = await event_route.endpoint(
+            make_req(Identity("human:ben", "human", "ben@acme.example"), "ben-test"), mid, after=206
+        )
+        iterator = response.body_iterator
+        while not (await iterator.__anext__()).startswith(": keep-alive"):
+            pass
+        next_frame = asyncio.create_task(iterator.__anext__())
+        await asyncio.wait_for(entered_wait.wait(), timeout=3.0)
+
+        def restrict():
+            with live.app.state.store.transaction() as c:
+                meeting_review.restrict_source(c, Identity("human:ana", "owner", "ana@acme.example"), "imp-1")
+
+        await asyncio.to_thread(restrict)
+        expired = await asyncio.wait_for(next_frame, timeout=3.0)
+        await iterator.aclose()
+        return expired
+
+    assert asyncio.run(expire_on_restrict()) == "event: expired\ndata: {}\n\n"

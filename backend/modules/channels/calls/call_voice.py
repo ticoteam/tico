@@ -50,6 +50,7 @@ from backend import gateway_connection as _gateway_connection
 from . import live_meetings as _live_meetings
 from backend.store import H as _H
 from backend.store import Problem
+from backend.store import hold_writer as _hold_writer
 
 # Untyped modules, used through Any here (this module is strict; they are not yet).
 call_media: Any = _call_media
@@ -58,6 +59,7 @@ events: Any = _events
 gateway_connection: Any = _gateway_connection
 live_meetings: Any = _live_meetings
 H: Any = _H
+hold_writer: Any = _hold_writer
 
 log = logging.getLogger("tico.call_voice")
 
@@ -583,7 +585,7 @@ class Voice:
         asked: list[str] = []
         if only:
             # Gathered once its clip is committed, and asked from there (calls.Calls._settle, `ask_ready`).
-            c.after_commit.append(lambda: self._gathered(voice, only, question))
+            c.after_commit.append(hold_writer(lambda: self._gathered(voice, only, question)))
             return []
         with voice.lock:
             for bot in targets:
@@ -685,7 +687,7 @@ class Voice:
         if warm:
             events.queue_voice_inputs(c, self.store, row["id"], bot)
         turn_id, call_id = selected[0]["id"], row["id"]
-        c.after_commit.append(lambda: self._published(call_id, voice, reservation, bot, turn_id, question))
+        c.after_commit.append(hold_writer(lambda: self._published(call_id, voice, reservation, bot, turn_id, question)))
         return [bot]
 
     def _published(
@@ -856,7 +858,7 @@ class Voice:
         with self.store.transaction(notify=True) as c:
             row = c.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
             if not row or row["state"] != "live" or row["ending_at"]:
-                c.after_commit.append(lambda: self.forget(call_id))
+                c.after_commit.append(hold_writer(lambda: self.forget(call_id)))
                 return
             rid = row["live_meeting_id"]
             if current and current["phase"] == "thinking":
@@ -890,7 +892,7 @@ class Voice:
                                 ended_turn["skip_reason"] = reason or ended[1]
                                 stream.close()
                                 voice.epochs[current["bot"]] = voice.epochs.get(current["bot"], 0) + 1
-                                c.after_commit.append(lambda: self.calls.media.hush(call_id))
+                                c.after_commit.append(hold_writer(lambda: self.calls.media.hush(call_id)))
                             else:
                                 self._log_turn(c, call_id, ended_turn, *ended)
             with voice.lock:

@@ -962,3 +962,17 @@ def test_is_direct_human_unified_with_visibility_viewer(acme):
         "Not found",
     )
     assert api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-browser")).status_code == 200
+
+    # Local loopback owner (`role='owner'`, `direct_human=False`, `via_token=False`) still sees the full
+    # resource access roster on `/resource`, while an owner personal API token (`via_token=True`) stays
+    # restricted to their own row.
+    local_owner = api.get("/api/v2/permissions/resource/bot/analyst", headers=headers("ana-test"))
+    assert local_owner.status_code == 200
+    assert len(local_owner.json()["entries"]) > 1
+
+    api.app.state.store.settings.test_identities["ana-token"] = Identity(
+        "human:ana", "owner", "ana@acme.example", via_token=True, token_label="cli"
+    )
+    token_owner = api.get("/api/v2/permissions/resource/bot/analyst", headers=headers("ana-token"))
+    assert token_owner.status_code == 200
+    assert [e["actor"] for e in token_owner.json()["entries"]] == ["human:ana"]
