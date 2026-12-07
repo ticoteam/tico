@@ -6,7 +6,7 @@ import { lazy } from 'react';
 export const TaskModal = lazy(() => import('./TaskModal').then((m) => ({ default: m.TaskModal })));
 export { loadTask, taskRefQuery, taskDetailQuery, taskAddress } from './routing';
 export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCards';
-export { AnswerDone, AskCard, AskSlot } from './AskCard';
+export { AnswerDone, AnswerFrom, AskCard, AskSlot } from './AskCard';
 export { Decision } from './Answer';
 export { HeldBox } from './Held';
 export { holdQuery } from './holds';

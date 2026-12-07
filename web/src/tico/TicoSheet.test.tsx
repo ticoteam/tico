@@ -423,6 +423,9 @@ describe("Tico's head", () => {
     // refused: the OK waits again, pinned, and the card it was answered from says why
     expect(await screen.findByText('You can’t do that on this task')).toBeTruthy();
     expect(await screen.findByRole('region', { name: 'Waiting approval' })).toBeTruthy();
+    // and only the dock offers it again
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {

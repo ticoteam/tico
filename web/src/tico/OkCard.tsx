@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { TaskRequirement } from '@/api/schema';
 import { AimContext, FileRefCard, tasksIn, type ChatMessage } from '@/conversation';
-import { AskCard, askOf, Decision, reviewHref, taskAddress, taskDetailQuery, targetOf, thingsOf } from '@/features/task/exports';
+import { AnswerFrom, AskCard, askOf, Decision, reviewHref, taskAddress, taskDetailQuery, targetOf, thingsOf } from '@/features/task/exports';
 import { flowQuery, type ApprovalItem, type FlowItem } from '@/features/tasks/routing';
 
 /* Tico's approval card (spec: Assistant warns, then does it): a Tico message that links one task, whose OK waits on the
@@ -39,15 +39,27 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
   if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
-  // Gone from Needs you while drawn here: answered, from here or elsewhere. Until the message links another OK, the card
-  // stays even once the chat pins it, so a refusal that brings it back still shows its reason here.
-  const [sent, setSent] = useState<string | null>(null);
+  // An answer given from this card (told by the card itself, never guessed from Needs you): the card stays while it is
+  // sent, and after a refusal keeps its reason. `why` undefined: on its way.
+  const [from, setFrom] = useState<{ key: string; why?: string } | null>(null);
   const key = kept && `${kept.id}:${kept.ask.requirement}`;
-  if (key && !linked && sent !== key) setSent(key);
+  // A refused one stays only while it waits again: answered since, from the dock or anywhere, it goes.
+  const mine = key && from?.key === key && (from.why === undefined || linked) ? from : null;
   // Only while the message still links that one task: a message that comes to link more drops it, and so does the
-  // chat pinning it after all (Tico's identity read late, its task read again) unless an answer went from here.
-  const shown = ok ?? (kept && (sent === key || !pinned?.(kept)) && linkedOk(text, [kept], location.origin));
-  return shown ? <OkHere ok={shown} live={!!ok} /> : null;
+  // chat pinning it (Tico's identity read late, its task read again). Gone from Needs you, it stays only for an answer
+  // sent from here; in a chat without a dock, as it was answered.
+  const shown = ok ?? (kept && (mine || !pinned) && linkedOk(text, [kept], location.origin));
+  if (!shown) return null;
+  // Refused here and back in the dock: the dock alone offers the answer again, the reason stays where it was given.
+  const back = kept && mine?.why !== undefined && !ok && linked && pinned?.(linked);
+  const told = (why?: string) => key && setFrom({ key, why });
+  return back ? (
+    <AskCard name={kept.about || kept.ask.line || kept.title} who={kept.ask.by ?? kept.owner_id} error={mine.why} />
+  ) : (
+    <AnswerFrom value={told}>
+      <OkHere ok={shown} live={!!ok} />
+    </AnswerFrom>
+  );
 }
 
 /** Each page a document's OK covers, at the version asked: every page of a whole submission, else the one it is about. */
