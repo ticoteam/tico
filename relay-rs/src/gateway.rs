@@ -232,33 +232,78 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
     }
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let hi = hex_value(bytes[i + 1]).ok_or(())?;
+            let lo = hex_value(bytes[i + 2]).ok_or(())?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn validated_target(python: &str, path_and_query: &str) -> Result<reqwest::Url, StatusCode> {
+    if !path_and_query.starts_with('/') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let target = reqwest::Url::parse(&format!("{python}{path_and_query}"))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let decoded = percent_decode(target.path()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if decoded.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let normalized = decoded.trim_start_matches('/');
+    if normalized == "control"
+        || normalized.starts_with("control/")
+        || normalized == "_tico"
+        || normalized.starts_with("_tico/")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(target)
+}
+
 async fn forward(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
-    let path = request.uri().path();
-    if path == "/control"
-        || path.starts_with("/control/")
-        || path == "/_tico"
-        || path.starts_with("/_tico/")
-    {
-        // The refusal leaves the request body unread, so the server may drop the connection after it; saying so keeps a
-        // client from sending its next request on a connection that closes without an answer.
-        return (StatusCode::FORBIDDEN, [(header::CONNECTION, "close")]).into_response();
-    }
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/");
+    let target = match validated_target(&app.python, path_and_query) {
+        Ok(url) => url,
+        Err(status) => {
+            // The refusal leaves the request body unread, so the server may drop the connection after it; saying so
+            // keeps a client from sending its next request on a connection that closes without an answer.
+            return (status, [(header::CONNECTION, "close")]).into_response();
+        }
+    };
     let (mut parts, body) = request.into_parts();
     strip_hop_headers(&mut parts.headers);
     client_headers(&mut parts.headers, peer.ip(), &app.trusted_proxies);
-    let target = format!(
-        "{}{}",
-        app.python,
-        parts
-            .uri
-            .path_and_query()
-            .map(|p| p.as_str())
-            .unwrap_or("/")
-    );
     let response = app
         .proxy
         .request(parts.method, target)
@@ -541,5 +586,138 @@ mod tests {
         assert!(!headers.contains_key("x-smuggled-hop"));
         assert!(!headers.contains_key("x-other-hop"));
         assert_eq!(headers["x-keep-me"], "ok");
+    }
+
+    #[test]
+    fn ipv6_and_ipv4_mapped_cidr_matching() {
+        let trusted =
+            trusted_proxies("2001:db8::/32,::ffff:10.0.0.0/104,::ffff:10.0.0.0/64").unwrap();
+
+        // Standard IPv6 CIDR (2001:db8::/32).
+        assert!(trusted[0].contains("2001:db8::1".parse().unwrap()));
+        assert!(trusted[0].contains("2001:db8:ffff::1".parse().unwrap()));
+        assert!(!trusted[0].contains("2001:db9::1".parse().unwrap()));
+        assert!(!trusted[0].contains("10.0.0.1".parse().unwrap()));
+
+        // IPv4-mapped IPv6 range >= /96 (::ffff:10.0.0.0/104 -> 10.0.0.0/8).
+        assert!(trusted[1].contains("10.255.0.1".parse().unwrap()));
+        assert!(trusted[1].contains("::ffff:10.2.3.4".parse().unwrap()));
+        assert!(!trusted[1].contains("11.0.0.1".parse().unwrap()));
+        assert!(!trusted[1].contains("::ffff:11.0.0.1".parse().unwrap()));
+
+        // IPv4-mapped IPv6 prefix < /96 stays an IPv6 range and does not match unwrapped IPv4 peers.
+        assert!(trusted[2].contains("0:0:0:0:1234::1".parse().unwrap()));
+        assert!(!trusted[2].contains("2001:db8::1".parse().unwrap()));
+        assert!(!trusted[2].contains("10.0.0.1".parse().unwrap()));
+        assert!(!trusted[2].contains("::ffff:10.0.0.1".parse().unwrap()));
+    }
+
+    async fn send_raw_get(addr: SocketAddr, target: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let status = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        (status, body.to_owned())
+    }
+
+    #[tokio::test]
+    async fn forward_blocks_internal_paths_after_normalization_and_decoding() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let upstream_hits = hits.clone();
+        let upstream = Router::new().fallback(move |req: Request| {
+            let hits = upstream_hits.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                req.uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str().to_owned())
+                    .unwrap_or_else(|| "/".to_owned())
+            }
+        });
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream).await;
+        });
+
+        let app = App {
+            hub: Arc::new(Mutex::new(super::super::Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new(format!("http://{upstream_addr}")),
+            http: super::super::tls::http_builder().build().unwrap(),
+            proxy: super::super::tls::http_builder()
+                .no_proxy()
+                .build()
+                .unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: ClientIpHeader::XForwardedFor,
+        };
+        let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_addr = gateway_listener.local_addr().unwrap();
+        let gateway = routes(app);
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                gateway_listener,
+                gateway.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        for blocked in [
+            "/_tico",
+            "/_tico/screen/v1/authorize",
+            "/control",
+            "/control/v1/hello",
+            "/a/../_tico/screen/v1/authorize",
+            "/%5ftico/screen/v1/authorize",
+            "/%5Ftico/screen/v1/authorize",
+            "/a/../control/v1/hello",
+            "///_tico/screen/v1/authorize",
+            "/%2f_tico/screen/v1/authorize",
+            "/%63ontrol/v1/hello",
+        ] {
+            let (status, _) = send_raw_get(gateway_addr, blocked).await;
+            assert_eq!(status, 403, "expected 403 for {blocked}");
+        }
+
+        for invalid in ["/%ZZ/bad", "/foo%2", "/a/..%2f_tico/screen"] {
+            let (status, _) = send_raw_get(gateway_addr, invalid).await;
+            assert_eq!(status, 400, "expected 400 for {invalid}");
+        }
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "blocked/invalid requests must not reach upstream"
+        );
+
+        for allowed in [
+            "/api/v2/health",
+            "/controller/status",
+            "/api/v2/health?next=/_tico/x",
+        ] {
+            let (status, body) = send_raw_get(gateway_addr, allowed).await;
+            assert_eq!(status, 200, "expected 200 for {allowed}");
+            assert_eq!(body, allowed);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }
