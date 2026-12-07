@@ -253,6 +253,14 @@ export function tabAddress(t: Pick<TaskData, 'number' | 'id' | 'pipeline_id'>, t
   return tab ? `${base}/${tab}` : base;
 }
 
+/** Where a document approval is decided: the task's tab that shows its page, with the ask open (`?ask=`), so the
+    person approves the version they read there. */
+export function reviewHref(t: TaskData, r: TaskRequirement): string {
+  const target = targetOf(r);
+  const tab = target ? tabsOf(t, undefined, r).find((x) => (x.doc?.file_id ?? x.other) === target.id) : undefined;
+  return `${tabAddress(t, tab?.slug)}?ask=${encodeURIComponent(r.requirement_id)}`;
+}
+
 /** A refusal's reason, as the action layer carries it ("code: reason", then what is missing a line each). */
 export function reasonOf(error: string | undefined): string {
   if (!error) return 'Not saved';

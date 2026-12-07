@@ -121,11 +121,13 @@ export function useAnswering() {
     done?.(true);
     if (owned || here.current) answered();
   };
+  // taken, with more of the same waiting on the task: the card answered away from it is told, the task stays open
+  const taken = () => done?.(true);
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
   // has the person do there is read now (answered.ts)
   const start = (task: string, wait: string | null) => {
     setError('');
     answering(task, wait);
   };
-  return { error, here, refused, moveOn, start };
+  return { error, here, refused, moveOn, taken, start };
 }

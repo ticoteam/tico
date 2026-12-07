@@ -478,6 +478,44 @@ describe('the root', () => {
     expect(await screen.findByRole('complementary', { name: 'Team' })).toBeTruthy();
   });
 
+  it('a page opened from a chat (via=thread) takes the Workspace, the chat a step back', async () => {
+    show('/tasks/eng?chat=support&via=thread');
+    expect((await screen.findByRole('heading', { name: 'Board' })).closest('.desk-ws')).toBeTruthy();
+    expect(document.querySelector('.desk-ws')?.textContent).not.toContain('support chat');
+  });
+
+  it('× or Esc on a teammate’s view goes back to the page before it, past the view’s own tabs', async () => {
+    people(MAYA, QA);
+    const router = show('/tasks/eng');
+    await screen.findByRole('heading', { name: 'Board' });
+    await act(() => router.navigate({ href: '/team/qa' }));
+    await waitFor(() => expect(document.querySelector('.shell-frame')?.getAttribute('data-center')).toBe('teammate'));
+    await act(() => router.navigate({ href: '/team/qa?tab=settings' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
+  });
+
+  it('under 1280, where a page lies over Tico, Cmd+J and a restore bring Tico in front of it; a press on the page brings it back', async () => {
+    const narrow = (q: string) => ({ matches: q.includes('1280'), media: q, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {} });
+    vi.stubGlobal('matchMedia', vi.fn(narrow));
+    localStorage.setItem('tico-next:desk.max.v1', JSON.stringify(['tasks']));
+    try {
+      show('/tasks/eng');
+      await screen.findByRole('heading', { name: 'Board' });
+      const frame = () => document.querySelector('.shell-frame');
+      fireEvent.keyDown(document, { key: 'j', metaKey: true });
+      await waitFor(() => expect(frame()?.getAttribute('data-front')).toBe('tico'));
+      expect(frame()?.hasAttribute('data-max')).toBe(false);
+      fireEvent.pointerDown(document.querySelector('.desk-ws')!);
+      await waitFor(() => expect(frame()?.hasAttribute('data-front')).toBe(false));
+      fireEvent.keyDown(document, { key: 'j', metaKey: true });
+      await waitFor(() => expect(frame()?.getAttribute('data-front')).toBe('tico'));
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
   it('a maximized Workspace hides Tico for that rail page alone; Cmd+J brings Tico back and forgets it', async () => {
     localStorage.setItem('tico-next:desk.max.v1', JSON.stringify(['tasks']));
     try {

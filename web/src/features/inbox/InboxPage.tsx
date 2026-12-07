@@ -8,13 +8,14 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { motionLevel } from '@/motion';
+import { FrameButtons } from '@/pagekinds';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
 import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
-import { answeredHere, inlineOf, leftCount, markRead, pendingKey, snooze, snoozeTimes, visible, type Pending, type Triage } from './triage';
+import { answeredHere, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
 /** How many mail cards past the open one have their letters read ahead. */
@@ -122,22 +123,40 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     restart();
   };
   const commits = useCommits();
+  // A triage settles after its click (an answer, a reply, an Undo): it reads the deck as it is then, never as it was
+  // drawn when the click came.
+  const live = useRef({ items, current, section });
+  useEffect(() => {
+    live.current = { items, current, section };
+  });
+  // each held card's place, by its version: the card that took it, so an Undo opens it again only while the person
+  // is still there
+  const tookPlace = useRef(new Map<string, string | null>());
   const triage: Triage = {
     commits,
     hold: (item, kind) => {
-      const next = items[items.indexOf(item) + 1];
-      setPending((m) => new Map(m).set(pendingKey(item), kind));
+      const { items: now, current: on, section: view } = live.current;
+      const key = pendingKey(item);
+      setPending((m) => new Map(m).set(key, kind));
       // the next card shows in its place, unless the person already moved on from it (a reply that lands late)
-      if (item.item_ref === at && !(section === 'snoozed' && kind === 'snooze')) setAt(next?.item_ref ?? null);
+      if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze')) return;
+      const next = now[now.indexOf(on) + 1]?.item_ref ?? null;
+      tookPlace.current.set(key, next);
+      setAt(next);
     },
     release: (item, focus = false) => {
+      const key = pendingKey(item);
       setPending((m) => {
-        if (!m.has(pendingKey(item))) return m;
+        if (!m.has(key)) return m;
         const n = new Map(m);
-        n.delete(pendingKey(item));
+        n.delete(key);
         return n;
       });
-      if (focus) setAt(item.item_ref);
+      const took = tookPlace.current.get(key);
+      tookPlace.current.delete(key);
+      if (!focus || took === undefined) return;
+      const on = live.current.current?.item_ref ?? null;
+      if (took === null || on === took) setAt(item.item_ref);
     },
   };
   const step = (by: 1 | -1) => {
@@ -145,21 +164,24 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     const next = items[items.indexOf(current) + by];
     if (next) setAt(next.item_ref);
   };
-  /* A reply sent from the box: a thread or a letter is marked read; an ask answered by it (changes asked in the
+  /* A reply sent from the box: a thread is read up to it (the reply among what is read), with no Done, so the reply
+     that moved the item on is no conflict; a letter is marked read; an ask answered by it (changes asked in the
      person's words) leaves as any answer does; a comment on a task leaves the task waiting, so the next card shows. */
-  const replied = (item: InboxItem) => {
+  const replied = (item: InboxItem, sent?: ReadMark) => {
     const { triage: t, step: go, current: on } = keys.current;
-    if (item.lane !== 'tasks') markRead(t, item, false);
+    if (item.lane === 'threads') void readAfterReply(t, item, sent);
+    else if (item.lane === 'mail') markRead(t, item, false);
     else if (inlineOf(item) === 'ask') void answeredHere(t, item, true);
     else if (on?.item_ref === item.item_ref) go(1);
   };
 
   // The next page, read as the cards near the end of what is loaded: the deck goes on without a More.
   const near = !!current && items.length - items.indexOf(current) <= READ_AHEAD;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = read;
+  // A page that failed is not asked for again by itself (the person's Retry does), nor while the list is read again.
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError, isRefetching } = read;
   useEffect(() => {
-    if (near && hasNextPage && !isFetchingNextPage && !everyThread) void fetchNextPage();
-  }, [near, hasNextPage, isFetchingNextPage, fetchNextPage, everyThread]);
+    if (near && hasNextPage && !isFetchingNextPage && !isFetchNextPageError && !isRefetching && !everyThread) void fetchNextPage();
+  }, [near, hasNextPage, isFetchingNextPage, isFetchNextPageError, isRefetching, fetchNextPage, everyThread]);
 
   // The next mail cards' letters, read while the person is on this one.
   const ahead = current ? items.slice(items.indexOf(current) + 1).filter((i) => i.lane === 'mail').slice(0, MAIL_AHEAD) : [];
@@ -184,13 +206,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [shown]);
 
   // the key handler reads the newest card and handlers, kept after each draw
-  const keys = useRef({ current, step, triage });
+  const keys = useRef({ current, step, triage, everyThread });
   useEffect(() => {
-    keys.current = { current, step, triage };
+    keys.current = { current, step, triage, everyThread };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      // All threads is a list, not the deck: the deck's keys are off while it shows
+      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || keys.current.everyThread) return;
       if (document.querySelector('[role="dialog"]:not(.ly), [role="alertdialog"]')) return;
       // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
       if (!deck.current || deck.current.closest('[inert]')) return;
@@ -251,6 +274,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             }}
           />
         </Drop>
+        <FrameButtons />
       </header>
       {view && (
         <p className="ibx-view" role="status">
@@ -289,7 +313,17 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
           </p>
         ) : (
-          <InboxDeck items={items} current={current} triage={triage} onStep={step} total={section === 'main' ? left : undefined} />
+          <>
+            <InboxDeck items={items} current={current} triage={triage} onStep={step} total={section === 'main' ? left : undefined} section={section} />
+            {isFetchNextPageError && (
+              <p className="ibx-status ibx-more" role="status">
+                Couldn't load more ·{' '}
+                <Button variant="quiet" onClick={() => void fetchNextPage()}>
+                  Retry
+                </Button>
+              </p>
+            )}
+          </>
         )}
       </div>
       {!everyThread && <ReplyBar item={pages ? current : undefined} onSent={replied} />}

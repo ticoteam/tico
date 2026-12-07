@@ -8,8 +8,8 @@ export function firstPipeline(pipelines: readonly Pipeline[]): string | null {
   return (pipelines.find((p) => p.id === last) ?? pipelines.find((p) => p.id === 'general') ?? pipelines[0])?.id ?? null;
 }
 
-/** Where `/tasks` lands: All tasks (ALL_TASKS) when it was opened last or there is no pipeline, else firstPipeline's. */
+/** Where `/tasks` lands: the pipeline opened last (firstPipeline), All tasks (ALL_TASKS) only when the person sees none.
+    All tasks is never the one remembered, so `/tasks` goes back to the last pipeline. */
 export function tasksHome(pipelines: readonly Pipeline[]): string {
-  if (readPref<string | null>(LAST_PREF, null) === ALL_TASKS) return ALL_TASKS;
   return firstPipeline(pipelines) ?? ALL_TASKS;
 }

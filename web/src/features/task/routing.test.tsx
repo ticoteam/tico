@@ -58,15 +58,18 @@ describe('Tasks’ own address', () => {
     return router.state.location;
   };
 
-  it('/tasks opens the list opened last, else General, else the first pipeline', async () => {
+  it('/tasks opens the pipeline opened last, else General, else the first pipeline; All tasks only with none', async () => {
     expect((await land('/tasks')).pathname).toBe('/tasks/general');
     writePref('tasks.pipeline.v1', 'eng');
     expect((await land('/tasks')).pathname).toBe('/tasks/eng');
+    // All tasks kept by an older visit is no pipeline: /tasks goes to one
     writePref('tasks.pipeline.v1', 'all');
-    expect((await land('/tasks')).pathname).toBe('/tasks/all');
+    expect((await land('/tasks')).pathname).toBe('/tasks/general');
     writePref('tasks.pipeline.v1', 'gone');
     queryClient.setQueryData(['pipelines'], [PIPES[0]]);
     expect((await land('/tasks')).pathname).toBe('/tasks/eng');
+    queryClient.setQueryData(['pipelines'], []);
+    expect((await land('/tasks')).pathname).toBe('/tasks/all');
   });
 
   it('an old For you link opens the Inbox, Snoozed its Snoozed, This thread the list; /threads the Inbox’s Threads', async () => {

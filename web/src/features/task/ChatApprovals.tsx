@@ -13,7 +13,7 @@ import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
 import { besideThread } from '@/lib';
 import { ReadFault } from '@/pagekinds';
-import { askOf, heldUntil, personOf, sendTitle, tabAddress, tabsOf, targetOf } from './model';
+import { askOf, heldUntil, personOf, reviewHref, sendTitle } from './model';
 import {
   addressesOf,
   answerAsk,
@@ -118,12 +118,6 @@ function collapsedCopy(entry: ApprovalEntry): { title: string; sub: string } {
   const line = item.ask?.line?.trim() || '';
   const sub = line && line !== base ? line : '';
   return { title, sub };
-}
-
-function reviewHrefFor(sub: TaskData, req: TaskRequirement, chat?: string): string {
-  const target = targetOf(req);
-  const tab = target ? tabsOf(sub, undefined, req).find((x) => (x.doc?.file_id ?? x.other) === target.id) : undefined;
-  return besideThread(`${tabAddress(sub, tab?.slug)}?ask=${encodeURIComponent(req.requirement_id)}`, chat);
 }
 
 export interface ChatApprovalsProps {
@@ -315,7 +309,7 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
               Review &amp; send
             </button>
           ) : (
-            <Link className="btn btn-fill chat-ok-go" href={reviewHrefFor(active.sub, active.req, chat)}>
+            <Link className="btn btn-fill chat-ok-go" href={besideThread(reviewHref(active.sub, active.req), chat)}>
               <span>Review</span>
               <Icon name="chevron" />
             </Link>

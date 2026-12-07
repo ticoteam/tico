@@ -276,19 +276,23 @@ rows and `flow_count` counts each task row once, plus each request. The count re
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
 What waits on you is answered in the **Inbox** (`/inbox`): one feed, one card at a time, its tasks read from Needs you
-beside your threads and mail, the next page read as you near the end. An approval shows what it approves (an email's
-subject and words, a rule, an action) with **Approve** and **Request changes** (a note) on the card, and **Snooze** and
-**Push back** (changes asked in set words: not enough context to act) under it; a held write shows what was held and
-the rule it broke, with **Keep blocked** and **Send anyway**; a request (access, a key, a key proposal, a paused agent)
-is its own card; a task waiting on you has **Snooze** and **Mark done**. Each card has a quiet **Open task ↗**. Once
-the server takes an answer the card leaves and the next one shows; a refused one stays, saying why. The box under any
-card replies: on an ask your words are the changes asked, on any other task a comment (the task stays, and the next
-card shows), on a thread or a letter a reply that marks it read; Undo brings a read card back, never takes the reply
-back. The head's **⋯** opens **Snoozed**, **Hidden** and **All threads** (every thread, newest first); a narrowed view
-says so, with **Back to Inbox**.
+beside your threads and mail, the next page read as you near the end (a page that fails says **Couldn't load more ·
+Retry**). An approval shows what it approves (an email's subject and words, a rule, an action) with **Approve** and
+**Request changes** (a note) on the card, and **Snooze** and **Push back** (changes asked in set words: not enough
+context to act) under it; a document's approval is given where the document is read, so its card opens the task's tab
+with the ask (**Review the document ↗**). A held write shows what was held and the rule it broke, with **Keep blocked**
+and **Send anyway** (**Review** where it waits when its review task is not there); a request (access, a key, a key
+proposal, a paused agent) is its own card; a task waiting on you to share it has **Snooze** and **Open task ↗**, where
+its sharing is decided. Each card has a quiet **Open task ↗**. Push back and a reply on an ask answer the version of
+the page you were shown. Once the server takes an answer the card leaves and the next one shows; a refused one stays,
+saying why. The box under any card replies: on an ask your words are the changes asked, on any other task a comment
+(the task stays, and the next card shows; one a company rule holds says **Held**), on a thread a reply that reads the
+thread up to it, on a letter a reply that marks it read; Undo brings a read card back, never takes the reply back. The
+head's **⋯** opens **Snoozed** (each card with **Unsnooze**), **Hidden** and **All threads** (every thread, newest
+first, the deck's keys off while it shows); a narrowed view says so, with **Back to Inbox**.
 
-**Tasks** (`/tasks`) opens a list: the one opened last (a pipeline, or All tasks), else General, else the first
-pipeline. The crumb switches lists: **All tasks** (`/tasks/all`: every open task you may read, grouped by pipeline in
+**Tasks** (`/tasks`) opens the pipeline opened last, else General, else the first pipeline; All tasks only when you
+see no pipeline. The crumb switches lists: **All tasks** (`/tasks/all`: every open task you may read, grouped by pipeline in
 the pipelines' order, a page at a time), each pipeline, and **Roadmap**. A pipeline's pills are **All** (its stages,
 as the board or the list) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) ·
 **Done** · **Closed** (only while it has one), kept in the address (`?pill=snoozed|done|closed`, `?stage=<id>`) with

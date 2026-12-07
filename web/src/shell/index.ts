@@ -8,7 +8,7 @@ export { TrailContext, trailOf, upOf, useTrail, type TrailPart, type TrailNames 
 export { openRecentViews } from './Recent';
 export type { SheetProps, SheetHeadProps, SheetControls } from './Sheet';
 export { Menu, MateLive } from './Menu';
-export type { MenuProps, MenuNode, MenuTeam, MenuMate, MenuCompany, MenuCounts, MenuRowId, MenuTalk } from './Menu';
+export type { MenuProps, MenuNode, MenuTeam, MenuMate, MenuCompany, MenuCounts, MenuRowId } from './Menu';
 export { orgTree, type OrgNode } from './orgTree';
 export { useDesk, type DeskControls } from './desk/context';
 export { DeskStrip, type DeskParts, type DeskStripProps } from './desk/Desk';

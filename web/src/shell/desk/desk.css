@@ -88,6 +88,8 @@ button.desk-mate.is-team{cursor:pointer}
 /* Under 1280: a Workspace holding a page lies over Tico instead of sharing the row with it; Team stays beside it. */
 @media (max-width:1280px){
   .desk:not([data-home]) .desk-ws{position:absolute;top:0;bottom:0;left:calc(90px + var(--gap-pane));right:calc(var(--tuck-edge) + var(--gap-pane));z-index:var(--z-stick);background:var(--ground);border-radius:var(--r-pane);box-shadow:var(--lift-3)}
+  /* Tico brought back: in front of the page, which shows past it and comes forward again on a press */
+  .desk[data-front="tico"] .desk-tico{position:relative;z-index:var(--z-tico)}
   .desk-tico{min-width:320px}
   .desk-side,.desk-record{width:320px}
 }

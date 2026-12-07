@@ -624,7 +624,7 @@ function AppMenu({ note }: { note: ReactNode }) {
 function AppTeam({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const shape = useDirectoryShape();
-  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id), NO_ASKS) : []), [shape, me?.id]);
+  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id)) : []), [shape, me?.id]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [messaging, setMessaging] = useState(false);
   const [calling, setCalling] = useState(false);
@@ -649,7 +649,6 @@ function AppTeam({ note }: { note: ReactNode }) {
     </MateLive.Provider>
   );
 }
-const NO_ASKS: ReadonlySet<string> = new Set();
 
 /* The desk's rail of pages, with its quiet counts: Improve's changes, support's replies. */
 function AppStrip() {

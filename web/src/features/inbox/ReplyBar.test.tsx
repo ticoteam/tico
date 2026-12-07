@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InboxItem } from './queries';
@@ -17,7 +17,16 @@ vi.mock('@/data', async (real) => ({ ...(await real<Record<string, unknown>>()),
 vi.mock('@/data/directory', () => ({ useActorIdentity: (id: string | null | undefined) => (id ? { id, name: id === 'bot:rm' ? 'Release Manager' : 'Builder' } : undefined) }));
 vi.mock('@/features/threads/routing', () => ({ replyMail: sent.mail, senderName: ({ from_header }: { from_header?: string | null }) => from_header?.split(' <')[0] ?? '' }));
 vi.mock('@/kit/Toast', () => ({ toast: sent.toast }));
-vi.mock('@/features/task/exports', () => ({ answerAsk: sent.answer }));
+// the ask's task as the box reads it: `tasks[id]`, or never answered while it is missing
+const tasks = vi.hoisted(() => ({}) as Record<string, unknown>);
+vi.mock('@/features/task/exports', async () => {
+  const { askKey } = await import('@/features/task/queries');
+  return {
+    answerAsk: sent.answer,
+    askKey,
+    taskDetailQuery: (id?: string) => ({ queryKey: ['task', id], queryFn: () => tasks[id ?? ''] ?? new Promise(() => undefined), enabled: !!id }),
+  };
+});
 vi.mock('./queries', async (real) => ({ ...(await real<Record<string, unknown>>()), commentOnTask: sent.comment }));
 // what the draft holds as each reply settles (the box is drawn again from it then)
 vi.mock('./replies', async (real) => {
@@ -34,8 +43,9 @@ const access: InboxItem = { ...base, item_ref: 'access:n1', lane: 'tasks', kind:
 const mail: InboxItem = { ...base, item_ref: 'mail:m1', lane: 'mail', kind: 'mail', title: 'Invoice', mailbox: 'dana@example.com', mail_thread_id: 'g1', sender: 'Priya Shah <priya@example.com>' };
 
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+let drawn = client();
 function draw(item: InboxItem, onSent?: (item: InboxItem) => void) {
-  const c = client();
+  const c = (drawn = client());
   const tree = (i: InboxItem) => (
     <QueryClientProvider client={c}>
       <ReplyBar item={i} onSent={onSent} />
@@ -53,6 +63,7 @@ const retryId = (call: number) => (sent.message.mock.calls[call]![0] as { retry:
 
 afterEach(() => {
   cleanup();
+  for (const k of Object.keys(tasks)) delete tasks[k];
   vi.clearAllMocks();
   sent.failed.mockReturnValue(false);
   forgetReplies();
@@ -68,12 +79,12 @@ describe('the Inbox’s reply box', () => {
     await waitFor(async () => expect((await box('Builder')) as HTMLTextAreaElement).toHaveProperty('value', ''));
   });
 
-  it('a reply that went is told with its card (the Inbox marks it read and moves on); a held one is not', async () => {
+  it('a reply that went is told with its card and the message it became (the Inbox reads up to it); a held one is not', async () => {
     const onSent = vi.fn();
-    sent.message.mockResolvedValueOnce({ id: 'm1' });
+    sent.message.mockResolvedValueOnce({ id: 'm1', seq: 9, conversation_id: 't1' });
     draw(thread(1), onSent);
     await reply('Builder', 'Thursday works');
-    await waitFor(() => expect(onSent).toHaveBeenCalledWith(thread(1)));
+    await waitFor(() => expect(onSent).toHaveBeenCalledWith(thread(1), { thread_id: 't1', seq: 9 }));
     cleanup();
     onSent.mockClear();
     sent.message.mockResolvedValueOnce(null);
@@ -90,14 +101,51 @@ describe('the Inbox’s reply box', () => {
     await waitFor(() => expect(sent.mail).toHaveBeenCalledWith('dana@example.com', 'g1', 'Paid, thanks', expect.any(String)));
   });
 
-  it('an ask on a task: the words go back to whoever asked as changes asked, and the card is told it went', async () => {
+  it('an ask on a task: the words go back to whoever asked as changes asked, on the version shown, and the card is told it went', async () => {
     const onSent = vi.fn();
     sent.answer.mockResolvedValue({});
+    tasks.task2 = { id: 'task2', visit_id: 'vis1', to_leave: [{ requirement_id: 'r1', met: false, may: ['no'], page: { file_id: 'f1', version: 2 } }] };
     draw(approval, onSent);
     await reply('Release Manager', 'Use the March numbers');
-    await waitFor(() => expect(sent.answer).toHaveBeenCalledWith('task2', 'r1', 'no', 'Use the March numbers'));
+    await waitFor(() => expect(sent.answer).toHaveBeenCalledWith('task2', 'r1', 'no', 'Use the March numbers', null, { page_version: 'f1@2', visit_id: 'vis1' }));
     await waitFor(() => expect(onSent).toHaveBeenCalledWith(approval));
     expect(sent.comment).not.toHaveBeenCalled();
+  });
+
+  it('an ask whose task has not loaded cannot be sent yet', async () => {
+    draw(approval);
+    fireEvent.change(await box('Release Manager'), { target: { value: 'Use the March numbers' } });
+    expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('a Retry of an ask gives the version first shown, though the task was read again since', async () => {
+    sent.answer.mockRejectedValueOnce(new Error('down'));
+    const ask = (version: number) => ({ id: 'task2', to_leave: [{ requirement_id: 'r1', met: false, may: ['no'], page: { file_id: 'f1', version } }] });
+    tasks.task2 = ask(2);
+    draw(approval);
+    await reply('Release Manager', 'Use the March numbers');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+    tasks.task2 = ask(3);
+    // the box is drawn with the task read again before Retry is pressed
+    notifyManager.setScheduler((cb) => cb());
+    try {
+      await act(() => drawn.refetchQueries({ queryKey: ['task', 'task2'] }));
+    } finally {
+      notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    }
+    sent.answer.mockResolvedValueOnce({});
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sent.answer).toHaveBeenCalledTimes(2));
+    expect(sent.answer.mock.calls[1]?.[5]).toEqual({ page_version: 'f1@2' });
+  });
+
+  it('a comment a company rule held is said as held, never as sent', async () => {
+    const onSent = vi.fn();
+    sent.comment.mockResolvedValueOnce({ held: { id: 'h1', state: 'held', can_withdraw: true, reason: 'Names a customer' } });
+    draw(task, onSent);
+    await reply('Release Manager', 'Acme said yes');
+    await waitFor(() => expect(sent.toast).toHaveBeenCalledWith({ text: 'Held · Names a customer' }));
+    expect(onSent).not.toHaveBeenCalled();
   });
 
   it('a task: the words are a comment on it, under the reply’s identity; a refused one is not told as sent', async () => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
+import type { Triage } from './triage';
 
 /* The Inbox page as Decide's answers land: a read again (the live `inbox` signal) reorders the list, and the card on
    screen stays the one the person was reading, past the pages loaded too; a page read after the order moved starts
@@ -13,8 +14,11 @@ import type { Inbox, InboxItem } from './queries';
    way back; the page says when it is still sorting by their rules, and when their rules are paused. The card itself is
    its own tests' (InboxCard.test.tsx). Fictional people only. */
 const chose = vi.hoisted(() => vi.fn());
+// each card's triage as it was handed to it, by title: what an answer started on that card calls once it settles
+const drawnWith = vi.hoisted(() => new Map<string, Triage>());
 vi.mock('./InboxCard', () => ({
-  InboxCard: ({ item }: { item: InboxItem }) => (
+  InboxCard: ({ item, triage }: { item: InboxItem; triage: Triage }) => (
+    drawnWith.set(item.title, triage),
     <article className="ibx-card">
       <div data-testid="card">{item.title}</div>
       {['Tuesday', 'Thursday'].map((c) => (
@@ -58,13 +62,15 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
 
 let answer: Inbox = page([]);
 /** The answer to a read with `cursor`, when one is set (null: a read that never answers); `answer` otherwise. */
-let paged: ((cursor: string | null) => Inbox | null) | null = null;
+let paged: ((cursor: string | null) => Inbox | null | 'fail') | null = null;
 beforeEach(() => {
   queryClient.clear();
+  drawnWith.clear();
   paged = null;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const cursor = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('cursor');
     const body = paged ? paged(cursor) : answer;
+    if (body === 'fail') return new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
     if (!body) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -130,6 +136,43 @@ describe('the Inbox page', () => {
     await waitFor(() => expect(screen.getByTestId('card').textContent).not.toBe('Thread 3'));
   });
 
+  it('a next page that failed is not read again by itself: it says so quietly, and Retry reads it', async () => {
+    paged = (cursor) => (cursor === 'c1' ? 'fail' : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c1' }));
+    draw();
+    await screen.findByTestId('card');
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([u]) => String(u instanceof Request ? u.url : u).includes('cursor=c1')).length;
+    expect(await screen.findByText(/Couldn't load more/)).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.keyDown(window, { key: 'k' });
+    expect(reads()).toBe(1);
+    paged = (cursor) => (cursor === 'c1' ? page([item(3, 0.3)]) : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/Couldn't load more/)).toBeNull());
+    expect(reads()).toBe(2);
+  });
+
+  it('an answer that settles after the person moved on leaves them where they are: no jump back, no Undo pulling them back', async () => {
+    answer = page([item(1, 0.5), item(2, 0.4), item(3, 0.3)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    const first = drawnWith.get('Thread 1')!;
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    act(() => first.hold(item(1, 0.5), 'read'));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    act(() => first.release(item(1, 0.5), true));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    // on its own card, it leaves for the next, and Undo opens it again while the person is still there
+    fireEvent.keyDown(window, { key: 'k' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    const second = drawnWith.get('Thread 2')!;
+    act(() => second.hold(item(2, 0.4), 'read'));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    act(() => second.release(item(2, 0.4), true));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+  });
+
   it('says the rules are paused when Decide is off, and nothing about sorting', async () => {
     answer = page([item(1, 0.5)], { ranked_by: 'rules_off' });
     draw();
@@ -158,6 +201,9 @@ describe('the Inbox page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /All threads/ }));
     expect(await screen.findByText('every thread')).toBeTruthy();
+    // the deck's keys are off while the list shows: nothing is snoozed or read from under it
+    for (const key of ['s', 'e', 'E', '1', 'r']) fireEvent.keyDown(window, { key });
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => (init?.method ?? 'GET') !== 'GET')).toBe(false);
     expect(screen.getByRole('status').textContent).toContain('All threads');
     expect(screen.queryByTestId('card')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();

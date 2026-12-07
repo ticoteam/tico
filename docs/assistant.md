@@ -16,7 +16,8 @@ Workspace shows Team at `/`; a rail icon (Team, Tasks, Calendar, Company, Librar
 Automations, Permissions, Limits, and Help at its foot) opens its page there, and the same icon again, or ×, brings
 Team back. The Dock's Inbox counts what waits in your Inbox. Tico steps aside only while a page is maximized (each rail
 page keeps its own Maximize; ⌘J brings Tico back) or while a teammate is open at `/team/<who>`, their chat beside their
-page. Under 1280 px the Workspace lies over Tico.
+page; × or Esc there goes back to the page you were on. A page opened from a chat takes the Workspace, the chat a step
+back. Under 1280 px the Workspace lies over Tico; ⌘J or Restore brings Tico in front of it until you press the page.
 
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its

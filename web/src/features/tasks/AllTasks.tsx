@@ -1,16 +1,15 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useFollow } from '@/live/follow';
 import { Menu } from '@/kit/Menu';
 import { IconButton } from '@/kit/IconButton';
 import { useCards } from '@/kit/Popover';
 import { faultHides, List, ReadFault, Section } from '@/pagekinds';
-import { writePref } from '@/prefs';
 import { FilterItems } from './FilterMenu';
 import { useNeedsYou, yoursFirst } from './needs';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { allTasksParams, allTasksQuery, isFiltered, loadMoreOf, pipelinesQuery, type Pipeline, type TaskItem } from './queries';
-import { ALL_TASKS, filtersOf, LAST_PREF, type TasksSearch } from './search';
+import { ALL_TASKS, filtersOf, type TasksSearch } from './search';
 import { Chips, TaskFind } from './TaskFind';
 import { ListRow, PipelinePick } from './TasksPage';
 import './tasks.css';
@@ -31,7 +30,6 @@ export function AllTasksPage({ search }: { search: TasksSearch }) {
   const needs = useNeedsYou();
   const cards = useCards();
   const [finding, setFinding] = useState(false);
-  useEffect(() => writePref(LAST_PREF, ALL_TASKS), []);
 
   const hidden = faultHides(read);
   const groups = hidden ? [] : byPipeline(pipes, read.data.tasks);

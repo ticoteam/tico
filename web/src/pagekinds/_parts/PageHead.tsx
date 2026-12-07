@@ -120,7 +120,28 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       {sheet.tucked.map((t) => (
         <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
       ))}
-      {sheet.maximize && !over ? (
+      {closes ? (
+        <>
+          <FrameButtons close={false} />
+          <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
+        </>
+      ) : (
+        <FrameButtons />
+      )}
+    </header>
+  );
+}
+
+/** The frame's own buttons on a page's head: ⤢ Maximize (⤡ Restore) where the frame keeps it, and the desk's ✕ that
+    puts the page away (shell/desk). None on a page over another: the layer's Close is the way out. A page that draws
+    its own head (the Inbox's) puts these at its end. */
+export function FrameButtons({ close = true }: { close?: boolean }) {
+  const sheet = useSheet();
+  const over = use(InViewer);
+  if (over) return null;
+  return (
+    <>
+      {sheet.maximize ? (
         <IconButton
           icon={sheet.maximize.on ? 'shrink' : 'expand'}
           label={sheet.maximize.on ? 'Restore' : 'Maximize'}
@@ -129,13 +150,8 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
           onClick={sheet.maximize.toggle}
         />
       ) : null}
-      {/* the desk's panel or a page in Tico's place: its ✕ puts it away (shell/desk) */}
-      {closes ? (
-        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
-      ) : sheet.close && !over ? (
-        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} />
-      ) : null}
-    </header>
+      {close && sheet.close ? <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} /> : null}
+    </>
   );
 }
 

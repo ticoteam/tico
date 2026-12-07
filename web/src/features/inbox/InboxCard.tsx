@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
-import { AnswerDone, Decision, HeldBox, holdQuery, RequestCard, taskDetailQuery } from '@/features/task/exports';
+import { AnswerDone, askOf, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
 import { letterQuery, senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
@@ -40,11 +40,21 @@ export function CardHead({ item }: { item: InboxItem }) {
 
 const Loading = () => <MessageBones label="Loading what it asks" className="ibx-bones" />;
 
-/** An ask on a task, an approval among them: the task's own decision, its preview, Approve and Request changes. */
+/** An ask on a task, an approval among them: the task's own decision, its preview, Approve and Request changes. A
+    document's approval is given where the document is read, the version approved being the one shown: its tab with
+    the ask open. */
 function AskHere({ task, requirement }: { task: string; requirement: string }) {
   const t = useQuery(taskDetailQuery(task));
   if (t.isError) return null;
-  return t.data ? <Decision t={t.data} requirement={requirement} preview /> : <Loading />;
+  if (!t.data) return <Loading />;
+  const r = askOf(t.data, requirement);
+  if (r && targetOf(r))
+    return (
+      <Link className="btn btn-fill ibx-review" href={reviewHref(t.data, r)}>
+        Review the document ↗
+      </Link>
+    );
+  return <Decision t={t.data} requirement={requirement} preview />;
 }
 
 /** A held write: what was held, the rule it broke, Keep blocked or Send anyway, decided on its review task. */
@@ -61,8 +71,8 @@ function RequestHere({ id }: { id: string }) {
   return it ? <RequestCard it={it} /> : null;
 }
 
-/** A Tasks item, answered on the card where it can be: the card leaves once its answer is taken (answeredHere). A task
-    itself is marked done from the bar; anything else is answered on its task, a quiet link away. */
+/** A Tasks item, answered on the card where it can be: the card leaves once its answer is taken (answeredHere). Anything
+    else (a task's share among them) is answered on its task, a quiet link away. */
 function TaskBody({ item, triage }: { item: InboxItem; triage: Triage }) {
   const href = nativeHref(item);
   const inline = inlineOf(item);

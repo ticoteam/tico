@@ -74,7 +74,7 @@ export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
   const opened = useQuery(holdQuery(summary.id));
   const keep = useAction('task.keepHold');
   const send = useAction('task.sendHold');
-  const { error, refused, moveOn, start } = useAnswering();
+  const { error, refused, moveOn, taken, start } = useAnswering();
   const busy = keep.pending || send.pending;
 
   const h = opened.data ?? summary;
@@ -91,8 +91,10 @@ export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
     const res = how === 'send' ? await send.run({ task, hold: h.id, nonce: h.nonce }) : await keep.run({ task, hold: h.id });
     if (!res.ok) return refused(res);
     toast({ text: how === 'send' ? 'Sent anyway' : 'Kept blocked', name: holdName(h) });
-    // Another hold of the rule waits: it takes this one's place in the box. Else the review is done.
-    if (!more) moveOn();
+    // Another hold of the rule waits: it takes this one's place in the box (an Inbox card is still told it was taken).
+    // Else the review is done.
+    if (more) taken();
+    else moveOn();
   };
 
   return (

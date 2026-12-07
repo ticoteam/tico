@@ -17,7 +17,8 @@ import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
 import { allTasksParams, flowCountQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
 import { AllTasksPage, byPipeline } from './AllTasks';
-import { NEW_TITLE } from './search';
+import { tasksHome } from './home';
+import { ALL_TASKS, NEW_TITLE } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 type VirtualLists = typeof VirtualListModule;
@@ -1478,7 +1479,8 @@ describe('All tasks (/tasks/all)', () => {
     ]);
   });
 
-  it('lists every pipeline’s tasks under its name, with no For you pill, and remembers All tasks as the last list', async () => {
+  it('lists every pipeline’s tasks under its name, with no For you pill, and leaves the last pipeline remembered (`/tasks` goes back to it)', async () => {
+    localStorage.setItem('tico-next:tasks.pipeline.v1', JSON.stringify('ops'));
     serve((url) => (url.includes('/api/v2/tasks') ? { status: 200, body: { tasks: [], cursor: null, next_after: null } } : { status: 200, body: {} }));
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE, OPS, PRODUCT]);
     queryClient.setQueryData(keys.tasks.list(allTasksParams({})), {
@@ -1494,7 +1496,9 @@ describe('All tasks (/tasks/all)', () => {
     expect(heads.findIndex((t) => t.includes('Engineering'))).toBeLessThan(heads.findIndex((t) => t.includes('Operations')));
     expect(heads.some((t) => t.includes('Product'))).toBe(false);
     expect(screen.queryByText('For you')).toBeNull();
-    expect(JSON.parse(localStorage.getItem('tico-next:tasks.pipeline.v1') ?? 'null')).toBe('all');
+    expect(JSON.parse(localStorage.getItem('tico-next:tasks.pipeline.v1') ?? 'null')).toBe('ops');
+    expect(tasksHome([PIPE, OPS, PRODUCT])).toBe('ops');
+    expect(tasksHome([])).toBe(ALL_TASKS);
     // the crumb switches to a pipeline, back to All tasks, or to the Roadmap
     fireEvent.click(screen.getByRole('button', { name: 'All tasks' }));
     expect(await screen.findByRole('menuitem', { name: 'Engineering' })).toBeTruthy();
