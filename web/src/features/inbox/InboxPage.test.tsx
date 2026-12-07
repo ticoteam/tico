@@ -207,7 +207,7 @@ describe('the Inbox page', () => {
     expect(screen.getByRole('status').textContent).toContain('All threads');
     expect(screen.queryByTestId('card')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
     expect(await screen.findByTestId('card')).toBeTruthy();
     expect(screen.queryByText('every thread')).toBeNull();
   });
@@ -239,7 +239,7 @@ describe('the Inbox page', () => {
     expect(screen.getByRole('status').textContent).toContain('Tasks only');
     const urls = () => vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
     expect(urls().some((u) => u.includes('lane=tasks'))).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
     await waitFor(() => expect(screen.queryByText('Tasks only')).toBeNull());
     expect(urls().some((u) => !u.includes('lane='))).toBe(true);
   });

@@ -280,7 +280,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         <p className="ibx-view" role="status">
           {view}
           <Button variant="quiet" onClick={everything}>
-            Back
+            Show all
           </Button>
         </p>
       )}
