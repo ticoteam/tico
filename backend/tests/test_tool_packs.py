@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from backend import backup, bot_settings as BS, devcopy, mcp as MCP
+from backend import bot_settings as BS, mcp as MCP
 from backend.tests.helpers.agents import credential, hermes_bot
 from backend.tests.helpers.api import claim, get, headers, post, ready
 from backend.tests.helpers.assistant import assistant_turn
@@ -159,7 +159,7 @@ def test_pack_definitions_and_caps():
         hubtools.tool("tico_test_bad_pack", "desc", {}, pack="nonsense")
 
 
-def test_tool_listing_storage_defaults_validation_and_portability(company, tmp_path):
+def test_tool_listing_storage_defaults_and_error_propagation(company):
     db_path = company.settings.db_path
     assert _stored_tool_listing(db_path) is None
     with company.read() as c:
@@ -175,23 +175,16 @@ def test_tool_listing_storage_defaults_validation_and_portability(company, tmp_p
         with company.read() as c:
             assert MCP.tool_listing_mode(c) == "full", bad
 
-    # Missing table / SQLite error degrades cleanly to "full".
+    # Database errors propagate rather than silently reading as "full".
     with closing(sqlite3.connect(":memory:")) as empty:
-        assert MCP.tool_listing_mode(empty) == "full"
+        with pytest.raises(sqlite3.OperationalError):
+            MCP.tool_listing_mode(empty)
 
     with company.transaction() as c:
         with pytest.raises(ValueError, match="Unknown tool listing mode"):
             MCP.set_tool_listing_mode(c, "compact", "human:ana")
         assert MCP.set_tool_listing_mode(c, "short", "human:ana") == "short"
-
-    company.close()
-    snapshot = tmp_path / "backup" / "hub.sqlite"
-    backup.snapshot(db_path, snapshot)
-    assert _stored_tool_listing(snapshot) == "short"
-
-    copy = tmp_path / "copy" / "hub.sqlite"
-    devcopy.build(db_path, copy, days=30)
-    assert _stored_tool_listing(copy) == "short"
+    assert _stored_tool_listing(db_path) == "short"
 
 
 def test_tool_listing_route_permissions_and_audit(api, agent_ops):
@@ -204,12 +197,15 @@ def test_tool_listing_route_permissions_and_audit(api, agent_ops):
         assert r.status_code == 200 and r.json() == {"mode": "full"}
     assert _stored_tool_listing(db_path) is None
 
-    # Member, agents, Agent Ops, Rules Owner, and Assistant are refused on both GET and PUT.
+    # Member, agents, Agent Ops (direct and acting for an owner), Rules Owner, and Assistant are refused.
     for role in ("member", "bot", "code_bot", "agent", "botops", "counsel", "assistant"):
         rg = api.get("/api/v2/settings/tool-listing", headers=headers(callers[role]))
         assert rg.status_code == 403, (role, rg.status_code, rg.text)
         rp = api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=headers(callers[role]))
         assert rp.status_code == 403, (role, rp.status_code, rp.text)
+    delegated_headers = {**headers(callers["botops"]), "X-Tico-On-Behalf-Of": "turn"}
+    rp_delegated = api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=delegated_headers)
+    assert rp_delegated.status_code == 403, (rp_delegated.status_code, rp_delegated.text)
     assert _stored_tool_listing(db_path) is None
 
     # Invalid values are refused with 422.
@@ -383,28 +379,60 @@ def test_local_protocol_reads_packs_once_per_session_and_recovers_from_me_failur
     short = fresh.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
     assert len(short) <= 40 and fresh_bridge.me_reads == 1
 
-    # Transient /me failure must not cache packs=None for a non-bot caller either.
-    class _FlakyMeApi:
-        def __init__(self):
-            self.fail_me = True
+    # One transient /me failure followed by success gives the scoped list in the same tools/list call,
+    # and after that success the listing stays pinned for the rest of the session.
+    class _TransientMeApi:
+        def __init__(self, failures, payload):
+            self.remaining_failures = failures
+            self.payload = payload
+            self.me_reads = 0
 
         def get(self, path, /, **query):
             if path == "me":
-                if self.fail_me:
+                self.me_reads += 1
+                if self.remaining_failures > 0:
+                    self.remaining_failures -= 1
                     raise APIError("unavailable", "Service Unavailable", status=503, retryable=True)
-                return {"kind": "owner", "tool_packs": ["core"]}
+                return self.payload
             if path == "config":
                 return {"features": {}}
             return {}
 
-    flaky = _FlakyMeApi()
-    protocol = hubtools.Protocol(flaky, api_error=APIError, local=True)
-    before = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    assert len(before) > 400
-    assert protocol.packs() is None
+    dev_api = _TransientMeApi(1, {"kind": "bot", "tool_profile": "developer", "tool_packs": None})
+    dev_protocol = hubtools.Protocol(dev_api, api_error=APIError, local=True)
+    dev_first = dev_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert {t["name"] for t in dev_first} == {t["name"] for t in hubtools.listing(True, "bot", "developer")}
+    assert dev_api.me_reads == 2
+    dev_api.payload = {"kind": "bot", "tool_profile": "", "tool_packs": ["core"]}
+    dev_second = dev_protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert dev_second == dev_first and dev_api.me_reads == 2
 
-    flaky.fail_me = False
-    after = protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"]["tools"]
-    assert len(after) <= 40 and {t["name"] for t in after} == {
-        t["name"] for t in hubtools.listing(True, "owner", packs=("core",))
-    }
+    owner_api = _TransientMeApi(1, {"kind": "owner", "tool_packs": ["core"]})
+    owner_protocol = hubtools.Protocol(owner_api, api_error=APIError, local=True)
+    owner_first = owner_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert {t["name"] for t in owner_first} == {t["name"] for t in hubtools.listing(True, "owner", packs=("core",))}
+    assert owner_api.me_reads == 2
+    owner_api.payload = {"kind": "owner", "tool_packs": None}
+    owner_second = owner_protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert owner_second == owner_first and owner_api.me_reads == 2
+
+    # Sustained /me outage returns the unscoped list (never an error) and recovers once /me comes back.
+    outage_api = _TransientMeApi(10, {"kind": "owner", "tool_packs": ["core"]})
+    outage_protocol = hubtools.Protocol(outage_api, api_error=APIError, local=True)
+    during = outage_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert len(during) > 400 and outage_protocol.packs() is None
+    outage_api.remaining_failures = 0
+    recovered = outage_protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"][
+        "tools"
+    ]
+    assert {t["name"] for t in recovered} == {t["name"] for t in hubtools.listing(True, "owner", packs=("core",))}

@@ -246,8 +246,12 @@ class Protocol:
             return self._result(rid, {})
         if method == "tools/list":
             kind = self.kind()
-            profile = self.profile() if kind is not None else None
-            packs = self._packs if self._packs_loaded else (self.packs() if kind is not None else None)
+            profile = self.profile()
+            packs = self.packs()
+            if kind is None and self._me is not None:
+                kind = self.kind()
+                if profile is None:
+                    profile = self.profile()
             return self._result(rid, {"tools": listing(self.local, kind, profile, self.off(), packs=packs)})
         if method == "tools/call":
             return self._call(rid, params)

@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -339,11 +338,8 @@ class ToolListingMode(Contract):
 
 def tool_listing_mode(c):
     """Company MCP tool listing mode (`full` or `short`) in `registry_metadata`.
-    Missing or unreadable values read as `full`, and reading never writes."""
-    try:
-        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (TOOL_LISTING_KEY,)).fetchone()
-    except sqlite3.Error:
-        return "full"
+    Missing or unknown values read as `full`, and reading never writes."""
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (TOOL_LISTING_KEY,)).fetchone()
     value = row[0] if row is not None else None
     if value in TOOL_LISTING_MODES:
         return value
