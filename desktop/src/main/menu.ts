@@ -2,18 +2,11 @@
 // is (platforms.md 4.4). The page's own shortcuts live in web/; nothing here takes a key the page uses.
 import { app, type BaseWindow, BrowserWindow, dialog, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
 import { hostOf } from './address';
-import { logPath } from './log';
+import { log, logPath } from './log';
 import type { Shell } from './shell';
 import type { Updater } from './updater';
 
 const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
-
-function updateMenuLabel(updater: Updater): string {
-  const s = updater.state;
-  if (s?.state === 'ready' && s.version) return `Restart to update to ${vPrefix(s.version)}…`;
-  if (s?.state === 'downloading' && s.version) return `Downloading ${vPrefix(s.version)}…`;
-  return 'Check for updates…';
-}
 
 async function promptForUpdateState(win: BaseWindow, updater: Updater): Promise<void> {
   const installed = vPrefix(updater.currentVersion);
@@ -70,7 +63,7 @@ async function promptForUpdateState(win: BaseWindow, updater: Updater): Promise<
 }
 
 async function handleUpdateMenuClick(shell: Shell, updater: Updater): Promise<void> {
-  if (updater.state.state === 'none' || updater.state.state === 'error') {
+  if (updater.state.state !== 'downloading') {
     await updater.waitForCheck();
   }
   await promptForUpdateState(shell.win, updater);
@@ -103,9 +96,30 @@ export function buildMenus(shell: Shell, updater: Updater): void {
     click: () => shell.switchTo(c.id),
   }));
   const active = shell.companies.find((c) => c.id === shell.activeId);
-  // Only a build with an update feed offers to check (updater.ts).
+  // Only a build with an update feed offers update actions (updater.ts).
+  const checkLabel =
+    updater.state?.state === 'downloading' && updater.state.version
+      ? `Downloading ${vPrefix(updater.state.version)}…`
+      : 'Check for updates…';
   const updates: MenuItemConstructorOptions[] = updater.enabled
-    ? [{ label: updateMenuLabel(updater), click: () => void handleUpdateMenuClick(shell, updater) }]
+    ? [
+        ...(updater.state?.state === 'ready'
+          ? [
+              {
+                label: updater.state.version ? `Restart to update to ${vPrefix(updater.state.version)}…` : 'Restart to update…',
+                click: () => {
+                  try {
+                    updater.restart();
+                  } catch (error) {
+                    log('warn', `restart to update skipped: ${(error as Error).message}`);
+                    void promptForUpdateState(shell.win, updater);
+                  }
+                },
+              },
+            ]
+          : []),
+        { label: checkLabel, click: () => void handleUpdateMenuClick(shell, updater) },
+      ]
     : [];
 
   const template: MenuItemConstructorOptions[] = [

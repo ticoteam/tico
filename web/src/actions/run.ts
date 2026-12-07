@@ -184,15 +184,29 @@ async function land(target: () => Target | null | undefined, show: boolean, labe
 /* ---------- buttons ---------- */
 
 /** For a button: `disabled` when `can` says no (given an input), while it runs, and until its area's actions have
-    loaded (the first button of an area asks for them). */
+    loaded (the first button of an area asks for them). If the area's file fails to load, the button stays pressable so
+    clicking retries `loadAction(id)`. */
 export function useAction(id: string, input?: unknown) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
+  const [failedId, setFailedId] = useState<string | null>(null);
   const a = useSyncExternalStore(onActionsLoaded, () => registry.get(id));
   useEffect(() => {
-    // a file that fails to load leaves the button off; a press runs it again, and says why if it fails again
-    if (!a) loadAction(id).catch(() => {});
+    if (a) return;
+    let live = true;
+    loadAction(id).then(
+      () => {
+        if (live) setFailedId((cur) => (cur === id ? null : cur));
+      },
+      () => {
+        if (live) setFailedId(id);
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [a, id]);
+  const loadFailed = !a && failedId === id;
   let can = !!a;
   if (a && input !== undefined) {
     const parsed = parseInput(a.input, input);
@@ -201,10 +215,12 @@ export function useAction(id: string, input?: unknown) {
   const press = async (i: unknown = input, via: Via = 'click'): Promise<Result> => {
     setPending(true);
     try {
-      return await runIn(registry, id, i, via, router);
+      const res = await runIn(registry, id, i, via, router);
+      if (res.ok) setFailedId((cur) => (cur === id ? null : cur));
+      return res;
     } finally {
       setPending(false);
     }
   };
-  return { run: press, pending, can, disabled: !can || pending };
+  return { run: press, pending, can: can || loadFailed, disabled: (!can && !loadFailed) || pending };
 }

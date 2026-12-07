@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BaseWindow, dialog, nativeImage, nativeTheme, powerMonitor, screen, session, WebContentsView, type NativeImage, type Session, type WebContents } from 'electron';
-import type { CallWindowState, CompanyRef } from '../bridge';
+import type { CallWindowState, CompanyRef, UpdateState } from '../bridge';
 import { appUrl, checkAddress, hostOf, localSignInUrl } from './address';
 import { anyCallLive, badgeFor, dotBitmap } from './badge';
 import { CallWindow } from './callWindow';
@@ -622,6 +622,8 @@ export class Shell {
     if (response !== 0 || this.entries.get(id) !== entry) return;
     // Destroyed, not closed: a close can be held by its page and would outlive the session cleared below.
     if (this.call.belongsTo(id)) this.call.destroy();
+    // Mark unloaded before closing so will-prevent-unload overrides beforeunload instead of leaking a zombie renderer.
+    entry.loaded = false;
     if (entry.view) {
       this.find.close('clearSelection', false);
       this.win.contentView.removeChildView(entry.view);
@@ -720,6 +722,11 @@ export class Shell {
     if (entry) this.sendToPage(entry, 'call:state', state);
     // a company removed while its call window closed has nothing to go back to
     if (state === 'return' && entry) this.switchTo(companyId);
+  }
+
+  /** Pushes the desktop updater's state to every loaded company page on its own origin. */
+  broadcastUpdate(state: UpdateState): void {
+    for (const e of this.entries.values()) this.sendToPage(e, 'update:state', state);
   }
 
   /**

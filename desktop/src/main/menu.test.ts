@@ -4,7 +4,9 @@ import type { MenuItemConstructorOptions } from 'electron';
 const mocks = vi.hoisted(() => {
   let focusedWindow: unknown = null;
   let appMenuTemplate: MenuItemConstructorOptions[] = [];
-  const showMessageBox = vi.fn(async (_win: unknown, _opts: Record<string, unknown>) => ({ response: 1 }));
+  const showMessageBox = vi.fn<(win: unknown, opts: Record<string, unknown>) => Promise<{ response: number }>>(async () => ({
+    response: 1,
+  }));
   return {
     showMessageBox,
     setFocusedWindow(w: unknown) {
@@ -240,6 +242,27 @@ describe('View menu target resolution', () => {
     expect(findWc.setZoomLevel).not.toHaveBeenCalled();
     expect(findWc.toggleDevTools).not.toHaveBeenCalled();
   });
+
+  it('shows a Restart to update menu item when an update is ready', () => {
+    const companyWc = makeWc(0);
+    const shell = {
+      win: makeWin(),
+      activeId: 'cacme',
+      companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
+      contentsOf: vi.fn(() => companyWc),
+      visibleContents: vi.fn(() => companyWc),
+    } as unknown as Shell;
+    const restart = vi.fn();
+    const updater = { enabled: true, state: { state: 'ready', version: '0.6.468' }, check: vi.fn(), restart } as unknown as Updater;
+
+    buildMenus(shell, updater);
+
+    const rootLabel = process.platform === 'darwin' ? 'Tico' : 'File';
+    const restartItem = findMenuItem(rootLabel, 'Restart to update to v0.6.468…');
+    (restartItem.click as () => void)();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(findMenuItem(rootLabel, 'Check for updates…')).toBeDefined();
+  });
 });
 
 describe('App menu update item and manual check feedback', () => {
@@ -262,7 +285,7 @@ describe('App menu update item and manual check feedback', () => {
 
   const appMenuLabel = () => (process.platform === 'darwin' ? 'Tico' : 'File');
 
-  it('shows Restart to update label when ready and restarts when the user confirms', async () => {
+  it('prompts to restart on Check for updates when an update is already staged and restarts if confirmed', async () => {
     mocks.showMessageBox.mockResolvedValueOnce({ response: 0 });
     const updater = {
       enabled: true,
@@ -276,10 +299,10 @@ describe('App menu update item and manual check feedback', () => {
     } as unknown as Updater;
 
     buildMenus(makeShell(), updater);
-    const item = findMenuItem(appMenuLabel(), 'Restart to update to v0.6.467…');
+    const item = findMenuItem(appMenuLabel(), 'Check for updates…');
     (item.click as () => void)();
     await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
-    expect(updater.waitForCheck).not.toHaveBeenCalled();
+    expect(updater.waitForCheck).toHaveBeenCalledTimes(1);
     expect(mocks.showMessageBox.mock.calls[0]?.[1]).toMatchObject({
       message: 'Tico v0.6.467 is ready to install',
       buttons: ['Restart now', 'Later'],

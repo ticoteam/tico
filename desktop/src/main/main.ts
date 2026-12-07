@@ -72,7 +72,10 @@ function start(): void {
     () => shell?.callLive ?? false,
     () => {
       log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`);
-      if (shell) buildMenus(shell, updater);
+      if (shell) {
+        buildMenus(shell, updater);
+        shell.broadcastUpdate(updater.state);
+      }
     },
     () => shell?.setQuitting(),
     {
