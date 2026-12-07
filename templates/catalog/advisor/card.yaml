@@ -21,3 +21,5 @@ first_routine:
   draft_only: true
 reasoning_effort: high
 recommend_when: []
+shared_files:
+  - .claude/skills/build-the-page
