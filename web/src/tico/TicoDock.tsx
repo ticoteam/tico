@@ -18,9 +18,8 @@ function useChatting(): boolean {
   return !owed && power?.available !== false && !!room.data;
 }
 
-/** The desk's first column: the person's threads with Tico (tico/threads Dock). Picking one shows it in Tico's column,
-    bringing Tico back when the Workspace is maximized or a teammate's view hides it. Inbox opens the Inbox in the
-    Workspace (lit while it is there), and again puts it away. */
+/** The rail's upper half: Search, the Inbox and the person's threads with Tico (tico/threads Dock). Picking one shows
+    it in the Assistant (`/`), whatever the stage held. Inbox opens the Inbox (lit while it is there). */
 export function TicoDock() {
   const chatting = useChatting();
   const threads = useQuery({ ...asstThreadsQuery, enabled: chatting });
@@ -39,7 +38,7 @@ export function TicoDock() {
       onOpen={onOpen}
       parked={!!desk?.parked}
       inbox={inbox}
-      onInbox={() => (inbox ? desk?.closePage() : void navigate({ to: '/inbox' }))}
+      onInbox={() => void navigate({ to: '/inbox' })}
     />
   );
 }

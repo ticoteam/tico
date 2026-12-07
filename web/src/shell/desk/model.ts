@@ -3,11 +3,15 @@ import type { MenuNode } from '@/shell/Menu';
 
 const parts = (path: string) => path.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean);
 
-/** The rail page an address belongs to (its first part), whose Workspace maximize the person keeps; '' at the root. */
+/** The first part of an address: the page the stage shows; '' at the root (the Assistant). */
 export const railPage = (path: string): string => parts(path)[0] ?? '';
 
-/** The Inbox open in the Workspace: the dock's Inbox lit, no rail icon. */
+/** The Inbox open in the stage: the rail's Inbox lit. */
 export const isInbox = (path: string): boolean => railPage(path) === 'inbox';
+
+/** The pages under Company: the rail lights Company on each, and its strip of pages heads them. */
+const COMPANY = new Set(['company', 'rules', 'calendar', 'library', 'alignment', 'improve', 'permissions', 'limits']);
+export const isCompany = (path: string): boolean => COMPANY.has(railPage(path));
 
 /** A teammate a chat address names (`agent:`/`bot:`, `person:`/`human:`), as their view's address (`/team/<who>`);
     none for a thread's own address (support, a team's thread). */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { flatOrg, isInbox, pingsOf, railPage, teammateOf } from './model';
+import { flatOrg, isCompany, isInbox, pingsOf, railPage, teammateOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -11,12 +11,18 @@ const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
 });
 
 describe('the desk', () => {
-  it('keeps a Workspace maximize per rail page, every address under it sharing it; Team at the root', () => {
+  it('names the stage by the first part of the address; the Assistant at the root', () => {
     expect(railPage('/')).toBe('');
     expect(railPage('/next')).toBe('');
     expect(railPage('/tasks/launch/3')).toBe('tasks');
     expect(railPage('/next/roadmap')).toBe('roadmap');
     expect(railPage('/company/strategy')).toBe('company');
+  });
+
+  it('lights Company on every page under it, the old rail pages too, and on nothing else', () => {
+    for (const p of ['/company', '/company/routines', '/rules', '/calendar', '/library/files', '/alignment', '/improve', '/permissions', '/limits'])
+      expect(isCompany(p)).toBe(true);
+    for (const p of ['/', '/tasks', '/team', '/team/ava', '/inbox', '/settings', '/companyx']) expect(isCompany(p)).toBe(false);
   });
 
   it('lights the dock’s Inbox at /inbox alone', () => {

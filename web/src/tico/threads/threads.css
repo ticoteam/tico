@@ -1,4 +1,4 @@
-/* Tico's threads (tico-chat-first-t1.html): the desktop's dock (the desk's first column, shell/desk), the phone's
+/* Tico's threads (tico-chat-first-t1.html): the desktop rail's threads (shell/desk), the phone's
    sheet of them, a thread's tile and the Change icon picks. */
 
 .th-col{display:contents}
@@ -11,50 +11,40 @@ button.th-title{cursor:pointer}
 /* ---- a thread's tile: an agent avatar's square in the thread's hue (avatar.css) ---- */
 .th-tile svg{width:58%;height:58%}
 
-/* ---- the dock ---- */
-.th-dock{width:90px;flex:none;display:flex;flex-direction:column;padding:var(--s-3) 0 var(--s-2);position:relative;z-index:var(--z-pop)}
-.th-dock .grow{flex:1}
-.th-div{height:1px;border:0;background:var(--line);margin:var(--s-1h) var(--s-3);flex:none}
-/* the threads between the fixed rows scroll; the scroller reaches over the chat so a whole name can show beside its
-   row, and lets the pointer through everywhere but its rows */
-.th-scroll{flex:0 1 auto;min-height:0;width:360px;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;pointer-events:none;display:flex;flex-direction:column}
-.th-scroll::-webkit-scrollbar{display:none}
-.th-scroll>.th-row{pointer-events:auto;width:90px}
-.th-row{height:30px;display:flex;align-items:center;position:relative;flex:none;padding-left:var(--s-3)}
-.th-go{display:flex;align-items:center;gap:var(--s-2);border:0;background:none;padding:0;color:var(--muted);font:inherit;cursor:pointer;min-width:0;text-align:left}
-.th-ic{width:24px;height:24px;flex:none;display:grid;place-items:center;position:relative;transform:scale(var(--s,1));transform-origin:left center;transition:transform 120ms ease-out}
+/* ---- the rail's upper half (Dock.tsx): Search, the Inbox, the Assistant and its threads, a row each ---- */
+.th-dock{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;gap:var(--s-0)}
+.th-row{height:30px;display:flex;align-items:center;position:relative;flex:none;border-radius:var(--r-row)}
+.th-go{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:var(--s-2);border:0;border-radius:inherit;background:none;padding:0 var(--s-2);color:var(--ink-2);font:inherit;font-size:var(--t-sm);cursor:pointer;text-align:left}
+.th-go:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.th-ic{width:18px;height:18px;flex:none;display:grid;place-items:center;position:relative;color:var(--muted)}
 .th-ic>.ico{width:16px;height:16px}
-/* the name: its first letters, fading; over them the whole name on a raised backing, shown as the pointer comes near
-   (Dock.tsx useSwell sets --s, --ls and --o) or the row has the keys' focus */
-.th-lb{flex:none;max-width:34px;overflow:hidden;white-space:nowrap;font-size:var(--t-xs);opacity:calc(1 - var(--o,0));
-  /* stylelint-disable-next-line color-no-hex -- mask */
-  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 14px),transparent);
-  /* stylelint-disable-next-line color-no-hex -- mask */
-  mask-image:linear-gradient(90deg,#000 calc(100% - 14px),transparent)}
-.th-fly{position:absolute;left:calc(var(--s-3) + 24px + var(--s-2) - var(--s-1h));top:50%;max-width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-xs);
-  padding:var(--s-0) var(--s-2) var(--s-0) var(--s-1h);border-radius:var(--r-ctl);background:var(--raised);box-shadow:var(--lift-1);pointer-events:none;
-  opacity:var(--o,0);transform:translateY(-50%) translateX(calc((var(--s,1) - 1) * 24px)) scale(var(--ls,1));transform-origin:left center;
-  transition:opacity 120ms ease-out,transform 120ms ease-out}
-.th-go:focus-visible .th-fly{opacity:1;transform:translateY(-50%)}
-.th-go:focus-visible .th-lb{opacity:0}
-.th-row.is-on .th-go,.th-row.is-unseen .th-go,.th-row.is-main .th-go{color:var(--ink)}
-.th-row.is-unseen :is(.th-lb,.th-fly),.th-row.is-main :is(.th-lb,.th-fly){font-weight:var(--w-strong)}
-.th-row.is-on .th-ic::before{content:"";position:absolute;left:calc(-1 * var(--s-3));width:3px;height:16px;border-radius:var(--r-chip);background:var(--ink)}
+.th-lb{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.th-k{flex:none;font:inherit;font-size:var(--t-xs);color:var(--faint)}
+.th-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
+.th-row.is-on{background:var(--raised);box-shadow:var(--lift-1)}
+.th-row.is-on .th-go,.th-row.is-unseen .th-go{color:var(--ink)}
+.th-row.is-unseen .th-lb,.th-row.is-main .th-lb{font-weight:var(--w-strong)}
 .th-row.is-inbox .th-ic{color:var(--st-ask)}
-.th-row.is-add .th-ic{border:1.5px dashed var(--line-strong);border-radius:var(--r-row);color:var(--faint)}
-.th-row.is-add .th-ic>.ico{width:13px;height:13px}
 .th-row.is-dragging{opacity:.35}
 .th-row[aria-busy]{opacity:.5;pointer-events:none}
-.th-n{position:absolute;top:calc(-1 * var(--s-1h));right:calc(-1 * var(--s-2));min-width:15px;height:15px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:15px;text-align:center;padding:0 var(--s-0);box-shadow:0 0 0 2px var(--surface)}
-/* an × at the tile's corner archives it: on hover, and on the keys' focus anywhere in the row (Tab reaches it) */
-.th-x{position:absolute;left:var(--s-0);top:50%;margin-top:calc(-1 * var(--s-2));width:16px;height:16px;border-radius:50%;border:0;padding:0;background:var(--well-2);color:var(--ink-2);display:grid;place-items:center;z-index:var(--z-pop);cursor:pointer;opacity:0;pointer-events:none}
-.th-x>.ico{width:10px;height:10px}
+/* the Assistant's own row, with Archived and + on its right */
+.th-head{display:flex;align-items:center;gap:var(--s-0);margin-top:var(--s-2)}
+.th-head>.th-row{flex:1;min-width:0}
+.th-act{flex:none;width:26px;height:26px;display:grid;place-items:center;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);cursor:pointer}
+.th-act>.ico{width:15px;height:15px}
+.th-act.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
+.th-act:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+/* the threads, indented under the Assistant: only they scroll */
+.th-scroll{flex:0 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;display:flex;flex-direction:column;gap:var(--s-0);padding-left:var(--s-3);scrollbar-width:thin}
+/* an × at the row's end archives it: on hover, and on the keys' focus anywhere in the row (Tab reaches it) */
+.th-x{flex:none;width:20px;height:20px;margin-right:var(--s-1);border-radius:var(--r-ctl);border:0;padding:0;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;opacity:0;pointer-events:none}
+.th-x>.ico{width:12px;height:12px}
 .th-row:focus-within .th-x{opacity:1;pointer-events:auto}
 @media (hover:hover) and (pointer:fine){
   .th-row:hover .th-x{opacity:1;pointer-events:auto}
-  .th-go:hover{color:var(--ink)}
+  .th-row:not(.is-on):hover,.th-act:not(.is-on):hover{background:var(--nav-hover)}
+  .th-go:hover,.th-act:hover{color:var(--ink)}
 }
-:root[data-motion="off"] :is(.th-ic,.th-fly){transition:none}
 
 /* ---- the phone's sheet of threads, over Tico's card ---- */
 .th-scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity 200ms ease-out;z-index:var(--z-scrim)}

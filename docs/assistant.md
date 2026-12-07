@@ -11,13 +11,14 @@ the rail: you ask the Assistant, and it hands its helpers what needs them (below
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
 
-On a computer the desk is four columns: the Dock, Tico (your Assistant chat), one Workspace and the rail. The
-Workspace shows Team at `/`; a rail icon (Team, Tasks, Calendar, Company, Library, Alignment, Improve, Rules,
-Automations, Permissions, Limits, and Help at its foot) opens its page there, and the same icon again, or ×, brings
-Team back. The Dock's Inbox counts what waits in your Inbox. Tico steps aside only while a page is maximized (each rail
-page keeps its own Maximize; ⌘J brings Tico back) or while a teammate is open at `/team/<who>`, their chat beside their
-page; × or Esc there goes back to the page you were on. A page opened from a chat takes the Workspace, the chat a step
-back. Under 1280 px the Workspace lies over Tico; ⌘J or Restore brings Tico in front of it until you press the page.
+On a computer the desk is a rail on the left and one stage beside it. The rail holds Search (⌘K), the Inbox with what
+waits in it, the Assistant with your threads listed under it (+ starts one, Archived brings one back), then Tasks,
+Company and Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J goes there from anywhere),
+the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip of them (Overview, Rules, Calendar,
+Library, Alignment, Improve, Automations, Permissions, Limits and the company modules). A support or team thread opens
+across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
+chat beside their page; ×, Esc or a click outside it goes back. A page opened from a chat takes the stage, its × back
+to the chat.
 
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its

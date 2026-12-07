@@ -121,10 +121,7 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
         <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
       ))}
       {closes ? (
-        <>
-          <FrameButtons close={false} />
-          <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
-        </>
+        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
       ) : (
         <FrameButtons />
       )}
@@ -132,27 +129,13 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
   );
 }
 
-/** The frame's own buttons on a page's head: ⤢ Maximize (⤡ Restore) where the frame keeps it, and the desk's ✕ that
-    puts the page away (shell/desk). None on a page over another: the layer's Close is the way out. A page that draws
-    its own head (the Inbox's) puts these at its end. */
+/** The frame's own button on a page's head: the desk's ✕ that puts the page away (shell/desk). None on a page over
+    another: the layer's Close is the way out. A page that draws its own head (the Inbox's) puts it at its end. */
 export function FrameButtons({ close = true }: { close?: boolean }) {
   const sheet = useSheet();
   const over = use(InViewer);
-  if (over) return null;
-  return (
-    <>
-      {sheet.maximize ? (
-        <IconButton
-          icon={sheet.maximize.on ? 'shrink' : 'expand'}
-          label={sheet.maximize.on ? 'Restore' : 'Maximize'}
-          quiet
-          className="pk-max"
-          onClick={sheet.maximize.toggle}
-        />
-      ) : null}
-      {close && sheet.close ? <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} /> : null}
-    </>
-  );
+  if (over || !close || !sheet.close) return null;
+  return <IconButton icon="close" label="Close" quiet className="pk-close" onClick={sheet.close} />;
 }
 
 /** "Tasks › Dev": the step above, then the page, one line at one size. The step above goes back to it as it was left

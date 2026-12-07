@@ -53,7 +53,8 @@ import { PanelHost, usePagePanelOpen } from '@/pagekinds';
 import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
-  DeskStrip,
+  CompanyStrip,
+  DeskRail,
   Frame,
   MateLive,
   TeamColumn,
@@ -331,6 +332,9 @@ function App() {
     widgets = page;
     page = <TeammateSheet who={decodeURIComponent(a)} />;
     chat = undefined;
+  } else if (top === 'team' && !a) {
+    // `/team`: the org chart, read here in the root as the menu's Team tab is
+    page = <AppTeam />;
   }
   // A call with agents: their chat beside the page while the call bar shows, until it is closed.
   const callNow = useCall();
@@ -352,8 +356,7 @@ function App() {
   const adding = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).add });
   const addTo = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const fileOpen = useFileOpen();
-  const { data: config } = useQuery(configQuery);
-  // the menu's foot on a phone, the Team column's on a desktop: the offline bar, or the newer desktop app
+  // the menu's foot on a phone, the rail's on a desktop: the offline bar, or the newer desktop app
   const note =
     offline && !offSlot ? (
       <div className="offbar-menu">
@@ -376,9 +379,9 @@ function App() {
           menu={<AppMenu note={note} />}
           desk={{
             dock: <TicoDock />,
-            team: <AppTeam note={note} />,
-            strip: <AppStrip />,
-            can: pageShown(modulesOff(config)),
+            rail: <AppRail note={note} />,
+            company: <AppCompany />,
+            team: <AppTeam />,
           }}
           chatKey={at.chat ?? callChat ?? undefined}
           page={page}
@@ -618,10 +621,10 @@ function AppMenu({ note }: { note: ReactNode }) {
   );
 }
 
-/* The desk's Team page (shell/desk/Team.tsx), the Workspace's at `/`: the same tree as the menu's Team tab, every row
+/* The Team page (shell/desk/Team.tsx) at `/team`, and behind a teammate opened from it: the same tree as the menu's Team tab, every row
    drawn; its "+" starts a new chat (Message), its phone a call (Call), and a team's row keeps its Add teammate, Rules
    and Access (its More, and a right click). An old team link (`?team=`) scrolls to its team. */
-function AppTeam({ note }: { note: ReactNode }) {
+function AppTeam() {
   const { data: me } = useQuery(meQuery);
   const shape = useDirectoryShape();
   const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id)) : []), [shape, me?.id]);
@@ -637,7 +640,6 @@ function AppTeam({ note }: { note: ReactNode }) {
         onMessage={() => setMessaging(true)}
         onCall={() => setCalling(true)}
         teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
-        note={note}
       />
       <Later on={calling}>
         <StartCall open={calling} onOpenChange={setCalling} sheet />
@@ -650,14 +652,21 @@ function AppTeam({ note }: { note: ReactNode }) {
   );
 }
 
-/* The desk's rail of pages, with its quiet counts: Improve's changes, support's replies. */
-function AppStrip() {
+/* The desk rail's lower half, with support's unread replies on Help, and at its foot the offline bar or the newer
+   desktop app. */
+function AppRail({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  const badgesEnabled = usePageOpened() && !!me;
-  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
-  const { data: improving } = useQuery({ ...improvePendingQuery, enabled: badgesEnabled });
-  return <DeskStrip can={pageShown(modulesOff(config))} counts={{ support: some(support), improve: some(improving) }} onHelp={press('support.open')} />;
+  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: usePageOpened() && !!me });
+  return <DeskRail can={pageShown(modulesOff(config))} counts={{ support: some(support) }} onHelp={press('support.open')} note={note} />;
+}
+
+/* Company's strip of pages, with Improve's pending changes as a quiet count. */
+function AppCompany() {
+  const { data: me } = useQuery(meQuery);
+  const { data: config } = useQuery(configQuery);
+  const { data: improving } = useQuery({ ...improvePendingQuery, enabled: usePageOpened() && !!me });
+  return <CompanyStrip can={pageShown(modulesOff(config))} counts={{ improve: some(improving) }} />;
 }
 
 /* The pick's companies: every company the desktop app holds, this one checked, then Add company. A browser holds one

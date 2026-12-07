@@ -1,31 +1,50 @@
-/* The desktop (Desk.tsx): the dock, Tico's chat, one Workspace and the rail, in one row on the ground under the
-   title bar. */
+/* The desktop (Desk.tsx): the rail and one stage, in one row on the ground under the title bar; a teammate's view as a
+   modal over them. */
 .desk{--desk-ease:cubic-bezier(.23,1,.32,1)}
-.desk-row{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);left:0;right:var(--gap-pane);display:flex;gap:var(--gap-pane)}
+.desk-row{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);left:0;right:var(--gap-pane);display:flex;gap:var(--gap-pane);isolation:isolate}
 
-/* 1. the dock: on the ground, over the chat while its names swell open */
-.desk-dock{flex:none;display:flex;position:relative;z-index:var(--z-pop)}
+/* 1. the rail: on the ground, a row per mode, the Assistant's threads under it */
+.desk-rail{flex:none;width:228px;min-height:0;display:flex;flex-direction:column;gap:var(--s-0);padding:var(--s-2) 0 var(--s-1) var(--s-2);overflow:hidden}
+.desk-rail>.grow{flex:1;min-height:var(--s-2)}
+.desk-modes{flex:none;display:flex;flex-direction:column;gap:var(--s-0);margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line)}
+.desk-mode{position:relative;flex:none;height:30px;display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);text-align:left;text-decoration:none;cursor:pointer;
+  transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
+.desk-mode>.ico{flex:none;width:16px;height:16px;color:var(--muted)}
+.desk-mode-l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.desk-mode.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
+.desk-mode.is-on>.ico{color:var(--ink)}
+.desk-mode:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.desk-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
+.desk-n.is-quiet{background:var(--well-2);color:var(--muted)}
+@media (hover:hover) and (pointer:fine){
+  .desk-mode:not(.is-on):hover{color:var(--ink);background:var(--nav-hover)}
+}
 
-/* 2. Tico's chat: the one raised card; hidden while the Workspace is maximized or a teammate's view is open */
-.desk-tico{flex:1 1 0;min-width:360px;max-width:640px;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
+/* 2. the stage: the Assistant's chat, or a page (with a call's side or a page's record beside it), or a thread */
+.desk-tico{flex:1 1 0;min-width:0;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-tico[hidden]{display:none}
 .desk-tico>.pane{flex:1;min-width:0;box-shadow:var(--lift-2)}
-
-/* 3. the Workspace: Team at the root, else a page (with a call's side or a page's record beside it), or a teammate's
-   view across both middle columns */
-.desk-ws{flex:1.6 1 0;min-width:0;display:flex;gap:var(--gap-pane);animation:desk-in var(--dur) var(--desk-ease) both}
-.desk[data-home] .desk-ws{flex:1 1 0}
+.desk-ws{flex:1 1 0;min-width:0;display:flex;gap:var(--gap-pane);animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-wspage{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-1);min-height:0}
 .desk-wspage>.pane,.desk-wspage>main{flex:1;min-height:0;min-width:0}
 .desk-ws>.pane,.desk-ws>main{flex:1;min-width:0}
 .desk-side{flex:none;width:384px;display:flex}
 .desk-record{flex:none;width:344px;display:flex}
 .desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
-.desk-kids{flex:none;margin:0}
-.desk-mateview{flex:1 1 0}
-.desk-matechat{flex:1 1 0;min-width:360px;display:flex}
-.desk-matepage{flex:1.4 1 0;min-width:0;display:flex}
-.desk-matechat>.pane,.desk-matepage>.pane,.desk-matepage>main{flex:1;min-width:0;box-shadow:var(--lift-2)}
+/* Company's strip of pages over each of them (Rail.tsx CompanyStrip) */
+.desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
+.desk-kids.is-library{margin-top:calc(var(--s-1) * -1)}
+.desk-kids .doc-tab{display:inline-flex;align-items:center;gap:var(--s-1)}
+.desk-kids .doc-tab>.ico{width:14px;height:14px}
+.desk-kid-n{min-width:16px;height:16px;border-radius:var(--r-pill);background:var(--well-2);color:var(--muted);font-size:var(--t-xs);line-height:16px;text-align:center;padding:0 var(--s-0)}
+
+/* 3. a teammate's view: a modal over the stage it was opened from, the rail dimmed behind it too */
+.desk-scrim{position:absolute;inset:calc(-1 * var(--gap-pane)) calc(-1 * var(--gap-pane)) calc(-1 * var(--gap-pane)) 0;z-index:var(--z-scrim);background:var(--scrim);opacity:.5;backdrop-filter:blur(3px);animation:fade-in var(--dur) var(--ease) both}
+.desk-modal{position:absolute;z-index:var(--z-dialog);top:var(--s-5);bottom:var(--s-5);left:0;right:0;margin:0 auto;width:calc(100% - var(--s-6) * 2);max-width:1140px;
+  display:flex;border:1px solid var(--line-strong);border-radius:var(--r-pane);background:var(--ground);box-shadow:var(--lift-3);overflow:hidden;animation:desk-pop var(--dur) var(--desk-ease) both}
+.desk-matechat{flex:1 1 0;min-width:0;display:flex}
+.desk-matepage{flex:none;width:340px;min-width:0;display:flex;border-left:1px solid var(--line)}
+.desk-matechat>.pane,.desk-matepage>.pane,.desk-matepage>main{flex:1;min-width:0;border-radius:0}
 
 /* the Team page */
 .desk-team{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
@@ -48,52 +67,29 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-mate .desk-face>.desk-ping{position:absolute;right:calc(-1 * var(--s-1));bottom:calc(-1 * var(--s-1))}
 .desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);
   animation:work 800ms linear infinite;animation-play-state:var(--loop,running)}
-
-/* 4. the rail of pages */
-.desk-strip{flex:none;width:var(--tuck-edge);display:flex;flex-direction:column;align-items:center;gap:var(--s-1h);padding:var(--s-2) 0 var(--s-1)}
-.desk-strip>.grow{flex:1}
-.desk-page{position:relative;flex:none;width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);cursor:pointer;
-  transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
-.desk-page>.ico{width:18px;height:18px}
-.desk-page.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
-.desk-page:active{scale:var(--press)}
-.desk-page:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
-.desk-rule{flex:none;width:var(--s-5);height:0;margin:var(--s-1) 0;border:0;border-top:1px solid var(--line)}
-.desk-n{position:absolute;top:calc(-1 * var(--s-0));right:calc(-1 * var(--s-1));min-width:15px;height:15px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:15px;text-align:center;padding:0 var(--s-0);box-shadow:0 0 0 2px var(--ground)}
-.desk-n.is-quiet{background:var(--well-2);color:var(--muted)}
 @media (hover:hover) and (pointer:fine){
-  .desk-page:hover{color:var(--ink);background:var(--nav-hover)}
-  .desk-page.is-on:hover{background:var(--raised)}
-  .desk-mate:not(.is-team):hover{background:var(--nav-hover)}
+  .desk-mate:not(.is-team):hover,button.desk-mate.is-team:hover{background:var(--nav-hover)}
 }
+/* the org chart across the stage: one centred column, roomier rows, each team a heading over the people in it */
+.desk-ws .desk-team-head,.desk-ws .desk-org{width:100%;max-width:760px;margin:0 auto}
+.desk-ws .desk-team-head{padding:var(--s-4) var(--s-3) var(--s-2)}
+.desk-ws .desk-team-head>b{font-size:var(--t-md);color:var(--ink)}
+.desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
+.desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
+.desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
 
-/* the dock's thread shown while a page or a teammate's chat stands in Tico's place: a grey ring, parked */
+/* the rail's thread shown while the stage holds something else: a grey ring, parked */
 .th-row.is-parked .th-ic::after{content:"";position:absolute;inset:calc(-1 * var(--s-0));border-radius:var(--r-row);box-shadow:0 0 0 1.5px var(--faint)}
 .th-row.is-parked .th-go{color:var(--ink-2)}
 
 /* arriving: a short way in from the right and a fade (none of the way with motion off: --move is 0 there) */
 @keyframes desk-in{from{opacity:0;transform:translateX(var(--move))}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){
-  .desk-tico,.desk-card,.desk-panel{animation-name:fade-in}
+  .desk-tico,.desk-ws,.desk-modal{animation-name:fade-in}
 }
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes desk-pop{from{opacity:0;transform:translateY(var(--move)) scale(.985)}to{opacity:1;transform:none}}
 
-/* arriving: a short way in from the right and a fade (none of the way with motion off: --move is 0 there) */
-@keyframes desk-in{from{opacity:0;transform:translateX(var(--move))}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){
-  .desk-tico,.desk-ws{animation-name:fade-in}
-}
-@keyframes fade-in{from{opacity:0}to{opacity:1}}
-
-/* Under 1280: a Workspace holding a page lies over Tico instead of sharing the row with it; Team stays beside it. */
-@media (max-width:1280px){
-  .desk:not([data-home]) .desk-ws{position:absolute;top:0;bottom:0;left:calc(90px + var(--gap-pane));right:calc(var(--tuck-edge) + var(--gap-pane));z-index:var(--z-stick);background:var(--ground);border-radius:var(--r-pane);box-shadow:var(--lift-3)}
-  /* Tico brought back: in front of the page, which shows past it and comes forward again on a press */
-  .desk[data-front="tico"] .desk-tico{position:relative;z-index:var(--z-tico)}
-  .desk-tico{min-width:320px}
-  .desk-side,.desk-record{width:320px}
-}
-
-/* A list-and-item page in the Workspace shows its item alone: the item's head carries the Workspace's × (ListAndItem) */
+/* A list-and-item page in the stage shows its item alone: the item's head carries the Workspace's × (ListAndItem) */
 .conv-head>.item-close{display:none}
 .desk-ws .conv-head>.item-close{display:inline-grid}
