@@ -1171,7 +1171,7 @@ function StageEditorPanel({
   const keepsLinked = (x: Req) => !!filing && str(x.kind) === 'linked_done' && linkedCount === 1;
   const skipSet = !blocked && !!effectiveSkip.trim();
 
-  const exitTitle = shown?.side ? 'Goes back when…' : isLast ? 'Done when…' : 'Move on when…';
+  const exitTitle = shown?.side ? 'Goes back when' : isLast ? 'Done when' : 'Move on when';
   // A Skip if the stage acts on, and one it keeps but cannot carry (a gate forbids skipping): that one shows, off, to remove.
   const skipShown = !!shown && !shown.side && !isFirst && !blocked && shown.skipOn;
   const skipKept = !!shown && !shown.side && !isFirst && !!blocked && shown.skipOn && !!shown.skip.text.trim();
