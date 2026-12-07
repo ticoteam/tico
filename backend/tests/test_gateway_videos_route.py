@@ -775,7 +775,9 @@ def test_a_pipeline_manager_saved_moves_both_needs_you(api, monkeypatch):
     with store.read() as c:
         before = paid_renders.holder(c, task["id"])
         existing = dict(c.execute("SELECT * FROM pipelines WHERE id=?", (task["pipeline_id"],)).fetchone())
-    told = needs_told(store, lambda c: PS._write_pipeline(c, {**existing, "manager_id": "human:ben"}, existing, H.now()))
+    told = needs_told(
+        store, lambda c: PS._write_pipeline(c, {**existing, "manager_id": "human:ben"}, existing, H.now())
+    )
     with store.read() as c:
         assert paid_renders.holder(c, task["id"]) == "human:ben" != before
     assert {before, "human:ben"} <= told

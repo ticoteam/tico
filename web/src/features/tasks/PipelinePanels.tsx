@@ -451,7 +451,6 @@ function PipelineEditorPanel({
       name: shown.facts.name !== baseFacts.name ? shown.facts.name : theirFacts.name,
       goal: shown.facts.goal !== baseFacts.goal ? shown.facts.goal : theirFacts.goal,
       manager: shown.facts.manager !== baseFacts.manager ? shown.facts.manager : theirFacts.manager,
-      owner: shown.facts.owner !== baseFacts.owner ? shown.facts.owner : theirFacts.owner,
       prefix: shown.facts.prefix !== baseFacts.prefix ? shown.facts.prefix : theirFacts.prefix,
     };
     const next = { ...shown, facts: mergedFacts, rows: mine };

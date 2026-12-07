@@ -1341,8 +1341,7 @@ CLI = (
     ),
     Command(
         "pipeline update",
-        "change a pipeline's name, goal, Manager, prefix or privacy (its stages change with "
-        "tico stage)" + CHANGERS,
+        "change a pipeline's name, goal, Manager, prefix or privacy (its stages change with tico stage)" + CHANGERS,
         args=(_either("private"),),
         example='tico pipeline update product --goal "Specs a builder can build from"',
     ),
