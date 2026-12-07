@@ -8,6 +8,7 @@ counts plus which computers are up and the day's failed runs, so it can check th
 """
 
 import json
+import posixpath
 import os as os  # read by the moved checks (health_server) through health
 import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
@@ -144,6 +145,8 @@ from .health_server import (
     storage_view as storage_view,
 )
 
+# How the runner's restore names a folder it found at a checkout's path and kept (restore_source).
+KEPT_BY_RESTORE = 'Kept earlier files in '
 QUEUE_MINUTES = 15  # work that has waited this long on a computer that is up is stuck
 PERSON_QUEUE_MINUTES = 2  # a person's own message, sooner: someone is sitting there waiting for the reply
 QUEUE_WAITS = (
@@ -1449,7 +1452,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     if full:
         from .worktrees import current_error, finished_and_retired, statuses
 
-        usage, failing = {}, []
+        usage, failing, kept = {}, [], []
         for row in statuses(
             c,
             c.execute(
@@ -1464,8 +1467,14 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 failing.append((bot, error))
             elif row['state'] == 'present' and detail.get('backup_error'):
                 failing.append((bot, str(detail['backup_error'])))  # still usable, but only on this disk
-        names = _bot_names(c, [bot for bot, _ in failing])  # one read for the bots named, not one a worktree
+            # A restore that found a folder at the checkout's path moved it beside it (runner-rs move_aside).
+            source = str(detail.get('restore_source') or '')
+            if source.startswith(KEPT_BY_RESTORE):
+                where = source[len(KEPT_BY_RESTORE) :].split(';')[0].strip()
+                kept.append((bot, posixpath.join(posixpath.dirname(row['path'] or ''), where)))
+        names = _bot_names(c, [bot for bot, _ in failing + kept])  # one read for the bots named, not one a worktree
         errors = [names[bot] + ': ' + error for bot, error in failing]
+        notes = [f'{names[bot]}: kept earlier files of a task in {where}' for bot, where in kept]
         if usage:
             checks.append(
                 _check(
@@ -1474,7 +1483,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     'warn' if errors else 'ok',
                     '; '.join(errors[:3])
                     if errors
-                    else '; '.join(f'{_bot_name(c, bot)}: {size:g} MB' for bot, size in sorted(usage.items())),
+                    else '; '.join(
+                        [f'{_bot_name(c, bot)}: {size:g} MB' for bot, size in sorted(usage.items())] + notes[:3]
+                    ),
                     [_fix('Open tasks', '#/tasks')],
                 )
             )
