@@ -3421,17 +3421,28 @@ const LEFT_BEHIND: &str = ".left-behind";
 /// characters.
 const KEPT_NAME: usize = 40;
 
-/// The name a kept folder carries for the checkout folder `name`: the name itself up to KEPT_NAME characters, else
-/// its start and a hash of the whole name, so two long names that share a start never share kept folders.
+/// Characters a checkout's folder name keeps as they are in its kept folder's name. `~` marks an encoded name and
+/// `;` ends the note Health reads, so neither is one.
+fn plain_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// The name a kept folder carries for the checkout folder `name`: the name itself when it is up to KEPT_NAME plain
+/// characters, else its start (other characters as `_`), `~` and a hash of the whole name. A plain name never holds
+/// `~`, so no checkout's kept name can equal another's encoded one.
 fn kept_name(name: &str) -> String {
-    if name.chars().count() <= KEPT_NAME {
+    if name.chars().count() <= KEPT_NAME && name.chars().all(plain_char) {
         return name.to_string();
     }
     // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
     let hash = name.bytes().fold(0x811c_9dc5u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    let start: String = name.chars().take(KEPT_NAME - 9).collect();
+    let start: String = name
+        .chars()
+        .take(KEPT_NAME - 9)
+        .map(|c| if plain_char(c) { c } else { '_' })
+        .collect();
     format!("{start}~{hash:08x}")
 }
 
@@ -4744,6 +4755,34 @@ mod tests {
             text_of(&row["restore_source"]).starts_with(&format!("Kept earlier files in {kept}")),
             "the whole kept path survives the server's 100 characters: {}",
             text_of(&row["restore_source"])
+        );
+    }
+
+    #[test]
+    fn a_short_checkout_named_like_a_long_ones_kept_name_never_shares_its_kept_folders() {
+        let root = kept_root("lookalike");
+        let long = root.join(format!("tasks/t/{}", "x".repeat(41)));
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::write(long.join("run.log"), "long\n").unwrap();
+        move_aside(&root, &long).unwrap();
+        let lookalike = root.join(format!("tasks/t/{}", kept_name(&"x".repeat(41))));
+        assert_eq!(
+            kept_for(&lookalike),
+            None,
+            "a 40-character name equal to the long checkout's kept name is a different checkout"
+        );
+        assert!(kept_for(&long).is_some());
+    }
+
+    #[test]
+    fn a_kept_name_never_holds_the_separator_health_reads_the_note_by() {
+        let name = "a-20261207T000000Z;b";
+        let kept = kept_name(name);
+        assert!(!kept.contains(';'), "{kept}");
+        assert_ne!(
+            kept_name("a-20261207T000000Z_b"),
+            kept,
+            "escaping keeps names apart"
         );
     }
 
