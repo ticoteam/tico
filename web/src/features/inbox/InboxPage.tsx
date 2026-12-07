@@ -74,6 +74,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const read = useInfiniteQuery(inboxQuery(lane, section));
   const pages = read.data?.pages;
   const first = pages?.[0];
+  // Every page carries the person's rules: the page whose read started last has the newest (a next page can land after a
+  // reread of the first one failed).
+  const rulesRead = pages?.reduce((a, p) => ((p.read_seq ?? 0) > (a.read_seq ?? 0) ? p : a));
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): the pages before it
   // leave, and the list goes on from it.
   const again = pages ? pages.findIndex((p, n) => n > 0 && p.reset) : -1;
@@ -366,7 +369,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         )}
       </div>
       {cards && reply}
-      <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={first?.rules ?? ''} previous={first?.previous_rules ?? null} canRevert={!!first?.can_revert} />
+      <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={rulesRead?.rules ?? ''} previous={rulesRead?.previous_rules ?? null} canRevert={!!rulesRead?.can_revert} readSeq={rulesRead?.read_seq ?? 0} />
       <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
     </main>
   );

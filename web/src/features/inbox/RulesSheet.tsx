@@ -3,6 +3,7 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { toast } from '@/kit/Toast';
+import type { InboxRules } from '@/api/schema';
 import { saveRules } from './queries';
 
 /** What hiding does not reach: pull hiding changes this list alone. */
@@ -62,19 +63,46 @@ export interface RulesSheetProps {
   rules: string;
   previous: string | null;
   canRevert: boolean;
+  /** The number of the read that brought these rules, in the order reads started (`read_seq`); 0 while loading. */
+  readSeq: number;
 }
 
 /** The person's Inbox Rules: a box each for what to rank higher, lower and hide, and the words of older rules written
     under no heading, kept until they move or clear them. Saving sends the one text the boxes make; each save keeps the
     text it replaced, so one press puts the previous rules back. */
-export function RulesSheet({ open, onOpenChange, rules, previous, canRevert }: RulesSheetProps) {
+export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrevious, canRevert: readCanRevert, readSeq }: RulesSheetProps) {
+  // The newest word on the rules this sheet has seen, by when it was asked for: a read by the number it started with, a
+  // save just past every read started before its answer came. So the page's read that lags a save, a view still
+  // loading (0) or read before the save, and a Refresh sent before the save that lands after it never replace the save;
+  // a read started after it does, even when its text matches the older one (another session put those rules back), and
+  // nothing older brings the save back after that.
+  const [newest, setNewest] = useState<{ answer: InboxRules; order: number } | null>(null);
+  const fromRead = readSeq > (newest?.order ?? 0) ? { answer: { rules: read, previous_rules: readPrevious, can_revert: readCanRevert }, order: readSeq } : null;
+  if (fromRead) setNewest(fromRead);
+  const known = fromRead ?? newest;
+  const rules = known ? known.answer.rules : read;
+  const previous = known ? known.answer.previous_rules : readPrevious;
+  const canRevert = known ? known.answer.can_revert : readCanRevert;
   const [draft, setDraft] = useState(() => parseRules(rules));
+  // The page opens the sheet through `open`, which the dialog's onOpenChange never reports, and its rules arrive after
+  // the sheet first mounts: each opening starts from the saved rules, and rules that land show until the person types.
+  const [typed, setTyped] = useState(false);
+  const [shown, setShown] = useState({ open, rules });
+  if (shown.open !== open || shown.rules !== rules) {
+    setShown({ open, rules });
+    const reopened = open && !shown.open;
+    if (reopened) setTyped(false);
+    if (reopened || !typed) setDraft(parseRules(rules));
+  }
   const [busy, setBusy] = useState(false);
   const save = async (words: string, done: string) => {
     setBusy(true);
     try {
       const saved = await saveRules(words);
+      const order = saved.after_read + 0.5;
+      setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
       setDraft(parseRules(saved.rules));
+      setTyped(false);
       toast({ text: done });
       onOpenChange(false);
     } catch {
@@ -83,16 +111,16 @@ export function RulesSheet({ open, onOpenChange, rules, previous, canRevert }: R
       setBusy(false);
     }
   };
-  const edit = (part: keyof RuleSections) => (value: string) => setDraft((d) => ({ ...d, [part]: value }));
+  const edit = (part: keyof RuleSections) => (value: string) => {
+    setTyped(true);
+    setDraft((d) => ({ ...d, [part]: value }));
+  };
   const stored = parseRules(rules);
   const composed = composeRules(draft);
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => {
-        if (o) setDraft(parseRules(rules));
-        onOpenChange(o);
-      }}
+      onOpenChange={onOpenChange}
       title="Inbox rules"
       description="Say what to prioritize, deprioritize, or hide in your Inbox. Hidden items stay in Hidden."
       actions={

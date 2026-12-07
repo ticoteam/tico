@@ -5,6 +5,14 @@ import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
 export type { Inbox, InboxCount, InboxItem };
+/** A page of the Inbox with `read_seq`: its read's number in the order this browser started reads. The rules it carries
+    are the server's as of some moment after that start, so a read numbered past a save's `after_read` saw the save,
+    and one at or below it may not have (a Refresh sent before the save can land after it). */
+export type InboxRead = Inbox & { read_seq?: number };
+let readsStarted = 0;
+async function numbered(read: Promise<Inbox>, seq: number): Promise<InboxRead> {
+  return { ...(await read), read_seq: seq };
+}
 export type Lane = 'all' | 'tasks' | 'threads' | 'mail';
 export type Section = 'main' | 'hidden' | 'snoozed';
 
@@ -24,11 +32,14 @@ const PAGE = 30;
 export const inboxQuery = (lane: Lane, section: Section) =>
   infiniteQueryOptions({
     queryKey: inboxKeys.list(lane, section),
-    queryFn: ({ pageParam, signal }): Promise<Inbox> =>
-      operation(
-        'GET /api/v2/inbox',
-        { query: { lane: lane === 'all' ? undefined : lane, section, cursor: pageParam ?? undefined, limit: PAGE } },
-        { signal },
+    queryFn: ({ pageParam, signal }): Promise<InboxRead> =>
+      numbered(
+        operation(
+          'GET /api/v2/inbox',
+          { query: { lane: lane === 'all' ? undefined : lane, section, cursor: pageParam ?? undefined, limit: PAGE } },
+          { signal },
+        ),
+        ++readsStarted,
       ),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
@@ -45,7 +56,7 @@ export const countText = (n: number, capped: boolean) => (capped || n > 99 ? '99
 
 /** Read the Inbox again from Gmail and the server (the Refresh button): the mail lane's kept read is dropped. */
 export async function refreshInbox(lane: Lane, section: Section) {
-  const fresh = await operation('GET /api/v2/inbox', { query: { lane: lane === 'all' ? undefined : lane, section, refresh: true, limit: PAGE } });
+  const fresh = await numbered(operation('GET /api/v2/inbox', { query: { lane: lane === 'all' ? undefined : lane, section, refresh: true, limit: PAGE } }), ++readsStarted);
   queryClient.setQueryData(inboxKeys.list(lane, section), { pages: [fresh], pageParams: [null] });
   await queryClient.invalidateQueries({ queryKey: inboxKeys.root });
 }
@@ -68,9 +79,11 @@ export function markItem(body: InboxMark, opts: SendOptions = {}) {
   return operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId(), ...opts });
 }
 
-export async function saveRules(rules: string): Promise<InboxRules> {
+/** Save the person's Inbox Rules. `after_read` is the number of the last Inbox read started when the save's answer came:
+    reads numbered past it saw the save. */
+export async function saveRules(rules: string): Promise<InboxRules & { after_read: number }> {
   try {
-    return await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
+    return { ...(await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() })), after_read: readsStarted };
   } finally {
     void rereadInbox();
   }
