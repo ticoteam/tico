@@ -161,14 +161,14 @@ def test_tico_call_route_form_allows_requester_and_refuses_agents():
         assert out["method"] == "GET" and out["path"] == "tasks" and out["query"] == {"limit": 5}
         assert out["delegate"] == ("t1" if kind == "botops" else False)
 
-    # Regular agents and external agents are refused the route form (tool form only).
-    for kind in ("bot", "agent"):
-        api = FakeApi(me={"kind": kind})
+    # Regular agents, external agents, and callers whose kind cannot be read are refused the route form.
+    for kind in ("bot", "agent", None):
+        api = FakeApi(me={"kind": kind} if kind else {})
         protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind=kind, off=frozenset())
         reply = _rpc_call(protocol, "tico_call", {"method": "GET", "path": "me"})
         assert reply["result"]["isError"] is True, kind
         assert reply["result"]["structuredContent"]["error"] == "forbidden"
-        assert api.calls == []
+        assert [c for c in api.calls if c[1] != "me"] == []
 
 
 def test_assistant_and_counsel_are_refused_both_tools():
@@ -245,6 +245,14 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
     exact_two = _rpc_call(bot, "tico_find", {"query": "task", "limit": 2})
     assert len(exact_two["result"]["structuredContent"]["tools"]) == 2
 
+    # Unknown kind (unreadable /me) gets tools only and never reads openapi.json.
+    unknown_api = FakeApi(me={}, openapi=openapi)
+    unknown = hubtools.Protocol(unknown_api, api_error=APIError, local=True, kind=None, off=frozenset())
+    ru = _rpc_call(unknown, "tico_find", {"query": "undo answer", "limit": 5})
+    assert ru["result"]["isError"] is False
+    assert ru["result"]["structuredContent"]["routes"] == []
+    assert unknown_api.openapi_reads == 0
+
     # OpenAPI read failure degrades cleanly to tools only without crashing or caching failure.
     offline_api = FakeApi(me={"kind": "owner"}, fail_openapi=True)
     offline = hubtools.Protocol(offline_api, api_error=APIError, local=True, kind="owner", off=frozenset())
@@ -255,7 +263,7 @@ def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
 
 
 def test_tico_find_default_answer_stays_small():
-    """A default-limit search on realistic queries stays under ~8 KB so discovery saves context."""
+    """A default-limit search on realistic queries keeps full descriptions intact and stays under 12 KB."""
     api = FakeApi(me={"kind": "bot"})
     protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", off=frozenset())
     for query in ("snooze a task", "create a task", "publish a page", "send email"):
@@ -264,7 +272,9 @@ def test_tico_find_default_answer_stays_small():
         out = reply["result"]["structuredContent"]
         assert len(out["tools"]) <= 5
         size = len(json.dumps(out))
-        assert size <= 8192, f"{query!r} answer was {size} bytes"
+        assert size <= 12288, f"{query!r} answer was {size} bytes"
+        for item in out["tools"]:
+            assert item["description"] == hubtools.BY_NAME[item["name"]]["description"]
 
 
 def test_tico_find_cli_command_parses_and_runs():

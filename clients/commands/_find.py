@@ -10,8 +10,6 @@ from clients.commands._requester import kind_of
 
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
-_DESC_CAP = 200
-_PARAM_DESC_CAP = 80
 _SKIP_TOOLS = frozenset({"tico_call", "tico_find"})
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _STOP_WORDS = frozenset(
@@ -90,20 +88,10 @@ def _score(query_lower, qtokens, name_tokens, desc_tokens, exact_targets):
     return score
 
 
-def _trim(text, cap):
-    value = str(text or "")
-    return value if len(value) <= cap else value[: cap - 3].rstrip() + "..."
-
-
 def _compact_schema(schema):
-    """Drop `additionalProperties: false` and cap verbose field descriptions to keep search answers small."""
+    """Drop `additionalProperties: false` to keep search answers compact without cutting descriptions."""
     if isinstance(schema, dict):
-        out = {}
-        for k, v in schema.items():
-            if k == "additionalProperties" and v is False:
-                continue
-            out[k] = _trim(v, _PARAM_DESC_CAP) if k == "description" and isinstance(v, str) else _compact_schema(v)
-        return out
+        return {k: _compact_schema(v) for k, v in schema.items() if not (k == "additionalProperties" and v is False)}
     if isinstance(schema, list):
         return [_compact_schema(v) for v in schema]
     return schema
@@ -145,7 +133,7 @@ def _openapi_operations(api, api_error):
                     "name": p["name"],
                     "in": p["in"],
                     **({"required": True} if p.get("required") else {}),
-                    **({"description": _trim(p["description"], _PARAM_DESC_CAP)} if p.get("description") else {}),
+                    **({"description": p["description"]} if p.get("description") else {}),
                 }
                 for p in (op.get("parameters") or [])
                 if isinstance(p, dict) and p.get("in") in ("path", "query") and p.get("name")
@@ -225,7 +213,7 @@ def find_operations(api, args, *, local=True, kind=None, off=None, api_error=API
                     name,
                     {
                         "name": name,
-                        "description": _trim(entry["description"], _DESC_CAP),
+                        "description": entry["description"],
                         "inputSchema": _compact_schema(entry["inputSchema"]),
                     },
                 )
@@ -249,7 +237,7 @@ def find_operations(api, args, *, local=True, kind=None, off=None, api_error=API
                         {
                             "method": op["method"],
                             "path": op["path"],
-                            "summary": _trim(op["summary"], _DESC_CAP),
+                            "summary": op["summary"],
                             "parameters": op["parameters"],
                         },
                     )

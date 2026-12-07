@@ -629,7 +629,7 @@ PROFILES = {DEVELOPER: DEVELOPER_TOOLS, FEATURE: FEATURE_TOOLS}
 
 def may_call_route(kind):
     """Whether `kind` may call v2 routes directly through `tico_call` and see v2 routes in `tico_find`."""
-    return kind is None or kind in REQUESTER
+    return kind in REQUESTER
 
 
 def offered_to(tool_):
