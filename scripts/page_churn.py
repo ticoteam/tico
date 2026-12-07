@@ -6,7 +6,7 @@ Take each copy after a checkpoint (or with the server stopped), then compare:
 
     python3 scripts/page_churn.py before.sqlite after.sqlite
 
-The guard test (backend/tests/test_start_page_churn.py) and scripts/litestream_restart_check.py use these functions.
+scripts/litestream_restart_check.py uses these functions.
 """
 
 import hashlib

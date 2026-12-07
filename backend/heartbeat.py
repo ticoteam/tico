@@ -1059,7 +1059,7 @@ def liveness(c: "sqlite3.Connection", now: datetime | None = None) -> tuple[str 
     (heartbeat_states, every beat). Alive while that is under max(ALIVE_MIN, interval + ALIVE_SLACK) seconds old, so a
     long interval does not read as stopped between beats."""
     now = now or datetime.now(timezone.utc)
-    # One statement whatever is there, so a status page reads a fixed number of them (test_status_reads.py).
+    # One statement whatever is there, so a status page reads a fixed number of them (test_task_privacy_reads.py).
     tick, beat, saved = c.execute(
         "SELECT (SELECT last_succeeded_at FROM service_health WHERE service='scheduler'),"
         " (SELECT last_beat_at FROM heartbeat_states WHERE id=1),"
