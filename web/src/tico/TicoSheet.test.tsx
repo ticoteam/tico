@@ -506,6 +506,37 @@ describe("Tico's head", () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  it('keeps a refusal under the message while its OK waits in the dock, though another bot asks an OK of its task first', async () => {
+    let answer = () => {};
+    const onItsWay = new Promise<void>((done) => (answer = done));
+    const path = '/api/v2/tasks/t9/asks/rs/ok';
+    queuedReply({ said: linkingMessage(), held: { [`POST ${path}`]: onItsWay }, refuse: { [path]: { error: { code: 'not_allowed', detail: 'not_allowed' } } } });
+    onTestFinished(() => queryClient.clear());
+    await show(() => <TicoSheet />, false, 'room1', '', queryClient);
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    act(() => {
+      shown.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    });
+    await act(async () => {
+      answer();
+      await onItsWay;
+    });
+    expect(await screen.findByText('You can’t do that on this task')).toBeTruthy();
+    const dock = await screen.findByRole('region', { name: 'Waiting approval' });
+    // another bot asks an OK of the same task, listed first: the dock leaves it to the message's own card
+    act(() => {
+      shown.setQueryData(flowQuery.queryKey, (f) => {
+        const rs = f?.approvals?.[0];
+        return f && rs && { ...f, approvals: [{ ...rs, ask: { ...rs.ask, requirement: 'rx', by: 'bot:other', line: 'Publish the page?' } }, rs] };
+      });
+    });
+    await waitFor(() => expect(shown.isFetching()).toBe(0));
+    expect(screen.getByText('You can’t do that on this task')).toBeTruthy();
+    expect(within(dock).getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
   it('lets the dock alone offer an OK that comes back after it was approved under the message (Undo)', async () => {
     const path = '/api/v2/tasks/t9/asks/rs/ok';
     const sent = queuedReply({ said: linkingMessage() });

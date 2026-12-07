@@ -39,38 +39,46 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   // An answer takes the OK out of Needs you before it is sent: the card it was given from stays, so a refusal (which
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
-  if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
-  // An answer given from this card (told by the card itself, never guessed from Needs you): the card stays while it is
-  // sent, and after a refusal keeps its reason. `why` undefined: on its way; `waited`: refused, then seen waiting again.
-  const [from, setFrom] = useState<{ key: string; why?: string; waited?: boolean } | null>(null);
-  const key = kept && `${kept.id}:${kept.ask.requirement}`;
-  // That same ask waits on the person, wherever Needs you lists it among its task's others.
-  const waiting = key ? approvals?.find((it) => `${it.id}:${it.ask.requirement}` === key) : undefined;
+  if (ok && keyOf(ok) !== (kept && keyOf(kept))) setKept(ok);
+  // An answer given from this card, told by the card itself (never guessed from Needs you), held with the OK it
+  // answers: `why` undefined while it is on its way, else the refusal said; `waited`: refused, then seen waiting again.
+  const [from, setFrom] = useState<{ ok: ApprovalItem; why?: string; waited?: boolean } | null>(null);
+  // The OK it answers waits on the person again, wherever Needs you lists it among its task's others, while the
+  // message still links that task.
+  const waiting = from ? approvals?.find((it) => keyOf(it) === keyOf(from.ok)) : undefined;
   const again = !!waiting && !!linked && linked.id === waiting.id;
-  // A refusal is kept until its ask, once waiting again, leaves Needs you: answered since, from the dock or anywhere.
-  // Its leaving while the refused answer was still on its way (the ask not yet back) does not retire it.
-  if (from && from.key === key && from.why !== undefined) {
+  // A refusal is kept until its OK, once waiting again, leaves Needs you: answered since, from the dock or anywhere.
+  // Its leaving while the refused answer was still on its way (the OK not yet back) does not retire it.
+  if (from && from.why !== undefined) {
     if (again && !from.waited) setFrom({ ...from, waited: true });
     else if (!again && from.waited) setFrom(null);
   }
-  const mine = key && from?.key === key && (from.why === undefined || again) ? from : null;
+  const key = kept && keyOf(kept);
+  const sending = !!key && from?.why === undefined && keyOf(from?.ok) === key;
   // Only while the message still links that one task: a message that comes to link more drops it, and so does the
-  // chat pinning it (Tico's identity read late, its task read again). In a chat with a dock, it stays only for an
-  // answer from here, on its way or refused; in a chat without one, as it was answered.
-  const shown = ok ?? (kept && (mine || !pinned) && linkedOk(text, [kept], location.origin));
-  if (!shown) return null;
-  // Refused here and back in the dock: the dock alone offers the answer again, the reason stays where it was given.
-  const back = kept && mine?.why !== undefined && !ok && waiting && again && pinned?.(waiting);
+  // chat pinning it (Tico's identity read late, its task read again). In a chat with a dock, it stays only while an
+  // answer from here is on its way; in a chat without one, as it was answered.
+  const shown = ok ?? (kept && (sending || !pinned) && linkedOk(text, [kept], location.origin));
+  // Refused here and back in the dock: the dock alone offers it again, the reason stays where it was given, whatever
+  // other OK of the task the message's own card shows now.
+  const back = from?.why !== undefined && again && waiting && pinned?.(waiting) ? from : null;
   // Taken: nothing of it is held here any more, so an OK that waits again (Undo) is the dock's alone.
-  const told = (why?: string | null) => key && setFrom(why === null ? null : { key, why });
-  return back ? (
-    <AskCard name={kept.about || kept.ask.line || kept.title} who={kept.ask.by ?? kept.owner_id} error={mine.why} />
-  ) : (
-    <AnswerFrom value={told}>
-      <OkHere ok={shown} live={!!ok} />
-    </AnswerFrom>
+  const told = (why?: string | null) => shown && setFrom(why === null ? null : { ok: shown, why });
+  if (!shown && !back) return null;
+  return (
+    <>
+      {back && <AskCard name={back.ok.about || back.ok.ask.line || back.ok.title} who={back.ok.ask.by ?? back.ok.owner_id} error={back.why} />}
+      {shown && (
+        <AnswerFrom value={told}>
+          <OkHere ok={shown} live={!!ok} />
+        </AnswerFrom>
+      )}
+    </>
   );
 }
+
+/** Which OK an item is: its task and the ask on it. */
+const keyOf = (it: ApprovalItem | undefined | null) => it && `${it.id}:${it.ask.requirement}`;
 
 /** Each page a document's OK covers, at the version asked: every page of a whole submission, else the one it is about. */
 function pagesOf(r: TaskRequirement): { id: string; version?: number }[] {
