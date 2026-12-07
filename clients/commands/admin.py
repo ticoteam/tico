@@ -442,6 +442,50 @@ def api_call(api, args):
     )
 
 
+@tool(
+    "tico_call",
+    "Run a Tico tool by name (`tool`, `arguments`) or a v2 route (`method`, `path`, people and Agent Ops only), "
+    "with your own rights. Agent Ops uses the requester's rights by default on a route. "
+    "Never put a secret in body; use Credentials or its chat card. Prefer a listed tool when one fits.",
+    {
+        "tool": _s("A Tico tool name, e.g. tico_task_snooze"),
+        "arguments": {"type": "object", "description": "Arguments for the tool"},
+        "method": _s(
+            "GET, POST, PUT, PATCH or DELETE (people and Agent Ops only)",
+            enum=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        ),
+        "path": _s("A v2 route: /api/v2/tasks or tasks (people and Agent Ops only)"),
+        "body": {"type": "object", "description": "The JSON body for a write"},
+        "query": {"type": "object", "description": "Query parameters for a read"},
+        "on_behalf_of": ON_BEHALF_OF,
+    },
+    writes=True,
+)
+def generic_call(api, args):
+    return api_call(api, args)  # pragma: no cover - Protocol._call_tool handles tico_call with full gate context
+
+
+@tool(
+    "tico_find",
+    "Find any Tico tool or v2 route by what you want to do. Returns the best matching tools you can call "
+    "(with their input schemas) and, for callers with route access, matching v2 routes with no tool.",
+    {
+        "query": _s("What you want to do, e.g. snooze a task"),
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Maximum results (default 5, at most 20)",
+        },
+    },
+    required=("query",),
+)
+def find_tools(api, args):
+    from clients.commands._find import find_operations
+
+    return find_operations(api, args, resolve_context=True)
+
+
 SETTING_TARGET = {
     "bot": _s("The bot's slug, for a setting set per bot"),
     "computer": _s("The computer's id or label, for a setting set per computer"),
@@ -815,6 +859,16 @@ GROUP = (
         "group access",
         "show or set who may see, read and write to a group",
         example="tico group access engineering --read everyone",
+    ),
+)
+# `tico find <query>`: discover Tico tools and v2 routes (tico_find).
+FIND = (
+    Command(
+        "find",
+        "find any Tico tool or v2 route by what you want to do",
+        args=(Arg("query", positional=True, nargs="+"),),
+        convert=lambda f: {**f, "query": " ".join(f["query"])} if isinstance(f.get("query"), list) else f,
+        example="tico find snooze a task",
     ),
 )
 # `tico mention <q>`: whom an @ list offers (tico_mention_search).

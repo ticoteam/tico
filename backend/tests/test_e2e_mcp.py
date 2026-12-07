@@ -27,6 +27,7 @@ SMOKE = "Acme smoke"
 # A tool's call needs state that nothing seeds: its refusal is recorded, and its argument set is listed here.
 # Each entry sets arguments the schema alone cannot pick (a value that must exist or match a rule).
 OVERRIDES = {
+    "tico_call": {"tool": "tico_whoami"},
     "tico_settings_burst_autoscale": {"mode": "on"},
     "tico_gateway_job": {"id": "gd_" + "0" * 24},
     "tico_subscription_show": {"bot": "missing-provider-agent"},

@@ -144,6 +144,8 @@ AUDIENCE = {
     "tico_bot_task_model": REQUESTER + ("bot", "agent"),
     # A bot asks for its own credential in the chat or task its turn is on (backend/credential_cards.py); Agent Ops for any.
     "tico_api": REQUESTER,
+    "tico_call": NOT_ASSISTANT,
+    "tico_find": NOT_ASSISTANT,
     "tico_credential_request": ("bot", "botops"),
     # The Tools page's owner bot proposes key grants in its own chat (backend/key_grants.py refuses any other caller); a
     # person grants on the card. Never the Assistant.
@@ -599,6 +601,9 @@ DEVELOPER_TOOLS = frozenset(
         "tico_tool_mine",
         "tico_tool_mine_add",
         "tico_tool_mine_remove",
+        # Discovery and bridge to unlisted tools.
+        "tico_find",
+        "tico_call",
     }
 )
 
