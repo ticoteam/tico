@@ -647,7 +647,7 @@ def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pai
         )
 
 
-def test_archiving_and_restoring_bot_preserves_its_task_caps_while_archiving_manager_prunes(api):
+def test_archiving_and_restoring_bot_preserves_its_task_caps_while_archiving_manager_prunes(api, monkeypatch):
     from backend import hubdb as H
     from backend import proposals, settings_admin, task_caps
     from backend.auth import Identity
@@ -678,7 +678,22 @@ def test_archiving_and_restoring_bot_preserves_its_task_caps_while_archiving_man
     with api.app.state.store.transaction() as c:
         settings_admin.archive_bot(c, "human:ana", "ops")
         settings_admin.archive_bot(c, "human:ana", "finance")
-        H.status_set(c, "human:ana", "ops", state="active")
+        H.status_set(c, "human:ana", "ops", state="quarantined")
+        assert task_caps.current(c, "bot:ops", "bot:finance") is None
+        assert task_caps.current(c, "bot:ops", "human:ana") == 0
+
+    # Control route resume exiting archived also prunes stale caps/blocks.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='planned' WHERE id='finance'")
+        c.execute("UPDATE bot_config SET reports_to='finance' WHERE bot='ops'")
+        c.execute("UPDATE bots SET state='active' WHERE id='ops'")
+        task_caps.apply(c, "human:ana", "bot:ops", "bot:finance", 4)
+        settings_admin.archive_bot(c, "human:ana", "ops")
+        settings_admin.archive_bot(c, "human:ana", "finance")
+    monkeypatch.setattr(settings_admin.SettingsAdmin, "ensure_activation", lambda *a, **k: None)
+    rev = get(api, "bots/ops/budget")["revision"]
+    post(api, "bots/ops/control", {"action": "resume", "expected_revision": rev})
+    with api.app.state.store.read() as c:
         assert task_caps.current(c, "bot:ops", "bot:finance") is None
         assert task_caps.current(c, "bot:ops", "human:ana") == 0
 
