@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type RefObject } from 'react';
 import { jumpTo } from '@/conversation';
 import { taskRefOf } from '@/conversation/links';
 import { HeadList, useStaleMs, type HeadRow } from '@/conversation/HeadList';
@@ -296,26 +296,31 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   useArrivals(box, settled, drawn.map((d) => d.key).join('\n'));
   useFlip(list, open ? rows.map((r) => r.key).join('\n') : '');
 
-  // a tap anywhere off the strip and its list closes it (focus may stay on the page under it)
+  // A tap anywhere off the strip and its list closes it (focus may stay on the page under it), and so does Escape,
+  // which goes no further (a phone's card would tuck on it) and puts focus back on the strip.
   useLayoutEffect(() => {
     if (!open) return;
     const off = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !box.current?.contains(e.target)) setOpen(false);
     };
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
     document.addEventListener('pointerdown', off, true);
-    return () => document.removeEventListener('pointerdown', off, true);
+    document.addEventListener('keydown', esc, true);
+    return () => {
+      document.removeEventListener('pointerdown', off, true);
+      document.removeEventListener('keydown', esc, true);
+    };
   }, [open]);
-  // focus leaving the strip and its list closes it
+  // Focus moving to something off the strip and its list closes it. Focus going nowhere (a press on the list's own
+  // edge or scrollbar, or a browser that gives a pressed button no focus) does not: the press above decides that.
   const onBlur = (e: FocusEvent<HTMLSpanElement>) => {
-    if (open && !(e.relatedTarget instanceof Node && box.current?.contains(e.relatedTarget))) setOpen(false);
-  };
-  // Escape closes this list only, goes no further (a phone's card would tuck on it), and puts focus back on the strip
-  const onKeyDown = (e: KeyboardEvent<HTMLSpanElement>) => {
-    if (e.key !== 'Escape' || !open) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setOpen(false);
-    button.current?.focus();
+    if (open && e.relatedTarget instanceof Node && !box.current?.contains(e.relatedTarget)) setOpen(false);
   };
 
   if (!some) return <span className="as-box" ref={box} />;
@@ -328,7 +333,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
     if (ask) openAsk(ask);
   };
   return (
-    <span className="as-box" ref={box} onBlur={onBlur} onKeyDown={onKeyDown}>
+    <span className="as-box" ref={box} onBlur={onBlur}>
       <button
         ref={button}
         type="button"

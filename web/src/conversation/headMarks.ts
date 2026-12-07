@@ -23,7 +23,7 @@ const MORE_PX = 32;
     (none for one whose padding hangs outside it, as an agent's status dots do). */
 export function marksFor(n: number, width: number | null, pad = PAD_PX): number {
   const most = Math.min(n, HEAD_MARKS);
-  if (width === null) return most;
+  if (width === null || most <= 0) return Math.max(0, most);
   const room = (w: number) => Math.floor((w - pad + GAP_PX) / (MARK_PX + GAP_PX));
   if (n <= HEAD_MARKS && room(width) >= n) return n;
   return Math.max(1, Math.min(most, room(width - MORE_PX)));

@@ -460,7 +460,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
   // Tico's own chat: its routine lines as quiet rows, and a past day of only those folded (quiet.ts); a link opens its day
   const reported = !foldDone && variant === 'tico' ? reportsQuiet(listed, myId) : null;
-  const items: Item[] = foldDone ? foldDoneRuns(listed) : reported ? foldQuietDays(reported, (key) => openRows.has(key), focus) : listed;
+  // a day the linked row opened stays open only until it is shut by hand
+  const [shutDays, setShutDays] = useState<ReadonlySet<string>>(() => new Set());
+  const items: Item[] = foldDone
+    ? foldDoneRuns(listed)
+    : reported
+      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus) ?? '') ? focus : null)
+      : listed;
   // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
   const openDayOf = useEffectEvent((row: string) => {
     const day = reported && quietDayOf(reported, row);
@@ -468,12 +474,18 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     setOpenRows((was) => new Set(was).add(day));
     return true;
   });
-  const toggleDay = (key: string) => {
-    const open = openRows.has(key);
+  const toggleDay = (key: string, open: boolean) => {
     setOpenRows((was) => {
       const next = new Set(was);
       if (open) next.delete(key);
       else next.add(key);
+      return next;
+    });
+    setShutDays((was) => {
+      if (open === was.has(key)) return was;
+      const next = new Set(was);
+      if (open) next.add(key);
+      else next.delete(key);
       return next;
     });
     if (open) return;
@@ -859,7 +871,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
             ) : undefined;
             return <ReportLine id={it.m.id} text={it.text} detail={it.detail} who={lead} />;
           }
-          if (it.k === 'quiet-day') return <QuietDayLine day={it.label} n={it.n} open={it.open} onToggle={() => toggleDay(it.key)} />;
+          if (it.k === 'quiet-day') return <QuietDayLine day={it.label} n={it.n} open={it.open} onToggle={() => toggleDay(it.key, it.open)} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'done-run')
             return (

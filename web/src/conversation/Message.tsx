@@ -587,6 +587,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
             <Acts reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
               {/* Tico's own chat names no one over your bubble: only who wrote it for you, if not you */}
+              {!cont && variant === 'tico' && !via && <b className="sr-only">You</b>}
               {!cont && (variant !== 'tico' || via) && (
                 <div className="msg-meta">
                   {variant !== 'tico' && <b>You</b>}

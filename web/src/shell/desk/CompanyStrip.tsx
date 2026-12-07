@@ -89,10 +89,14 @@ function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { impr
       setShown((prev) => (same(prev, next) ? prev : next));
     };
     measure();
-    void document.fonts?.ready.then(measure);
+    let live = true;
+    void document.fonts?.ready.then(() => live && measure());
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     ro?.observe(el);
-    return () => ro?.disconnect();
+    return () => {
+      live = false;
+      ro?.disconnect();
+    };
   }, [cards, on, key]);
 
   // a phone's row fades at the edge it runs off, the left too once scrolled
