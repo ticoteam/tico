@@ -43,10 +43,11 @@ const SWATCHES: readonly (readonly [string, readonly (readonly [string, string])
   ['On a sheet', [['--well', 'A well'], ['--hover', 'Under the pointer'], ['--selected', 'Chosen'], ['--bubble', 'Your message'], ['--line', 'A rule'], ['--line-strong', 'A firm rule']]],
   ['Ink', [['--ink', 'Titles, names'], ['--ink-2', 'Text'], ['--muted', 'Second lines'], ['--faint', 'Marks']]],
   ['The one button', [['--fill', 'Filled'], ['--on-fill', 'Its label']]],
-  ['Color', [['--dot', 'The Dot, the Flow mark']]],
+  ['Color', [['--dot', 'The Dot'], ['--st-ask', 'Waits on you: the Flow mark, a status dot'], ['--st-done', 'Done: a ✓ line, a followed task']]],
+  ['A goal, on Alignment', [['--goal-green', 'Green: on track'], ['--goal-yellow', 'Yellow: at risk'], ['--goal-red', 'Red: at risk']]],
 ];
 
-/** The one color that is not gray is shown as the only thing that wears it: the Dot. */
+/** The Dot is shown as the only thing that wears it; the other colors show as plain swatches. */
 function SwatchMark({ name }: { name: string }) {
   if (name === '--dot') return <Dot size={20} still />;
   return <i style={{ '--sw': `var(${name})` } as CSSProperties} />;
@@ -81,7 +82,7 @@ function ThemeColumn({ theme }: { theme: 'dark' | 'light' }) {
 
 export function ColorArea() {
   return (
-    <Area id="color" title="Color" rule="Grays only. Jade is the Dot and the Flow mark.">
+    <Area id="color" title="Color" rule="Grays only. Jade is the Dot. Amber waits on you. Green is done. A goal on Alignment wears green, yellow or red.">
       <div className="sg-themes">
         <ThemeColumn theme="dark" />
         <ThemeColumn theme="light" />
@@ -267,7 +268,7 @@ const REVIEW = (
 
 export function RowsArea() {
   return (
-    <Area id="rows" title="Rows" rule="A title, its marks, who has it, how long. One line.">
+    <Area id="rows" title="Rows" rule="A title, its marks, who has it, how long. One line. A card on the Tasks board wraps a long title.">
       <Section name="A section">
         <Named
           rows={[
