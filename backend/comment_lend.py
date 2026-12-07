@@ -80,10 +80,11 @@ def open_under(c: Any, task_id: str) -> int:
     )
 
 
-def recheck(c: Any, who: Any, task_id: str, closes: bool = False) -> None:
+def recheck(c: Any, who: Any, task_id: str, closes: bool = False, refiles: bool = False) -> None:
     """Inside the write: the comment still lends `who` (the person, lent through a bot) its rights on `task_id`. A comment
     deleted, edited away or another task's since the request was lent refuses the write; so does a close that would carry
-    the comment past its own task to the tasks under it. Nothing to check for anyone not lent by a comment."""
+    the comment past its own task to the tasks under it, and a move to another pipeline, whose readers would then see
+    it (sharing is the person's own tap). Nothing to check for anyone not lent by a comment."""
     if getattr(who, "via", None) != VIA:
         return
     bot = replace(who, actor=who.task_actor, role="bot", via=None)
@@ -93,6 +94,12 @@ def recheck(c: Any, who: Any, task_id: str, closes: bool = False) -> None:
         why = "Only a run a person's comment on this task started acts for them"
     if why:
         raise Problem("on_behalf_of", why, 403)
+    if refiles:
+        raise Problem(
+            "on_behalf_of",
+            "Another pipeline brings its own readers, and a comment never shares a task: ask the person to move it there",
+            403,
+        )
     if closes and (n := open_under(c, task_id)):
         raise Problem(
             "on_behalf_of",

@@ -232,7 +232,75 @@ def test_agent_ops_keeps_the_teams_confirm_rule_for_a_comment(api, agent_ops):
     attempt = claim(api, agent_ops, "botops")
     version = _task(api, task["id"])["version"]
     tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "Cara asked", "version": version})
-    assert tried.status_code in (200, 403), tried.text
+    assert tried.status_code == 200, tried.text
+    assert tried.json().get("needs_confirm") is True
     assert _task(api, task["id"])["status"] == "open"
-    if tried.status_code == 200:
-        assert tried.json().get("needs_confirm") is True
+
+
+def test_agent_ops_keeps_the_confirm_rule_when_it_cites_the_comment_by_id(api, agent_ops):
+    """The comment named by its id takes the same path as `turn`: with direct delegated writes off, a Confirm card."""
+    assert (
+        api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers("ana-test")).status_code
+        == 200
+    )
+    task = post(api, "tasks", {"owner": "botops", "title": "Tidy bot notes", "body": "Docs only."}, "cara-test")
+    finish(api, agent_ops, claim(api, agent_ops, "botops"))
+    post(api, f"tasks/{task['id']}/comments", {"text": "close this", "to": "bot:botops"}, token="cara-test")
+    attempt = claim(api, agent_ops, "botops")
+    with api.app.state.store.read() as c:
+        cited = c.execute(
+            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (attempt["id"],)
+        ).fetchone()[0]
+    version = _task(api, task["id"])["version"]
+    tried = api.post(
+        f"/api/v2/tasks/{task['id']}/move",
+        json={"to": "closed", "why": "Cara asked", "version": version},
+        headers={**headers(attempt["token"]), "X-Tico-On-Behalf-Of": cited},
+    )
+    assert tried.status_code == 200, tried.text
+    assert tried.json().get("needs_confirm") is True
+    assert _task(api, task["id"])["status"] == "open"
+
+
+def test_a_comment_never_closes_what_its_task_filed_by_the_closed_stage(api, agent_ops):
+    """A sub-task filed in the task's current stage closes with it before anything under it is looked at: named by the
+    Closed stage's id, that close is refused too, and both stay open."""
+    task, attempt = _commented(api, agent_ops)
+    child = post(
+        api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": task["id"]}, "cara-test"
+    )
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": _closed_stage(api, task["id"]), "why": "x"})
+    assert tried.status_code >= 400 and tried.json()["error"]["code"] == "on_behalf_of", tried.text
+    assert _task(api, task["id"])["status"] == "open" and _task(api, child["id"])["status"] == "open"
+
+
+def test_a_comment_never_undoes_a_close_that_closed_other_tasks(api, agent_ops):
+    """The person closed the task and its sub-task themselves; a bot's Undo from their comment would reopen the
+    sub-task too, so it is refused, and both stay closed."""
+    assign(api, agent_ops, "ops")
+    ready(api, agent_ops, ["botops", "ops"])
+    task = post(api, "tasks", {"owner": "ops", "title": "Tidy mail", "body": "Docs only."}, "cara-test")
+    finish(api, agent_ops, claim(api, agent_ops, "ops"))
+    child = post(
+        api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": task["id"]}, "cara-test"
+    )
+    post(api, f"tasks/{task['id']}/move", {"to": "closed", "why": "done with it"}, "cara-test")
+    assert _task(api, child["id"])["status"] == "closed"
+    post(api, f"tasks/{task['id']}/comments", {"text": "undo that", "to": "bot:ops"}, token="cara-test")
+    attempt = claim(api, agent_ops, "ops")
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "reopen", "undo": True, "why": "Cara asked"})
+    assert tried.status_code >= 400 and tried.json()["error"]["code"] == "on_behalf_of", tried.text
+    assert _task(api, task["id"])["status"] == "closed" and _task(api, child["id"])["status"] == "closed"
+
+
+def test_a_comment_never_moves_its_task_to_another_pipeline(api, agent_ops):
+    """Another pipeline brings its own readers: that is sharing, which a comment never lends."""
+    task, attempt = _commented(api, agent_ops)
+    with api.app.state.store.read() as c:
+        other = c.execute(
+            "SELECT id FROM pipelines WHERE id<>? ORDER BY id LIMIT 1", (_task(api, task["id"])["pipeline_id"],)
+        ).fetchone()[0]
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to_pipeline": other, "why": "x"})
+    assert tried.status_code == 403, tried.text
+    assert tried.json()["error"]["code"] == "on_behalf_of", tried.text
+    assert _task(api, task["id"])["pipeline_id"] != other

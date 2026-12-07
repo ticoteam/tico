@@ -1471,6 +1471,18 @@ def move(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
+    if cascade and H.VIA.get() == "comment":
+        # A person's comment lends their rights on its own task only (backend/comment_lend.py): a change that would
+        # carry them to another task (a close or a move back closing what its stage filed or what is under it, however
+        # deep and however the close was named, or an Undo reopening those) is refused as a whole.
+        _refuse(
+            conn,
+            by,
+            "on_behalf_of",
+            "This would change other tasks with this one (what it filed, or what is under it), and a comment lends "
+            "rights on its own task only: ask the person to do it themselves.",
+            task_id,
+        )
     check_version(conn, by, row, seen_version, cascade)
     target, kind = _target(conn, by, row, to)
     if not target or kind is None:
@@ -1964,17 +1976,6 @@ def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -
     for child, status in children:
         if status == "open" and (stage_effects.merged_work(conn, child) or kept_for_person(conn, by, child)):
             continue  # its work is in the code, or it waits on a person a bot's close does not override
-        if status == "open" and _h().VIA.get() == "comment":
-            # A person's comment lends their rights on its own task only (backend/comment_lend.py): a close that would
-            # carry it to a task under it, however deep and whatever the close was named, is refused as a whole.
-            _refuse(
-                conn,
-                by,
-                "on_behalf_of",
-                "This task has open work under it that closing it would close too, and a comment lends rights on its "
-                "own task only: ask the person to close it themselves.",
-                task_id,
-            )
         if status == "open":
             move(conn, child, CLOSED, by, note, cascade=True)
         else:

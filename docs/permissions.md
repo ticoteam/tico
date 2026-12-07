@@ -628,8 +628,9 @@ may change that task's own state as that person, citing its turn (`on_behalf_of:
 reopen, a move, a snooze (with no bot snooze limit) or a new owner (backend/comment_lend.py). The route then checks the
 change with the person's live rights, the same check as their own buttons, so someone who has left, or who could not make
 the change themselves, is refused. It reaches no other task, and nothing outside the task's state (sends, spend, OKs,
-deletes): it never lets someone see the task (`let_see` needs the person's own tap), and it never closes a task with open
-sub-tasks, since that close would close them too. The comment is checked again inside the write, so one deleted since the
+deletes): it never lets someone see the task (`let_see` and a move to another pipeline, with its readers, need the
+person's own tap), and it never makes a change that would carry other tasks with it: a close or a move back that would
+close what the task filed or what is open under it, or an Undo that would reopen them. The comment is checked again inside the write, so one deleted since the
 request was lent stops it. Agent Ops on the task the person's comment started its run on takes the same path. Each write
 records the person as its actor, `via: comment`, the bot, and the comment it came from, and the task's Comments say
 "Closed" or "Done" by that person "via comment".

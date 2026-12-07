@@ -1500,7 +1500,9 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                         except Problem:
                             commented = None
                         if commented is not None:
-                            return None, commented
+                            # The same rule as the `turn` path above: delegated_bots_direct off is a Confirm card.
+                            card = person_card(c, request, commented, parse_body(getattr(request, "_body", b"")))
+                            return (card, None) if card is not None else (None, commented)
                     if refused.status != 403 or ref not in ("turn", "default") or not ends_own_task(c, who, request):
                         raise
                     # its own task, ended with its own rights; the route does not weigh a body citation again
