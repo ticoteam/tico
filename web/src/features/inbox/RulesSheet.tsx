@@ -30,15 +30,22 @@ const HEADING = /^(prioritize|deprioritize|hide)\s*:\s*(.*)$/i;
     keeps it in its box with the spaces it had. */
 const asText = (line: string) => (HEADING.test(line.trimStart()) ? ` ${line}` : line);
 
+/** Set before the Other box's first line when that line reads as a heading, so the next read keeps it in Other. A zero
+    width space: the server trims the text it stores (`put_inbox_rules`), and neither its trim nor JavaScript's removes
+    this character, while a reader of the rules does not see it. */
+const KEEP_TEXT = '\u200b';
+
 /** The rules' sections: a line starting `Prioritize:`, `Deprioritize:` or `Hide:` (any case, words allowed after the
     colon) begins that section; text before the first heading is `other`, so rules written with no heading are all
-    `other`, word for word. A heading-like line set in by a space is text of the section it is in, read one space less. */
+    `other`, word for word. A heading-like line set in by a space is text of the section it is in, read one space less,
+    and a first line that starts with `KEEP_TEXT` is `other` text without it. */
 export function parseRules(text: string): RuleSections {
   const found: Record<keyof RuleSections, string[]> = { prioritize: [], deprioritize: [], hide: [], other: [] };
   let current: keyof RuleSections = 'other';
-  for (const raw of text.split(/\r?\n/)) {
+  const kept = text.startsWith(KEEP_TEXT);
+  for (const [i, raw] of (kept ? text.slice(KEEP_TEXT.length) : text).split(/\r?\n/).entries()) {
     let line = raw;
-    const heading = HEADING.exec(line);
+    const heading = kept && i === 0 ? null : HEADING.exec(line);
     if (heading?.[1] !== undefined) {
       current = heading[1].toLowerCase() as keyof RuleSections;
       line = heading[2] ?? '';
@@ -51,10 +58,12 @@ export function parseRules(text: string): RuleSections {
 }
 
 /** The one text the sections make: `other` as written, then each non-empty box under its heading, a blank line between
-    them, any heading-like line set one space in. `parseRules` reads it back. */
+    them, any heading-like line set one space in, and `KEEP_TEXT` first when the first line of `other` reads as a
+    heading. `parseRules` reads it back. */
 export function composeRules(sections: RuleSections): string {
   const text = (part: keyof RuleSections) => sections[part].trim().split('\n').map(asText).join('\n');
-  const blocks = [text('other')];
+  const other = text('other');
+  const blocks = [HEADING.test(other.split('\n')[0]?.trimStart() ?? '') ? `${KEEP_TEXT}${other}` : other];
   for (const { part, label } of BOXES) {
     const body = text(part);
     if (body) blocks.push(`${label}:\n${body}`);
