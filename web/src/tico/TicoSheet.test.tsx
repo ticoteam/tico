@@ -457,6 +457,18 @@ describe("Tico's head", () => {
       });
     });
     await waitFor(() => expect(screen.queryByText('You can’t do that on this task')).toBeNull());
+    // the first OK taken back (Undo): it waits again, the dock's alone, without the refusal from before it was answered
+    act(() => {
+      shown.setQueryData(flowQuery.queryKey, (f) => f && { ...f, approvals: f.approvals?.map((a) => ({ ...a, ask: { ...a.ask, requirement: 'rs' } })) });
+      shown.setQueryData(taskDetailQuery('t9').queryKey, (d) => {
+        const rs = d?.to_leave?.[1];
+        return d && rs && { ...d, to_leave: [{ ...rs, requirement_id: 'rs' }] };
+      });
+    });
+    await waitFor(() => expect(shown.isFetching()).toBe(0));
+    expect(await screen.findByRole('region', { name: 'Waiting approval' })).toBeTruthy();
+    expect(screen.queryByText('You can’t do that on this task')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
   it('lets the dock alone offer an OK that comes back after it was approved under the message (Undo)', async () => {

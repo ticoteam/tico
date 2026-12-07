@@ -40,16 +40,21 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   const [kept, setKept] = useState<ApprovalItem | null>(null);
   if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
   // An answer given from this card (told by the card itself, never guessed from Needs you): the card stays while it is
-  // sent, and after a refusal keeps its reason. `why` undefined: on its way.
-  const [from, setFrom] = useState<{ key: string; why?: string } | null>(null);
+  // sent, and after a refusal keeps its reason. `why` undefined: on its way; `waited`: refused, then seen waiting again.
+  const [from, setFrom] = useState<{ key: string; why?: string; waited?: boolean } | null>(null);
   const key = kept && `${kept.id}:${kept.ask.requirement}`;
-  // A refused one stays only while that same ask waits again: answered since, from the dock or anywhere, it goes, even
-  // when its task asks another.
-  const again = linked && `${linked.id}:${linked.ask.requirement}` === key;
+  // That same ask waits on the person (not another of its task's).
+  const again = !!linked && `${linked.id}:${linked.ask.requirement}` === key;
+  // A refusal is kept until its ask, once waiting again, leaves Needs you: answered since, from the dock or anywhere.
+  // Its leaving while the refused answer was still on its way (the ask not yet back) does not retire it.
+  if (from && from.key === key && from.why !== undefined) {
+    if (again && !from.waited) setFrom({ ...from, waited: true });
+    else if (!again && from.waited) setFrom(null);
+  }
   const mine = key && from?.key === key && (from.why === undefined || again) ? from : null;
   // Only while the message still links that one task: a message that comes to link more drops it, and so does the
-  // chat pinning it (Tico's identity read late, its task read again). Gone from Needs you, it stays only for an answer
-  // sent from here; in a chat without a dock, as it was answered.
+  // chat pinning it (Tico's identity read late, its task read again). In a chat with a dock, it stays only for an
+  // answer from here, on its way or refused; in a chat without one, as it was answered.
   const shown = ok ?? (kept && (mine || !pinned) && linkedOk(text, [kept], location.origin));
   if (!shown) return null;
   // Refused here and back in the dock: the dock alone offers the answer again, the reason stays where it was given.
