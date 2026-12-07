@@ -2037,7 +2037,6 @@ def _decide_proposal(c, auth, who, pid, body):
         "GoalProposalResult",
     ),
 )
-@router.post("/api/v2/goal-proposals/{pid}/decide", deprecated=True)  # kept old spelling (backend/legacy_spellings.py)
 def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, deps: Injected):
     """A person's own decision: confirm makes the change as them, reject drops it."""
     auth = deps.auth
@@ -2050,7 +2049,6 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
 
 
 @router.post("/api/v2/proposals/turned-down")
-@router.post("/api/v2/goal-proposals/turned-down", deprecated=True)  # a kept old spelling (backend/legacy_spellings.py)
 def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected):
     """The owner's "no" in their Assistant chat to a suggestion the Strategy Owner would make (a number or a date, a
     measure, new words, a flag): stored in this one call as a turned-down suggestion on the goal, with the owner's

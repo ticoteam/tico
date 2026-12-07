@@ -1786,7 +1786,6 @@ WEB_API_INPUTS = (
     "backend/api_contract.py",
     "backend/api_routing.py",
     "backend/app.py",
-    "backend/legacy_spellings.py",
     "backend/openapi_v2.py",
     "backend/requirements.txt",
     "backend/requirements-dev.txt",

@@ -22,7 +22,6 @@ from pathlib import Path
 from .api_answers._base import HAND_WRITTEN
 from .api_contract import MARK, error, ref
 from .api_schemas import SCHEMAS
-from .legacy_spellings import legacy_of
 
 VERSION = "2.0.0"
 
@@ -220,8 +219,8 @@ def operations(app):
 
 
 def stable_path(app):
-    """The pattern of every stable path and its kept old spellings (backend/legacy_spellings.py), but the event
-    stream: the answers that carry display names (app.py). Built once per app, on first use."""
+    """The pattern of every stable path but the event stream: the answers that carry display names (app.py). Built once
+    per app, on first use."""
     pattern = getattr(app.state, "stable_path", None)
     if pattern is None:
         path_params = {
@@ -231,20 +230,15 @@ def stable_path(app):
             for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
         }
 
-        def _pattern_for(path, spelling):
+        def _pattern_for(path):
             def _repl(match):
                 name = match.group(1)
                 return ".+" if (path, name) in path_params else "[^/]+"
 
-            return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(spelling))
+            return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(path))
 
         pattern = app.state.stable_path = re.compile(
-            "|".join(
-                _pattern_for(path, spelling)
-                for path, *_ in operations(app)
-                if path != "/api/v2/events"
-                for spelling in (path, *legacy_of(path))
-            )
+            "|".join(_pattern_for(path) for path, *_ in operations(app) if path != "/api/v2/events")
         )
     return pattern
 

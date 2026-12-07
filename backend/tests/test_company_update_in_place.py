@@ -728,7 +728,7 @@ def test_a_bot_whose_template_the_new_release_no_longer_ships_keeps_working(comp
             assert task.status_code == 200, (
                 f"{slug} cannot be handed a task once its template is gone: {task.text[:300]}"
             )
-        for path in ("employees", "v2/pipelines", "v2/groups", "v2/onboarding", "v2/setup"):
+        for path in ("employees", "v2/pipelines", "v2/groups", "v2/setup"):
             read = api.get("/api/" + path, headers=signed_in())
             assert read.status_code == 200, f"/api/{path} fails once a live bot's template is gone: {read.text[:300]}"
     assert not company.failed, company.failed

@@ -398,7 +398,7 @@ WHY_CARD = [
     (re.compile(API + r"(enrollments|computers/.+)"), "Adding or changing a computer always needs your own OK."),
     (re.compile(API + r"access/rules"), "A change to Agent Ops' own powers is always your own OK."),
     (
-        re.compile(API + r"humans/.+|" + API + r"access/(limits|allow|people|humans)(/.+)?"),
+        re.compile(API + r"humans/.+|" + API + r"access/(limits|allow|humans)(/.+)?"),
         "Who is on the team and what members may do is yours to OK.",
     ),
     (re.compile(API + r"files/.+"), "A file's listing, or deleting it for good, is yours to OK."),
@@ -409,7 +409,7 @@ WHY_CARD = [
         re.compile(API + r"(directory(/.+)?|slack/disconnect|github/app/disconnect)"),
         "Connecting the team's tools is yours to OK.",
     ),
-    (re.compile(API + r"(goal-proposals|proposals)/.+"), "Deciding a goal proposal is yours to OK."),
+    (re.compile(API + r"proposals/.+"), "Deciding a goal proposal is yours to OK."),
 ]
 
 

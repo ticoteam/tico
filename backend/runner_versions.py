@@ -19,7 +19,7 @@ from . import releases
 from .store import H
 from . import sources as SRC
 
-MIN_RUNNER_RELEASE = "0.6.450"
+MIN_RUNNER_RELEASE = "0.6.458"
 # The standing window: a compatibility path for older runners lives at most this many patch releases, because a runner
 # further behind is paused until it updates (`incompatible`).
 MAX_RUNNER_LAG = 15
