@@ -48,3 +48,10 @@ def test_a_restore_without_a_kept_folder_adds_no_note(api, monkeypatch):
     _worktree(api, {"size_mb": 3, "restore_source": "local (remote unavailable)"})
     check = _worktrees(api)
     assert check["status"] == "ok" and "kept earlier files" not in check["summary"], check
+
+
+def test_a_kept_folder_whose_name_holds_a_semicolon_is_named_whole(api, monkeypatch):
+    setup(api, monkeypatch, tasks=1)
+    kept = ".left-behind/product; notes-20261128T201000Z-2"
+    _worktree(api, {"size_mb": 3, "restore_source": f"Kept earlier files in {kept}; local (remote unavailable)"})
+    assert f"in tasks/abcd1234/{kept}" in _worktrees(api)["summary"]

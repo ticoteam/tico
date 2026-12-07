@@ -3316,7 +3316,7 @@ where
             } else {
                 // A folder cleanup left behind, or one written there since: moved aside whole, never deleted, so
                 // the checkout comes back at its path.
-                move_aside(&path).map_err(refused)?;
+                move_aside(workspace, &path).map_err(refused)?;
             }
         }
     }
@@ -3395,6 +3395,20 @@ const LEFT_BEHIND: &str = ".left-behind";
 /// characters.
 const KEPT_NAME: usize = 40;
 
+/// The name a kept folder carries for the checkout folder `name`: the name itself up to KEPT_NAME characters, else
+/// its start and a hash of the whole name, so two long names that share a start never share kept folders.
+fn kept_name(name: &str) -> String {
+    if name.chars().count() <= KEPT_NAME {
+        return name.to_string();
+    }
+    // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
+    let hash = name.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let start: String = name.chars().take(KEPT_NAME - 9).collect();
+    format!("{start}~{hash:08x}")
+}
+
 /// Whether `path` holds a Git checkout of any kind (Git reads it), which a restore never moves. A `.git` that Git
 /// cannot read (a broken pointer) is not one; Git that cannot run at all is a refusal.
 async fn holds_checkout(path: &Path, env: &Env) -> Result<bool, String> {
@@ -3411,9 +3425,9 @@ async fn holds_checkout(path: &Path, env: &Env) -> Result<bool, String> {
 }
 
 /// Move a plain folder found at a checkout's path to `.left-behind/<name>-<UTC time>` beside it, whole: nothing in
-/// it is deleted. A file, a symlink, or a holder that is not a real folder stay where they are (the reason is
-/// returned).
-fn move_aside(path: &Path) -> Result<PathBuf, String> {
+/// it is deleted. A file, a symlink, a holder that is not a real folder, or a holder inside a folder finished-task
+/// cleanup deletes as rebuildable (`node_modules/`) stay where they are (the reason is returned).
+fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     let meta = path
         .symlink_metadata()
         .map_err(|e| format!("could not read it: {e}"))?;
@@ -3427,13 +3441,23 @@ fn move_aside(path: &Path) -> Result<PathBuf, String> {
     if is_symlink(&holder) {
         return Err(format!("{LEFT_BEHIND} is a symlink; left as it is"));
     }
+    let root = resolve(workspace);
+    if let Some(cache) = parent
+        .ancestors()
+        .take_while(|a| a.starts_with(&root) && *a != root.as_path())
+        .find(|a| rebuildable(a))
+    {
+        return Err(format!(
+            "{} is a rebuildable folder cleanup may delete; left as it is",
+            cache.display()
+        ));
+    }
     crate::isolation::mkdir(&holder, 0o755)
         .map_err(|e| format!("could not make {LEFT_BEHIND}: {e}"))?;
     let stamp = text_of(&crate::util::iso(&json!(crate::util::epoch_s().floor())))
         .replace("+00:00", "Z")
         .replace(['-', ':'], "");
-    let short: String = name.to_string_lossy().chars().take(KEPT_NAME).collect();
-    let stem = format!("{short}-{stamp}");
+    let stem = format!("{}-{stamp}", kept_name(&name.to_string_lossy()));
     let mut target = holder.join(&stem);
     let mut n = 1;
     while target.symlink_metadata().is_ok() {
@@ -3448,13 +3472,8 @@ fn move_aside(path: &Path) -> Result<PathBuf, String> {
 /// so a restore that stopped after the move still names it when a later try succeeds.
 fn kept_for(path: &Path) -> Option<String> {
     static STAMP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let stamp = STAMP.get_or_init(|| Regex::new(r"^-\d{8}T\d{6}Z(?:-\d+)?$").unwrap());
-    let short: String = path
-        .file_name()?
-        .to_string_lossy()
-        .chars()
-        .take(KEPT_NAME)
-        .collect();
+    let stamp = STAMP.get_or_init(|| Regex::new(r"^-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?$").unwrap());
+    let short = kept_name(&path.file_name()?.to_string_lossy());
     let holder = path.parent()?.join(LEFT_BEHIND);
     if is_symlink(&holder) {
         return None;
@@ -4644,6 +4663,76 @@ mod tests {
             .unwrap()
             .starts_with("Could not read its remote: Git config failed"));
         server.abort();
+    }
+
+    fn kept_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "tico-kept-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_kept_folder_named_with_non_ascii_digits_is_skipped_without_a_panic() {
+        let root = kept_root("digits");
+        let path = root.join("tasks/t/product");
+        std::fs::create_dir_all(&path).unwrap();
+        // Full-width digits: `\d` matched them, and slicing the stamp by bytes then cut a character in two.
+        let wide = "\u{ff12}\u{ff10}\u{ff12}\u{ff16}\u{ff11}\u{ff11}\u{ff12}\u{ff18}T\u{ff12}\u{ff10}\u{ff11}\u{ff10}\u{ff10}\u{ff10}Z";
+        std::fs::create_dir_all(root.join(format!("tasks/t/{LEFT_BEHIND}/product-{wide}")))
+            .unwrap();
+        assert_eq!(kept_for(&path), None);
+        std::fs::create_dir_all(
+            root.join(format!("tasks/t/{LEFT_BEHIND}/product-20261128T201000Z")),
+        )
+        .unwrap();
+        assert_eq!(
+            kept_for(&path).as_deref(),
+            Some(".left-behind/product-20261128T201000Z")
+        );
+    }
+
+    #[test]
+    fn two_long_checkout_names_that_share_their_start_never_share_kept_folders() {
+        let root = kept_root("long");
+        let first = root.join(format!("tasks/t/{}a", "x".repeat(45)));
+        let second = root.join(format!("tasks/t/{}b", "x".repeat(45)));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join("run.log"), "first\n").unwrap();
+        move_aside(&root, &first).unwrap();
+        assert_eq!(
+            kept_for(&second),
+            None,
+            "the other checkout's kept folder is not this one's"
+        );
+        let kept = kept_for(&first).unwrap();
+        let mut row = Map::new();
+        row.insert("restore_source".into(), json!("local (remote unavailable)"));
+        note_left_behind(&first, &mut row);
+        assert!(
+            text_of(&row["restore_source"]).starts_with(&format!("Kept earlier files in {kept}")),
+            "the whole kept path survives the server's 100 characters: {}",
+            text_of(&row["restore_source"])
+        );
+    }
+
+    #[test]
+    fn a_checkout_inside_a_rebuildable_folder_is_not_moved_aside() {
+        let root = kept_root("cache");
+        let path = root.join("tasks/t/node_modules/product");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("run.log"), "kept\n").unwrap();
+        let refused = move_aside(&root, &path).unwrap_err();
+        assert!(refused.contains("rebuildable"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("run.log")).unwrap(),
+            "kept\n"
+        );
+        assert!(!root
+            .join(format!("tasks/t/node_modules/{LEFT_BEHIND}"))
+            .exists());
     }
 
     #[tokio::test]
