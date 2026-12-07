@@ -93,8 +93,10 @@ def test_a_routed_task_is_filed_as_its_persons_on_the_support_pipeline(app):
         kinds = [r[0] for r in c.execute("SELECT kind FROM history_events WHERE subject_id=?", (task_id,))]
         assert "reassign" not in kinds
         assert not c.execute("SELECT 1 FROM messages WHERE body LIKE '%has no owner%'").fetchone()
-        rules = {r[0] for r in c.execute("SELECT id FROM stage_rules WHERE pipeline_id=?", (row["pipeline_id"],))}
-        assert rules == {"sr_support_waits", "sr_urgent_support"}  # its reply-time alerts, and no Late rule
+        rules = c.execute("SELECT builtin, stages FROM stage_rules WHERE pipeline_id=?", (row["pipeline_id"],))
+        rules = [(r[0], json.loads(r[1])) for r in rules]
+        # its reply-time alerts, one on each stage they watch, and no Late rule
+        assert {b for b, _ in rules} == {"sr_support_waits", "sr_urgent_support"} and all(len(s) == 1 for _, s in rules)
     assert "names no owner" in str(_route(app, expected=422, owner="ops"))
     assert "goes to Support" in json.dumps(_route(app, expected=422, pipeline="general"))
     with _db(app) as c:  # Support has a manager to wake even with no General Manager bot: the company's person

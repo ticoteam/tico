@@ -69,19 +69,26 @@ const rubricOf = (q: Req | undefined) => {
 const trimmed = (q: Req) => (isCheck(q) ? { ...q, settings: { ...settingsOf(q), rubric: rubricOf(q).trim() } } : q);
 const unwritten = (q: Req) => isCheck(q) && !rubricOf(q).trim();
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Who a Human approval asks when the panel cannot name them: the task's own holder or assignee decides (waiting_on.person_for).
+const ASKS_FALLS_TO = 'Asks the person this task falls to';
 const gatesOf = (reqs: readonly Req[], on: Record<string, unknown>) => JSON.stringify([reqs.filter((q) => !isCheck(q)), on]);
 
+// The conditions a task meets to leave. What a stage does as a task arrives is apart from them (ARRIVE_ACTIONS).
 const HARD_GATES: readonly {
   key: string;
   label: string;
   sub: string;
-  has: (reqs: readonly Req[], on: Record<string, unknown>) => boolean;
+  has: (reqs: readonly Req[]) => boolean;
 }[] = [
-  { key: 'ok', label: 'Person OK', sub: 'A person OKs each task before it moves on', has: (reqs) => reqs.some((q) => str(q.kind) === 'ok' && peopleOnly(q)) },
+  { key: 'ok', label: 'Human approval', sub: ASKS_FALLS_TO, has: (reqs) => reqs.some((q) => str(q.kind) === 'ok' && peopleOnly(q)) },
   { key: 'pr_merged', label: 'PR merged', sub: 'Every linked PR is merged', has: (reqs) => reqs.some((q) => conditionOf(q) === 'pr_merged') },
   { key: 'in_release', label: 'In a release', sub: 'Every linked PR shipped in a release', has: (reqs) => reqs.some((q) => conditionOf(q) === 'in_release') },
-  { key: 'queue', label: 'Queue PRs on enter', sub: 'Queues the linked PRs to merge as a task enters', has: (_r, on) => str(on.act) === 'github.queue' },
-  { key: 'file', label: 'File into…', sub: 'Files a linked task into another pipeline as a task enters', has: (_r, on) => !!str(on.file_into) },
+];
+
+// What a stage does as a task arrives: one at most.
+const ARRIVE_ACTIONS: readonly { key: 'queue' | 'file'; label: string; sub: string }[] = [
+  { key: 'queue', label: 'Queue PRs', sub: 'Queues the linked PRs to merge' },
+  { key: 'file', label: 'File into…', sub: 'Files a linked task into another pipeline' },
 ];
 
 function enterWords(on: Record<string, unknown>, pipelineName: (id: string) => string): string {
@@ -276,7 +283,6 @@ function PipelineEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
-  const monitorsQ = useQuery({ ...monitorsQuery(`pipeline:${p?.id ?? ''}`), enabled: !!p && !fresh });
   const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
@@ -284,22 +290,18 @@ function PipelineEditorPanel({
 
   const [draft, setDraft] = useState<PipeDraft | null>(null);
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
-  const [watchEdits, setWatchEdits] = useState<WatchEdits>(EMPTY_WATCH_EDITS);
   const [held, setHeld] = useState<{ text: string; move: boolean } | null>(null);
   const [moveDest, setMoveDest] = useState('');
   const [clash, setClash] = useState<{ theirs: PipelineSettingsRecord; changed: string[]; both?: string[] } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState<(() => void) | null>(null);
-  const [savingExtra, setSavingExtra] = useState(false);
+  const [prefixOpen, setPrefixOpen] = useState(false);
 
-  const savedWatches: WatchDraft[] = (monitorsQ.data?.groups?.find((g) => g.level === 'pipeline')?.monitors ?? []).map(watchDraftFromRule);
   const shown: PipeDraft | null = draft ?? (fresh ? BLANK_PIPE : rec.data ? pipeDraftOf(rec.data) : null);
-  const busy = save.pending || create.pending || savingExtra;
+  const busy = save.pending || create.pending;
   const mayEdit = fresh || rec.data?.may_change === true;
   const locked = !mayEdit || busy;
 
-  const pipeDirty = !!draft;
-  const watchesDirty = hasWatchEdits(watchEdits);
-  const isDirty = pipeDirty || watchesDirty;
+  const isDirty = !!draft;
 
   const guard = (next: () => void) => {
     if (isDirty) setConfirmLeave(() => next);
@@ -372,7 +374,9 @@ function PipelineEditorPanel({
     };
 
     if (fresh || !p) {
-      const made = await create.run({ ...fields, stages });
+      // A new pipeline's prefix comes from its name (pipeline_settings.default_prefix): none is sent.
+      const { prefix: _none, ...newFields } = fields;
+      const made = await create.run({ ...newFields, stages });
       if (made.ok) {
         setDraft(null);
         toast({ text: `Created ${fields.name}` });
@@ -382,7 +386,7 @@ function PipelineEditorPanel({
       return;
     }
 
-    if (pipeDirty || moveTo) {
+    if (isDirty || moveTo) {
       const seen = version ?? base?.settings_version ?? rec.data?.settings_version;
       const out = await save.run({
         pipeline: p.id,
@@ -411,23 +415,6 @@ function PipelineEditorPanel({
       setDraft(null);
       setBase(null);
       setHeld(null);
-    }
-
-    if (watchesDirty) {
-      setSavingExtra(true);
-      try {
-        await syncWatchRules(
-          `pipeline:${p.id}`,
-          watchEdits,
-          (update) => setWatchEdits(update),
-          () => monitorsQ.refetch().then((r) => r.data?.groups?.find((g) => g.level === 'pipeline')?.monitors ?? []),
-        );
-      } catch (e) {
-        setHeld({ text: wireWords(e instanceof Error ? e.message : "Couldn't save the rules"), move: false });
-        return;
-      } finally {
-        setSavingExtra(false);
-      }
     }
 
     setHeld(null);
@@ -464,7 +451,6 @@ function PipelineEditorPanel({
 
   const addStage = () => rowsTo([...rows, { name: '', side: false, k: `new:${newId()}` }]);
 
-  const managerActor = actors.find((a) => a.id === shown?.facts.manager);
   const title = fresh ? 'New pipeline' : (shown?.facts.name || p?.name || 'Pipeline');
   const doneName = rec.data?.done?.name ?? p?.done?.name ?? 'Done';
 
@@ -498,7 +484,6 @@ function PipelineEditorPanel({
                   const fn = confirmLeave;
                   setConfirmLeave(null);
                   setDraft(null);
-                  setWatchEdits(EMPTY_WATCH_EDITS);
                   fn();
                 }}
               >
@@ -548,15 +533,18 @@ function PipelineEditorPanel({
                 autoFocus={fresh}
               />
             </div>
-            <div className="sp-s2">
-              <Field
-                label="Prefix"
-                value={shown.facts.prefix}
-                placeholder={(shown.facts.name || p?.name || '').trim().charAt(0).toUpperCase()}
-                disabled={locked}
-                onValueChange={(v) => fact({ prefix: v.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() })}
-              />
-            </div>
+            {prefixOpen && (
+              <div className="sp-s2">
+                <Field
+                  label="Prefix"
+                  value={shown.facts.prefix}
+                  placeholder={(shown.facts.name || p?.name || '').trim().charAt(0).toUpperCase()}
+                  disabled={locked}
+                  autoFocus
+                  onValueChange={(v) => fact({ prefix: v.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() })}
+                />
+              </div>
+            )}
             <div className="sp-full">
               <Field
                 label="Goal"
@@ -695,22 +683,6 @@ function PipelineEditorPanel({
           </div>
         </section>
 
-        {!fresh && p && (
-          <section className="rail-sec sp-stk">
-            <MonitorList
-              saved={savedWatches}
-              edits={watchEdits}
-              loading={monitorsQ.isPending}
-              editable={mayEdit && !busy}
-              managerName={managerActor?.name}
-              managerIsAgent={managerActor?.kind === 'agent'}
-              onChange={(next) => {
-                setHeld(null);
-                setWatchEdits(next);
-              }}
-            />
-          </section>
-        )}
       </>
     );
   }
@@ -759,6 +731,17 @@ function PipelineEditorPanel({
       className="sp-pnl"
       onClose={() => guard(onClose)}
       foot={foot}
+      actions={
+        !fresh && mayEdit && shown ? (
+          <Menu trigger={<IconButton icon="more" label="More, pipeline" quiet />}>
+            <MenuItem
+              label="Change prefix"
+              sub={shown.facts.prefix ? `Its tasks are numbered ${shown.facts.prefix}-1, ${shown.facts.prefix}-2…` : 'Its tasks have no number yet'}
+              onSelect={() => setPrefixOpen(true)}
+            />
+          </Menu>
+        ) : undefined
+      }
       head={
         <>
           {cards && (
@@ -831,7 +814,10 @@ function StageEditorPanel({
   const savedSkipRule = skipRuleOn(allSkipRules, pipeline, stageId);
 
   const savedStageWatches: WatchDraft[] = (monitorsQ.data?.groups?.find((g) => g.level === 'stage')?.monitors ?? []).map(watchDraftFromRule);
-  const inheritedGroups = (monitorsQ.data?.groups ?? []).filter((g) => g.level === 'pipeline' || g.level === 'company');
+  // A rule the Rules page keeps on the whole pipeline or company still acts here: the preview asks it too.
+  const coveringWatches: WatchDraft[] = (monitorsQ.data?.groups ?? [])
+    .filter((g) => g.level === 'pipeline' || g.level === 'company')
+    .flatMap((g) => g.monitors.map(watchDraftFromRule));
 
   const [draft, setDraft] = useState<StageEditState | null>(null);
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
@@ -935,7 +921,10 @@ function StageEditorPanel({
   const addGate = (key: string) => {
     if (!shown) return;
     if (key === 'ok') return change({ requirements: [...reqs, { kind: 'ok', who_oks: 'people_only' }] });
-    if (key === 'pr_merged' || key === 'in_release') return change({ requirements: [...reqs, { kind: 'item', source: 'github', condition: key }] });
+    change({ requirements: [...reqs, { kind: 'item', source: 'github', condition: key }] });
+  };
+  const addAction = (key: 'queue' | 'file') => {
+    if (!shown) return;
     if (key === 'queue') return change({ on_enter: { act: 'github.queue' } });
     const target = pipes.find((x) => x.id !== pipeline);
     if (!target) return;
@@ -961,6 +950,9 @@ function StageEditorPanel({
 
   const ownerActor = actors.find((a) => a.id === shown?.owner);
   const managerActor = actors.find((a) => a.id === (rec.data?.manager_id ?? p?.manager));
+  // A Human approval asks the person the task falls to (waiting_on.person_for): the stage's holder when that is a
+  // person. Any other holder hands it on to the task's assignee, which only the task knows.
+  const asks = ownerActor?.kind === 'person' ? `Asks ${ownerActor.name} in Needs you` : ASKS_FALLS_TO;
 
   const buildStagesPayload = (sourceRec: PipelineSettingsRecord, state: StageEditState) => {
     const skipQuestion = state.side || isFirst || blocked || !state.skipOn ? '' : state.skip.text.trim();
@@ -1176,18 +1168,8 @@ function StageEditorPanel({
     (shown?.side !== savedStage.side ||
       gatesOf(reqs, onEnter) !== gatesOf((savedStage.requirements ?? []) as Req[], (savedStage.on_enter ?? {}) as Record<string, unknown>));
 
-  const inheritedList = inheritedGroups.flatMap((g) =>
-    g.monitors.map((m) => ({
-      rule: watchDraftFromRule(m),
-      source: g.level === 'pipeline' ? (p?.name ?? 'Pipeline') : 'Company',
-      onJump: g.level === 'pipeline' ? () => guard(onOpenPipeline) : undefined,
-    })),
-  );
-
-  const previewWatchRules: StagePreviewWatchRuleDraft[] = [
-    ...watches.map(toPreviewWatchRule),
-    ...inheritedList.map((i) => toPreviewWatchRule(i.rule)),
-  ]
+  const previewWatchRules: StagePreviewWatchRuleDraft[] = [...watches, ...coveringWatches]
+    .map(toPreviewWatchRule)
     .filter((r): r is StagePreviewWatchRuleDraft => r !== null)
     .slice(0, MAX_PREVIEW_WATCH_RULES);
 
@@ -1301,40 +1283,6 @@ function StageEditorPanel({
             />
           </div>
 
-          {Object.keys(onEnter).length > 0 && (
-            <div className="sp-gline">
-              <span className="sp-lab">On enter</span>
-              <span className="sf-chip">
-                <span>{enterWords(onEnter, pipelineName)}</span>
-                {mayEdit && !busy && (
-                  <button
-                    type="button"
-                    className="sf-x"
-                    aria-label="Remove on enter action"
-                    onClick={() => change({ on_enter: {} })}
-                  >
-                    <Icon name="close" />
-                  </button>
-                )}
-              </span>
-              {filing && mayEdit && (
-                <div className="sp-file-select">
-                  <Select
-                    label="File into"
-                    labelHidden
-                    options={[
-                      ...pipes.filter((x) => x.id !== pipeline).map((x) => ({ value: x.id, label: x.name })),
-                      ...(pipes.some((x) => x.id === filing) ? [] : [{ value: filing, label: filing }]),
-                    ]}
-                    value={filing}
-                    onValueChange={(to) => change({ on_enter: { file_into: to } })}
-                    disabled={locked}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
           {!isFirst && (
             <div className="sp-tgrp">
               <Select<SkipMode>
@@ -1415,7 +1363,6 @@ function StageEditorPanel({
             saved={savedStageWatches}
             edits={watchEdits}
             loading={monitorsQ.isPending}
-            inherited={inheritedList}
             editable={mayEdit && !busy}
             ownerName={ownerActor?.name}
             ownerIsAgent={ownerActor?.kind === 'agent'}
@@ -1426,6 +1373,58 @@ function StageEditorPanel({
               setWatchEdits(next);
             }}
           />
+
+          {/* A side stage takes no action; one left from before stays here until removed, since saving refuses it. */}
+          {((!shown.side && mayEdit) || Object.keys(onEnter).length > 0) && (
+            <div className="sp-gline" data-target={`arrive:${stageId}`}>
+              <span className="sp-lab">When a task arrives</span>
+              {Object.keys(onEnter).length > 0 && (
+                <span className="sf-chip">
+                  <span>{enterWords(onEnter, pipelineName)}</span>
+                  {mayEdit && !busy && (
+                    <button type="button" className="sf-x" aria-label="Remove what a task gets on arrival" onClick={() => change({ on_enter: {} })}>
+                      <Icon name="close" />
+                    </button>
+                  )}
+                </span>
+              )}
+              {filing && mayEdit && !shown.side && (
+                <div className="sp-file-select">
+                  <Select
+                    label="File into"
+                    labelHidden
+                    options={[
+                      ...pipes.filter((x) => x.id !== pipeline).map((x) => ({ value: x.id, label: x.name })),
+                      ...(pipes.some((x) => x.id === filing) ? [] : [{ value: filing, label: filing }]),
+                    ]}
+                    value={filing}
+                    onValueChange={(to) => change({ on_enter: { file_into: to } })}
+                    disabled={locked}
+                  />
+                </div>
+              )}
+              {mayEdit && !busy && !shown.side && !Object.keys(onEnter).length && (
+                <Menu
+                  align="start"
+                  trigger={
+                    <button type="button" className="sf-add" data-target={`arrive:${stageId}:add`} aria-label="Add what happens when a task arrives">
+                      <Icon name="plus" />
+                    </button>
+                  }
+                >
+                  {ARRIVE_ACTIONS.map((a) => {
+                    const why =
+                      a.key === 'file' && !pipes.some((x) => x.id !== pipeline)
+                        ? 'No other pipeline to file into'
+                        : skipSet
+                          ? 'Clear the skip rule first'
+                          : '';
+                    return <MenuItem key={a.key} label={a.label} sub={why || a.sub} disabled={!!why} onSelect={() => addAction(a.key)} />;
+                  })}
+                </Menu>
+              )}
+            </div>
+          )}
 
           <section className="sp-blk">
             <header className="sp-blk-h">
@@ -1443,31 +1442,19 @@ function StageEditorPanel({
               disabled={locked}
               onValueChange={setRubric}
             />
-            {extras.map((at, k) => {
-              const label = extras.length > 1 ? `Another check ${k + 1}` : 'Another check';
-              const text = rubricOf(reqs[at]);
-              return (
-                <div key={str(reqs[at]!.id) || `check:${at}`} className="sf-check">
-                  <Field
-                    label={label}
-                    area
-                    value={text}
-                    maxLength={RULE_TEXT_MAX}
-                    disabled={locked}
-                    onValueChange={(t) => setCheck(at, t)}
-                  />
-                  {mayEdit && !busy && (
-                    <IconButton
-                      icon="close"
-                      label={`Remove ${label}`}
-                      size="sm"
-                      quiet
-                      onClick={() => change({ requirements: reqs.filter((_, j) => j !== at) })}
-                    />
-                  )}
-                </div>
-              );
-            })}
+            {extras.length > 0 && (
+              <p className="sf-none" data-target={`check:${stageId}:extra`}>
+                {extras.length === 1 ? 'One more check' : `${extras.length} more checks`} did not fit in this text:{' '}
+                {extras.map((at) => rubricOf(reqs[at])).join(' · ')}. Move what still matters into it, then remove{' '}
+                {extras.length === 1 ? 'it' : 'them'}.{' '}
+                {mayEdit && !busy && (
+                  <button type="button" className="sf-add" onClick={() => change({ requirements: reqs.filter((_, j) => !extras.includes(j)) })}>
+                    <Icon name="close" />
+                    <span>Remove {extras.length === 1 ? 'it' : 'them'}</span>
+                  </button>
+                )}
+              </p>
+            )}
             <div className="sp-gline">
               {beforeQueue && (
                 <span className="sf-chip is-locked" title="Tico reads this from GitHub: a conflicting PR goes back">
@@ -1480,7 +1467,13 @@ function StageEditorPanel({
                   <span
                     key={str(x.id) || `${i}:${leaveWords(x)}`}
                     className={lockedReq(x) ? 'sf-chip is-locked' : 'sf-chip'}
-                    title={lockedReq(x) ? `${leaveWords(x)}: nobody moves a task past it` : leaveWords(x)}
+                    title={
+                      lockedReq(x)
+                        ? `${leaveWords(x)}: nobody moves a task past it`
+                        : str(x.kind) === 'ok' && peopleOnly(x)
+                          ? asks
+                          : leaveWords(x)
+                    }
                   >
                     {lockedReq(x) && <Icon name="lock" />}
                     <span>{leaveWords(x)}</span>
@@ -1499,7 +1492,7 @@ function StageEditorPanel({
               )}
               {savedStage.by_hand && !shown.side && (
                 <span className="sf-chip">
-                  <span>OK from anyone</span>
+                  <span>Moves on by hand</span>
                 </span>
               )}
               {mayEdit && !busy && (
@@ -1513,18 +1506,9 @@ function StageEditorPanel({
                   }
                 >
                   {HARD_GATES.map((g) => {
-                    const has = g.has(reqs, onEnter);
-                    const acts = g.key === 'queue' || g.key === 'file';
-                    const why = has
-                      ? 'Already on this stage'
-                      : acts && Object.keys(onEnter).length
-                        ? 'A stage does one thing on enter'
-                        : g.key === 'file' && !pipes.some((x) => x.id !== pipeline)
-                          ? 'No other pipeline to file into'
-                          : skipSet
-                            ? 'Clear the skip rule first'
-                            : '';
-                    return <MenuItem key={g.key} label={g.label} sub={why || g.sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
+                    const why = g.has(reqs) ? 'Already on this stage' : skipSet ? 'Clear the skip rule first' : '';
+                    const sub = g.key === 'ok' ? asks : g.sub;
+                    return <MenuItem key={g.key} label={g.label} sub={why || sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
                   })}
                 </Menu>
               )}

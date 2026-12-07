@@ -626,10 +626,13 @@ export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule
   const [reason, setReason] = useState(rule?.reason ?? '');
   const [busy, setBusy] = useState(false);
   const pipe = pipelines.find((p) => p.id === pipeline);
+  // A rule watches stages: a new one names its stage. One from before on a whole pipeline or the company keeps that
+  // choice while it is edited, since the server still takes it there.
+  const wide = !!rule && !rule.stages.length;
   const timer = event === 'timer';
   const h = Number(hours);
   const hoursValid = !timer || (Number.isFinite(h) && h >= 0.25);
-  const ready = hoursValid && !legacy;
+  const ready = hoursValid && !legacy && (wide || !!stage);
 
   const save = async () => {
     if (!ready) return;
@@ -665,7 +668,8 @@ export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule
       <Field label="Name" value={name} onValueChange={setName} autoFocus={!rule} />
       <Select
         label="Pipeline"
-        options={[{ value: '', label: 'Every pipeline' }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+        options={[...(wide && rule?.scope === 'company' ? [{ value: '', label: 'Every pipeline' }] : []), ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+        placeholder="Pick a pipeline"
         value={pipeline}
         onValueChange={(v) => {
           setPipeline(v);
@@ -675,7 +679,8 @@ export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule
       {pipe && (
         <Select
           label="Stage"
-          options={[{ value: '', label: 'Every stage' }, ...pipe.stages.filter((st) => !st.side).map((st) => ({ value: st.id, label: st.name }))]}
+          options={[...(wide ? [{ value: '', label: 'Every stage' }] : []), ...pipe.stages.filter((st) => !st.side).map((st) => ({ value: st.id, label: st.name }))]}
+          placeholder="Pick a stage"
           value={stage}
           onValueChange={setStage}
         />

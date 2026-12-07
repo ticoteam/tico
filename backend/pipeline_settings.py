@@ -684,6 +684,9 @@ BAD_PEOPLE = "Each person who approves a page is a person here, human:<id>"
 DOCUMENT_ONLY = "Only a document approval names a list of people who approve it"
 # A decision model check asks its rubric of the task: one with none, or only spaces, is a 422.
 CHECK_NEEDS_RUBRIC = "A decision model check needs its question: write what the decision model checks"
+# A stage has one decision model check, its Move on when… text: a second is a 422 (the migration
+# 20261206173929_one_move_on_text folded the extra ones into it).
+ONE_CHECK = "A stage has one Move on when… text: write each further check in it as a `- ` line"
 # A stage with a Skip this stage when rule (stage_rules.skip_problem) cannot take what a skip would leave undone or
 # open: an on-enter action, a requirement nobody pushes past or only a person OKs, or the first place. Also a 422.
 SKIP_CONFLICT = "Retire the stage's Skip this stage when rule first"
@@ -1050,6 +1053,8 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
         if stage["requests_move_on"] and not stage["by_hand"]:
             problems.append(f"A person's request moves on by itself only from a stage tasks leave by hand ({label}).")
         _check_on_enter(conn, record, stage, label, problems)
+        if sum(1 for req in stage["requirements"] if req["kind"] == "check") > 1:
+            problems.append(f"{ONE_CHECK} (on {label}).")
         for req in stage["requirements"]:
             if req["id"] and req["id"] in req_ids:
                 problems.append(f"Requirement {req['id']} is listed twice.")
@@ -1567,6 +1572,22 @@ def _move_out(conn: "sqlite3.Connection", by: str, pid: str, gone: list[Row], to
             )
 
 
+def default_prefix(conn: "sqlite3.Connection", name: str) -> str | None:
+    """The prefix a new pipeline numbers its tasks with when its maker gives none: the first letter of its name, else
+    that letter and one more of the name, else that letter and any other, whichever no live pipeline uses. None when
+    the name has no letter or every one is taken."""
+    letters = [ch for ch in str(name or "").upper() if "A" <= ch <= "Z"]
+    if not letters:
+        return None
+    first = letters[0]
+    taken = {
+        str(row[0]).upper()
+        for row in conn.execute("SELECT prefix FROM pipelines WHERE prefix IS NOT NULL AND retired_at IS NULL")
+    }
+    others = [*letters[1:], *(chr(c) for c in range(ord("A"), ord("Z") + 1))]
+    return next((p for p in (first, *(first + o for o in others)) if p not in taken), None)
+
+
 def save(
     conn: "sqlite3.Connection",
     by: str,
@@ -1582,6 +1603,8 @@ def save(
     parsed, problems = _parse(record)
     existing = task_engine.pipeline(conn, parsed["id"]) if parsed["id"] else None
     _may_change(conn, by, existing, seen_version)
+    if not existing and isinstance(record, dict) and "prefix" not in record:
+        parsed["prefix"] = default_prefix(conn, parsed["name"])
     if (
         existing
         and pipeline_rights.canonical(conn, parsed["owner_id"]) != pipeline_rights.canonical(conn, existing["owner_id"])
@@ -1608,7 +1631,12 @@ def save(
             _move_out(conn, by, str(existing["id"]), gone, move_tasks_to)
     problems += _problems(conn, parsed)
     malformed = next(
-        (p for p in problems if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT))), None
+        (
+            p
+            for p in problems
+            if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
+        ),
+        None,
     )
     if malformed:
         from .store import Problem

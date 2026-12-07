@@ -10,7 +10,8 @@ rule reads to its caller.
 - Writing: a person who may change the pipeline (pipeline_settings.may_change: its owner, its manager, the company's
   owner and Admins) adds, edits and retires its rules, and accepts or skips a suggestion on it. A company rule (no
   pipeline) is the company's owner's and Admins'. A bot's add, edit or retire is a suggestion (stage_rules makes it
-  one), and a bot never accepts or skips.
+  one), and a bot never accepts or skips. A new rule names its stages: one on a whole pipeline or the company is a 422
+  (`ON_A_STAGE`), as is an edit that takes a rule off its stages; one already there may still be changed.
 - Each rule says whether the caller may change it (`can_edit`) and what it costs (`cost`: free, or one Jev call per
   event).
 - The Rules page's groups (`GET /api/v2/rule-groups`): Company, Outside, Pipelines and stages, Due, Wakes, Automations
@@ -50,12 +51,15 @@ SCOPES = ("stage", "pipeline", "company")
 NAME_MAX = 200
 TEXT_MAX = 1000
 STAGES_MAX = 50
+# A rule watches stages: a new one on a whole pipeline or the company is refused, here and in the monitors API. One
+# already there (a Rules-page rule from before) is still read by the engine and may still be changed.
+ON_A_STAGE = "A Rule watches a stage: add it on each stage it should watch"
 WAKES_PREFIX = "auto_wakes_"  # backend/redesign_migration.py WAKES_PREFIX: the "What wakes" automations
 
 
 class StageRuleFields(Contract):
-    """A stage rule as a caller writes it. On: `pipeline` ('' or absent for the company, every pipeline) and `stages`
-    (empty for the whole pipeline). When: `event`, with `timer` for a timer. If: `cond` (fixed keys) and `jev` (one Jev
+    """A stage rule as a caller writes it. On: `pipeline` and its `stages` (a new rule names one or more; a rule from
+    before on the whole pipeline, or the company with no `pipeline`, has none). When: `event`, with `timer` for a timer. If: `cond` (fixed keys) and `jev` (one Jev
     question, or empty). Then: `then`, its `then_params` and the `reason` a Block or Tell says."""
 
     name: str | None = Field(default=None, max_length=NAME_MAX)
@@ -83,7 +87,9 @@ class StagePreviewSkip(Contract):
 class StagePreviewWatchRule(Contract):
     """A plain sweep Rule (saved or draft) evaluated on the stage's preview sample."""
 
-    id: str | None = Field(default=None, max_length=100)
+    # No length of its own: a rule made from one on a whole pipeline is `<rule id>_on_<stage id>`, and a stage id carries
+    # its pipeline's id and its name, neither capped. The request's own byte cap bounds it (backend/app.py).
+    id: str | None = Field(default=None)
     name: str = Field(default="", max_length=NAME_MAX)
     ask: str = Field(default="", max_length=500)
     do: Literal["wake_owner", "tell_manager", "leave_alone"] = Field(default="wake_owner")
@@ -437,6 +443,8 @@ def stage_rules_add(request: Request, body: StageRuleFields, deps: Injected) -> 
         fields = _checked(c, body.model_dump())
         fields.setdefault("pipeline_id", "")
         _stages_ok(c, fields["pipeline_id"], fields.get("stages"))
+        if not fields.get("stages"):
+            raise Problem("validation", ON_A_STAGE, 422)
         if not fields.get("name"):
             raise Problem("invalid", "A rule needs a name.", 422)
         if not H.is_bot(who.actor):
@@ -477,6 +485,8 @@ def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: 
         pid = fields.get("pipeline_id", row["pipeline_id"])
         stages = fields["stages"] if "stages" in fields else row["stages"]
         _stages_ok(c, pid, stages)
+        if row["stages"] and not stages:
+            raise Problem("validation", ON_A_STAGE, 422)
         if not H.is_bot(who.actor):
             _refuse_unless(c, who.actor, row["pipeline_id"])
             _refuse_unless(c, who.actor, pid)
