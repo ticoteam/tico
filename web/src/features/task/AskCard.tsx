@@ -112,12 +112,18 @@ export const PageAnswers = createContext(false);
     Inbox, which moves to its next card). */
 export const AnswerDone = createContext<((ok: boolean) => void) | null>(null);
 
+/** Told how an answer given in a card goes: started (`why` undefined), refused (`why`: the reason said) or taken
+    (null), where the card's holder must know the answer went from that card and not another showing the same ask
+    (Tico's chat). */
+export const AnswerFrom = createContext<((why?: string | null) => void) | null>(null);
+
 /** Around a card's answer: a refusal is said in the card, or in a toast once the card has gone (never silent). After
     the answer the open task's page decides whether to stay or close, not once the person has moved on (a card that
     went, unless it is a row of the page's own list: PageAnswers). */
 export function useAnswering() {
   const owned = useContext(PageAnswers);
   const done = useContext(AnswerDone);
+  const from = useContext(AnswerFrom);
   const [error, setError] = useState('');
   const here = useRef(true);
   useEffect(() => {
@@ -128,19 +134,26 @@ export function useAnswering() {
   }, []);
   const refused = (res: { error?: string; why?: string }) => {
     if (!here.current) toast(failedToast(res));
-    setError(reasonOf(res.error));
+    const why = reasonOf(res.error);
+    setError(why);
+    from?.(why);
     done?.(false);
   };
   const moveOn = () => {
+    from?.(null);
     done?.(true);
     if (owned || here.current) answered();
   };
   // taken, with more of the same waiting on the task: the card answered away from it is told, the task stays open
-  const taken = () => done?.(true);
+  const taken = () => {
+    from?.(null);
+    done?.(true);
+  };
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
   // has the person do there is read now (answered.ts)
   const start = (task: string, wait: string | null) => {
     setError('');
+    from?.();
     answering(task, wait);
   };
   return { error, here, refused, moveOn, taken, start };
