@@ -267,7 +267,7 @@ describe('one open task', () => {
     show(<TaskPage task="12" />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Fix the sign-in page' })).toBeTruthy();
     expect(screen.queryByRole('navigation', { name: 'Fix the sign-in page pages' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: /To leave Review/ })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Done when' })).toBeTruthy();
     // no page opens by itself: the one that waits is a row of Pages and files, opening in the preview sheet
     expect(screen.queryByTitle('QA report')).toBeNull();
     const pages = await gallery();

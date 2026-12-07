@@ -563,7 +563,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
                 <AddMenu onAdding={setAdding} />
                 <ArchiveMenu t={t} />
               </div>
-              <Details t={t} adding={adding} onAdding={setAdding} things={things} />
+              <Details t={t} adding={adding} onAdding={setAdding} things={things} stage={bare} />
             </div>
           )
         }

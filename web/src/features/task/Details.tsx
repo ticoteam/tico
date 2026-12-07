@@ -30,13 +30,15 @@ import { Face, Mark, NameOf, Go, isActor } from './parts';
 import { taskFilesQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
 import { Sessions } from './sessions';
+import { StageButton } from './StageSheet';
 import { titleTags } from './shell';
 import type { Tab } from './tabs';
 
 /* Details (more.js detailsBody, v3): what it is judged by, then its properties in one aligned grid with no head of its
-   own (two pairs a line where the pane is wide, one where it is narrow), then the work, then the record. A section with
-   nothing in it is not drawn; what is finished folds into one row on the same grid ("2 met ›"); the record is one quiet
-   line at the foot that opens into the same grid. Each fact edits in place and saves at once; Add (and a section's
+   own (one fact a row: Owner, Requester, Stage, Due, Sessions, Opened), then Done when (what it needs to leave its
+   stage, a checklist with its progress), then the work, then the record. A section with nothing in it is not drawn;
+   what is finished folds into one row on the same grid ("2 met ›"); the record is one quiet line at the foot (its
+   number, Facts ›) that opens into the same grid. Each fact edits in place and saves at once; Add (and a section's
    quiet +) opens a new line in its section. A page, a file or an email reads as one by its icon wherever it is named. */
 
 /** What a new line is being written for: the Add menu's choices. */
@@ -316,9 +318,33 @@ export interface DetailsProps {
   /** The task's pages, files and emails (useTabs): Pages and files counts them, and each opens in the preview sheet. */
   things?: Tab[];
   onAdding?: (what: Adding | null) => void;
+  /** Stage is a fact here (the task modal, whose head is the title alone); a page with the crumb in its head leaves it out. */
+  stage?: boolean;
 }
 
-export function Details({ t, adding = null, onAdding = () => undefined, things = [] }: DetailsProps) {
+/** Done when: what the task needs to leave its stage, as a checklist with its progress ("0 of 1") and a quiet +. */
+function DoneWhen({ t, met, total, onAsk, children }: { t: TaskData; met: number; total: number; onAsk: () => void; children: ReactNode }) {
+  return (
+    <section className="stage dt-done" aria-label="Done when" data-target={`task-leave:${t.id}`}>
+      <div className="dt-done-head">
+        <h2 className="dt-done-name">Done when</h2>
+        {total > 0 && (
+          <>
+            <span className="dt-bar" role="progressbar" aria-label="Done when" aria-valuemin={0} aria-valuemax={total} aria-valuenow={met}>
+              <span style={{ transform: `scaleX(${met / total})` }} />
+            </span>
+            <span className="dt-done-n">{`${met} of ${total}`}</span>
+          </>
+        )}
+        {total === 0 && <span className="grow" />}
+        {plus('Ask someone', onAsk)}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function Details({ t, adding = null, onAdding = () => undefined, things = [], stage = false }: DetailsProps) {
   const files = useQuery(taskFilesQuery(t.id));
   const criteria = t.acceptance_criteria ?? [];
   const leave = t.to_leave ?? [];
@@ -350,6 +376,8 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
   const details = tabAddress(t, DETAILS);
   const end = () => onAdding(null);
   const navigate = useNavigate();
+  // a phone's head keeps the crumb, which Tico's flights point at; on a computer they point at Stage here
+  const cards = useCards();
   // Links starts folded, with the record; a link being added opens it, and it stays open to show the new row.
   const [linksOpen, setLinksOpen] = useState(false);
   if (adding === 'link' && !linksOpen) setLinksOpen(true);
@@ -382,21 +410,22 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
         </Section>
       )}
 
-      {/* where it stands now: no head of its own, two pairs a line */}
+      {/* where it stands now: no head of its own, one fact a row */}
       <section className="stage dt-now" aria-label="Now">
         <div className="dt-props">
           <div className="dt-kv" data-target={`task-owner-line:${t.id}`}>
             <span className="dt-k">Owner</span>
             <span className="dt-v">
               <Person id={t.owner_id} />
-              {t.stage_since && t.stage && (
-                <small>
-                  <Ago at={t.stage_since} /> in {t.stage.name}
-                </small>
-              )}
               <OwnerMenu t={t} trigger={<IconButton icon="people" label="Give it to someone else" size="sm" quiet />} />
             </span>
           </div>
+          <Kv k="Requester">{t.requester_id === me ? <span className="dt-person">You</span> : <Person id={t.requester_id} />}</Kv>
+          {stage && (
+            <Kv k="Stage">
+              <StageButton t={t} target={!cards} />
+            </Kv>
+          )}
           <EditKv
             k="Due"
             target={`task-due:${t.id}`}
@@ -414,7 +443,6 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
               <small>{shots.line}</small>
             </Kv>
           )}
-          <Kv k="Requester">{t.requester_id === me ? <span className="dt-person">You</span> : <Person id={t.requester_id} />}</Kv>
           <Roles t={t} />
           {labels.length > 0 && (
             <Kv k="Labels" wide>
@@ -424,6 +452,9 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
             </Kv>
           )}
           <Sessions t={t} />
+          <Kv k="Opened">
+            <DateText at={t.created_at} />
+          </Kv>
           {/* Each batch the button sends (the server takes 50 keys at most), with every shot's full name it marks. */}
           {batches(shots?.shots ?? []).map((batch) => (
             <Kv key={batch[0]!.key} k="" wide>
@@ -435,18 +466,12 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
       </section>
 
       {(leave.length > 0 || adding === 'ask') && (
-        <Section
-          name={`To leave ${t.stage?.name ?? 'this stage'}`}
-          count={leave.length || undefined}
-          actions={plus('Ask someone', () => onAdding('ask'))}
-          open={adding === 'ask' || undefined}
-          target={`task-leave:${t.id}`}
-        >
+        <DoneWhen t={t} met={met.length} total={leave.length} onAsk={() => onAdding('ask')}>
           {left.map(requirement)}
           {adding === 'ask' && <AskLine t={t} onEnd={end} />}
           {met.length > 0 && <MoreRow open={metOpen} label={`${met.length} met`} onToggle={() => setMetOpen(!metOpen)} />}
           {metOpen && met.map(requirement)}
-        </Section>
+        </DoneWhen>
       )}
 
       <Tasks
@@ -552,7 +577,7 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
       )}
 
       <Meetings t={t} />
-      <Facts t={t} me={me} />
+      <Facts t={t} />
       {adding === 'page' && (
         <NewPage task={t.id} onClose={end} onSaved={(file) => void navigate({ to: details as never, search: { file } as never })} />
       )}
@@ -560,18 +585,14 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
   );
 }
 
-/** The record, at the foot: one quiet line (its number, when and by whom it was opened, Facts ›) that opens into the
-    properties' grid with every fact. */
-function Facts({ t, me }: { t: TaskData; me: string | undefined }) {
+/** The record, at the foot: one quiet line (its number, Facts ›) that opens into the properties' grid with every fact. */
+function Facts({ t }: { t: TaskData }) {
   const [open, setOpen] = useState(false);
   const request = t.request?.text || t.body || '';
   return (
     <section className={open ? 'stage dt-facts is-open' : 'stage dt-facts'} aria-label="Facts">
       <div className="dt-foot">
         <span>{t.label || (t.number != null ? `#${t.number}` : t.id)}</span>
-        <span>
-          Opened <DateText at={t.created_at} /> by {t.requester_id === me ? 'You' : <NameOf id={t.requester_id} />}
-        </span>
         <span className="grow" />
         <button type="button" className="dt-foot-open" aria-expanded={open} onClick={() => setOpen(!open)}>
           Facts
@@ -581,12 +602,6 @@ function Facts({ t, me }: { t: TaskData; me: string | undefined }) {
       {open && (
         <div className="dt-props">
           <Kv k="Number">{t.label || (t.number != null ? `#${t.number}` : t.id)}</Kv>
-          <Kv k="Opened">
-            <DateText at={t.created_at} />
-            <small>
-              by <NameOf id={t.requester_id} />
-            </small>
-          </Kv>
           <WaitFact t={t} />
           <EditKv
             k="Part of"

@@ -91,18 +91,26 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt .stage+.stage::before{content:"";position:absolute;top:0;right:var(--s-2);left:var(--s-2);height:1px;background:var(--line)}
 .dt .row{padding:0 var(--s-2)}
 
-/* the properties: two pairs a line, the keys and the values each on their own column; a wide one (Roles, Labels,
-   Sessions) has a line to itself; one pair a line where the pane is narrow. Each pair is a subgrid, so it keeps its
-   own box (a flight lands on it, a hover washes it). */
-.dt-props{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
-@container (width < 520px){.dt-props{grid-template-columns:max-content minmax(0,1fr)}}
-.dt-props>.dt-kv{grid-column:span 2;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
+/* the properties: one pair a line, the keys and the values each on their own column. Each pair is a subgrid, so it
+   keeps its own box (a flight lands on it, a hover washes it). */
+.dt-props{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
+.dt-props>.dt-kv{grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
 .dt-props>.dt-kv:hover{background:none}
-.dt-props>:is(.dt-kv.is-wide,.dt-kv.is-edit){grid-column:1/-1}
 .dt-props>.dt-kv>.dt-k{grid-column:1}
 .dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
 .dt-props .dt-val small{font-size:inherit}
+/* Stage: the stage sheet's button, its words on the values' edge */
+.dt-v>.th-stage{min-height:24px;margin-left:calc(var(--s-1) * -1)}
+
+/* Done when: what it needs to leave its stage, a checklist under its progress ("0 of 1") */
+.dt-done-head{display:flex;align-items:center;gap:var(--s-2h);height:32px;padding:0 var(--s-1) 0 var(--s-2)}
+.dt-done-name{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.dt-bar{flex:1;height:3px;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
+.dt-bar>span{display:block;height:100%;background:var(--ink-2);transform-origin:left;transition:transform var(--dur-fast) var(--ease)}
+.dt-done-n{font-size:var(--t-sm);color:var(--faint);font-variant-numeric:tabular-nums}
+.dt-done .dt-mark .hollow{width:15px;height:15px;margin:0;box-shadow:inset 0 0 0 1.5px var(--muted)}
+.dt-done .dt-mark>.ico{width:15px;height:15px;padding:var(--s-0);border-radius:50%;background:var(--ink-2);color:var(--sheet);stroke-width:3}
 
 /* Sessions, a property: the agents as pills that wrap, the open one washed, a new one's name strong */
 .dt-sessions>.dt-v{gap:var(--s-1)}

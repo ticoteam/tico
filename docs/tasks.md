@@ -24,6 +24,12 @@ its owner, all changed only by the engine. Every change raises the task's `versi
 it was last shown, and a move made against an old one is refused: "changed since you looked".
 
 Details shows the stage's **Owner** and adds a **Developer** row when the task's assignee is someone else.
+
+An open task's head is its title, with ⋯ and ✕; on a phone the crumb "General › To do ⌄" sits over the title, which
+wraps to two lines, and Comments | Details are tabs under it. Details lists one fact a row: Owner, Requester, Stage (its
+⌄ opens the stage sheet, which moves the task), Due, Sessions and Opened. **Done when** is what the task needs to leave
+its stage: a checklist with a thin progress bar and its count ("0 of 1"), each row a circle (checked once met) and the
+face of who must do it; its + asks someone. The foot is the task's number and **Facts ›**.
 A stage move keeps the task's rank. The owner changes at each stage; the assignee (who the task is for) does not, so
 "my tasks" is `GET /api/v2/tasks?assignee=me` (`tico task list --assignee me`, `tico_task_list` with `assignee`), not
 `owner=me`. An assignee that names nobody, or an empty one, answers 422.
