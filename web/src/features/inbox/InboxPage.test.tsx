@@ -30,7 +30,11 @@ vi.mock('./InboxCard', () => ({
   ),
 }));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
-vi.mock('./RulesSheet', () => ({ RulesSheet: () => null }));
+// what the page hands the rules sheet (RulesSheet.test.tsx tests the sheet itself)
+const sheetGot = vi.hoisted(() => ({ props: null as null | { rules: string; previous: string | null; canRevert: boolean; readSeq: number } }));
+vi.mock('./RulesSheet', () => ({
+  RulesSheet: (props: { rules: string; previous: string | null; canRevert: boolean; readSeq: number }) => ((sheetGot.props = props), null),
+}));
 // every thread, as All threads draws them (features/threads tests the list itself)
 vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => <p>every thread</p> }));
 vi.mock('@/features/threads/routing', async (real) => ({
@@ -134,6 +138,22 @@ describe('the Inbox page', () => {
     paged = () => page([item(4, 0.9), item(1, 0.5)]);
     await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
     await waitFor(() => expect(screen.getByTestId('card').textContent).not.toBe('Thread 3'));
+  });
+
+  it('hands the rules sheet the rules of the page whose read started last, with that read’s number', async () => {
+    // The first page was read before a save; the next page, read after it, carries the rules saved since.
+    paged = (cursor) =>
+      cursor === 'c1'
+        ? page([item(3, 0.3)], { rules: 'Hide receipts.', previous_rules: 'Hide newsletters.', can_revert: true })
+        : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c1' });
+    const client = draw();
+    await screen.findByTestId('card');
+    await waitFor(() => expect(client.getQueryData<{ pages: Inbox[] }>(['inbox', 'list', 'all', 'main'])?.pages).toHaveLength(2));
+    await waitFor(() => expect(sheetGot.props?.rules).toBe('Hide receipts.'));
+    expect(sheetGot.props).toMatchObject({ previous: 'Hide newsletters.', canRevert: true });
+    const seqs = client.getQueryData<{ pages: (Inbox & { read_seq?: number })[] }>(['inbox', 'list', 'all', 'main'])!.pages.map((p) => p.read_seq);
+    expect(seqs[1]).toBeGreaterThan(seqs[0]!);
+    expect(sheetGot.props!.readSeq).toBe(seqs[1]);
   });
 
   it('a next page that failed is not read again by itself: it says so quietly, and Retry reads it', async () => {
