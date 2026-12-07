@@ -365,20 +365,29 @@ def set_tool_listing_mode(c, mode, actor):
     return mode
 
 
+def packs_for_caller(kind, profile=""):
+    """Short-mode tool packs for a caller kind and profile, or None for callers that keep their full listing."""
+    if kind in (None, "assistant", "counsel"):
+        return None
+    if kind in ("owner", "admin", "member"):
+        return ["core", "people"]
+    if kind == "botops":
+        return ["core", "ops"]
+    if kind == "bot":
+        if profile == hubtools.FEATURE:
+            return ["core", "code", "feature"]
+        if profile == hubtools.DEVELOPER:
+            return ["core", "code"]
+    return ["core"]
+
+
 def tool_packs(c, auth, who, *, profile=None):
     """Tool packs for this caller when the company uses short tool listing, or None for the full listing."""
     kind = caller_kind(auth, who)
     if kind in (None, "assistant", "counsel") or tool_listing_mode(c) != "short":
         return None
-    if kind == "botops":
-        return ["core", "ops"]
-    if kind == "bot":
-        resolved = tool_profile(c, auth, who) if profile is None else profile
-        if resolved == hubtools.FEATURE:
-            return ["core", "code", "feature"]
-        if resolved == hubtools.DEVELOPER:
-            return ["core", "code"]
-    return ["core"]
+    resolved = (tool_profile(c, auth, who) if profile is None else profile) if kind == "bot" else ""
+    return packs_for_caller(kind, resolved)
 
 
 def _listing_scope(app, who, kind):

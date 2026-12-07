@@ -490,6 +490,7 @@ INBOX_STATES = ("snoozed", "done")
         "cursor": _s("The `next_cursor` of the page before"),
         "refresh": {"type": "boolean", "description": "Read their mail from Gmail again"},
     },
+    pack="people",
 )
 def inbox_show(api, args):
     query = {k: args[k] for k in ("lane", "section", "limit", "cursor") if args.get(k) not in (None, "")}
@@ -514,6 +515,7 @@ def inbox_show(api, args):
     },
     required=("item_ref",),
     writes=True,
+    pack="people",
 )
 def inbox_mark(api, args):
     if args.get("state") and args.get("clear_state"):

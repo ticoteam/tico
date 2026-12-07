@@ -473,6 +473,7 @@ def thread_create(api, args):
     },
     required=("thread", "text"),
     writes=True,
+    pack="people",
 )
 def thread_post(api, args):
     more = {"attachments": args["attachments"]} if args.get("attachments") else {}

@@ -1,6 +1,7 @@
 """Tool packs and per-company short MCP tool listing (`clients/commands/_registry.py`, `_access.py`, `_mcp.py`, `backend/mcp.py`)."""
 
 import json
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -15,6 +16,7 @@ from backend.tests.helpers.counsel import counsel_on, counsel_run
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401
 from clients import hubtools
+from clients.commands._registry import INSTRUCTIONS
 from clients.tico import APIError
 
 
@@ -121,7 +123,7 @@ def _local_tools(api, token):
 
 def test_pack_definitions_and_caps():
     counts = Counter(t["pack"] for t in hubtools.TOOLS)
-    assert set(counts) <= hubtools.PACKS
+    assert set(counts) == hubtools.PACKS
     assert counts["core"] <= 40
     for pack, count in counts.items():
         if pack not in ("core", "unlisted"):
@@ -136,14 +138,14 @@ def test_pack_definitions_and_caps():
         "tico_task_worktree_attach",
         "tico_task_queue",
         "tico_task_release",
-        "tico_bot_app_view",
+        "tico_tag_update",
     } <= code_tools
     for dropped in (
+        "tico_bot_app_view",
         "tico_tool_guide_write",
         "tico_tool_mine_add",
         "tico_tool_mine_remove",
         "tico_pin_update",
-        "tico_tag_update",
     ):
         assert hubtools.BY_NAME[dropped]["pack"] == "unlisted", dropped
     # Local-only tools follow their pack like any other tool.
@@ -157,6 +159,45 @@ def test_pack_definitions_and_caps():
     assert hubtools.BY_NAME["tico_doc_fetch"]["pack"] == "unlisted"
     with pytest.raises(ValueError, match="Unknown tool pack"):
         hubtools.tool("tico_test_bad_pack", "desc", {}, pack="nonsense")
+
+
+def test_every_packed_tool_is_listed_to_at_least_one_caller_in_short_mode():
+    """No non-unlisted pack holds a dead tool that none of the pack's short-mode callers can see."""
+    callers = (
+        ("owner", ""),
+        ("admin", ""),
+        ("member", ""),
+        ("agent", ""),
+        ("bot", ""),
+        ("bot", hubtools.DEVELOPER),
+        ("bot", hubtools.FEATURE),
+        ("botops", ""),
+    )
+    listed_by_caller = [
+        (set(packs), {t["name"] for t in hubtools.listing(True, kind, profile, packs=packs)})
+        for kind, profile in callers
+        if (packs := MCP.packs_for_caller(kind, profile)) is not None
+    ]
+    unseen = [
+        (t["name"], t["pack"])
+        for t in hubtools.TOOLS
+        if t["pack"] != "unlisted"
+        and not any(t["pack"] in packs and t["name"] in names for packs, names in listed_by_caller)
+    ]
+    assert not unseen, f"Packed tools invisible to every caller receiving their pack: {unseen}"
+
+
+def test_every_tool_named_in_mcp_instructions_is_listed_to_people_in_short_mode():
+    """Every `tico_*` tool named in MCP initialize instructions is listed to each person kind it is offered to."""
+    named = sorted(set(re.findall(r"\btico_[a-z0-9_]+\b", INSTRUCTIONS)))
+    assert named and all(n in hubtools.BY_NAME for n in named)
+    for kind in ("owner", "admin", "member"):
+        packs = MCP.packs_for_caller(kind)
+        assert packs == ["core", "people"]
+        for local in (False, True):
+            listed = {t["name"] for t in hubtools.listing(local, kind, packs=packs)}
+            missing = [n for n in named if kind in hubtools.offered_to(hubtools.BY_NAME[n]) and n not in listed]
+            assert not missing, (kind, local, missing)
 
 
 def test_tool_listing_storage_defaults_and_error_propagation(company):
@@ -278,9 +319,9 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
         api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=headers("ana-test")).status_code == 200
     )
     expected_packs = {
-        "owner": ["core"],
-        "admin": ["core"],
-        "member": ["core"],
+        "owner": ["core", "people"],
+        "admin": ["core", "people"],
+        "member": ["core", "people"],
         "bot": ["core"],
         "code_bot": ["core", "code"],
         "feature_bot": ["core", "code", "feature"],
@@ -377,7 +418,8 @@ def test_local_protocol_reads_packs_once_per_session_and_recovers_from_me_failur
     fresh_bridge = _LocalBridgeApi(api, "ana-test")
     fresh = hubtools.Protocol(fresh_bridge, api_error=APIError, local=True)
     short = fresh.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    assert len(short) <= 40 and fresh_bridge.me_reads == 1
+    assert {t["name"] for t in short} == {t["name"] for t in hubtools.listing(True, "owner", packs=("core", "people"))}
+    assert fresh_bridge.me_reads == 1
 
     # One transient /me failure followed by success gives the scoped list in the same tools/list call,
     # and after that success the listing stays pinned for the rest of the session.

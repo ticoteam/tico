@@ -520,7 +520,6 @@ def bot_browser_exit(api, args):
     },
     ("bot",),
     writes=True,
-    pack="code",
 )
 def bot_app_view(api, args):
     who = _as_person(api)
@@ -926,6 +925,7 @@ def status_set(api, args):
         "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "How far back (default 7)"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "At most this many bots (default 10)"},
     },
+    pack="people",
 )
 def recent(api, args):
     return api.get("me/recent", days=args.get("days") or 7, limit=args.get("limit") or 10)

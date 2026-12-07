@@ -211,6 +211,7 @@ def tag_create(api, args):
     },
     required=("id", "version"),
     writes=True,
+    pack="code",
 )
 def tag_update(api, args):
     fields = ("version", "label", "metadata", "markdown", "owner", "bot_writers")
