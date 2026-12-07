@@ -107,18 +107,25 @@ def _python_sql_and_sse_renderings_agree_for_every_teammate(world):
             for r in c.execute("SELECT id FROM conversations WHERE COALESCE(room_key,'') NOT LIKE 'live-meeting:%'")
         ]
         assert set(made.values()) <= set(ids)
-        # Each kind of thread: its audience (a legacy row has none, so its scope), sub-thread or not, and its task's
-        # privacy when it has one.
+        # Each kind of thread as readable_ids branches on it: its root's audience and its own (a legacy row has none,
+        # so its scope), whether it is in a Home, a sub-thread or not, and its task's privacy when it has one.
         kinds = {
-            i: (audience or "legacy " + str(scope), bool(sub), private)
-            for i, audience, scope, sub, private in c.execute(
-                "SELECT id, audience, scope, parent_message_id IS NOT NULL, "
-                "(SELECT private FROM tasks WHERE tasks.id=task_id) FROM conversations"
+            i: (
+                root or "legacy " + str(root_scope),
+                own or "legacy " + str(scope),
+                "home" in (root, own),
+                bool(sub),
+                private,
+            )
+            for i, root, root_scope, own, scope, sub, private in c.execute(
+                "SELECT x.id, r.audience, r.scope, x.audience, x.scope, x.parent_message_id IS NOT NULL, "
+                "(SELECT private FROM tasks WHERE tasks.id=x.task_id) "
+                "FROM conversations x JOIN conversations r ON r.id=COALESCE(x.root_id,x.id)"
             )
         }
         audiences = {"company", "members", "personal", "team", "home", "participants", "task"}
-        assert audiences <= {kinds[i][0] for i in ids}, "every audience is in the demo"
-        assert any(kinds[i][1] for i in ids) and any(kinds[i][2] for i in ids), "a sub-thread and a private task's too"
+        assert audiences <= {kinds[i][1] for i in ids}, "every audience is in the demo"
+        assert any(kinds[i][3] for i in ids) and any(kinds[i][4] for i in ids), "a sub-thread and a private task's too"
         from backend.auth import Identity
 
         # Bots as external agents (identities) and as internal bots in a turn granted nothing.

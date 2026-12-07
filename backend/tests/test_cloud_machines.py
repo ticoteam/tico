@@ -1557,7 +1557,8 @@ def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_runn
 def test_a_runners_machine_is_found_by_its_index_not_a_scan(tmp_path, api_database):
     """Each claim and check-in looks up the runner's cloud machine (claim_status, held, checked_in): a scan of every bot's
     row per call was millions a day on a large company."""
-    restore_new(api_database, tmp_path / "hub.sqlite")  # the worker's migrated schema, not a migration of its own
+    if api_database is not None:  # the worker's migrated schema, not a migration of its own
+        restore_new(api_database, tmp_path / "hub.sqlite")
     c = H.connect(tmp_path / "hub.sqlite")
     try:
         for sql in (
@@ -1574,7 +1575,8 @@ def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path, a
     """Each claim asks whether a deletion waits on the runner's machine: the LEFT JOIN with an OR scanned every deletion
     and built a temporary index on cloud_machines(machine_id) per claim (TIDY, Dec 1). Both ways a deletion names the
     runner still hold the claim."""
-    restore_new(api_database, tmp_path / "hub.sqlite")  # the worker's migrated schema, not a migration of its own
+    if api_database is not None:  # the worker's migrated schema, not a migration of its own
+        restore_new(api_database, tmp_path / "hub.sqlite")
     c = H.connect(tmp_path / "hub.sqlite")
     try:
         plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.CLAIM_DELETION_SQL, ("runner-1", "runner-1"))]

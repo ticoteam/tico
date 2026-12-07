@@ -11,7 +11,8 @@ the test to put `approve` (writes auth.json) or `deny` (fails) in $CODEX_HOME.
 Scripted prompts: HANG streams one delta and then waits, once per $FAKE_LOG, until its parent goes away; LIMIT
 fails the turn with a usage limit (after some token usage when $FAKE_LIMIT_SPENDS names codex); SLOW streams one delta and answers after $FAKE_SLOW seconds (2), or at once
 after a steer, whose text the answer then carries. With $FAKE_SLOW_UNTIL (a file) set, SLOW answers once that file is
-there instead (a minute at most), so a test decides when its turns end. Credential markers (CALL, FILE, MCPCALL, LOGIN, ECHO;
+there instead (90 seconds at most, past the minute a test waits for its turns to start), so a test decides
+when its turns end. Credential markers (CALL, FILE, MCPCALL, LOGIN, ECHO;
 credential_use.py) use what the turn was given, its remote MCP servers read from the thread's `config.mcp_servers` as
 Codex reads them, and add a line each to the reply."""
 
@@ -300,7 +301,7 @@ def main():
                         "params": {"threadId": thread, "turnId": turn, "delta": "Working on it"},
                     }
                 )
-                wait = 60 if gate else float(os.environ.get("FAKE_SLOW") or 2)
+                wait = 90 if gate else float(os.environ.get("FAKE_SLOW") or 2)
                 slow = (thread, turn, turns, time.monotonic() + wait)
                 continue
             if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
