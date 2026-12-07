@@ -119,6 +119,16 @@ observed problem and expected outcome. Its owner implements, tests and merges it
 gives its requester the ordinary completion notice. Use the parent link when its result is needed
 to continue the current task.
 
+### Councils (multi-bot sign-off)
+
+When you want an independent review, a parallel blind panel, or bounded multi-round alignment from
+advisor bots (different model families or specialists), read the matching skill in `$HUB_DIR/skills/`
+before filing subtasks:
+
+- `skills/consult/SKILL.md` — one-shot review or sign-off from a single advisor bot.
+- `skills/panel/SKILL.md` — parallel blind review across multiple advisor bots.
+- `skills/align/SKILL.md` — bounded multi-round alignment (max 3 rounds) until gating seats approve.
+
 ## Work that can wait for the other bot
 
 A task wakes its owner as soon as it is theirs. When the other bot does not need to start now,
@@ -161,8 +171,9 @@ Tico refuses a task, an ask or a message beyond it.
 
 A build task that reaches the wrong bot can take seven messages between two bots and eight runs to
 hand over; two of the messages were the work and the rest were manners and a disagreement the bot
-that raised it withdrew. The cap that eventually stops this is twenty messages an hour in one
-conversation, which is twenty runs — far past the point anyone would want it stopped.
+that raised it withdrew. The cap that eventually stops this is two hundred messages an hour in one
+conversation — high enough not to block active collaboration, while still stopping an overnight
+runaway loop.
 
 ## Asking the owner for anything
 
