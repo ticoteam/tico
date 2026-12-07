@@ -154,6 +154,20 @@
     "expires": "2027-02-28"
   },
   {
+    "id": "GHSA-343g-5v7x-x325",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-5qxq-cgm8-6j7r",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
     "id": "GHSA-c6wh-w8c3-cv3g",
     "package": "glob",
     "sources": ["desktop/package-lock.json"],
