@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from backend import api_routing, area_hooks, custody_hooks, hubdb, module_lifespans, module_state, org_hooks, rules
-from backend import task_asks
+from backend import route_policy, task_asks
 from backend import templating, webhook_hooks
 
 from . import bills_address, bookkeeper
@@ -402,6 +402,14 @@ def register() -> None:
     org_hooks.subscribe(org_changed)
     module_lifespans.register("finance", _finance_lifespan)
     module_state.register("finance", TURN_OFF)
+    route_policy.register_body_reader("finance_actions", _finance_action_body)
+
+
+def _finance_action_body(fields: dict[str, Any]) -> Any:
+    """`POST finance/actions`'s body as its route reads it, for the Assistant's verdict on it (route_policy)."""
+    from .finance_routes import FinanceActionRequest
+
+    return FinanceActionRequest.model_validate(fields)
 
 
 # Finance where a company runs it Off: its hooks answer as Off, keeping what the books keep from an erase.

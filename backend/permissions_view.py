@@ -118,6 +118,11 @@ def _is_owner_or_admin(auth: Auth, who: Identity) -> bool:
     )
 
 
+def _credential_admin(c: Any, who: Identity, admins: Any) -> bool:
+    """A credential administrator acting in person: never Tico support, a delegated turn, an agent or a view."""
+    return not _is_support(who) and not _is_delegated(who) and bool(Creds.administrator(c, who, admins))
+
+
 def _subject_identity(c: Any, auth: Auth, actor: str, *, caller: Identity | None = None) -> Identity:
     if caller is not None and actor == caller.actor:
         return caller
@@ -384,13 +389,9 @@ def _bot_action_source(
 
 
 def _caller_can_see_credential(c: Any, who: Identity, cid: str, admins: Any) -> bool:
-    if _is_support(who):
+    if _is_support(who) or Creds.key_hidden(c, who, cid, admins):
         return False
-    if Creds.key_hidden(c, who, cid, admins):
-        return False
-    if not _is_delegated(who) and Creds.administrator(c, who, admins):
-        return True
-    if Creds.creator(c, who, cid):
+    if _credential_admin(c, who, admins) or Creds.creator(c, who, cid):
         return True
     if Creds.effective_grant(c, cid, who.actor) is not None:
         return True
@@ -573,7 +574,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             continue
         grant = Creds.effective_grant(c, cid, actor)
         if grant is not None:
-            level = str(grant["access_level"] or crow["access_level"] or "read_write")
+            level = Creds.grant_level(crow, grant)
             source = "Direct grant"
         elif cid not in explicit_cids:
             level = "read"
@@ -921,10 +922,7 @@ def _load_resource_for_caller(
         if not crow_raw or not _caller_can_see_credential(c, who, ident, admins):
             raise _not_found()
         crow = dict(crow_raw)
-        caller_full = bool(
-            (not _is_support(who) and not _is_delegated(who) and Creds.administrator(c, who, admins))
-            or Creds.creator(c, who, ident)
-        )
+        caller_full = _credential_admin(c, who, admins) or bool(Creds.creator(c, who, ident))
         caller_granted_subjects = (
             set()
             if caller_full
@@ -1073,6 +1071,28 @@ def _load_resource_for_caller(
     raise _not_found()
 
 
+NOT_GRANTED = "Not granted"
+
+
+def _verdict(
+    see: Any, read: Any, write: Any, manage: Any, source: str = NOT_GRANTED, *, chain_only: bool = False
+) -> dict[str, Any]:
+    """One `_evaluate_actor_on_resource` answer."""
+    return {
+        "see": bool(see),
+        "read": bool(read),
+        "write": bool(write),
+        "manage": bool(manage),
+        "source": source,
+        "chain_browser_only": chain_only,
+    }
+
+
+def _allows(action: str, see: Any, read: Any, write: Any, manage: Any) -> bool:
+    """Whether the levels allow `action` (see, read, write or manage)."""
+    return bool({"see": see, "read": read, "write": write, "manage": manage}[action])
+
+
 def _evaluate_actor_on_resource(
     c: Any,
     auth: Auth,
@@ -1094,22 +1114,17 @@ def _evaluate_actor_on_resource(
     if admins is None:
         admins = credential_admins(c, settings)
 
+    def above(owner: str) -> bool:
+        return org_chain.is_above(c, actor, owner, roster=roster, entries=entries, archived=archived, bare_people=True)
+
     if kind == "bot":
         brow = res["row"]
-        doc = res["doc"]
         lv = precomputed_levels or TA.levels_for(c, subj, H.bot_actor(brow["id"]), auth=auth)
         target_action = action or ("read" if lv["read"] else ("write" if lv["write"] else "see"))
         src, chain_only = _bot_action_source(
-            c, auth, subj, brow, doc, lv, target_action, roster=roster, entries=entries, archived=archived
+            c, auth, subj, brow, res["doc"], lv, target_action, roster=roster, entries=entries, archived=archived
         )
-        return {
-            "see": bool(lv["see"]),
-            "read": bool(lv["read"]),
-            "write": bool(lv["write"]),
-            "manage": bool(lv["manage"]),
-            "source": src,
-            "chain_browser_only": chain_only,
-        }
+        return _verdict(lv["see"], lv["read"], lv["write"], lv["manage"], src, chain_only=chain_only)
 
     if kind == "task":
         trow = res["row"]
@@ -1134,43 +1149,29 @@ def _evaluate_actor_on_resource(
             owner_actor = str(trow.get("owner_id") or "")
             if owner_actor.startswith("bot:") and owner_actor != actor:
                 can_write = bool(auth.bot_access(c, subj, H.actor_id(owner_actor))["write"])
+        levels = (can_read, can_read, can_write, can_manage)
         check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
-        chain_only = False
-        if not allowed_here:
-            source = "Not granted"
-        elif check_action == "manage":
+        if not _allows(check_action, *levels):
+            return _verdict(*levels)
+        if check_action == "manage":
             if party:
-                source = "Task participant"
-            elif _is_owner_or_admin(auth, subj):
-                source = "Owner/Admin"
-            elif task_rights.pipeline_head(c, actor, trow):
-                source = "Pipeline manager"
-            elif task_rights.mover(c, actor, trow):
-                source = "Task mover"
-            else:
-                source = CHAIN_BROWSER_ONLY
-                chain_only = True
-        elif party:
-            source = "Task participant"
-        elif res["private"]:
-            if actor in set(H.reader_actors(c, trow)):
-                source = "Explicit reader"
-            elif _is_owner_or_admin(auth, subj):
-                source = "Owner/Admin"
-            else:
-                source = CHAIN_BROWSER_ONLY
-                chain_only = True
-        else:
-            source = "Company task"
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": can_write,
-            "manage": can_manage,
-            "source": source,
-            "chain_browser_only": chain_only,
-        }
+                return _verdict(*levels, "Task participant")
+            if _is_owner_or_admin(auth, subj):
+                return _verdict(*levels, "Owner/Admin")
+            if task_rights.pipeline_head(c, actor, trow):
+                return _verdict(*levels, "Pipeline manager")
+            if task_rights.mover(c, actor, trow):
+                return _verdict(*levels, "Task mover")
+            return _verdict(*levels, CHAIN_BROWSER_ONLY, chain_only=True)
+        if party:
+            return _verdict(*levels, "Task participant")
+        if not res["private"]:
+            return _verdict(*levels, "Company task")
+        if actor in set(H.reader_actors(c, trow)):
+            return _verdict(*levels, "Explicit reader")
+        if _is_owner_or_admin(auth, subj):
+            return _verdict(*levels, "Owner/Admin")
+        return _verdict(*levels, CHAIN_BROWSER_ONLY, chain_only=True)
 
     if kind == "thread":
         trow = res["row"]
@@ -1178,209 +1179,114 @@ def _evaluate_actor_on_resource(
         can_read = bool(threads.readable(c, v, trow))
         can_write = bool(can_read and threads.can_post(c, v, trow))
         can_manage = bool(can_read and threads.can_manage(c, v, trow))
-        check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
-        chain_only = False
-        if not allowed_here:
-            source = "Not granted"
-        else:
-            participants = set(H._json(trow.get("participants"), []) or [])
-            is_member = actor in participants or bool(threads._is_member(c, v, trow["id"]))
-            aud = str(trow.get("audience") or "")
-            if is_member:
-                source = "Thread member"
-            elif aud == "company":
-                source = "Company thread"
-            elif aud == "team":
-                source = "Group thread"
-            elif trow.get("task_id"):
-                source = "Task participant"
-            else:
-                owner = threads.personal_owner(trow) or threads.home_owner(trow) or ""
-                if _is_owner_or_admin(auth, subj):
-                    source = "Owner/Admin"
-                elif (
-                    owner
-                    and owner != actor
-                    and org_chain.is_above(
-                        c, actor, owner, roster=roster, entries=entries, archived=archived, bare_people=True
-                    )
-                ):
-                    source = CHAIN_BROWSER_ONLY
-                    chain_only = True
-                else:
-                    source = "Thread access"
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": can_write,
-            "manage": can_manage,
-            "source": source,
-            "chain_browser_only": chain_only,
-        }
+        levels = (can_read, can_read, can_write, can_manage)
+        if not _allows(action or "read", *levels):
+            return _verdict(*levels)
+        participants = set(H._json(trow.get("participants"), []) or [])
+        aud = str(trow.get("audience") or "")
+        if actor in participants or threads._is_member(c, v, trow["id"]):
+            return _verdict(*levels, "Thread member")
+        if aud == "company":
+            return _verdict(*levels, "Company thread")
+        if aud == "team":
+            return _verdict(*levels, "Group thread")
+        if trow.get("task_id"):
+            return _verdict(*levels, "Task participant")
+        if _is_owner_or_admin(auth, subj):
+            return _verdict(*levels, "Owner/Admin")
+        owner = threads.personal_owner(trow) or threads.home_owner(trow) or ""
+        if owner and owner != actor and above(owner):
+            return _verdict(*levels, CHAIN_BROWSER_ONLY, chain_only=True)
+        return _verdict(*levels, "Thread access")
 
     if kind == "page":
         prow = res["row"]
         can_read = bool(files.file_visible(c, auth, subj, prow, {}))
         can_manage = bool(can_read and pages.may_manage(c, auth, subj, prow))
         can_write = bool(can_read and page_links.may_write(c, auth, subj, prow))
+        levels = (can_read, can_read, can_write, can_manage)
         check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
-        chain_only = False
-        if not allowed_here:
-            source = "Not granted"
-        elif check_action == "manage":
-            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Page maintainer"
-        elif check_action == "write":
-            source = "Page maintainer" if can_manage else "Page writer"
-        elif res["restricted"]:
-            if can_manage:
-                if (
-                    not _is_owner_or_admin(auth, subj)
-                    and actor != H.bot_actor(prow["bot_id"])
-                    and org_chain.is_above(
-                        c,
-                        actor,
-                        H.bot_actor(prow["bot_id"]),
-                        roster=roster,
-                        entries=entries,
-                        archived=archived,
-                        bare_people=True,
-                    )
-                ):
-                    source = CHAIN_BROWSER_ONLY
-                    chain_only = True
-                else:
-                    source = "Page maintainer"
-            else:
-                source = "Listed page audience"
-        else:
-            source = "Everyone"
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": can_write,
-            "manage": can_manage,
-            "source": source,
-            "chain_browser_only": chain_only,
-        }
+        if not _allows(check_action, *levels):
+            return _verdict(*levels)
+        if check_action == "manage":
+            return _verdict(*levels, "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Page maintainer")
+        if check_action == "write":
+            return _verdict(*levels, "Page maintainer" if can_manage else "Page writer")
+        if not res["restricted"]:
+            return _verdict(*levels, "Everyone")
+        if not can_manage:
+            return _verdict(*levels, "Listed page audience")
+        maintainer = H.bot_actor(prow["bot_id"])
+        if not _is_owner_or_admin(auth, subj) and actor != maintainer and above(maintainer):
+            return _verdict(*levels, CHAIN_BROWSER_ONLY, chain_only=True)
+        return _verdict(*levels, "Page maintainer")
 
     if kind == "credential":
         crow = res["row"]
         cid = crow["id"]
         if Creds.key_hidden(c, subj, cid, admins):
-            return {
-                "see": False,
-                "read": False,
-                "write": False,
-                "manage": False,
-                "source": "Tool hidden",
-                "chain_browser_only": False,
-            }
+            return _verdict(False, False, False, False, "Tool hidden")
         grant = Creds.effective_grant(c, cid, actor)
         group_grant = None
         if grant is None and crow.get("kind") == "login":
             for gid in _actor_groups(c, actor, roster, entries):
-                g_hit = Creds.effective_grant(c, cid, f"group:{gid}")
-                if g_hit is not None:
-                    group_grant = g_hit
+                group_grant = Creds.effective_grant(c, cid, f"group:{gid}")
+                if group_grant is not None:
                     break
         is_holder = bool(crow.get("holder") and crow["holder"] == actor)
         default_read_hit = actor.startswith("bot:") and grant is None and cid in Creds.granted(c, actor)
-        is_admin = bool(not _is_support(subj) and not _is_delegated(subj) and Creds.administrator(c, subj, admins))
         is_creator = bool(Creds.creator(c, subj, cid))
-        can_manage = is_admin or is_creator or is_holder
-        can_read = bool(grant is not None or group_grant is not None or default_read_hit or can_manage)
-        can_write = bool(
-            (grant is not None and str(grant["access_level"] or "read_write") == "read_write")
+        can_manage = _credential_admin(c, subj, admins) or is_creator or is_holder
+        can_read = grant is not None or group_grant is not None or default_read_hit or can_manage
+        can_write = (
+            (grant is not None and Creds.grant_level(crow, grant) == "read_write")
             or group_grant is not None
             or can_manage
         )
+        levels = (can_read, can_read, can_write, can_manage)
         check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
-        if not allowed_here:
-            source = "Not granted"
-        elif is_holder:
-            source = "Account holder"
-        elif check_action == "manage":
-            source = "Credential creator" if is_creator else "Credential admin"
-        elif grant is not None:
-            source = "Direct grant"
-        elif group_grant is not None:
-            source = "Group grant"
-        elif default_read_hit:
-            source = "Everyone can read"
-        elif is_creator:
-            source = "Credential creator"
-        else:
-            source = "Credential admin"
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": can_write,
-            "manage": can_manage,
-            "source": source,
-            "chain_browser_only": False,
-        }
+        if not _allows(check_action, *levels):
+            return _verdict(*levels)
+        if is_holder:
+            return _verdict(*levels, "Account holder")
+        if check_action == "manage":
+            return _verdict(*levels, "Credential creator" if is_creator else "Credential admin")
+        if grant is not None:
+            return _verdict(*levels, "Direct grant")
+        if group_grant is not None:
+            return _verdict(*levels, "Group grant")
+        if default_read_hit:
+            return _verdict(*levels, "Everyone can read")
+        return _verdict(*levels, "Credential creator" if is_creator else "Credential admin")
 
     if kind == "repo":
         rrow = res["row"]
         full_name = rrow["full_name"]
         if actor.startswith("bot:"):
-            slug = H.actor_id(actor)
             info: dict[str, Any]
             try:
-                info = Repos.access(c, slug, res["org"], reads=repos_reads)
+                info = Repos.access(c, H.actor_id(actor), res["org"], reads=repos_reads)
             except Problem:
                 info = {"effective": [], "mode": "own"}
             effective: list[dict[str, Any]] = info.get("effective") or []
             hit = next((e for e in effective if str(e.get("full_name") or "").lower() == full_name.lower()), None)
             if not hit:
-                return {
-                    "see": False,
-                    "read": False,
-                    "write": False,
-                    "manage": False,
-                    "source": "Not granted",
-                    "chain_browser_only": False,
-                }
-            lvl = str(hit.get("access") or "read")
-            can_write = lvl == "write"
-            check_action = action or "read"
-            allowed_here = {"see": True, "read": True, "write": can_write, "manage": False}[check_action]
-            return {
-                "see": True,
-                "read": True,
-                "write": can_write,
-                "manage": False,
-                "source": f"Repo mode ({info.get('mode', 'own')})" if allowed_here else "Not granted",
-                "chain_browser_only": False,
-            }
+                return _verdict(False, False, False, False)
+            levels = (True, True, str(hit.get("access") or "read") == "write", False)
+            if not _allows(action or "read", *levels):
+                return _verdict(*levels)
+            return _verdict(*levels, f"Repo mode ({info.get('mode', 'own')})")
         is_admin = _is_owner_or_admin(auth, subj)
-        enabled = bool(rrow.get("enabled"))
-        can_read = is_admin or enabled
-        check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": is_admin, "manage": is_admin}[check_action]
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": is_admin,
-            "manage": is_admin,
-            "source": ("Owner/Admin" if is_admin else "Team repository") if allowed_here else "Not granted",
-            "chain_browser_only": False,
-        }
+        can_read = is_admin or bool(rrow.get("enabled"))
+        levels = (can_read, can_read, is_admin, is_admin)
+        if not _allows(action or "read", *levels):
+            return _verdict(*levels)
+        return _verdict(*levels, "Owner/Admin" if is_admin else "Team repository")
 
     if kind == "tool":
         trow = res["row"]
         if not api_tools.visible(c, subj, trow, admins, auth):
-            return {
-                "see": False,
-                "read": False,
-                "write": False,
-                "manage": False,
-                "source": "Tool hidden",
-                "chain_browser_only": False,
-            }
+            return _verdict(False, False, False, False, "Tool hidden")
         can_manage = tool_access.may_change_access(
             c, subj, tool_access.tool(row=trow), "", tool_access.EDIT, admins=admins, auth=auth
         )
@@ -1389,48 +1295,30 @@ def _evaluate_actor_on_resource(
             c, actor, subj_kind, trow, actor_groups=_actor_groups(c, actor, roster, entries), can_manage=can_manage
         )
         can_read = level in ("read", "read_write") or can_manage
-        can_write = level == "read_write" or can_manage
-        check_action = action or ("read" if can_read else "see")
-        allowed_here = {"see": True, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
-        return {
-            "see": True,
-            "read": can_read,
-            "write": can_write,
-            "manage": can_manage,
-            "source": source if allowed_here else "Not granted",
-            "chain_browser_only": False,
-        }
+        levels = (True, can_read, level == "read_write" or can_manage, can_manage)
+        if not _allows(action or ("read" if can_read else "see"), *levels):
+            return _verdict(*levels)
+        return _verdict(*levels, source)
 
     if kind == "group":
         gid = res["id"]
         lv = precomputed_levels or TA.levels_for(c, subj, f"group:{gid}", auth=auth)
-        members = TA.group_member_actors(c, gid, roster, entries)
+        levels = (lv["see"], lv["read"], lv["write"], lv["manage"])
         check_action = action or ("read" if lv["read"] else "see")
-        allowed_here = bool(lv[check_action])
-        if not allowed_here:
-            source = "Not granted"
-        elif check_action == "manage":
-            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead"
-        elif actor in members:
-            source = "Group member"
-        elif lv["manage"]:
-            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead"
-        elif check_action in res["doc"] and res["doc"][check_action]["everyone"]:
-            source = "Everyone"
-        else:
-            source = "Explicit audience"
-        return {
-            "see": bool(lv["see"]),
-            "read": bool(lv["read"]),
-            "write": bool(lv["write"]),
-            "manage": bool(lv["manage"]),
-            "source": source,
-            "chain_browser_only": False,
-        }
+        if not _allows(check_action, *levels):
+            return _verdict(*levels)
+        if check_action == "manage":
+            return _verdict(*levels, "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead")
+        if actor in TA.group_member_actors(c, gid, roster, entries):
+            return _verdict(*levels, "Group member")
+        if lv["manage"]:
+            return _verdict(*levels, "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead")
+        if check_action in res["doc"] and res["doc"][check_action]["everyone"]:
+            return _verdict(*levels, "Everyone")
+        return _verdict(*levels, "Explicit audience")
 
     # meeting
     rec = res["record"]
-    live = res["live"]
     if rec is not None:
         # `media.authorized` routes bots through `context_search.readable` (enforcing `metadata.private is False`
         # and attached-bot checks) and humans through live attendee/team/owner rules.
@@ -1440,38 +1328,23 @@ def _evaluate_actor_on_resource(
         except Problem:
             can_read = False
         can_manage = bool(can_read and actor.startswith("human:") and media.may_write(subj, rec))
-        check_action = action or "read"
-        allowed_here = {"see": can_read, "read": can_read, "write": can_manage, "manage": can_manage}[check_action]
+        levels = (can_read, can_read, can_manage, can_manage)
+        if not _allows(action or "read", *levels):
+            return _verdict(*levels)
+        if can_manage:
+            return _verdict(*levels, "Meeting owner/editor")
         team_for_subject = res["mode"] == "team" and (
             actor.startswith("human:") or (rec.get("metadata") or {}).get("private") is False
         )
-        source = (
-            ("Meeting owner/editor" if can_manage else ("Team meeting" if team_for_subject else "Meeting participant"))
-            if allowed_here
-            else "Not granted"
-        )
-        return {
-            "see": can_read,
-            "read": can_read,
-            "write": can_manage,
-            "manage": can_manage,
-            "source": source,
-            "chain_browser_only": False,
-        }
+        return _verdict(*levels, "Team meeting" if team_for_subject else "Meeting participant")
     # Live meeting: connector-only manage (never Admin bypass)
+    live = res["live"]
     can_read = _sees_live_meeting(c, subj, live)
     is_connector = bool(can_read and live.get("owner_actor") == actor)
-    check_action = action or "read"
-    allowed_here = {"see": can_read, "read": can_read, "write": is_connector, "manage": is_connector}[check_action]
-    source = ("Meeting host" if is_connector else "Meeting participant") if allowed_here else "Not granted"
-    return {
-        "see": can_read,
-        "read": can_read,
-        "write": is_connector,
-        "manage": is_connector,
-        "source": source,
-        "chain_browser_only": False,
-    }
+    levels = (can_read, can_read, is_connector, is_connector)
+    if not _allows(action or "read", *levels):
+        return _verdict(*levels)
+    return _verdict(*levels, "Meeting host" if is_connector else "Meeting participant")
 
 
 def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, ident: str) -> dict[str, Any]:

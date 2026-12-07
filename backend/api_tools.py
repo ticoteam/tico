@@ -88,7 +88,15 @@ from . import default_read
 from . import reconnect_tasks
 from . import issue_sync
 from . import tool_access as TA
-from .credentials import CredentialWrite, administrator, effective_grant, may_remove, owned, set_grant_level
+from .credentials import (
+    CredentialWrite,
+    administrator,
+    effective_grant,
+    grant_level,
+    may_remove,
+    owned,
+    set_grant_level,
+)
 from .models import AccessAudience, Contract
 from .store import H, Problem, encode
 from .api_contract import api_v2
@@ -183,7 +191,7 @@ def _held(c, tool_id, subject):
     for key in keys:
         grant = effective_grant(c, key["id"], subject)
         if grant is not None:
-            level = "read" if key["access_level"] == "read" or grant["access_level"] == "read" else "read_write"
+            level = grant_level(key, grant)
             out.append((key, level))
     if not out and str(subject).startswith("bot:"):
         default = default_read.keys_of(c, tool_id, subject)
@@ -627,7 +635,7 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
                 continue
             if not (admin or subject == who.actor or grant["granted_by"] == who.actor):
                 continue
-            level = "read" if key["access_level"] == "read" or grant["access_level"] == "read" else "read_write"
+            level = grant_level(key, grant)
             if RANK[level] > RANK.get(found.get(subject), 0):
                 found[subject] = level
     if not found:
@@ -780,7 +788,7 @@ def access_rows_all(c, tool_id):
         ):
             subject = grant["subject"]
             if subject.startswith(("bot:", "human:")) and effective_grant(c, key["id"], subject) is not None:
-                level = "read" if key["access_level"] == "read" or grant["access_level"] == "read" else "read_write"
+                level = grant_level(key, grant)
                 if RANK[level] > RANK.get(found.get(subject), 0):
                     found[subject] = level
         holder = _field(key, "holder")

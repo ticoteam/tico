@@ -169,6 +169,12 @@ def effective_grant(c, credential, subject):
     ).fetchone()
 
 
+def grant_level(key, grant):
+    """What an effective grant on a key lets its subject do: `read` when the key or the grant is read-only, else
+    `read_write`. The one rule a tool's proxy, its access list and the Permissions page read a grant by."""
+    return 'read' if key['access_level'] == 'read' or grant['access_level'] == 'read' else 'read_write'
+
+
 def set_grant_level(c, grant_id, level):
     """Set a grant's level, in the caller's write."""
     c.execute('UPDATE credential_grants SET access_level=? WHERE id=?', (level, grant_id))

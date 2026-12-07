@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -558,6 +559,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", r"finance/bills-address", assistant="person"),
     _p("POST", rf"finance/books/{_S}/disconnect", assistant="person"),
     _p("POST", r"finance/turn-off/(?:acknowledge|freeze-cards)", assistant="person"),
+    # Finance's own approval engine (`finance.act`) gates most kinds; the two with a person-only route of their own
+    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too.
+    _p("POST", r"finance/actions", body_refiner="finance_actions"),
     _p("POST", rf"hosted-servers/{_S}/start", assistant="person"),
     _p("POST", rf"letters/{_S}/send", assistant="person"),
     _p("POST", rf"pages/{_S}/(?:convert|share)", assistant="person"),
@@ -665,8 +669,7 @@ def _delegated_direct_enabled(rules: dict[str, Any] | None) -> bool:
 
 def own_powers(body: Any) -> bool:
     """Whether a `PUT access/rules` body touches a rule controlling delegated bots' own powers."""
-    names = (*team_rules.OWN_POWER_RULES, *team_rules.OLD_NAMES)
-    return isinstance(body, dict) and any(body.get(name) is not None for name in names)
+    return isinstance(body, dict) and any(body.get(name) is not None for name in team_rules.OWN_POWER_RULES)
 
 
 def confirm_rules(body: Any) -> bool:
@@ -735,6 +738,39 @@ def refine_access_humans(body: Any) -> str | None:
     return None
 
 
+# Finance action kinds whose dedicated routes are person-only on an Assistant turn.
+FINANCE_PERSON_KINDS = ("bills_address_set", "books_disconnect")
+
+# How a module's route reads a body, by refiner name, so a refiner reads it the same way: Core imports no module
+# (scripts/landmines.py `core-imports-module`), so the module registers its reader (Finance: `FinanceActionRequest`,
+# backend/modules/finance/registration.py). A reader raises ValueError (pydantic's ValidationError) on a body its route
+# refuses.
+BODY_READERS: dict[str, Callable[[dict[str, Any]], Any]] = {}
+
+
+def register_body_reader(name: str, read: Callable[[dict[str, Any]], Any]) -> None:
+    BODY_READERS[name] = read
+
+
+def refine_finance_actions(body: Any) -> str | None:
+    """Body refiner for `POST /api/v2/finance/actions`: a dry run is a read-only preview; a kind whose own route is
+    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; every
+    other kind is left to Finance's own approval engine. The body reads as the route reads it (a padded kind is
+    trimmed, `"true"` is a dry run); a body the route would refuse, or no registered reader, still keeps a person-only
+    kind person-only."""
+    fields = body if isinstance(body, dict) else {}
+    read = BODY_READERS.get("finance_actions")
+    try:
+        if read is None:
+            raise ValueError("Finance is not registered")
+        parsed = read(fields)
+    except ValueError:
+        return "person" if str(fields.get("kind") or "").strip() in FINANCE_PERSON_KINDS else None
+    if parsed.dry_run:
+        return "run"
+    return "person" if parsed.kind in FINANCE_PERSON_KINDS else None
+
+
 BODY_REFINERS = {
     "access_rules": refine_access_rules,
     "messages": refine_messages,
@@ -742,6 +778,7 @@ BODY_REFINERS = {
     "limits": refine_limits,
     "system_suggestions": refine_system_suggestions,
     "access_humans": refine_access_humans,
+    "finance_actions": refine_finance_actions,
 }
 
 
@@ -899,6 +936,9 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
         refined = refine_access_humans(fields)
         if refined:
             return refined
+    # Only "person" short-circuits: a dry run ("run") still takes the secret check below.
+    if any(h.body_refiner == "finance_actions" for h in hits) and refine_finance_actions(fields) == "person":
+        return "person"
     if canon == API + "limits" and m == "PATCH":
         refined = refine_limits("assistant", fields)
         if refined:

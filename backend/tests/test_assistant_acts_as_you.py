@@ -12,6 +12,7 @@ import pytest
 from backend import assistant
 from backend import bot_settings as BS
 from backend import hubdb as H
+from backend.modules.finance.finance import reads as FR
 from backend.store import Problem
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import as_member, get, headers, post, setup_attempt  # noqa: F401
@@ -826,3 +827,20 @@ def test_the_assistant_turn_is_offered_the_tools_its_template_runs_and_never_the
     assert not set(hubtools.ASSISTANT_HIDDEN) & names and set(hubtools.ASSISTANT_HIDDEN) <= everything
     assert len(json.dumps(offered)) <= 100_000, len(json.dumps(offered))
     assert "tico_assistant_propose" in {t["name"] for t in hubtools.listing(local=True, kind="bot")}
+
+
+def test_a_finance_action_reads_on_the_turn_as_its_route_reads_it(api):
+    """`POST finance/actions` on the Assistant's turn: a person-only kind stays person-only however its kind is padded,
+    and a dry run the route accepts (`"true"`) reaches its preview."""
+    r, attempt = assistant_turn(api, "ana-test")
+    token = attempt["token"]
+    padded = {"kind": " bills_address_set ", "payload": {"address": "bills@acme.example"}}
+    res = api.post("/api/v2/finance/actions", json=padded, headers=headers(token))
+    assert res.status_code == 403 and res.json()["error"]["code"] == "person_only", res.text
+    with api.app.state.store.read() as c:
+        assert FR.bills_email(c) is None
+    preview = {"kind": "bills_address_set", "payload": {"address": "bills@acme.example"}, "dry_run": "true"}
+    res = api.post("/api/v2/finance/actions", json=preview, headers=headers(token))
+    assert res.status_code == 200 and res.json()["dry_run"] is True, res.text
+    with api.app.state.store.read() as c:
+        assert FR.bills_email(c) is None

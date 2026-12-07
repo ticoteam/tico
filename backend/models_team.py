@@ -626,10 +626,8 @@ class AccessRules(Contract):
     assistant_approvals: bool | None = None
     agent_ops_direct: bool | None = None
     members_store_credentials: bool | None = None
-    # Names from before the Agent Ops rename, and rules since removed: accepted only so a retry from before the update
-    # matches its receipt (backend/access_routes.py); a fresh write that sets one is refused (team_rules.save).
-    botops_manages_bots: bool | None = None
-    botops_direct: bool | None = None
+    # Rules since removed: accepted only so a retry from before the update matches its receipt
+    # (backend/access_routes.py); a fresh write that sets one is refused (team_rules.save).
     bots_go_ahead: bool | None = None
     go_ahead_days: Annotated[int, Field(strict=True, ge=1, le=14)] | None = None
 

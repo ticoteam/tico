@@ -54,9 +54,9 @@ import time
 import uuid
 from typing import Any, TypedDict
 
-from . import people as P
 from . import read_cache
 from .store import H, Problem
+from .visibility import viewer as _visibility_viewer
 
 AUDIENCES = ("company", "team", "members", "task", "home", "shared", "personal", "participants", "meeting", "entity")
 HOME_AUDIENCES = ("home", "shared")
@@ -266,169 +266,8 @@ def _audit(c: Any, actor: Any, obj: Any, before: Any, after: Any, via: Any = Non
 
 
 # ----------------------------------------------------------------------------- the viewer
-class _OwnerOnly:
-    """What C1 needs of an Auth when the caller has none: the owner's email, read from the database."""
-
-    def __init__(self, c):
-        from . import access
-
-        try:
-            self.owner_email = str((access._load_json(c, access.OWNER) or {}).get("email") or "").lower()
-        except Exception:  # noqa: BLE001 - a bare hub database has no owner record
-            self.owner_email = ""
-
-    def identity_for_actor(self, c, actor):
-        from . import teammate_access
-
-        found = teammate_access._viewer_for(c, actor)
-        if found is None:
-            raise Problem("not_found", "Unknown person", 404)
-        return found
-
-    def bot_accesses(self, c, who, slugs):
-        from . import teammate_access
-
-        return teammate_access.bot_levels(c, who, slugs)
-
-
-class Viewer:
-    """One reader for one request: the identity, its Auth and what deciding many threads for it reads once. Never
-    kept across requests (a roster or access change must count at once)."""
-
-    def __init__(self, auth, who):
-        self.auth, self.who = auth, who
-        self.actor = str(getattr(who, "actor", "") or "")
-        self.role = str(getattr(who, "role", "") or "")
-        self._chain = self._hidden = self._shared = self._admin = self._tasks = self._standing = self._known = None
-        self._vis = None
-        self._open_groups = None
-        self._backfill = self._many_deliveries = None
-        self._threads = {}
-        self._legacy = {}
-        # {thread id: whether a member}, while a sidebar page reads (`_prefetch_members`)
-        self._members: dict | None = None
-        self._member_rows = {}  # {thread id: its member actors}, read once a request (`_member_rows`)
-        self._gone: bool | None = None  # a lease of the shared Assistant whose person may not sign in (`_gone_run`)
-
-    @property
-    def is_bot(self):
-        return self.role == "bot"
-
-    @property
-    def is_person(self):
-        return self.role in ("human", "owner")
-
-    @property
-    def runner_turn(self):
-        """A bot that is not an external agent reads by its attempt's grant (none without an attempt)."""
-        return self.is_bot and not getattr(self.who, "agent", "")
-
-    def in_good_standing(self, c):
-        """A person who left, or whose sign-in is off (the owner's never is), reads nothing (auth.standing)."""
-        if self._standing is None:
-            from .auth import standing
-
-            barred = standing(c, H.actor_id(self.actor)) if self.actor.startswith("human:") else ""
-            self._standing = not (barred == "left" or (barred == "off" and self.role != "owner"))
-        return self._standing
-
-    def auth_or_db(self, c):
-        return self.auth if self.auth is not None else _OwnerOnly(c)
-
-    def chain(self, c):
-        """The groups the viewer is in: its own and every group above it."""
-        if self._chain is None:
-            from . import views
-
-            roster = views.roster(c, shared=True)
-            if self.is_bot:
-                own = P.team_of(H.actor_id(self.actor), views.entries(c, shared=True), roster) or ""
-            elif self.is_person:
-                own = (P.person(H.actor_id(self.actor), roster) or {}).get("team") or ""
-            else:
-                own = ""
-            self._chain = list(P.group_chain(own, roster) or ([own] if own else []))
-        return self._chain
-
-    def open_groups(self, c):
-        """Groups whose Read visibility is `Everyone` (aligned with `team` threads)."""
-        if self._open_groups is None:
-            from . import teammate_access
-
-            self._open_groups = teammate_access.open_group_ids(c)
-        return self._open_groups
-
-    def member_names(self, c):
-        """The `thread_members.actor` values that name this viewer: itself and its groups."""
-        return [self.actor] + ["group:" + g for g in self.chain(c)]
-
-    def known(self, c: Any):
-        """Which people a thread answer may name to this viewer (teammate_access.Known), asked once a request."""
-        if self._known is None:
-            from . import teammate_access
-
-            self._known = teammate_access.Known(c, self.who, self.auth)
-        return self._known
-
-    def hidden_read(self, c):
-        """Every teammate whose Home this viewer may not read."""
-        if self._hidden is None:
-            from . import teammate_access
-
-            if not (self.is_person or self.is_bot):
-                self._hidden = None
-                return set(teammate_access.all_actors(c)) | {"group:" + g for g in _group_ids(c)}
-            self._hidden = teammate_access.hidden(c, self.who, "read", auth=self.auth)
-        return self._hidden
-
-    def can_read_home(self, c, owner):
-        if not owner or not (self.is_person or self.is_bot):
-            return False
-        if self._hidden is not None:
-            return owner not in self._hidden
-        from . import teammate_access
-
-        try:
-            return teammate_access.can(c, self.who, "read", owner, auth=self.auth)
-        except (ValueError, KeyError, Problem):
-            return False
-
-    def shared_slugs(self, c, slugs):
-        """Of these bots, those whose legacy shared-room history this viewer reads (rooms.shared_member_bots)."""
-        if not self.actor.startswith("human:"):
-            return set()
-        if self._shared is None:
-            self._shared = {}
-        wanted = [s for s in dict.fromkeys(slugs) if s not in self._shared]
-        if wanted:
-            from . import rooms
-
-            found = rooms.shared_member_bots(c, self.auth_or_db(c), self.actor, wanted)
-            readable = set()
-            if found:
-                access = (
-                    self.auth.bot_accesses(c, self.who, sorted(found))
-                    if self.auth is not None
-                    else _OwnerOnly(c).bot_accesses(c, self.who, sorted(found))
-                )
-                readable = {s for s in found if access.get(s, {}).get("read")}
-            self._shared.update({s: s in readable for s in wanted})
-        return {s for s in slugs if self._shared.get(s)}
-
-    def admin(self, c):
-        if self._admin is None:
-            from . import teammate_access
-
-            self._admin = teammate_access.is_admin(c, self.who, self.auth)
-        return self._admin
-
-    def vis(self, c):
-        """Canonical `visibility.Viewer` snapshot for this request."""
-        if self._vis is None or self._vis.c is not c:
-            from . import visibility
-
-            self._vis = visibility.viewer_for(c, self.auth, self.who)
-        return self._vis
+# One reader for one request, shared with the SQL-first visibility checks (backend/visibility/viewer.py).
+Viewer = _visibility_viewer.Viewer
 
 
 def _group_ids(c: Any):
@@ -543,7 +382,7 @@ def chain_only(c: Any, v: Any, row: Any) -> bool:
 
     v = viewer(None, v)
     row = thread_row(c, row)
-    if row is None or not v.is_person or not v.vis(c).direct_human:
+    if row is None or not v.is_person or not v.direct_human:
         return False
     root = root_of(c, row) or row
     audience = audience_of(root)
