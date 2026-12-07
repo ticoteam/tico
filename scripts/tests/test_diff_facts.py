@@ -186,6 +186,83 @@ def test_deleted_recent_uses_only_deleted_ranges_and_excludes_old_lines(repo, mo
     assert diff_facts.deleted_recent(base, days=1, repo=repo, now=NOW) == []
 
 
+def blame_paths(monkeypatch):
+    """The paths deleted_recent blames, as it blames them."""
+    blamed = []
+    real_git = diff_facts.git
+
+    def recording_git(repo, *args):
+        if args[0] == "blame":
+            blamed.append(args[-1])
+        return real_git(repo, *args)
+
+    monkeypatch.setattr(diff_facts, "git", recording_git)
+    return blamed
+
+
+def test_deleted_recent_finds_recent_lines_behind_a_backdated_base_and_merge(repo, monkeypatch):
+    """Committer dates need not grow along history: a rebased or cherry-picked commit keeps an old date. Here base is
+    a merge dated 17 days back whose first parent and merged branch were both committed hours ago."""
+    write(repo, "old.py", "stale = 1\nkeep = 2\n")
+    write(repo, "direct.py", "keep = 1\n")
+    write(repo, "merged.py", "keep = 1\n")
+    commit(repo, monkeypatch, days=30)
+    git(repo, "checkout", "-q", "-b", "side")
+    write(repo, "merged.py", "keep = 1\nfrom_branch = 2\n")
+    branch = commit(repo, monkeypatch, days=0.5)
+    git(repo, "checkout", "-q", "main")
+    write(repo, "direct.py", "keep = 1\nfresh = 2\n")
+    direct = commit(repo, monkeypatch, days=0.5)
+    for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(key, f"{NOW - 17 * 86400} +0000")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    base = git(repo, "rev-parse", "HEAD")
+    write(repo, "old.py", "keep = 2\n")
+    write(repo, "direct.py", "keep = 1\n")
+    write(repo, "merged.py", "keep = 1\n")
+    commit(repo, monkeypatch)
+    found = diff_facts.deleted_recent(base, repo=repo, now=NOW)
+    assert [(f["path"], f["text"], f["commit"]) for f in found] == [
+        ("direct.py", "fresh = 2", direct),
+        ("merged.py", "from_branch = 2", branch),
+    ]
+
+
+def test_deleted_recent_reuses_given_facts_and_blames_only_kept_files(repo, monkeypatch):
+    write(repo, "app.py", "keep = 1\n")
+    write(repo, "tests/test_app.py", "keep = 1\n")
+    commit(repo, monkeypatch, days=30)
+    write(repo, "app.py", "keep = 1\nrecent = 2\n")
+    write(repo, "tests/test_app.py", "keep = 1\nrecent = 2\n")
+    base = commit(repo, monkeypatch, days=2)
+    write(repo, "app.py", "keep = 1\n")
+    write(repo, "tests/test_app.py", "keep = 1\n")
+    commit(repo, monkeypatch)
+    facts = diff_facts.diff_facts(base, repo=repo)
+    blamed = blame_paths(monkeypatch)
+    monkeypatch.setattr(diff_facts, "diff_facts", lambda *args, **kwargs: pytest.fail("facts were given"))
+    found = diff_facts.deleted_recent(
+        base, repo=repo, now=NOW, facts=facts, keep=lambda item: not item["path"].startswith("tests/")
+    )
+    assert [(f["path"], f["text"]) for f in found] == [("app.py", "recent = 2")]
+    assert blamed == ["app.py"]
+
+
+def test_diff_facts_hands_over_the_python_sources_it_read(repo, monkeypatch):
+    write(repo, "app.py", "x = 1\n")
+    write(repo, "gone.py", "y = 1\n")
+    write(repo, "notes.txt", "a\n")
+    base = commit(repo, monkeypatch, days=30)
+    write(repo, "app.py", "x = 2\n")
+    (repo / "gone.py").unlink()
+    write(repo, "new.py", "z = 1\n")
+    write(repo, "notes.txt", "b\n")
+    commit(repo, monkeypatch)
+    sources = {}
+    diff_facts.diff_facts(base, repo=repo, sources=sources)
+    assert sources == {"app.py": ("x = 1\n", "x = 2\n"), "gone.py": ("y = 1\n", ""), "new.py": ("", "z = 1\n")}
+
+
 def test_cli_honors_head_and_handles_quoted_paths(repo, monkeypatch):
     path = 'app/quoted "name".py'
     write(repo, path, 'MESSAGE = "Hello"\n')

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { reasonIn, refusal, run } from '@/actions';
 import type { MailboxDetail } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
@@ -741,7 +741,7 @@ export function useLetters() {
   const settings = useQuery(lettersSettingsQuery);
   const intake = useQuery(intakeQuery);
   const legal = useQuery(legalMailQuery);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const admin = useAdmin();
   const [editing, setEditing] = useState<'out' | 'intake' | null>(null);
   const hideSettings = faultHides(settings);
@@ -801,7 +801,7 @@ export function useLetters() {
 export function useLetterReaders() {
   const admin = useAdmin();
   const grants = useQuery({ ...letterGrantsQuery, enabled: admin });
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   if (admin && faultHides(grants)) return { who: <ReadFault name="Letter readers" reads={[grants]} />, add: null };
   if (!admin || !grants.data) return { who: undefined, add: null };
   const short = (actor: string) => actor.slice(actor.indexOf(':') + 1);

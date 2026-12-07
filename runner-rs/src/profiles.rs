@@ -1414,9 +1414,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_signed_out_profile_forgets_its_account() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir =
             std::env::temp_dir().join(format!("tico-signout-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("codex")).unwrap();
@@ -1464,9 +1462,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_profile_added_or_taken_out_is_reported_at_once_not_from_the_minute_cache() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir =
             std::env::temp_dir().join(format!("tico-report-set-{}", uuid::Uuid::new_v4().simple()));
         let names = |rows: &[Value]| {
@@ -1496,9 +1492,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn rows_probed_while_a_sign_in_finished_are_not_kept() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = std::env::temp_dir().join(format!(
             "tico-report-race-{}",

@@ -26,7 +26,7 @@ afterEach(() => {
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 
-it('reads every list and shelf count again on any change to a task on its pipeline but its status line', () => {
+it('reads every list again on any change to a task on its pipeline but its status line, and skips shelf counts when status did not touch them', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
   const every = ['tasks', 'list', { status: 'open', claimable: 'true' }];
   const held = [open, every, shelf];
@@ -44,18 +44,62 @@ it('reads every list and shelf count again on any change to a task on its pipeli
   const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', version: 2, ...over });
   expect(reads('run', on({ status_line: 'working' })), 'its status line').toEqual([false, false, false]);
   expect(reads('status', on({ status_line: 'paused' })), 'what lets its agent run').toEqual([false, false, false]);
-  // which rows a list holds, their order and a shelf's count are the server's: whatever else moved, they read again
+  // open-task edits read lists again, but do not move the Done shelf count
   for (const [kind, over] of [['update', { title: 'Renamed' }], ['relation', {}], ['snooze', { snoozed: true }], ['insert', {}]] as const)
-    expect(reads(kind, on(over)), kind).toEqual([true, true, true]);
+    expect(reads(kind, on(over)), kind).toEqual([true, true, false]);
   expect(reads('delete', null, { gone: true }), 'gone').toEqual([true, true, true]);
   // a task on another pipeline moves nothing of this one's reads, only of those across every pipeline
   expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toEqual([false, true, false]);
   expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toEqual([false, true, false]);
-  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one').toEqual([true, true, true]);
-  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open' } }), 'moved from a pipeline it does not name').toEqual([true, true, true]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one while open').toEqual([true, true, false]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open' } }), 'moved from a pipeline it does not name while open').toEqual([true, true, false]);
+  expect(reads('update', on({ status: 'done', pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done task moved off this one').toEqual([true, true, true]);
   // the rows stay as the server last gave them until it answers: nothing is spliced in or out by a filter here
   reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } });
   expect(queryClient.getQueryData<TaskList>(open)?.tasks).toEqual([task('t1')]);
+  resetPatchState();
+});
+
+it('reads each shelf count only when a task event may change that shelf (and fails safe on incomplete or bulk events)', () => {
+  const done = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
+  const closed = keys.tasks.shelfCount({ pipeline: 'p1', status: 'closed', sort: 'finished', limit: 1 });
+  const snoozed = keys.tasks.shelfCount({ pipeline: 'p1', status: 'open', snoozed: 'only', limit: 1 });
+  const shelves = [done, closed, snoozed];
+  let seq = 950;
+  const check = (event: Record<string, unknown>) => {
+    resetPatchState();
+    for (const key of shelves) queryClient.setQueryData(key, { tasks: [], counts: { total: 2 } });
+    seq++;
+    FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', ...event }));
+    flushFrame();
+    return shelves.map((key) => !!queryClient.getQueryState(key)?.isInvalidated);
+  };
+  const t = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', version: 2, ...over });
+  // Routine open-task changes touch none of the three shelf counts
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ title: 'Renamed' }) }), 'open rename').toEqual([false, false, false]);
+  expect(check({ kind: 'update', kinds: ['update', 'visit'], task: t({ stage_id: 's2' }) }), 'open stage move').toEqual([false, false, false]);
+  expect(check({ kind: 'insert', kinds: ['insert'], task: t() }), 'open insert').toEqual([false, false, false]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ owner_id: 'bot:b2' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'open owner change').toEqual([false, false, false]);
+  // Snooze / unsnooze / blocking relation / edits on a snoozed task move only Snoozed
+  expect(check({ kind: 'snooze', kinds: ['snooze'], task: t({ snoozed: true }) }), 'snoozed').toEqual([false, false, true]);
+  expect(check({ kind: 'snooze', kinds: ['snooze'], task: t({ snoozed: false }) }), 'unsnoozed').toEqual([false, false, true]);
+  expect(check({ kind: 'relation', kinds: ['relation'], task: t({ snoozed: false }) }), 'blocking relation').toEqual([false, false, true]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ snoozed: true, title: 'Still snoozed' }) }), 'snoozed edited').toEqual([false, false, true]);
+  // Coalesced status bounce (open -> done -> open): was.status and task.status are both open, so fail safe
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'open' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'coalesced single-kind bounce').toEqual([true, true, true]);
+  expect(check({ kind: 'update', kinds: ['update', 'visit'], task: t({ status: 'open', owner_id: 'bot:b2' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'coalesced multi-kind with was').toEqual([true, true, true]);
+  // Status transitions read only the affected shelves
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'done' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'open -> done').toEqual([true, false, true]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'open' }), was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done -> open').toEqual([true, false, true]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'closed' }), was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done -> closed').toEqual([true, true, false]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'done', title: 'Edited done' }) }), 'done edited').toEqual([true, false, false]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'closed', title: 'Edited closed' }) }), 'closed edited').toEqual([false, true, false]);
+  // Fail-safe on gone, missing row/status, missing was.status, and bulk
+  expect(check({ kind: 'delete', kinds: ['delete'], gone: true }), 'gone').toEqual([true, true, true]);
+  expect(check({ kind: 'update', kinds: ['update'] }), 'no task row').toEqual([true, true, true]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: undefined }) }), 'missing status').toEqual([true, true, true]);
+  expect(check({ kind: 'update', kinds: ['update'], task: t(), was: { owner: 'bot:b1', pipeline: 'p1' } }), 'was without status').toEqual([true, true, true]);
+  expect(check({ kind: 'bulk', kinds: ['bulk'], bulk: true }), 'bulk').toEqual([true, true, true]);
   resetPatchState();
 });
 

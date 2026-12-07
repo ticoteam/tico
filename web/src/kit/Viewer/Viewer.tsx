@@ -114,6 +114,7 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
           <BaseDialog.Popup
             className={`vw is-${look}${className ? ` ${className}` : ''}`}
             aria-label={title}
+            data-testid={`layer:${depth}`}
             onKeyDown={onKeyDown}
             data-pulled={(pulling && pull > 0) || undefined}
             data-covered={covers > 0 || undefined}
@@ -121,7 +122,9 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
           >
             <div className="vw-bar" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}>
               <span className="vw-grab" aria-hidden="true" />
-              <BaseDialog.Title className="vw-title">{title}</BaseDialog.Title>
+              <BaseDialog.Title className="vw-title" data-testid={`layer-title:${depth}`}>
+                {title}
+              </BaseDialog.Title>
               {meta && <span className="vw-meta">{meta}</span>}
               <span className="grow" />
               {actions}

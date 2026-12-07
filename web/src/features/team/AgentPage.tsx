@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-qu
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { ApiError } from '@/api/client';
-import { meQuery, pageOwnersQuery, queryClient, useActors, type Actor, type PageOwnerRow } from '@/data';
+import { meQuery, pageOwnersQuery, queryClient, useActors, useIdentities, type Actor, type PageOwnerRow } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -440,7 +440,7 @@ const HISTORY_ROWS = 40;
 /** `pick`: opened at `?tab=model` (the Settings page's link), the model picker over Settings; closing it leaves Settings. */
 function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; actor: Actor; row: AgentRow | undefined; path: string; head: Head; pick: boolean }) {
   const open = useAction('team.open');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const groups = useQuery(groupsQuery);
   const pipelines = useQuery(pipelinesQuery);
   const computers = useQuery(computersQuery);

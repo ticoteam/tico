@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { fmtDate } from '@/lib';
 import { Button } from '@/kit/Button';
 import { FlowMark } from '@/kit/FlowMark';
@@ -1029,7 +1029,7 @@ function Tax() {
 // ---------------------------------------------------------------- Attribution
 
 function SplitTo({ team, teammate, share }: { team: string; teammate: string; share: number }) {
-  const who = useActor(teammate || null);
+  const who = useActorIdentity(teammate || null);
   const name = teammate ? (who?.name ?? teammate.slice(teammate.indexOf(':') + 1)) : team;
   return <>{share < 10_000 ? `${name} ${Math.round(share / 100)}%` : name}</>;
 }

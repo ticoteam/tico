@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, useActor } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, useActorIdentity } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -277,7 +277,11 @@ function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdi
           {mayHand && <Verb onClick={() => setHanding('owner')}>Make owner</Verb>}
           {myEmail && <Verb onClick={() => setHanding('email')}>Change email</Verb>}
           {/* The owner marks someone as left (`removable` is about removing a left person for good, below). */}
-          {youOwn && !p.owner && <Verb onClick={() => setConfirm(true)}>Remove</Verb>}
+          {youOwn && !p.owner && (
+            <Verb onClick={() => setConfirm(true)} target={`person-remove:${p.id}`}>
+              Remove
+            </Verb>
+          )}
         </Foot>
       )}
       {handing === 'owner' && <OwnerDialog p={p} ownerName={ownerName} onClose={() => setHanding(null)} />}
@@ -751,7 +755,7 @@ function Tokens() {
 
 export function Account() {
   const me = useQuery(meQuery);
-  const actor = useActor(me.data?.id);
+  const actor = useActorIdentity(me.data?.id);
   const humans = useQuery(humansQuery);
   const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');

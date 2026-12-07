@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -547,7 +547,7 @@ export function ApprovalLine({ m }: { m: ChatMessage }) {
 export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
-  const sender = useActor(m.sender_id);
+  const sender = useActorIdentity(m.sender_id);
   const known = m.sender_name ? undefined : sender?.name;
   // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
   const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
@@ -695,7 +695,7 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
 }
 
 function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
-  const bot = useActor(r.bot);
+  const bot = useActorIdentity(r.bot);
   const who = whoOf({ sender_id: r.bot }, variant, undefined, bot?.name, bot?.hue);
   // now, again each half minute while its minutes count
   const [now, setNow] = useState(() => Date.now());
@@ -715,7 +715,7 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
   );
   return (
     <>
-      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true">
+      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true" data-testid={`live:${r.run}`}>
         <div className="msg-main">
           <div className="msg-meta">
             <Face who={who} size={metaFace(who)} live decorative />
@@ -790,7 +790,7 @@ function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: Wa
     One line, so the person is never left waiting on nothing. */
 export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
-  const said = useActor(bot);
+  const said = useActorIdentity(bot);
   const who = whoOf({ sender_id: bot }, variant, undefined, said?.name ?? (name || undefined), said?.hue);
   const [waiting, setWaiting] = useState(false);
   if (why === 'stuck') {

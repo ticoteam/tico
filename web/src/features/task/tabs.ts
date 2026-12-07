@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { fileQuery } from '@/features/library/exports';
+import { fileQuery } from '@/features/library/routing';
 import type { TaskFileView, TaskRequirement } from '@/api/schema';
 import { decisionOf, layoutOf, personOf, sendTitle, tabLabel, type TaskTab } from './model';
 import { taskFilesQuery, type TaskData } from './queries';

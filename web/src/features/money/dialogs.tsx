@@ -5,7 +5,7 @@ import { reasonIn, registry } from '@/actions';
 import { copyText } from '@/lib/clipboard';
 import { runIn } from '@/actions/run';
 import type { Result } from '@/actions/types';
-import { meQuery, useActor, useActors } from '@/data';
+import { meQuery, useActorIdentity, useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { DatePick } from '@/kit/DatePick';
 import { Dialog } from '@/kit/Dialog';
@@ -139,7 +139,7 @@ export function useAsk(onOpenChange: Open) {
 // ---------------------------------------------------------------- the decision, tried first (s449)
 
 function Approver({ who }: { who: string }) {
-  const a = useActor(who.includes(':') ? who : null);
+  const a = useActorIdentity(who.includes(':') ? who : null);
   const name = a?.name ?? (who.includes(':') ? who.slice(who.indexOf(':') + 1) : who);
   return <p className="dlg-ask">{name ? `Approval from ${name}` : 'Needs approval'}</p>;
 }
@@ -221,7 +221,7 @@ export function TransferDialog({ onOpenChange }: { onOpenChange: Open }) {
 
 export function CardDialog({ onOpenChange }: { onOpenChange: Open }) {
   const ask = useAsk(onOpenChange);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const access = useQuery(accessQuery);
   const budgets = useQuery(budgetsQuery(budgetDay()));
   const users = useQuery(mercuryUsersQuery);

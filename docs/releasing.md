@@ -436,10 +436,10 @@ change on the merged result, and Release validation runs the whole gate on each 
 
 **Runner switch.** The repository variable `TICO_CI_HOSTED=true` moves every RunsOn job in `ci.yml` (release validation) and `remote-run.yml` to a GitHub-hosted runner (`ubuntu-24.04`, or `ubuntu-24.04-arm` for arm64). Flip it only when RunsOn cannot launch machines. Unset or any other value keeps RunsOn, which stays the default there. Without it, every validation's critical path (candidate, the Linux binaries, the images) and its product and desktop parts run on RunsOn; only an incremental validation's python and browser parts run on GitHub-hosted runners. `pr-checks.yml` and `pr-cache.yml` always run on GitHub-hosted runners and never read the variable. Hosted runners have about 14 GB free, so a hosted job first removes the preinstalled .NET, Android and GHC toolchains. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted), and the timeouts stay as they are, so a slow hosted run can time out where RunsOn would not. `remote-run.yml` takes only `cpus=4` while the variable is set.
 
-Python jobs install no npm packages, browsers or apt packages. The browser job caches both browser binaries and
-Ubuntu package indexes/debs under exact runner-image and dependency-lock keys. A warm cache uses apt with
-`--no-download`; a cold cache uses the canonical Ubuntu mirror. Each Install attempt has a five-minute limit with
-one retry. Pip and npm download caches remain enabled. The queue's tests run on 4-vCPU GitHub-hosted runners, as PR pushes do. `scripts/pr_checks.py` sizes the Python groups so each VM
+Python jobs install no npm packages, browsers or apt packages. The browser job caches Playwright's browser binaries
+(`~/.cache/ms-playwright`, keyed on `package-lock.json`). Its system packages come from `apt-get update` and
+`apt-get install`, or, when the job restores `$RUNNER_TEMP/playwright-system/installed.tar`, from that snapshot of the
+files they installed (`scripts/ci_install.sh`). Each Install attempt has a five-minute limit with one retry. Pip and npm download caches remain enabled. The queue's tests run on 4-vCPU GitHub-hosted runners, as PR pushes do. `scripts/pr_checks.py` sizes the Python groups so each VM
 finishes in about `TICO_CI_JOB_SECONDS` (150 s) including setup, using JUnit per-file
 timings averaged over the last three green queue groups (each group's **PR job timings** job saves them as its
 `queue-timings` artifact: the same hosted runners and pytest flags), over the committed table
@@ -483,11 +483,11 @@ checks on that merge commit, and moves main only when they pass.
   The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
   lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
   for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
-  changed scripts and those readers (`vitest related`) across six VMs, or the whole suite when a stylesheet, data file
-  or config changed, since vitest follows imports only; and the formal gate for a change it reads
-  (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection is the **test collection** job,
-  beside the tests. The timing receipt, flake artifact and merge commit checks are queue-only. Every leg finishes, so
-  one run reports every failure. A fork's pull request runs none of them.
+  changed scripts and those readers (`vitest related`) on one to four VMs by how many files it starts from, or the
+  whole suite on four when a stylesheet, data file or config changed, since vitest follows imports only; and the
+  formal gate for a change it reads (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection
+  is the **test collection** job, beside the tests. The timing receipt, flake artifact and merge commit checks are
+  queue-only. Every leg finishes, so one run reports every failure. A fork's pull request runs none of them.
 - **A queue group** (GitHub-hosted, 2 and 4 vCPU): the same jobs again on the merge commit. Its merge commit checks job runs every
   static check on that commit (`scripts/ci/merge_commit_checks.sh`) on its own VM, beside the plan and the tests. A job the change does
   not reach starts no VM. The group's base is the head of the group ahead of it, so it selects from its own pull

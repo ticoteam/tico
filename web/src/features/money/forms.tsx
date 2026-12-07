@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { fmtDate } from '@/lib';
 import { copyText } from '@/lib/clipboard';
-import { meQuery, useActor, useActors } from '@/data';
+import { meQuery, useActorIdentity, useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { DatePick } from '@/kit/DatePick';
@@ -43,7 +43,7 @@ export function ViewAsDialog({ onOpenChange }: { onOpenChange: Open }) {
   const ask = useAsk(onOpenChange);
   const me = useQuery(meQuery).data?.id;
   const access = useQuery(accessQuery);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
   const options = (access.data?.teammates ?? [])
     .filter((t) => t.teammate !== me)
@@ -225,7 +225,7 @@ export function readShares(rows: readonly ShareRow[]): Split[] | string {
 /** Rows of a teammate or team and its share, with + and what is left unattributed. */
 function Shares({ rows, onChange }: { rows: readonly ShareRow[]; onChange: (rows: ShareRow[]) => void }) {
   const access = useQuery(accessQuery);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
   const options = [
     ...(access.data?.teammates ?? []).map((t) => ({ value: `teammate:${t.teammate}`, label: nameOf(t.teammate) })).sort((a, b) => a.label.localeCompare(b.label)),
@@ -257,7 +257,7 @@ function Shares({ rows, onChange }: { rows: readonly ShareRow[]; onChange: (rows
 }
 
 function SetBy({ id }: { id: string }) {
-  const a = useActor(id || null);
+  const a = useActorIdentity(id || null);
   return <>{`Set by ${a?.name ?? id.slice(id.indexOf(':') + 1)}`}</>;
 }
 

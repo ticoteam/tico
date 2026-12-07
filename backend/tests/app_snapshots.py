@@ -20,9 +20,10 @@ A Store a test builds itself on a new file (`Store(settings).initialize()`, or i
 copy of this worker's migrated empty database: the baseline and every migration file, nothing a start writes. Its own
 initialize then runs once, as it did on the file it migrated, so the rows, the files and the in-memory state a start
 makes are the test's own. The copy is keyed by what migrating reads that a test can vary (TICO_ and HUB_ variables,
-patched attributes named exactly, the source scope, today's date). A test migrates its own file as before when it
-patched the migration code itself (backend.migrations, backend.hubdb, the Store), moved the clock, patched a dictionary
-other than the environment, or patched in a value no name finds (a lambda, a closure, an instance, a mock).
+patched attributes named exactly, the source scope, today's date); a patch in a package migrating never imports (boto3,
+httpx) is not part of it. A test migrates its own file as before when it patched the migration code itself
+(backend.migrations, backend.hubdb, the Store), moved the clock, patched a dictionary other than the environment, or
+patched in a value no name finds (a lambda, a closure, an instance, a mock).
 
 Every kept database is a file on its own (its WAL folded in, no -wal or -shm beside it), so a copy is a file copy. Each is
 made in a file of its own and kept once, never written again; a copy is linked into place only where nothing is.
@@ -223,6 +224,10 @@ def snapshot_store(store_class, kept, folder, monkeypatch, own):
 # What migrating a new file runs; a test that patches any of it migrates its own file.
 MIGRATION_CODE = ("backend.hubdb", "backend.store", "backend.migrations")
 
+# Packages migrating a new file never imports (test_app_snapshots checks it in a fresh process), so nothing patched in
+# them can change what it writes: a patch there, a closure standing in for boto3.client say, is left out of the key.
+NEVER_MIGRATING = ("boto3", "botocore", "httpx", "requests", "urllib3")
+
 
 class Unnamed(Exception):
     """A value a key cannot name exactly: two of them may differ while their names agree."""
@@ -284,8 +289,10 @@ def migration_key(monkeypatch, own):
         for target, name, _old in getattr(monkeypatch, "_setattr", []):
             if (id(target), name) in own:
                 continue
-            where = exact(target) if isinstance(target, (types.ModuleType, type)) else None
             module = target.__name__ if isinstance(target, types.ModuleType) else getattr(target, "__module__", "")
+            if isinstance(module, str) and module.split(".")[0] in NEVER_MIGRATING:
+                continue
+            where = exact(target) if isinstance(target, (types.ModuleType, type)) else None
             if where is None or any(module == code or module.startswith(code + ".") for code in MIGRATION_CODE):
                 return None
             parts.append(f"attr {where}.{name}={exact(getattr(target, name, Absent))}")

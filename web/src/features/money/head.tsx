@@ -1,4 +1,4 @@
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import type { PageBaseProps, PageTab } from '@/pagekinds';
 import { useCaps } from './caps';
 import { ActLink, useViewAs } from './parts';
@@ -26,7 +26,7 @@ export const financeHead = { title: 'Finance', path: FIN, className: 'money', ta
     tabs are the pages the viewer (or the teammate read as) may open (finTabShown). */
 export function useFinanceHead() {
   const as = useViewAs();
-  const who = useActor(as ?? null);
+  const who = useActorIdentity(as ?? null);
   const { shown } = useCaps();
   const tabs = FINANCE_PAGE_TABS.filter((_, i) => shown(FINANCE_TABS[i]![0]));
   if (!as) return { ...financeHead, tabs };

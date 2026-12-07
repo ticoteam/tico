@@ -71,6 +71,26 @@ def session_named(call):
     return argv[argv.index(option) + 1]
 
 
+def slow_until(computer, tmp_path):
+    """The file whose arrival lets the fake Codex answer its SLOW turns (call before start)."""
+    release = tmp_path / "slow-release"
+    computer.env["FAKE_SLOW_UNTIL"] = str(release)
+    return release
+
+
+def both_started(computer, release):
+    """Both SLOW turns started while neither may answer, so they overlap by construction and not by a long enough
+    wait; then they are let go. Turns that run one after the other never get here: the first waits for the file."""
+    try:
+        until(
+            lambda: len([c for c in computer.calls() if c.get("method") == "turn/start"]) == 2,
+            "both turns started",
+            timeout=60,
+        )
+    finally:
+        release.touch()
+
+
 def codex_turns(computer):
     """Each Codex turn's (start, end) from the fake's log, earliest start first."""
     calls = computer.calls()
@@ -811,14 +831,16 @@ def test_an_api_key_codex_login_is_never_asked_for_plan_usage(api, computer):
             "bot": {"session": "task"},
             "git": True,
             "registration": {"capacity": 4},
-            "env": {"FAKE_SLOW": "4", "FAKE_CODEX_LOGIN": "chatgpt"},
+            "env": {"FAKE_CODEX_LOGIN": "chatgpt"},
         }
     ],
 )
-def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer):
+def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer, tmp_path):
+    release = slow_until(computer, tmp_path)
     computer.start()
     for title in ("SLOW first", "SLOW second"):
         post(api, "tasks", {"owner": "ops", "title": title, "body": "Please do " + title + "."})
+    both_started(computer, release)
     until(
         lambda: len([c for c in computer.calls() if c.get("method") == "turn/completed"]) == 2,
         "both task turns",
@@ -841,12 +863,14 @@ def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer)
 
 # Two Codex bots use the same original ChatGPT login and overlap their turns, with no waiting event or label.
 @pytest.mark.parametrize("harness", ["codex"])
-@pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}, "env": {"FAKE_SLOW": "3"}}])
+@pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}}])
 def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer, tmp_path):
     add_bot(api, computer, tmp_path, "finance")
+    release = slow_until(computer, tmp_path)
     computer.start()
     until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
     chats = {bot: post(api, f"chat/{bot}", {"text": "Please be SLOW"})["conversation_id"] for bot in ("ops", "finance")}
+    both_started(computer, release)
     # Both app-servers start a turn before either finishes; both chats show running, with no login wait.
     for b, cid in chats.items():
         until(lambda b=b, cid=cid: reply_to(api, cid, bot=b), f"{b}'s reply", timeout=40)

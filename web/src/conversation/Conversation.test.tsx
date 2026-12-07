@@ -140,6 +140,7 @@ beforeEach(() => {
 afterEach(() => {
   ran.mockClear();
   followScope.mockClear();
+  stopLive();
   // sends left unsent go with the session, as at a sign-out
   connectionChanged('signed-out');
   queryClient.clear();
@@ -1153,6 +1154,52 @@ describe('an agent answering', () => {
     await act(async () => read());
     await waitFor(() => expect(queryClient.isFetching({ queryKey: ['thread', T, 'waits'] })).toBe(0));
     expect(live()).toContain('Got it');
+  });
+
+  it('throttles a burst of bot_status signals without payloads into one immediate read and one trailing read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let reads = 0;
+    serve((url) => {
+      if (url.includes('/bot-status')) {
+        reads++;
+        return { status: 200, body: { bots: [], version: reads } };
+      }
+      return { status: 200, body: {} };
+    });
+    show();
+    emit('threads', [{ kind: 'bot_status', thread_id: T }]);
+    emit('threads', [{ kind: 'bot_status', thread_id: T }]);
+    emit('threads', [{ kind: 'bot_status', thread_id: T }]);
+    expect(reads).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(reads).toBe(2);
+  });
+
+  it('ignores payloadless bot_status signals for unopened threads without populating the throttle map', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const other = 't-unopened';
+    let reads = 0;
+    serve((url) => {
+      if (url.includes(`/threads/${other}/bot-status`)) {
+        reads++;
+        return { status: 200, body: { bots: [], version: reads } };
+      }
+      return { status: 200, body: {} };
+    });
+    // Ensure conversation live handlers are installed via the default thread, while `other` has no cached waits query
+    show();
+    const timersBefore = vi.getTimerCount();
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    expect(reads).toBe(0);
+    expect(vi.getTimerCount()).toBe(timersBefore);
+    // Opening `other` immediately after still reads right away (was never throttled while unopened)
+    queryClient.setQueryData(['thread', other, 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
+    render(chat(other), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    expect(reads).toBe(1);
   });
 
   it('reads the status again every few minutes only while a row could still end without the stream saying so', () => {

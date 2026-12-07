@@ -1,5 +1,0 @@
-{
-  "web/src/features/money/dialogs.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

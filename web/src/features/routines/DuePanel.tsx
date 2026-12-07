@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { meQuery, useActors } from '@/data';
+import { meQuery, useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { DatePick } from '@/kit/DatePick';
 import { Empty } from '@/kit/Empty';
@@ -157,7 +157,7 @@ function History({ d }: { d: DueDetail }) {
 
 function DueEditor({ due, rule: preset, onDone, onClose }: { due?: DueDetail; rule?: string; onDone: () => void; onClose: () => void }) {
   const me = useQuery(meQuery).data?.id ?? null;
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const rules = useQuery({ ...orgRulesQuery('active'), enabled: !due }).data ?? [];
   const [rule, setRule] = useState<string | null>(preset ?? null);
   const [day, setDay] = useState<Date | null>(fromDay(due?.due_on));

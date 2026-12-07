@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAction } from '@/actions';
-import { meQuery, useActors } from '@/data';
+import { meQuery, useIdentities } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
 import { MenuItem, MenuRule, MenuSub, Menu } from '@/kit/Menu';
@@ -30,7 +30,7 @@ export function FilterMenu({ phone, filters }: { filters: Filters; phone?: boole
 /** The filter's rows, for a menu of their own or, on a phone, a page "⋯"'s Filter ›. */
 export function FilterItems({ filters }: { filters: Filters }) {
   const filter = useAction('tasks.filter');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const tags = useQuery(tagsQuery).data ?? [];
   const me = useQuery(meQuery).data?.id;
   const mine = !!me && filters.waiting === me;

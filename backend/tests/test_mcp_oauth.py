@@ -1,9 +1,14 @@
 """OAuth sign-in for the MCP server: an agent that cannot paste a token ends up with the person's own token, once."""
 
+import asyncio
 import base64
+from contextlib import contextmanager
 import hashlib
 import re
+import threading
 from urllib.parse import parse_qs, urlsplit
+
+import httpx
 
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 from backend.tests.helpers.retired_rules import store_retired
@@ -277,3 +282,146 @@ def test_authorization_code_exchange_rechecks_member_rule_standing_and_synced_ac
         client_id=client_id,
     )
     assert refused_refresh.status_code == 400 and refused_refresh.json()["error"] == "invalid_grant"
+
+
+def test_oauth_handlers_run_sqlite_transactions_off_the_event_loop(api, monkeypatch):
+    store = api.app.state.store
+    orig_transaction = store.transaction
+    tx_threads: list[int | None] = []
+
+    @contextmanager
+    def tracked_transaction():
+        tx_threads.append(threading.current_thread().ident)
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", tracked_transaction)
+
+    async def run():
+        loop_thread = threading.current_thread().ident
+        transport = httpx.ASGITransport(app=api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            reg = await client.post(
+                "/api/v2/oauth/register", json={"client_name": "OffLoop", "redirect_uris": [REDIRECT]}
+            )
+            assert reg.status_code == 201, reg.text
+            client_id = reg.json()["client_id"]
+
+            page = await client.get(
+                "/oauth/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": REDIRECT,
+                    "code_challenge": CHALLENGE,
+                    "code_challenge_method": "S256",
+                    "state": "s-off",
+                },
+                headers=headers("ana-test"),
+            )
+            assert page.status_code == 200
+            grant = re.search(r'name="grant" value="([^"]+)"', page.text).group(1)
+
+            decided = await client.post(
+                "/oauth/authorize",
+                data={"grant": grant, "decision": "allow"},
+                headers=headers("ana-test"),
+                follow_redirects=False,
+            )
+            assert decided.status_code == 303
+            code = parse_qs(urlsplit(decided.headers["location"]).query)["code"][0]
+
+            issued = await client.post(
+                "/api/v2/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "client_id": client_id,
+                    "redirect_uri": REDIRECT,
+                    "code_verifier": VERIFIER,
+                },
+            )
+            assert issued.status_code == 200, issued.text
+            refresh_token = issued.json()["refresh_token"]
+
+            revoked = await client.post("/api/v2/oauth/revoke", data={"token": refresh_token})
+            assert revoked.status_code == 200
+
+            refused = await client.post(
+                "/api/v2/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id},
+            )
+            assert refused.status_code == 400 and refused.json()["error"] == "invalid_grant"
+        return loop_thread
+
+    loop_thread = asyncio.run(run())
+    assert len(tx_threads) >= 5
+    assert loop_thread not in tx_threads, f"SQLite transaction ran on event loop thread {loop_thread}: {tx_threads}"
+
+
+def test_cancelled_oauth_token_exchange_aborts_before_consuming_code(api, monkeypatch):
+    import pytest
+
+    client_id = register(api)
+    code = approve(api, client_id)["code"]
+
+    store = api.app.state.store
+    orig_transaction = store.transaction
+    waiting = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    intercepted = False
+
+    @contextmanager
+    def gated_transaction():
+        nonlocal intercepted
+        if not intercepted:
+            intercepted = True
+            waiting.set()
+            assert release.wait(5)
+            try:
+                with orig_transaction() as c:
+                    yield c
+            finally:
+                finished.set()
+            return
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", gated_transaction)
+
+    async def run():
+        transport = httpx.ASGITransport(app=api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(
+                client.post(
+                    "/api/v2/oauth/token",
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "client_id": client_id,
+                        "redirect_uri": REDIRECT,
+                        "code_verifier": VERIFIER,
+                    },
+                )
+            )
+            assert await asyncio.to_thread(waiting.wait, 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 5)
+
+    asyncio.run(run())
+
+    # The cancelled exchange must not have consumed the one-time authorization code or minted a token.
+    issued = token(
+        api,
+        grant_type="authorization_code",
+        code=code,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert issued.status_code == 200, issued.text
+    assert whoami(api, issued.json()["access_token"])[0] == 200

@@ -41,7 +41,7 @@ const initial = (name: string) => name.slice(0, 1).toUpperCase();
 export function TitleBar(p: TitleBarProps) {
   const list = p.companies ?? [{ id: '', name: p.company, active: true, self: true, needs: 0 }];
   const you = (
-    <button type="button" className="shell-me" aria-label={p.me.name || 'Account'} title={p.me.name || 'Account'}>
+    <button type="button" className="shell-me" data-target="shell:me" aria-label={p.me.name || 'Account'} title={p.me.name || 'Account'}>
       <Avatar decorative kind="person" name={p.me.name} initials={p.me.short} hue={p.me.hue} size={22} />
     </button>
   );

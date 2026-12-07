@@ -3,7 +3,7 @@ import { Link, useRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import type { LetterOut, LetterOutContents, ToolIndexRow } from '@/api/schema';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -211,7 +211,7 @@ export function AddressOne({ id }: { id: string }) {
 /** Who may read every letter and scan at one address, private ones included (an admin's). */
 function useAddressReaders(scope: string, on: boolean) {
   const q = useQuery({ ...addressGrantsQuery(scope), enabled: on });
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   if (!on) return { who: undefined, add: null };
   if (q.isError && !q.data) return { who: <ReadFault name="Who may use it" reads={[q]} />, add: null };
   const subject = (type: string, who: string) => `${type === 'bot' ? 'bot' : 'human'}:${who}`;

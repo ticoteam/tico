@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { api, ApiError, operation } from '@/api/client';
 import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
-import { onPatchReset, onTopic, type TimelineView } from '@/live';
+import { onPatchReset, onTopic, refetchSoon, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
@@ -796,7 +796,10 @@ export function installConversationLive(): void {
       if (e.kind !== 'bot_status' || !e.thread_id) continue;
       // a stream that follows the conversation, not the thread, is told only that they moved: an open chat reads them
       if (e.bots) setWaits(e.thread_id, e.bots, e.version);
-      else void queryClient.invalidateQueries({ queryKey: waitsKey(e.thread_id), exact: true, refetchType: 'active' });
+      else {
+        const key = waitsKey(e.thread_id);
+        if (queryClient.getQueryCache().find({ queryKey: key, exact: true })) refetchSoon(key, true, true);
+      }
     }
   });
   onTopic<MessageEvent>('messages', (batch) => {

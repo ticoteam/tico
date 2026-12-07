@@ -15,7 +15,7 @@ import type {
   TagDetail,
 } from '@/api/schema';
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
-import { useFollow, useTaskChanges, type TaskEvent } from '@/live/follow';
+import { refetchSoon, useFollow, useTaskChanges, type TaskEvent } from '@/live/follow';
 import { refuseCachedRead } from '@/data/query-client';
 import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
@@ -338,7 +338,7 @@ export function useThreadTasks(thread: string | null, me: string | undefined, en
   useFollow(on && me ? { party: me } : null, [['tasks', 'thread']]);
   useTaskChanges(on, (batch) => {
     const held = new Set((queryClient.getQueryData<TaskPage | null>(q.queryKey)?.tasks ?? []).map((t) => t.id));
-    if (me && movesThread(batch, held, me)) void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true });
+    if (me && movesThread(batch, held, me)) refetchSoon(q.queryKey, true, true);
   });
   return read;
 }

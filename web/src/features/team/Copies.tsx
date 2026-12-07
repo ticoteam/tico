@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAction } from '@/actions';
-import { meQuery, useActors, type Actor } from '@/data';
+import { meQuery, useIdentities, type Actor } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Icon } from '@/kit/Icon';
@@ -20,7 +20,7 @@ import { agentsQuery, branchesQuery, computersQuery, profilesQuery, type Branch,
 
 function useCopies(slug: string) {
   const { data: me } = useQuery(meQuery);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const roster = useQuery(agentsQuery).data ?? [];
   const b = useQuery(branchesQuery(slug)).data;
   const original = b ? roster.find((r) => r.id === b.original) : undefined;

@@ -4,7 +4,14 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { keys } from '@/data/keys';
-import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
+// eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
+import { startLive, stopLive } from '@/live';
+// eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
+import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
+// eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
+import { flushFrame } from '@/live/frame';
+import { resetFollows } from '@/live/follow';
+import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -16,6 +23,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopLive();
+  resetFollows();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -137,5 +146,37 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
     expect(movesThread([{ bulk: true }] as never, held, me)).toBe(true);
     // another person's task, or another of the company's, moves nothing here
     expect(movesThread([{ id: 't8', kind: 'update', task: { id: 't8', requester_id: 'human:dana' } }], held, me)).toBe(false);
+  });
+
+  it('throttles a burst of matching task events through refetchSoon instead of refetching on every event', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    FakeEventSource.all = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    let reads = 0;
+    vi.stubGlobal('fetch', async () => {
+      reads += 1;
+      return json({ tasks: [row('t1')], cursor: String(reads) });
+    });
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+
+    renderHook(() => useThreadTasks('th1', 'human:maya'), { wrapper });
+    await vi.waitFor(() => expect(reads).toBe(1));
+
+    const feed = (seq: number) => {
+      FakeEventSource.last.feed(taskFrame(seq, task('t1', { requester_id: 'human:maya', version: seq })));
+      flushFrame();
+    };
+    act(() => {
+      feed(901);
+      feed(902);
+      feed(903);
+    });
+    await vi.waitFor(() => expect(reads).toBe(2));
+    // Subsequent events inside the 1s throttle window wait for one trailing read
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await vi.waitFor(() => expect(reads).toBe(3));
   });
 });

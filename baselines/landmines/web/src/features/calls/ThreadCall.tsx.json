@@ -1,5 +1,0 @@
-{
-  "web/src/features/calls/ThreadCall.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

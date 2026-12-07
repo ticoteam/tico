@@ -1,5 +1,0 @@
-{
-  "web/src/features/money/forms.tsx": {
-    "no-volatile-use-actor": 3
-  }
-}

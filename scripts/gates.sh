@@ -121,7 +121,7 @@ if [ "${#rules[@]}" -gt 0 ]; then
     mkdir "$JOB_DIR/rules"
     cp "${rules[@]}" "$JOB_DIR/rules/"
     python3 -c 'import json, sys; print(json.dumps({"ruleDirs": [sys.argv[1]]}))' "$JOB_DIR/rules" > "$CONFIG"
-    run "ast-grep scan (${#rules[@]} rules)" "${AST_GREP[@]}" scan --config "$CONFIG" --error --threads 1 \
+    run "ast-grep scan (${#rules[@]} rules)" "${AST_GREP[@]}" scan --config "$CONFIG" --error \
       --no-ignore hidden --globs '!.git/**' --globs '!scripts/rules/fixtures/**' .
   fi
 fi

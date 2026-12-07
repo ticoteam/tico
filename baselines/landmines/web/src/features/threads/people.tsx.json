@@ -1,5 +1,0 @@
-{
-  "web/src/features/threads/people.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}
