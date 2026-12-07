@@ -143,8 +143,10 @@ export default defineConfig(({ command }) => ({
   },
   test: {
     pool: 'threads',
-    // CI's runner has four cores; on a shared computer two, so a test run leaves room for everything else.
-    maxWorkers: process.env.CI ? 4 : 2,
+    /* Two, on CI and here alike. CI splits the suite across six four-core runners, and a third or fourth worker there
+       starves the transform and garbage collection the tests wait on, so findBy and test timeouts fire under load; on
+       a shared computer two leaves room for everything else. */
+    maxWorkers: 2,
     projects: [
       { extends: true, test: { name: 'dom', environment: 'jsdom', include: ['src/**/*.test.tsx', ...domTs], setupFiles: ['./src/test/setup.ts'] } },
       { extends: true, test: { name: 'node', environment: 'node', include: ['src/**/*.test.ts'], exclude: [...configDefaults.exclude, ...domTs] } },
