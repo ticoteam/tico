@@ -1,8 +1,12 @@
 """The SCIM 2.0 endpoint an identity provider pushes people to (Okta, Entra, JumpCloud)."""
 
+import asyncio
+from contextlib import contextmanager
 import json
+import threading
 import uuid
 
+import httpx
 import pytest
 
 from backend.tests.helpers.directory import events, roster_of
@@ -135,3 +139,76 @@ def test_scim_deactivation_keeps_people_listed_protects_the_owner_and_stops_a_bu
     _people_added_by_hand_and_the_owner_cannot_be_deactivated_by_scim(scim)
     _okta_deactivates_with_a_pathless_patch_and_the_user_stays_listed(scim)
     _a_burst_of_deactivations_stops_at_the_mass_leave_limit(scim)
+
+
+def test_scim_handlers_run_sqlite_reads_and_writes_off_the_event_loop(scim, monkeypatch):
+    store = scim.app.state.store
+    orig_read = store.read
+    orig_transaction = store.transaction
+    recorded: list[tuple[str, int | None]] = []
+
+    @contextmanager
+    def tracked_read():
+        recorded.append(("read", threading.current_thread().ident))
+        with orig_read() as c:
+            yield c
+
+    @contextmanager
+    def tracked_transaction():
+        recorded.append(("transaction", threading.current_thread().ident))
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "read", tracked_read)
+    monkeypatch.setattr(store, "transaction", tracked_transaction)
+
+    async def run():
+        loop_thread = threading.current_thread().ident
+        transport = httpx.ASGITransport(app=scim.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            h = scim.scim_headers
+            assert (await client.get("/scim/v2/ServiceProviderConfig", headers=h)).status_code == 200
+            assert (await client.get("/scim/v2/ResourceTypes", headers=h)).status_code == 200
+            assert (await client.get("/scim/v2/Schemas", headers=h)).status_code == 200
+            assert (await client.get("/scim/v2/Groups", headers=h)).status_code == 200
+            assert (await client.get("/scim/v2/Groups/g1", headers=h)).status_code == 404
+            assert (await client.post("/scim/v2/Groups", headers=h, content="{}")).status_code == 501
+            assert (await client.get("/scim/v2/Users", headers=h)).status_code == 200
+
+            body = {
+                "schemas": [USER],
+                "userName": "sam@acme.example",
+                "name": {"givenName": "Sam", "familyName": "Ng"},
+                "title": "Engineer",
+                "active": True,
+                "externalId": "ext-sam",
+            }
+            created = await client.post("/scim/v2/Users", headers=h, content=json.dumps(body))
+            assert created.status_code == 201, created.text
+            uid = created.json()["id"]
+
+            fetched = await client.get(f"/scim/v2/Users/{uid}", headers=h)
+            assert fetched.status_code == 200 and fetched.json()["userName"] == "sam@acme.example"
+
+            replaced = await client.put(
+                f"/scim/v2/Users/{uid}", headers=h, content=json.dumps({**body, "title": "Staff Engineer"})
+            )
+            assert replaced.status_code == 200 and replaced.json()["title"] == "Staff Engineer"
+
+            patched = await client.patch(
+                f"/scim/v2/Users/{uid}",
+                headers=h,
+                content=json.dumps(
+                    {"schemas": [PATCH], "Operations": [{"op": "replace", "path": "title", "value": "Principal"}]}
+                ),
+            )
+            assert patched.status_code == 200 and patched.json()["title"] == "Principal"
+
+            deleted = await client.delete(f"/scim/v2/Users/{uid}", headers=h)
+            assert deleted.status_code == 204
+        return loop_thread
+
+    loop_thread = asyncio.run(run())
+    ops = {op for op, _ in recorded}
+    assert ops == {"read", "transaction"}
+    assert all(tid != loop_thread for _, tid in recorded), f"SQLite ran on event loop thread {loop_thread}: {recorded}"

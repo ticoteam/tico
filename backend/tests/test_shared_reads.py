@@ -2,6 +2,9 @@
 (backend/shared_reads.py)."""
 
 import asyncio
+import sqlite3
+import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from starlette.responses import JSONResponse, StreamingResponse
@@ -154,3 +157,64 @@ def test_the_limit_is_off_below_zero(monkeypatch):
         assert len(calls) == 3
 
     asyncio.run(run())
+
+
+def test_acl_epoch_read_runs_off_the_event_loop_and_invalidates_slots(monkeypatch):
+    monkeypatch.setenv("TICO_READ_RATE_SECONDS", "1.0")
+    now = _clock(monkeypatch)
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.execute("CREATE TABLE acl_epoch (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
+    conn.execute("INSERT INTO acl_epoch (id, value) VALUES (1, 1)")
+    conn.commit()
+    read_threads: list[int | None] = []
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.current_thread().ident
+        first_started = asyncio.Event()
+        second_read = asyncio.Event()
+
+        class Store:
+            @contextmanager
+            def read(self):
+                read_threads.append(threading.current_thread().ident)
+                yield conn
+                if len(read_threads) == 2:
+                    loop.call_soon_threadsafe(second_read.set)
+
+        store = Store()
+        reads = Reads()
+        request = _request()
+
+        async def first_compute():
+            first_started.set()
+            return await reads.own()()
+
+        # First call at epoch 1 runs _acl_epoch on a worker thread, and a concurrent second call coalesces.
+        first = asyncio.create_task(shared_reads.answer(store, request, RAIL, first_compute))
+        await first_started.wait()
+        assert reads.ran == 1
+
+        second = asyncio.create_task(shared_reads.answer(store, request, RAIL, reads.own()))
+        await second_read.wait()
+        while shared_reads.of(store).joined < 1:
+            await asyncio.sleep(0)
+        assert shared_reads.of(store).joined == 1
+
+        # Bumping acl_epoch immediately starts a fresh slot (does not wait on epoch 1's slot).
+        conn.execute("UPDATE acl_epoch SET value = 2 WHERE id = 1")
+        conn.commit()
+        reads.release()
+        assert (await first).body == b'{"n":1}'
+        fresh = await shared_reads.answer(store, request, RAIL, reads.own())
+        assert fresh.body == b'{"n":2}'
+
+        now[0] += 1.0
+        assert (await second).body == b'{"n":3}'
+        assert len(read_threads) == 3
+        assert loop_thread not in read_threads
+
+    try:
+        asyncio.run(run())
+    finally:
+        conn.close()

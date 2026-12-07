@@ -204,5 +204,5 @@ async def answer(store: Any, request: Any, route: str, compute: Compute) -> Resp
     seconds = setting()
     if key is None or seconds < 0:
         return await compute()
-    stamped = (*key, _acl_epoch(store))
+    stamped = (*key, await asyncio.to_thread(_acl_epoch, store))
     return await of(store).answer(stamped, compute, seconds)

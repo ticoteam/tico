@@ -14,12 +14,14 @@ deactivations stops at the owner's mass-leave limit.
 A user's SCIM `id` is the roster person id; `userName` is the email.
 """
 
+import asyncio
 import hmac
-from dataclasses import dataclass
-from functools import wraps
+import inspect
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from typing import TYPE_CHECKING
 
 from fastapi import Request
@@ -247,19 +249,34 @@ async def _body_of(request):
 
 
 def _wrap(fn):
-    @wraps(fn)
-    async def handler(*args, **kw):
-        try:
-            _guard(kw["request"])
-            return await fn(*args, **kw)
-        except ScimError as exc:
+    def _handle_error(exc):
+        if isinstance(exc, ScimError):
             return _error(
                 exc.status, exc.detail, exc.scim_type, {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
             )
-        except Problem as exc:
-            return _error(exc.status, exc.detail, headers={"Retry-After": "3600"} if exc.status == 429 else None)
+        return _error(exc.status, exc.detail, headers={"Retry-After": "3600"} if exc.status == 429 else None)
 
-    return handler
+    if inspect.iscoroutinefunction(fn):
+
+        @wraps(fn)
+        async def async_handler(*args, **kw):
+            try:
+                await asyncio.to_thread(_guard, kw["request"])
+                return await fn(*args, **kw)
+            except (ScimError, Problem) as exc:
+                return _handle_error(exc)
+
+        return async_handler
+
+    @wraps(fn)
+    def sync_handler(*args, **kw):
+        try:
+            _guard(kw["request"])
+            return fn(*args, **kw)
+        except (ScimError, Problem) as exc:
+            return _handle_error(exc)
+
+    return sync_handler
 
 
 def _roster_of(c):
@@ -337,7 +354,7 @@ def _person_by(c, pid):
 
 @router.get("/scim/v2/ServiceProviderConfig")
 @_wrap
-async def config(request: Request):
+def config(request: Request):
     return _reply(
         {
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
@@ -360,7 +377,7 @@ async def config(request: Request):
 
 @router.get("/scim/v2/ResourceTypes")
 @_wrap
-async def resource_types(request: Request):
+def resource_types(request: Request):
     return _reply(
         {
             "schemas": [LIST],
@@ -383,7 +400,7 @@ async def resource_types(request: Request):
 
 @router.get("/scim/v2/Schemas")
 @_wrap
-async def schemas(request: Request):
+def schemas(request: Request):
     return _reply(
         {
             "schemas": [LIST],
@@ -413,25 +430,25 @@ async def schemas(request: Request):
 
 @router.get("/scim/v2/Groups")
 @_wrap
-async def groups(request: Request):
+def groups(request: Request):
     return _reply({"schemas": [LIST], "totalResults": 0, "startIndex": 1, "itemsPerPage": 0, "Resources": []})
 
 
 @router.get("/scim/v2/Groups/{gid}")
 @_wrap
-async def group(request: Request, gid: str):
+def group(request: Request, gid: str):
     raise ScimError(404, "Group not found")
 
 
 @router.post("/scim/v2/Groups")
 @_wrap
-async def group_create(request: Request):
+def group_create(request: Request):
     raise ScimError(501, "Groups are not supported; turn off group provisioning and provision users only")
 
 
 @router.get("/scim/v2/Users")
 @_wrap
-async def users(request: Request, deps: Injected):
+def users(request: Request, deps: Injected):
     store = deps.store
     base = _services(request).base
     terms = parse_filter(request.query_params.get("filter", ""))
@@ -463,12 +480,17 @@ async def create(request: Request, deps: Injected):
     settings = deps.settings
     base = _services(request).base
     state = desired(await _body_of(request))
-    with store.read() as c:
-        existing = next((p for p in _roster_of(c)["people"] if p["email"] == state["email"]), None)
-    if existing:
-        raise ScimError(409, "A user with that userName already exists", "uniqueness")
-    person = _apply_one(store, settings, state, None)
-    _refresh(request.app, store)
+
+    def work():
+        with store.read() as c:
+            existing = next((p for p in _roster_of(c)["people"] if p["email"] == state["email"]), None)
+        if existing:
+            raise ScimError(409, "A user with that userName already exists", "uniqueness")
+        person = _apply_one(store, settings, state, None)
+        _refresh(request.app, store)
+        return person
+
+    person = await asyncio.to_thread(work)
     if not person:
         raise ScimError(400, "Nothing was created; an inactive user is not added", "invalidValue")
     return _reply(resource(person, base), 201, {"Location": f"{base}/Users/{person['id']}"})
@@ -476,7 +498,7 @@ async def create(request: Request, deps: Injected):
 
 @router.get("/scim/v2/Users/{pid}")
 @_wrap
-async def get_user(request: Request, pid: str, deps: Injected):
+def get_user(request: Request, pid: str, deps: Injected):
     store = deps.store
     base = _services(request).base
     with store.read() as c:
@@ -490,15 +512,19 @@ async def replace(request: Request, pid: str, deps: Injected):
     settings = deps.settings
     base = _services(request).base
     body = await _body_of(request)
-    with store.read() as c:
-        current = _person_by(c, pid)
-    state = desired(body)
-    state["email"] = state["email"] or current["email"]
-    if state["email"] != current["email"]:
-        raise ScimError(400, "Changing userName is not supported", "mutability")
-    person = _apply_one(store, settings, state, current)
-    _refresh(request.app, store)
-    return _reply(resource(person or current, base))
+
+    def work():
+        with store.read() as c:
+            current = _person_by(c, pid)
+        state = desired(body)
+        state["email"] = state["email"] or current["email"]
+        if state["email"] != current["email"]:
+            raise ScimError(400, "Changing userName is not supported", "mutability")
+        person = _apply_one(store, settings, state, current)
+        _refresh(request.app, store)
+        return person or current
+
+    return _reply(resource(await asyncio.to_thread(work), base))
 
 
 @router.patch("/scim/v2/Users/{pid}")
@@ -511,19 +537,23 @@ async def patch(request: Request, pid: str, deps: Injected):
     ops = body.get("Operations") or body.get("operations")
     if not isinstance(ops, list):
         raise ScimError(400, "Operations is required", "invalidSyntax")
-    with store.read() as c:
-        current = _person_by(c, pid)
-    state = desired(body, current, ops)
-    if state["email"] != current["email"]:
-        raise ScimError(400, "Changing userName is not supported", "mutability")
-    person = _apply_one(store, settings, state, current)
-    _refresh(request.app, store)
-    return _reply(resource(person or current, base))
+
+    def work():
+        with store.read() as c:
+            current = _person_by(c, pid)
+        state = desired(body, current, ops)
+        if state["email"] != current["email"]:
+            raise ScimError(400, "Changing userName is not supported", "mutability")
+        person = _apply_one(store, settings, state, current)
+        _refresh(request.app, store)
+        return person or current
+
+    return _reply(resource(await asyncio.to_thread(work), base))
 
 
 @router.delete("/scim/v2/Users/{pid}")
 @_wrap
-async def delete(request: Request, pid: str, deps: Injected):
+def delete(request: Request, pid: str, deps: Injected):
     store = deps.store
     settings = deps.settings
     with store.read() as c:
