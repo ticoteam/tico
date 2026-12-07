@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
+import threading
 import warnings
 from typing import Any
 
@@ -18,6 +20,71 @@ from .store import H, Problem, encode
 LIMIT = 1024 * 1024
 PIXELS = 16 * 1024 * 1024
 KEY = "team_icon"
+LOG = logging.getLogger("tico.team_icon")
+# Serializes concurrent team-icon replacements without holding the SQLite writer gate during storage I/O.
+_ICON_LOCK = threading.Lock()
+
+
+def _delete_blob(storage: Any, digest: str) -> None:
+    try:
+        if storage.bucket:
+            storage.s3.delete_object(Bucket=storage.bucket, Key=storage.s3_key(digest))
+        (storage.directory / storage.key(digest)).unlink(missing_ok=True)
+    except Exception as exc:
+        raise Problem(
+            "blob_storage",
+            "Previous team icon cleanup failed; check storage permissions and disk space, then retry",
+            503,
+            True,
+        ) from exc
+
+
+def _cleanup_retired(store: Any, storage: Any, *, skip_digest: str | None = None) -> None:
+    """Delete any retired team icon blob outside SQLite write locks, then clear its metadata marker."""
+    with store.read() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
+        if not row:
+            return
+        icon = json.loads(row[0])
+        old = icon.get("retired_digest")
+        if not old:
+            return
+        should_delete = (
+            old != skip_digest
+            and old != icon.get("digest")
+            and not c.execute("SELECT 1 FROM blobs WHERE digest=?", (old,)).fetchone()
+        )
+    if should_delete:
+        _delete_blob(storage, old)
+    with store.transaction() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
+        if not row:
+            return
+        icon = json.loads(row[0])
+        if icon.get("retired_digest") != old:
+            return
+        if should_delete:
+            c.execute("DELETE FROM blob_locations WHERE digest=?", (old,))
+        icon.pop("retired_digest", None)
+        c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (encode(icon), KEY))
+
+
+def _remove_orphan(store: Any, storage: Any, digest: str) -> None:
+    """Best-effort cleanup of a newly uploaded icon blob when the DB transaction failed to commit."""
+    try:
+        with store.read() as c:
+            if c.execute("SELECT 1 FROM blobs WHERE digest=?", (digest,)).fetchone():
+                return
+            row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
+            if row:
+                icon = json.loads(row[0])
+                if digest in (icon.get("digest"), icon.get("retired_digest")):
+                    return
+        if storage.bucket:
+            storage.s3.delete_object(Bucket=storage.bucket, Key=storage.s3_key(digest))
+        (storage.directory / storage.key(digest)).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 - best-effort cleanup must not mask the transaction error
+        LOG.warning("Failed to clean up orphaned team icon blob %s", digest, exc_info=True)
 
 
 def png(data):
@@ -94,31 +161,9 @@ async def set_icon(request: Request, deps: Injected):
     data = await asyncio.to_thread(png, await request.body())
     digest = hashlib.sha256(data).hexdigest()
 
-    def cleanup(c, icon):
-        old = icon.get("retired_digest")
-        if not old or c.execute("SELECT 1 FROM blobs WHERE digest=?", (old,)).fetchone():
-            return
-        try:
-            if storage.bucket:
-                storage.s3.delete_object(Bucket=storage.bucket, Key=storage.s3_key(old))
-            (storage.directory / storage.key(old)).unlink(missing_ok=True)
-        except Exception as exc:
-            raise Problem(
-                "blob_storage",
-                "Previous team icon cleanup failed; check storage permissions and disk space, then retry",
-                503,
-                True,
-            ) from exc
-        c.execute("DELETE FROM blob_locations WHERE digest=?", (old,))
-
     def save(c):
         previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
         icon = json.loads(previous[0]) if previous else None
-        if icon:
-            # Refuse another replacement if the previous cleanup is still failing. At most
-            # one retired logo is kept, and deleting it cannot invalidate the current one.
-            cleanup(c, icon)
-        storage.put(data, "image/png")
         if icon:
             c.execute(
                 "UPDATE blobs SET digest=?,size=?,created_at=? WHERE id=?", (digest, len(data), H.now(), icon["id"])
@@ -135,15 +180,22 @@ async def set_icon(request: Request, deps: Injected):
         return {"url": "/api/v2/team/icon", "content_type": "image/png"}
 
     def write():
-        result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), {"digest": digest}, save)
-        # Cleanup follows the committed replacement. Retries also finish a pending cleanup
-        # when the idempotency response is replayed, without storing another logo.
-        with store.transaction() as c:
-            row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
-            icon = json.loads(row[0])
-            cleanup(c, icon)
-            if icon.pop("retired_digest", None):
-                c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (encode(icon), KEY))
-        return result
+        with _ICON_LOCK:
+            # Refuse another replacement if the previous cleanup is still failing, running storage I/O outside
+            # any SQLite write lock. At most one retired logo is kept.
+            _cleanup_retired(store, storage, skip_digest=digest)
+            # Upload the new icon bytes before taking the SQLite write lock so storage I/O never stalls writers.
+            storage.put(data, "image/png")
+            try:
+                result = store.mutate(
+                    who, request.url.path, request.headers.get("idempotency-key"), {"digest": digest}, save
+                )
+            except BaseException:
+                _remove_orphan(store, storage, digest)
+                raise
+            # Cleanup follows the committed replacement. Retries also finish a pending cleanup
+            # when the idempotency response is replayed, without storing another logo.
+            _cleanup_retired(store, storage)
+            return result
 
     return await asyncio.to_thread(write)

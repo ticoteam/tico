@@ -182,14 +182,23 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
 def test_org_chart_subordinate_owner_admin_and_redaction(acme):
     """Blocker 5: Subordinate inspection works for direct browser humans and redacts hidden managers/groups."""
     api, _tokens = acme
-    r_dee = api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-test"))
+    api.app.state.store.settings.test_identities["dee-browser"] = Identity(
+        "human:dee", "human", "dee@acme.example", via_proxy=True, direct_human=True
+    )
+    # Non-browser bearer token (`direct_human=False`) must NOT gain browser-only org-chart inspection.
+    assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-test"))) == (
+        404,
+        "not_found",
+        "Not found",
+    )
+    r_dee = api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-browser"))
     assert r_dee.status_code == 200, r_dee.text
     data = r_dee.json()
     assert data["subject"]["actor"] == "human:cara"
     assert data["inspected_via"] == PV.CHAIN_BROWSER_ONLY
     assert data["chain_browser_only"] is True
-    assert api.get("/api/v2/permissions/subject/person:cara", headers=headers("dee-test")).status_code == 200
-    assert api.get("/api/v2/permissions/subject/cara", headers=headers("dee-test")).status_code == 200
+    assert api.get("/api/v2/permissions/subject/person:cara", headers=headers("dee-browser")).status_code == 200
+    assert api.get("/api/v2/permissions/subject/cara", headers=headers("dee-browser")).status_code == 200
 
     for tok in ("ana-test", "ben-test"):
         r = api.get("/api/v2/permissions/subject/human:eve", headers=headers(tok))
@@ -454,7 +463,10 @@ def test_resource_scoping_grant_lists_pages_join_and_repos(acme):
     assert [e["actor"] for e in r_cred_eve.json()["entries"]] == ["human:eve"]
 
     # Blocker 6: Dee inspecting Cara does NOT see Cara's standalone credential OR shared inbox Dee lacks access to!
-    r_dee_cara = api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-test")).json()
+    store.settings.test_identities["dee-browser"] = Identity(
+        "human:dee", "human", "dee@acme.example", via_proxy=True, direct_human=True
+    )
+    r_dee_cara = api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-browser")).json()
     assert all(c["id"] != standalone_cred for c in r_dee_cara["credentials"])
     assert all(m["address"] != "cara@acme.test" for m in r_dee_cara["mailboxes"])
     assert all(m["address"] != "legal@acme.test" for m in r_dee_cara["mailboxes"])
@@ -915,3 +927,38 @@ def test_a_read_write_grant_on_a_read_key_reads_as_the_proxy_reads_it(acme):
         )
         assert got.status_code == 200, got.text
         assert got.json()["allowed"] is allowed, got.json()
+
+
+def test_is_direct_human_unified_with_visibility_viewer(acme):
+    """permissions_view.is_direct_human and visibility.viewer.is_direct_human are the same Guard S4 predicate."""
+    from backend.visibility import viewer as vis_viewer
+
+    api, _ = acme
+    assert PV.is_direct_human is vis_viewer.is_direct_human
+
+    browser_dee = Identity("human:dee", "human", "dee@acme.example", via_proxy=True, direct_human=True)
+    cases = [
+        (browser_dee, True),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=False), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, via_token=True), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, via="assistant"), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, support="full"), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, view="v1"), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, agent=True), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, attempt_id="att-1"), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, task_actor="bot:analyst"), False),
+        (Identity("bot:analyst", "bot", direct_human=True), False),
+    ]
+    for ident, expected in cases:
+        assert PV.is_direct_human(ident) is expected, ident
+        assert vis_viewer.is_direct_human(ident) is expected, ident
+
+    api.app.state.store.settings.test_identities["dee-browser"] = browser_dee
+    assert api.get("/api/v2/permissions/me", headers=headers("dee-test")).json()["caller_direct_human"] is False
+    assert api.get("/api/v2/permissions/me", headers=headers("dee-browser")).json()["caller_direct_human"] is True
+    assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-test"))) == (
+        404,
+        "not_found",
+        "Not found",
+    )
+    assert api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-browser")).status_code == 200

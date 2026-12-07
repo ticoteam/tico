@@ -60,6 +60,7 @@ from .api_contract import api_v2, error
 from .auth import Auth, Identity, actor_reads_task, credential_admins, not_in_person
 from .deps import Injected
 from .store import H, Problem
+from .visibility.viewer import is_direct_human
 
 CHAIN_BROWSER_ONLY = "Org chart (browser only)"
 RESOURCE_KINDS = ("bot", "task", "thread", "page", "credential", "repo", "tool", "group", "meeting")
@@ -102,11 +103,6 @@ def _is_delegated(who: Identity) -> bool:
     return bool(
         not_in_person(who) or getattr(who, "task_actor", "") or getattr(who, "agent", "") or getattr(who, "view", "")
     )
-
-
-def is_direct_human(who: Identity) -> bool:
-    """Whether `who` is a live signed-in browser human (never a token, bot, delegation, view, or support)."""
-    return bool(Creds.signed_in_person(who, allow_personal_token=False) and not getattr(who, "view", ""))
 
 
 def _is_owner_or_admin(auth: Auth, who: Identity) -> bool:

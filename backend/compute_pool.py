@@ -883,7 +883,13 @@ def _put_setting(
         if setting == SETTING:
             pooled: Any = c  # the store adds after-commit hooks to its pooled connections
             after_commit: list[Callable[[], None]] = pooled.after_commit
-            after_commit.append(lambda: store.set_burst_rehome(body.enabled))  # pyright: ignore[reportUnknownMemberType] - Store is untyped
+
+            def _update_burst_rehome() -> None:
+                store.set_burst_rehome(body.enabled)  # pyright: ignore[reportUnknownMemberType] - Store is untyped
+
+            from .store import hold_writer
+
+            after_commit.append(hold_writer(_update_burst_rehome))
             if not body.enabled:
                 c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
         if not body.enabled:

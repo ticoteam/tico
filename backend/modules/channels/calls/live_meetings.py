@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import threading
+import time
 import uuid
 from typing import Literal
 
@@ -27,9 +28,65 @@ from backend.views import human_only
 
 log = logging.getLogger("tico.live_meetings")
 
-# Seconds between polls of a meeting's event stream. Tests set it to 0 rather than replacing asyncio.sleep, which
-# is process-wide and would also stop the server's own loop-lag probe from ever yielding.
-EVENT_POLL_SECONDS = 1
+# Keepalive and re-auth interval (seconds) while waiting on the per-meeting doorbell (matches backend/events.py).
+# Tests set it to 0 rather than replacing asyncio.sleep, which is process-wide.
+EVENT_POLL_SECONDS = 15
+STREAM_MAX_SECONDS = 55
+
+
+class _MeetingBells:
+    """Per-meeting doorbell rung from `_event`'s `after_commit` hook so SSE streams wake immediately on mutations
+    instead of polling SQLite every second."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._generations: dict[str, int] = {}
+        self._waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+
+    def generation(self, rid: str) -> int:
+        with self._lock:
+            return self._generations.get(rid, 0)
+
+    def ring(self, rid: str) -> None:
+        with self._lock:
+            self._seq += 1
+            self._generations[rid] = self._seq
+            if len(self._generations) > 4096:
+                self._generations = {k: v for k, v in self._generations.items() if k in self._waiters or k == rid}
+            waiters = list(self._waiters.get(rid, ()))
+        for loop, event in waiters:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # loop already closed
+                pass
+
+    async def wait(self, rid: str, generation: int, wait_seconds: float) -> bool:
+        """Wait until `rid` rings past `generation` or `wait_seconds` elapses. Returns True when rung."""
+        if wait_seconds <= 0:
+            await asyncio.sleep(0)
+            return self.generation(rid) != generation
+        entry = (asyncio.get_running_loop(), asyncio.Event())
+        with self._lock:
+            if self._generations.get(rid, 0) != generation:
+                return True
+            self._waiters.setdefault(rid, set()).add(entry)
+        try:
+            async with asyncio.timeout(wait_seconds):
+                await entry[1].wait()
+            return True
+        except TimeoutError:
+            return self.generation(rid) != generation
+        finally:
+            with self._lock:
+                bucket = self._waiters.get(rid)
+                if bucket is not None:
+                    bucket.discard(entry)
+                    if not bucket:
+                        self._waiters.pop(rid, None)
+
+
+_BELLS = _MeetingBells()
 
 
 def bot_name_sql(bot_column):
@@ -152,6 +209,11 @@ def _event(c, rid, kind, payload):
     created = H.now()
     c.execute("UPDATE live_meetings SET next_event_id=?,updated_at=? WHERE id=?", (event_id, created, rid))
     c.execute("INSERT INTO live_meeting_events VALUES(?,?,?,?,?)", (rid, event_id, kind, encode(payload), created))
+    hooks = getattr(c, "after_commit", None)
+    if hooks is not None:
+        hooks.append(lambda rid=rid: _BELLS.ring(rid))
+    else:
+        _BELLS.ring(rid)
     return event_id
 
 
@@ -2706,10 +2768,13 @@ async def events(request: Request, rid: str, after: int = 0):
 
     async def generate():
         current = cursor
+        deadline = time.monotonic() + STREAM_MAX_SECONDS
+        iterations = 0
         # Reconnectable, bounded SSE; clients reconnect with the last event id.
-        for _ in range(55):
+        while True:
             if await request.is_disconnected():
                 return
+            gen = _BELLS.generation(rid)
             try:
                 rows = await asyncio.to_thread(poll, current)
             except Problem:
@@ -2720,7 +2785,16 @@ async def events(request: Request, rid: str, after: int = 0):
                 payload = json.loads(row["payload"])
                 yield f"id: {current}\nevent: {row['type']}\ndata: {encode(payload)}\n\n"
             yield ": keep-alive\n\n"
-            await asyncio.sleep(EVENT_POLL_SECONDS)
+            iterations += 1
+            if EVENT_POLL_SECONDS <= 0:
+                if iterations >= 55:
+                    return
+                await _BELLS.wait(rid, gen, 0)
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                await _BELLS.wait(rid, gen, min(EVENT_POLL_SECONDS, remaining))
 
     return StreamingResponse(
         generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}

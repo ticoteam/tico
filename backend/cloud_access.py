@@ -290,7 +290,9 @@ def apply(store, cloud, at=None):
             with _copy:
                 store._cloud_access = kept
 
-        c.after_commit.append(keep)
+        from .store import hold_writer
+
+        c.after_commit.append(hold_writer(keep))
     return kept
 
 
