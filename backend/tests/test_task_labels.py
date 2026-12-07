@@ -41,12 +41,6 @@ def manage(api, pipeline, slug):
         c.execute("UPDATE pipelines SET manager_id=? WHERE id=?", ("bot:" + slug, pipeline))
 
 
-def own(api, pipeline, slug):
-    """`slug` owns the pipeline, as a Release Owner owns the pipeline it moves tickets through."""
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", ("bot:" + slug, pipeline))
-
-
 def label(api, task_id, labels, token, expected=200, **extra):
     task = get(api, "tasks/" + task_id)["task"]
     return post(
@@ -139,20 +133,20 @@ def _a_bot_labels_no_private_task_it_cannot_see_nor_a_ticket_it_does_not_manage(
     assert r.status_code == 403 and r.json()["error"]["code"] == "identity", r.text
 
 
-def _a_pipelines_owner_bot_labels_its_tasks_as_its_manager_does_and_gains_no_more(api):
+def _a_pipelines_manager_bot_labels_its_tasks_and_gains_no_more(api):
     token = bot_token(api, "cpo")
     ticket = post(api, "tasks", {"owner": "cmo", "title": "Ship the release", "body": "x", "pipeline": "engineering"})
-    # Neither manager nor owner of the pipeline: not its to change at all.
+    # Not the pipeline's Manager: not its to change at all.
     refused = label(api, ticket["id"], ["release:next"], token, expected=403)["error"]
     assert refused["code"] == "identity", refused
-    own(api, "engineering", "cpo")
+    manage(api, "engineering", "cpo")
     assert label(api, ticket["id"], ["release:next"], token)["labels"] == ["release:next"]
     assert label(api, ticket["id"], [], token)["labels"] == []
-    # Owning one pipeline is nothing on another.
+    # Managing one pipeline is nothing on another.
     other = post(api, "tasks", {"owner": "cmo", "title": "Research imports", "body": "x", "pipeline": "product"})
     refused = label(api, other["id"], ["area-imports"], token, expected=403)["error"]
     assert refused["code"] == "identity", refused
-    # The owner's right is to labels only, as the manager's is.
+    # The Manager's right is to labels only.
     r = api.post(
         "/api/v2/tasks/" + ticket["id"],
         json={
@@ -370,7 +364,7 @@ def _fresh(api):
         c.execute("UPDATE bots SET state='active' WHERE slug IN ('ops','cpo','cmo')")
         for (tid,) in c.execute("SELECT id FROM tasks WHERE status='open'").fetchall():
             H.task_close(c, SYSTEM, tid, "A fresh start for the next check.")
-        c.execute("UPDATE pipelines SET manager_id=NULL, owner_id=NULL WHERE id IN (?, ?)", tuple(PIPELINES))
+        c.execute("UPDATE pipelines SET manager_id=NULL WHERE id IN (?, ?)", tuple(PIPELINES))
 
 
 def test_who_changes_a_tasks_labels(subtests, api):
@@ -382,7 +376,7 @@ def test_who_changes_a_tasks_labels(subtests, api):
         _a_label_once_on_the_old_roadmap_is_a_classification_label_now,
         _a_label_tico_acts_on_stays_a_movers_even_on_the_bots_own_task,
         _a_bot_labels_no_private_task_it_cannot_see_nor_a_ticket_it_does_not_manage,
-        _a_pipelines_owner_bot_labels_its_tasks_as_its_manager_does_and_gains_no_more,
+        _a_pipelines_manager_bot_labels_its_tasks_and_gains_no_more,
         _a_bot_still_changes_no_lane_or_number_and_a_mover_is_unchanged,
         _a_repeated_label_refusal_counts_once_per_task_an_hour_but_other_repeats_still_hold_the_chat,
         _label_refusals_on_different_tasks_each_count,

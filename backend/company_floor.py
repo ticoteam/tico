@@ -153,7 +153,7 @@ def floor(c: Any, auth: Any, who: Any) -> dict[str, Any]:
     me = str(who.actor)
     pipes: list[Any] = list(
         c.execute(
-            "SELECT id, name, private, manager_id, owner_id FROM pipelines WHERE retired_at IS NULL ORDER BY created_at, id"
+            "SELECT id, name, private, manager_id FROM pipelines WHERE retired_at IS NULL ORDER BY created_at, id"
         )
     )
     stages: dict[str, list[Any]] = {}
@@ -165,9 +165,7 @@ def floor(c: Any, auth: Any, who: Any) -> dict[str, Any]:
     held = _holders(c, visible_sql, _needs_task_ids(c, auth, who))
     unknown = _unknown(c, auth, who, held)
     person = _company_person(c) if any(p[2] for p in pipes) else None
-    shown = [
-        p for p in pipes if not p[2] or me in (p[3], p[4], person) or any(held.get(s[0]) for s in stages.get(p[0], []))
-    ]
+    shown = [p for p in pipes if not p[2] or me in (p[3], person) or any(held.get(s[0]) for s in stages.get(p[0], []))]
     rates = _rates(c, [p[0] for p in shown], visible_sql)
     seen = {str(p[0]) for p in shown}
     moves = _moves(c, visible_sql, seen)

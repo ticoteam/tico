@@ -1,10 +1,10 @@
-"""A board owner changes their board (backend/pipeline_settings.py, backend/pipeline_changes.py): only the company's
-owner and Admins choose who owns a board, a board owner who is not an Admin never loosens a person's OK they are not
-named on, the Log says what each save changed from and to, and the owner and manager are told when someone else
-changes their board.
+"""A board's Manager changes their board (backend/pipeline_settings.py, backend/pipeline_changes.py): only the
+company's owner and Admins choose who manages a board, a Manager who is not an Admin is held as the board's owner was
+(on a board that had one, never loosening a person's OK they are not named on), the person above a manager bot may change its board too, the Log says what each save changed from
+and to, and the Manager is told when someone else changes their board.
 
-Synthetic rows only (backend/tests/helpers/engine.py): Ana owns the company, Ben is an Admin, Cara is a member and
-owns the Operations board in `_ops`, and bot:manager manages it.
+Synthetic rows only (backend/tests/helpers/engine.py): Ana owns the company, Ben is an Admin, Cara is a member who
+owned and now manages the Operations board in `_board`; bot:manager manages the board `_ops` makes.
 """
 
 import copy
@@ -18,7 +18,7 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.pipeline_settings import ops as _ops
 
 ANA, BEN, CARA, DAN = X.ANA, "human:ben", "human:cara", "human:dan"
-OWNER_REFUSAL = "Only the company's owner and Admins choose who owns a board"
+MANAGER_REFUSAL = "Only the company's owner and Admins choose who manages a board"
 
 
 @pytest.fixture
@@ -38,8 +38,10 @@ def _refused(words):
 
 
 def _board(c):
-    """Operations, made by Ben (an Admin): Cara owns it, bot:manager manages it."""
-    return PS.save(c, BEN, _ops())
+    """Operations, made by Ben (an Admin): Cara owned it before the Manager took the owner's place, and manages it."""
+    saved = PS.save(c, BEN, _ops(manager_id=CARA))
+    c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", (CARA, saved["id"]))
+    return saved
 
 
 def _notices(c, to):
@@ -54,19 +56,19 @@ def _log(c, pid):
     return [line for line in TF.log(c, pid, "1=1") if not line["task_id"]]
 
 
-def test_only_the_company_owner_and_admins_choose_who_owns_a_board(c):
-    saved = PS.save(c, BEN, _ops(owner_id=None))
-    saved = PS.save(c, BEN, dict(saved, owner_id=CARA))
-    assert saved["owner_id"] == CARA
-    assert _log(c, saved["id"])[0]["text"] == "Ben made Cara the owner"
-    for who, owner, seen in ((CARA, ANA, None), (CARA, None, None), ("bot:manager", ANA, saved["settings_version"])):
-        with _refused(OWNER_REFUSAL):
-            PS.save(c, who, dict(copy.deepcopy(saved), owner_id=owner), seen_version=seen)
-        assert PS.read(c, saved["id"])["owner_id"] == CARA
-    assert PS.save(c, ANA, dict(saved, owner_id=None))["owner_id"] is None  # the company's owner may
+def test_only_the_company_owner_and_admins_choose_who_manages_a_board(c):
+    saved = PS.save(c, BEN, _ops())
+    saved = PS.save(c, BEN, dict(saved, manager_id=CARA))
+    assert saved["manager_id"] == CARA
+    assert _log(c, saved["id"])[0]["text"].endswith(" to Cara")
+    for manager in (ANA, None):
+        with _refused(MANAGER_REFUSAL):
+            PS.save(c, CARA, dict(copy.deepcopy(saved), manager_id=manager))
+        assert PS.read(c, saved["id"])["manager_id"] == CARA
+    assert PS.save(c, ANA, dict(saved, manager_id=None))["manager_id"] is None  # the company's owner may
 
 
-def test_a_board_owner_who_is_not_an_admin_renames_and_changes_limits_order_and_goals(c):
+def test_a_board_manager_who_is_not_an_admin_renames_and_changes_limits_order_and_goals(c):
     saved = _board(c)
     intake, sign = copy.deepcopy(saved["stages"])
     intake["name"] = "Triage"
@@ -77,7 +79,7 @@ def test_a_board_owner_who_is_not_an_admin_renames_and_changes_limits_order_and_
     assert [s["id"] for s in after["stages"]] == [s["id"] for s in saved["stages"]]  # a rename keeps the stage
 
 
-def test_a_board_owner_cannot_loosen_a_persons_ok_they_are_not_named_on_and_nothing_is_kept(c):
+def test_a_board_manager_cannot_loosen_a_persons_ok_they_are_not_named_on_and_nothing_is_kept(c):
     saved = _board(c)
     loose = copy.deepcopy(saved)
     loose["goal"] = "Changed on the way"
@@ -94,26 +96,44 @@ def test_a_board_owner_cannot_loosen_a_persons_ok_they_are_not_named_on_and_noth
         PS.save(c, CARA, bots)
     # An Admin may, and so may the person the OK names.
     assert PS.save(c, BEN, copy.deepcopy(loose))["goal"] == "Changed on the way"
-    theirs = PS.save(c, BEN, dict(_ops(name="Facilities", prefix="FA")))
+    theirs = PS.save(c, BEN, dict(_ops(name="Facilities", prefix="FA", manager_id=CARA)))
+    c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", (CARA, theirs["id"]))  # held, as on `_board`
     theirs["stages"][1]["requirements"][0]["person_id"] = CARA
     theirs = PS.save(c, BEN, theirs)
     theirs["stages"][1]["requirements"] = []
     assert PS.save(c, CARA, theirs)["stages"][1]["requirements"] == []
 
 
-def test_with_no_owner_set_who_may_change_a_board_is_as_before(c):
-    saved = PS.save(c, BEN, _ops(owner_id=None))
-    with _refused("Only the pipeline's owner, its manager and Admins can change it"):
+def test_a_person_manager_of_a_board_that_never_had_an_owner_keeps_loosening_oks_as_before(c):
+    """Before the Manager took the owner's place, a manager of a board with no owner changed all of it; the merge
+    takes nothing from them. On a board that had an owner the Manager is held as its owner was (the test above)."""
+    saved = PS.save(c, BEN, _ops(manager_id=CARA))
+    loose = copy.deepcopy(saved)
+    loose["stages"][1]["requirements"][0]["who_oks"] = "people_with_exceptions"
+    assert PS.save(c, CARA, loose)["stages"][1]["requirements"][0]["who_oks"] == "people_with_exceptions"
+
+
+def test_the_person_above_a_manager_bot_changes_its_board_and_nobody_else_does(c):
+    saved = PS.save(c, BEN, _ops())
+    with _refused("Only the pipeline's Manager and Admins can change it"):
         PS.save(c, CARA, dict(saved, goal="Cara's goal"))
     after = PS.save(c, "bot:manager", dict(saved, goal="The manager's goal"), seen_version=saved["settings_version"])
     assert after["goal"] == "The manager's goal"
-    # The board's own human manager keeps every change they had, a person's OK they are not named on included.
-    managed = PS.save(c, BEN, _ops(name="Facilities", prefix="FA", owner_id=None, manager_id=CARA))
-    managed["stages"][1]["requirements"][0]["who_oks"] = "people_with_exceptions"
-    managed = PS.save(c, CARA, managed)
-    assert managed["stages"][1]["requirements"][0]["who_oks"] == "people_with_exceptions"
-    managed["stages"][1]["requirements"] = []
-    assert PS.save(c, CARA, managed)["stages"][1]["requirements"] == []
+    c.execute("UPDATE bot_config SET reports_to=? WHERE bot='manager'", (CARA,))  # Cara is above the manager bot
+    after = PS.save(c, CARA, dict(after, goal="Cara's goal"))
+    assert after["goal"] == "Cara's goal"
+    with _refused("Only the pipeline's Manager and Admins can change it"):
+        PS.save(c, DAN, dict(after, goal="Dan's goal"))
+    # She is not an Admin: a person's OK she is not named on stays as it is, and who manages it is not hers to choose.
+    loose = copy.deepcopy(after)
+    loose["stages"][1]["requirements"][0]["who_oks"] = "people_with_exceptions"
+    with _refused("Sign off"):
+        PS.save(c, CARA, loose)
+    with _refused(MANAGER_REFUSAL):
+        PS.save(c, CARA, dict(after, manager_id=CARA))
+    # The right is where the org chart is now: once the manager bot reports to someone else, she has none.
+    c.execute("UPDATE bot_config SET reports_to=NULL WHERE bot='manager'")
+    assert not PS.may_change(c, CARA, dict(after))
 
 
 def test_the_log_says_what_changed_from_and_to_with_the_version_and_the_full_list(c):
@@ -137,21 +157,19 @@ def test_the_log_says_what_changed_from_and_to_with_the_version_and_the_full_lis
     assert _log(c, saved["id"])[-1]["text"] == "Ben made the pipeline"
 
 
-def test_the_owner_and_manager_are_told_when_someone_else_changes_their_board(c):
+def test_the_manager_is_told_when_someone_else_changes_their_board(c):
     saved = _board(c)
     assert _notices(c, CARA) == []  # making it tells nobody
     after = PS.save(c, BEN, dict(saved, goal="Keep it tidy"))
     said = "Ben changed the goal from Keep the office running to Keep it tidy on Operations."
     assert [n.split(" [")[0] for n in _notices(c, CARA)] == [said]
     assert "/tasks/" + saved["id"] in _notices(c, CARA)[0]  # a link to the board
-    assert len(_notices(c, "bot:manager")) == 1
     assert _notices(c, BEN) == []
     PS.save(c, CARA, dict(after, goal="Keep it neat"))
     assert len(_notices(c, CARA)) == 1  # whoever made the change is not told
-    assert len(_notices(c, "bot:manager")) == 2
 
 
-def test_a_board_owner_cannot_hand_a_persons_ok_to_someone_else(c):
+def test_a_board_manager_cannot_hand_a_persons_ok_to_someone_else(c):
     """Handing Ben's OK to Cara and then removing it in a second save would take it off without Ben or an Admin."""
     saved = _board(c)
     mine = copy.deepcopy(saved)
@@ -178,8 +196,8 @@ def test_a_board_owner_cannot_hand_a_persons_ok_to_someone_else(c):
 
 
 def test_only_the_company_owner_and_admins_make_a_board_private_or_company_wide(c):
-    saved = _board(c)  # it holds no task, so its privacy may change, but not by its owner or manager
-    for who, seen in ((CARA, None), ("bot:manager", saved["settings_version"])):
+    saved = _board(c)  # it holds no task, so its privacy may change, but not by its Manager
+    for who, seen in ((CARA, None),):
         with _refused("Only the company's owner and Admins make a board private or company-wide"):
             PS.save(c, who, dict(copy.deepcopy(saved), private=True), seen_version=seen)
     assert PS.read(c, saved["id"])["private"] is False
@@ -190,7 +208,7 @@ def test_only_the_company_owner_and_admins_make_a_board_private_or_company_wide(
     assert PS.save(c, ANA, dict(made, private=False))["private"] is False
 
 
-def test_a_timer_rules_time_change_is_in_the_log_and_the_owner_and_manager_are_told(c):
+def test_a_timer_rules_time_change_is_in_the_log_and_the_manager_is_told(c):
     from backend import stage_rules as SR
 
     saved = _board(c)
@@ -200,11 +218,10 @@ def test_a_timer_rules_time_change_is_in_the_log_and_the_owner_and_manager_are_t
     line = _log(c, saved["id"])[0]
     assert line["text"] == "Cara changed the Late time on Sign off from 24 h to 4 h"
     assert line["version"] is None  # a rule is not a save of the pipeline's settings
-    assert [n.split(" [")[0] for n in _notices(c, "bot:manager")] == [line["text"] + " on Operations."]
     assert _notices(c, CARA) == []  # whoever made the change is not told
     SR.retire(c, BEN, rule["id"])
     assert _log(c, saved["id"])[0]["text"] == "Ben retired the rule Late on Sign off"
-    assert len(_notices(c, CARA)) == 1
+    assert [n.split(" [")[0] for n in _notices(c, CARA)] == ["Ben retired the rule Late on Sign off on Operations."]
     # A bot's change is only a suggestion until a person takes it: nothing changed, so nothing is logged.
     SR.add(c, "bot:manager", {"name": "Nudge", "pipeline_id": saved["id"], "stages": [sign["id"]], **_TIMER})
     assert _log(c, saved["id"])[0]["text"] == "Ben retired the rule Late on Sign off"
@@ -236,7 +253,7 @@ def test_the_log_says_where_each_stage_moved_and_what_an_approval_changed_from_a
     ]
 
 
-def test_a_board_owner_never_changes_what_someone_elses_approval_checks(c):
+def test_a_board_manager_never_changes_what_someone_elses_approval_checks(c):
     saved = _board(c)
     page = {
         "kind": "page",
@@ -279,7 +296,6 @@ def test_a_rule_moved_off_a_board_is_a_removal_in_its_log(c):
     line = _log(c, saved["id"])[0]
     assert line["text"] == "Ben removed the rule Nudge from Sign off"
     assert [n.split(" [")[0] for n in _notices(c, CARA)][-1] == line["text"] + " on Operations."
-    assert [n.split(" [")[0] for n in _notices(c, "bot:manager")][-1] == line["text"] + " on Operations."
 
 
 def test_a_timer_rules_time_that_counts_something_else_says_so(c):
@@ -302,3 +318,11 @@ def test_a_cleared_wording_reads_none_not_the_old_wording(c):
     rid = sign["requirements"][0]["id"]
     changes = {f"stages.{sign['id']}.requirements.{rid}.line": ["Ben OKs it", ""]}
     assert PC.lines(c, saved["id"], changes) == ['changed the wording on Sign off from Ben OKs it to none']
+
+
+def test_a_log_line_saved_before_the_manager_took_the_owners_place_still_names_the_owner_change(c):
+    from backend import pipeline_changes as PC
+
+    saved = _board(c)
+    assert PC.lines(c, saved["id"], {"owner_id": [None, CARA]}) == ["made Cara the owner"]
+    assert PC.lines(c, saved["id"], {"owner_id": [CARA, None]}) == ["removed Cara as the owner"]

@@ -244,7 +244,7 @@ def test_a_person_who_cannot_sign_in_is_never_chosen_and_someone_who_can_always_
 
     ben = "human:ben"
     X.pipeline(c, "plans", "Plans", ({"name": "Plan", "owner": ben, "requirements": [{"kind": "owner_done"}]},))
-    c.execute("UPDATE pipelines SET owner_id=?, manager_id=? WHERE id='plans'", (ben, ben))
+    c.execute("UPDATE pipelines SET manager_id=? WHERE id='plans'", (ben,))
     c.execute("UPDATE bot_config SET owner_id='ben' WHERE bot='builder'")
     task_id = X.new_task(c, "bot:builder", "Plan the offsite", "plans")["id"]
     assert _states(c, task_id) == [("person", ben)]
@@ -279,7 +279,6 @@ def test_the_top_of_the_ladder_is_the_first_person_above_the_manager_bot_on_the_
         {"id": "di", "name": "Di"},
     ]
     Access.save_roster(c, {**whole, "people": people})
-    c.execute("UPDATE pipelines SET owner_id=NULL WHERE id='general'")
     # The manager reports to Bo and runs on Cy's computer; the builder runs on Cy's too.
     c.execute("UPDATE bot_config SET reports_to='human:bo', owner_id='cy' WHERE bot='manager'")
     c.execute("UPDATE bot_config SET reports_to='bot:manager', owner_id='cy' WHERE bot='builder'")

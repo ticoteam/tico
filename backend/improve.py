@@ -119,7 +119,7 @@ def shared_pipelines(c: Any) -> list[dict[str, Any]]:
     return [
         dict(r)
         for r in c.execute(
-            "SELECT id, name, manager_id, owner_id FROM pipelines WHERE private=0 AND retired_at IS NULL "
+            "SELECT id, name, manager_id FROM pipelines WHERE private=0 AND retired_at IS NULL "
             "ORDER BY name COLLATE NOCASE, id"
         )
     ]

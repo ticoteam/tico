@@ -785,8 +785,8 @@ def test_private_task_rules_never_leak_via_edit_retire_log_or_wake_inventory(api
         unrelated_task_managers(c)
         priv = X.new_task(c, ANA, "Top secret comp", assignee=BUILDER, pipeline_id="general")["id"]
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (priv,))
-        # Make Cara pipeline owner on general (she still cannot read `priv`!).
-        c.execute("UPDATE pipelines SET owner_id=? WHERE id='general'", ("human:cara",))
+        # Make Cara the Manager of general (she still cannot read `priv`!).
+        c.execute("UPDATE pipelines SET manager_id=? WHERE id='general'", ("human:cara",))
         sr = SR.add(
             c,
             ANA,

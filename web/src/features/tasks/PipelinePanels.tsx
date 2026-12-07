@@ -15,6 +15,7 @@ import {
   type StagePreviewWatchRuleDraft,
 } from '@/features/routines/routing';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -97,9 +98,22 @@ function enterWords(on: Record<string, unknown>, pipelineName: (id: string) => s
   return 'Acts on enter';
 }
 
-function mayChangeLine(owner: string, manager: string): string {
-  const named = [owner && `${owner} (owner)`, manager && `${manager} (manager)`].filter(Boolean);
-  return named.length ? `Only ${named.join(', ')} and Admins can change this board.` : 'Only Admins can change this board.';
+/** A stage's pick as the record holds it, without what only the server says (`families`). */
+function pickOf(stage: object): Record<string, unknown> {
+  const pick = (stage as { pick?: unknown }).pick;
+  if (!pick || typeof pick !== 'object') return {};
+  const { families: _families, ...kept } = pick as Record<string, unknown>;
+  return kept;
+}
+
+/** The agents a stage's group picks from. */
+function groupOf(stage: object): string[] {
+  const bots = pickOf(stage).bots;
+  return Array.isArray(bots) ? bots.filter((b): b is string => typeof b === 'string') : [];
+}
+
+function mayChangeLine(manager: string): string {
+  return manager ? `Only ${manager} (Manager) and Admins can change this board.` : 'Only Admins can change this board.';
 }
 
 /** Rebase stage requirements and on_enter edits onto someone else's newer pipeline record (Save mine). */
@@ -234,7 +248,6 @@ interface PipeFacts {
   name: string;
   goal: string;
   manager: string;
-  owner: string;
   prefix: string;
 }
 
@@ -244,7 +257,7 @@ interface PipeDraft {
 }
 
 const BLANK_PIPE: PipeDraft = {
-  facts: { name: '', goal: '', manager: '', owner: '', prefix: '' },
+  facts: { name: '', goal: '', manager: '', prefix: '' },
   rows: [],
 };
 
@@ -255,7 +268,6 @@ function pipeDraftOf(rec: PipelineSettingsRecord): PipeDraft {
       name: rec.name,
       goal: txt(rec.goal),
       manager: txt(rec.manager_id),
-      owner: txt(rec.owner_id),
       prefix: txt(rec.prefix),
     },
     rows: rec.stages.map((s) => ({
@@ -329,14 +341,15 @@ function PipelineEditorPanel({
   const defaultKeep = rows.find((r) => r.id && !r.side) ?? savedRows[0];
   const chosenKeep = (moveDest && savedRows.some((r) => r.id === moveDest) ? moveDest : defaultKeep?.id) ?? '';
 
-  const mayChoose = fresh || rec.data?.may_choose_owner === true;
+  // Who manages a board is the company's owner's and Admins' to choose (pipeline_settings.MANAGER_ADMINS_ONLY).
+  const mayChoose = fresh || rec.data?.may_choose_manager === true;
   const named = !!shown && !!shown.facts.name.trim();
   const ready = isDirty && named && rows.length > 0 && rows.every((r) => r.name.trim()) && !clash && mayEdit;
 
   const agents = actors.filter((a) => a.kind === 'agent');
   const people = actors.filter((a) => a.kind === 'person');
   const nameOf = (id: string | null | undefined) => (id ? (actors.find((a) => a.id === id)?.name ?? id) : '');
-  const whoLine = mayChangeLine(nameOf(p?.boardOwner), nameOf(p?.manager));
+  const whoLine = mayChangeLine(nameOf(p?.manager));
 
   const choice = (list: { id: string; name: string }[], none: string, on: string): SelectOption[] => {
     const out = [{ value: '', label: none }, ...list.map((a) => ({ value: a.id, label: a.name }))];
@@ -368,8 +381,7 @@ function PipelineEditorPanel({
     const fields = {
       name: facts.name.trim(),
       goal: facts.goal.trim(),
-      manager_id: facts.manager || null,
-      owner_id: mayChoose ? facts.owner || null : ((stored ?? base ?? rec.data)?.owner_id ?? null),
+      manager_id: mayChoose ? facts.manager || null : ((stored ?? base ?? rec.data)?.manager_id ?? null),
       prefix: facts.prefix.trim() ? facts.prefix.trim().toUpperCase() : null,
     };
 
@@ -439,7 +451,6 @@ function PipelineEditorPanel({
       name: shown.facts.name !== baseFacts.name ? shown.facts.name : theirFacts.name,
       goal: shown.facts.goal !== baseFacts.goal ? shown.facts.goal : theirFacts.goal,
       manager: shown.facts.manager !== baseFacts.manager ? shown.facts.manager : theirFacts.manager,
-      owner: shown.facts.owner !== baseFacts.owner ? shown.facts.owner : theirFacts.owner,
       prefix: shown.facts.prefix !== baseFacts.prefix ? shown.facts.prefix : theirFacts.prefix,
     };
     const next = { ...shown, facts: mergedFacts, rows: mine };
@@ -559,18 +570,9 @@ function PipelineEditorPanel({
             <div className="sp-s3">
               <Select
                 label="Manager"
-                options={choice(agents, 'Not set', shown.facts.manager)}
+                options={choice([...people, ...agents], 'Not set', shown.facts.manager)}
                 value={shown.facts.manager}
                 onValueChange={(manager) => fact({ manager })}
-                disabled={locked}
-              />
-            </div>
-            <div className="sp-s3">
-              <Select
-                label="Owner"
-                options={choice([...people, ...agents], 'Not set', shown.facts.owner)}
-                value={shown.facts.owner}
-                onValueChange={(owner) => fact({ owner })}
                 disabled={!mayChoose || locked}
               />
             </div>
@@ -776,6 +778,8 @@ function StageTo({ name }: { name: string }) {
 interface StageEditState {
   name: string;
   owner: string | null;
+  /** A group's agents (`bot:<id>`), Tico picking one as a task arrives: the stage's `pick.bots`. */
+  group: string[];
   side: boolean;
   purpose: string;
   requirements: Req[];
@@ -837,6 +841,7 @@ function StageEditorPanel({
     return {
       name: savedStage.name,
       owner: savedStage.owner ?? null,
+      group: groupOf(savedStage),
       side: savedStage.side,
       purpose: savedStage.purpose ?? '',
       requirements: [...((savedStage.requirements ?? []) as Req[])],
@@ -936,13 +941,12 @@ function StageEditorPanel({
 
   const agents = actors.filter((a) => a.kind === 'agent');
   const people = actors.filter((a) => a.kind === 'person');
-  const ownerChoices = (): SelectOption[] => {
+  const workedByChoices = (): SelectOption[] => {
     const on = shown?.owner ?? '';
-    const lead: SelectOption[] = [
-      { value: '', label: 'Not set' },
-      { value: 'assignee', label: "The task's assignee" },
-    ];
-    if (on === 'pick' && !shown?.side) lead.push({ value: 'pick', label: 'One of several' });
+    const lead: SelectOption[] = [{ value: 'assignee', label: "The task's assignee" }];
+    // A side stage never picks from a group (pipeline_settings: "A side stage cannot pick from a bot pool").
+    if (!shown?.side) lead.push({ value: 'pick', label: 'A group' });
+    lead.push({ value: '', label: 'Manager assigns' });
     const rest = [...agents, ...people].map((a) => ({ value: a.id, label: a.name }));
     const all = [...lead, ...rest];
     return on && !all.some((o) => o.value === on) ? [...all, { value: on, label: on }] : all;
@@ -968,6 +972,8 @@ function StageEditorPanel({
         };
       }
       const nextReqs = state.requirements.filter((q) => !unwritten(q)).map(trimmed);
+      // A group sends its agents only when they changed: left out, the stage keeps its pick and its settings.
+      const groupChanged = !state.side && state.owner === 'pick' && !same(state.group, groupOf(s));
       const onEnterChanged = !same(state.on_enter, s.on_enter ?? {});
       const reqsChanged = !same(nextReqs, s.requirements ?? []);
       return {
@@ -976,6 +982,7 @@ function StageEditorPanel({
         side: state.side,
         purpose: state.purpose.trim(),
         owner: state.side && state.owner === 'pick' ? null : state.owner,
+        ...(groupChanged ? { pick: { ...pickOf(s), bots: state.group } } : {}),
         ...(reqsChanged ? { requirements: nextReqs } : {}),
         ...(onEnterChanged ? { on_enter: state.on_enter } : {}),
         ...(skipChanged
@@ -1275,12 +1282,25 @@ function StageEditorPanel({
         <section className="rail-sec sp-stk">
           <div className="sp-facts">
             <Select
-              label="Owner"
-              options={ownerChoices()}
+              label="Worked by"
+              options={workedByChoices()}
               value={shown.owner ?? ''}
               onValueChange={(owner) => change({ owner: owner || null })}
               disabled={locked}
             />
+            {shown.owner === 'pick' && !shown.side && (
+              <div className="sp-group" role="group" aria-label="The group's agents">
+                {agents.map((a) => (
+                  <Checkbox
+                    key={a.id}
+                    label={a.name}
+                    checked={shown.group.includes(a.id)}
+                    onCheckedChange={(on) => change({ group: on ? [...shown.group, a.id] : shown.group.filter((b) => b !== a.id) })}
+                    disabled={locked}
+                  />
+                ))}
+              </div>
+            )}
           </div>
 
           {!isFirst && (

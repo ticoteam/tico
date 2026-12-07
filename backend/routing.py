@@ -255,7 +255,9 @@ def choose(conn: Any, work: Work, at: datetime) -> tuple[str, str]:
         if mates:
             return min(mates), "team"  # the first by id: a stable order, no other work read
     pipe: Row = (task_engine.pipeline(conn, work.pipeline_id) or {}) if work.pipeline_id else {}
-    for actor in (pipe.get("manager_id"), pipe.get("owner_id"), waiting_on.company_person(conn)):
+    manager = pipe.get("manager_id")
+    # The escalation ladder's order: the Manager, the first person above them who can act, then the company's person.
+    for actor in (manager, waiting_on.manager_above(conn, manager), waiting_on.company_person(conn)):
         if may_take(actor):
             return str(actor), "fallback"
     raise Problem("route", "Nobody can take this routed task: no one on the team can sign in. Name its owner", 422)

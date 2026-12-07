@@ -137,6 +137,16 @@ def test_everyone_off_goes_to_the_inbox_fallback(app):
     assert _held(app, second) == ("human:cara", "human:cara")
 
 
+def test_with_an_agent_managing_support_the_fallback_is_the_person_above_it_before_the_company(app):
+    """The escalation ladder's order: an agent Manager cannot take the work, so the first person above it on the org
+    chart does, before the company's person."""
+    _set(app, "off", "ana", "ben", "cara")
+    _support(app, manager_id="bot:ops")
+    with _db(app) as c:
+        assert c.execute("UPDATE bot_config SET reports_to='human:cara' WHERE bot='ops'").rowcount == 1
+    assert _held(app, _route(app)) == ("human:cara", "human:cara")
+
+
 def test_an_async_owner_takes_routine_work_but_not_urgent_work(app):
     acme = _account(app, owner="human:ben")
     _set(app, "off", "ana")

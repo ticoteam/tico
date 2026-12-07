@@ -37,8 +37,8 @@ def record(c: Any, who: Any, pipeline_id: str, admin: bool | None = None) -> dic
     return {
         **found,
         "may_change": pipeline_settings.may_change(c, who.actor, row, admin),
-        # Who owns a board is the company's owner's and Admins' to choose (pipeline_settings.OWNER_ADMINS_ONLY).
-        "may_choose_owner": admin,
+        # Who manages a board is the company's owner's and Admins' to choose (pipeline_settings.MANAGER_ADMINS_ONLY).
+        "may_choose_manager": admin,
     }
 
 
@@ -148,6 +148,7 @@ def pipeline_save(request: Request, pipeline_id: str, body: M.PipelineRecord, de
         given = body.model_dump()
         seen = given.pop("settings_version", None)
         given.pop("may_change", None)
+        given.pop("may_choose_manager", None)
         given.pop("may_choose_owner", None)
         raw: Any = given.pop("move_tasks_to", None)
         given = {**given, "id": pipeline_id}

@@ -754,18 +754,18 @@ def test_a_reassignment_to_nobody_moves_both_needs_you(api, monkeypatch):
     task, token = turn(api)
     unknown_now(api, token, "Kettle wide", monkeypatch)
     store = api.app.state.store
-    with store.transaction() as c:  # cara owns the card: its shots wait on her; ben owns the pipeline
-        c.execute("UPDATE pipelines SET owner_id='human:ben' WHERE id=?", (task["pipeline_id"],))
+    with store.transaction() as c:  # cara owns the card: its shots wait on her; ben manages the pipeline
+        c.execute("UPDATE pipelines SET manager_id='human:ben' WHERE id=?", (task["pipeline_id"],))
         E.reassign(c, task["id"], "human:cara", "human:ana")
         assert paid_renders.holder(c, task["id"]) == "human:cara"
-    # Nobody has it now: its shots wait on the pipeline's owner, whom no task write names.
+    # Nobody has it now: its shots wait on the pipeline's Manager, whom no task write names.
     told = needs_told(store, lambda c: E.reassign(c, task["id"], None, "human:ana"))
     with store.read() as c:
         assert paid_renders.holder(c, task["id"]) == "human:ben"
     assert {"human:cara", "human:ben"} <= told
 
 
-def test_a_pipeline_owner_saved_moves_both_needs_you(api, monkeypatch):
+def test_a_pipeline_manager_saved_moves_both_needs_you(api, monkeypatch):
     from backend import pipeline_settings as PS
 
     connect(api)
@@ -775,7 +775,9 @@ def test_a_pipeline_owner_saved_moves_both_needs_you(api, monkeypatch):
     with store.read() as c:
         before = paid_renders.holder(c, task["id"])
         existing = dict(c.execute("SELECT * FROM pipelines WHERE id=?", (task["pipeline_id"],)).fetchone())
-    told = needs_told(store, lambda c: PS._write_pipeline(c, {**existing, "owner_id": "human:ben"}, existing, H.now()))
+    told = needs_told(
+        store, lambda c: PS._write_pipeline(c, {**existing, "manager_id": "human:ben"}, existing, H.now())
+    )
     with store.read() as c:
         assert paid_renders.holder(c, task["id"]) == "human:ben" != before
     assert {before, "human:ben"} <= told

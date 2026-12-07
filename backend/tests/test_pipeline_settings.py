@@ -189,7 +189,7 @@ CASES = {
         lambda r: _stage(r).update(on_enter={"file_into": "nowhere"}, requirements=[{"kind": "linked_done"}]),
         "Intake files into a pipeline that does not exist",
     ),
-    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The manager must be a bot or a person"),
+    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be a bot or a person"),
     "a rubric that is not text": (
         lambda r: _req(r).update(kind="page", settings={"rubric": 5}),
         "What the Decision model checks on Intake must be text.",
@@ -346,7 +346,7 @@ def test_stage_and_requirement_ids_stay_the_same_across_saves_and_the_change_is_
 
 
 def test_a_stage_with_open_tasks_cannot_be_removed_and_an_empty_one_is_retired(c):
-    saved = PS.save(c, ANA, dict(_ops(), owner_id=None))
+    saved = PS.save(c, ANA, _ops())
     intake, sign = saved["stages"]
     row = X.new_task(c, ANA, "Order more paper", saved["id"])
     with _refused("task_settings", "Move its 1 task first"):
@@ -382,19 +382,21 @@ def test_who_may_make_change_and_retire_a_pipeline(c):
         PS.save(c, CARA, _ops())
     with _refused("task_settings", "Only the company's owner and Admins"):
         PS.save(c, "bot:manager", _ops())
-    saved = PS.save(c, BEN, _ops())  # an Admin makes one; Cara owns it, the manager bot manages it
-    saved["goal"] = "Cara's goal"
-    saved = PS.save(c, CARA, saved)
+    saved = PS.save(c, BEN, _ops())  # an Admin makes one; the manager bot manages it
     saved = PS.save(c, "bot:manager", dict(saved, goal="The manager's goal"), seen_version=saved["settings_version"])
-    with _refused("task_settings", "Only the pipeline's owner, its manager and Admins can change it"):
+    with _refused("task_settings", "Only the pipeline's Manager and Admins can change it"):
+        PS.save(c, CARA, dict(saved, goal="Cara's goal"))
+    saved = PS.save(c, BEN, dict(saved, manager_id=CARA))  # an Admin makes Cara its Manager
+    saved = PS.save(c, CARA, dict(saved, goal="Cara's goal"))
+    with _refused("task_settings", "Only the pipeline's Manager and Admins can change it"):
         PS.save(c, "bot:reviewer", saved, seen_version=saved["settings_version"])
-    with _refused("task_settings", "Only the pipeline's owner"):
+    with _refused("task_settings", "Only the pipeline's Manager"):
         PS.save(c, "human:nobody", saved)
     row = X.new_task(c, ANA, "Order more paper", saved["id"])
     with _refused("task_settings", "Move its 1 task first"):
         PS.retire(c, CARA, saved["id"])
     E.move(c, row["id"], E.CLOSED, ANA)
-    with _refused("task_settings", "Only the pipeline's owner"):
+    with _refused("task_settings", "Only the pipeline's Manager"):
         PS.retire(c, "bot:reviewer", saved["id"], seen_version=saved["settings_version"])
     gone = PS.retire(c, CARA, saved["id"])
     assert gone["retired_at"] and gone["settings_version"] == saved["settings_version"] + 1
@@ -403,15 +405,15 @@ def test_who_may_make_change_and_retire_a_pipeline(c):
     assert PS.check(c, _ops()) == []  # its name and prefix are free again
 
 
-def test_a_pipelines_manager_owner_and_stage_owner_are_people_who_can_act(c):
+def test_a_pipelines_manager_and_stage_owner_are_people_who_can_act(c):
     X.left(c, BEN)
     X.no_sign_in(c, CARA)
     for change, words in (
-        (lambda r: r.update(manager_id=BEN), f"The manager must be a bot or a person here, not {BEN}"),
-        (lambda r: r.update(owner_id=CARA), f"The owner must be a bot or a person here, not {CARA}"),
+        (lambda r: r.update(manager_id=BEN), f"The Manager must be a bot or a person here, not {BEN}"),
+        (lambda r: r.update(manager_id=CARA), f"The Manager must be a bot or a person here, not {CARA}"),
         (lambda r: _stage(r).update(owner=CARA), "The owner of Intake must be a bot, a person or the task's assignee"),
     ):
-        record = _ops(owner_id=ANA)
+        record = _ops()
         _req(record, 1).update(person_id=ANA)  # Sign off names Ben, who left
         assert PS.check(c, record) == []
         change(record)
