@@ -186,6 +186,9 @@ function RefCard({ p }: { p: Extract<Pointer, { kind: 'file' }> }) {
   return null;
 }
 
+/** A page or a picture by its file and version, as a card (an approval's page in Tico's chat: tico/OkCard). */
+export const FileRefCard = ({ file, version }: { file: string; version?: number }) => <RefCard p={{ kind: 'file', file, ...(version !== undefined && { version }) }} />;
+
 interface Shown {
   /** The picture itself: what the viewer opens. */
   src: string;

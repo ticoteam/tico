@@ -2,17 +2,22 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Link as RouterLink, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Message, type ChatMessage } from '@/conversation';
+import { AimContext, Message, type ChatMessage } from '@/conversation';
 import { queryClient } from '@/data';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
 import { flowQuery, type Flow, type FlowItem } from '@/features/tasks/routing';
+import { plainTaskUrl } from '@/test/taskReads';
 import { linkedOk, okCard } from './OkCard';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
-vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
+vi.mock('@/tico/dot', () => ({
+  Dot: () => <span className="dot" />,
+  dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null },
+}));
 
-/* Tico's approval card: a Tico message that links one task whose OK waits on the person shows one card that opens the
-   task, and the chat never reads or answers the OK itself. Made-up rows; every answer is stubbed. */
+/* Tico's approval card: a Tico message that links one task whose OK waits on the person shows that OK's own decision
+   in the chat, its preview and Approve; only the person's press gives it, bound to exactly what was shown (the OK's
+   shown_hash, or the page version it asks on). Made-up rows; every answer is stubbed. */
 
 const ME = 'human:ana';
 const OK = {
@@ -21,25 +26,134 @@ const OK = {
   task_id: 't1',
   line: "Start Builder 3's cloud machine",
   since: '2026-11-20T09:00:00Z',
-  task: { id: 't1', number: 12, title: 'Add Builder 3', pipeline_id: 'ops', stage_id: 'todo', owner_id: 'bot:ops' },
-  ask: { requirement_id: 'r1', kind: 'ok', line: "Start Builder 3's cloud machine", met: false, asked_by: 'bot:botops', shows: [], may: ['ok', 'no'] },
+  task: {
+    id: 't1',
+    number: 12,
+    title: 'Add Builder 3',
+    pipeline_id: 'ops',
+    stage_id: 'todo',
+    owner_id: 'bot:ops',
+  },
+  ask: {
+    requirement_id: 'r1',
+    kind: 'ok',
+    line: "Start Builder 3's cloud machine",
+    met: false,
+    asked_by: 'bot:botops',
+    shows: ['outbound:o1'],
+    may: ['ok', 'no'],
+  },
 };
-let gets: string[] = [];
+const ASK = {
+  requirement_id: 'r1',
+  kind: 'ok',
+  line: "Start Builder 3's cloud machine",
+  met: false,
+  may: ['ok', 'no'],
+  shows: ['outbound:o1'],
+  asked_by: 'bot:botops',
+  answer: null,
+  standing: 'waiting',
+  who: ME,
+};
+const ACTION = {
+  channel: 'cloud',
+  operation: 'start_machine',
+  destination: 'builder-3',
+  payload: { size: 'small' },
+};
+const taskOf = (ask: Record<string, unknown> = ASK, more: Record<string, unknown> = {}) => ({
+  id: 't1',
+  number: 12,
+  version: 4,
+  title: 'Add Builder 3',
+  status: 'open',
+  pipeline_id: 'ops',
+  stage_id: 'todo',
+  owner_id: 'bot:ops',
+  labels: [],
+  documents: [],
+  links: [],
+  to_leave: [ask],
+  ...more,
+});
+type Reply = { status?: number; body: unknown };
 let rows: unknown[] = [OK];
+let task: Record<string, unknown> = taskOf();
+let ok: Reply = {
+  body: {
+    requirement_id: 'r1',
+    subject: 'outbound:o1',
+    content: ACTION,
+    shown_hash: 'h-shown',
+    standing: 'waiting',
+  },
+};
+let taskStatus = 200;
+let gets: string[] = [];
+const sent: { url: string; body: unknown }[] = [];
 
-// The Needs-you list as Flow holds it once read: one row per task, and every approval.
-const theCards = () => gets.filter((g) => g.includes('/api/v2/needs-you') || g.includes('/api/v2/oks') || !g.startsWith('GET'));
 const flowOf = (): Promise<Flow> => queryClient.fetchQuery({ ...flowQuery, staleTime: 0 });
 
 beforeEach(() => {
   gets = [];
+  sent.length = 0;
+  taskStatus = 200;
   rows = [OK];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    gets.push(`${init?.method ?? 'GET'} ${String(url)}`);
-    const body = String(url).startsWith('/api/v2/needs-you') ? { actor: ME, items: rows, next: null } : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  task = taskOf();
+  ok = {
+    body: {
+      requirement_id: 'r1',
+      subject: 'outbound:o1',
+      content: ACTION,
+      shown_hash: 'h-shown',
+      standing: 'waiting',
+    },
+  };
+  vi.stubGlobal('fetch', async (raw: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(raw));
+    const method = init?.method ?? 'GET';
+    if (method === 'GET') gets.push(url);
+    else
+      sent.push({
+        url,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+      });
+    const r: Reply = url.startsWith('/api/v2/needs-you')
+      ? { body: { actor: ME, items: rows, next: null } }
+      : url.endsWith('/api/v2/tasks/t1') && method === 'GET'
+        ? {
+            status: taskStatus,
+            body: { task, runs: [], children: [], can_comment: true },
+          }
+        : url.endsWith('/api/v2/oks/r1')
+          ? ok
+          : url.endsWith('/api/v2/files/pg1/info')
+            ? {
+                body: {
+                  file: {
+                    id: 'pg1',
+                    name: 'release.html',
+                    title: 'Release v0.5.0',
+                    mime: 'text/html',
+                    version: 4,
+                  },
+                },
+              }
+            : method === 'GET'
+              ? { body: {} }
+              : { body: { task: taskOf({ ...ASK, met: true, may: [] }) } };
+    return new Response(JSON.stringify(r.body), {
+      status: r.status ?? 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
   });
-  queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+  queryClient.setQueryData(['me'], {
+    id: ME,
+    email: '',
+    role: 'person',
+    slug: null,
+  });
   setLinkComponent(({ href, ...rest }: LinkProps) => <RouterLink {...rest} to={href as never} />);
 });
 afterEach(() => {
@@ -48,16 +162,39 @@ afterEach(() => {
   setLinkComponent((p: LinkProps) => <a {...p} />);
 });
 
-const msg = (body: string): ChatMessage => ({ id: 'm1', seq: 1, sender_id: 'bot:assistant', sender_name: 'Tico', body, created_at: '2026-11-20T09:01:00Z' });
+const msg = (body: string): ChatMessage => ({
+  id: 'm1',
+  seq: 1,
+  sender_id: 'bot:assistant',
+  sender_name: 'Tico',
+  body,
+  created_at: '2026-11-20T09:01:00Z',
+});
 
-async function show(m: ChatMessage, read = true) {
+async function show(m: ChatMessage, read = true, aim: ((a: unknown) => void) | null = null) {
   // The status dots in Tico's head read Needs you; the card only observes it.
   if (read) queryClient.setQueryData(flowQuery.queryKey, await flowOf());
   gets = [];
   const root = createRootRoute({ component: Outlet });
-  const chat = createRoute({ getParentRoute: () => root, path: '/', component: () => <Message m={m} variant="tico" me={ME} below={okCard} /> });
-  const task = createRoute({ getParentRoute: () => root, path: '/tasks/$pipeline/$task', component: () => <p>The preview</p> });
-  const router = createRouter({ routeTree: root.addChildren([chat, task]), history: createMemoryHistory({ initialEntries: ['/'] }) });
+  const chat = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => (
+      // Tico's chat aims its own message box (Conversation's AimContext) wherever a card asks it to
+      <AimContext value={aim}>
+        <Message m={m} variant="tico" me={ME} below={okCard} />
+      </AimContext>
+    ),
+  });
+  const page = createRoute({
+    getParentRoute: () => root,
+    path: '/tasks/$pipeline/$task',
+    component: () => <p>The task</p>,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([chat, page]),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -66,46 +203,119 @@ async function show(m: ChatMessage, read = true) {
   return router;
 }
 
+const approve = async () => {
+  const button = await screen.findByRole('button', { name: 'Approve' });
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+  return button;
+};
+
 describe("Tico's approval card", () => {
-  it('shows under a message that links one pending OK, opens its task, and sends no request of its own', async () => {
-    const router = await show(msg('Spending needs your own tap: [Add Builder 3](/tasks/ops/12).'));
-    const card = await screen.findByRole('link', { name: /Review and approve/ });
-    expect(card.textContent).toContain("Start Builder 3's cloud machine");
-    expect(card.getAttribute('href')).toBe('/tasks/ops/12');
-    // The card read nothing: no Needs you again, no OK preview (it records ok_shown), no write. (The message's own
-    // reads, its sender's name, are not the card's.)
-    expect(theCards()).toEqual([]);
-    fireEvent.click(card);
-    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops/12'));
-    expect(await screen.findByText('The preview')).toBeTruthy();
-    expect(theCards()).toEqual([]);
+  it("shows the OK's preview in the chat, and only the person's press gives it, bound to what was shown", async () => {
+    await show(msg("This starts Builder 3's cloud machine: [Add Builder 3](/tasks/ops/12)."));
+    const button = await approve();
+    // the preview, read from the OK itself: exactly what Approve gives
+    expect(gets).toContain('/api/v2/oks/r1');
+    expect(screen.getByText('builder-3')).toBeTruthy();
+    expect(screen.getByText(/start_machine/)).toBeTruthy();
+    // shown, never answered: nothing is written until the person presses
+    expect(sent).toEqual([]);
+    fireEvent.click(button);
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-shown' } }]));
+  });
+
+  it('an OK that shows a page draws that page at the version asked, not a newer one, and Approve answers that version', async () => {
+    const ask = {
+      ...ASK,
+      shows: ['page:pg1@3'],
+      page: { file_id: 'pg1', version: 3 },
+      line: 'Publish v0.5.0',
+    };
+    rows = [
+      {
+        ...OK,
+        ask: { ...OK.ask, shows: ['page:pg1@3'], line: 'Publish v0.5.0' },
+      },
+    ];
+    task = taskOf(ask, { visit_id: 'vis1' });
+    ok = { status: 404, body: { error: 'not_found' } };
+    await show(msg('Ready to publish: [Release v0.5.0](/tasks/ops/12).'));
+    // the page itself, at the version the OK asks on (3), never the newer one (4) written since
+    await waitFor(() => expect(gets).toContain('/api/v2/files/pg1/versions/3'));
+    expect(await screen.findByRole('button', { name: 'Release v0.5.0' })).toBeTruthy();
+    const button = await approve();
+    expect(sent).toEqual([]);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(sent).toEqual([
+        {
+          url: '/api/v2/tasks/t1/asks/r1/answer',
+          body: { value: 'ok', page_version: 'pg1@3', visit_id: 'vis1' },
+        },
+      ]),
+    );
+  });
+
+  it("Request changes keeps its own line in the card: Tico's message box is never aimed at the OK", async () => {
+    const aimed: unknown[] = [];
+    await show(msg('[Add Builder 3](/tasks/ops/12)'), true, (a) => aimed.push(a));
+    await approve();
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+    expect(await screen.findByLabelText('What should change?')).toBeTruthy();
+    expect(aimed).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it('starts no read of its own: it draws once the Needs-you list it observes is read', async () => {
     await show(msg('[Add Builder 3](/tasks/ops/12)'), false);
     expect(await screen.findByText(/Add Builder 3|Task/)).toBeTruthy();
-    expect(theCards()).toEqual([]);
-    expect(screen.queryByRole('link', { name: /Review and approve/ })).toBeNull();
+    expect(gets.filter((g) => g.startsWith('/api/v2/needs-you') || g.includes('/oks/'))).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     const flow = await flowOf();
     act(() => {
       queryClient.setQueryData(flowQuery.queryKey, flow);
     });
-    expect(await screen.findByRole('link', { name: /Review and approve/ })).toBeTruthy();
+    expect(await approve()).toBeTruthy();
   });
 
   it('shows for an OK behind an older ask on the same task', async () => {
-    rows = [{ ...OK, id: 't1:q', ask: { ...OK.ask, requirement_id: 'q', kind: 'page', line: 'Approve the region page?' } }, OK];
+    rows = [
+      {
+        ...OK,
+        id: 't1:q',
+        ask: {
+          ...OK.ask,
+          requirement_id: 'q',
+          kind: 'question',
+          line: 'Which region?',
+        },
+      },
+      OK,
+    ];
     const flow = await flowOf();
-    expect(flow.items.map((i) => i.ask?.kind)).toEqual(['page']);
+    expect(flow.items.map((i) => i.ask?.kind)).toEqual(['question']);
     await show(msg('[Add Builder 3](/tasks/ops/12)'));
-    expect((await screen.findByRole('link', { name: /Review and approve/ })).textContent).toContain("Start Builder 3's cloud machine");
+    expect(await approve()).toBeTruthy();
+    expect(screen.getByText('builder-3')).toBeTruthy();
+  });
+
+  it('keeps the link to the task while the task cannot be read', async () => {
+    taskStatus = 403;
+    const router = await show(msg('[Add Builder 3](/tasks/ops/12)'));
+    const card = await screen.findByRole('link', {
+      name: /Review and approve/,
+    });
+    expect(card.textContent).toContain("Start Builder 3's cloud machine");
+    fireEvent.click(card);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops/12'));
+    expect(sent).toEqual([]);
   });
 
   it('draws nothing for a message without a pending OK link', async () => {
     await show(msg('Done: [Add Builder 3](/tasks/ops/13).'));
     expect(await screen.findByText(/Done/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.queryByRole('link', { name: /Review and approve/ })).toBeNull();
-    expect(theCards()).toEqual([]);
+    expect(gets.filter((g) => g.includes('/tasks/t1') || g.includes('/oks/'))).toEqual([]);
   });
 });
 

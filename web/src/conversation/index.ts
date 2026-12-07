@@ -17,7 +17,7 @@ export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';
 export { activityQuery, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendFailed, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
 export { tasksIn } from './tasksIn';
 export { windowOf, type StreamWindow } from './window';
-export { PageCard } from './Rich';
+export { FileRefCard, PageCard } from './Rich';
 export { LivePage, liveSrc, LIVE_SANDBOX } from './LivePage';
 export { AppActSheet } from './AppActSheet';
 export { RuleCheck, answerLine } from './RuleBreaks';
