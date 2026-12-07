@@ -2,7 +2,7 @@
 // is (platforms.md 4.4). The page's own shortcuts live in web/; nothing here takes a key the page uses.
 import { app, BrowserWindow, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
 import { hostOf } from './address';
-import { logPath } from './log';
+import { log, logPath } from './log';
 import type { Shell } from './shell';
 import type { Updater } from './updater';
 
@@ -33,8 +33,26 @@ export function buildMenus(shell: Shell, updater: Updater): void {
     click: () => shell.switchTo(c.id),
   }));
   const active = shell.companies.find((c) => c.id === shell.activeId);
-  // Only a build with an update feed offers to check (updater.ts).
-  const updates: MenuItemConstructorOptions[] = updater.enabled ? [{ label: 'Check for updates…', click: () => void updater.check() }] : [];
+  // Only a build with an update feed offers update actions (updater.ts).
+  const updates: MenuItemConstructorOptions[] = updater.enabled
+    ? [
+        ...(updater.state?.state === 'ready'
+          ? [
+              {
+                label: updater.state.version ? `Restart to update to v${updater.state.version}…` : 'Restart to update…',
+                click: () => {
+                  try {
+                    updater.restart();
+                  } catch (error) {
+                    log('warn', `restart to update skipped: ${(error as Error).message}`);
+                  }
+                },
+              },
+            ]
+          : []),
+        { label: 'Check for updates…', click: () => void updater.check() },
+      ]
+    : [];
 
   const template: MenuItemConstructorOptions[] = [
     ...(mac

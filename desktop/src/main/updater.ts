@@ -224,11 +224,11 @@ export class Updater {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => {
-      if (this.state.state === 'downloading' || this.state.state === 'ready') return;
-      const installed = this.installedVersion();
-      if (!isVersionEligible(installed, info.version, this.activeCap)) {
-        log('info', `ignoring update ${info.version} (installed ${installed}, cap ${this.activeCap ?? 'latest'})`);
-        if (this.state.state !== 'none') this.set({ state: 'none' });
+      if (this.state.state === 'downloading') return;
+      const baseline = this.state.state === 'ready' && this.state.version ? this.state.version : this.installedVersion();
+      if (!isVersionEligible(baseline, info.version, this.activeCap)) {
+        log('info', `ignoring update ${info.version} (baseline ${baseline}, cap ${this.activeCap ?? 'latest'})`);
+        if (this.state.state !== 'none' && this.state.state !== 'ready') this.set({ state: 'none' });
         return;
       }
       autoUpdater.autoInstallOnAppQuit = true;
@@ -245,6 +245,9 @@ export class Updater {
         this.set({ state: 'ready', version: info.version });
         return;
       }
+      // MacUpdater hands off to Squirrel synchronously after emitting update-downloaded; block auto-install
+      // synchronously until verifyDownloadedAfterSignIn confirms the version is within the signed-in cap.
+      autoUpdater.autoInstallOnAppQuit = false;
       this.recheckQueued = false;
       void this.verifyDownloadedAfterSignIn(info.version);
     });
@@ -264,7 +267,7 @@ export class Updater {
 
   /** Coalesces post-sign-in rechecks while a check or download is in flight into one follow-up probe. */
   recheckAfterSignIn(): void {
-    if (!this.enabled || this.state.state === 'ready') return;
+    if (!this.enabled) return;
     if (this.checking || this.state.state === 'downloading') {
       this.recheckQueued = true;
       return;
@@ -298,15 +301,21 @@ export class Updater {
     } catch {
       // Fail open to the already-verified download on transient probe error.
     }
+    autoUpdater.autoInstallOnAppQuit = true;
     this.set({ state: 'ready', version });
   }
 
   async check(): Promise<void> {
-    if (!this.enabled || this.checking || this.state.state === 'downloading' || this.state.state === 'ready') return;
+    if (!this.enabled || this.checking || this.state.state === 'downloading') return;
     this.checking = true;
     try {
       const target = await this.resolveTarget();
       this.activeCap = target.cap;
+      // Already staged: skip querying GitHub if the probed server target is not newer than the staged version.
+      if (this.state.state === 'ready') {
+        const staged = parseSemver(this.state.version);
+        if (target.kind === 'tag' && staged && compareSemver(target.cap, staged) <= 0) return;
+      }
       autoUpdater.setFeedURL({ provider: 'generic', url: target.feedUrl });
       try {
         await autoUpdater.checkForUpdates();
@@ -332,7 +341,7 @@ export class Updater {
   }
 
   private isBusyState(): boolean {
-    return this.state.state === 'downloading' || this.state.state === 'ready';
+    return this.state.state === 'downloading';
   }
 
   restart(): void {

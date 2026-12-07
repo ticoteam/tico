@@ -973,4 +973,30 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     expect(c1Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
     expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
   });
+
+  it('overrides beforeunload when removing a company so no zombie renderer leaks, and broadcasts update:state to loaded views', async () => {
+    const shell = makeShell(many(2, 'c1'));
+    const c1Wc = wcOf(shell, 'c1')!;
+    c1Wc.emit('did-stop-loading');
+    const c2Wc = wcOf(shell, 'c2')!;
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // broadcastUpdate pushes update:state to every loaded company page on its own origin.
+    shell.broadcastUpdate({ state: 'ready', version: '0.6.468' });
+    expect(c1Wc.sent).toContainEqual(['update:state', { state: 'ready', version: '0.6.468' }]);
+    expect(c2Wc.sent).toContainEqual(['update:state', { state: 'ready', version: '0.6.468' }]);
+
+    // Simulate a page with an active beforeunload handler: close() fires will-prevent-unload and aborts unless prevented.
+    let prevented = false;
+    c1Wc.close = function () {
+      this.emit('will-prevent-unload', { preventDefault: () => (prevented = true) });
+      if (prevented) mocks.FakeWebContents.prototype.close.call(this);
+    };
+
+    await shell.remove('c1');
+    expect(prevented).toBe(true);
+    expect(c1Wc.isDestroyed()).toBe(true);
+    expect(shell.company('c1')).toBeUndefined();
+  });
 });

@@ -24,7 +24,7 @@ const RULES = CSS.replace(/\/\*[\s\S]*?\*\//g, '')
 function region(el: Element | null): string {
   for (let e = el; e; e = e.parentElement) {
     let own: string | undefined;
-    for (const r of RULES) if (r.selectors.some((s) => e.matches(s))) own = r.region;
+    for (const r of RULES) if (r.selectors.some((s) => !s.includes('::') && e.matches(s))) own = r.region;
     if (own) return own;
   }
   return 'none';
@@ -32,20 +32,41 @@ function region(el: Element | null): string {
 
 // The desktop's frame as Desk.tsx draws it: the title bar, then the row of the rail, Tico and the page on the ground.
 const DESK = `
-  <div class="app-tico shell-frame has-trail desk">
-    <header class="shell-title"><span class="trail">Inbox</span></header>
-    <div class="desk-row">
-      <nav class="desk-rail"><span class="rail-text">Team</span><button type="button">Inbox</button></nav>
-      <div class="desk-tico"><p class="tico-text">Ask Tico</p></div>
-      <div class="desk-ws">
-        <div class="desk-wspage">
-          <main class="pane page ibx">
-            <header class="ibx-top"><h1>Inbox</h1></header>
-            <article class="ibx-card"><h2 class="ibx-title">Roll firmware 2.4 out</h2><p class="ibx-request">Ring 1 is 50 units</p></article>
-          </main>
-          <section class="pane"><header class="page-head"><h1>Tasks</h1></header><p class="page-text">A task</p></section>
+  <div class="shell-col">
+    <div class="app-tico shell-frame has-trail desk">
+      <header class="shell-title"><span class="trail">Inbox</span></header>
+      <div class="desk-row">
+        <nav class="desk-rail"><span class="rail-text">Team</span><button type="button">Inbox</button></nav>
+        <div class="desk-tico"><p class="tico-text">Ask Tico</p></div>
+        <div class="desk-ws">
+          <div class="desk-wspage">
+            <main class="pane page ibx">
+              <header class="ibx-top"><h1>Inbox</h1></header>
+              <article class="ibx-card"><h2 class="ibx-title">Roll firmware 2.4 out</h2><p class="ibx-request">Ring 1 is 50 units</p></article>
+            </main>
+            <section class="pane">
+              <header class="page-head"><h1>Tasks</h1></header>
+              <div class="stage-head"><h2 class="sec-name">Doing</h2></div>
+              <p class="page-text">A task</p>
+            </section>
+          </div>
+        </div>
+        <div class="desk-modal" role="dialog">
+          <header class="page-head"><span class="col-sub">Model</span></header>
+          <header class="side-head"><span class="head-sub">Chat</span></header>
         </div>
       </div>
+    </div>
+    <div class="vw">
+      <header class="side-head"><span class="vw-sub">Task chat</span></header>
+      <div class="stage-head"><span class="vw-sec">Files</span></div>
+    </div>
+  </div>`;
+
+const PHONE = `
+  <div class="shell-col">
+    <div class="phone">
+      <div class="pg"><main class="pane page ibx"><header class="ibx-top"><h1>Inbox</h1></header></main></div>
     </div>
   </div>`;
 
@@ -79,6 +100,25 @@ describe('the Mac desktop window frame', () => {
     expect(region($('.shell-title .trail'))).toBe('drag');
     expect(region($('.page-head h1'))).toBe('drag');
     expect(region($('.desk-rail button'))).toBe('no-drag');
+  });
+
+  it('leaves scrollable stage-head headings and floating modal headers selectable (no-drag)', () => {
+    document.documentElement.dataset.desktop = 'mac';
+    document.body.innerHTML = DESK;
+    expect(region($('.desk-wspage .stage-head .sec-name'))).toBe('no-drag');
+    expect(region($('.desk-modal .col-sub'))).toBe('no-drag');
+    expect(region($('.desk-modal .head-sub'))).toBe('no-drag');
+    expect(region($('.vw .vw-sub'))).toBe('no-drag');
+    expect(region($('.vw .vw-sec'))).toBe('no-drag');
+  });
+
+  it('gives narrow Mac phone layout top clearance and a top drag strip while keeping body no-drag', () => {
+    document.documentElement.dataset.desktop = 'mac';
+    document.body.innerHTML = PHONE;
+    expect(region($('.phone .ibx-top h1'))).toBe('no-drag');
+    expect(CSS).toMatch(/\.phone\{[^}]*--sat:\s*var\(--desktop-inset-top\)/);
+    expect(CSS).toMatch(/\.phone::before\{[^}]*-webkit-app-region:\s*drag/);
+    expect(CSS).toMatch(/\.phone:not\(\[data-split\]\)>\.pg\{[^}]*padding-top:\s*calc\(var\(--desktop-inset-top\)\)/);
   });
 
   it('sets no region outside the Mac app', () => {
