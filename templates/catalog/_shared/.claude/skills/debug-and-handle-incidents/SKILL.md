@@ -78,10 +78,10 @@ meanwhile.
    update yourself under the sending policy when it states only those facts. When it states a cause, fault, breach or
    compensation, publish the draft as a task page and ask the owner to approve the wording:
    `tico task ask <id> --to <owner> --kind ok "Do you approve this wording for the incident update?" --show page:<id> --version N`.
-   Once the wording is approved, follow the channel's sending policy. Use the channel's approval flow for the exact
-   message and destination, such as the held-send OK for email. For a send that uses a generic bound OK, request it
-   with `--for KIND:ID --content JSON` and run `tico ok use <requirement> --for KIND:ID --content JSON` with the same
-   subject and content just before sending. Send the next update at the promised time even when there is nothing new.
+   Once the wording is approved, follow the channel's sending policy. If the send requires approval, use the channel's
+   approval flow for the exact message and destination, such as the held-send OK for email. If that flow is unavailable,
+   hand the approved wording and destination to the owner to send. Send the next update at the promised time even when
+   there is nothing new.
    (Skills `set-severity-and-owner` and `write-a-customer-update` if your role has them, for a single customer's case.)
 
 **Reduce the harm**
