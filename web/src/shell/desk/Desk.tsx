@@ -193,42 +193,54 @@ export function Desk(p: DeskProps) {
               {mate ? (
                 <>
                   <div className="desk-scrim" aria-hidden="true" onClick={leaveMate} />
-                  <div className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate">
-                    <div className="desk-matechat">
-                      <SheetContext value={sheet('chat')}>{p.page}</SheetContext>
-                    </div>
-                    {p.widgets ? (
-                      <div className="desk-matepage" data-split={p.split ? '' : undefined}>
-                        {p.split && (
-                          <header className="desk-mate-head">
+                  <div className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate" data-split={p.split ? '' : undefined}>
+                    {p.split && (
+                      <header className="desk-modal-head">
+                        <div className="desk-modal-who">
+                          {p.split.face}
+                          <b className="desk-modal-name">{p.split.name}</b>
+                        </div>
+                        <div className="desk-modal-acts">
+                          {p.widgets && (
                             <div className="desk-mate-seg" role="tablist" aria-label="Sidebar view">
                               <button
                                 type="button"
                                 role="tab"
                                 className={!p.split.settings ? 'desk-mate-tab is-on' : 'desk-mate-tab'}
+                                aria-label="Details"
+                                title="Details"
                                 aria-selected={!p.split.settings}
                                 onClick={p.split.onDetails}
                               >
                                 <Icon name="panel" />
-                                <span>Details</span>
                               </button>
                               <button
                                 type="button"
                                 role="tab"
                                 className={p.split.settings ? 'desk-mate-tab is-on' : 'desk-mate-tab'}
+                                aria-label="Settings"
+                                title="Settings"
                                 aria-selected={p.split.settings}
                                 onClick={p.split.onSettings}
                               >
                                 <Icon name="gear" />
-                                <span>Settings</span>
                               </button>
                             </div>
-                            <IconButton icon="close" label="Close" size="sm" quiet onClick={leaveMate} />
-                          </header>
-                        )}
-                        <SheetContext value={sheet('page', p.split ? undefined : leaveMate)}>{p.widgets}</SheetContext>
+                          )}
+                          <IconButton icon="close" label="Close" size="sm" quiet onClick={leaveMate} />
+                        </div>
+                      </header>
+                    )}
+                    <div className="desk-modal-body">
+                      <div className="desk-matechat">
+                        <SheetContext value={sheet('chat')}>{p.page}</SheetContext>
                       </div>
-                    ) : null}
+                      {p.widgets ? (
+                        <div className="desk-matepage">
+                          <SheetContext value={sheet('page', p.split ? undefined : leaveMate)}>{p.widgets}</SheetContext>
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 </>
               ) : null}
