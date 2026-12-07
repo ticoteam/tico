@@ -13,12 +13,13 @@ vi.mock('@/live', async (real) => ({ ...(await real<object>()), onTopic: vi.fn((
 /* The palette loads the first time search opens. When it cannot, search closes and the cursor goes back to what held
    it, rather than staying in the hidden catcher with nothing drawn. */
 describe('search that cannot load', () => {
-  it('closes and gives the cursor back to the button that opened it', async () => {
+  it('closes, notifies the shell, and gives the cursor back to the button that opened it', async () => {
+    const onSearchLoadError = vi.fn();
     const root = createRootRoute({
       component: () => (
         <>
           <button type="button">Search</button>
-          <ActionsRoot dot={() => null} fold={() => {}} />
+          <ActionsRoot dot={() => null} fold={() => {}} onSearchLoadError={onSearchLoadError} />
         </>
       ),
     });
@@ -30,5 +31,6 @@ describe('search that cannot load', () => {
     expect(searchState().open).toBe(true);
     await waitFor(() => expect(searchState().open).toBe(false));
     expect(document.activeElement).toBe(button);
+    expect(onSearchLoadError).toHaveBeenCalledTimes(1);
   });
 });

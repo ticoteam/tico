@@ -233,4 +233,25 @@ describe('View menu target resolution', () => {
     expect(findWc.setZoomLevel).not.toHaveBeenCalled();
     expect(findWc.toggleDevTools).not.toHaveBeenCalled();
   });
+
+  it('shows a Restart to update menu item when an update is ready', () => {
+    const companyWc = makeWc(0);
+    const shell = {
+      win: makeWin(),
+      activeId: 'cacme',
+      companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
+      contentsOf: vi.fn(() => companyWc),
+      visibleContents: vi.fn(() => companyWc),
+    } as unknown as Shell;
+    const restart = vi.fn();
+    const updater = { enabled: true, state: { state: 'ready', version: '0.6.468' }, check: vi.fn(), restart } as unknown as Updater;
+
+    buildMenus(shell, updater);
+
+    const rootLabel = process.platform === 'darwin' ? 'Tico' : 'File';
+    const restartItem = findMenuItem(rootLabel, 'Restart to update to v0.6.468…');
+    (restartItem.click as () => void)();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(findMenuItem(rootLabel, 'Check for updates…')).toBeDefined();
+  });
 });

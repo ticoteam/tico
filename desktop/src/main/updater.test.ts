@@ -288,8 +288,14 @@ describe('the updater', () => {
     await again;
   });
 
-  it('never checks while an update downloads or waits to install', async () => {
-    const updater = started();
+  it('never checks while an update downloads, and when ready skips re-checking unless a newer release is available', async () => {
+    let release = '0.2.0';
+    const updater = started(false, vi.fn(), {
+      installedVersion: '0.1.0',
+      companies: () => [{ url: 'https://acme.example', partition: 'persist:company-a' }],
+      fetchPartition: async () => jsonResponse({ service: 'tico', release }),
+      fetchGithub: async () => textResponse('', 404),
+    });
     await flush();
     mocks.autoUpdater.emit('update-available', { version: '0.2.0' });
     mocks.finishCheck();
@@ -302,8 +308,27 @@ describe('the updater', () => {
     mocks.autoUpdater.emit('update-downloaded', { version: '0.2.0' });
     mocks.autoUpdater.emit('update-not-available', { version: '0.2.0' });
     expect(updater.state).toEqual({ state: 'ready', version: '0.2.0' });
+    // Server still at 0.2.0 -> re-probes /healthz, sees target <= staged, skips checkForUpdates.
     await updater.check();
     expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.state).toEqual({ state: 'ready', version: '0.2.0' });
+
+    // Server advances to 0.3.0 -> re-probes /healthz, checks v0.3.0, and downloads it.
+    release = '0.3.0';
+    const next = updater.check();
+    await flush();
+    expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+      provider: 'generic',
+      url: 'https://github.com/ticoteam/tico/releases/download/v0.3.0/',
+    });
+    mocks.autoUpdater.emit('update-available', { version: '0.3.0' });
+    expect(updater.state).toEqual({ state: 'downloading', version: '0.3.0' });
+    expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(2);
+    mocks.finishCheck();
+    await next;
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.3.0' });
+    expect(updater.state).toEqual({ state: 'ready', version: '0.3.0' });
   });
 
   it('marks the app quitting only when the install goes ahead, so no page can hold that quit', async () => {
@@ -574,8 +599,10 @@ describe('the updater', () => {
     mocks.finishCheck();
     await flush();
 
-    // Download completes for 0.6.0: updater re-probes, sees cap 0.4.0 < 0.6.0, blocks auto-install, and re-checks v0.4.0
+    // Download completes for 0.6.0: autoInstallOnAppQuit is disabled synchronously before async /healthz completes
+    // (closing the MacUpdater / Squirrel race), then updater re-probes, sees cap 0.4.0 < 0.6.0, and re-checks v0.4.0.
     mocks.autoUpdater.emit('update-downloaded', { version: '0.6.0' });
+    expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false);
     await flush();
     await flush();
     expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false);

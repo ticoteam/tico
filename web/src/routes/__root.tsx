@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
@@ -47,7 +47,8 @@ import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
 import { Segmented } from '@/kit/Segmented';
-import { Toasts } from '@/kit/Toast';
+import { Toasts, toast } from '@/kit/Toast';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
 import { useMotionRoot } from '@/motion';
 import { PanelHost, usePagePanelOpen } from '@/pagekinds';
@@ -143,22 +144,52 @@ function NotFound() {
 
 /* An open task's chat comes with the task's own code: the first load carries the shell only. So does every part the
    root mounts over a page: each loads the first time it has something to show (Later), never before the first paint. */
-const CallBar = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.CallBar })));
-const CallSide = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.CallSide })));
-const RingCard = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.RingCard })));
-const FileViewerHost = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.FileViewerHost })));
-const SupportChat = lazy(() => import('@/features/support/exports').then((m) => ({ default: m.SupportChat })));
-const TeammateChat = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.TeammateChat })));
-const AddTeammate = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.AddTeammate })));
-const TeamAccess = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.TeamAccess })));
-const StartCall = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.StartCall })));
+const CallBar = lazyRetry(() => import('@/features/calls/pages').then((m) => ({ default: m.CallBar })));
+const CallSide = lazyRetry(() => import('@/features/calls/pages').then((m) => ({ default: m.CallSide })));
+const RingCard = lazyRetry(() => import('@/features/calls/pages').then((m) => ({ default: m.RingCard })));
+const FileViewerHost = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.FileViewerHost })));
+const SupportChat = lazyRetry(() => import('@/features/support/exports').then((m) => ({ default: m.SupportChat })));
+const TeammateChat = lazyRetry(() => import('@/features/team/exports').then((m) => ({ default: m.TeammateChat })));
+const AddTeammate = lazyRetry(() => import('@/features/team/exports').then((m) => ({ default: m.AddTeammate })));
+const TeamAccess = lazyRetry(() => import('@/features/team/exports').then((m) => ({ default: m.TeamAccess })));
+const StartCall = lazyRetry(() => import('@/features/calls/pages').then((m) => ({ default: m.StartCall })));
+
+function OverlayFailed({ reset }: { reset: () => void }) {
+  useEffect(() => {
+    toast({
+      text: 'Could not load this view. Reload or try again.',
+      kind: 'failed',
+      action: { label: 'Retry', run: reset },
+    });
+  }, [reset]);
+  return null;
+}
 
 /** Mounted from the first time `on` holds, and kept after: its code loads only once it is needed, and what it shows
-    can still close in its own way (a dialog's last step stays drawn while it closes). */
-function Later({ on, children }: { on: boolean; children: ReactNode }) {
-  const [seen, setSeen] = useState(on);
-  if (on && !seen) setSeen(true);
-  return seen ? <Suspense fallback={null}>{children}</Suspense> : null;
+    can still close in its own way (a dialog's last step stays drawn while it closes). A chunk failure stays inside
+    this boundary so it never tears down the shell or drops a live call. */
+export function Later({ on, children }: { on: boolean; children: ReactNode }) {
+  const [state, setState] = useState({ seen: on, wasOn: on, epoch: 0 });
+  if (on !== state.wasOn) {
+    setState({
+      seen: state.seen || on,
+      wasOn: on,
+      epoch: on ? state.epoch + 1 : state.epoch,
+    });
+  }
+  return state.seen ? (
+    <CatchBoundary getResetKey={() => state.epoch} errorComponent={OverlayFailed}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </CatchBoundary>
+  ) : null;
+}
+
+function SafeSuspense({ resetKey, children }: { resetKey: string | number; children: ReactNode }) {
+  return (
+    <CatchBoundary getResetKey={() => resetKey} errorComponent={OverlayFailed}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </CatchBoundary>
+  );
 }
 
 /** A task that fails to draw (its code did not load, say) fails alone: the page under it stays, and Close takes the
@@ -182,6 +213,12 @@ function TaskFailed() {
 const dotEl = () => dot.el();
 const closeChat = () => void run('shell.closeChat', {}, { via: 'click' });
 const bare = (id: string) => id.slice(id.indexOf(':') + 1);
+const searchLoadFailed = () =>
+  toast({
+    text: 'Could not load Search. Reload or try again.',
+    kind: 'failed',
+    action: { label: 'Reload', run: () => location.reload() },
+  });
 
 /* Before the app: sign in, a refusal, a boot failure. The start feature decides; the app opens once it says so. */
 function Root() {
@@ -203,7 +240,7 @@ function CallWindow() {
       <div className="shell-callwin">
         <Outlet />
       </div>
-      <ActionsRoot dot={dotEl} fold={foldSheet} />
+      <ActionsRoot dot={dotEl} fold={foldSheet} onSearchLoadError={searchLoadFailed} />
       <Toasts />
     </>
   );
@@ -318,9 +355,9 @@ function App() {
   let chat: ReactNode =
     at.chat === SUPPORT_CHAT ? (
       <Sheet kind="chat" label="Tico support">
-        <Suspense fallback={null}>
+        <SafeSuspense resetKey={SUPPORT_CHAT}>
           <SupportChat />
-        </Suspense>
+        </SafeSuspense>
       </Sheet>
     ) : at.chat ? (
       <SecondChat chat={at.chat} />
@@ -329,9 +366,9 @@ function App() {
   let side: ReactNode;
   if (arrangement === 'call' && a) {
     side = (
-      <Suspense fallback={null}>
+      <SafeSuspense resetKey={a}>
         <CallSideBeside room={decodeURIComponent(a)} />
-      </Suspense>
+      </SafeSuspense>
     );
   } else if (arrangement === 'agent' && a) {
     widgets = page;
@@ -431,7 +468,7 @@ function App() {
       {signedIn ? <PageIntro /> : null}
       {/* Add teammate over any page (`?add=`), onto the team the address names */}
       <Later on={!!adding}>{adding ? <AddTeammate step={adding} team={addTo ?? ''} /> : null}</Later>
-      <ActionsRoot dot={dotEl} fold={foldSheet} />
+      <ActionsRoot dot={dotEl} fold={foldSheet} onSearchLoadError={searchLoadFailed} />
       <Toasts />
       {offline && offSlot && createPortal(<OfflineBar held={held} />, offSlot)}
       {/* what a page app asks to write, over whatever frame asked */}
@@ -812,9 +849,9 @@ function SecondChat({ chat }: { chat: string }) {
   const who = useActor(bare(chat));
   return (
     <Sheet kind="chat" label={`Chat with ${who?.name ?? 'teammate'}`}>
-      <Suspense fallback={null}>
+      <SafeSuspense resetKey={chat}>
         <ChatSheet chat={chat} />
-      </Suspense>
+      </SafeSuspense>
     </Sheet>
   );
 }
@@ -888,14 +925,14 @@ function OwnerBar({ bar, place }: { bar: OwnerBarState; place: PageAt }) {
   return (
     <Sheet kind="chat" label={`Chat with ${bar.name}`}>
       {shown && (
-        <Suspense fallback={null}>
+        <SafeSuspense resetKey={bar.owner}>
           <ChatSheet
             dm
             chat={chatAddress(bar.owner, 'agent')}
             from={fromPage(here)}
             starters={[`What needs me on ${place.label}?`, `What changed on ${place.label} this week?`]}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
     </Sheet>
   );
@@ -923,9 +960,9 @@ function TeammateSheet({ who }: { who: string }) {
         lead={actor ? <Avatar decorative kind={actor.kind} name={actor.name} initials={short(actor.name)} hue={actor.hue ?? 0} size={28} live={actor.working} /> : null}
         status={actor?.kind === 'agent' ? <StatusDots who={actor.id} /> : undefined}
       />
-      <Suspense fallback={null}>
+      <SafeSuspense resetKey={who}>
         <TeammateChat who={who} />
-      </Suspense>
+      </SafeSuspense>
     </Sheet>
   );
 }
