@@ -61,6 +61,9 @@ def why_not(c: Any, who: Any, task_id: str, ref: str) -> str:
         or any(refs.get(key) for key in RELAYED)
     ):
         return "Only a person's own comment on the task lends their rights; other messages lend nothing"
+    if msg.get("edited_at"):
+        # The words it asked with are gone, and may have taken the request back: the person asks again.
+        return "That comment was edited after it asked; ask the person again"
     if msg["recipient_id"] != who.actor:
         return "That comment was not sent to you"
     if H.message_task_id(msg) != task_id:

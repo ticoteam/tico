@@ -1500,6 +1500,9 @@ def create_proposal(
     shown=None,
     why="",
     read_back=False,
+    line=None,
+    comment=None,
+    own_click=False,
 ):
     """One pending action for `who` to confirm, and its card in `room`, written by the bot that proposed it.
 
@@ -1507,7 +1510,14 @@ def create_proposal(
     that always needs their own click (adding people, roles, shared credentials, a computer that does not
     take members' bots). Either way only the person's own confirm runs it, as them. `shown`: the card's lines, when the
     route that asks says what changes in safer words than the body (a destination by scheme, host and port only).
-    `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save."""
+    `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save.
+    `line`: the card's line in a thread others read too (backend/comment_cards.py), instead of "Needs your OK: ...", which
+    only its owner can open. `comment`: the person's comment on a task the card was made from (its own card in that
+    thread: another comment gets another). `own_click`: a comment card for what only the person does themselves
+    (comment_cards.OWN), whose tap is their own click (backend/auth.py)."""
+    from . import comment_cards
+
+    own_click = bool(own_click and comment and method == "POST" and comment_cards.OWN.fullmatch(path or ""))
     path = route_policy.strict_path(path)
     from . import goal_read_back
 
@@ -1517,7 +1527,7 @@ def create_proposal(
             "A goal read-back's save is put on a card only by the read-back itself (`tico goal read-back`)",
             422,
         )
-    if not valid_operation(method, path, settings, proposer):
+    if not own_click and not valid_operation(method, path, settings, proposer):
         raise Problem(
             "operation",
             "That is not something that can be proposed: it is not on the list of routes a person confirms",
@@ -1536,7 +1546,7 @@ def create_proposal(
         raise Problem(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
-    if route_policy.agent_ops_person_only(method, path, body):
+    if not own_click and route_policy.agent_ops_person_only(method, path, body):
         raise Problem(
             "operation",
             "Only the person does this themselves in Tico; it cannot be proposed on a card",
@@ -1582,10 +1592,22 @@ def create_proposal(
     require_addressed(c, who, path, body)
     # In an Assistant thread the same card is the same card in that thread: another thread gets its own to click.
     in_thread = (room or {}).get("scope") == rooms.PERSONAL and (room or {}).get("room_key") == rooms.ASSISTANT_ROOM
+    # A comment's card is that comment's, in its task's thread: a retry of the same call from it is the same card, and
+    # another comment, or another task's, gets its own.
+    scoped = " AND conversation_id=?" if in_thread or comment else ""
+    scoped += " AND json_extract(delegation_origin, '$.cited')=?" if comment else ""
     same = c.execute(
         "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' AND method=? AND path=? "
-        "AND body=? AND proposer=?" + (" AND conversation_id=?" if in_thread else ""),
-        (who.actor, method, path, json.dumps(body), proposer, *((room["id"],) if in_thread else ())),
+        "AND body=? AND proposer=?" + scoped,
+        (
+            who.actor,
+            method,
+            path,
+            json.dumps(body),
+            proposer,
+            *((room["id"],) if in_thread or comment else ()),
+            *((comment,) if comment else ()),
+        ),
     ).fetchone()
     if same:
         # The same card again is the same card: a retried command never leaves two to click.
@@ -1608,11 +1630,11 @@ def create_proposal(
         # One line per step: what it does to which task, and the fields it changes.
         diff = groups(c, body["actions"])
         for s in body["actions"]:
-            line, changes = describe(c, s["method"], s["path"], s["body"], who, admins)
+            step_line, changes = describe(c, s["method"], s["path"], s["body"], who, admins)
             fields = changes or [{"field": k, "new": v} for k, v in s["body"].items()]
             diff.append(
                 {
-                    "field": line,
+                    "field": step_line,
                     "new": ", ".join(f"{d['field']}: {d['new']}" for d in fields if d["field"] != "version"),
                 }
             )
@@ -1628,14 +1650,15 @@ def create_proposal(
             verified_cited = str((instruction(c, who, asked) or {}).get("cited") or "")
         except Problem:
             verified_cited = ""
-    origin = H.DELEGATION_ORIGIN.get() or H.make_delegation_origin(
+    origin = (None if comment else H.DELEGATION_ORIGIN.get()) or H.make_delegation_origin(
         principal=who.actor,
         delegate=(
             ("bot:" + proposer) if proposer and not str(proposer).startswith(("bot:", "page:")) else str(proposer or "")
         ),
         via="botops" if proposer == "botops" else "assistant" if proposer == "assistant" else "page_chat",
-        kind="proposed",
-        cited=verified_cited,
+        # A comment's card says so (its decline, its tap: comment_cards), and cites that comment.
+        kind=(comment_cards.OWN_KIND if own_click else comment_cards.KIND) if comment else "proposed",
+        cited=comment or verified_cited,
         attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
         confirmed=False,
     )
@@ -1668,7 +1691,7 @@ def create_proposal(
         c,
         "bot:" + bot,
         who.actor,
-        "Needs your OK: " + summary,
+        line or "Needs your OK: " + summary,
         room,
         "say",
         {"assistant": True, "action": row["id"]},
@@ -1914,6 +1937,35 @@ def availability(c, settings, who):
 OLD_REPO_SUMMARY = re.compile(r"Set .+'s repository access to (own|all|chosen)\b")
 
 
+def comment_cards_listed():
+    """The diff fields a comment card lists for its owner alone (backend/comment_cards.py LISTED)."""
+    from . import comment_cards
+
+    return comment_cards.LISTED
+
+
+def comment_card(origin):
+    """Whether a stored card's origin is a person's comment on a task (backend/comment_cards.py)."""
+    from . import comment_cards
+
+    return isinstance(origin, dict) and origin.get("kind") in (comment_cards.KIND, comment_cards.OWN_KIND)
+
+
+def own_click(row, path=None):
+    """Whether a stored card's tap is the person's own click: a comment's card for what only they do themselves
+    (comment_cards.OWN), made so by the server (create_proposal), never by what a bot sent."""
+    from . import comment_cards
+
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    return (
+        isinstance(origin, dict)
+        and origin.get("kind") == comment_cards.OWN_KIND
+        and row.get("method") == "POST"
+        and bool(comment_cards.OWN.fullmatch(path or row.get("path") or ""))
+    )
+
+
 def action_view(row, c=None):
     result = json.loads(row["result"]) if row.get("result") else None
     origin_raw = row.get("delegation_origin")
@@ -1936,6 +1988,11 @@ def action_view(row, c=None):
         "result": result,
         **({"delegation_origin": origin} if origin is not None else {}),
     }
+    if comment_card(origin):
+        # Its own list, for its owner (who alone reads this view): the sub-tasks it closes too, or the file by name.
+        view["listed"] = [f"{d['field']}: {d['new']}" for d in view["diff"] if d.get("field") in comment_cards_listed()]
+        if "closes_too" in view["body"]:
+            view["decline"] = "Keep open"  # turning a comment's close down leaves the task open
     if c is not None and view["proposer"] == "assistant" and view["conversation_id"]:
         # A card the Strategy Owner put in the owner's earlier chat with it says it is the Strategy Owner's, by its name.
         if (H.conversation(c, view["conversation_id"]) or {}).get("room_key") == rooms.STRATEGY_ROOM:
@@ -3093,7 +3150,7 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
 
 
 # What a teammate's withdraw answer leaves out of a card that is not theirs.
-WITHDRAWN_HIDDEN = frozenset(("body", "diff", "description", "result", "delegation_origin"))
+WITHDRAWN_HIDDEN = frozenset(("body", "diff", "description", "result", "delegation_origin", "listed"))
 
 
 @router.post(
@@ -3254,12 +3311,30 @@ def proposals(request: Request, deps: Injected, proposer: str = "", owner: str =
                     "owner": r["owner"],
                     "proposer": r["proposer"],
                     "summary": r["summary"],
-                    "description": r["description"],
+                    "description": r["description"] if _lists_words(c, deps.auth, who, dict(r)) else "",
                     "created_at": r["created_at"],
                 }
                 for r in rows
             ]
         }
+
+
+def _lists_words(c, auth, who, row):
+    """Whether a waiting card's words are listed to `who`: always, but a comment's card (its task's title and the
+    person's words, backend/comment_cards.py) only to its owner and to whoever reads that task."""
+    origin = row.get("delegation_origin")
+    if row["owner"] == who.actor or not comment_card(
+        json.loads(origin) if isinstance(origin, str) and origin else origin
+    ):
+        return True
+    task_id = (H.conversation(c, row["conversation_id"]) or {}).get("task_id")
+    if not task_id:
+        return False
+    try:
+        auth.task(c, who, task_id)
+    except Problem:
+        return False
+    return True
 
 
 @router.post(
@@ -3414,7 +3489,9 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     out = None
     try:
         path = route_policy.strict_path(row["path"])
-        if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
+        if not own_click(row, path) and not valid_operation(
+            row["method"], path, settings, row.get("proposer") or "assistant"
+        ):
             raise Problem("operation", "This proposal is not on the list of routes a person confirms", 422)
         api = Internal(request)
         api.headers["x-tico-assistant-action"] = aid + "." + secret

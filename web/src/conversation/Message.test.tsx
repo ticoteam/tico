@@ -544,6 +544,40 @@ describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
   });
 });
 
+describe('A close card from a comment (backend/comment_cards.py)', () => {
+  it('names the turn-down "Keep open" when the card says so, and "Not now" otherwise', async () => {
+    const action = (id: string, decline?: string) => ({
+      status: 200,
+      body: { action: { id, summary: 'Close all', description: 'Close "Launch" and its open sub-task?', status: 'pending', decline } },
+    });
+    serve((url, method) => {
+      if (method !== 'GET') return undefined;
+      if (url.endsWith('/api/v2/assistant/actions/close-1')) return action('close-1', 'Keep open');
+      if (url.endsWith('/api/v2/assistant/actions/other-1')) return action('other-1');
+      return undefined;
+    });
+    show([
+      { ...msg(1, 'bot:botops', 'For Ana: close it?'), refs: { assistant: true, action: 'close-1' } },
+      { ...msg(2, 'bot:botops', 'For Ana: delete it?'), refs: { assistant: true, action: 'other-1' } },
+    ]);
+    expect(await screen.findByRole('button', { name: 'Keep open' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Close all' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Not now' })).toHaveLength(1);
+  });
+
+  it('lists what only its owner reads (the sub-tasks it closes too) on the card itself', async () => {
+    serve((url, method) => {
+      if (method !== 'GET' || !url.endsWith('/api/v2/assistant/actions/close-2')) return undefined;
+      return {
+        status: 200,
+        body: { action: { id: 'close-2', summary: 'Close all', description: 'Close "Launch"?', status: 'pending', listed: ['Closes too: Check the copy'] } },
+      };
+    });
+    show([{ ...msg(1, 'bot:botops', 'For Ana: close it?'), refs: { assistant: true, action: 'close-2' } }]);
+    expect(await screen.findByText('Closes too: Check the copy')).toBeTruthy();
+  });
+});
+
 describe('An Inbox Rules Confirm card', () => {
   const card = (body: Record<string, unknown>, description: string) => (url: string, method: string) =>
     url.endsWith('/api/v2/assistant/actions/act-2') && method === 'GET'

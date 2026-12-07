@@ -169,14 +169,15 @@ def test_a_comment_deleted_before_the_write_lends_nothing(api, agent_ops, monkey
 
 
 def test_a_comment_never_closes_the_tasks_under_its_task(api, agent_ops):
-    """Closing a task closes what is open under it: a comment lends rights on its own task only, so that close is refused."""
+    """Closing a task closes what is open under it: a comment lends rights on its own task only, so that close waits for
+    the person's own tap on a card."""
     task, attempt = _commented(api, agent_ops)
     child = post(
         api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": task["id"]}, "cara-test"
     )
     tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "x"})
-    assert tried.status_code == 403, tried.text
-    assert "sub-task" in tried.json()["error"]["detail"]
+    assert tried.status_code == 200, tried.text
+    assert tried.json()["needs_confirm"] is True  # Cara's Close all card (backend/tests/test_comment_cards.py)
     assert _task(api, task["id"])["status"] == "open" and _task(api, child["id"])["status"] == "open"
 
 
@@ -203,8 +204,9 @@ def _closed_stage(api, task_id):
 
 
 def test_a_comment_never_closes_open_work_under_a_finished_sub_task_or_by_the_stage_name(api, agent_ops):
-    """The close itself refuses to carry a comment's rights below its task: through a sub-task that already ended, and
-    whatever the closed stage is called in the request."""
+    """A comment's close never carries its rights below its task: through a sub-task that already ended, and whatever
+    the closed stage is called in the request, the open work below makes it the person's Confirm card
+    (backend/comment_cards.py), and nothing closes."""
     task, attempt = _commented(api, agent_ops)
     ended = post(
         api, "tasks", {"owner": "ops", "title": "Draft the copy", "body": "x", "parent": task["id"]}, "ana-test"
@@ -216,7 +218,7 @@ def test_a_comment_never_closes_open_work_under_a_finished_sub_task_or_by_the_st
     assert _task(api, ended["id"])["status"] == "done"
     for to in ("closed", _closed_stage(api, task["id"])):
         tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": to, "why": "x"})
-        assert tried.status_code >= 400 and tried.json()["error"]["code"] == "on_behalf_of", (to, tried.text)
+        assert tried.status_code == 200 and tried.json()["needs_confirm"] is True, (to, tried.text)
         assert _task(api, task["id"])["status"] == "open" and _task(api, below["id"])["status"] == "open", to
 
 
@@ -264,13 +266,13 @@ def test_agent_ops_keeps_the_confirm_rule_when_it_cites_the_comment_by_id(api, a
 
 def test_a_comment_never_closes_what_its_task_filed_by_the_closed_stage(api, agent_ops):
     """A sub-task filed in the task's current stage closes with it before anything under it is looked at: named by the
-    Closed stage's id, that close is refused too, and both stay open."""
+    Closed stage's id, that close is the person's Confirm card too, and both stay open."""
     task, attempt = _commented(api, agent_ops)
     child = post(
         api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": task["id"]}, "cara-test"
     )
     tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": _closed_stage(api, task["id"]), "why": "x"})
-    assert tried.status_code >= 400 and tried.json()["error"]["code"] == "on_behalf_of", tried.text
+    assert tried.status_code == 200 and tried.json()["needs_confirm"] is True, tried.text
     assert _task(api, task["id"])["status"] == "open" and _task(api, child["id"])["status"] == "open"
 
 
@@ -304,3 +306,17 @@ def test_a_comment_never_moves_its_task_to_another_pipeline(api, agent_ops):
     assert tried.status_code == 403, tried.text
     assert tried.json()["error"]["code"] == "on_behalf_of", tried.text
     assert _task(api, task["id"])["pipeline_id"] != other
+
+
+def test_a_comment_edited_since_it_asked_lends_nothing(api, agent_ops):
+    """A person who edits their comment may have taken the request back: the run it started no longer acts for them."""
+    task, attempt = _commented(api, agent_ops)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET body='never mind', edited_at=?, revision=revision+1 WHERE id=("
+            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?)",
+            (H.now(), attempt["id"]),
+        )
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "Cara asked"})
+    assert tried.status_code == 403 and tried.json()["error"]["code"] == "on_behalf_of", tried.text
+    assert _task(api, task["id"])["status"] == "open"

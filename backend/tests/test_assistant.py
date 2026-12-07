@@ -640,6 +640,9 @@ def test_a_group_of_task_actions_is_one_card_and_one_click(api):
     assert "Old task 0" in action["diff"][1]["field"] and "to: closed" in action["diff"][1]["new"]
     pending = get(api, "assistant", "ben-test")["pending"]
     assert [p["id"] for p in pending] == [action["id"]]  # one card, not 26
+    with api.app.state.store.read() as c:
+        line = c.execute("SELECT body FROM messages WHERE json_extract(refs,'$.action')=?", (action["id"],)).fetchone()
+    assert line[0] == "Needs your OK: Close your 25 old tasks"  # its own line, never its last step's
     # Running a task now or anything else is refused on a bulk card.
     for odd in (
         {"path": f"/api/v2/tasks/{tasks[0]['id']}/run-now", "body": {}},

@@ -213,7 +213,12 @@ def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any,
             closes=str(getattr(body, "to", "") or "").strip().lower() == "closed",
             refiles=bool(getattr(body, "to_pipeline", None)),
         )
-        more: Any = call(c, who, task_id) or {}
+        listed = getattr(body, "closes_too", None)
+        only = task_engine.CLOSES_TOO.set(None if listed is None else frozenset(listed))
+        try:
+            more: Any = call(c, who, task_id) or {}
+        finally:
+            task_engine.CLOSES_TOO.reset(only)
         return _answer(m, c, who, task_id, **more)
 
     return mutate(request, body, write)
@@ -384,12 +389,16 @@ def _replays(m: _Moves) -> None:
             if row and getattr(body, "version", None) is not None:
                 body = body.model_copy(update={"version": row["version"]})
             decided = org_rule_check.decided(gate)
+            listed = getattr(body, "closes_too", None)  # a held close keeps its card's list (as `_work` does)
+            only = task_engine.CLOSES_TOO.set(None if listed is None else frozenset(listed))
             try:
                 done = _gated(
                     m, c, who, task_id, body, decided, operation, data.get("params"), ingest=ingest, replaying=True
                 )
             except task_creation_rule.StaleVerdict:
                 raise Problem("rule_changed", "Task creation rules changed while sending; try again.", 409) from None
+            finally:
+                task_engine.CLOSES_TOO.reset(only)
             return _answer(m, c, who, task_id, **done)
 
         def audience(c: Any, bot: Any, data: Any) -> Any:

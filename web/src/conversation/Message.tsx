@@ -421,11 +421,12 @@ function Proposal({ aid }: { aid: string }) {
       <ConfirmCard
         mark={<Dot state="wait" size={12} />}
         question={data.description || data.summary}
-        steps={proposalSteps(data)}
+        steps={[...proposalSteps(data), ...(data.listed ?? []).map((title) => ({ icon: 'tasks' as const, title }))]}
         act={data.summary}
         busy={yes.pending || no.pending}
         onAct={() => yes.run({ action: aid })}
         onNotNow={() => no.run({ action: aid })}
+        notNow={data.decline}
       />
     </div>
   );

@@ -828,3 +828,17 @@ def test_a_subgroup_inherits_its_department_and_a_group_only_named_like_one_gran
         assert task_rules.department_of(c, company.settings, "keeper") is None
         _groups(c, {"eng-team": {"name": "Engineering"}}, "eng-team")
         assert task_rules.department_of(c, company.settings, "human:cara") is None
+
+
+def test_send_anyway_of_a_held_close_closes_only_the_sub_tasks_it_listed(ruled):
+    """A close that lists what it closes too (a comment's Close all card, TaskMove.closes_too) keeps that list when a
+    held copy is sent: a sub-task filed while it was held is not closed unseen."""
+    api, _ = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    task = task_for_ops(api)
+    change = {"to": "closed", "why": "Our favorite color is red.", "closes_too": []}
+    held = ops(api, f"tasks/{task['id']}/move", {"version": task["version"], **change})["held"]
+    later = post(api, "tasks", {"owner": "ops", "title": "Late part", "body": "x", "parent": task["id"]})
+    view = get(api, f"rule-holds/{held['id']}", token="ben-test")
+    api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
+    assert {row(api, t["id"])["status"] for t in (task, later)} == {"open"}
