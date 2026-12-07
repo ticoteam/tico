@@ -10,7 +10,8 @@ the test to put `approve` (writes auth.json) or `deny` (fails) in $CODEX_HOME.
 
 Scripted prompts: HANG streams one delta and then waits, once per $FAKE_LOG, until its parent goes away; LIMIT
 fails the turn with a usage limit (after some token usage when $FAKE_LIMIT_SPENDS names codex); SLOW streams one delta and answers after $FAKE_SLOW seconds (2), or at once
-after a steer, whose text the answer then carries. Credential markers (CALL, FILE, MCPCALL, LOGIN, ECHO;
+after a steer, whose text the answer then carries. With $FAKE_SLOW_UNTIL (a file) set, SLOW answers once that file is
+there instead (a minute at most), so a test decides when its turns end. Credential markers (CALL, FILE, MCPCALL, LOGIN, ECHO;
 credential_use.py) use what the turn was given, its remote MCP servers read from the thread's `config.mcp_servers` as
 Codex reads them, and add a line each to the reply."""
 
@@ -132,6 +133,7 @@ def main():
     threads, turns, parent, cwds, configs = 0, 0, os.getppid(), {}, {}
     goals = {}
     slow = None  # (thread, turn, number, due) of the turn answering later
+    gate = os.environ.get("FAKE_SLOW_UNTIL")
     while True:
         try:
             line = lines.get(timeout=0.05)
@@ -139,7 +141,7 @@ def main():
             line = ""
         if line is None:
             return
-        if slow and time.monotonic() >= slow[3]:
+        if slow and (time.monotonic() >= slow[3] or (gate and os.path.exists(gate))):
             finish(slow[0], slow[1], slow[2], "Acme reply.")
             slow = None
         if not line:
@@ -298,7 +300,8 @@ def main():
                         "params": {"threadId": thread, "turnId": turn, "delta": "Working on it"},
                     }
                 )
-                slow = (thread, turn, turns, time.monotonic() + float(os.environ.get("FAKE_SLOW") or 2))
+                wait = 60 if gate else float(os.environ.get("FAKE_SLOW") or 2)
+                slow = (thread, turn, turns, time.monotonic() + wait)
                 continue
             if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
                 os.makedirs(os.path.join(cwds.get(thread) or os.getcwd(), "reports"), exist_ok=True)
