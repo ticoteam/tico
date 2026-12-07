@@ -45,16 +45,23 @@ person asked for: it asks that person instead.
 
 The stage panel says what a stage does, top to bottom:
 
-- **When a task arrives**: at most one action as a task enters, **Queue PRs** (the linked PRs go to the merge queue)
-  or **File into…** (a linked task is filed into another pipeline, and the stage waits on it).
+- **When a task arrives**: the stage's **Share goal** (its Goal, below), then a line for each thing its **+** adds:
+  **Skip if…** (a task skips the stage when the decision model says this is so; not on the first stage, nor on one
+  something below keeps from being skipped), **Always skip** (a side stage, below), and at most one action as a task
+  enters, **Queue PRs** (the linked PRs go to the merge queue) or **File into…** (a linked task is filed into another
+  pipeline, and the stage waits on it). No line means the stage is never skipped.
+- **When stuck**: below.
 - **Move on when…** (**Done when…** on the last stage): one plain-English text the decision model judges before a task
   leaves. A stage has one; a save with a second is refused. Stages that had extra checks were upgraded with each one
   appended as a `- ` line of the first, unless that took the text past 1000 characters: then the stage keeps them
   and its panel asks for them to be folded in by hand.
-- Its gates, from **Add gate**: **Human approval** (a person OKs each task: a card in Needs you of the person the task
-  falls to, who approves it or sends it back with notes; the panel names them when the stage's owner is a person),
-  **PR merged** and **In a release**. A stage tasks leave by hand shows **Moves on by hand**: nobody is woken there,
-  no stall rule fires, and a task waits until someone moves it.
+- Under that text, a line for each thing its **+** adds: **Human approval** (a person OKs each task: a card in Needs
+  you of the person the task falls to, who approves it or sends it back with notes; the panel names them when the
+  stage's owner is a person), **PR merged** and **In a release**. A stage before one that queues PRs shows **No merge
+  conflict**, locked. A stage tasks leave by hand shows **Moves on by hand**: nobody is woken there, no stall rule
+  fires, and a task waits until someone moves it.
+
+The pipeline panel's stage list shows each stage's worker as their face when one person or agent works it.
 
 A side stage such as **Rejected** sits beside a main stage. Automatic moves skip it. Move a task there or back
 without giving a reason. In a side stage, **Send back** returns the task to the last main stage it visited.

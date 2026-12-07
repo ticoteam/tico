@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import {
   retireMonitor,
   saveMonitor,
@@ -293,107 +293,84 @@ export function MonitorList({
   // One line a rule ("After 2 h quiet → Wake owner"); its tag filter and question are in its edit view only.
   return (
     <section className="sp-blk" aria-label="When stuck">
-      <header className="sp-blk-h">
-        <h4>When stuck</h4>
-        <span className="grow" />
-        {canMutate && (
-          <button type="button" className="sf-add" onClick={addRule} data-target="rules:add">
-            <Icon name="plus" />
-            <span>Add</span>
-          </button>
-        )}
-      </header>
-      <div className="sp-mcs">
-        {loading && !hasAny && (
-          <p className="sf-none" role="status">
-            Loading…
-          </p>
-        )}
-        {!loading && !hasAny && <p className="sf-none">None</p>}
-        {rules.map((rule) => {
-          const tag = tagOf(rule.cond);
-          const rowEditable = canMutate && rule.canEdit;
-          const doOptions: readonly [WatchDoKind, string][] =
-            rule.do === 'file' ? [...DO_KINDS, ['file', 'Create task']] : DO_KINDS;
-          return editingKey === rule.k && rowEditable ? (
-            <div key={rule.k} className="sp-ml-edit" data-target={`rule-edit:${rule.k}`}>
-              <div className="sp-ml-row">
-                <span className="sp-ml-lab">When</span>
-                <span className="sp-me-word">After</span>
-                <input
-                  type="number"
-                  min={0.5}
-                  step="any"
-                  className="sp-inl-input sp-hrs"
-                  aria-label="Hours"
-                  value={rule.when.hours}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
-                  }}
-                />
-                <select
-                  className="sp-inl-select"
-                  aria-label="When"
-                  value={rule.when.kind}
-                  onChange={(e) => patchRule(rule, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
-                >
-                  {WHEN_KINDS.map(([v, label]) => (
-                    <option key={v} value={v}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                {tag ? (
-                  <span className="sf-chip">
-                    <span>{tag}</span>
-                    <button
-                      type="button"
-                      className="sf-x"
-                      aria-label="Remove tag filter"
-                      onClick={() => {
-                        patchRule(rule, { cond: withTag(rule.cond, '') });
-                        setTagInputFor(null);
-                      }}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </span>
-                ) : tagInputFor === rule.k ? (
+      <BlockHead title="When stuck">
+        {canMutate && <IconButton icon="plus" label="Add to When stuck" size="sm" quiet className="sp-tb" onClick={addRule} data-target="rules:add" />}
+      </BlockHead>
+      {loading && !hasAny && (
+        <p className="sf-none" role="status">
+          Loading…
+        </p>
+      )}
+      {hasAny && (
+        <div className="sp-box">
+          {rules.map((rule) => {
+            const tag = tagOf(rule.cond);
+            const rowEditable = canMutate && rule.canEdit;
+            const what = whenLabel(rule);
+            const doOptions: readonly [WatchDoKind, string][] =
+              rule.do === 'file' ? [...DO_KINDS, ['file', 'Create task']] : DO_KINDS;
+            return editingKey === rule.k && rowEditable ? (
+              <div key={rule.k} className="sp-ml-edit" data-target={`rule-edit:${rule.k}`}>
+                <span className="sp-ml-lab">After</span>
+                <div className="sp-ml-row">
                   <input
-                    className="sp-inl-input sp-tagin"
-                    aria-label="Tag filter"
-                    placeholder="tag"
-                    value={tag}
-                    autoFocus
-                    onChange={(e) => patchRule(rule, { cond: withTag(rule.cond, e.target.value.replace(/\s+/g, '')) })}
-                    onBlur={() => {
-                      if (!tag.trim()) setTagInputFor(null);
+                    type="number"
+                    min={0.5}
+                    step="any"
+                    className="sp-inl-input sp-hrs"
+                    aria-label="Hours"
+                    value={rule.when.hours}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
                     }}
                   />
-                ) : (
-                  <button type="button" className="sf-add" onClick={() => setTagInputFor(rule.k)}>
-                    <Icon name="plus" />
-                    <span>Tag filter</span>
-                  </button>
-                )}
-              </div>
-              <div className="sp-ml-row">
-                <span className="sp-ml-lab">Do</span>
-                <select
-                  className="sp-inl-select"
-                  aria-label="Do"
-                  value={rule.do}
-                  onChange={(e) => patchRule(rule, { do: asDoKind(e.target.value) })}
-                >
-                  {doOptions.map(([v, label]) => (
-                    <option key={v} value={v}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sp-ml-row">
+                  <select
+                    className="sp-inl-select"
+                    aria-label="When"
+                    value={rule.when.kind}
+                    onChange={(e) => patchRule(rule, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
+                  >
+                    {WHEN_KINDS.map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  {tag ? (
+                    <span className="sf-chip">
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        className="sf-x"
+                        aria-label="Remove tag filter"
+                        onClick={() => {
+                          patchRule(rule, { cond: withTag(rule.cond, '') });
+                          setTagInputFor(null);
+                        }}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </span>
+                  ) : tagInputFor === rule.k ? (
+                    <input
+                      className="sp-inl-input sp-tagin"
+                      aria-label="Tag filter"
+                      placeholder="tag"
+                      value={tag}
+                      autoFocus
+                      onChange={(e) => patchRule(rule, { cond: withTag(rule.cond, e.target.value.replace(/\s+/g, '')) })}
+                      onBlur={() => {
+                        if (!tag.trim()) setTagInputFor(null);
+                      }}
+                    />
+                  ) : (
+                    <button type="button" className="sf-add" onClick={() => setTagInputFor(rule.k)}>
+                      <Icon name="plus" />
+                      <span>Tag filter</span>
+                    </button>
+                  )}
+                </div>
                 <span className="sp-ml-lab">Only if</span>
                 <textarea
                   className="sp-inl-area"
@@ -403,38 +380,113 @@ export function MonitorList({
                   value={rule.ask}
                   onChange={(e) => patchRule(rule, { ask: e.target.value.slice(0, 500) })}
                 />
-              </div>
-              <div className="sp-ml-acts">
-                <button type="button" className="sp-mini danger" onClick={() => removeRule(rule)}>
-                  Remove
-                </button>
-                <span className="grow" />
-                <button type="button" className="sp-mini" onClick={() => setEditingKey(null)}>
-                  Done
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div key={rule.k} className="sp-mc" data-target={`rule:${rule.k}`} title={rowEditable ? undefined : ruleHint(rule)}>
-              <div className="sp-mc-main">
-                <div className="sp-mc-top">
-                  <span>{whenLabel(rule)}</span>
-                  <span className="sp-mc-arr" aria-hidden="true">
-                    →
-                  </span>
-                  <span>{doLabel(rule.do, labelOpts)}</span>
+                <span className="sp-ml-lab">Do</span>
+                <div className="sp-ml-row">
+                  <select
+                    className="sp-inl-select"
+                    aria-label="Do"
+                    value={rule.do}
+                    onChange={(e) => patchRule(rule, { do: asDoKind(e.target.value) })}
+                  >
+                    {doOptions.map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sp-ml-acts">
+                  <button type="button" className="sp-mini danger" onClick={() => removeRule(rule)}>
+                    Remove
+                  </button>
+                  <span className="grow" />
+                  <button type="button" className="sp-mini" onClick={() => setEditingKey(null)}>
+                    Done
+                  </button>
                 </div>
               </div>
-              {rowEditable && (
-                <span className="sp-mc-tools">
-                  <IconButton icon="edit" label="Edit rule" size="sm" quiet onClick={() => setEditingKey(rule.k)} />
-                  <IconButton icon="close" label="Remove rule" size="sm" quiet onClick={() => removeRule(rule)} />
-                </span>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            ) : (
+              <StageLine
+                key={rule.k}
+                what={what}
+                target={`rule:${rule.k}`}
+                title={rowEditable ? undefined : ruleHint(rule)}
+                locked={canMutate && !rule.canEdit}
+                onEdit={rowEditable ? () => setEditingKey(rule.k) : undefined}
+                onRemove={rowEditable ? () => removeRule(rule) : undefined}
+              >
+                <span className="sp-ln-when">
+                  <span className="sp-ln-w">After</span> {what.replace(/^After /, '')}
+                </span>{' '}
+                <span className="sp-ln-w" aria-hidden="true">
+                  →
+                </span>{' '}
+                {doLabel(rule.do, labelOpts)}
+              </StageLine>
+            );
+          })}
+        </div>
+      )}
     </section>
+  );
+}
+
+/** A block's heading with its "+" at the right end. */
+export function BlockHead({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <header className="sp-blk-h">
+      <h4>{title}</h4>
+      <span className="grow" />
+      {children}
+    </header>
+  );
+}
+
+/**
+ * One line in a block's box: its words, then a pencil (only with something to edit) and an ×, always in view. A line
+ * nobody may change here shows a lock instead.
+ */
+export function StageLine({
+  what,
+  children,
+  title,
+  target,
+  locked = false,
+  onEdit,
+  onRemove,
+  removeTarget,
+  off = false,
+  editRef,
+}: {
+  /** What the line is, for its buttons' names: "Edit <what>", "Remove <what>". */
+  what: string;
+  children: ReactNode;
+  title?: string;
+  target?: string;
+  locked?: boolean;
+  onEdit?: () => void;
+  onRemove?: () => void;
+  removeTarget?: string;
+  /** Kept but not acting (a Skip if the stage cannot carry). */
+  off?: boolean;
+  /** The pencil, for focus to come back to when an edit closes. */
+  editRef?: Ref<HTMLButtonElement>;
+}) {
+  return (
+    <div className={off ? 'sp-ln is-off' : 'sp-ln'} title={title} data-target={target}>
+      <span className="sp-ln-t">{children}</span>
+      {locked ? (
+        <span className="sp-ln-lock" role="img" aria-label={`${what} is locked`}>
+          <Icon name="lock" />
+        </span>
+      ) : (
+        <>
+          {onEdit && <IconButton ref={editRef} icon="edit" label={`Edit ${what}`} size="sm" quiet className="sp-tb" onClick={onEdit} />}
+          {onRemove && (
+            <IconButton icon="close" label={`Remove ${what}`} size="sm" quiet className="sp-tb" onClick={onRemove} data-target={removeTarget} />
+          )}
+        </>
+      )}
+    </div>
   );
 }

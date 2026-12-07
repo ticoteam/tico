@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { useIdentities } from '@/data/directory';
 import {
@@ -14,6 +14,7 @@ import {
   type SkipDraft,
   type StagePreviewWatchRuleDraft,
 } from '@/features/routines/routing';
+import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { Field } from '@/kit/Field';
@@ -28,9 +29,11 @@ import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import {
   applyWatchEdits,
+  BlockHead,
   EMPTY_WATCH_EDITS,
   hasWatchEdits,
   MonitorList,
+  StageLine,
   syncWatchRules,
   toPreviewWatchRule,
   watchDraftFromRule,
@@ -585,9 +588,15 @@ function PipelineEditorPanel({
             {rows.map((r, i) => {
               const isNew = !r.id;
               const n = r.id ? stageCounts?.get(r.id) : undefined;
+              // One person or agent works it: their face stands in the node. The assignee, a group or nobody keep the dot.
+              const worker = r.owner ? actors.find((a) => a.id === r.owner) : undefined;
               return (
                 <div key={r.k} className={['sp-ps', r.side && 'is-side', isNew && 'is-new'].filter(Boolean).join(' ')}>
-                  <i className="sp-ps-node" />
+                  {worker ? (
+                    <Avatar kind={worker.kind} name={worker.name} hue={worker.hue} className="sp-ps-av" />
+                  ) : (
+                    <i className="sp-ps-node" />
+                  )}
                   <div
                     className="sp-ps-row"
                     role={isNew ? undefined : 'button'}
@@ -763,18 +772,6 @@ function PipelineEditorPanel({
 
 /* ================================================================ Edit Stage SidePanel */
 
-type SkipMode = 'never' | 'when' | 'always';
-
-/** Where a task goes next, as a quiet pill beside a block's heading. */
-function StageTo({ name }: { name: string }) {
-  return (
-    <span className="sp-to">
-      <Icon name="arrow" />
-      <span>{name}</span>
-    </span>
-  );
-}
-
 interface StageEditState {
   name: string;
   owner: string | null;
@@ -834,6 +831,19 @@ function StageEditorPanel({
   const [deleteDest, setDeleteDest] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [savingExtra, setSavingExtra] = useState(false);
+  const [skipEditing, setSkipEditing] = useState(false);
+  const [fileEditing, setFileEditing] = useState(false);
+  // The File into picker takes focus when its pencil opens it, and gives it back to the pencil once a pipeline is chosen.
+  const filePickRef = useRef<HTMLSpanElement>(null);
+  const fileEditRef = useRef<HTMLButtonElement>(null);
+  const fileFocus = useRef<'pick' | 'edit' | null>(null);
+  useEffect(() => {
+    const to = fileFocus.current;
+    if (to === 'pick' && fileEditing) filePickRef.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+    else if (to === 'edit' && !fileEditing) fileEditRef.current?.focus();
+    else return;
+    fileFocus.current = null;
+  }, [fileEditing]);
 
   const makeInitial = (): StageEditState | null => {
     if (!savedStage) return null;
@@ -937,6 +947,7 @@ function StageEditorPanel({
       on_enter: { file_into: target.id },
       ...(reqs.some((x) => str(x.kind) === 'linked_done') ? {} : { requirements: [...reqs, { kind: 'linked_done' }] }),
     });
+    setFileEditing(true);
   };
 
   const agents = actors.filter((a) => a.kind === 'agent');
@@ -1015,7 +1026,7 @@ function StageEditorPanel({
         skip: { ...target.skip, ruleId: now?.id ?? null, revision: now?.revision ?? null, was: now?.jev ?? '' },
       };
     });
-    setHeld('Someone changed Skip this stage when since you read it. Yours is kept: Save again to put it over theirs, or Cancel to keep theirs.');
+    setHeld('Someone changed Skip if since you read it. Yours is kept: Save again to put it over theirs, or Cancel to keep theirs.');
   };
 
   const send = async ({ version, stored, state = shown }: { version?: number; stored?: PipelineSettingsRecord; state?: StageEditState | null } = {}) => {
@@ -1061,7 +1072,7 @@ function StageEditorPanel({
           () => monitorsQ.refetch().then((r) => r.data?.groups?.find((g) => g.level === 'stage')?.monitors ?? []),
         );
       } catch (e) {
-        setHeld(wireWords(e instanceof Error ? e.message : "Couldn't save the rules"));
+        setHeld(wireWords(e instanceof Error ? e.message : "Couldn't save When stuck"));
         return;
       } finally {
         setSavingExtra(false);
@@ -1161,13 +1172,20 @@ function StageEditorPanel({
   const skipSet = !blocked && !!effectiveSkip.trim();
 
   const exitTitle = shown?.side ? 'Goes back when…' : isLast ? 'Done when…' : 'Move on when…';
-  // the heading already says Done on the last stage, unless the pipeline names its done stage otherwise
-  const exitTo = shown?.side || (isLast && doneName === 'Done') ? undefined : nextName;
-  const skipping: SkipMode = shown?.side ? 'always' : !blocked && shown?.skipOn ? 'when' : 'never';
-  const setSkipping = (mode: SkipMode) => {
-    if (!shown) return;
-    if (mode === 'always') change({ side: true, owner: shown.owner === 'pick' ? null : shown.owner, skipOn: false });
-    else change({ side: false, skipOn: mode === 'when' });
+  // A Skip if the stage acts on, and one it keeps but cannot carry (a gate forbids skipping): that one shows, off, to remove.
+  const skipShown = !!shown && !shown.side && !isFirst && !blocked && shown.skipOn;
+  const skipKept = !!shown && !shown.side && !isFirst && !!blocked && shown.skipOn && !!shown.skip.text.trim();
+  const addSkip = () => {
+    change({ side: false, skipOn: true });
+    setSkipEditing(true);
+  };
+  const removeSkip = () => {
+    change({ skipOn: false });
+    setSkipEditing(false);
+  };
+  const removeAction = () => {
+    change({ on_enter: {} });
+    setFileEditing(false);
   };
 
   const unsavedGates =
@@ -1303,80 +1321,162 @@ function StageEditorPanel({
             )}
           </div>
 
-          {!isFirst && (
-            <div className="sp-tgrp">
-              <Select<SkipMode>
-                label="Skipping"
-                options={[
-                  { value: 'never', label: 'Never skip' },
-                  { value: 'when', label: 'Skip when…', disabled: !!blocked },
-                  { value: 'always', label: 'Always skip' },
-                ]}
-                value={skipping}
-                onValueChange={setSkipping}
-                disabled={locked}
-              />
-              {shown.side && <p className="sp-tnote">Tasks only come here by hand and go back where they came from.</p>}
-              {!shown.side && blocked && (
-                <>
-                  <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
-                    {blocked}
-                  </p>
-                  {mayEdit && !busy && shown.skip.text.trim() && (
-                    <button
-                      type="button"
-                      className="sf-add"
-                      data-target={`skip:${stageId}:clear`}
-                      onClick={() => change({ skipOn: false, skip: { ...shown.skip, text: '' } })}
-                    >
-                      <Icon name="close" />
-                      <span>Clear skip rule</span>
-                    </button>
+          <section className="sp-blk" aria-label="When a task arrives" data-target={`arrive:${stageId}`}>
+            <BlockHead title="When a task arrives">
+              {mayEdit && !busy && (
+                <Menu
+                  align="end"
+                  trigger={
+                    <IconButton icon="plus" label="Add to When a task arrives" size="sm" quiet className="sp-tb" data-target={`arrive:${stageId}:add`} />
+                  }
+                >
+                  {!isFirst && (
+                    <>
+                      <MenuItem
+                        label="Skip if…"
+                        sub={shown.side ? 'Remove Always skip first' : skipShown ? 'Already on this stage' : blocked || undefined}
+                        disabled={shown.side || skipShown || !!blocked}
+                        onSelect={addSkip}
+                      />
+                      <MenuItem
+                        label="Always skip"
+                        sub={shown.side ? 'Already on this stage' : undefined}
+                        disabled={shown.side}
+                        onSelect={() => change({ side: true, owner: shown.owner === 'pick' ? null : shown.owner, skipOn: false })}
+                      />
+                    </>
                   )}
-                </>
+                  {ARRIVE_ACTIONS.map((a) => {
+                    const why = shown.side
+                      ? 'Remove Always skip first'
+                      : Object.keys(onEnter).length
+                        ? `Remove ${enterWords(onEnter, pipelineName)} first`
+                        : a.key === 'file' && !pipes.some((x) => x.id !== pipeline)
+                          ? 'No other pipeline to file into'
+                          : skipSet
+                            ? 'Remove Skip if first'
+                            : '';
+                    return <MenuItem key={a.key} label={a.label} sub={why || a.sub} disabled={!!why} onSelect={() => addAction(a.key)} />;
+                  })}
+                </Menu>
               )}
-              {skipping === 'when' && (
-                <div className="sp-blk sp-skip-blk">
-                  <header className="sp-blk-h">
-                    <h4>Skip when…</h4>
-                    {nextName && <StageTo name={nextName} />}
-                  </header>
+            </BlockHead>
+            <div className="sp-box">
+              <div className="sp-box-txt">
+                <span className="sp-box-k" aria-hidden="true">
+                  Share goal
+                </span>
+                <Field
+                  label="Share goal"
+                  labelHidden
+                  area
+                  value={shown.purpose}
+                  maxLength={GOAL_MAX}
+                  placeholder="What this stage is for and what the agent should know."
+                  disabled={locked}
+                  onValueChange={(purpose) => change({ purpose })}
+                />
+              </div>
+              {shown.side && (
+                <StageLine
+                  what="Always skip"
+                  title="Tasks only come here by hand and go back where they came from."
+                  onRemove={mayEdit && !busy ? () => change({ side: false, skipOn: false }) : undefined}
+                >
+                  Always skip
+                </StageLine>
+              )}
+              {skipShown &&
+                (skipEditing || !shown.skip.text.trim()) &&
+                mayEdit &&
+                !busy ? (
+                <div className="sp-ml-edit is-one">
                   <Field
-                    label="Skip when…"
-                    labelHidden
+                    label="Skip if"
                     area
                     value={shown.skip.text}
                     maxLength={RULE_TEXT_MAX}
-                    error={
-                      shown.skip.text.length > RULE_TEXT_MAX
-                        ? TOO_LONG
-                        : skipMissingRequired
-                          ? 'Say when a task can skip'
-                          : undefined
-                    }
+                    error={shown.skip.text.length > RULE_TEXT_MAX ? TOO_LONG : skipMissingRequired ? 'Say when a task can skip' : undefined}
                     placeholder="When can a task skip this stage?"
-                    disabled={locked}
+                    autoFocus={skipEditing}
                     onValueChange={setSkipText}
                   />
+                  <div className="sp-ml-acts">
+                    <button type="button" className="sp-mini danger" onClick={removeSkip}>
+                      Remove
+                    </button>
+                    <span className="grow" />
+                    <button type="button" className="sp-mini" onClick={() => setSkipEditing(false)} disabled={!shown.skip.text.trim()}>
+                      Done
+                    </button>
+                  </div>
                 </div>
+              ) : skipShown ? (
+                <StageLine
+                  what="Skip if"
+                  target={`skip:${stageId}`}
+                  onEdit={mayEdit && !busy ? () => setSkipEditing(true) : undefined}
+                  onRemove={mayEdit && !busy ? removeSkip : undefined}
+                >
+                  <span className="sp-ln-w">Skip if</span> {shown.skip.text}
+                </StageLine>
+              ) : null}
+              {skipKept && (
+                <StageLine
+                  what="Skip if"
+                  off
+                  title={blocked}
+                  removeTarget={`skip:${stageId}:clear`}
+                  onRemove={mayEdit && !busy ? () => change({ skipOn: false, skip: { ...shown.skip, text: '' } }) : undefined}
+                >
+                  <span className="sp-ln-w">Skip if</span> {shown.skip.text}
+                </StageLine>
               )}
+              {/* A side stage takes no action; one left from before stays here until removed, since saving refuses it. */}
+              {Object.keys(onEnter).length > 0 &&
+                (filing && fileEditing && mayEdit && !busy && !shown.side ? (
+                  <div className="sp-ln">
+                    <span className="sp-ln-t sp-file-select" ref={filePickRef}>
+                      <Select
+                        label="File into"
+                        labelHidden
+                        options={[
+                          ...pipes.filter((x) => x.id !== pipeline).map((x) => ({ value: x.id, label: x.name })),
+                          ...(pipes.some((x) => x.id === filing) ? [] : [{ value: filing, label: filing }]),
+                        ]}
+                        value={filing}
+                        onValueChange={(to) => {
+                          change({ on_enter: { file_into: to } });
+                          fileFocus.current = 'edit';
+                          setFileEditing(false);
+                        }}
+                      />
+                    </span>
+                    <IconButton icon="close" label={`Remove ${enterWords(onEnter, pipelineName)}`} size="sm" quiet className="sp-tb" onClick={removeAction} />
+                  </div>
+                ) : (
+                  <StageLine
+                    what={enterWords(onEnter, pipelineName)}
+                    onEdit={
+                      filing && mayEdit && !busy && !shown.side
+                        ? () => {
+                            fileFocus.current = 'pick';
+                            setFileEditing(true);
+                          }
+                        : undefined
+                    }
+                    editRef={fileEditRef}
+                    onRemove={mayEdit && !busy ? removeAction : undefined}
+                  >
+                    {enterWords(onEnter, pipelineName)}
+                  </StageLine>
+                ))}
             </div>
-          )}
-
-          <section className="sp-blk">
-            <header className="sp-blk-h">
-              <h4>Goal</h4>
-            </header>
-            <Field
-              label="Goal"
-              labelHidden
-              area
-              value={shown.purpose}
-              maxLength={GOAL_MAX}
-              placeholder="What this stage is for and what the agent should know."
-              disabled={locked}
-              onValueChange={(purpose) => change({ purpose })}
-            />
+            {skipKept && (
+              <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
+                {blocked}
+              </p>
+            )}
           </section>
 
           <MonitorList
@@ -1394,74 +1494,63 @@ function StageEditorPanel({
             }}
           />
 
-          {/* A side stage takes no action; one left from before stays here until removed, since saving refuses it. */}
-          {((!shown.side && mayEdit) || Object.keys(onEnter).length > 0) && (
-            <div className="sp-gline" data-target={`arrive:${stageId}`}>
-              <span className="sp-lab">When a task arrives</span>
-              {Object.keys(onEnter).length > 0 && (
-                <span className="sf-chip">
-                  <span>{enterWords(onEnter, pipelineName)}</span>
-                  {mayEdit && !busy && (
-                    <button type="button" className="sf-x" aria-label="Remove what a task gets on arrival" onClick={() => change({ on_enter: {} })}>
-                      <Icon name="close" />
-                    </button>
-                  )}
-                </span>
-              )}
-              {filing && mayEdit && !shown.side && (
-                <div className="sp-file-select">
-                  <Select
-                    label="File into"
-                    labelHidden
-                    options={[
-                      ...pipes.filter((x) => x.id !== pipeline).map((x) => ({ value: x.id, label: x.name })),
-                      ...(pipes.some((x) => x.id === filing) ? [] : [{ value: filing, label: filing }]),
-                    ]}
-                    value={filing}
-                    onValueChange={(to) => change({ on_enter: { file_into: to } })}
-                    disabled={locked}
-                  />
-                </div>
-              )}
-              {mayEdit && !busy && !shown.side && !Object.keys(onEnter).length && (
+          <section className="sp-blk" aria-label={exitTitle}>
+            <BlockHead title={exitTitle}>
+              {mayEdit && !busy && (
                 <Menu
-                  align="start"
-                  trigger={
-                    <button type="button" className="sf-add" data-target={`arrive:${stageId}:add`} aria-label="Add what happens when a task arrives">
-                      <Icon name="plus" />
-                    </button>
-                  }
+                  align="end"
+                  trigger={<IconButton icon="plus" label={`Add to ${exitTitle}`} size="sm" quiet className="sp-tb" data-target={`gate:${stageId}:add`} />}
                 >
-                  {ARRIVE_ACTIONS.map((a) => {
-                    const why =
-                      a.key === 'file' && !pipes.some((x) => x.id !== pipeline)
-                        ? 'No other pipeline to file into'
-                        : skipSet
-                          ? 'Clear the skip rule first'
-                          : '';
-                    return <MenuItem key={a.key} label={a.label} sub={why || a.sub} disabled={!!why} onSelect={() => addAction(a.key)} />;
+                  {HARD_GATES.map((g) => {
+                    const why = g.has(reqs) ? 'Already on this stage' : skipSet ? 'Remove Skip if first' : '';
+                    const sub = g.key === 'ok' ? asks : g.sub;
+                    return <MenuItem key={g.key} label={g.label} sub={why || sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
                   })}
                 </Menu>
               )}
+            </BlockHead>
+            <div className="sp-box">
+              <div className="sp-box-txt">
+                <Field
+                  label="Ready to leave when…"
+                  labelHidden
+                  area
+                  value={rubric}
+                  maxLength={RULE_TEXT_MAX}
+                  error={rubric.length > RULE_TEXT_MAX && rubric !== savedRubric ? TOO_LONG : undefined}
+                  placeholder="Describe when a task is ready to leave…"
+                  disabled={locked}
+                  onValueChange={setRubric}
+                />
+              </div>
+              {reqs.map((x, i) =>
+                isCheck(x) ? null : (
+                  <StageLine
+                    key={str(x.id) || `${i}:${leaveWords(x)}`}
+                    what={leaveWords(x)}
+                    title={
+                      lockedReq(x)
+                        ? `${leaveWords(x)}: nobody moves a task past it`
+                        : str(x.kind) === 'ok' && peopleOnly(x)
+                          ? asks
+                          : leaveWords(x)
+                    }
+                    locked={mayEdit && keepsLinked(x)}
+                    onRemove={mayEdit && !busy ? () => change({ requirements: reqs.filter((_, j) => j !== i) }) : undefined}
+                  >
+                    <span className="sp-ln-w">and</span> {leaveWords(x)}
+                  </StageLine>
+                ),
+              )}
+              {savedStage.by_hand && !shown.side && (
+                <StageLine what="Moves on by hand">Moves on by hand</StageLine>
+              )}
+              {beforeQueue && (
+                <StageLine what="No merge conflict" title="Tico reads this from GitHub: a conflicting PR goes back" locked>
+                  <span className="sp-ln-w">and</span> No merge conflict
+                </StageLine>
+              )}
             </div>
-          )}
-
-          <section className="sp-blk">
-            <header className="sp-blk-h">
-              <h4>{exitTitle}</h4>
-              {exitTo && <StageTo name={exitTo} />}
-            </header>
-            <Field
-              label="Ready to leave when…"
-              labelHidden
-              area
-              value={rubric}
-              maxLength={RULE_TEXT_MAX}
-              error={rubric.length > RULE_TEXT_MAX && rubric !== savedRubric ? TOO_LONG : undefined}
-              placeholder="Describe when a task is ready to leave…"
-              disabled={locked}
-              onValueChange={setRubric}
-            />
             {extras.length > 0 && (
               <p className="sf-none" data-target={`check:${stageId}:extra`}>
                 {extras.length === 1 ? 'One more check' : `${extras.length} more checks`} did not fit in this text:{' '}
@@ -1475,64 +1564,6 @@ function StageEditorPanel({
                 )}
               </p>
             )}
-            <div className="sp-gline">
-              {beforeQueue && (
-                <span className="sf-chip is-locked" title="Tico reads this from GitHub: a conflicting PR goes back">
-                  <Icon name="lock" />
-                  <span>No merge conflict</span>
-                </span>
-              )}
-              {reqs.map((x, i) =>
-                isCheck(x) ? null : (
-                  <span
-                    key={str(x.id) || `${i}:${leaveWords(x)}`}
-                    className={lockedReq(x) ? 'sf-chip is-locked' : 'sf-chip'}
-                    title={
-                      lockedReq(x)
-                        ? `${leaveWords(x)}: nobody moves a task past it`
-                        : str(x.kind) === 'ok' && peopleOnly(x)
-                          ? asks
-                          : leaveWords(x)
-                    }
-                  >
-                    {lockedReq(x) && <Icon name="lock" />}
-                    <span>{leaveWords(x)}</span>
-                    {mayEdit && !busy && !keepsLinked(x) && (
-                      <button
-                        type="button"
-                        className="sf-x"
-                        aria-label={`Remove ${leaveWords(x)}`}
-                        onClick={() => change({ requirements: reqs.filter((_, j) => j !== i) })}
-                      >
-                        <Icon name="close" />
-                      </button>
-                    )}
-                  </span>
-                ),
-              )}
-              {savedStage.by_hand && !shown.side && (
-                <span className="sf-chip">
-                  <span>Moves on by hand</span>
-                </span>
-              )}
-              {mayEdit && !busy && (
-                <Menu
-                  align="start"
-                  trigger={
-                    <button type="button" className="sf-add" data-target={`gate:${stageId}:add`}>
-                      <Icon name="plus" />
-                      <span>Add gate</span>
-                    </button>
-                  }
-                >
-                  {HARD_GATES.map((g) => {
-                    const why = g.has(reqs) ? 'Already on this stage' : skipSet ? 'Clear the skip rule first' : '';
-                    const sub = g.key === 'ok' ? asks : g.sub;
-                    return <MenuItem key={g.key} label={g.label} sub={why || sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
-                  })}
-                </Menu>
-              )}
-            </div>
             {mayEdit && filing && linkedCount === 1 && (
               <p className="sf-none" data-target={`gate:${stageId}:linked`}>
                 Linked work done stays while this stage files into {pipelineName(filing)}: remove File into first.

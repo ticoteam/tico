@@ -102,7 +102,6 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .sp-blk{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr);min-width:0}
 .sp-blk-h{display:flex;align-items:center;gap:var(--s-2);min-height:26px}
 .sp-blk-h h4{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
-.sp-blk-h .sf-add{margin-right:calc(var(--s-2) * -1)}
 .sp-facts{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
 .sp-group{display:flex;flex-direction:column;gap:var(--s-1);padding-left:var(--s-2)}
 .sp-pp-facts{display:grid;gap:var(--s-2) var(--s-2h);grid-template-columns:repeat(6,minmax(0,1fr))}
@@ -112,16 +111,26 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .sp-pp-facts>.sp-full{grid-column:1/-1;min-width:0}
 html[data-layout="cards"] .sp-pp-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
 html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:span 1}
-.sp-gline{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
-.sp-gline>.sp-lab{font-size:var(--t-sm);color:var(--muted);margin-right:var(--s-0)}
 .sp-file-select{min-width:140px}
-.sp-tgrp{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr)}
-.sp-tnote{margin:calc(var(--s-0) * -1) 0 0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
-.sp-skip-blk{margin-top:var(--s-0)}
-/* where a block sends the task, beside its heading: a quiet pill, so the stage name does not read as part of the sentence */
-.sp-to{display:inline-flex;align-items:center;gap:var(--s-1);min-width:0;max-width:100%;padding:var(--s-0) var(--s-2);border-radius:var(--r-pill);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong)}
-.sp-to>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.sp-to>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
+/* A block's box: its text, then one 34px line per thing set, in the panel's line colour; a line's pencil and × always
+   show, 24px under a pointer and a full tap on a phone */
+.sp-blk-h .sp-tb{margin-right:calc(var(--s-1) * -1)}
+.sp-box{display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r-ctl);overflow:hidden}
+.sp-box>*+*{border-top:1px solid var(--line)}
+.sp-box-txt{display:grid;padding:var(--s-1h) var(--s-2h)}
+.sp-box-k{font-size:var(--t-xs);color:var(--muted)}
+.sp-box-txt .field{padding:0;background:none;box-shadow:none;transition:none}
+.sp-box-txt .field.is-area{min-height:0}
+.sp-box-txt .field.is-area textarea{min-height:44px}
+.sp-ln{display:flex;align-items:center;gap:var(--s-1);min-height:var(--row);padding:0 var(--s-1h) 0 var(--s-2h);font-size:var(--t-sm)}
+.sp-ln-t{flex:1;min-width:0;overflow-wrap:anywhere}
+.sp-ln-w{color:var(--muted)}
+.sp-ln.is-off .sp-ln-t{color:var(--muted)}
+.sp-ln-lock{display:grid;place-items:center;width:24px;height:24px;color:var(--muted)}
+.sp-ln-lock .ico{width:14px;height:14px}
+:where(html:not([data-layout="cards"])) .sp-tb{width:24px;height:24px}
+.sp-tb .ico{width:14px;height:14px}
+.sp-tnote{margin:0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
 .sp-confirm{margin:var(--s-3) var(--s-4) 0;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);display:grid;gap:var(--s-2h);font-size:var(--t-sm)}
 .sp-confirm p{margin:0}
 .sp-confirm-acts{display:flex;gap:var(--s-2);justify-content:flex-end}
@@ -136,6 +145,8 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ps.is-side{padding-left:calc(var(--s-12) + var(--s-1))}
 .sp-ps.is-side>.sp-ps-node{left:33.5px;background:none;box-shadow:none;border:1.5px dashed var(--muted)}
 .sp-ps.is-side::after{content:"";position:absolute;left:14px;top:16px;width:20px;height:1.5px;background:var(--line-strong)}
+.sp-ps-av{position:absolute;left:3px;top:5px}
+.sp-ps.is-side>.sp-ps-av{left:27px}
 .sp-ps.is-done>.sp-ps-node{background:var(--ink);box-shadow:none}
 .sp-ps-row{height:var(--ctl);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-0) 0 var(--s-2);border-radius:var(--r-row);cursor:pointer;width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left}
 .sp-ps-row:hover{background:var(--hover)}
@@ -157,19 +168,12 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ps.is-new .sp-ps-node{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink)}
 .sp-ps-inl{width:160px;height:28px;font-weight:var(--w-strong)}
 
-/* Plain Rules card list (MonitorList) */
-.sp-mcs{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr)}
-.sp-mc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 var(--s-2);align-items:start;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line);font-size:var(--t-sm);background:var(--surface)}
-.sp-mc-main{display:grid;gap:var(--s-0);min-width:0}
-.sp-mc-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-0) var(--s-1h);font-weight:var(--w-strong);color:var(--ink)}
-.sp-mc-arr{color:var(--faint);font-weight:var(--w-text)}
-.sp-mc-tools{display:flex;align-items:center;opacity:.6}
-.sp-mc:hover .sp-mc-tools,.sp-mc-tools:focus-within{opacity:1}
-@media (hover:none){.sp-mc-tools{opacity:1}}
-.sp-ml-edit{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
+/* When stuck's edit view, in its box: rows labelled After, Only if and Do, then Remove and Done */
+.sp-ml-edit{display:grid;gap:var(--s-2) var(--s-2h);grid-template-columns:auto minmax(0,1fr);align-items:center;padding:var(--s-2h);background:var(--well);font-size:var(--t-sm)}
+.sp-ml-edit.is-one{grid-template-columns:minmax(0,1fr)}
+.sp-ml-edit>.sp-ml-acts{grid-column:1/-1}
 .sp-ml-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
-.sp-ml-lab{font-size:var(--t-xs);color:var(--muted);min-width:52px}
-.sp-me-word{font-size:var(--t-sm);color:var(--ink-2)}
+.sp-ml-lab{font-size:var(--t-sm);color:var(--muted)}
 .sp-inl-input,.sp-inl-select,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
 .sp-inl-input:focus,.sp-inl-select:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
 .sp-inl-area{height:auto;flex:1;min-width:0;padding:var(--s-1h) var(--s-2);resize:vertical;line-height:1.45}
@@ -181,7 +185,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-mini.danger{background:none;box-shadow:none;color:var(--muted)}
 .sp-mini.danger:hover{color:var(--ink);background:var(--hover)}
 
-/* Pinned Preview on recent tasks tray above stage footer */
+/* Pinned Try on recent tasks tray above stage footer */
 .sp-test{border-bottom:1px solid var(--line);padding:var(--s-1h) var(--s-4)}
 .sp-test.is-open{max-height:46vh;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-2h)}
 .sp-test .sf-try{margin-left:calc(var(--s-1h) * -1)}

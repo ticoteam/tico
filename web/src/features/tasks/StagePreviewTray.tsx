@@ -24,8 +24,8 @@ function sanitizeReason(raw: string): string {
 function failedWords(e: unknown): string {
   if (e instanceof ApiError && (e.status === 429 || e.code === 'spend_cap'))
     return 'The company has reached its decision model spend cap for now, so nothing was tested. Try again once the cap resets or an Admin raises it.';
-  if (e instanceof ApiError && e.message) return `Couldn't test the rules: ${wireWords(e.message)}`;
-  return "Couldn't test the rules. Try again.";
+  if (e instanceof ApiError && e.message) return `Couldn't test: ${wireWords(e.message)}`;
+  return "Couldn't test. Try again.";
 }
 
 function watchPillText(
@@ -57,7 +57,7 @@ export interface StagePreviewTrayProps {
   isSide: boolean;
 }
 
-/** Unified Preview on recent tasks tray pinned above the Edit stage footer: Skip + Watch Rules + Leave on the same 5-task sample. */
+/** The Try on recent tasks tray pinned above the Edit stage footer: Skip + Watch Rules + Leave on the same 5-task sample. */
 export function StagePreviewTray({
   pipeline,
   stage,
@@ -106,7 +106,7 @@ export function StagePreviewTray({
   };
 
   return (
-    <section className={on ? 'sp-test is-open' : 'sp-test'} aria-label="Preview on recent tasks">
+    <section className={on ? 'sp-test is-open' : 'sp-test'} aria-label="Try on recent tasks">
       <button
         type="button"
         className="sf-try"
@@ -116,7 +116,7 @@ export function StagePreviewTray({
         data-target={`stage:${stage}:test`}
       >
         <Icon name="play" />
-        <span>Preview on recent tasks</span>
+        <span>Try on recent tasks</span>
         <Icon name="chevdown" />
       </button>
       <div id={id} className="sf-drawer" hidden={!on}>
@@ -126,12 +126,12 @@ export function StagePreviewTray({
               <p className="sf-none">Preview is available for stages on the main flow.</p>
             ) : (
               <>
-                {empty && <p className="sf-none">Write a skip or exit rule, or add a rule, then test.</p>}
+                {empty && <p className="sf-none">Add Skip if, Move on when… or When stuck, then test.</p>}
                 {!empty && unsaved && (
-                  <p className="sf-none">Save gate or stage changes first to test skip eligibility against them.</p>
+                  <p className="sf-none">Save your changes first to test what skips with them.</p>
                 )}
                 {!empty && stale && (
-                  <p className="sf-none">The rules changed since this test. Test again to see what they do now.</p>
+                  <p className="sf-none">This changed since the test. Test again to see what it does now.</p>
                 )}
                 {tried.state === 'busy' && !stale && (
                   <p className="sf-none" role="status">
@@ -195,7 +195,7 @@ function PreviewResults({
             {skips > 0 && <p>{taskCount(skips)} before {stageName || 'this stage'} could skip it when you save.</p>}
             {leaves > 0 && (
               <p>
-                {`${taskCount(leaves)} in ${stageName || 'this stage'} ${leaves === 1 ? 'has' : 'have'} every hard gate met and could leave${nextName ? ` for ${nextName}` : ''} when you save.`}
+                {`${taskCount(leaves)} in ${stageName || 'this stage'} ${leaves === 1 ? 'has' : 'have'} everything else met and could leave${nextName ? ` for ${nextName}` : ''} when you save.`}
               </p>
             )}
             <p className="sf-est">These are estimates: the decision model still asks about each task before it moves.</p>
@@ -234,7 +234,7 @@ function PreviewResults({
                     const pill = watchPillText(w, ownerName, managerName);
                     return (
                       <span key={`${w.rule_id}:${idx}`} className="sf-v">
-                        <span className="sp-kind">Rule</span>
+                        <span className="sp-kind">Stuck</span>
                         <Pill flag={pill.flag}>{pill.label}</Pill>
                       </span>
                     );
@@ -253,7 +253,7 @@ function PreviewResults({
                     </span>
                   )}
                 </span>
-                {t.gates_met === false && <span className="sf-why">Hard gates not met yet</span>}
+                {t.gates_met === false && <span className="sf-why">Not ready to move on yet</span>}
                 {skipWhy && <span className="sf-why">{sanitizeReason(skipWhy)}</span>}
                 {watchWhys.map((why, idx) => (
                   <span key={`w:${idx}`} className="sf-why">

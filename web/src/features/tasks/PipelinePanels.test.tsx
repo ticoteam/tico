@@ -218,13 +218,14 @@ async function showAt(initial: string) {
   return router;
 }
 
-async function pickSkipping(panel: HTMLElement, label: string) {
-  fireEvent.click(within(panel).getByRole('combobox', { name: /Skipping/ }));
-  const option = await screen.findByRole('option', { name: label });
-  fireEvent.pointerDown(option, { pointerType: 'mouse' });
-  fireEvent.click(option);
-  await waitFor(() => expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe(label));
+/** Open a block's "+" and pick `item` from its menu. */
+async function plus(panel: HTMLElement, block: string, item: RegExp) {
+  fireEvent.click(within(panel).getByRole('button', { name: `Add to ${block}` }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: item }));
 }
+
+/** A When stuck line by its "After …" words. */
+const stuckLine = (text: string) => (_: string, el: Element | null) => !!el?.classList.contains('sp-ln-when') && el.textContent === text;
 
 /** Choose `label` in the open list of the `box` select. */
 async function choose(panel: HTMLElement, box: string, label: string) {
@@ -233,10 +234,6 @@ async function choose(panel: HTMLElement, box: string, label: string) {
   fireEvent.click(option);
   await waitFor(() => expect(within(panel).getByRole('combobox', { name: box }).textContent).toBe(label));
 }
-
-/** The stage pill beside a block's heading, or null when it has none. */
-const headingTo = (panel: HTMLElement, heading: string) =>
-  within(panel).getByRole('heading', { name: heading }).parentElement!.querySelector('.sp-to')?.textContent ?? null;
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -261,7 +258,7 @@ afterEach(() => {
 });
 
 describe('Inline Edit stage SidePanel', () => {
-  it('opens inline over TasksPage with v4.2 controls: Skipping, Goal, When stuck, and unified Preview', async () => {
+  it('opens inline over TasksPage: Share goal, Skip if, When stuck, Move on when… and Try on recent tasks', async () => {
     serve((url, method) => {
       if (url === '/api/v2/pipelines/eng/stages/review/preview' && method === 'POST') {
         return {
@@ -323,44 +320,46 @@ describe('Inline Edit stage SidePanel', () => {
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
 
-    // The stage's purpose is its Goal; notes are lines of it now, with no section of their own
-    const instr = (await within(panel).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
+    // The stage's purpose is the Share goal box at the top of When a task arrives
+    const instr = (await within(panel).findByRole('textbox', { name: 'Share goal' })) as HTMLTextAreaElement;
     expect(instr.value).toBe('Check tests and security');
     expect(instr.getAttribute('placeholder')).toBe('What this stage is for and what the agent should know.');
+    expect(instr.closest('section')?.getAttribute('aria-label')).toBe('When a task arrives');
+    expect(within(panel).queryByRole('heading', { name: 'Goal' })).toBeNull();
 
     // No Limit or Max snoozes on stage
     expect(within(panel).queryByLabelText('Limit')).toBeNull();
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
 
-    // When stuck: the stage's own rules, one line each, its question in its edit view; a rule on the whole pipeline
-    // is not listed here
+    // When stuck: the stage's own lines, its question in its edit view; a line on the whole pipeline is not listed here
     const stuck = within(panel).getByRole('region', { name: 'When stuck' });
-    expect(await within(stuck).findByText('After 4 h quiet')).toBeTruthy();
-    expect(within(stuck).queryByText('After 2 h quiet')).toBeNull();
+    expect(await within(stuck).findByText(stuckLine('After 4 h quiet'))).toBeTruthy();
+    expect(within(stuck).queryByText(stuckLine('After 2 h quiet'))).toBeNull();
     expect(within(stuck).queryByText('Is the PR waiting on a reviewer?')).toBeNull();
     expect(within(stuck).queryByText('Has it stalled?')).toBeNull();
     expect(within(panel).queryByText('Verify migrations are reversible')).toBeNull();
-    fireEvent.click(within(stuck).getByRole('button', { name: 'Edit rule' }));
+    fireEvent.click(within(stuck).getByRole('button', { name: 'Edit After 4 h quiet' }));
     expect((within(stuck).getByRole('textbox', { name: 'Only if' }) as HTMLTextAreaElement).value).toBe('Is the PR waiting on a reviewer?');
     fireEvent.click(within(stuck).getByRole('button', { name: 'Done' }));
 
-    // The exit block names where a task goes as a pill, not in the heading's sentence
-    expect(headingTo(panel, 'Move on when…')).toBe('Release');
+    // No pill names where a task goes next, anywhere in the panel
+    expect(panel.querySelector('.sp-to')).toBeNull();
+    expect(within(panel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
 
-    // Skipping starts at Never skip; Skip when… opens its required textarea
-    expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
-    expect(within(panel).queryByRole('textbox', { name: 'Skip when…' })).toBeNull();
-    await pickSkipping(panel, 'Skip when…');
-    const skipBox = await within(panel).findByRole('textbox', { name: 'Skip when…' });
-    expect(headingTo(panel, 'Skip when…')).toBe('Release');
-    // Save is disabled while Skip when… is chosen and its textarea is blank
+    // Skip if… from When a task arrives opens its text in place; blank, it holds Save back
+    expect(within(panel).queryByRole('textbox', { name: 'Skip if' })).toBeNull();
+    await plus(panel, 'When a task arrives', /^Skip if…/);
+    const skipBox = await within(panel).findByRole('textbox', { name: 'Skip if' });
     expect((within(panel).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(panel).getByText('Say when a task can skip')).toBeTruthy();
     fireEvent.change(skipBox, { target: { value: 'Only docs changed' } });
     expect((within(panel).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+    expect(within(panel).queryByRole('textbox', { name: 'Skip if' })).toBeNull();
+    expect(panel.querySelector('[data-target="skip:review"]')?.textContent).toBe('Skip if Only docs changed');
 
-    // Unified Preview on recent tasks sends Skip + Watch Rules + Leave on the same 5-task sample
-    fireEvent.click(within(panel).getByRole('button', { name: 'Preview on recent tasks' }));
+    // Try on recent tasks sends Skip + When stuck + Leave on the same 5-task sample
+    fireEvent.click(within(panel).getByRole('button', { name: 'Try on recent tasks' }));
     expect(await within(panel).findByText('Docs update')).toBeTruthy();
     expect(within(panel).getByText('Skips → Release')).toBeTruthy();
     expect(within(panel).getByText('Would wake Reviewer')).toBeTruthy();
@@ -372,17 +371,87 @@ describe('Inline Edit stage SidePanel', () => {
       check_rubric: 'PR is approved',
       limit: 5,
     });
-    // The pipeline's rule still acts on the stage, so the preview asks it as well.
+    // The pipeline's line still acts on the stage, so the preview asks it as well.
     expect((previewReq?.body as { watch_rules: unknown[] }).watch_rules.length).toBe(2);
 
-    // Always skip takes the stage off the main flow: helper line, no skip textarea, and the exit goes back
-    await pickSkipping(panel, 'Always skip');
-    expect(within(panel).getByText('Tasks only come here by hand and go back where they came from.')).toBeTruthy();
-    expect(within(panel).queryByRole('textbox', { name: 'Skip when…' })).toBeNull();
-    expect(headingTo(panel, 'Goes back when…')).toBeNull();
+    // Edit opens the words again; Remove takes the line away
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit Skip if' }));
+    expect(((await within(panel).findByRole('textbox', { name: 'Skip if' })) as HTMLTextAreaElement).value).toBe('Only docs changed');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove Skip if' }));
+    expect(panel.querySelector('[data-target="skip:review"]')).toBeNull();
+
+    // Always skip takes the stage off the main flow: one line, its sentence on hover, and the exit goes back
+    await plus(panel, 'When a task arrives', /^Always skip/);
+    const always = within(panel).getByText('Always skip').closest('.sp-ln')!;
+    expect(always.getAttribute('title')).toBe('Tasks only come here by hand and go back where they came from.');
+    expect(within(panel).queryByText('Tasks only come here by hand and go back where they came from.')).toBeNull();
+    expect(within(panel).getByRole('heading', { name: 'Goes back when…' })).toBeTruthy();
   });
 
-  it('lists conditions under Add gate, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
+  it('Always skip saves the stage as a side stage, and Stage 1 offers no skipping', async () => {
+    serve((url, method, body) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, settings_version: 6, ...(body as object) } } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByRole('textbox', { name: 'Share goal' });
+    await plus(panel, 'When a task arrives', /^Always skip/);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const saved = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; side: boolean }> }).stages;
+    expect(saved.find((s) => s.id === 'review')?.side).toBe(true);
+
+    cleanup();
+    await showAt('/tasks/eng?panel=stage:triage');
+    const first = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
+    await within(first).findByRole('textbox', { name: 'Share goal' });
+    fireEvent.click(within(first).getByRole('button', { name: 'Add to When a task arrives' }));
+    expect(await screen.findByRole('menuitem', { name: /^Queue PRs/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /^Skip if/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /^Always skip/ })).toBeNull();
+  });
+
+  it('shows each line with its pencil and × in view, the built-in No merge conflict locked, and When stuck + opening a line in edit', async () => {
+    const queued: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) =>
+        s.id === 'release'
+          ? { ...s, on_enter: { act: 'github.queue' } }
+          : s.id === 'review'
+            ? { ...s, requirements: [...s.requirements, { id: 'req9', kind: 'item', source: 'github', condition: 'pr_merged' }] }
+            : s,
+      ),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: queued } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    const stuck = within(panel).getByRole('region', { name: 'When stuck' });
+    await within(stuck).findByText(stuckLine('After 4 h quiet'));
+    // No hover needed: the tools are in the line from the start
+    expect(within(stuck).getByRole('button', { name: 'Edit After 4 h quiet' })).toBeTruthy();
+    expect(within(stuck).getByRole('button', { name: 'Remove After 4 h quiet' })).toBeTruthy();
+
+    const exit = within(panel).getByRole('region', { name: 'Move on when…' });
+    const merged = within(exit).getByText('PR merged').closest('.sp-ln')!;
+    expect(merged.textContent).toBe('and PR merged');
+    const conflict = within(exit).getByText('No merge conflict').closest('.sp-ln')!;
+    expect(within(conflict as HTMLElement).getByRole('img', { name: 'No merge conflict is locked' })).toBeTruthy();
+    expect(within(conflict as HTMLElement).queryByRole('button')).toBeNull();
+    expect(within(panel).queryByText(/Add gate/)).toBeNull();
+
+    // A requirement's × takes its line away
+    fireEvent.click(within(exit).getByRole('button', { name: 'Remove PR merged' }));
+    await waitFor(() => expect(within(exit).queryByText('PR merged')).toBeNull());
+
+    // + on When stuck adds a line already open in edit, labelled After / Only if / Do
+    fireEvent.click(within(stuck).getByRole('button', { name: 'Add to When stuck' }));
+    const edit = stuck.querySelector('[data-target^="rule-edit:"]') as HTMLElement;
+    expect([...edit.querySelectorAll('.sp-ml-lab')].map((l) => l.textContent)).toEqual(['After', 'Only if', 'Do']);
+    expect(within(edit).getByRole('button', { name: 'Remove' })).toBeTruthy();
+    expect(within(edit).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(within(stuck).queryByText('None')).toBeNull();
+  });
+
+  it('lists conditions under Move on when…, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
     const extra: PipelineSettingsRecord = {
       ...REC,
       stages: REC.stages.map((s) =>
@@ -407,36 +476,65 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).getByText(/One more check did not fit in this text: Docs updated/)).toBeTruthy();
     expect(within(panel).queryByRole('textbox', { name: /Another check/ })).toBeNull();
 
-    // Add gate holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
+    // Move on when…'s + holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
     fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
     const approval = await screen.findByRole('menuitem', { name: /^Human approval/ });
     expect(screen.getByRole('menuitem', { name: /^PR merged/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /^In a release/ })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: /Queue PRs|File into/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Queue PRs|File into|Skip if/ })).toBeNull();
     expect(within(approval).getByText('Asks the person this task falls to')).toBeTruthy();
     fireEvent.click(approval);
-    const chip = (await within(panel).findByText('Human approval')).closest('.sf-chip')!;
-    expect(chip.getAttribute('title')).toBe('Asks the person this task falls to');
+    const line = (await within(panel).findByText('Human approval')).closest('.sp-ln')!;
+    expect(line.getAttribute('title')).toBe('Asks the person this task falls to');
+    expect(within(line as HTMLElement).getByRole('button', { name: 'Remove Human approval' })).toBeTruthy();
+    fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
+    const again = await screen.findByRole('menuitem', { name: /^Human approval/ });
+    expect(again.getAttribute('aria-disabled')).toBe('true');
+    expect(within(again).getByText('Already on this stage')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: /^Human approval/ })).toBeNull());
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove Human approval' }));
+    await waitFor(() => expect(within(panel).queryByText('Human approval')).toBeNull());
 
-    // What a task gets on arrival is one action, from its own line above Move on when…
-    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
-    expect(await screen.findByRole('menuitem', { name: /^File into/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: /^Queue PRs/ }));
+    // What a task gets on arrival is one action, from When a task arrives's +
+    await plus(panel, 'When a task arrives', /^Queue PRs/);
     expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
-    expect(panel.querySelector('[data-target="arrive:review:add"]')).toBeNull();
+    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
+    const skipIf = await screen.findByRole('menuitem', { name: /^Skip if/ });
+    expect(skipIf.getAttribute('aria-disabled')).toBe('true');
+    expect(within(skipIf).getByText('Review queues PRs to merge when a task enters it: a skip would leave that undone.')).toBeTruthy();
+    expect(within(screen.getByRole('menuitem', { name: /^File into/ })).getByText('Remove Queue PRs first')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: /^Skip if/ })).toBeNull());
 
     // A side stage takes no action, so the one set stays in view with its remove until it goes
-    await pickSkipping(panel, 'Always skip');
+    await plus(panel, 'When a task arrives', /^Always skip/);
     expect(within(panel).getByText('Queue PRs')).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Remove what a task gets on arrival' }));
-    await waitFor(() => expect(panel.querySelector('[data-target="arrive:review"]')).toBeNull());
+    fireEvent.click(within(panel).getByRole('button', { name: 'Remove Queue PRs' }));
+    await waitFor(() => expect(within(panel).queryByText('Queue PRs')).toBeNull());
+  });
+
+  it('With a Skip if set, an arrival action asks for it to go first', async () => {
+    serve((url) =>
+      url.startsWith('/api/v2/stage-rules')
+        ? { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 1, status: 'active' }], built_in: [], may_add: true } }
+        : undefined,
+    );
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await waitFor(() => expect(panel.querySelector('[data-target="skip:review"]')?.textContent).toBe('Skip if Docs only'));
+    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
+    const queue = await screen.findByRole('menuitem', { name: /^Queue PRs/ });
+    expect(queue.getAttribute('aria-disabled')).toBe('true');
+    expect(within(queue).getByText('Remove Skip if first')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /^Skip if/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('Worked by offers the assignee, a group, Manager assigns and each teammate; a group picks from agents only', async () => {
     serve((url, method, body) => (url === '/api/v2/pipelines/eng' && method === 'POST' ? { status: 200, body: { pipeline: { ...REC, settings_version: 6, ...(body as object) } } } : undefined));
     await showAt('/tasks/eng?panel=stage:triage');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
-    await within(panel).findByRole('textbox', { name: 'Goal' });
+    await within(panel).findByRole('textbox', { name: 'Share goal' });
     expect(within(panel).queryByRole('combobox', { name: 'Owner' })).toBeNull();
     fireEvent.click(within(panel).getByRole('combobox', { name: 'Worked by' }));
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent);
@@ -456,27 +554,91 @@ describe('Inline Edit stage SidePanel', () => {
     serve();
     await showAt('/tasks/eng?panel=stage:release');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
-    await within(panel).findByRole('textbox', { name: 'Goal' });
+    await within(panel).findByRole('textbox', { name: 'Share goal' });
     fireEvent.click(panel.querySelector('[data-target="gate:release:add"]')!);
     expect(await screen.findByText('Asks Maya Chen in Needs you')).toBeTruthy();
   });
 
-  it('disables Skip when… on a stage a gate keeps from being skipped', async () => {
+  it('disables Skip if… on a stage a gate keeps from being skipped, and a kept Skip if shows off with its remove', async () => {
     const queued: PipelineSettingsRecord = {
       ...REC,
       stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { act: 'github.queue' } } : s)),
     };
-    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: queued } } : undefined));
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: queued } };
+      if (url.startsWith('/api/v2/stage-rules'))
+        return { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 1, status: 'active' }], built_in: [], may_add: true } };
+      return undefined;
+    });
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByText('Review queues PRs to merge when a task enters it: a skip would leave that undone.');
-    expect(within(panel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Never skip');
-    fireEvent.click(within(panel).getByRole('combobox', { name: /Skipping/ }));
-    expect((await screen.findByRole('option', { name: 'Skip when…' })).getAttribute('aria-disabled')).toBe('true');
-    expect(screen.getByRole('option', { name: 'Always skip' }).getAttribute('aria-disabled')).not.toBe('true');
+    const why = 'Review queues PRs to merge when a task enters it: a skip would leave that undone.';
+    expect((await within(panel).findByText(why)).getAttribute('data-target')).toBe('skip:review:locked');
+    fireEvent.click(panel.querySelector('[data-target="arrive:review:add"]')!);
+    const skipIf = await screen.findByRole('menuitem', { name: /^Skip if/ });
+    expect(skipIf.getAttribute('aria-disabled')).toBe('true');
+    expect(within(skipIf).getByText(why)).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /^Always skip/ }).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(panel.querySelector('[data-target="skip:review:clear"]')!);
+    await waitFor(() => expect(within(panel).queryByText(why)).toBeNull());
+    expect(within(panel).queryByText('Docs only')).toBeNull();
   });
 
-  it('hides Skipping on Stage 1, and preserves Skip rule on the last stage', async () => {
+  it('removing Always skip retires a Skip if stored on the side stage, as Never skip did', async () => {
+    const side: PipelineSettingsRecord = { ...REC, stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, side: true } : s)) };
+    serve((url, method, body) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: side } };
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') return { status: 200, body: { pipeline: { ...side, settings_version: 6, ...(body as object) } } };
+      if (url.startsWith('/api/v2/stage-rules'))
+        return { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 2, status: 'active' }], built_in: [], may_add: true } };
+      return undefined;
+    });
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Remove Always skip' }));
+    expect(panel.querySelector('[data-target="skip:review"]')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const stages = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; side: boolean; skip_rule?: unknown }> }).stages;
+    expect(stages.find((s) => s.id === 'review')).toMatchObject({ side: false, skip_rule: { question: '', rule_id: 'sr_rev', revision: 2 } });
+  });
+
+  it('a removed Skip if stays gone when Queue PRs is added after it', async () => {
+    serve((url) =>
+      url.startsWith('/api/v2/stage-rules')
+        ? { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 1, status: 'active' }], built_in: [], may_add: true } }
+        : undefined,
+    );
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Remove Skip if' }));
+    await plus(panel, 'When a task arrives', /^Queue PRs/);
+    expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
+    expect(within(panel).queryByText('Docs only')).toBeNull();
+    expect(within(panel).queryByRole('button', { name: 'Remove Skip if' })).toBeNull();
+    expect(panel.querySelector('[data-target="skip:review:locked"]')).toBeNull();
+  });
+
+  it('File into: the pencil moves focus to the picker, and a choice gives it back to the pencil', async () => {
+    const filed: PipelineSettingsRecord = { ...REC, stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { file_into: 'ops' } } : s)) };
+    queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE, { ...PIPE, id: 'ops', name: 'Operations' }, { ...PIPE, id: 'sales', name: 'Sales' }]);
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: filed } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Edit File into Operations' }));
+    const picker = await within(panel).findByRole('combobox', { name: 'File into' });
+    await waitFor(() => expect(document.activeElement).toBe(picker));
+    fireEvent.click(picker);
+    const option = await screen.findByRole('option', { name: 'Sales' });
+    fireEvent.pointerDown(option, { pointerType: 'mouse' });
+    fireEvent.click(option);
+    const pencil = await within(panel).findByRole('button', { name: 'Edit File into Sales' });
+    await waitFor(() => expect(document.activeElement).toBe(pencil));
+  });
+
+  it('keeps a Skip if on the last stage when something else is saved', async () => {
     serve((url, method) => {
       if (url.startsWith('/api/v2/stage-rules')) {
         return {
@@ -503,29 +665,21 @@ describe('Inline Edit stage SidePanel', () => {
       }
       return undefined;
     });
-    await showAt('/tasks/eng?panel=stage:triage');
-    const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
-    await within(firstPanel).findByRole('textbox', { name: 'Goal' });
-    expect(within(firstPanel).queryByRole('combobox', { name: /Skipping/ })).toBeNull();
-
-    cleanup();
     await showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
-    const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
-    expect(skipBox.value).toBe('Hotfix already rolled out');
-    expect(within(lastPanel).getByRole('combobox', { name: /Skipping/ }).textContent).toBe('Skip when…');
-    expect(headingTo(lastPanel, 'Skip when…')).toBe('Done');
-    expect(headingTo(lastPanel, 'Done when…')).toBeNull();
+    await waitFor(() => expect(lastPanel.querySelector('[data-target="skip:release"]')?.textContent).toBe('Skip if Hotfix already rolled out'));
+    expect(within(lastPanel).getByRole('heading', { name: 'Done when…' })).toBeTruthy();
 
-    // Editing an unrelated field on the last stage must NOT silently retire its Skip rule
-    const instr = within(lastPanel).getByRole('textbox', { name: 'Goal' });
+    // Editing an unrelated field on the last stage must NOT silently retire its Skip if
+    const instr = within(lastPanel).getByRole('textbox', { name: 'Share goal' });
     fireEvent.change(instr, { target: { value: 'Ship cleanly to users' } });
     fireEvent.click(within(lastPanel).getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       const saveReq = sent.find((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST');
       expect(saveReq).toBeTruthy();
-      const stages = (saveReq!.body as { stages: Array<{ id: string; skip_rule?: unknown }> }).stages;
+      const stages = (saveReq!.body as { stages: Array<{ id: string; purpose: string; skip_rule?: unknown }> }).stages;
       const rel = stages.find((s) => s.id === 'release');
+      expect(rel?.purpose).toBe('Ship cleanly to users');
       expect(rel?.skip_rule).toBeUndefined();
     });
   });
@@ -553,10 +707,10 @@ describe('Inline Edit stage SidePanel', () => {
 
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByRole('textbox', { name: 'Goal' });
+    await within(panel).findByRole('textbox', { name: 'Share goal' });
 
     // Edit only the Goal while teammate concurrently added on_enter: { act: 'github.queue' }
-    fireEvent.change(within(panel).getByRole('textbox', { name: 'Goal' }), { target: { value: 'Check tests thoroughly' } });
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Share goal' }), { target: { value: 'Check tests thoroughly' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
 
     expect(await within(panel).findByRole('button', { name: 'Save mine' })).toBeTruthy();
@@ -578,11 +732,11 @@ describe('Inline Edit stage SidePanel', () => {
     cleanup();
     await showAt('/tasks/eng?panel=stage:review');
     const panel2 = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const instr2 = (await within(panel2).findByRole('textbox', { name: 'Goal' })) as HTMLTextAreaElement;
+    const instr2 = (await within(panel2).findByRole('textbox', { name: 'Share goal' })) as HTMLTextAreaElement;
     fireEvent.change(instr2, { target: { value: 'Will be discarded' } });
     fireEvent.click(within(panel2).getByRole('button', { name: 'Save' }));
     fireEvent.click(await within(panel2).findByRole('button', { name: 'Load theirs' }));
-    await waitFor(() => expect((within(panel2).getByRole('textbox', { name: 'Goal' }) as HTMLTextAreaElement).value).toBe('Check tests and security'));
+    await waitFor(() => expect((within(panel2).getByRole('textbox', { name: 'Share goal' }) as HTMLTextAreaElement).value).toBe('Check tests and security'));
   });
 
   it('recovers from 409 rule_changed by refetching stage rules and keeping the user’s skip draft', async () => {
@@ -622,15 +776,16 @@ describe('Inline Edit stage SidePanel', () => {
 
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip when…' })) as HTMLTextAreaElement;
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Edit Skip if' }));
+    const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip if' })) as HTMLTextAreaElement;
     expect(skipBox.value).toBe('Old question');
 
     fireEvent.change(skipBox, { target: { value: 'My updated skip rule' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
 
-    expect(await within(panel).findByText(/Someone changed Skip this stage when/i)).toBeTruthy();
+    expect(await within(panel).findByText(/Someone changed Skip if/i)).toBeTruthy();
     // User's skip draft is preserved
-    expect((within(panel).getByRole('textbox', { name: 'Skip when…' }) as HTMLTextAreaElement).value).toBe('My updated skip rule');
+    expect((within(panel).getByRole('textbox', { name: 'Skip if' }) as HTMLTextAreaElement).value).toBe('My updated skip rule');
 
     // Second Save sends updated revision 2
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
@@ -659,7 +814,7 @@ describe('Inline Edit stage SidePanel', () => {
 
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByRole('textbox', { name: 'Goal' });
+    await within(panel).findByRole('textbox', { name: 'Share goal' });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'More, stage' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete stage' }));
@@ -698,15 +853,15 @@ describe('Inline Edit stage SidePanel', () => {
 
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    await within(panel).findByText('After 4 h quiet');
+    await within(panel).findByText(stuckLine('After 4 h quiet'));
 
     // Edit the stage's Goal AND add 2 watch rules
-    fireEvent.change(within(panel).getByRole('textbox', { name: 'Goal' }), { target: { value: 'Updated once' } });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }));
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Share goal' }), { target: { value: 'Updated once' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add to When stuck' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Rule one?' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
 
-    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add to When stuck' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Rule two?' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
 
@@ -800,7 +955,7 @@ describe('Inline Edit stage SidePanel', () => {
 
     await showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
-    const instr = await within(panel).findByRole('textbox', { name: 'Goal' });
+    const instr = await within(panel).findByRole('textbox', { name: 'Share goal' });
 
     // Edit the Goal BEFORE monitors finish loading
     fireEvent.change(instr, { target: { value: 'Edited early' } });
@@ -808,17 +963,20 @@ describe('Inline Edit stage SidePanel', () => {
 
     // Once loaded, both rules show as one line each, their questions and tag filter only in the edit view; m_ro has no
     // Edit/Remove buttons
-    expect(await within(panel).findByText('After 6 h quiet')).toBeTruthy();
-    expect(within(panel).getByText('After 24 h in stage')).toBeTruthy();
+    expect(await within(panel).findByText(stuckLine('After 6 h quiet'))).toBeTruthy();
+    expect(within(panel).getByText(stuckLine('After 24 h in stage'))).toBeTruthy();
     expect(within(panel).queryByText('Still stuck?')).toBeNull();
     expect(within(panel).queryByText('#urgent')).toBeNull();
-    // m_ro has no edit view here: its question is on its line's title instead
-    expect(within(panel).getByText('After 24 h in stage').closest('.sp-mc')?.getAttribute('title')).toBe('Only if: Check SLA');
-    expect(within(panel).getAllByRole('button', { name: 'Edit rule' })).toHaveLength(1);
-    expect(within(panel).getAllByRole('button', { name: 'Remove rule' })).toHaveLength(1);
+    // m_ro has no edit view here: its question is on its line's title instead, and a lock stands for its tools
+    const ro = within(panel).getByText(stuckLine('After 24 h in stage')).closest('.sp-ln') as HTMLElement;
+    expect(ro.getAttribute('title')).toBe('Only if: Check SLA');
+    expect(within(ro).queryByRole('button')).toBeNull();
+    expect(within(ro).getByRole('img', { name: 'After 24 h in stage is locked' })).toBeTruthy();
+    expect(within(panel).getAllByRole('button', { name: /^Edit After/ })).toHaveLength(1);
+    expect(within(panel).getAllByRole('button', { name: /^Remove After/ })).toHaveLength(1);
 
     // Edit m_complex's ask only — must preserve turn, label, snooze_hours_over, and do='file'
-    fireEvent.click(within(panel).getByRole('button', { name: 'Edit rule' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit After 6 h quiet' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Still stuck after 6h?' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
 
@@ -915,6 +1073,25 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     fireEvent.click(within(clashPanel).getByRole('button', { name: 'Save' }));
     expect(await within(clashPanel).findByRole('button', { name: 'Load theirs' })).toBeTruthy();
     expect(within(clashPanel).getByRole('button', { name: 'Save mine' })).toBeTruthy();
+  });
+
+  it('shows each stage worker as their face in the stage list, and keeps the dot when no one person or agent works it', async () => {
+    const mixed: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) => (s.id === 'triage' ? { ...s, owner: 'assignee' } : s)),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: mixed } } : undefined));
+    await showAt('/tasks/eng?panel=pipeline');
+    const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
+    const row = async (id: string) => (await waitFor(() => panel.querySelector(`[data-target="stage-row:${id}"]`)!.parentElement!)) as HTMLElement;
+    const review = await row('review');
+    expect(within(review).getByRole('img', { name: 'Reviewer' }).className).toContain('is-agent');
+    expect(review.querySelector('.sp-ps-node')).toBeNull();
+    const release = await row('release');
+    expect(within(release).getByRole('img', { name: 'Maya Chen' }).className).toContain('is-person');
+    const triage = await row('triage');
+    expect(triage.querySelector('.sp-ps-node')).toBeTruthy();
+    expect(within(triage).queryByRole('img')).toBeNull();
   });
 
   it('has one Manager picker, people and agents both, and no Owner; the save sends the Manager alone', async () => {
