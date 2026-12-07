@@ -421,8 +421,9 @@
     flex: none;
     padding: 0 var(--s-2h);
   }
+  /* the 44px target's icon on the title's first line */
   .ibx-open {
-    margin-top: calc(-1 * var(--s-0));
+    margin-top: calc(-1 * var(--s-2h));
   }
   .ibx-bar .ib:not(.ib-quiet) {
     background: var(--raised);

@@ -100,6 +100,7 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
 .dt-props .dt-val small{font-size:inherit}
+.dt-props .dt-v time{font-size:inherit;color:inherit}
 /* Stage: the stage sheet's button, its words on the values' edge */
 .dt-v>.th-stage{min-height:24px;margin-left:calc(var(--s-1) * -1)}
 

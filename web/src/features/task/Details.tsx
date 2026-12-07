@@ -420,7 +420,16 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
               <OwnerMenu t={t} trigger={<IconButton icon="people" label="Give it to someone else" size="sm" quiet />} />
             </span>
           </div>
-          <Kv k="Requester">{t.requester_id === me ? <span className="dt-person">You</span> : <Person id={t.requester_id} />}</Kv>
+          <Kv k="Requester">
+            {t.requester_id === me ? (
+              <span className="dt-person">
+                <Face id={me} decorative />
+                You
+              </span>
+            ) : (
+              <Person id={t.requester_id} />
+            )}
+          </Kv>
           {stage && (
             <Kv k="Stage">
               <StageButton t={t} target={!cards} />
