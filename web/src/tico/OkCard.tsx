@@ -43,15 +43,17 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   // sent, and after a refusal keeps its reason. `why` undefined: on its way.
   const [from, setFrom] = useState<{ key: string; why?: string } | null>(null);
   const key = kept && `${kept.id}:${kept.ask.requirement}`;
-  // A refused one stays only while it waits again: answered since, from the dock or anywhere, it goes.
-  const mine = key && from?.key === key && (from.why === undefined || linked) ? from : null;
+  // A refused one stays only while that same ask waits again: answered since, from the dock or anywhere, it goes, even
+  // when its task asks another.
+  const again = linked && `${linked.id}:${linked.ask.requirement}` === key;
+  const mine = key && from?.key === key && (from.why === undefined || again) ? from : null;
   // Only while the message still links that one task: a message that comes to link more drops it, and so does the
   // chat pinning it (Tico's identity read late, its task read again). Gone from Needs you, it stays only for an answer
   // sent from here; in a chat without a dock, as it was answered.
   const shown = ok ?? (kept && (mine || !pinned) && linkedOk(text, [kept], location.origin));
   if (!shown) return null;
   // Refused here and back in the dock: the dock alone offers the answer again, the reason stays where it was given.
-  const back = kept && mine?.why !== undefined && !ok && linked && pinned?.(linked);
+  const back = kept && mine?.why !== undefined && !ok && again && pinned?.(linked);
   // Taken: nothing of it is held here any more, so an OK that waits again (Undo) is the dock's alone.
   const told = (why?: string | null) => key && setFrom(why === null ? null : { key, why });
   return back ? (

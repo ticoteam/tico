@@ -14,6 +14,7 @@ import { HEAD_MARKS, marksFor } from '@/conversation/headMarks';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
 import { taskDetailQuery } from '@/features/task/exports';
+import { flowQuery } from '@/features/tasks/routing';
 import { ticoPowerQuery } from './queries';
 import { archive } from './threads/act';
 import { setOpenNow } from './threads/state';
@@ -426,6 +427,36 @@ describe("Tico's head", () => {
     // and only the dock offers it again
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
+  it('drops a refusal kept under the message once its OK is answered, though the task asks another', async () => {
+    let answer = () => {};
+    const onItsWay = new Promise<void>((done) => (answer = done));
+    const path = '/api/v2/tasks/t9/asks/rs/ok';
+    queuedReply({ said: linkingMessage(), held: { [`POST ${path}`]: onItsWay }, refuse: { [path]: { error: { code: 'not_allowed', detail: 'not_allowed' } } } });
+    onTestFinished(() => queryClient.clear());
+    await show(() => <TicoSheet />, false, 'room1', '', queryClient);
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    act(() => {
+      shown.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    });
+    await act(async () => {
+      answer();
+      await onItsWay;
+    });
+    expect(await screen.findByText('You can’t do that on this task')).toBeTruthy();
+    await screen.findByRole('region', { name: 'Waiting approval' });
+    // answered elsewhere; the same task now asks a second OK, which the dock pins
+    act(() => {
+      shown.setQueryData(flowQuery.queryKey, (f) => f && { ...f, approvals: f.approvals?.map((a) => ({ ...a, ask: { ...a.ask, requirement: 'rs2' } })) });
+      shown.setQueryData(taskDetailQuery('t9').queryKey, (d) => {
+        const rs = d?.to_leave?.[0];
+        return d && rs && { ...d, to_leave: [{ ...rs, met: true, may: [] }, { ...rs, requirement_id: 'rs2' }] };
+      });
+    });
+    await waitFor(() => expect(screen.queryByText('You can’t do that on this task')).toBeNull());
   });
 
   it('lets the dock alone offer an OK that comes back after it was approved under the message (Undo)', async () => {
