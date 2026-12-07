@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Fragment, useState, type ReactNode } from 'react';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -447,7 +447,7 @@ const EVENT_CHOICES = ['task.created', 'task.assigned', 'task.step_changed', 'ta
 type Start = 'schedule' | 'event';
 
 function RoutineEditor({ routine, onDone, onClose }: { routine?: Routine; onDone: () => void; onClose: () => void }) {
-  const agents = useActors().filter((a) => a.kind === 'agent');
+  const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const step = stepOf(routine);
   const t = routine?.trigger;
   // A trigger the editor cannot draw (a webhook, a due date, a message) is kept as it is.

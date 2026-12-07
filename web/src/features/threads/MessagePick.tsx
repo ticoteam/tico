@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useActors, type Actor } from '@/data';
+import { useIdentities, type ActorIdentity } from '@/data';
 import { groupsQuery } from '@/features/team/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Dialog } from '@/kit/Dialog';
@@ -15,7 +15,7 @@ export interface MessagePickProps {
   onOpenChange: (open: boolean) => void;
 }
 
-type Hit = { kind: 'team'; id: string; name: string } | { kind: 'mate'; a: Actor } | { kind: 'set'; name: string };
+type Hit = { kind: 'team'; id: string; name: string } | { kind: 'mate'; a: ActorIdentity } | { kind: 'set'; name: string };
 
 /**
  * Message (plan/threads-team.html "Message and Call"): a picker that only goes somewhere. A team goes to its thread; a
@@ -24,9 +24,9 @@ type Hit = { kind: 'team'; id: string; name: string } | { kind: 'mate'; a: Actor
  */
 export function MessagePick({ open, onOpenChange }: MessagePickProps) {
   const me = useMe();
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const { data: groups = [] } = useQuery(groupsQuery);
-  const [to, setTo] = useState<Actor[]>([]);
+  const [to, setTo] = useState<ActorIdentity[]>([]);
   const [q, setQ] = useState('');
   const [on, setOn] = useState(0);
   const words = q.trim().toLowerCase();

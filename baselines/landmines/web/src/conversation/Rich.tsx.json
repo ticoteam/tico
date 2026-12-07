@@ -1,5 +1,0 @@
-{
-  "web/src/conversation/Rich.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

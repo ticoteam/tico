@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun } from '@/conversation';
-import { keys, useActor } from '@/data';
+import { keys, useActorIdentity } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { type FailedRead, ReadFault } from '@/pagekinds';
@@ -140,7 +140,7 @@ function sessionsOf(t: TaskData, runs: { bot: string; ended: boolean }[]): TaskS
 }
 
 function SessionRow({ agent, href, unread, selected }: { agent: string; href: string; unread: boolean; selected: boolean }) {
-  const name = useActor(agent)?.name ?? agentWords(agent);
+  const name = useActorIdentity(agent)?.name ?? agentWords(agent);
   return (
     <Row className="who dt-sess" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
       <Face id={agent} decorative />

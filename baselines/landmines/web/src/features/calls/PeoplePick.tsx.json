@@ -1,5 +1,0 @@
-{
-  "web/src/features/calls/PeoplePick.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

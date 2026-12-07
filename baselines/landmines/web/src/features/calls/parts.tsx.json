@@ -1,5 +1,0 @@
-{
-  "web/src/features/calls/parts.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

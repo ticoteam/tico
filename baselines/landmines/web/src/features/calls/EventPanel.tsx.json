@@ -1,5 +1,0 @@
-{
-  "web/src/features/calls/EventPanel.tsx": {
-    "no-volatile-use-actor": 3
-  }
-}

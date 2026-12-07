@@ -1,5 +1,0 @@
-{
-  "web/src/features/money/Growth.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

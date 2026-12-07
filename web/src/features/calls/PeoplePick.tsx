@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { useActors, type Actor } from '@/data';
+import { useIdentities, type ActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { Dot } from '@/tico/dot';
@@ -27,7 +27,7 @@ interface Team {
 export function PeoplePick({ value, onChange, tico, quiet, free, autoFocus }: PeoplePickProps) {
   const [q, setQ] = useState('');
   const me = useMe();
-  const actors = useActors().filter((a) => a.id !== me);
+  const actors = (useIdentities()?.actors ?? []).filter((a) => a.id !== me);
   const byId = new Map(actors.map((a) => [a.id, a]));
   const teams = teamsOf(actors);
   const has = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
@@ -145,7 +145,7 @@ export function PickRow({ on, label, sub, lead, onPress, off }: { on: boolean; l
   );
 }
 
-function teamsOf(actors: readonly Actor[]): Team[] {
+function teamsOf(actors: readonly ActorIdentity[]): Team[] {
   const m = new Map<string, string[]>();
   for (const a of actors) if (a.team) m.set(a.team, [...(m.get(a.team) ?? []), a.id]);
   return [...m].map(([name, ids]) => ({ name, ids })).sort((a, b) => a.name.localeCompare(b.name));

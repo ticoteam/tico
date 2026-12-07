@@ -1,7 +1,7 @@
 import { useRouter } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAction } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
@@ -65,7 +65,7 @@ export function NewTask({
   shows?: (saved: TaskItem) => boolean;
 }) {
   const create = useAction(tag ? 'tags.newTask' : 'tasks.create');
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const router = useRouter();
   const firstOf = (p: string) => pipelines.find((x) => x.id === p)?.stages[0]?.id ?? null;
   const [title, setTitle] = useState(initialTitle);

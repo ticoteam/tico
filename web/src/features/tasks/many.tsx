@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useAction } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
@@ -45,7 +45,7 @@ function useMany(ids: readonly string[], after?: () => void) {
 
 function Subs({ p, ids, except, label, after }: { p: Pipeline; ids: readonly string[]; except?: string; label: (verb: string) => string; after?: () => void }) {
   const many = useMany(ids, after);
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   return (
     <>
       <MenuSub label={label('Move')}>

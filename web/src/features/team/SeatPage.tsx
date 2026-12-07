@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAction } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { Facts, LabelValue } from '@/kit/LabelValue';
@@ -26,7 +26,7 @@ export function SeatPage({ seat: id }: { seat: string }) {
   const groups = useQuery(groupsQuery).data;
   const cancel = useAction('agents.cancelCloudRequest');
   const detail = read.data;
-  const boss = useActor(seatBoss(detail?.seat.reports_to));
+  const boss = useActorIdentity(seatBoss(detail?.seat.reports_to));
   const lead = <Avatar kind="agent" name={detail?.agent.name ?? ''} initials="" size={36} className="is-seat" />;
   const head = { path, className: 'rec seat-page', size: 'large' as const, lead };
   if (!detail) {

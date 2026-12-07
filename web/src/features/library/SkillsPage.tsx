@@ -3,7 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -324,7 +324,7 @@ const proposer = (p: Proposal) => `${p.proposed_by.type === 'Bot' ? 'bot' : 'hum
 const WAITS = 'Waits on an admin';
 
 function AskLine({ p, skill, use }: { p: Proposal; skill: SkillRow | undefined; use: SkillUse | undefined }) {
-  const from = useActor(proposer(p));
+  const from = useActorIdentity(proposer(p));
   const decider = useDecider();
   const what = p.base_version ? 'Change' : 'New';
   return (
@@ -489,7 +489,7 @@ function SkillPage({ name }: { name: string }) {
 
 /** A change waiting on this skill, over its text (tools.css `.sp-wait`). */
 function AskBar({ p }: { p: Proposal }) {
-  const from = useActor(proposer(p));
+  const from = useActorIdentity(proposer(p));
   // The mark says it waits on the reader: only for one who can approve it.
   const decider = useDecider();
   return (
@@ -544,7 +544,7 @@ function ProposalPage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const p = d.data?.proposal;
   const from = p ? proposer(p) : null;
-  const fromName = useActor(from)?.name;
+  const fromName = useActorIdentity(from)?.name;
   const lines = d.data ? diffLines(d.data.diff, d.data.files.length > 1) : [];
   const added = lines.filter((l) => l.kind === '+').length;
   const cut = lines.filter((l) => l.kind === '-').length;

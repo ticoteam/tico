@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { meQuery, useActors } from '@/data';
+import { meQuery, useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
@@ -23,7 +23,7 @@ const ref = (o: string) => o.replace(/^human:/, 'person:');
 
 export function NewInbox({ onClose }: { onClose: () => void }) {
   const me = useQuery(meQuery).data;
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const templates = useQuery(templatesQuery);
   const [inbox, setInbox] = useState<string | null>(null);
   const [whose, setWhose] = useState<Whose>('person');
@@ -101,7 +101,7 @@ export function NewInbox({ onClose }: { onClose: () => void }) {
 }
 
 export function ApplyTemplate({ routine, onClose }: { routine: Routine; onClose: () => void }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const templates = useQuery(templatesQuery);
   const list = templates.data ?? [];
   const [template, setTemplate] = useState<string | null>(null);

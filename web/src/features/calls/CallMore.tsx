@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Call } from '@/api/schema';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { nativeCalls } from '@/desktop';
 import { FilePreview } from '@/features/library/exports';
 import { Button } from '@/kit/Button';
@@ -47,7 +47,7 @@ export function EndCall({ room, open, onOpenChange }: { room: string; open: bool
 export function BarMore({ room, c, me }: { room: string; c: Call | undefined; me: string | undefined }) {
   const [ending, setEnding] = useState(false);
   const inCall = new Set((c?.bots ?? []).map((b) => (b.startsWith('bot:') ? b : `bot:${b}`)));
-  const agents = useActors().filter((a) => a.id.startsWith('bot:') && !inCall.has(a.id));
+  const agents = (useIdentities()?.actors ?? []).filter((a) => a.id.startsWith('bot:') && !inCall.has(a.id));
   const mine = !!c && !!me && c.connector === me;
   if (!agents.length && !mine) return null;
   return (

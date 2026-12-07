@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import type { Call } from '@/api/schema';
 import { jumpTo } from '@/conversation';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
@@ -149,7 +149,7 @@ function StartHere({ thread, members, providers }: { thread: string; members: re
 }
 
 function Member({ actor, on, off, onPress }: { actor: string; on: boolean; off?: boolean; onPress?: () => void }) {
-  const a = useActor(actor);
+  const a = useActorIdentity(actor);
   const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
   const kind = a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
   return <PickRow on={on} off={off} label={name} onPress={onPress} lead={<Avatar kind={kind} name={name} hue={a?.hue} size={22} decorative />} />;

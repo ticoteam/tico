@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useActors, type Actor } from '@/data';
+import { useIdentities, type ActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Combobox } from '@/kit/Combobox';
@@ -91,8 +91,8 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
 
 /** Pick teammates (agents only on a company or team thread) and add them. */
 export function AddPeople({ thread: t, have, onClose }: { thread: Thread; have: Set<string>; onClose: () => void }) {
-  const actors = useActors();
-  const [picked, setPicked] = useState<Actor[]>([]);
+  const actors = useIdentities()?.actors ?? [];
+  const [picked, setPicked] = useState<ActorIdentity[]>([]);
   const [busy, setBusy] = useState(false);
   const agents = agentsOnly(t);
   const left = actors.filter((a) => (!agents || a.kind === 'agent') && !have.has(a.id) && !picked.some((p) => p.id === a.id));

@@ -1,5 +1,0 @@
-{
-  "web/src/conversation/StatusDots.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

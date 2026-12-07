@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, useActor } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, useActorIdentity } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -751,7 +751,7 @@ function Tokens() {
 
 export function Account() {
   const me = useQuery(meQuery);
-  const actor = useActor(me.data?.id);
+  const actor = useActorIdentity(me.data?.id);
   const humans = useQuery(humansQuery);
   const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');

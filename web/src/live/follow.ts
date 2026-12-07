@@ -1,8 +1,9 @@
 import { useEffect, useEffectEvent } from 'react';
 import type { QueryKey } from '@tanstack/react-query';
 import { queryClient } from '@/data/query-client';
-import { onTopic, type TaskEvent } from './patch';
+import { onTopic, refetchSoon, type TaskEvent } from './patch';
 
+export { refetchSoon };
 export type { TaskEvent };
 import { restartLive, setScopeSource, type StreamScope, type Topic } from './stream';
 

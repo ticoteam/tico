@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { run } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { DateText } from '@/kit/DateText';
@@ -35,7 +35,7 @@ const act = async (id: string, input: object) => {
 
 /** Names for labels that must be words (a face's button). */
 export function useNames() {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   return (id: string) => actors.find((a) => a.id === id)?.name ?? 'Someone';
 }
 
@@ -240,7 +240,7 @@ const roleOf = (text: string) => text.trim().toLowerCase().split(/\s+/).join('-'
 
 function PeopleFact({ t }: { t: TaskData }) {
   const nameOf = useNames();
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const roles = Object.entries(t.roles ?? {}).filter(([, people]) => people.length);
   const [adding, setAdding] = useState(false);
   const [role, setRole] = useState('');

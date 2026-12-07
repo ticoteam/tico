@@ -2,7 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import type { ApiTool, ToolIndexRow, WebsiteTool } from '@/api/schema';
-import { meQuery, useActors, useDirectory } from '@/data';
+import { meQuery, useDirectory, useIdentities } from '@/data';
 import { Button, FillContext } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -445,7 +445,7 @@ function RequestView({ id, row }: { id: string; row: ToolIndexRow }) {
 
 /** Which agent, at which level, and why: the request goes to whoever can grant it (granted at once when it can be). */
 function RequestDialog({ tool, name, onClose }: { tool: string; name: string; onClose: () => void }) {
-  const agents = useActors().filter((a) => a.kind === 'agent');
+  const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const [agent, setAgent] = useState('');
   const [level, setLevel] = useState<'read' | 'read_write'>('read');
   const [why, setWhy] = useState('');
@@ -493,7 +493,7 @@ type ApiDialog = { is: 'edit' | 'paste' } | { is: 'setting'; setting: NonNullabl
 
 function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined }) {
   const q = useQuery(apiToolQuery(id));
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const [keyFor, setKeyFor] = useState<Key | 'new' | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [dialog, setDialog] = useState<ApiDialog | null>(null);
@@ -747,7 +747,7 @@ type SiteDialog = { is: 'sites' | 'delete' | 'add' } | { is: 'password' | 'code'
 
 function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined }) {
   const q = useQuery(websiteToolQuery(id));
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const teams = useQuery(teamsQuery).data ?? [];
   const [dialog, setDialog] = useState<SiteDialog | null>(null);
   const t = q.data;

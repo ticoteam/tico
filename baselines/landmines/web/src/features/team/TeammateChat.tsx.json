@@ -1,5 +1,0 @@
-{
-  "web/src/features/team/TeammateChat.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

@@ -17,6 +17,7 @@ export { useReadFault, readAgainFailed, faultReason, type FailedRead } from './f
 export {
   onTopic,
   onRefetch,
+  refetchSoon,
   onPatchReset,
   listSeq,
   statusOnly,
