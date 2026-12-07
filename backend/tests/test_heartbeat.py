@@ -785,6 +785,23 @@ def test_the_decision_model_steps_name_what_they_checked(monkeypatch):
     assert HB.task_verdicts(ctx) == (None, True)
 
 
+def test_held_wake_messages_and_when_stuck_checks_are_settled_by_their_own_steps(monkeypatch):
+    """The every-minute Monitors step settles only held wake messages; the 10-minute step runs only the stall sweep."""
+    from types import SimpleNamespace
+
+    from backend import rules, stage_rule_timers
+
+    ctx = SimpleNamespace(at=datetime(2026, 11, 16, tzinfo=timezone.utc), store=None)
+    monkeypatch.setattr(rules, "settle_monitored", lambda store, at: {"settled": 2})
+    monkeypatch.setattr(stage_rule_timers, "monitor_sweep", lambda store, at: {"checked": 0})
+    assert HB.monitors(ctx) == ("Monitors checked 2", False)
+    assert HB.stuck_checks(ctx) == (None, True)
+    monkeypatch.setattr(rules, "settle_monitored", lambda store, at: {"settled": 0})
+    monkeypatch.setattr(stage_rule_timers, "monitor_sweep", lambda store, at: {"checked": 3})
+    assert HB.monitors(ctx) == (None, True)
+    assert HB.stuck_checks(ctx) == ("When stuck checks asked 3", False)
+
+
 def test_the_pr_facts_step_reads_what_the_stage_skips_want(monkeypatch):
     """The skips' demand is registered before the facts are read, whichever step imported what first."""
     from types import SimpleNamespace
