@@ -62,6 +62,8 @@ export interface PhoneCardsProps {
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
   front?: string;
+  /** Teammate view on a phone: show a Chat | Details switcher across the top so the sidebar is one tap from chat. */
+  split?: boolean;
 }
 
 export interface PhoneCardsControls {
@@ -113,7 +115,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split = false }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -360,10 +362,26 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   };
 
   const ownChat = !!chat && chatKey !== undefined;
+  const showSplit = split && !!chat;
+  const onChat = card === 'chat' || under === 'chat';
   return (
     <Ctx value={{ card, raise, tuck, overTico }}>
       <DockSlot value={dock}>
-        <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} onKeyDown={onKeyDown}>
+        <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} data-split={showSplit ? '' : undefined} onKeyDown={onKeyDown}>
+          {showSplit && (
+            <div className="ph-split" role="tablist" aria-label="Teammate view" inert={card === 'tico' || card === 'menu' || undefined}>
+              <div className="ph-split-seg">
+                <button type="button" role="tab" className={onChat ? 'ph-split-tab is-on' : 'ph-split-tab'} aria-selected={onChat} onClick={() => raise('chat')}>
+                  <Icon name="message" />
+                  <span>Chat</span>
+                </button>
+                <button type="button" role="tab" className={!onChat ? 'ph-split-tab is-on' : 'ph-split-tab'} aria-selected={!onChat} onClick={tuck}>
+                  <Icon name="panel" />
+                  <span>Details</span>
+                </button>
+              </div>
+            </div>
+          )}
           <div className="pg" inert={card !== 'none'}>
             {page}
           </div>

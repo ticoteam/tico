@@ -434,7 +434,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     if (p.arr === 'agent' && p.widgets)
       return (
         <CardsContext value={cards}>
-          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} {...bar} />
+          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} split {...bar} />
         </CardsContext>
       );
     // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a
