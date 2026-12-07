@@ -1,9 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
+import { AdminOnly } from '@/features/settings/exports';
 import { pageSearch } from '@/lib';
 
-/* `/settings/style-guide`: the target design drawn with the app's own parts. `?at=<area>` is the area in view (Color
-   is the bare address). Loaded on its own so it adds nothing to the first load. */
+/* `/settings/style-guide`: the target design drawn with the app's own parts, for owners, admins and dev builds.
+   `?at=<area>` is the area in view (Color is the bare address). Loaded on its own so it adds nothing to the first load. */
 const StyleGuidePage = lazy(() => import('@/features/styleguide/exports').then((m) => ({ default: m.StyleGuidePage })));
 
 export const Route = createFileRoute('/settings/style-guide')({
@@ -15,8 +16,10 @@ export const Route = createFileRoute('/settings/style-guide')({
 function StyleGuideRoute() {
   const { at } = Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true });
   return (
-    <Suspense fallback={null}>
-      <StyleGuidePage at={at} />
-    </Suspense>
+    <AdminOnly title="Style guide" path="/settings/style-guide">
+      <Suspense fallback={null}>
+        <StyleGuidePage at={at} />
+      </Suspense>
+    </AdminOnly>
   );
 }
