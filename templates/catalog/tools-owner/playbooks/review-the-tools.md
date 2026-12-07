@@ -21,7 +21,7 @@ Done when: each problem below has one open task, no problem has two, and the run
 4. Otherwise file one task for yourself (`tico task create --owner me --title "<tool>: <problem>"`): what is wrong, since
    when, and the one fix. Work it in its own run: a new key is a card for the bot whose key it is
    (`tico credential request`, which pauses the task until a person saves it); a level, a merge or a check path is one
-   question on the task (`tico task ask`) with the tool's link.
+   question on the task that @mentions the person and includes the tool's link.
 5. Change no access yourself: every grant, level, merge and delete of a tool or key is a person's. The registry's words
    are yours to keep (step 7).
 6. Read `tico access stats --days 7`. An open request older than a day is a problem for step 4 (its card waits on a

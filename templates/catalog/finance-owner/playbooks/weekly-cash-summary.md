@@ -18,7 +18,7 @@ against the minimum, every blocked item has an owner, and the task is done with 
     tico task show <id>
 
 Then `knowledge/cash-thresholds.md`, `knowledge/cash-forecast.md` and last week's summary. If `cash-thresholds.md` does not
-exist, ask the owner once, with `tico task ask`, for the minimum cash line and the runway alert. Until they answer, the
+exist, @mention the owner once on the task to ask for the minimum cash line and the runway alert. Until they answer, the
 summary says no minimum is set and shows the lowest week without a comparison. If last week named a decision, check whether
 it was made.
 
@@ -56,8 +56,8 @@ inputs are ready. A payroll or tax date less than five working days away with it
 
 ## 7. Decisions
 
-At most five decisions for the owner, each one line with the figure, the deadline and the options, asked on a task with
-`tico task ask`. A payment that needs a decision is a question to the owner, never a payment you request yourself.
+@mention the owner on the task with at most five decisions, each on one line with the figure, deadline and options.
+Ask the owner about any payment that needs a decision, and leave the payment to them.
 
 ## 8. Write and hand over
 
