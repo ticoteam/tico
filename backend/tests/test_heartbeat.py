@@ -49,6 +49,7 @@ ORDER = [
     "related_input",
     "task_verdicts",
     "monitors",
+    "stuck_checks",
 ]
 
 
@@ -115,15 +116,16 @@ def test_each_step_runs_at_most_as_often_as_it_did(api, fake):
     ran.clear()
     beat(api, scheduler, AT + timedelta(seconds=10))
     assert "run_housekeeping" in ran and "deferred" in ran, "every beat"
-    for key in ("stall_marks", "drop_unreadable", "never_stuck", "go_live_expiry", "monitors", "thread_digest"):
+    held = ("stall_marks", "drop_unreadable", "never_stuck", "monitors", "go_live_expiry", "stuck_checks")
+    for key in (*held, "thread_digest"):
         assert key not in ran, key
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=1, seconds=5))
-    assert {"stall_marks", "drop_unreadable", "never_stuck"} <= set(ran)
-    assert "go_live_expiry" not in ran and "monitors" not in ran
+    assert {"stall_marks", "drop_unreadable", "never_stuck", "monitors"} <= set(ran)
+    assert "go_live_expiry" not in ran and "stuck_checks" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=10, seconds=5))
-    assert {"go_live_expiry", "monitors"} <= set(ran) and "thread_digest" not in ran
+    assert {"go_live_expiry", "stuck_checks"} <= set(ran) and "thread_digest" not in ran
     ran.clear()
     beat(api, scheduler, AT + timedelta(hours=1, seconds=5))
     assert {"go_live_expiry", "thread_digest", "thread_bot_digest"} <= set(ran)
@@ -551,6 +553,7 @@ LANES = {
     "related_input": HB.MODELS,
     "task_verdicts": HB.MODELS,
     "monitors": HB.MODELS,
+    "stuck_checks": HB.MODELS,
 }
 
 
@@ -643,6 +646,7 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
             "related_input",
             "task_verdicts",
             "monitors",
+            "stuck_checks",
         ]
     finally:
         worker.halt(5)
