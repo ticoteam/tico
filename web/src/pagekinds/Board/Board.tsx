@@ -52,13 +52,15 @@ export interface BoardColumnProps {
   editing?: ReactNode;
   /** The cards. */
   children?: ReactNode;
+  /** More classes on the column (a quiet one: an empty stage, a pipeline's Done). */
+  className?: string;
 }
 
 /** One stage of a board: its name (the fold control), count and waits, then its cards. */
-export function BoardColumn({ name, count, waits, folded = false, onToggle, target, more, menu, editing, children }: BoardColumnProps) {
+export function BoardColumn({ name, count, waits, folded = false, onToggle, target, more, menu, editing, children, className }: BoardColumnProps) {
   const id = useId();
   return (
-    <section className={folded ? 'col is-fold' : 'col'} aria-label={name} data-target={target}>
+    <section className={['col', folded && 'is-fold', className].filter(Boolean).join(' ')} aria-label={name} data-target={target}>
       <header className="col-head">
         <h2 className="sec-name">
           {editing ?? (onToggle ? (
