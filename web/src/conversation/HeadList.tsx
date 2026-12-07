@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import type { RefObject } from 'react';
 import { refusal, refusalFor, run } from '@/actions';
-import { configQuery, useActor } from '@/data';
+import { configQuery } from '@/data';
+import { useActorIdentity } from '@/data/directory';
 import { settleNeedsYou, snoozeForYou } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Link } from '@/kit/Link';
@@ -70,7 +71,7 @@ const snoozeSide = (s: NonNullable<HeadRow['snooze']>): SwipeSide => ({
 
 /** Who is on the row, read aloud after its line; a running agent's face turns. */
 function Face({ id, running }: { id: string | null; running?: boolean }) {
-  const who = useActor(id ?? undefined);
+  const who = useActorIdentity(id ?? undefined);
   if (!id) return <span className="hl-face" />;
   const kind = who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person');
   const name = who?.name ?? (kind === 'agent' ? 'Agent' : 'Person');
