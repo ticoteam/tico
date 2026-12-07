@@ -43,16 +43,19 @@ const Loading = () => <MessageBones label="Loading what it asks" className="ibx-
 /** An ask on a task, an approval among them: the task's own decision, its preview, Approve and Request changes. A
     document's approval is given where the document is read, the version approved being the one shown: its tab with
     the ask open. */
-function AskHere({ task, requirement }: { task: string; requirement: string }) {
+function AskHere({ task, requirement, line }: { task: string; requirement: string; line?: string }) {
   const t = useQuery(taskDetailQuery(task));
-  if (t.isError) return null;
+  if (t.isError) return line ? <p className="ibx-ask">{line}</p> : null;
   if (!t.data) return <Loading />;
   const r = askOf(t.data, requirement);
   if (r && targetOf(r))
     return (
-      <Link className="btn btn-fill ibx-review" href={reviewHref(t.data, r)}>
-        Review the document ↗
-      </Link>
+      <>
+        {line && <p className="ibx-ask">{line}</p>}
+        <Link className="btn btn-fill ibx-review" href={reviewHref(t.data, r)}>
+          Review the document ↗
+        </Link>
+      </>
     );
   return <Decision t={t.data} requirement={requirement} preview />;
 }
@@ -76,12 +79,13 @@ function RequestHere({ id }: { id: string }) {
 function TaskBody({ item, triage }: { item: InboxItem; triage: Triage }) {
   const href = nativeHref(item);
   const inline = inlineOf(item);
+  const line = item.line && item.line !== item.title ? item.line : undefined;
   return (
     <div className="ibx-body">
       <h2 className="ibx-title">{item.title}</h2>
-      {item.line && item.line !== item.title && <p className="ibx-ask">{item.line}</p>}
+      {line && inline !== 'ask' && <p className="ibx-ask">{line}</p>}
       <AnswerDone value={(ok) => void answeredHere(triage, item, ok)}>
-        {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} />}
+        {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} line={line} />}
         {inline === 'hold' && <HoldHere id={item.hold_id!} />}
         {inline === 'request' && <RequestHere id={item.needs_id!} />}
       </AnswerDone>

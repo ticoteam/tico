@@ -4,7 +4,6 @@ import { useEffect, useEffectEvent, useState, type DragEvent, type ReactNode } f
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
-import { openSearch } from '@/search';
 import { Dot } from '@/tico/dot';
 import { archive, restore, useBusy } from './act';
 import { dockRows, dragRows, iconOf, moveId, NEW, type AsstThread, type IconPicks, type Open } from './model';
@@ -59,10 +58,9 @@ export function ThreadDock({ list, shown, onOpen, parked = false, inbox: inInbox
     setDrag(null);
   };
 
-  /* Search, the Inbox and the Assistant's own row stay put: only the threads under it scroll. */
+  /* The Inbox and the Assistant's own row stay put: only the threads under it scroll. */
   return (
     <nav className="th-dock" aria-label="Threads">
-      <Row cls="is-search" label="Search" icon={<Icon name="search" />} hint="⌘K" onClick={() => openSearch()} />
       <Row cls="is-inbox" label="Inbox" on={inInbox} icon={<Icon name="inbox" />} count={inbox} onClick={onInbox ?? (() => void navigate({ to: '/inbox' }))} />
       <div className="th-head">
         <Row cls="is-main" label="Assistant" on={!inInbox && shown === null} parked={parked} icon={<Dot size={18} still />} onClick={() => onOpen(null)} />
@@ -143,13 +141,13 @@ function ArchivedItem({ t, picks, onBack }: { t: AsstThread; picks: IconPicks; o
   return <MenuItem label={t.title} lead={<ThreadTile icon={iconOf(t, picks)} size={18} />} keepOpen disabled={busy} onSelect={() => void back()} />;
 }
 
-function Row({ cls, label, icon, on = false, parked = false, count, hint, onClick }: { cls: string; label: string; icon: ReactNode; on?: boolean; parked?: boolean; count?: string; hint?: string; onClick: () => void }) {
+function Row({ cls, label, icon, on = false, parked = false, count, onClick }: { cls: string; label: string; icon: ReactNode; on?: boolean; parked?: boolean; count?: string; onClick: () => void }) {
   return (
     <div className={`th-row ${cls}${on ? (parked ? ' is-parked' : ' is-on') : ''}`}>
       <button type="button" className="th-go" aria-label={count ? `${label}, ${count}` : label} aria-current={on || undefined} onClick={onClick}>
         <span className="th-ic">{icon}</span>
         <span className="th-lb">{label}</span>
-        {count ? <span className="th-n">{count}</span> : hint ? <kbd className="th-k">{hint}</kbd> : null}
+        {count ? <span className="th-n">{count}</span> : null}
       </button>
     </div>
   );

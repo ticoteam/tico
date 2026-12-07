@@ -302,7 +302,7 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
           </>
         ) : (
           <>
-            {t.visit_id && (
+            {t.visit_id && !showMail && (
               <Menu
                 align="start"
                 trigger={
