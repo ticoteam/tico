@@ -22,6 +22,7 @@ use crate::repositories::{self, GB};
 use crate::util::text_of;
 
 pub mod cli;
+mod kept_cleanup;
 
 /// A failure: a message for a person (with git's own words for network commands), a cleanup to retry
 /// later, an operating-system error named by kind, or Tico's own answer (kept whole, so `tico-runner worktree`
@@ -2411,17 +2412,25 @@ async fn upstreams(
 /// itself (`CACHEDIR.TAG`, which Cargo's `target` and `.pytest_cache` write), `node_modules`, or a pytest base
 /// temp folder.
 fn rebuildable(dir: &Path) -> bool {
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let tagged = regular_file::read(dir.join("CACHEDIR.TAG"), SMALL)
-        .is_ok_and(|b| b.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"));
-    dir.join("pyvenv.cfg").is_file()
-        || tagged
-        || name == "node_modules"
+    rebuildable_with(
+        &dir.file_name().unwrap_or_default().to_string_lossy(),
+        || dir.join("pyvenv.cfg").is_file(),
+        || regular_file::read(dir.join("CACHEDIR.TAG"), SMALL).ok(),
+    )
+}
+
+fn rebuildable_with(
+    name: &str,
+    has_venv_marker: impl FnOnce() -> bool,
+    cache_tag: impl FnOnce() -> Option<Vec<u8>>,
+) -> bool {
+    let name = name.to_lowercase();
+    name == "node_modules"
         || name.starts_with("pytest-of-")
         || (name.starts_with("tmp") && name.contains("pytest"))
+        || has_venv_marker()
+        || cache_tag()
+            .is_some_and(|b| b.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
 }
 
 /// Folders under `dir` to delete and git checkouts to consider, never through a symlink and at most six levels down.
@@ -3340,9 +3349,13 @@ where
                 // counts only once it verifies as this task's checkout below. Never moved.
                 own_checkout = true;
             } else {
-                // A folder cleanup left behind, or one written there since: moved aside whole, never deleted, so
-                // the checkout comes back at its path.
-                move_aside(workspace, &path).map_err(refused)?;
+                // Move the folder whole before clearing any caches. Disk traversal can outlast the Git work.
+                let workspace = workspace.to_path_buf();
+                let leftover = path.clone();
+                tokio::task::spawn_blocking(move || move_aside(&workspace, &leftover))
+                    .await
+                    .map_err(|e| refused(e.to_string()))?
+                    .map_err(refused)?;
             }
         }
     }
@@ -3461,10 +3474,9 @@ async fn holds_checkout(path: &Path, env: &Env) -> Result<bool, String> {
     }
 }
 
-/// Move a plain folder found at a checkout's path to `.left-behind/<name>-<UTC time>` beside it, whole: nothing in
-/// it is deleted. A file, a symlink, a holder that is not a real folder, or a holder inside a folder finished-task
-/// cleanup deletes as rebuildable (`node_modules/`) stay where they are (the reason is returned).
-fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
+/// Move a plain folder to `.left-behind/<name>-<UTC time>` beside the checkout. Clearing its caches is best-effort
+/// so a cache the runner cannot remove still leaves a usable checkout and a note about the kept copy.
+fn move_aside(workspace: &Path, path: &Path) -> Result<(), String> {
     let meta = path
         .symlink_metadata()
         .map_err(|e| format!("could not read it: {e}"))?;
@@ -3501,8 +3513,15 @@ fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
         n += 1;
         target = holder.join(format!("{stem}-{n}"));
     }
+    let cleanup = kept_cleanup::KeptCopy::pin(path, &target, &meta);
     std::fs::rename(path, &target).map_err(|e| format!("could not move it aside: {e}"))?;
-    Ok(target)
+    if let Err(e) = cleanup.and_then(kept_cleanup::KeptCopy::clear) {
+        crate::util::log(&format!(
+            "Tico runner: could not finish clearing caches in {}: {e}",
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The newest folder `move_aside` kept for the checkout at `path`, as `.left-behind/<name>`. Read from the disk,

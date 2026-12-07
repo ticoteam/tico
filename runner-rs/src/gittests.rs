@@ -4730,15 +4730,139 @@ async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_fil
         std::fs::read(moved.join("run.log")).unwrap(),
         log.as_bytes()
     );
-    // Moved whole: build folders go only through a later, handle-bound cleanup, not this restore.
-    assert!(moved.join("node_modules/left/index.js").is_file());
-    assert!(moved.join("web/node_modules/pad/index.js").is_file());
+    assert!(!moved.join("node_modules").exists());
+    assert!(!moved.join("web/node_modules").exists());
     let note = text_of(&action_row["restore_source"]);
     assert!(
         note.contains(&format!(".left-behind/{}", kept[0])),
         "{note}"
     );
     assert!(note.len() <= 100, "the server takes 100 characters: {note}");
+}
+
+#[tokio::test]
+async fn a_reopened_task_with_only_rebuildable_folders_has_no_kept_copy_or_note() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            ("node_modules/dep/index.js", "installed"),
+            (".venv/pyvenv.cfg", "home = /usr/bin"),
+            (".venv/bin/python", "installed"),
+            (
+                "target/CACHEDIR.TAG",
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            ),
+            ("target/debug/product", "built"),
+        ],
+    )
+    .await;
+    assert!(matches!(
+        worktrees::act(
+            &workspace,
+            &mut action_row,
+            "restore",
+            &env,
+            &[],
+            || async { false }
+        )
+        .await,
+        Ok("present")
+    ));
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(!tree.parent().unwrap().join(".left-behind").exists());
+    assert!(!action_row.contains_key("restore_source"));
+}
+
+#[tokio::test]
+async fn cache_clearing_does_not_follow_links_or_use_linked_markers() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[("build/file", "keep"), ("node_modules_backup/file", "keep")],
+    )
+    .await;
+    let outside = tmp.0.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let marker = outside.join("CACHEDIR.TAG");
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n";
+    std::fs::write(&marker, tag).unwrap();
+    std::os::unix::fs::symlink(&outside, tree.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(&marker, tree.join("build/CACHEDIR.TAG")).unwrap();
+    std::os::unix::fs::symlink(&marker, tree.join("node_modules_backup/pyvenv.cfg")).unwrap();
+
+    assert!(matches!(
+        worktrees::act(
+            &workspace,
+            &mut action_row,
+            "restore",
+            &env,
+            &[],
+            || async { false }
+        )
+        .await,
+        Ok("present")
+    ));
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(&marker).unwrap(), tag);
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1);
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(std::fs::read(moved.join("build/file")).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::read(moved.join("node_modules_backup/file")).unwrap(),
+        b"keep"
+    );
+}
+
+#[tokio::test]
+async fn a_cache_permission_error_keeps_the_copy_and_does_not_fail_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            ("node_modules/locked/dep.js", "installed"),
+            ("run.log", "keep"),
+        ],
+    )
+    .await;
+    let locked = tree.join("node_modules/locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::File::create(locked.join("probe")).is_ok() {
+        // A privileged test process can write through the permission mask.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1);
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    let locked = moved.join("node_modules/locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(restored, Ok("present")));
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(moved.join("run.log")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(locked.join("dep.js")).unwrap(), b"installed");
+    assert_eq!(
+        text_of(&action_row["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
 }
 
 #[tokio::test]
@@ -4781,7 +4905,10 @@ async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_
         std::fs::read_to_string(moved.join("src/edited.rs")).unwrap(),
         "fn unsaved() {}\n"
     );
-    assert!(text_of(&action_row["restore_source"]).contains(".left-behind/"));
+    assert_eq!(
+        text_of(&action_row["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
 }
 
 #[tokio::test]
