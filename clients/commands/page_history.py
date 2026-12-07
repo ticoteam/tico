@@ -10,7 +10,7 @@ from typing import Any, Protocol, cast
 
 from clients.cli_spec import Command
 from clients.commands import _registry, _schemas
-from clients.commands._requester import HUMANS_AND_ASSISTANT
+from clients.commands._requester import PEOPLE
 
 # The tool table's helpers are untyped; these are the shapes this module calls them with.
 Tool = Callable[[Any, dict[str, Any]], Any]
@@ -23,7 +23,7 @@ class Api(Protocol):
 
 
 # The Assistant reads its person's history; a bot is refused (views.human_only), so it is not offered one.
-AUDIENCE = {"tico_page_history": HUMANS_AND_ASSISTANT}
+AUDIENCE = {"tico_page_history": PEOPLE}
 
 
 @tool(

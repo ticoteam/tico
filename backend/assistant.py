@@ -27,12 +27,13 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import Request
 
 from . import api_routing
+from . import destinations
 from . import page_owners
 from . import route_policy
 from . import strategy_bot
@@ -358,6 +359,22 @@ def automation_sends_outside(store, method, path, body=None):
                 (restore.group(1), int(restore.group(2))),
             ).fetchone()
         return bool(row) and _sends(row["flow"])
+    held = re.fullmatch(r"/api/v2/automations/([^/]+)/held", p)
+    if held:
+        if method != "POST" or str(fields.get("action") or "").strip() != "release":
+            return False
+        aid = held.group(1)
+        with store.read() as c:
+            row = c.execute("SELECT flow FROM automations WHERE id=?", (aid,)).fetchone()
+            if row and _sends(str(row["flow"] or "")):
+                return True
+            versions = c.execute(
+                "SELECT DISTINCT v.flow FROM automation_runs r "
+                "JOIN automation_versions v ON v.automation_id=r.automation_id AND v.n=r.version "
+                "WHERE r.automation_id=? AND r.status='held'",
+                (aid,),
+            ).fetchall()
+        return any(_sends(str(v["flow"] or "")) for v in versions)
     m = re.fullmatch(r"/api/v2/automations/([^/]+)(?:/run|/delete)?", p)
     if not m:
         return False
@@ -753,6 +770,52 @@ def describe(c, method, path, body, viewer=None, admins=()):
         row = H.bot(c, slug) or {}
         return row.get("display_name") or row.get("slug") or slug
 
+    def webhook_name(hid):
+        row = (
+            c.execute("SELECT name, created_by FROM webhooks WHERE id=?", (hid,)).fetchone()
+            if H._has_table(c, "webhooks")
+            else None
+        )
+        if not row or (viewer is not None and row["created_by"] != viewer.actor):
+            return hid
+        return row["name"] or hid
+
+    def webhook_update_text(hid):
+        name = webhook_name(hid)
+        url = body.get("url")
+        if isinstance(url, str) and url.strip():
+            raw = url.strip()
+            host = (destinations.safe(raw) or {}).get("host") or urlsplit(raw).hostname or raw
+            return f"Change webhook “{name}” URL to {plain_line(host)}"
+        return f"Update webhook “{name}”"
+
+    def finance_action_text():
+        kind = str(body.get("kind") or "").strip()
+        raw_payload = body.get("payload")
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        if kind == "payment_create":
+            rid = str(payload.get("recipient_id") or "")
+            rec = (
+                c.execute("SELECT name FROM fin_recipients WHERE id=?", (rid,)).fetchone()
+                if rid and H._has_table(c, "fin_recipients")
+                else None
+            )
+            payee = plain_line(rec["name"] if rec and rec["name"] else rid or "a recipient")
+            amount = payload.get("amount")
+            book = (
+                c.execute("SELECT base_currency FROM fin_books LIMIT 1").fetchone()
+                if H._has_table(c, "fin_books")
+                else None
+            )
+            currency = str(book["base_currency"] if book and book["base_currency"] else "USD").upper()
+            if isinstance(amount, int) and not isinstance(amount, bool):
+                shown = f"${amount / 100:,.2f}" if currency == "USD" else f"{amount / 100:,.2f} {currency}"
+            else:
+                shown = "an amount"
+            mode = " directly" if payload.get("mode") == "direct" else ""
+            return f"Pay {payee} {shown}{mode}"
+        return f"Run finance action {spoken(kind)}" if kind else "Run a finance action"
+
     def who(actor):
         a = str(actor or "")
         if a.startswith("human:"):
@@ -914,6 +977,14 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/automations/([^/]+)/delete", lambda g: "Delete " + automation(c, g[0], deleting=True)),
         (r"/api/v2/automations/([^/]+)/run", lambda g: "Run " + automation(c, g[0]) + " now"),
+        (
+            r"/api/v2/automations/([^/]+)/held",
+            lambda g: (
+                ("Release" if str(body.get("action") or "").strip() == "release" else "Drop")
+                + " held runs of "
+                + automation(c, g[0])
+            ),
+        ),
         (
             r"/api/v2/automations/([^/]+)/versions/(\d+)/restore",
             lambda g: f"Bring back version {g[1]} of " + automation(c, g[0]),
@@ -1106,6 +1177,29 @@ def describe(c, method, path, body, viewer=None, admins=()):
                     else "the price shown"
                 )
             ),
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/update",
+            lambda g: webhook_update_text(g[0]),
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/(send|example|replay|recover|enable|resume)",
+            lambda g: {
+                "send": f"Send {plain_line(body.get('type') or 'an event')} to webhook “{webhook_name(g[0])}”",
+                "example": f"Send an example event to webhook “{webhook_name(g[0])}”",
+                "replay": f"Replay events to webhook “{webhook_name(g[0])}”",
+                "recover": f"Recover failed sends for webhook “{webhook_name(g[0])}”",
+                "enable": f"Enable webhook “{webhook_name(g[0])}”",
+                "resume": f"Resume webhook “{webhook_name(g[0])}”",
+            }[g[1]],
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/sends/([^/]+)/retry",
+            lambda g: f"Retry a send to webhook “{webhook_name(g[0])}”",
+        ),
+        (
+            r"/api/v2/finance/actions",
+            lambda g: finance_action_text(),
         ),
     )
     rules += (
@@ -1563,6 +1657,12 @@ def create_proposal(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
     if route_policy.agent_ops_person_only(method, path, body):
+        raise Problem(
+            "operation",
+            "Only the person does this themselves in Tico; it cannot be proposed on a card",
+            422,
+        )
+    if method == "POST" and path == "/api/v2/finance/actions" and route_policy.refine_finance_actions(body) == "person":
         raise Problem(
             "operation",
             "Only the person does this themselves in Tico; it cannot be proposed on a card",

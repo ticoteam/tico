@@ -214,7 +214,7 @@ def test_token_commands_run_their_tools(shell, api, capsys, monkeypatch):
         ("POST", "me/tokens/k1/revoke", {}),
     ]
     for name in ("tico_token_list", "tico_token_create", "tico_token_revoke"):
-        assert hubtools.offered_to(hubtools.BY_NAME[name]) == hubtools.PEOPLE
+        assert hubtools.offered_to(hubtools.BY_NAME[name]) == hubtools.PEOPLE + ("assistant",)
 
 
 # ----------------------------------------------------------------------------- --fields

@@ -83,7 +83,6 @@ from clients.commands.finance import (
     finance_search,
 )
 from clients.commands._access import (
-    ASSISTANT_HIDDEN,
     AUDIENCE,
     COUNSEL_TOOLS,
     DEVELOPER,
@@ -100,7 +99,6 @@ from clients.commands._mcp import BY_NAME, Protocol, REFUSAL_FIELDS, argument_er
 
 __all__ = [
     "APIError",
-    "ASSISTANT_HIDDEN",
     "AUDIENCE",
     "BLOCKING_GONE",
     "BY_NAME",

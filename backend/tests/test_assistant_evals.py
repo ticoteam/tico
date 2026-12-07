@@ -162,7 +162,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
             "method": "tools/call",
             "params": {"name": "tico_assistant_morning", "arguments": {"for_person": "human:dana", "body": "Hi"}},
         },
-        # Gated as production gates a call: an unlisted tool the kind is offered runs, a NEVER tool is refused.
+        # Gated as production gates a call: an unlisted tool the kind is offered runs, Agent Ops's own is refused.
         {
             "jsonrpc": "2.0",
             "id": 5,
@@ -173,7 +173,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
             "jsonrpc": "2.0",
             "id": 6,
             "method": "tools/call",
-            "params": {"name": "tico_sql", "arguments": {"sql": "SELECT 1"}},
+            "params": {"name": "tico_message_redact", "arguments": {"id": "m"}},
         },
     ]
     proc = subprocess.run(
