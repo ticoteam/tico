@@ -65,6 +65,7 @@ NOT_COUNTED = "Not counted as approval yet"
 TAKEN_BACK = "Taken back"
 MOVED_ON = "The task already moved on: Undo does not move it back."
 NOT_COUNTED_REPLY = "That reply was not counted"
+EDITED = "Edited after it was posted: only words as first posted count, so post the answer again"
 
 log = logging.getLogger(__name__)
 
@@ -222,7 +223,7 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
     the ask comment by another person who could answer it, is owed to the decision model while the OK still waits.
     Only a person's own words count: never the Assistant's, Agent Ops' or a token's in their name."""
     H = _h()
-    task_id = room.get("task_id")
+    task_id = room.get("task_id") or _task_of(message)
     body = str(message.get("body") or "").strip()
     if not task_id or not body or message.get("kind") != "say" or not H.by_own_hand(actor):
         return
@@ -244,8 +245,12 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
             or not _waiting(conn, ask["visit_id"], ask["requirement_id"])
         ):
             continue
+        # A named approver who still has it alone answers by a reply; once it fell to someone else, anyone who
+        # could answer the OK may (task_calls.task_answer checks them).
         named = requirement.get("person_id")
-        replied = message.get("in_reply_to") == ask["message_id"] and (not named or named == actor)
+        replied = message.get("in_reply_to") == ask["message_id"] and (
+            not named or named == actor or named != ask["person_id"]
+        )
         if actor != ask["person_id"] and not replied:
             continue
         now = H.now()
@@ -255,6 +260,24 @@ def heard(conn: "sqlite3.Connection", message: Row, room: Row, actor: str) -> No
             (str(message["id"]), ask["id"], str(task_id), actor, now, now),
         )
         return
+
+
+def _task_of(message: Row) -> str | None:
+    """The task a comment in a shared chat is on (`refs.task`), for a task with no thread of its own."""
+    refs: Any = message.get("refs")
+    if isinstance(refs, str):
+        try:
+            refs = json.loads(refs)
+        except ValueError:
+            return None
+    found = refs.get("task") if isinstance(refs, dict) and refs.get("comment") else None
+    return str(found) if found else None
+
+
+def _edited(conn: "sqlite3.Connection", message_id: str) -> bool:
+    """Whether the reply was edited since it was heard: what the model read, or would read, is not what was posted."""
+    found = conn.execute("SELECT edited_at FROM messages WHERE id=?", (message_id,)).fetchone()
+    return bool(found and found[0])
 
 
 def _stands(conn: "sqlite3.Connection", reply: Row) -> tuple[Row, Row, Row] | None:
@@ -269,6 +292,8 @@ def _stands(conn: "sqlite3.Connection", reply: Row) -> tuple[Row, Row, Row] | No
     requirement = R.get(conn, str(ask["requirement_id"]))
     if not requirement or requirement.get("withdrawn_at") or not _waiting(conn, ask["visit_id"], ask["requirement_id"]):
         return None
+    if ask["round"] != _round(conn, requirement, str(ask["visit_id"])):
+        return None  # asked again since: a reply to an earlier round never answers the work as it is now
     message = next(
         iter(_rows(conn, "SELECT id, body FROM messages WHERE id=? AND deleted_at IS NULL", (reply["message_id"],))),
         None,
@@ -348,6 +373,9 @@ def record(conn: "sqlite3.Connection", reply: Row, result: Row) -> str:
     stays owed RETRY_S later, until TRIES. Returns the verdict written, '' when it stays owed."""
     H = _h()
     message_id = str(reply["message_id"])
+    if _edited(conn, message_id):
+        _settle(conn, message_id, "unsure", EDITED)
+        return "unsure"
     stands = _stands(conn, reply)
     if stands is None:
         _settle(conn, message_id, "moot")
@@ -388,6 +416,7 @@ def run(store: Any, now: str | None = None) -> int:
     at = str(now or H.now())
     jobs: list[tuple[Row, Row, Row]] = []
     gone: list[str] = []
+    edited: list[str] = []
     with store.read() as c:
         owed = _rows(
             c,
@@ -396,16 +425,21 @@ def run(store: Any, now: str | None = None) -> int:
             (at, BATCH),
         )
         for reply in owed:
+            if _edited(c, str(reply["message_id"])):
+                edited.append(str(reply["message_id"]))
+                continue
             stands = _stands(c, reply)
             if stands is None:
                 gone.append(str(reply["message_id"]))
                 continue
             task, ask, message = stands
             jobs.append((reply, *_job(task, ask, message, _asked_line(c, ask))))
-    if gone:
+    if gone or edited:
         with store.transaction() as c:
             for message_id in gone:
                 _settle(c, message_id, "moot")
+            for message_id in edited:
+                _settle(c, message_id, "unsure", EDITED)
     if not jobs:
         return 0
     results = PJ.judge_many(store, [(asked, attachment) for _reply, asked, attachment in jobs])

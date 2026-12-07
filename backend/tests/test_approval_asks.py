@@ -234,3 +234,29 @@ def test_an_open_ok_from_before_comments_is_asked_on_the_never_stuck_pass(api, s
         NS.check(c)
     assert [p for p, _m in _asks(store, task_id)] == [BEN]
     assert _carded(api, task_id) == []
+
+
+def test_a_reply_edited_after_it_was_posted_is_not_counted(store, monkeypatch):
+    task_id = _task(store)
+    reply = _say(store, BEN, task_id, "Looking now")
+    with store.transaction() as c:
+        c.execute("UPDATE messages SET body=?, edited_at=? WHERE id=?", ("Approved", H.now(), reply))
+    _judge(store, monkeypatch, APPROVE)
+    assert _ok(store, task_id) is None
+    assert _owed(store, task_id) == [(BEN, "unsure")]
+
+
+def test_a_reply_to_an_earlier_round_never_answers_the_work_sent_back_and_done_again(store, monkeypatch):
+    from backend import task_calls as TC
+
+    task_id = _task(store)
+    earlier = _say(store, BEN, task_id, "Approved")  # owed, not yet judged
+    with store.transaction() as c:
+        rid = c.execute("SELECT id FROM requirements WHERE stage_id=? AND kind='ok'", (REVIEW,)).fetchone()[0]
+        TC.task_answer(c, BEN, task_id, rid, "no", "The totals are off")
+        TC.task_done(c, OWNER, task_id, "Fixed the totals", seen_version=E.task(c, task_id)["version"])
+    assert len(_asks(store, task_id)) == 2, "asked again for the work done again"
+    _judge(store, monkeypatch, APPROVE)
+    with store.read() as c:
+        assert c.execute("SELECT verdict FROM approval_replies WHERE message_id=?", (earlier,)).fetchone()[0] == "moot"
+        assert E.task(c, task_id)["stage_id"] == REVIEW

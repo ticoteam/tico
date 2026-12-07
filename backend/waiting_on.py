@@ -1668,7 +1668,12 @@ def _lists(
             work = [wait for wait in mine if not wait.ask and wait.share]
             for wait in [wait for wait in mine if wait.ask] + work[:1]:
                 asked = asks.get(str(wait.requirement_id))
-                if asked and approval_asks.gate(asked) and not approval_asks.carded(conn, row, standings, asked):
+                if (
+                    wait.ask
+                    and asked
+                    and approval_asks.gate(asked)
+                    and not approval_asks.carded(conn, row, standings, asked)
+                ):
                     continue  # a stage's Human approval is asked in a comment on the task (approval_asks)
                 until = snoozed_until(conn, snoozes, person, row, wait, asked) if snoozes else None
                 if (snoozed == "hide" and until) or (snoozed == "only" and not until):
