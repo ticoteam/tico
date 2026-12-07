@@ -210,6 +210,11 @@ someone else), comments and changes on tasks that are yours alone, and marking m
 entries read for you. Everything else is a card, including what you ask for in your DM. An assistant run's credential
 works only while its lease is live.
 
+**Your own switch.** Any person can turn on **Ask before acting** in Settings > Account (`GET`/`PUT /api/v2/me/assistant`,
+`{"ask_first": true}`) for their own Assistant alone. Off by default; when on, it applies the same card gate to that
+person's Assistant turns without changing anyone else's Assistant, Agent Ops, or the Tools Owner. Only the person,
+signed in themselves, can read or change it.
+
 **OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
 say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
 recorded as yours, via the Assistant, with its reason.

@@ -471,7 +471,7 @@ def core(
             # what only the owner may change (strategy, goals) still reaches the owner as a proposal or a card.
             # Any other owner is handed the task as the person files it, and the citation lends it nothing.
             if H.actor_id(owner) in assistant_mod.HELPERS and H.is_bot(owner):
-                asked_agent_ops = assistant_instruction(c, who, request_id) if assistant_direct() else None
+                asked_agent_ops = assistant_instruction(c, who, request_id) if assistant_direct(who.actor) else None
             request_id = None
         # A subtask for a person under a private task with no person on it, filed by the bot that owns it, makes them
         # its reader.

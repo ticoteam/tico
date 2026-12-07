@@ -82,7 +82,7 @@ export function registerIpc(shell: Shell, updater: Updater, version: string): vo
 
   handle('app:update-state', BOTH, () => updater.state);
   handle('app:restart', MAIN, () => updater.restart());
-  handle('app:check', MAIN, () => updater.check());
+  handle('app:check', MAIN, () => updater.waitForCheck());
   handle('app:show-log', MAIN, () => {
     const file = logPath();
     if (file) electronShell.showItemInFolder(file);

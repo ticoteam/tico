@@ -4,7 +4,11 @@ import type { MenuItemConstructorOptions } from 'electron';
 const mocks = vi.hoisted(() => {
   let focusedWindow: unknown = null;
   let appMenuTemplate: MenuItemConstructorOptions[] = [];
+  const showMessageBox = vi.fn<(win: unknown, opts: Record<string, unknown>) => Promise<{ response: number }>>(async () => ({
+    response: 1,
+  }));
   return {
+    showMessageBox,
     setFocusedWindow(w: unknown) {
       focusedWindow = w;
     },
@@ -24,6 +28,9 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: {
     getFocusedWindow: () => mocks.getFocusedWindow(),
+  },
+  dialog: {
+    showMessageBox: mocks.showMessageBox,
   },
   Menu: {
     buildFromTemplate: vi.fn((template: MenuItemConstructorOptions[]) => ({ template })),
@@ -84,6 +91,8 @@ describe('View menu target resolution', () => {
   beforeEach(() => {
     mocks.setFocusedWindow(null);
     mocks.setAppMenuTemplate([]);
+    mocks.showMessageBox.mockClear();
+    mocks.showMessageBox.mockResolvedValue({ response: 1 });
   });
 
   it('targets a focused BrowserWindow (such as CallWindow) instead of the background company view', () => {
@@ -232,5 +241,106 @@ describe('View menu target resolution', () => {
     expect(findWc.reload).not.toHaveBeenCalled();
     expect(findWc.setZoomLevel).not.toHaveBeenCalled();
     expect(findWc.toggleDevTools).not.toHaveBeenCalled();
+  });
+
+  it('shows a Restart to update menu item when an update is ready', () => {
+    const companyWc = makeWc(0);
+    const shell = {
+      win: makeWin(),
+      activeId: 'cacme',
+      companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
+      contentsOf: vi.fn(() => companyWc),
+      visibleContents: vi.fn(() => companyWc),
+    } as unknown as Shell;
+    const restart = vi.fn();
+    const updater = { enabled: true, state: { state: 'ready', version: '0.6.468' }, check: vi.fn(), restart } as unknown as Updater;
+
+    buildMenus(shell, updater);
+
+    const rootLabel = process.platform === 'darwin' ? 'Tico' : 'File';
+    const restartItem = findMenuItem(rootLabel, 'Restart to update to v0.6.468…');
+    (restartItem.click as () => void)();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(findMenuItem(rootLabel, 'Check for updates…')).toBeDefined();
+  });
+});
+
+describe('App menu update item and manual check feedback', () => {
+  beforeEach(() => {
+    mocks.setFocusedWindow(null);
+    mocks.setAppMenuTemplate([]);
+    mocks.showMessageBox.mockClear();
+    mocks.showMessageBox.mockResolvedValue({ response: 1 });
+  });
+
+  function makeShell() {
+    return {
+      win: makeWin(),
+      activeId: 'cacme',
+      companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
+      contentsOf: vi.fn(() => makeWc()),
+      visibleContents: vi.fn(() => makeWc()),
+    } as unknown as Shell;
+  }
+
+  const appMenuLabel = () => (process.platform === 'darwin' ? 'Tico' : 'File');
+
+  it('prompts to restart on Check for updates when an update is already staged and restarts if confirmed', async () => {
+    mocks.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const updater = {
+      enabled: true,
+      state: { state: 'ready', version: '0.6.467' },
+      currentVersion: '0.6.460',
+      lastError: null,
+      cap: '0.6.467',
+      isCallLive: false,
+      waitForCheck: vi.fn(async () => {}),
+      restart: vi.fn(),
+    } as unknown as Updater;
+
+    buildMenus(makeShell(), updater);
+    const item = findMenuItem(appMenuLabel(), 'Check for updates…');
+    (item.click as () => void)();
+    await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+    expect(updater.waitForCheck).toHaveBeenCalledTimes(1);
+    expect(mocks.showMessageBox.mock.calls[0]?.[1]).toMatchObject({
+      message: 'Tico v0.6.467 is ready to install',
+      buttons: ['Restart now', 'Later'],
+    });
+    expect(updater.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a check and reports up-to-date or error dialogs on manual Check for updates', async () => {
+    const updater = {
+      enabled: true,
+      state: { state: 'none' } as Updater['state'],
+      currentVersion: '0.6.467',
+      lastError: null as string | null,
+      cap: '0.6.467',
+      isCallLive: false,
+      waitForCheck: vi.fn(async () => {}),
+      restart: vi.fn(),
+    } as unknown as Updater;
+
+    buildMenus(makeShell(), updater);
+    const item = findMenuItem(appMenuLabel(), 'Check for updates…');
+    (item.click as () => void)();
+    await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+    expect(updater.waitForCheck).toHaveBeenCalledTimes(1);
+    expect(mocks.showMessageBox.mock.calls[0]?.[1]).toMatchObject({
+      message: "You're up to date",
+    });
+
+    // When a check ends in error, the dialog surfaces the error detail.
+    mocks.showMessageBox.mockClear();
+    (updater as { state: Updater['state']; lastError: string | null }).state = { state: 'error' };
+    (updater as { lastError: string | null }).lastError = 'net::ERR_INTERNET_DISCONNECTED';
+    (item.click as () => void)();
+    await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+    expect(mocks.showMessageBox.mock.calls[0]?.[1]).toMatchObject({
+      type: 'warning',
+      message: "Couldn't check for updates",
+      detail: expect.stringContaining('net::ERR_INTERNET_DISCONNECTED'),
+    });
   });
 });

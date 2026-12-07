@@ -44,7 +44,7 @@ from .api_answers import inbox as answers
 from .api_contract import api_v2, error
 from .deps import Injected
 from .models import Contract
-from .store import H, Problem
+from .store import H, Problem, digest
 
 PAGE = 30
 PAGE_MAX = 50
@@ -672,6 +672,13 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
 
 class InboxRulesBody(Contract):
     rules: str = Field(max_length=RULES_MAX)
+    # `rules_revision` of the rules this text replaces: other rules saved since refuse it, so a save written from an
+    # older read (an Assistant card confirmed later, backend/assistant.py) never overwrites them.
+    expected_revision: str | None = Field(default=None, max_length=64)
+
+
+def rules_revision(text: str) -> str:
+    return digest(text or "")
 
 
 @router.put(
@@ -692,6 +699,8 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
 
     def run(c: Any) -> dict[str, Any]:
         before = rules_of(c, me)["rules"]
+        if body.expected_revision is not None and body.expected_revision != rules_revision(before):
+            raise Problem("revision", "Your Inbox Rules changed since this was written: read them again", 409)
         hiding = _hiding(deps.store, c, me, text)
         if before == text:
             found = rules_of(c, me)

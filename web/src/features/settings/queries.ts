@@ -300,6 +300,22 @@ export const setMyNotice = (pid: string, field: 'notify_browser' | 'email_digest
     send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { [field]: on } }, { idempotencyKey }),
   });
 
+export type MyAssistantSettings = OperationAnswer<'GET /api/v2/me/assistant'>;
+
+export const myAssistantQuery = queryOptions({
+  queryKey: ['settings', 'me', 'assistant'],
+  queryFn: ({ signal }) => operation('GET /api/v2/me/assistant', {}, { signal }),
+});
+
+export const saveMyAssistant = (ask_first: boolean) =>
+  write({
+    key: myAssistantQuery.queryKey,
+    wait: true,
+    optimistic: (v: MyAssistantSettings | undefined) => (v ? { ...v, ask_first } : { ask_first }),
+    settle: (_cur: MyAssistantSettings | undefined, answer: MyAssistantSettings) => answer,
+    send: (idempotencyKey) => operation('PUT /api/v2/me/assistant', { body: { ask_first } }, { idempotencyKey }),
+  });
+
 // ---------------------------------------------------------------- security
 
 /** GET /api/v2/screening (backend/screening.py view): each door's mode, the two detector switches and what it caught

@@ -39,20 +39,29 @@ function Desktop() {
   const away = useCallWindow();
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [login, setLogin] = useState<boolean | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkedNote, setCheckedNote] = useState('');
   const [refused, setRefused] = useState('');
   const onCall = isCallActive(call) || away.open;
 
-  // The bridge has no change event: read again whenever this tab comes back on screen.
+  // The bridge has no change event: read again whenever this tab comes back on screen, and while downloading.
   useEffect(() => {
     if (!visible) return;
     let on = true;
-    desktopApp()
-      ?.updateState()
-      .then((s) => on && setUpdate(s), () => undefined);
-    return () => {
+    const read = () =>
+      desktopApp()
+        ?.updateState()
+        .then((s) => on && setUpdate(s), () => undefined);
+    void read();
+    if (update?.state !== 'downloading') return () => {
       on = false;
     };
-  }, [visible]);
+    const timer = setInterval(() => void read(), 2000);
+    return () => {
+      on = false;
+      clearInterval(timer);
+    };
+  }, [visible, update?.state]);
   useEffect(() => {
     let on = true;
     desktopApp()
@@ -67,6 +76,22 @@ function Desktop() {
     if (onCall) return setRefused(AFTER_CALL);
     const r = await run('settings.restartToUpdate', {}, { via: 'click' });
     if (!r.ok) setRefused(/call is live/i.test(r.error ?? '') ? AFTER_CALL : "Couldn't restart");
+  };
+  const checkNow = async () => {
+    const app = desktopApp();
+    if (!app || checking) return;
+    setChecking(true);
+    setCheckedNote('');
+    try {
+      await app.checkForUpdates();
+      const next = await app.updateState();
+      setUpdate(next);
+      if (next.state === 'none') setCheckedNote('Up to date');
+    } catch {
+      setCheckedNote("Couldn't check");
+    } finally {
+      setChecking(false);
+    }
   };
   const setOpenAtLogin = async (want: boolean) => {
     setLogin(want);
@@ -89,9 +114,12 @@ function Desktop() {
         <Line label="Desktop app" target="setting:updates">
           {display}
           {update?.state === 'ready' && <Verb onClick={() => void restart()}>Restart to update</Verb>}
-          {refused && (
+          {update && (update.state === 'none' || update.state === 'error') && !checking && (
+            <Verb onClick={() => void checkNow()}>Check for updates</Verb>
+          )}
+          {(checking || refused || checkedNote) && (
             <span className="set-cmd-note" role="status">
-              {refused}
+              {checking ? 'Checking…' : refused || checkedNote}
             </span>
           )}
         </Line>

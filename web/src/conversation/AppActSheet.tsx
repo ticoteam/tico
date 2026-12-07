@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { useActSheet, type ActSheet } from '@/data';
+import { toast } from '@/kit/Toast';
 
 type Dialog = ComponentType<{ sheet: ActSheet }>;
 
@@ -29,7 +30,15 @@ export function AppActSheet() {
     let live = true;
     load().then(
       (d) => live && setShown(() => d),
-      () => live && void sheet.answer(false),
+      () => {
+        if (!live) return;
+        void sheet.answer(false);
+        toast({
+          text: 'Could not open confirmation. Reload and try again.',
+          kind: 'failed',
+          action: { label: 'Reload', run: () => location.reload() },
+        });
+      },
     );
     return () => {
       live = false;

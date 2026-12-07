@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import StrictStr
 
 from clients import hubtools
 from clients.tico import (
@@ -329,11 +330,19 @@ def tool_profile(c, auth, who):
 
 
 TOOL_LISTING_KEY = "tool_listing"
+TOOL_LISTING_CLI_ONLY_KEY = "tool_listing_cli_only"
+TOOL_LISTING_CLI_ONLY_MAX = 10
 TOOL_LISTING_MODES = ("full", "short")
 
 
 class ToolListingMode(Contract):
+    mode: Literal["full", "short"] | None = None
+    cli_only: list[StrictStr] | None = None
+
+
+class ToolListing(Contract):
     mode: Literal["full", "short"]
+    cli_only: list[str]
 
 
 def tool_listing_mode(c):
@@ -350,19 +359,59 @@ def tool_listing_mode(c):
     return "full"
 
 
-def set_tool_listing_mode(c, mode, actor):
-    """Write the company MCP tool listing mode and record an audit event in the caller's transaction."""
+def _write_tool_listing_meta(c, key, raw, actor, before, after):
     from . import hubdb as H
 
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, raw)
+    )
+    H.event(c, actor, "settings.tool_listing", key, {"before": before, "after": after})
+    return after
+
+
+def set_tool_listing_mode(c, mode, actor):
+    """Write the company MCP tool listing mode and record an audit event in the caller's transaction."""
     if mode not in TOOL_LISTING_MODES:
         raise ValueError(f"Unknown tool listing mode {mode!r}")
-    before = tool_listing_mode(c)
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (TOOL_LISTING_KEY, mode),
+    return _write_tool_listing_meta(c, TOOL_LISTING_KEY, mode, actor, tool_listing_mode(c), mode)
+
+
+def tool_listing_cli_only(c):
+    """Agent actor ids (`bot:<id>`) shown no MCP tools, or empty when missing or unreadable."""
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (TOOL_LISTING_CLI_ONLY_KEY,)).fetchone()
+    if row is None:
+        return []
+    with contextlib.suppress(TypeError, ValueError):
+        value = json.loads(row[0])
+        if isinstance(value, list) and all(isinstance(v, str) and v.startswith("bot:") and len(v) > 4 for v in value):
+            return list(dict.fromkeys(value))
+    logging.getLogger("tico.mcp").warning(
+        "registry_metadata %r has invalid value %r; using []", TOOL_LISTING_CLI_ONLY_KEY, row[0]
     )
-    H.event(c, actor, "settings.tool_listing", TOOL_LISTING_KEY, {"before": before, "after": mode})
-    return mode
+    return []
+
+
+def set_tool_listing_cli_only(c, actors, actor):
+    """Write the CLI-only agent list and record an audit event in the caller's transaction."""
+    from . import hubdb as H
+
+    if len(actors) > TOOL_LISTING_CLI_ONLY_MAX:
+        raise Problem("validation", f"At most {TOOL_LISTING_CLI_ONLY_MAX} agents may be CLI-only", 422)
+    cleaned = list(dict.fromkeys(actors))
+    protected = {
+        H.assistant_actor(c): "The Assistant",
+        H.bot_actor(H.RULES_OWNER): "The Rules Owner",
+        H.bot_actor(H.FLEET_MAINTAINER): "Agent Ops",
+    }
+    for item in cleaned:
+        if item in protected:
+            raise Problem("validation", f"{protected[item]} cannot be CLI-only", 422)
+        bot = H.bot(c, item[4:]) if item.startswith("bot:") and len(item) > 4 else None
+        if not bot or bot["state"] != "active":
+            raise Problem("validation", f"{item} is not an active agent in this company", 422)
+    return _write_tool_listing_meta(
+        c, TOOL_LISTING_CLI_ONLY_KEY, json.dumps(cleaned), actor, tool_listing_cli_only(c), cleaned
+    )
 
 
 def packs_for_caller(kind, profile=""):
@@ -382,8 +431,10 @@ def packs_for_caller(kind, profile=""):
 
 
 def tool_packs(c, auth, who, *, profile=None):
-    """Tool packs for this caller when the company uses short tool listing, or None for the full listing."""
+    """Tool packs for this caller when short listing or CLI-only applies, or None for the full listing."""
     kind = caller_kind(auth, who)
+    if kind == "bot" and who.actor in tool_listing_cli_only(c):
+        return []
     if kind in (None, "assistant", "counsel") or tool_listing_mode(c) != "short":
         return None
     resolved = (tool_profile(c, auth, who) if profile is None else profile) if kind == "bot" else ""
@@ -479,15 +530,15 @@ async def mcp(request: Request):
     **api_v2(
         "Team",
         "getToolListing",
-        "Read whether this company uses the full or short MCP tool listing. Owners and admins.",
-        ToolListingMode,
+        "Read this company's MCP tool listing mode (`full` or `short`) and CLI-only agent list. Owners and admins.",
+        ToolListing,
         responses={"403": error("forbidden: only an owner or an admin reads the tool listing setting.")},
     ),
 )
 def get_tool_listing(request: Request, deps: Injected):
     _tool_listing_admin(deps.auth, request.state.identity, "reads the tool listing setting")
     with deps.store.read() as c:
-        return {"mode": tool_listing_mode(c)}
+        return {"mode": tool_listing_mode(c), "cli_only": tool_listing_cli_only(c)}
 
 
 @router.put(
@@ -495,8 +546,8 @@ def get_tool_listing(request: Request, deps: Injected):
     **api_v2(
         "Team",
         "setToolListing",
-        "Set this company's MCP tool listing mode (`full` or `short`). Owners and admins.",
-        ToolListingMode,
+        "Set this company's MCP tool listing mode (`full` or `short`) or CLI-only agent list. Owners and admins.",
+        ToolListing,
         responses={"403": error("forbidden: only an owner or an admin changes the tool listing setting.")},
     ),
 )
@@ -508,9 +559,17 @@ def put_tool_listing(request: Request, body: ToolListingMode, deps: Injected):
         _tool_listing_admin(auth, identity, "changes the tool listing setting")
 
     admin(who)
+    if body.mode is None and body.cli_only is None:
+        raise Problem("validation", "Provide mode or cli_only", 422)
 
     def work(c):
-        return {"mode": set_tool_listing_mode(c, body.mode, who.actor)}
+        cli = (
+            tool_listing_cli_only(c)
+            if body.cli_only is None
+            else set_tool_listing_cli_only(c, body.cli_only, who.actor)
+        )
+        mode = tool_listing_mode(c) if body.mode is None else set_tool_listing_mode(c, body.mode, who.actor)
+        return {"mode": mode, "cli_only": cli}
 
     return deps.mutate(request, body, work, check=lambda c: admin(auth.fresh_identity(c, who)))
 

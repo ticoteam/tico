@@ -1003,6 +1003,7 @@ def test_trashed_visible_does_not_audit_and_fails_closed_on_malformed_row(api):
 def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
     """Rounds._round collects chain-read audits on the read connection and flushes them asynchronously off the lock."""
     import asyncio
+    import threading
     from dataclasses import replace
 
     from backend import visibility
@@ -1012,8 +1013,14 @@ def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
     who = replace(store.settings.test_identities["ana-test"], direct_human=True)
     served = E.rounds(store)
     dispatched = []
+    dispatched_ready = threading.Event()
     real_flush = E._flush_chain_audits_async
-    E._flush_chain_audits_async = lambda s, b: dispatched.append((s, list(b)))
+
+    def _capture_flush(s, b):
+        dispatched.append((s, list(b)))
+        dispatched_ready.set()
+
+    E._flush_chain_audits_async = _capture_flush
     try:
         # Hold the global writer lock: if Rounds tried to open store.transaction() inline it would deadlock.
         store.writer.acquire()
@@ -1029,6 +1036,8 @@ def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
 
             res = asyncio.run(run_one())
             assert res == ([], 0, False, True)
+            # Rounds dispatches the deferred audit batch on its worker thread right after setting the poll future.
+            assert dispatched_ready.wait(timeout=5)
         finally:
             store.writer.release()
     finally:

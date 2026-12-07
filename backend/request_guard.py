@@ -519,12 +519,25 @@ def install(
         with store.read() as c:
             return str(H.resolve_actor(c, name) or "").startswith("bot:")
 
-    def assistant_direct():
+    def assistant_direct_status(actor=None):
         with store.read() as c:
-            return team_rules.load(c)["delegated_bots_direct"]
+            company = bool(team_rules.load(c)["delegated_bots_direct"])
+            ask_first = bool(actor) and assistant_mod.ask_first_for(c, actor)
+            return company and not ask_first, company and ask_first
 
-    def assistant_confirm_hint():
+    def assistant_direct(actor=None):
+        return assistant_direct_status(actor)[0]
+
+    def assistant_confirm_hint(person_ask_first=False):
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
+        if person_ask_first:
+            return (
+                "The "
+                + settings.assistant_name
+                + " does not make this on its own because this person turned on “Ask before acting”. "
+                "Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
+                "confirms a card in " + settings.app_name + "."
+            )
         return (
             "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
             "spends money, or the owner turned off “Assistant acts without asking”. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
@@ -543,6 +556,7 @@ def install(
         assistant_owns=assistant_owns,
         assistant_to_bot=assistant_to_bot,
         assistant_direct=assistant_direct,
+        assistant_direct_status=assistant_direct_status,
         assistant_confirm_hint=assistant_confirm_hint,
         assistant_writes=assistant_writes,
         assistant_instruction=assistant_instruction,
@@ -625,6 +639,7 @@ class _Guard:
         self.assistant_owns = services["assistant_owns"]
         self.assistant_to_bot = services["assistant_to_bot"]
         self.assistant_direct = services["assistant_direct"]
+        self.assistant_direct_status = services["assistant_direct_status"]
         self.assistant_confirm_hint = services["assistant_confirm_hint"]
         self.assistant_writes = services["assistant_writes"]
         self.assistant_instruction = services["assistant_instruction"]
@@ -814,7 +829,7 @@ class _Guard:
                     getattr(request, "_body", b""),
                     who.actor,
                     lambda tid, shared: self.assistant_owns(tid, who.actor, shared),
-                    self.assistant_direct(),
+                    self.assistant_direct(who.actor),
                     self.assistant_to_bot,
                 )
             )
@@ -852,17 +867,19 @@ class _Guard:
         )
         if not goal_no and verdict == assistant.PERSON_VERDICT:
             raise Problem("person_only", assistant.PERSON_ONLY_HINT, 403)
-        # The switch "Assistant acts without asking" holds back writes. The HTTP MCP envelope makes no product
-        # change itself (only its usage event), and each tool call in it meets this guard as its own request.
-        if not goal_no and (
-            verdict != assistant.RUN
-            or not (
+        # The switch "Assistant acts without asking" and this person's "Ask before acting" hold back writes. The HTTP
+        # MCP envelope makes no product change itself (only its usage event), and each tool call in it meets this guard
+        # as its own request.
+        if not goal_no:
+            if verdict != assistant.RUN:
+                raise Problem("confirm_required", self.assistant_confirm_hint(), 403)
+            if not (
                 assistant.relays_calls(request.method, request.url.path)
                 or assistant.cited_inbox_read(request.method, request.url.path)
-                or await asyncio.to_thread(self.assistant_direct)
-            )
-        ):
-            raise Problem("confirm_required", self.assistant_confirm_hint(), 403)
+            ):
+                direct, person_chose = await asyncio.to_thread(self.assistant_direct_status, who.actor)
+                if not direct:
+                    raise Problem("confirm_required", self.assistant_confirm_hint(person_chose), 403)
 
         def cited():
             with store.read() as c:

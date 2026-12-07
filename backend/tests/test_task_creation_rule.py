@@ -620,16 +620,26 @@ def test_a_saved_handoff_retry_makes_no_decide_call_and_no_second_charge(api):
         assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
 
 
-def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api, monkeypatch):
+def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api):
     """`on_behalf_of` that resolves to the gated bot itself (Agent Ops with no requester to lend) is no way around it."""
-    token = bot_token(api, "ops")
-    task = _own_task(api, token)
-    services = api.app.state.task_moves_routes_services
-    monkeypatch.setattr(
-        api.app.state,
-        "task_moves_routes_services",
-        dataclasses.replace(services, delegated_identity=lambda c, who, ref, **_: who),
+    from backend.auth import Identity
+
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('botops','botops','Agent Ops','active')")
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('botops','ana')")
+        c.execute(
+            "INSERT OR IGNORE INTO agents(bot,harness,token_hash,created_at,created_by) VALUES(?,?,?,?,?)",
+            ("botops", "test", "x-botops", H.now(), "human:ana"),
+        )
+    token = "bot-botops-test"
+    api.app.state.auth.settings.test_identities[token] = Identity("bot:botops", "bot", agent="test")
+    r = api.post(
+        "/api/v2/tasks",
+        json={"owner": "botops", "title": "Pick the launch date", "body": "Dates and venue."},
+        headers=headers(token),
     )
+    assert r.status_code == 200, r.text
+    task = r.json()["task"]
     model = PlainDecide(noul=0.92, reason="It is the bot's own work")
     api.app.state.judge = model
 
@@ -637,7 +647,7 @@ def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api,
     assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
     assert [call["label"] for call in model.calls] == [TCR.LABEL]
     with api.app.state.store.read() as c:
-        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+        assert H.task(c, task["id"])["owner_id"] == "bot:botops"
 
 
 def test_send_anyway_on_a_held_bot_handoff_is_checked_by_the_task_creation_rule(api):
