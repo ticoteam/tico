@@ -107,8 +107,11 @@ def google(meet, monkeypatch):
         ]
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode({"people": people}),))
     yield fake
+    calls = meet.app.state.calls
     # Ending a Meet can leave a space lock working on the poll pool.
-    meet.app.state.calls.pollers.shutdown(wait=True)
+    calls.pollers.shutdown(wait=True)
+    # Tico Meet warms the voice list on a separate pool that still needs the live store.
+    assert calls.settle(), "Call work still running at teardown"
 
 
 def start(api, cid, token="ana-test", key=None, expected=200, **body):
