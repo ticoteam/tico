@@ -120,6 +120,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L56 | Scope diagnostic assertions to the request under test. The process-wide warning count includes other components. | 2026-12-04 5ec084d994 (queue run 47425243188 counted a census write-lock warning as a disconnect failure) | judgment | 1 | open | `backend/tests/test_flight.py` |
 | L57 | Wait for a detached fake service to signal its listeners are bound before its first client connects. | 2026-12-06 1ad761c594 (release validation 47691334280 cloned before the fake Git server listened) | judgment | 1 | open | `runner_support/tests/test_isolation_docker.py` |
 | L58 | Drive the backstop clock while the stream is stopped, then open a fresh source before feeding its ready frame. | 2026-12-07 #6230, 901aeb40d6 (connection timeout and randomized backoff could leave only a closed source at the tick) | judgment | 1 | open | `web/src/live/fault.test.tsx` |
+| L59 | Wait for the committed audit after a stream poll answers, since the poll result can arrive before its audit is queued. | 2026-12-07 9a429d7443 (validation 47929817794 read an empty dispatch list) | judgment | 1 | open | `backend/tests/test_events.py` |
 
 ## Ids not used
 

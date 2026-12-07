@@ -15,6 +15,7 @@ from backend.auth import Identity
 from backend.store import Problem
 from backend.tests.helpers.api import headers, post, restrict, setup_attempt  # noqa: F401
 from backend.tests.helpers.events import live, ready, topic
+from backend.tests.helpers.wait import wait_for
 
 
 def task_event(task_id):
@@ -1003,7 +1004,6 @@ def test_trashed_visible_does_not_audit_and_fails_closed_on_malformed_row(api):
 def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
     """Rounds._round collects chain-read audits on the read connection and flushes them asynchronously off the lock."""
     import asyncio
-    import threading
     from dataclasses import replace
 
     from backend import visibility
@@ -1012,43 +1012,28 @@ def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
     auth = api.app.state.auth
     who = replace(store.settings.test_identities["ana-test"], direct_human=True)
     served = E.rounds(store)
-    dispatched = []
-    dispatched_ready = threading.Event()
-    real_flush = E._flush_chain_audits_async
 
-    def _capture_flush(s, b):
-        dispatched.append((s, list(b)))
-        dispatched_ready.set()
+    def step(c, _snapshot, _cursor):
+        viewer = visibility.viewer_for(c, auth, who)
+        count = visibility.record_chain_reads(store, c, viewer, [("task:t-defer", "human:ben")])
+        return [], 0, False, bool(count)
 
-    E._flush_chain_audits_async = _capture_flush
+    async def run_one():
+        return await served.poll(lambda: None, step, 0)
+
+    def audit_row():
+        with store.read() as c:
+            return c.execute(
+                "SELECT via FROM audit_log WHERE actor=? AND object='task:t-defer'", (who.actor,)
+            ).fetchone()
+
+    # The poll answers while the writer is held. Only the audit waits for the writer.
+    store.writer.acquire()
     try:
-        # Hold the global writer lock: if Rounds tried to open store.transaction() inline it would deadlock.
-        store.writer.acquire()
-        try:
-
-            def step(c, _snapshot, _cursor):
-                viewer = visibility.viewer_for(c, auth, who)
-                count = visibility.record_chain_reads(store, c, viewer, [("task:t-defer", "human:ben")])
-                return [], 0, False, bool(count)
-
-            async def run_one():
-                return await served.poll(lambda: None, step, 0)
-
-            res = asyncio.run(run_one())
-            assert res == ([], 0, False, True)
-            # Rounds dispatches the deferred audit batch on its worker thread right after setting the poll future.
-            assert dispatched_ready.wait(timeout=5)
-        finally:
-            store.writer.release()
+        assert asyncio.run(run_one()) == ([], 0, False, True)
+        assert audit_row() is None
     finally:
-        E._flush_chain_audits_async = real_flush
+        store.writer.release()
 
-    assert len(dispatched) == 1
-    # Exercise the real async flush path end-to-end and confirm the audit row lands durably.
-    fut = E._flush_chain_audits_async(store, dispatched[0][1])
-    assert fut is not None and fut.result(timeout=5) == 1
-    with store.read() as c:
-        row = c.execute(
-            "SELECT object, via FROM audit_log WHERE actor=? AND object='task:t-defer'", (who.actor,)
-        ).fetchone()
-    assert row is not None and row["via"] == "org_chain"
+    row = wait_for(audit_row, "the deferred chain-read audit to commit")
+    assert row["via"] == "org_chain"
