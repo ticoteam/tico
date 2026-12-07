@@ -47,7 +47,7 @@ from backend import api_routing, audit_log, gateway_connection, google_meet, goo
 from backend.modules.channels.calendar import calendar_api
 from . import call_items, call_prep, call_media, call_ring, call_sessions, call_voice, live_meetings
 from backend.models import Contract
-from backend.store import H, Problem
+from backend.store import H, Problem, hold_writer
 from backend.views import human_only
 from backend.api_contract import api_v2
 from backend.deps import Injected
@@ -219,7 +219,7 @@ def project_reply(c, rid, reply, who):
         # makes the speech and plays it outside any transaction.
         live_meetings._event(c, rid, "meeting.voice", {"reply_id": reply["id"], "bot": bot, "state": "requested"})
         call_id, reply_id, text, turn_id = row["id"], reply["id"], reply["text"], reply["turn_id"]
-        c.after_commit.append(lambda: machine.voice.reply(call_id, bot, reply_id, text, turn_id))
+        c.after_commit.append(hold_writer(lambda: machine.voice.reply(call_id, bot, reply_id, text, turn_id)))
 
 
 def route_question(c, rid, question):
@@ -240,7 +240,7 @@ def bot_left(c, rid, bot):
     machine = CALLS
     if row is not None and machine is not None:
         call_id = row["id"]
-        c.after_commit.append(lambda: machine.voice.cancel(call_id, bot))
+        c.after_commit.append(hold_writer(lambda: machine.voice.cancel(call_id, bot)))
 
 
 class Empty(Contract):
@@ -1141,7 +1141,7 @@ class Calls:
         live = _call(c, call_id)
         for bot in live_meetings._attached(c, row["live_meeting_id"]):
             call_sessions.ensure(c, self.store.settings, live, bot["bot"])
-        c.after_commit.append(lambda: self._went_live(call_id))
+        c.after_commit.append(hold_writer(lambda: self._went_live(call_id)))
         return True
 
     def _went_live(self, call_id):
@@ -1409,7 +1409,7 @@ class Calls:
         live_meetings._end_open_turns(c, row["live_meeting_id"])
         call_sessions.stop(c, row["live_meeting_id"])
         self._record(c, actor, call_id, row["thread_id"], "call.ended", {"reason": reason})
-        c.after_commit.append(lambda: self.voice.forget(call_id))
+        c.after_commit.append(hold_writer(lambda: self.voice.forget(call_id)))
         return True
 
     def attach_bots(self, c, who, call_id, slugs):
@@ -1484,7 +1484,7 @@ class Calls:
             cancel_bot_turns(c, row["live_meeting_id"], slug, "bot_detached")
             live_meetings._event(c, row["live_meeting_id"], "meeting.bot_left", {"bot": slug, "by": who.actor})
             self._record(c, who.actor, call_id, row["thread_id"], "call.bot_detached", {"bot": slug})
-            c.after_commit.append(lambda: self.voice.cancel(call_id, slug))
+            c.after_commit.append(hold_writer(lambda: self.voice.cancel(call_id, slug)))
         return self.view(c, call_id, who)
 
     # --- media, transcript and the thread, around the writes above
@@ -2321,7 +2321,7 @@ class Calls:
                 self._record(c, actor, call_id, row["thread_id"], "call.participant_removed", {"actor": actor})
                 self._drop_stage(c, row, actor)
         for slug in stale_bots:
-            c.after_commit.append(lambda slug=slug: self.voice.cancel(call_id, slug))
+            c.after_commit.append(hold_writer(lambda slug=slug: self.voice.cancel(call_id, slug)))
             cancel_bot_turns(c, row["live_meeting_id"], slug, "attacher_lost_thread")
             call_sessions.stop(c, row["live_meeting_id"], slug)
             c.execute("DELETE FROM live_meeting_bots WHERE meeting_id=? AND bot=?", (row["live_meeting_id"], slug))

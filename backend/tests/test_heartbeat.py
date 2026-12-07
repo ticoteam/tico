@@ -199,20 +199,32 @@ def test_a_quiet_beat_is_counted_not_stored(api, fake):
         beat(api, scheduler, AT + timedelta(seconds=10 * n))
     assert rows(api, "SELECT * FROM heartbeat_beats") == []
     (state,) = rows(api, "SELECT * FROM heartbeat_states")
-    assert state["beats_count"] == 3 and state["quiet_beats_count"] == 3
-    assert state["quiet_since_at"] == HB.S.stamp(AT) and state["last_beat_at"] == HB.S.stamp(AT + timedelta(seconds=20))
+    assert state["beats_count"] == 1 and state["quiet_beats_count"] == 1, "only the first quiet beat wrote state"
+    assert state["quiet_since_at"] == HB.S.stamp(AT) and state["last_beat_at"] == HB.S.stamp(AT)
+    with store.read() as c:
+        live_state = HB.merged_state(c, store, AT + timedelta(seconds=20))
+        assert HB.liveness(c, AT + timedelta(seconds=20))[2] is True
+    assert live_state["beats_count"] == 3 and live_state["quiet_beats_count"] == 3
+    assert live_state["quiet_since_at"] == HB.S.stamp(AT)
+    assert live_state["last_beat_at"] == HB.S.stamp(AT + timedelta(seconds=20))
+    screen = get(api, "heartbeat")
+    assert screen["beats_24h"] == 3 and screen["quiet_beats"] == 3
+    assert screen["last_beat_at"] == HB.S.stamp(AT + timedelta(seconds=20))
     stored = lambda key: rows(api, "SELECT * FROM heartbeat_steps WHERE key=?", key)[0]  # noqa: E731
     assert stored("run_housekeeping")["runs_count"] == 1, "only the first beat wrote the step rows"
     with store.read() as c:
         step = HB.merged_steps(c, store)["run_housekeeping"]
     assert step["runs_count"] == 3 and step["did_count"] == 0 and step["last_result"] == "Nothing due"
     assert step["last_did_at"] is None and step["last_run_at"] == HB.S.stamp(AT + timedelta(seconds=20))
-    assert next(s for s in get(api, "heartbeat")["steps"] if s["key"] == "run_housekeeping")["runs_24h"] == 3
+    assert next(s for s in screen["steps"] if s["key"] == "run_housekeeping")["runs_24h"] == 3
     (run,) = rows(api, "SELECT * FROM system_runs WHERE job='heartbeat'")
     assert run["ok"] and run["result"] == "All quiet", "quiet repeats fold into one row"
-    # A changed result is written at once; otherwise the counts go down every 5 minutes.
+    # A changed result is written at once (flushing buffered quiet beats too); otherwise the counts go down every 5 minutes.
     answers["run_housekeeping"] = ("Nothing to clean", True)
     beat(api, scheduler, AT + timedelta(seconds=30))
+    (state,) = rows(api, "SELECT * FROM heartbeat_states")
+    assert state["beats_count"] == 4 and state["quiet_beats_count"] == 4
+    assert state["last_beat_at"] == HB.S.stamp(AT + timedelta(seconds=30))
     assert (
         stored("run_housekeeping")["runs_count"] == 4
         and stored("run_housekeeping")["last_result"] == "Nothing to clean"
@@ -811,3 +823,87 @@ def test_the_pr_facts_step_reads_what_the_stage_skips_want(monkeypatch):
     monkeypatch.setattr(HB, "_engine_github", lambda ctx: object())
     monkeypatch.setattr(GF, "refresh_facts", lambda store, github: int("stage_skips" in GF._DEMANDS))
     assert HB.pr_facts(SimpleNamespace(store=None)) == ("1 facts saved", False)
+
+
+def test_idle_beats_skip_sqlite_writes_inside_keepalive_and_preserve_liveness(api, fake, monkeypatch):
+    """Quiet beats within STATE_KEEPALIVE take zero SQLite write transactions, flush cleanly at keepalive
+    (well inside ALIVE_MIN), and restore buffered beat counts if a flush transaction fails."""
+    import contextlib
+
+    store = api.app.state.store
+    tx_count = 0
+    real_tx = store.transaction
+
+    @contextlib.contextmanager
+    def counted_tx(*args, **kwargs):
+        nonlocal tx_count
+        tx_count += 1
+        with real_tx(*args, **kwargs) as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", counted_tx)
+    quiet = [HB.Ran("deferred", 1, "Nothing due", True)]
+
+    # First beat writes once; next two quiet beats inside STATE_KEEPALIVE (30s) open zero write transactions.
+    HB.record(store, AT, quiet, 1)
+    assert tx_count == 1
+    HB.record(store, AT + timedelta(seconds=10), quiet, 1)
+    HB.record(store, AT + timedelta(seconds=20), quiet, 1)
+    assert tx_count == 1, "quiet beats inside STATE_KEEPALIVE must not open write transactions"
+
+    with store.read() as c:
+        assert HB.liveness(c, AT + timedelta(seconds=20))[2] is True
+        merged = HB.merged_state(c, store, AT + timedelta(seconds=20))
+    assert merged["beats_count"] == 3 and merged["quiet_beats_count"] == 3
+
+    # A failed flush restores pending beat counts so the next keepalive flush loses nothing.
+    @contextlib.contextmanager
+    def broken_tx(*args, **kwargs):
+        raise RuntimeError("injected flush failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(store, "transaction", broken_tx)
+    with pytest.raises(RuntimeError, match="injected flush failure"):
+        HB.record(store, AT + HB.STATE_KEEPALIVE, quiet, 1)
+
+    monkeypatch.setattr(store, "transaction", counted_tx)
+    HB.record(store, AT + HB.STATE_KEEPALIVE + timedelta(seconds=10), quiet, 1)
+    assert tx_count == 2
+    (state,) = rows(api, "SELECT * FROM heartbeat_states")
+    assert state["beats_count"] == 4 and state["quiet_beats_count"] == 4
+    assert state["last_beat_at"] == HB.S.stamp(AT + HB.STATE_KEEPALIVE + timedelta(seconds=10))
+
+    # A non-beat working write flushes any buffered quiet beats in the same transaction,
+    # and never overwrites a newer last_beat_at persisted by another process.
+    HB.record(store, AT + HB.STATE_KEEPALIVE + timedelta(seconds=20), quiet, 1)
+    assert tx_count == 2
+    newer_stamp = HB.S.stamp(AT + HB.STATE_KEEPALIVE + timedelta(seconds=90))
+    with real_tx() as c:
+        c.execute("UPDATE heartbeat_states SET last_beat_at=? WHERE id=1", (newer_stamp,))
+
+    mid_tx_counts = []
+
+    @contextlib.contextmanager
+    def observing_tx(*args, **kwargs):
+        nonlocal tx_count
+        tx_count += 1
+        with real_tx(*args, **kwargs) as c:
+            yield c
+            # Before commit completes, pending counts remain in _Memory so concurrent readers never see a drop.
+            with store.read() as r:
+                mid_tx_counts.append(HB.merged_state(r, store)["beats_count"])
+
+    monkeypatch.setattr(store, "transaction", observing_tx)
+    HB._commit(
+        store,
+        AT + HB.STATE_KEEPALIVE + timedelta(seconds=25),
+        True,
+        [HB.Ran("deferred", 1, "1 deferred run started", False)],
+        1,
+        beat=False,
+    )
+    assert tx_count == 3
+    assert mid_tx_counts == [5], "pending counts stay visible in memory until commit succeeds"
+    (state,) = rows(api, "SELECT * FROM heartbeat_states")
+    assert state["beats_count"] == 5 and state["quiet_beats_count"] == 5
+    assert state["last_beat_at"] == newer_stamp, "buffered late flush must not overwrite newer last_beat_at"

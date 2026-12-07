@@ -538,3 +538,67 @@ def test_rows_from_retired_health_mechanisms_are_removed_on_start(tmp_path, monk
     retire_health_rows(c)
     assert [r[0] for r in c.execute('SELECT service FROM service_health')] == ['scheduler']
     c.close()
+
+
+def test_idle_record_health_skips_writes_inside_keepalive_and_writes_on_work_or_failure(api, monkeypatch):
+    """Idle scheduler ticks skip rewriting service_health within HEALTH_KEEPALIVE (half of ALIVE_MIN),
+    while writing immediately on startup, keepalive expiry, DB work, failures, and error recovery."""
+    import contextlib
+    import time
+    from datetime import timedelta
+
+    from backend import heartbeat as HB
+    from backend import scheduler as S
+
+    store = api.app.state.store
+    scheduler = Scheduler(store, api.app.state.execution)
+    tx_count = 0
+    real_tx = store.transaction
+
+    @contextlib.contextmanager
+    def counted_tx(*args, **kwargs):
+        nonlocal tx_count
+        tx_count += 1
+        with real_tx(*args, **kwargs) as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", counted_tx)
+    at = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
+
+    def make_ctx(offset_s, *, failures=(), holds=()):
+        ctx = HB.Context(scheduler, at + timedelta(seconds=offset_s))
+        ctx.failures.extend(failures)
+        ctx.holds.extend(holds)
+        return ctx
+
+    # 1. First tick writes immediately.
+    scheduler._record_health(make_ctx(0), time.monotonic())
+    assert tx_count == 1
+
+    # 2. Idle ticks inside HEALTH_KEEPALIVE (30s) skip SQLite writes while liveness stays alive.
+    scheduler._record_health(make_ctx(10), time.monotonic())
+    scheduler._record_health(make_ctx(20), time.monotonic())
+    assert tx_count == 1
+    with store.read() as c:
+        assert HB.liveness(c, at + timedelta(seconds=20))[2] is True
+
+    # 3. Idle tick at HEALTH_KEEPALIVE writes to refresh liveness stamp.
+    scheduler._record_health(make_ctx(int(S.HEALTH_KEEPALIVE.total_seconds())), time.monotonic())
+    assert tx_count == 2
+
+    # 4. A tick that held the write lock writes immediately even inside HEALTH_KEEPALIVE.
+    scheduler._record_health(make_ctx(35, holds=[(0.01, 0.0, "release_hour")]), time.monotonic())
+    assert tx_count == 3
+
+    # 5. A tick with failures writes immediately, and the next clean tick writes immediately to clear last_error.
+    scheduler._record_health(make_ctx(40, failures=[{"demo": "RuntimeError"}]), time.monotonic())
+    assert tx_count == 4
+    assert _scheduler_health(store)[0] == "schedule errors"
+
+    scheduler._record_health(make_ctx(45), time.monotonic())
+    assert tx_count == 5
+    assert _scheduler_health(store) == (None, [])
+
+    # 6. Once cleared, another idle tick inside HEALTH_KEEPALIVE skips again.
+    scheduler._record_health(make_ctx(55), time.monotonic())
+    assert tx_count == 5

@@ -56,6 +56,7 @@ class Blobs:
         self._write_error = ""
         # digest -> when this server last wrote or found those bytes (FRESH_SECONDS); `purging` holds the same lock.
         self._fresh, self._fresh_lock = {}, threading.Lock()
+        self._fresh_seq, self._fresh_counter = {}, 0
         self._write_lock = threading.Lock()
         self._health_lock = threading.RLock()
         self._probe_lock = threading.Lock()
@@ -175,7 +176,17 @@ class Blobs:
         with self._fresh_lock:
             if len(self._fresh) > 50_000:
                 self._fresh = {d: t for d, t in self._fresh.items() if now - t < FRESH_SECONDS}
+                self._fresh_seq = {d: s for d, s in self._fresh_seq.items() if d in self._fresh}
             self._fresh[digest] = now
+            self._fresh_counter += 1
+            self._fresh_seq[digest] = self._fresh_counter
+
+    def fresh_state(self, digest):
+        """(is_fresh_now, monotonic_touch_seq) for `digest`."""
+        now = time.monotonic()
+        with self._fresh_lock:
+            seen = self._fresh.get(digest)
+            return (seen is not None and now - seen < FRESH_SECONDS), self._fresh_seq.get(digest, 0)
 
     @contextlib.contextmanager
     def purging(self, digest):
@@ -183,6 +194,16 @@ class Blobs:
         with self._fresh_lock:
             seen = self._fresh.get(digest)
             yield seen is not None and time.monotonic() - seen < FRESH_SECONDS
+
+    @contextlib.contextmanager
+    def purging_owned(self, digest, owned_seq=None):
+        """Like `purging(digest)`, but yields False (safe to delete now) when `digest` is only fresh because the
+        caller's own write produced `owned_seq` and no other write touched it since."""
+        with self._fresh_lock:
+            seen = self._fresh.get(digest)
+            fresh = seen is not None and time.monotonic() - seen < FRESH_SECONDS
+            only_mine = owned_seq is not None and self._fresh_seq.get(digest) == owned_seq
+            yield fresh and not only_mine
 
     def put_staged(self, stream, digest, size, content_type="application/octet-stream"):
         """The multipart parser already hashed and spooled this stream."""

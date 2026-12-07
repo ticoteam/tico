@@ -58,6 +58,8 @@ def participants_of(c, rid, record):
 def restrict_source(c, who, rid):
     """Participants only covers the live room it came from too: whoever joined keeps access, the rest of the Team
     loses it."""
+    from . import live_meetings
+
     for (live,) in c.execute(
         'SELECT id FROM live_meetings WHERE imported_meeting_id=? AND visibility<>?', (rid, 'private')
     ).fetchall():
@@ -67,6 +69,7 @@ def restrict_source(c, who, rid):
             (who.actor, H.now(), live),
         )
         c.execute('UPDATE live_meetings SET visibility=?,updated_at=? WHERE id=?', ('private', H.now(), live))
+        live_meetings.ring_after_commit(c, live)
 
 
 # Widest first: a meeting may move right along this once something was sent for it, never left.

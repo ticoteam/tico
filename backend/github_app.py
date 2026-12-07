@@ -711,7 +711,9 @@ class GitHubApp:
         clear()
         hooks = getattr(c, "after_commit", None)
         if hooks is not None:
-            hooks.append(clear)
+            from .store import hold_writer
+
+            hooks.append(hold_writer(clear))
 
     # -- the owner's user token (a personal account) ------------------------------------------
     # The App's user-to-server token lets Tico create an EMPTY repository in the personal account (POST /user/repos); nothing

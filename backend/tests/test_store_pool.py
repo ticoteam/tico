@@ -701,3 +701,94 @@ def test_a_pooled_connection_whose_setup_fails_is_closed_before_the_error_reache
     (c,) = opened
     with pytest.raises(sqlite3.ProgrammingError):  # a closed connection refuses every operation
         c.total_changes
+
+
+def test_after_commit_releases_writer_gate_for_non_barrier_hooks(tmp_path):
+    """Non-barrier after_commit hooks run after WriterGate is released while seeing committed rows;
+    barrier and hold_writer hooks stay inside the gate."""
+    import threading
+
+    from backend.store import hold_writer
+
+    s = Store(Settings(db_path=tmp_path / "hub.sqlite"))
+    with s.transaction() as c:
+        c.execute("CREATE TABLE hook_test_items(id INTEGER PRIMARY KEY, val TEXT)")
+
+    order = []
+    hook_entered = threading.Event()
+    other_done = threading.Event()
+    seen_inside_hook = []
+    other_errors = []
+
+    class BarrierHook:
+        barrier = True
+
+        def __call__(self):
+            assert len(s.writer.queue) == 1, "barrier hook must run while writer gate is held"
+            order.append("barrier")
+
+    def serialized_hook():
+        assert len(s.writer.queue) == 1, "hold_writer hook must run while writer gate is held"
+        order.append("hold_writer")
+
+    def failing_serialized_hook():
+        raise RuntimeError("serialized boom")
+
+    def deferred_hook():
+        # Committed row is visible on a fresh read, and another writer can acquire WriterGate now.
+        with s.read() as r:
+            seen_inside_hook.append(r.execute("SELECT val FROM hook_test_items WHERE id=1").fetchone()[0])
+        order.append("deferred")
+        hook_entered.set()
+        assert other_done.wait(5), "second writer was blocked by non-barrier after_commit hook"
+
+    def failing_deferred_hook():
+        raise RuntimeError("deferred boom")
+
+    def second_writer():
+        try:
+            assert hook_entered.wait(5)
+            with s.transaction() as c2:
+                c2.execute("INSERT INTO hook_test_items VALUES(2, 'concurrent')")
+            other_done.set()
+        except BaseException as exc:
+            other_errors.append(exc)
+            other_done.set()
+
+    t = threading.Thread(target=second_writer, daemon=True)
+    t.start()
+    try:
+        with s.transaction() as c:
+            c.execute("INSERT INTO hook_test_items VALUES(1, 'committed')")
+            c.after_commit.append(deferred_hook)
+            c.after_commit.append(failing_deferred_hook)
+            c.after_commit.append(hold_writer(serialized_hook))
+            c.after_commit.append(hold_writer(failing_serialized_hook))
+            c.after_commit.append(BarrierHook())
+    finally:
+        t.join(5)
+
+    assert not other_errors, other_errors
+    assert order == ["barrier", "hold_writer", "deferred"]
+    assert seen_inside_hook == ["committed"]
+    with s.read() as r:
+        assert [row[0] for row in r.execute("SELECT val FROM hook_test_items ORDER BY id").fetchall()] == [
+            "committed",
+            "concurrent",
+        ]
+
+    # A failing barrier propagates and suppresses deferred hooks.
+    suppressed = []
+
+    class BrokenBarrier:
+        barrier = True
+
+        def __call__(self):
+            raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        with s.transaction() as c:
+            c.execute("INSERT INTO hook_test_items VALUES(3, 'barrier-fail')")
+            c.after_commit.append(lambda: suppressed.append("ran"))
+            c.after_commit.append(BrokenBarrier())
+    assert suppressed == []

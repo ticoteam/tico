@@ -60,6 +60,8 @@ def is_direct_human(who: Any) -> bool:
         or getattr(who, "view", "")
         or getattr(who, "scope", "")
         or getattr(who, "task_actor", "")
+        or getattr(who, "agent", False)
+        or getattr(who, "attempt_id", "")
     ):
         return False
     return True

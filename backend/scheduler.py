@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from .thread_retention import Retention
 
 LOG = logging.getLogger("tico.scheduler")
+# Idle ticks skip rewriting `service_health ('scheduler')` until this keepalive elapses (half of heartbeat.ALIVE_MIN = 60s)
+# so liveness checks and CloudWatch SchedulerAgeSeconds stay fresh without writing SQLite every 10 seconds when idle.
+HEALTH_KEEPALIVE = timedelta(seconds=30)
 # A module's own hourly sweep, fn(store, at), run with the hour's deadlines (Support's triage: a held ticket goes to a
 # person after an hour, backend/modules/support/registration.py).
 HOURLY_SWEEPS = []
@@ -421,6 +424,8 @@ class Scheduler:
         # The app's thread retention worker (backend/thread_retention.py `Retention`, a loop of its own) while the
         # server runs it: its failures go on this pass's health row.
         self.retention: "Retention | None" = None
+        self._last_health_at: datetime | None = None
+        self._last_health_had_error: bool = False
 
     def due(self, key, at, cfgs, last):
         """Whether a controlled job (backend/system_routines.py CONTROLS) runs now: on, and due on its saved preset since
@@ -461,6 +466,14 @@ class Scheduler:
 
     def _record_health(self, ctx, started):
         failures, holds = ctx.failures, ctx.holds
+        if (
+            self._last_health_at is not None
+            and not failures
+            and not self._last_health_had_error
+            and not holds
+            and abs(ctx.at - self._last_health_at) < HEALTH_KEEPALIVE
+        ):
+            return
         longest = max(holds, default=(0, 0, None))
         with self.store.transaction() as c:
             c.execute(
@@ -483,6 +496,8 @@ class Scheduler:
                     ),
                 ),
             )
+        self._last_health_at = ctx.at
+        self._last_health_had_error = bool(failures)
 
     def _pass(self, ctx):
         at = ctx.at

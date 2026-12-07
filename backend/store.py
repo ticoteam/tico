@@ -852,6 +852,23 @@ class StoreClosed(sqlite3.ProgrammingError):
 _FENCE = threading.local()
 
 
+class _HoldWriter:
+    """Wraps an after-commit callback that must run before WriterGate is released."""
+
+    hold_writer = True
+
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __call__(self):
+        return self._fn()
+
+
+def hold_writer(fn):
+    """Mark an after-commit callback to run inside Store.transaction()'s writer gate."""
+    return _HoldWriter(fn)
+
+
 class WriterGate:
     """FIFO admission: a scheduler opening its next transaction goes behind already waiting requests."""
 
@@ -1463,7 +1480,8 @@ class Store:
         from .flight import begin
 
         logged = None
-        # The gate is released only after commit/rollback, including message-link maintenance.
+        deferred_hooks = []
+        # The gate is released once commit/rollback, message-link maintenance, barriers, and writer-serialized hooks finish.
         with ExitStack() as stack:
             c = None
 
@@ -1498,15 +1516,27 @@ class Store:
                     self._commit_plan_exit(c)  # pyright: ignore[reportArgumentType] - checkout holds a connection
                 else:
                     c.commit()  # pyright: ignore[reportOptionalMemberAccess, reportAttributeAccessIssue]
-                # Work that must see the committed rows (a delivery worker's doorbell) runs once the write is durable.
-                # A barrier (hubdb.durable_commit's WAL sync) runs first and its error is the request's: the write is
-                # not answered as done until it is on disk.
-                hooks = sorted(c.after_commit, key=lambda after: not getattr(after, "barrier", False))
+                # A barrier (hubdb.durable_commit's WAL sync) runs first inside the writer gate and its error is the
+                # request's: the write is not answered as done until it is on disk. Hooks marked `hold_writer=True`
+                # also stay inside the gate so in-memory state updates stay ordered with committed writes. Everything
+                # else (doorbells, notifications, push) runs below once the gate and pooled connection are released.
+                assert c is not None
+                hooks = list(c.after_commit)
                 c.after_commit.clear()
-                for after in hooks:
-                    if getattr(after, "barrier", False):
-                        after()
-                        continue
+                barriers = [after for after in hooks if getattr(after, "barrier", False)]
+                serialized = [
+                    after
+                    for after in hooks
+                    if not getattr(after, "barrier", False) and getattr(after, "hold_writer", False)
+                ]
+                deferred_hooks = [
+                    after
+                    for after in hooks
+                    if not getattr(after, "barrier", False) and not getattr(after, "hold_writer", False)
+                ]
+                for after in barriers:
+                    after()
+                for after in serialized:
                     try:
                         after()
                     except Exception:
@@ -1514,9 +1544,15 @@ class Store:
             except BaseException:
                 c.rollback()
                 c.after_commit.clear()
+                deferred_hooks.clear()
                 raise
             finally:
                 done()
+        for after in deferred_hooks:
+            try:
+                after()
+            except Exception:
+                logging.getLogger(__name__).exception("after-commit callback failed")
         if logged:
             self.ring(logged)
 
