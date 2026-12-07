@@ -704,13 +704,11 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
   clean(page);
 });
 
-test('startup: parked Tico defers chat reads, Learned shows what waits, and the board answers 304 to its own tag', async ({ browser, hub }) => {
+test('startup: parked Tico defers chat reads, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   const dock = page.getByRole('navigation', { name: 'Threads', exact: true });
   const tico = page.getByRole('complementary', { name: 'Tico', exact: true });
   await expect(page.locator('.pk-head h1')).toBeVisible();
-  // Tasks maximized (its own Maximize, kept per rail page): Tico parked beside it from the next load
-  await page.evaluate(() => localStorage.setItem('tico-next:desk.max.v1', JSON.stringify(['tasks'])));
 
   const reads: URL[] = [];
   const settings = `${hub.url}/settings/general`;
@@ -726,8 +724,7 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   await expect(page.locator('.pk-head h1')).toBeVisible();
   await expect(dock.getByRole('button', { name: 'Main', exact: true })).toBeVisible();
   await expect(tico).toBeHidden();
-  // maximized: Tasks across the Workspace, Tico's column kept but hidden, the dock's Main marked parked
-  await expect(page.locator('.desk')).toHaveAttribute('data-max', 'true');
+  // Tasks has the whole stage: Tico's column kept but hidden, the dock's Main marked parked
   await expect(page.locator('.desk-tico')).toHaveAttribute('hidden', '');
   await expect(page.locator('.th-dock .th-row.is-main')).toHaveClass(/\bis-parked\b/);
   await expect.poll(() => at('/api/v2/assistant/threads').length).toBeGreaterThan(0);
@@ -741,8 +738,8 @@ test('startup: parked Tico defers chat reads, Learned shows what waits, and the 
   const learned = `${hub.url}/learned`;
   await page.goto(learned);
   await expect(page.locator('.pk-head h1')).toHaveText('Learned');
-  // Learned has no Maximize of its own: Tico stands beside it
-  await expect(tico).toBeVisible();
+  // every page has the whole stage: Tico stays parked on Learned too
+  await expect(tico).toBeHidden();
   const { mail } = hub.facts;
 
   // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
