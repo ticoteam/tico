@@ -1964,6 +1964,17 @@ def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -
     for child, status in children:
         if status == "open" and (stage_effects.merged_work(conn, child) or kept_for_person(conn, by, child)):
             continue  # its work is in the code, or it waits on a person a bot's close does not override
+        if status == "open" and _h().VIA.get() == "comment":
+            # A person's comment lends their rights on its own task only (backend/comment_lend.py): a close that would
+            # carry it to a task under it, however deep and whatever the close was named, is refused as a whole.
+            _refuse(
+                conn,
+                by,
+                "on_behalf_of",
+                "This task has open work under it that closing it would close too, and a comment lends rights on its "
+                "own task only: ask the person to close it themselves.",
+                task_id,
+            )
         if status == "open":
             move(conn, child, CLOSED, by, note, cascade=True)
         else:

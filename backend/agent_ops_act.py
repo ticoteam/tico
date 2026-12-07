@@ -1454,6 +1454,12 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         elif ref in ("turn", "default") and commented_turn(request, who):
             # Agent Ops on the task a person's own comment started its run on: the same scoped lend, citing the comment.
             commented = lent_by_comment(request, who, "turn")
+            if commented is not None:
+                # The team's rules for what Agent Ops does for a person (delegated_bots_direct off: a Confirm card) still apply.
+                with store.read() as c:
+                    card = person_card(c, request, commented, parse_body(getattr(request, "_body", b"")))
+                if card is not None:
+                    return card, None
         if commented is not None:
             return None, commented  # the route checks the change with the commenter's own rights
         if who.actor != "bot:" + AGENT_OPS:

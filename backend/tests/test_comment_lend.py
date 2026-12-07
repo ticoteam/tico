@@ -192,3 +192,47 @@ def test_agent_ops_cites_the_requesters_comment_it_acted_on(api, agent_ops):
     assert (actor, detail["via"]) == ("human:cara", "comment")
     with api.app.state.store.read() as c:
         assert H.message(c, detail["delegation"]["cited"])["body"] == "close this"
+
+
+def _closed_stage(api, task_id):
+    with api.app.state.store.read() as c:
+        row = H.task(c, task_id)
+        return c.execute(
+            "SELECT id FROM stages WHERE pipeline_id=? AND kind='closed'", (row["pipeline_id"],)
+        ).fetchone()["id"]
+
+
+def test_a_comment_never_closes_open_work_under_a_finished_sub_task_or_by_the_stage_name(api, agent_ops):
+    """The close itself refuses to carry a comment's rights below its task: through a sub-task that already ended, and
+    whatever the closed stage is called in the request."""
+    task, attempt = _commented(api, agent_ops)
+    ended = post(
+        api, "tasks", {"owner": "ops", "title": "Draft the copy", "body": "x", "parent": task["id"]}, "ana-test"
+    )
+    post(api, f"tasks/{ended['id']}/move", {"to": "done", "why": "drafted"}, "ana-test")
+    below = post(
+        api, "tasks", {"owner": "ana", "title": "Check the copy", "body": "x", "parent": ended["id"]}, "ana-test"
+    )
+    assert _task(api, ended["id"])["status"] == "done"
+    for to in ("closed", _closed_stage(api, task["id"])):
+        tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": to, "why": "x"})
+        assert tried.status_code >= 400 and tried.json()["error"]["code"] == "on_behalf_of", (to, tried.text)
+        assert _task(api, task["id"])["status"] == "open" and _task(api, below["id"])["status"] == "open", to
+
+
+def test_agent_ops_keeps_the_teams_confirm_rule_for_a_comment(api, agent_ops):
+    """With direct delegated writes off, Agent Ops' close from the requester's comment is the person's Confirm card."""
+    assert (
+        api.put("/api/v2/access/rules", json={"delegated_bots_direct": False}, headers=headers("ana-test")).status_code
+        == 200
+    )
+    task = post(api, "tasks", {"owner": "botops", "title": "Tidy bot notes", "body": "Docs only."}, "cara-test")
+    finish(api, agent_ops, claim(api, agent_ops, "botops"))
+    post(api, f"tasks/{task['id']}/comments", {"text": "close this", "to": "bot:botops"}, token="cara-test")
+    attempt = claim(api, agent_ops, "botops")
+    version = _task(api, task["id"])["version"]
+    tried = _as_ops(api, attempt, f"tasks/{task['id']}/move", {"to": "closed", "why": "Cara asked", "version": version})
+    assert tried.status_code in (200, 403), tried.text
+    assert _task(api, task["id"])["status"] == "open"
+    if tried.status_code == 200:
+        assert tried.json().get("needs_confirm") is True
