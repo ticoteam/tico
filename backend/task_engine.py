@@ -1402,6 +1402,10 @@ def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
     return row is not None and _human_protected(row)
 
 
+# What a bot does when the person already said so in a comment on the task (backend/comment_lend.py): never "click Close".
+COMMENTED = "If they asked you to in their own comment on this task, close it as them: on_behalf_of turn."
+
+
 def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
@@ -1414,7 +1418,7 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
             conn,
             by,
             "task_needs_person",
-            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it.",
+            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it. {COMMENTED}",
             row["id"],
             row=row,
             then=("ask", "snooze"),
@@ -1431,7 +1435,7 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
         by,
         "task_needs_person",
         f"{name} asked for this task, so only a person or its owner can close it. Ask {name}, in one sentence, why it can't be "
-        "done: they will close it or reassign it.",
+        f"done: they will close it or reassign it. {COMMENTED}",
         row["id"],
         row=row,
         then=("ask", "snooze"),

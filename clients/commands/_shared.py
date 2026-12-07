@@ -73,6 +73,12 @@ ASKED = _s(
     "Assistant only, when the person asked in their Assistant chat: `turn` (the message that "
     "started this run) or its id. Omit unless they clearly asked; propose instead."
 )
+# A task's own state (close, done, a move, a snooze, a new owner) that a person asked for in their own comment on it.
+ASKED_ON_TASK = _s(
+    "`turn` when a person's own comment on this task started your run and plainly asks for this change: it is made as "
+    "them, with their rights, on this task only. The Assistant: `turn` or the message id when they asked in their "
+    "Assistant chat. Omit otherwise."
+)
 
 
 # The task engine's commands (docs/dev/pipelines-v3.md S16, docs/dev/pipelines-v3-cutover.md "Bot commands"). Every change

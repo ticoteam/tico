@@ -203,7 +203,7 @@ def event(conn: Any, actor: Any, action: Any, target: Any = "", detail: Any = No
         detail = {**cast("dict[str, Any]", detail or {}), "attempt_id": H.RUN.get()}
     if H.VIA.get() and (detail is None or isinstance(detail, dict)):
         detail = {**cast("dict[str, Any]", detail or {}), "via": H.VIA.get()}
-        if H.VIA.get() in ("botops", "assistant", "tools-owner") and H.DELEGATION.get():
+        if H.VIA.get() in ("botops", "assistant", "tools-owner", "comment") and H.DELEGATION.get():
             detail["delegation"] = H.DELEGATION.get()
         origin = H.DELEGATION_ORIGIN.get()
         if not origin and H.DELEGATION.get():

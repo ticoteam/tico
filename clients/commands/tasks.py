@@ -9,7 +9,7 @@ from clients.cli_spec import NULL, Arg, Command, Group
 
 from clients.commands._registry import tool
 from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
-from clients.commands._shared import ASKED, VERSION, _model_id, _seen
+from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen
 
 # A task title as every create and file tool asks for it: guidance, not a check (the server requires only a title).
 TITLE = (
@@ -407,7 +407,7 @@ def task_show_many(api, args):
         "id": TASK_ID,
         "note": _s("What was done, in a few plain sentences"),
         "version": VERSION,
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     required=("id",),
     writes=True,
@@ -449,7 +449,7 @@ FROM_STAGE = {"from_pipeline": _s("Its pipeline"), "from_stage": _s("A stage")}
         **FROM_STAGE,
         "why": WHY,
         "version": VERSION,
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     writes=True,
 )
@@ -482,7 +482,7 @@ def task_move(api, args):
     "cannot close another's task a person asked for: it asks that person instead (tico_task_ask). Agent Ops "
     "closes with the rights of the person who asked it; when no one's request lends them, it still closes the "
     "task its run is on with its own.",
-    {"id": TASK_ID, "why": WHY, "version": VERSION, "on_behalf_of": ASKED},
+    {"id": TASK_ID, "why": WHY, "version": VERSION, "on_behalf_of": ASKED_ON_TASK},
     required=("id",),
     writes=True,
 )
@@ -518,7 +518,7 @@ def task_close(api, args):
             "type": "boolean",
             "description": "A person gives it all the same when a stage rule refused this owner (a bot is refused)",
         },
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     required=("owner",),
     writes=True,
@@ -553,6 +553,7 @@ def task_reassign(api, args):
         "wait_sender": _s("The expected sender's participant ID"),
         "wait_after_seq": {"type": "integer", "minimum": 1, "description": "The outbound message's global sequence"},
         "wait_provider_reply_id": _s("The saved outbound message's provider ID"),
+        "on_behalf_of": ASKED_ON_TASK,
     },
     writes=True,
 )
@@ -569,18 +570,18 @@ def task_snooze(api, args):
         body = {**stage, **_why(args, "until"), **_why(args)}
         return api.post("tasks/snooze", body, key=_key(args))
     body = {"version": _seen(args), **_why(args, "until"), **_why(args), **wait}
-    return api.post(f"tasks/{args['id']}/snooze", body, key=_key(args))
+    return _asked(api, args).post(f"tasks/{args['id']}/snooze", body, key=_key(args))
 
 
 @tool(
     "tico_task_unsnooze",
     "A person brings a snoozed task back now; its owner is woken once.",
-    {"id": TASK_ID, "why": _s("Why, in a sentence; optional")},
+    {"id": TASK_ID, "why": _s("Why, in a sentence; optional"), "on_behalf_of": ASKED_ON_TASK},
     required=("id",),
     writes=True,
 )
 def task_unsnooze(api, args):
-    return api.post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args))
+    return _asked(api, args).post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args))
 
 
 def _own_ask(api, task_id, requirement=None):

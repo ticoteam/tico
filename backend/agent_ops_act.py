@@ -10,7 +10,7 @@ Secrets go through Credentials, never arbitrary API request bodies.
 
 from dataclasses import replace
 from fastapi.responses import JSONResponse
-from . import route_policy, team_rules, usage_limits
+from . import comment_lend, route_policy, team_rules, usage_limits
 from .auth import Identity, delegated_unconfirmed
 from .onboarding import AGENT_OPS
 from . import rooms
@@ -749,6 +749,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         `new_task`: the reference is the request a task is being filed from. `carry`: the call is one a bot's hand-off
         (carried_request) makes with the person's rights (agent_ops_act.carried_lends); otherwise it keeps the bot's.
         """
+        if who.via == comment_lend.VIA:
+            return who  # already the commenter, lent and checked for this request (act_for_requester)
         if who.via in tools_delegation.DELEGATE_VIAS and who.role == "bot" and not who.attempt_id:
             if ref in ("turn", "default"):
                 return who
@@ -1411,9 +1413,32 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         )
         return bool(row and run and run["task_id"] and row["owner_id"] == who.actor and row["id"] == run["task_id"])
 
+    def lent_by_comment(request, who, ref):
+        """The person whose own comment on this task started the bot's run, acting through it on this task's own state
+        (backend/comment_lend.py), or None when the call is not one a comment can lend (Agent Ops then goes on to its
+        own rules). A bot other than Agent Ops whose comment lends nothing is refused with why."""
+        named = comment_lend.task_ref(request.method, normalize(request.url.path) or request.url.path)
+        if not named or who.role != "bot" or who.via or not who.attempt_id:
+            return None
+        token = H.DELEGATION.set(None)
+        origin_token = H.DELEGATION_ORIGIN.set(None)
+        try:
+            with store.read() as c:
+                task_id = auth.resolve_task(c, who, named)
+                acting = comment_lend.lend(c, auth, who, task_id, ref)
+            request.state.delegation = H.DELEGATION.get()
+            request.state.delegation_origin = H.DELEGATION_ORIGIN.get()
+        finally:
+            H.DELEGATION.reset(token)
+            H.DELEGATION_ORIGIN.reset(origin_token)
+        return acting
+
     def act_for_requester(request, ref):
         """Apply the requester's identity before the route checks its normal permissions."""
         who = request.state.identity
+        commented = lent_by_comment(request, who, ref) if who.actor != "bot:" + AGENT_OPS else None
+        if commented is not None:
+            return None, commented  # the route checks the change with the commenter's own rights
         if who.actor != "bot:" + AGENT_OPS:
             # The Tools Owner on a Tools change (backend/tools_delegation.py), else nobody but Agent Ops.
             tools = tools_delegation.route(request.method, request.url.path)
@@ -1445,6 +1470,14 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 try:
                     acting = delegated_identity(c, who, ref, carry=carried_lends(request.method, request.url.path))
                 except Problem as refused:
+                    if refused.status == 403 and refused.code == "on_behalf_of":
+                        # Not the requester's own words: a person's own comment on this task still lends their rights.
+                        try:
+                            commented = lent_by_comment(request, who, ref)
+                        except Problem:
+                            commented = None
+                        if commented is not None:
+                            return None, commented
                     if refused.status != 403 or ref not in ("turn", "default") or not ends_own_task(c, who, request):
                         raise
                     # its own task, ended with its own rights; the route does not weigh a body citation again
