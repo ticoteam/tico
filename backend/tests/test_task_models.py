@@ -979,6 +979,12 @@ def test_the_task_model_answer_and_the_bots_row_match_their_declared_shapes_and_
     assert conforms(cleared, schemas["BotTaskModelSaved"], document) is None
 
 
+def test_task_creation_comment_and_approval_keep_their_models_exports():
+    assert models.TaskCreate is models_tasks.TaskCreate
+    assert models.TaskComment is models_tasks.TaskComment
+    assert models.TaskAsk is models_tasks.TaskAsk
+
+
 def test_a_validator_runs_through_models():
     # One validator per domain, called through the name every caller uses, each the domain module's own.
     assert (models.TaskUpdate, models.repo_reference) == (models_tasks.TaskUpdate, models_base.repo_reference)
