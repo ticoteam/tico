@@ -1173,7 +1173,16 @@ def may_change(conn: "sqlite3.Connection", by: str, pipeline_row: Row | None, ad
         return True
     from . import waiting_on
 
-    return is_human(me) and is_bot(manager) and waiting_on.person_above(conn, manager) == me
+    return is_human(me) and is_bot(manager) and waiting_on.person_above(conn, manager, skip_inactive=False) == me
+
+
+def _held_to_named_oks(conn: "sqlite3.Connection", by: str, existing: Row) -> bool:
+    """Whether a person who is not an Admin may loosen only the people-only OKs that name them. The Manager is held as
+    the board's owner was: on a board that had an owner (its `owner_id`, kept from before the Manager took the owner's
+    place), never on one that did not, where a manager kept it all. The person above a manager bot always is."""
+    if pipeline_rights.canonical(conn, by) != pipeline_rights.canonical(conn, existing.get("manager_id")):
+        return True
+    return bool(existing.get("owner_id"))
 
 
 def _may_change(conn: "sqlite3.Connection", by: str, row: Row | None, seen_version: int | str | None) -> None:
@@ -1611,8 +1620,7 @@ def save(
         and not company_admin(conn, by)
     ):
         _refuse(conn, by, "task_settings", MANAGER_ADMINS_ONLY)
-    if existing and is_human(by) and not company_admin(conn, by):
-        # A person who is not an Admin (the Manager, or the person above a manager bot) never loosens another person's OK.
+    if existing and is_human(by) and not company_admin(conn, by) and _held_to_named_oks(conn, by, existing):
         sign_off = _loosens_people_only(conn, str(existing["id"]), parsed, named=by)
         if sign_off:
             _refuse(conn, by, "task_settings", LOOSENS_NAMED.format(sign_off))

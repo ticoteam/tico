@@ -83,3 +83,15 @@ def test_owner_id_in_a_saved_record_is_the_old_name_of_manager_id(c):
     assert saved["manager_id"] == CARA and "owner_id" not in saved
     both = PS.save(c, BEN, dict(saved, manager_id="bot:manager", owner_id=CARA))
     assert both["manager_id"] == "bot:manager"
+
+
+def test_board_rights_go_to_the_first_person_above_an_agent_manager_never_the_next_one_up(c):
+    """Escalation passes over someone who cannot act; rights do not: with the first person above the manager bot unable
+    to sign in, the next one up is who a stuck task goes to, and still may not change the board."""
+    board = PS.save(c, BEN, _ops())
+    c.execute("UPDATE bot_config SET reports_to=? WHERE bot='manager'", (CARA,))
+    _reports_to(c, "cara", "di")
+    assert PS.may_change(c, CARA, board) and not PS.may_change(c, DI, board)
+    X.no_sign_in(c, CARA)
+    assert W.person_above(c, "bot:manager") == DI
+    assert not PS.may_change(c, DI, board)

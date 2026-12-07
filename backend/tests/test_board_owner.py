@@ -1,10 +1,10 @@
 """A board's Manager changes their board (backend/pipeline_settings.py, backend/pipeline_changes.py): only the
-company's owner and Admins choose who manages a board, a Manager who is not an Admin never loosens a person's OK they
-are not named on, the person above a manager bot may change its board too, the Log says what each save changed from
+company's owner and Admins choose who manages a board, a Manager who is not an Admin is held as the board's owner was
+(on a board that had one, never loosening a person's OK they are not named on), the person above a manager bot may change its board too, the Log says what each save changed from
 and to, and the Manager is told when someone else changes their board.
 
-Synthetic rows only (backend/tests/helpers/engine.py): Ana owns the company, Ben is an Admin, Cara is a member and
-manages the Operations board in `_board`; bot:manager manages the board `_ops` makes.
+Synthetic rows only (backend/tests/helpers/engine.py): Ana owns the company, Ben is an Admin, Cara is a member who
+owned and now manages the Operations board in `_board`; bot:manager manages the board `_ops` makes.
 """
 
 import copy
@@ -38,8 +38,10 @@ def _refused(words):
 
 
 def _board(c):
-    """Operations, made by Ben (an Admin): Cara manages it."""
-    return PS.save(c, BEN, _ops(manager_id=CARA))
+    """Operations, made by Ben (an Admin): Cara owned it before the Manager took the owner's place, and manages it."""
+    saved = PS.save(c, BEN, _ops(manager_id=CARA))
+    c.execute("UPDATE pipelines SET owner_id=? WHERE id=?", (CARA, saved["id"]))
+    return saved
 
 
 def _notices(c, to):
@@ -99,6 +101,15 @@ def test_a_board_manager_cannot_loosen_a_persons_ok_they_are_not_named_on_and_no
     theirs = PS.save(c, BEN, theirs)
     theirs["stages"][1]["requirements"] = []
     assert PS.save(c, CARA, theirs)["stages"][1]["requirements"] == []
+
+
+def test_a_person_manager_of_a_board_that_never_had_an_owner_keeps_loosening_oks_as_before(c):
+    """Before the Manager took the owner's place, a manager of a board with no owner changed all of it; the merge
+    takes nothing from them. On a board that had an owner the Manager is held as its owner was (the test above)."""
+    saved = PS.save(c, BEN, _ops(manager_id=CARA))
+    loose = copy.deepcopy(saved)
+    loose["stages"][1]["requirements"][0]["who_oks"] = "people_with_exceptions"
+    assert PS.save(c, CARA, loose)["stages"][1]["requirements"][0]["who_oks"] == "people_with_exceptions"
 
 
 def test_the_person_above_a_manager_bot_changes_its_board_and_nobody_else_does(c):
@@ -306,3 +317,11 @@ def test_a_cleared_wording_reads_none_not_the_old_wording(c):
     rid = sign["requirements"][0]["id"]
     changes = {f"stages.{sign['id']}.requirements.{rid}.line": ["Ben OKs it", ""]}
     assert PC.lines(c, saved["id"], changes) == ['changed the wording on Sign off from Ben OKs it to none']
+
+
+def test_a_log_line_saved_before_the_manager_took_the_owners_place_still_names_the_owner_change(c):
+    from backend import pipeline_changes as PC
+
+    saved = _board(c)
+    assert PC.lines(c, saved["id"], {"owner_id": [None, CARA]}) == ["made Cara the owner"]
+    assert PC.lines(c, saved["id"], {"owner_id": [CARA, None]}) == ["removed Cara as the owner"]

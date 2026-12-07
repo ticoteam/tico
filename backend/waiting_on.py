@@ -222,11 +222,12 @@ def _ladder_steps(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
         yield str(row["requester_id"])
 
 
-def person_above(conn: "sqlite3.Connection", bot: object) -> str | None:
+def person_above(conn: "sqlite3.Connection", bot: object, *, skip_inactive: bool = True) -> str | None:
     """The first person above a bot on the current org chart (people.org_parent: its `reports_to`, else its team's
     group or lead, else the founder) who can act; one who cannot is passed over for the next one up. None for anything
-    that is not a bot, or when nobody above it can act."""
-    return _first_above(conn, "bot", actor_id(bot)) if is_bot(bot) else None
+    that is not a bot, or when nobody above it can act. `skip_inactive=False` gives the first person on the chart as
+    it stands, whether or not they can act: rights go to that person alone, never to whoever is next up."""
+    return _first_above(conn, "bot", actor_id(bot), skip_inactive) if is_bot(bot) else None
 
 
 def manager_above(conn: "sqlite3.Connection", manager: object) -> str | None:
@@ -237,7 +238,7 @@ def manager_above(conn: "sqlite3.Connection", manager: object) -> str | None:
     return _first_above(conn, "person", actor_id(manager)) if is_human(manager) else None
 
 
-def _first_above(conn: "sqlite3.Connection", kind: str, start: str) -> str | None:
+def _first_above(conn: "sqlite3.Connection", kind: str, start: str, skip_inactive: bool = True) -> str | None:
     from . import hubdb, people, views
 
     # Untyped modules: their reads get their types here.
@@ -254,7 +255,7 @@ def _first_above(conn: "sqlite3.Connection", kind: str, start: str) -> str | Non
         seen.add(node)
         kind, _, ident = node.partition(":")
         if kind == "p":
-            if R.active_person(conn, human_actor(ident)):
+            if not skip_inactive or R.active_person(conn, human_actor(ident)):
                 return human_actor(ident)
             node = P.org_parent("person", ident, roster, entries, archived, True)
         elif kind == "g":

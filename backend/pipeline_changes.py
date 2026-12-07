@@ -19,6 +19,7 @@ TOP = (
     ("goal", "goal"),
     ("prefix", "prefix"),
     ("manager_id", "Manager"),
+    ("owner_id", "owner"),  # events from before the Manager took the owner's place still say what they changed
     ("private", "private"),
 )
 STAGE = (
@@ -42,7 +43,7 @@ REQUIREMENT = (
     ("line", "wording"),
 )
 WHO_OKS = {"none": "nobody", "people_only": "people only", "people_with_exceptions": "people, with exceptions"}
-ACTOR_KEYS = {"manager_id", "owner", "person_id", "person_ids"}
+ACTOR_KEYS = {"manager_id", "owner_id", "owner", "person_id", "person_ids"}
 LONGEST = 60
 
 
@@ -67,6 +68,8 @@ def _word(c: sqlite3.Connection, key: str, value: object) -> str:
 
 
 def _top(c: sqlite3.Connection, key: str, label: str, old: object, new: object) -> str:
+    if key == "owner_id":
+        return f"made {_word(c, key, new)} the owner" if new else f"removed {_word(c, key, old)} as the owner"
     if key == "private":
         return "made the pipeline private" if new else "made the pipeline company-wide"
     if key == "name":
