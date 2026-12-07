@@ -285,22 +285,30 @@ def _roster_of(c):
     return roster(c)
 
 
-def _apply_one(store, settings, state, current):
-    """Run one desired record through the engine; returns the person as stored afterwards."""
-    email = state["email"]
-    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        raise ScimError(400, "userName must be an email address", "invalidValue")
-    record = {
-        "email": email,
-        "name": state["name"],
-        "title": state["title"],
-        "active": state["active"],
-        "external_id": state["external_id"],
-        "manager": state["manager"],
-    }
-    blocked, person = False, None
+def _person_in(live, pid):
+    p = next((x for x in live["people"] if x["id"] == pid), None)
+    if not p:
+        raise ScimError(404, "User not found")
+    return p
+
+
+def _apply_one(store, settings, prepare):
+    """Run one desired record through the engine inside a single write transaction; returns (person, current)."""
+    blocked, person, current, email = False, None, None, ""
     with store.transaction() as c:
         live = _roster_of(c)
+        state, current = prepare(c, live)
+        email = state["email"]
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            raise ScimError(400, "userName must be an email address", "invalidValue")
+        record = {
+            "email": email,
+            "name": state["name"],
+            "title": state["title"],
+            "active": state["active"],
+            "external_id": state["external_id"],
+            "manager": state["manager"],
+        }
         owner = Access.load_owner(c, settings)["email"]
         found = D.plan(live, [record], "scim", owner, False, Access.retired_emails(c))
         blocked = bool(found["leaves"]) and _recent_leaves(c) + len(found["leaves"]) > D.load(c)["mass_leave_limit"]
@@ -328,7 +336,7 @@ def _apply_one(store, settings, state, current):
             "Too many deactivations in the last hour; the owner's mass-leave limit stopped this one",
             429,
         )
-    return person
+    return person, current
 
 
 def _recent_leaves(c):
@@ -346,10 +354,7 @@ def _refresh(app, store):
 
 
 def _person_by(c, pid):
-    p = next((x for x in _roster_of(c)["people"] if x["id"] == pid), None)
-    if not p:
-        raise ScimError(404, "User not found")
-    return p
+    return _person_in(_roster_of(c), pid)
 
 
 @router.get("/scim/v2/ServiceProviderConfig")
@@ -481,12 +486,13 @@ async def create(request: Request, deps: Injected):
     base = _services(request).base
     state = desired(await _body_of(request))
 
-    def work():
-        with store.read() as c:
-            existing = next((p for p in _roster_of(c)["people"] if p["email"] == state["email"]), None)
-        if existing:
+    def prepare(_c, live):
+        if any(p["email"] == state["email"] for p in live["people"]):
             raise ScimError(409, "A user with that userName already exists", "uniqueness")
-        person = _apply_one(store, settings, state, None)
+        return state, None
+
+    def work():
+        person, _ = _apply_one(store, settings, prepare)
         _refresh(request.app, store)
         return person
 
@@ -513,14 +519,16 @@ async def replace(request: Request, pid: str, deps: Injected):
     base = _services(request).base
     body = await _body_of(request)
 
-    def work():
-        with store.read() as c:
-            current = _person_by(c, pid)
+    def prepare(_c, live):
+        current = _person_in(live, pid)
         state = desired(body)
         state["email"] = state["email"] or current["email"]
         if state["email"] != current["email"]:
             raise ScimError(400, "Changing userName is not supported", "mutability")
-        person = _apply_one(store, settings, state, current)
+        return state, current
+
+    def work():
+        person, current = _apply_one(store, settings, prepare)
         _refresh(request.app, store)
         return person or current
 
@@ -538,13 +546,15 @@ async def patch(request: Request, pid: str, deps: Injected):
     if not isinstance(ops, list):
         raise ScimError(400, "Operations is required", "invalidSyntax")
 
-    def work():
-        with store.read() as c:
-            current = _person_by(c, pid)
+    def prepare(_c, live):
+        current = _person_in(live, pid)
         state = desired(body, current, ops)
         if state["email"] != current["email"]:
             raise ScimError(400, "Changing userName is not supported", "mutability")
-        person = _apply_one(store, settings, state, current)
+        return state, current
+
+    def work():
+        person, current = _apply_one(store, settings, prepare)
         _refresh(request.app, store)
         return person or current
 
@@ -556,20 +566,21 @@ async def patch(request: Request, pid: str, deps: Injected):
 def delete(request: Request, pid: str, deps: Injected):
     store = deps.store
     settings = deps.settings
-    with store.read() as c:
-        current = _person_by(c, pid)
-    _apply_one(
-        store,
-        settings,
-        {
-            "email": current["email"],
-            "name": current["name"],
-            "title": current["title"],
-            "active": False,
-            "external_id": current["external_id"],
-            "manager": "",
-        },
-        current,
-    )
+
+    def prepare(_c, live):
+        current = _person_in(live, pid)
+        return (
+            {
+                "email": current["email"],
+                "name": current["name"],
+                "title": current["title"],
+                "active": False,
+                "external_id": current["external_id"],
+                "manager": "",
+            },
+            current,
+        )
+
+    _apply_one(store, settings, prepare)
     _refresh(request.app, store)
     return Response(status_code=204)

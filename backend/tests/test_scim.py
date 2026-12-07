@@ -212,3 +212,106 @@ def test_scim_handlers_run_sqlite_reads_and_writes_off_the_event_loop(scim, monk
     ops = {op for op, _ in recorded}
     assert ops == {"read", "transaction"}
     assert all(tid != loop_thread for _, tid in recorded), f"SQLite ran on event loop thread {loop_thread}: {recorded}"
+
+
+def test_scim_concurrent_title_patch_cannot_reactivate_deactivated_user(scim, monkeypatch):
+    pat = create(scim, "pat@acme.example").json()
+    store = scim.app.state.store
+    orig_transaction = store.transaction
+    title_at_tx = threading.Event()
+    release_title = threading.Event()
+    parked_once = False
+
+    @contextmanager
+    def gated_transaction():
+        nonlocal parked_once
+        if not parked_once:
+            parked_once = True
+            title_at_tx.set()
+            assert release_title.wait(5)
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", gated_transaction)
+
+    async def run():
+        transport = httpx.ASGITransport(app=scim.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            h = scim.scim_headers
+            title_task = asyncio.create_task(
+                client.patch(
+                    f"/scim/v2/Users/{pat['id']}",
+                    headers=h,
+                    content=json.dumps(
+                        {"schemas": [PATCH], "Operations": [{"op": "replace", "path": "title", "value": "Staff"}]}
+                    ),
+                )
+            )
+            assert await asyncio.to_thread(title_at_tx.wait, 5)
+
+            deactivate = await client.patch(
+                f"/scim/v2/Users/{pat['id']}",
+                headers=h,
+                content=json.dumps(
+                    {"schemas": [PATCH], "Operations": [{"op": "replace", "path": "active", "value": False}]}
+                ),
+            )
+            assert deactivate.status_code == 200 and deactivate.json()["active"] is False
+
+            release_title.set()
+            title_resp = await title_task
+            assert title_resp.status_code == 200
+            assert title_resp.json()["active"] is False
+
+    asyncio.run(run())
+    person = roster_of(scim)["pat@acme.example"]
+    assert person["hidden"] is True
+
+
+def test_scim_concurrent_create_enforces_uniqueness_atomically(scim, monkeypatch):
+    store = scim.app.state.store
+    orig_transaction = store.transaction
+    first_at_tx = threading.Event()
+    release_first = threading.Event()
+    parked_once = False
+
+    @contextmanager
+    def gated_transaction():
+        nonlocal parked_once
+        if not parked_once:
+            parked_once = True
+            first_at_tx.set()
+            assert release_first.wait(5)
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", gated_transaction)
+
+    body = json.dumps(
+        {
+            "schemas": [USER],
+            "userName": "dup@acme.example",
+            "name": {"givenName": "Dup", "familyName": "User"},
+            "active": True,
+        }
+    )
+
+    async def run():
+        transport = httpx.ASGITransport(app=scim.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            h = scim.scim_headers
+            first = asyncio.create_task(client.post("/scim/v2/Users", headers=h, content=body))
+            assert await asyncio.to_thread(first_at_tx.wait, 5)
+
+            second = await client.post("/scim/v2/Users", headers=h, content=body)
+            assert second.status_code == 201, second.text
+
+            release_first.set()
+            first_resp = await first
+            assert first_resp.status_code == 409
+            assert first_resp.json()["scimType"] == "uniqueness"
+
+    asyncio.run(run())
+    with store.read() as c:
+        matches = [p for p in c.execute("SELECT email FROM humans WHERE email='dup@acme.example'").fetchall()]
+        assert len(matches) == 1

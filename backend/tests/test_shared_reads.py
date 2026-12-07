@@ -201,16 +201,22 @@ def test_acl_epoch_read_runs_off_the_event_loop_and_invalidates_slots(monkeypatc
             await asyncio.sleep(0)
         assert shared_reads.of(store).joined == 1
 
-        # Bumping acl_epoch immediately starts a fresh slot (does not wait on epoch 1's slot).
+        # Bumping acl_epoch immediately starts a fresh slot even while epoch 1's slot is still gated.
         conn.execute("UPDATE acl_epoch SET value = 2 WHERE id = 1")
         conn.commit()
+
+        async def fresh_compute():
+            return JSONResponse({"epoch": 2})
+
+        fresh = await shared_reads.answer(store, request, RAIL, fresh_compute)
+        assert fresh.body == b'{"epoch":2}'
+        assert not first.done() and not second.done()
+
+        # Advance the fake clock before releasing so `second` does not wait on a real-time 1 s sleep.
+        now[0] += 1.0
         reads.release()
         assert (await first).body == b'{"n":1}'
-        fresh = await shared_reads.answer(store, request, RAIL, reads.own())
-        assert fresh.body == b'{"n":2}'
-
-        now[0] += 1.0
-        assert (await second).body == b'{"n":3}'
+        assert (await second).body == b'{"n":2}'
         assert len(read_threads) == 3
         assert loop_thread not in read_threads
 

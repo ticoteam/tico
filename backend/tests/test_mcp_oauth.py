@@ -357,3 +357,71 @@ def test_oauth_handlers_run_sqlite_transactions_off_the_event_loop(api, monkeypa
     loop_thread = asyncio.run(run())
     assert len(tx_threads) >= 5
     assert loop_thread not in tx_threads, f"SQLite transaction ran on event loop thread {loop_thread}: {tx_threads}"
+
+
+def test_cancelled_oauth_token_exchange_aborts_before_consuming_code(api, monkeypatch):
+    import pytest
+
+    client_id = register(api)
+    code = approve(api, client_id)["code"]
+
+    store = api.app.state.store
+    orig_transaction = store.transaction
+    waiting = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    intercepted = False
+
+    @contextmanager
+    def gated_transaction():
+        nonlocal intercepted
+        if not intercepted:
+            intercepted = True
+            waiting.set()
+            assert release.wait(5)
+            try:
+                with orig_transaction() as c:
+                    yield c
+            finally:
+                finished.set()
+            return
+        with orig_transaction() as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", gated_transaction)
+
+    async def run():
+        transport = httpx.ASGITransport(app=api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(
+                client.post(
+                    "/api/v2/oauth/token",
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "client_id": client_id,
+                        "redirect_uri": REDIRECT,
+                        "code_verifier": VERIFIER,
+                    },
+                )
+            )
+            assert await asyncio.to_thread(waiting.wait, 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 5)
+
+    asyncio.run(run())
+
+    # The cancelled exchange must not have consumed the one-time authorization code or minted a token.
+    issued = token(
+        api,
+        grant_type="authorization_code",
+        code=code,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert issued.status_code == 200, issued.text
+    assert whoami(api, issued.json()["access_token"])[0] == 200
