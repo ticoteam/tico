@@ -267,6 +267,33 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     }
   });
 
+  it('a live update plans nothing again: the arrows count, the columns keep their width and the board its place', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(220);
+    const written = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
+    try {
+      serve(() => ({ status: 200, body: {} }));
+      seed([task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Review the export', 's2')]);
+      show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng?view=board');
+      const later = (await screen.findByRole('button', { name: 'Later stages' })).closest('.board-more') as HTMLElement;
+      const board = document.querySelector('.board') as HTMLElement;
+      const plans = () => written.mock.calls.filter(([name]) => name === '--col-w').length;
+      const before = plans();
+      expect(before).toBeGreaterThan(0);
+      const place = vi.spyOn(board, 'scrollLeft', 'set');
+      // a scroll in flight, then Needs you changes under it: the same columns and folds, so only the count is new
+      fireEvent.scroll(board);
+      act(() => {
+        queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a2'] });
+      });
+      await waitFor(() => expect(later.querySelector('.col-flow > b')?.textContent).toBe('1'));
+      expect(plans()).toBe(before);
+      expect(place).not.toHaveBeenCalled();
+    } finally {
+      written.mockRestore();
+      width.mockRestore();
+    }
+  });
+
   it('with the whole list unread, the Dot is the count\'s tasks (never a read of the list), and an answer takes its task out at once', async () => {
     seed([]);
     queryClient.removeQueries({ queryKey: ['flow'], exact: true });
