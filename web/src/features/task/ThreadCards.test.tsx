@@ -205,6 +205,15 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     expect(card.parentElement?.dataset.from).toBe('bot:lo');
   });
 
+  it('is headed by the thing it is about, in Needs you’s words, not by "Approve" or a generic task title', async () => {
+    needs = [{ ...otherAsk('p1', 'page', null, 'bot:lo', ['page:file-a@2']), about: 'Add the finance rule "Freight bills go to 5400"' }];
+    show({ agent: 'bot:lo' });
+    // "Approve" is read out, not shown
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.querySelector('.an-name')?.textContent).toBe('Approve: Add the finance rule "Freight bills go to 5400"');
+    expect(card.querySelector('.an-name .sr-only')?.textContent).toBe('Approve: ');
+  });
+
   it('a file OK beside an email OK on one task is its own card: its own chips, opening the file it is about', async () => {
     needs = [ask('p2', 'bot:lo', 's1'), { ...otherAsk('p2', 'ok', 'bot:lo', 'bot:lo', ['file:file-a@2']), id: 'p2:r2' }];
     show({ agent: 'bot:lo' });
