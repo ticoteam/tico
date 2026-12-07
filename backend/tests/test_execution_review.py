@@ -1728,3 +1728,43 @@ def test_a_reply_that_reads_as_a_clean_stop_without_its_diagnostic_stays_held(ap
     add_recovery_reviewer(api)
     machine, message, attempt = restarted_mid_turn(api, [('Bash', None)], reply='Runner stopped during execution')
     assert sweep(api) == [] and job_state(api, attempt['job_id']) == 'uncertain'
+
+
+def stopped_notices(api, message, attempt):
+    with api.app.state.store.read() as c:
+        events = c.execute(
+            "SELECT count(*) FROM events WHERE action='attempt.stopped' AND target=?", (attempt['id'],)
+        ).fetchone()[0]
+    return events, told_stopped(api, message)
+
+
+@pytest.mark.parametrize('shape', ['transferred', 'resumed', 'rival'])
+def test_a_late_answer_filed_for_a_stop_leaves_a_job_this_run_no_longer_speaks_for(api, shape):
+    """The Stop ends the job only while this run still speaks for it: still uncertain on this attempt, on the computer
+    the bot is assigned to, with no other run live in its lane. A job moved to another computer, queued by a decision,
+    or behind a live run is left as it was."""
+    machine, message, attempt = finished_then_lapsed(api)
+    post(api, 'bots/ops/stop', {'run_id': attempt['id']})
+    if shape == 'transferred':
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE assignments SET generation=generation+1 WHERE bot='ops'")
+    elif shape == 'resumed':
+        aged(api, attempt['id'])
+        post(
+            api,
+            f"jobs/{attempt['job_id']}/reconcile",
+            {
+                'run_id': attempt['id'],
+                'decision': 'resume',
+                'note': 'The run only read; run it again.',
+                'acknowledge_uncertain_effects': True,
+            },
+        )
+    else:
+        rival(api, machine, attempt)
+    before = job_state(api, attempt['job_id'])
+    assert before == ('queued' if shape == 'resumed' else 'uncertain')
+    filed = hand_in(api, machine, attempt)
+    assert filed['filed'] is True and bot_replies(api, message) == []
+    assert settled(api, attempt) == ('expired', before)
+    assert stopped_notices(api, message, attempt) == (0, [])

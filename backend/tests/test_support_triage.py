@@ -382,3 +382,11 @@ def queued_with(api, text):
             "AND j.state='queued' AND instr(m.body, ?) > 0",
             (text,),
         ).fetchone()[0]
+
+
+def test_only_new_hq_tickets_from_the_hq_watcher_wait(api, quiet):
+    r = hosted(api)
+    engine = model(api, spam=0.99)
+    report(api, r, task("gh:ticoteam/tico#5", title="Support (GitHub): x"), name="gh-support")
+    report(api, r, task("hm:disk", title="Support: other key"))
+    assert len(tasks(api)) == 2 and engine.calls == [] and not quiet

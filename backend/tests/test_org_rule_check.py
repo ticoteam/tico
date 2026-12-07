@@ -1588,3 +1588,38 @@ def test_the_assistant_refuses_an_everyone_rule_for_a_plain_member_and_suggests_
         turn, {"kind": "internal", "text": "Support keeps a refund log.", "who": {"groups": ["support"]}}
     )
     assert suggested["status"] == "suggested"
+
+
+def test_a_rule_added_since_an_approval_is_checked_on_the_mails_addresses_and_holds_once(ruled):
+    api, judge = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
+    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "held"
+    first = sql(api, "SELECT id FROM org_rule_holds WHERE operation='mail'")[0]["id"]
+    send_anyway(api, first)
+    rule(
+        api,
+        {
+            "kind": "internal",
+            "text": "Never write to the outside vendor.",
+            "who": {"bots": ["ops"]},
+            "if_broken": "escalate",
+            "reviewer": "ben",
+        },
+    )
+    judge.needles["outside vendor"] = "vendor@outside.example"
+    outcomes = [post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] for _ in range(3)]
+    assert outcomes == ["held"] * 3
+    assert "vendor@outside.example" in judge.calls[-1]["state"]["context"]["to"]
+    rows = sql(
+        api,
+        "SELECT id, state, json_extract(verdict,'$.used') AS used FROM org_rule_holds "
+        "WHERE operation='mail' ORDER BY created_at",
+    )
+    assert [(r["state"], r["used"]) for r in rows] == [("sent", "superseded"), ("held", None)]
+    assert len({r["task_id"] for r in sql(api, "SELECT task_id FROM org_rule_holds WHERE task_id IS NOT NULL")}) == 2
+    send_anyway(api, rows[1]["id"])
+    calls = len(judge.calls)
+    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "pass"
+    assert len(judge.calls) == calls
+    assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "held"

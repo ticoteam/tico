@@ -1106,3 +1106,21 @@ def test_the_constitution_is_peoples_and_its_path_is_kept_for_it(api):
     gone = api.patch(f"/api/v2/docs/{mine['id']}", headers=headers("ana-test"), json={"version": 1, "archived": True})
     assert gone.status_code == 200, gone.text
     assert get(api, f"docs/{doc_id}")["doc"]["body"] == kept
+
+
+def test_counsel_cites_only_the_version_it_was_asked_to_read(api):
+    org(api)
+    counsel_on(api)
+    file_id, first = store_file(api, CONTRACT)
+    read_document(api, file_id)
+    newer = new_version(api, file_id, CONTRACT + "\nAmendment: nothing new for us.")
+    assert newer == first + 1
+    token = counsel_run(api)[1]["token"]
+    # The unreviewed version is not citable, even though it holds the quote: the run never read it.
+    assert suggest(api, file_id, CONSENT, version=newer, token=token).status_code == 404
+    # The asked version is, and a cite that names no version is refused before any quote is checked.
+    ok = suggest(api, file_id, CONSENT, version=first, token=token)
+    assert ok.status_code == 200 and ok.json()["cite"]["version"] == first
+    assert suggest(api, file_id, CONSENT, token=token).status_code == 404
+    # Counsel outside that run cites nothing.
+    assert suggest(api, file_id, CONSENT, version=first).status_code == 403

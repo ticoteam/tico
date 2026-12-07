@@ -7,6 +7,7 @@ import logging
 import httpx
 import pytest
 
+from backend import setup_check
 from backend.modules.support import support
 from backend.auth import Identity
 from backend.tests.helpers import engine as X
@@ -830,3 +831,15 @@ def test_a_reported_error_goes_in_the_attachment_redacted_and_reaches_hq_as_prev
     assert json.loads(hq.seen[-1].content)["diagnostics"]["report"] == attached
     unsigned = api.post("/api/v2/support/setup-check", headers={"Authorization": "Bearer nope"})
     assert unsigned.status_code in (401, 403)
+
+
+def test_one_person_runs_setup_check_at_most_twice_a_minute(environment, monkeypatch):  # noqa: F811
+    api = environment()
+    clock = [1000.0]
+    monkeypatch.setattr(setup_check, "_last", {})
+    monkeypatch.setattr(setup_check, "_monotonic", lambda: clock[0])
+    assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200
+    busy = api.post("/api/v2/support/setup-check", headers=signed_in())
+    assert busy.status_code == 429 and "half a minute" in busy.text
+    clock[0] += setup_check.EVERY
+    assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200

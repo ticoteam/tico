@@ -408,3 +408,19 @@ def test_person_money_cap_waits_for_known_company_spend_above_its_monthly_cap(in
             c.execute("SELECT 1 FROM messages WHERE body=?", (item()["title"] + "\n\n" + item()["body"],)).fetchone()
             is None
         )
+
+
+def test_bound_retry_rechecks_conditions_and_excludes_terminal_receipts(install, http):
+    with install.read() as c:
+        tasks = suggestions.snapshot(c, install.settings)["tasks_open"]
+    http[1]["items"] = [item(condition={"all": [{"field": "tasks_open", "op": "eq", "value": tasks}]}), item(2)]
+    run_step(install)
+    with install.transaction() as c:
+        batch = queue(c)
+        updates.send_request(c, batch)
+        suggestions.feedback(c, "ops", batch["id"], [item(2)["id"]])
+        H.task_create(c, "human:ana", "More work", "Counts changed", "bot:ops", lint=False)
+        assert suggestions.pending(c, "ops", batch["id"]) == []
+        assert item()["id"] not in updates.send_request(c, batch)["body"]
+    assert receipt(install)["outcome"] == "condition_false"
+    assert receipt(install, item(2)["id"])["outcome"] == "acted"

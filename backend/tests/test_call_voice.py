@@ -1327,3 +1327,26 @@ def test_a_turn_still_in_its_pause_takes_no_write(meet, monkeypatch):
     now[0] += call_voice.TURN_END_MS / 1000
     voice.ask_ready(call["id"])
     assert post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest"
+
+
+def test_a_failure_after_the_turn_is_written_puts_it_back_at_the_head(meet, monkeypatch):
+    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
+    _say(meet, call["id"], now, 0, "Which is the quickest way to export?", quiet_ms=1000)
+
+    def refused(*args, **kwargs):
+        raise RuntimeError("the write failed after the turn was written")
+
+    with monkeypatch.context() as m:
+        m.setattr(events, "queue_voice_inputs", refused)  # after the turn's row is written, in the same transaction
+        now[0] += 0.3
+        with pytest.raises(RuntimeError):
+            voice.tick()
+    state = voice._found(call["id"])
+    assert state.open is None and [t["question"]["text"] for t in state.gathering] == [
+        "Which is the quickest way to export?"
+    ]
+    assert _turns(meet, call["meeting_id"]) == []  # rolled back with it
+    voice.tick()
+    assert (
+        post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest way to export?"
+    )

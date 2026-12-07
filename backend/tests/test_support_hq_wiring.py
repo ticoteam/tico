@@ -318,3 +318,79 @@ def test_sender_approval_floor_still_checks_org_rules(api, monkeypatch):
             (now, now, json.dumps(["channel:sms"])),
         )
         assert OA.decide(c, **args)["choice"] == "never"
+
+
+@pytest.mark.parametrize("kind,restricted", [("organization", True), ("organization", False), ("person", False)])
+def test_verified_help_does_not_use_a_restricted_or_legacy_ref(api, flow, monkeypatch, kind, restricted):
+    _, _, _, _, intake, _ = flow
+    monkeypatch.setenv("TICO_GATEWAY_KEY", GATEWAY)
+    monkeypatch.setenv("TICO_GATEWAY_URL", URL)
+    with api.app.state.store.transaction() as c:
+        entity = entities.upsert(c, H.TICO_ACTOR, kind, match={}, name="Private contact")["id"]
+        if restricted:
+            entities.external_ref(c, H.TICO_ACTOR, entity, "tico-hq", "company", COMPANY)
+            entities.add_source(c, H.TICO_ACTOR, entity, "finance_book", "private-book", visibility="restricted")
+        else:
+            c.execute(
+                "INSERT INTO entity_external_refs(id,entity_id,system,external_type,external_id,status,synced_at) "
+                "VALUES(?,?,'tico-hq','company',?,'active',?)",
+                (H.new_id(), entity, COMPANY, H.now()),
+            )
+    task = intake(decide=False)
+    assert not get(api, f"tasks/{task}")["task"]["entity_id"]
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM entities WHERE name='Acme'").fetchone()
+
+
+def test_needs_you_rechecks_help_company_visibility_on_held_pages(api, flow, monkeypatch):
+    hq, _, _, _, intake, _ = flow
+    monkeypatch.setenv("TICO_GATEWAY_KEY", GATEWAY)
+    monkeypatch.setenv("TICO_GATEWAY_URL", URL)
+    # The Needs-you cache's clock stands still, so every cursor below reaches the held build however slow the runner
+    # is. Read on the real clock, an expired build would rebuild and restart too, and pass without the held page.
+    now = [needs_cache.clock()]
+    monkeypatch.setattr(needs_cache, "clock", lambda: now[0])
+    held_lists = needs_cache.of(api.app)
+    served, dropped = [], []
+    get_held, drop_held = held_lists.get, held_lists.drop
+
+    def get_seen(viewer, version):
+        built = get_held(viewer, version)
+        served.append(built is not None)
+        return built
+
+    def drop_seen(viewer, built):
+        dropped.append(built.version)
+        drop_held(viewer, built)
+
+    monkeypatch.setattr(held_lists, "get", get_seen)
+    monkeypatch.setattr(held_lists, "drop", drop_seen)
+    first = intake(decide=False)
+    hq.next_ticket = "TK-BCDEFGHJ"
+    second = intake(decide=False)
+    entity = get(api, f"tasks/{first}")["task"]["entity_id"]
+    assert entity
+    for task in (first, second):
+        post(api, f"tasks/{task}/asks", {"to": "cara", "line": "Check the answer", "kind": "ok"})
+    page = get(api, "needs-you?limit=1", token="cara-test")
+    assert page["next"] and page["items"][0]["task"]["entity_id"] == entity
+    later = get(api, f"needs-you?limit=1&cursor={page['next']}", token="cara-test")
+    assert later["items"][0]["task"]["entity_id"] == entity
+    assert {page["items"][0]["task"]["id"], later["items"][0]["task"]["id"]} == {first, second}
+    with api.app.state.store.transaction() as c:
+        entities.add_source(c, H.TICO_ACTOR, entity, "finance_book", "private-book", visibility="restricted")
+    held = get(api, f"needs-you?limit=1&cursor={page['next']}", token="cara-test")
+    # Both cursors were cut from the held build; the second was refused by the recheck once the company was restricted.
+    assert served == [True, True] and dropped == [page["version"]]
+    assert held["restart"] and "entity_id" not in held["items"][0]["task"]
+    fresh = get(api, "needs-you", token="cara-test")
+    assert {item["task"]["id"] for item in fresh["items"]} == {first, second}
+    assert all("entity_id" not in item["task"] for item in fresh["items"])
+    # The rebuilt list is held at the cursor's version until TTL passes on the same clock, and no longer after it:
+    # the frozen clock is what kept the build above.
+    assert fresh["version"] == held["version"] == held["next"].partition(".")[0]
+    get(api, f"needs-you?limit=1&cursor={held['next']}", token="cara-test")
+    assert served == [True, True, True] and dropped == [page["version"]]
+    now[0] += needs_cache.TTL + 1
+    get(api, f"needs-you?limit=1&cursor={held['next']}", token="cara-test")
+    assert served == [True, True, True, False] and dropped == [page["version"]]
