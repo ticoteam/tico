@@ -88,7 +88,7 @@ def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api)
     )
     assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
     assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
-    question = f'tico task comment {task["id"]} "@<person> <question>" (on your own task, use your final reply)'
+    question = f'tico task comment {task["id"]} "@<person> <question>"'
     assert question in refused["next"]
 
 

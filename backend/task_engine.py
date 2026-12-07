@@ -133,7 +133,7 @@ def _then(row: Row, *which: str) -> list[str]:
     said = {
         "push": f'tico task move {ident} next -m "why" --version {version}',
         "back": f'tico task move {ident} <earlier stage> -m "why" --version {version}',
-        "ask": f'tico task comment {ident} "@<person> <question>" (on your own task, use your final reply)',
+        "ask": f'tico task comment {ident} "@<person> <question>"',
         "file": f'tico task file --parent {ident} "title"',
         "snooze": f'tico task snooze {ident} -m "why" --version {version}',
         "close": f'tico task close {ident} -m "why" --version {version}',
