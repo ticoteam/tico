@@ -530,6 +530,18 @@ def inbox_mark(api, args):
     return api.call("PUT", "inbox/marks", body, key=_key(args))
 
 
+@tool(
+    "tico_inbox_rules_set",
+    "Replace the person's Inbox Rules (ranking and hiding in their Tico Inbox; never mail): plain text, optionally "
+    "under `Prioritize:`, `Deprioritize:` and `Hide:` headings. tico_inbox_show returns the current `rules`.",
+    {"rules": _s("The whole new text")},
+    required=("rules",),
+    writes=True,
+)
+def inbox_rules_set(api, args):
+    return api.call("PUT", "inbox/rules", {"rules": args["rules"]}, key=_key(args))
+
+
 # `tico inbox ...` (clients/cli_spec.py): the person's own Inbox and their marks on it. `tico inbox` alone is still the
 # old spelling of `tico message list` (clients/hubcli.py RENAMED); these subcommands are new.
 INBOX = (
@@ -548,6 +560,12 @@ INBOX = (
         ),
         exclusive=(("state", "clear_state"), ("pinned",)),
         example="tico inbox mark thread:th_1 --state done --expected-version 7",
+    ),
+    Group("inbox rules", "the person's own Inbox Rules: what their Inbox ranks higher, lower or hides"),
+    Command(
+        "inbox rules set",
+        "replace your Inbox Rules with new text",
+        example='tico inbox rules set "Hide:\nNewsletters, receipts and cold sales pitches"',
     ),
 )
 

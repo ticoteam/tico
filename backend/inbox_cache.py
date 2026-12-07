@@ -19,7 +19,8 @@ What each item's input holds: a task's or a thread's lane, kind, sender, title, 
 line, never a body; a mail's stored metadata (sender name and address, subject, Gmail's system labels, list id, whether
 the sender is a teammate), never a snippet or any of the body, and never a Gmail read of its own. Mail is outside text:
 each mail is asked in a call of its own, so one hostile message never sways another's answer. Tasks and threads share
-a call, up to decide_groups.MOST.
+a call, up to decide_groups.MOST. The calls are queued in Stage-3 order of their first item, so the top of the list is
+answered first whatever its lane, and a run of mail never spends the hour's room before the tasks above it.
 
 Every provider attempt (a Gateway try, then TypeSafe after it) is reserved on `decide.rank` under `inbox:<person>`
 (backend/limits.py), so one person's Inbox never uses another's room, and every call goes through the team's monthly
@@ -44,7 +45,7 @@ from .store import H
 LOG = logging.getLogger("tico.inbox_cache")
 
 QUESTION_SET = "inbox-rank"
-LABEL = "inbox-rank@1"
+LABEL = "inbox-rank@2"
 SIZE = 20_000
 TTL_SECONDS = 7 * 86400
 NEGATIVE_SECONDS = 600
@@ -350,9 +351,10 @@ def rank(
     keys = {w.item_ref: key_of(person, rules, w.item_ref, w.state) for w in wanted[:TOP]}
     found: dict[str, Verdict] = {}
     flights: dict[str, threading.Event] = {}
-    mail: list[tuple[Key, dict[str, Any]]] = []
-    internal: list[tuple[Key, dict[str, Any]]] = []
-    for w in wanted[:TOP]:
+    # Each call to queue: (its first item's place in the list, its entries, how many items a call holds).
+    jobs: list[tuple[int, list[tuple[Key, dict[str, Any]]], int]] = []
+    internal: list[tuple[int, tuple[Key, dict[str, Any]]]] = []
+    for place, w in enumerate(wanted[:TOP]):
         key = keys[w.item_ref]
         verdict, flight, mine = CACHE.lookup(key, ask)
         if verdict is not None:
@@ -361,11 +363,16 @@ def rank(
             continue
         flights[w.item_ref] = flight
         if mine:
-            (mail if w.mail else internal).append((key, {"rules": rules, "item": w.state}))
-    for entry in mail:
-        _submit(_job(store, engine, person, [entry], 1, check))
+            entry = (key, {"rules": rules, "item": w.state})
+            if w.mail:
+                jobs.append((place, [entry], 1))
+            else:
+                internal.append((place, entry))
     for start in range(0, len(internal), DG.MOST):
-        _submit(_job(store, engine, person, internal[start : start + DG.MOST], DG.MOST, check))
+        pack = internal[start : start + DG.MOST]
+        jobs.append((pack[0][0], [entry for _place, entry in pack], DG.MOST))
+    for _place, entries, size in sorted(jobs, key=lambda job: job[0]):
+        _submit(_job(store, engine, person, entries, size, check))
     deadline = time.monotonic() + max(0.0, WAIT_SECONDS if wait is None else wait)
     for flight in flights.values():
         if not flight.wait(max(0.0, deadline - time.monotonic())):

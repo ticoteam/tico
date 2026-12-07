@@ -514,6 +514,8 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "inbound wait",
     "inbox",
     "inbox mark",
+    "inbox rules",
+    "inbox rules set",
     "inbox show",
     "integration",
     "integrations",

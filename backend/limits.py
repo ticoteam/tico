@@ -52,7 +52,9 @@ CEILINGS: dict[str, dict[str, int]] = {
     "decide.rules": {"day": 5_000},
     "decide.draft": {"day": 200},
     "decide.screen": {"day": 5_000},
-    "decide.rank": {"hr": 40, "day": 4_000},
+    # An Inbox read asks about up to inbox_cache.TOP items, each provider attempt one hit: room for several cold passes
+    # (a rules edit asks about every item again) an hour, per person.
+    "decide.rank": {"hr": 500, "day": 5_000},
     # A bot's Block or Escalate rule check, one hit per Decide call it makes (org_rule_check.reserve_gate): the
     # company's room and each author's own, so drafts, Warn-only checks, Monitors and other Decide callers never spend
     # it, and one flooding bot never spends every other's.

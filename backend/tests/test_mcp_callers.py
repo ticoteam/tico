@@ -12,6 +12,7 @@ HUMANS_ONLY = {
     "tico_bot_recent",
     "tico_inbox_show",
     "tico_inbox_mark",
+    "tico_inbox_rules_set",
     "tico_proposal_decide",
     "tico_assistant_read",
     "tico_assistant_send",

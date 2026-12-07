@@ -582,7 +582,7 @@ def test_decide_actions_are_centralized_and_isolated_from_reserved_gates(c, monk
     for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):
         assert action in limits.CEILINGS and action in limits.SEMANTICS
     assert limits.SEMANTICS["decide.rank"] == limits.DEFER
-    assert limits.CEILINGS["decide.rank"] == {"hr": 40, "day": 4_000}
+    assert limits.CEILINGS["decide.rank"] == {"hr": 500, "day": 5_000}
 
     # Exhausting non-gate Decide ceilings never affects decide.gate or decide.gate_author.
     for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):

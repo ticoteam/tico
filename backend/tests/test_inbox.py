@@ -208,6 +208,31 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
     assert not [d for d in logged if "newsletters" in d]
 
 
+def test_the_persons_own_assistant_sets_their_rules_only_as_the_switch_allows_and_no_bot_is_offered_it(api):
+    rules = "Prioritize:\nCustomers.\n\nHide:\nNewsletters."
+    put(api, "inbox/rules", {"rules": "Hide:\nNewsletters."}, token="ana-test")
+    put(api, "access/rules", {"delegated_bots_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Put customers first in my Inbox.")
+    listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
+    assert "tico_inbox_rules_set" in listed
+    err, refused = call(api, "tico_inbox_rules_set", {"rules": rules}, token=attempt["token"])
+    assert (err, refused["error"]) == (True, "confirm_required")
+    assert inbox(api)["rules"] == ""
+
+    put(api, "access/rules", {"delegated_bots_direct": True})
+    err, saved = call(api, "tico_inbox_rules_set", {"rules": rules}, token=attempt["token"])
+    assert not err and saved["rules"] == rules and inbox(api)["rules"] == rules, saved
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT actor FROM events WHERE action='inbox.rules' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    assert row[0] == "assistant:" + BEN
+    assert inbox(api, "ana-test")["rules"] == "Hide:\nNewsletters.", "never another person's rules"
+    err, refused = call(api, "tico_inbox_rules_set", {}, token="ben-test")
+    assert err and refused["error"] == "usage", "the whole text is required"
+    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_set"])
+
+
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):
     """The walk stops at the CATCH_UP_SHOWN roots that still need the person, never at the ones they marked Done: here
     the cap is two, both Done, and the third thread is still listed. Each thread item has its newest message's line."""

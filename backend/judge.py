@@ -582,6 +582,7 @@ def server_engine(store, c, primary=None, first_only=False, *, gate: bool = Fals
 # than the caller's own request.
 FAILED = {
     "auth": "The decision model refused the server's key",
+    "budget": "This caller's Decide calls for the hour or day are used up",
     "http": "The decision model answered with an error",
     "invalid": "The decision model refused the request; check the state and questions against the contract",
     "not_found": "The decision model was not found",

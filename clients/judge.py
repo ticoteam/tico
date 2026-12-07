@@ -153,7 +153,9 @@ class JudgeError(Exception):
 
 # The codes a JudgeError carries. An audit row, a log line or an answer to anyone but the caller keeps only these,
 # never `detail`: an upstream error can echo the request (a ticket, a Slack message, a saved post) back.
-ERROR_CODES = frozenset({"auth", "http", "invalid", "not_found", "shape", "spend_cap", "unavailable", "unconfigured"})
+ERROR_CODES = frozenset(
+    {"auth", "budget", "http", "invalid", "not_found", "shape", "spend_cap", "unavailable", "unconfigured"}
+)
 
 
 def error_code(exc):

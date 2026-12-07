@@ -268,6 +268,7 @@ AUDIENCE = {
     # holds it back as it does any other.
     "tico_inbox_show": HUMANS_AND_ASSISTANT,
     "tico_inbox_mark": HUMANS_AND_ASSISTANT,
+    "tico_inbox_rules_set": HUMANS_AND_ASSISTANT,
     "tico_screen_show": HUMANS_AND_ASSISTANT,  # views.human_only: the person's own open app
     # A person's own layers (backend/learned.py): the person, or their own chat's turn; never a bot of its own.
     "tico_assistant_learn": HUMANS_AND_ASSISTANT,
@@ -427,6 +428,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_needs_you_show",
         "tico_inbox_show",
         "tico_inbox_mark",
+        "tico_inbox_rules_set",
         "tico_origin_show",
         # Its own proposals, what it learned, and the morning message.
         "tico_assistant_propose",
