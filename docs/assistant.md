@@ -205,7 +205,7 @@ cannot be cited, and it does not lend the run any authority. Your own sentence i
 
 **The owner's switch.** **Direct delegated writes** (Settings > Permissions, or `PUT /api/v2/access/rules
 {"delegated_bots_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
-someone else), comments and changes on tasks that are yours alone, and marking updates, messages, threads and changelog
+someone else), comments and changes on tasks that are yours alone, and marking messages, threads and changelog
 entries read for you. Everything else is a card, including what you ask for in your DM. An assistant run's credential
 works only while its lease is live.
 

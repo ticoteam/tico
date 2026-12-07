@@ -4,9 +4,8 @@ import json
 
 import pytest
 
-from backend import updates
 from backend.store import H
-from backend.tests.helpers.api import as_member, get, post, put, restrict
+from backend.tests.helpers.api import as_member, get, post, put
 from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_api import new_thread, say
@@ -34,22 +33,6 @@ def mark_as_assistant(api, request):
         return asked(api, path, body, token, "turn", expected=expected)
 
     return mark
-
-
-def test_update_marks_use_the_persons_visibility_and_read_state(api, mark_as_assistant):
-    with api.app.state.store.transaction() as c:
-        restrict(c, "finance", people=["ana"])
-        shared = updates.post(c, "human:ana", "- Team update")["id"]
-        private = updates.post(c, "finance", "- Restricted update")["id"]
-
-    batch = {"ids": [shared, private]}
-    mark_as_assistant("updates/read", batch, "tico_update_mark_read", batch, expected=404)
-    assert not get(api, f"updates/{shared}", "ben-test")["update"]["read"]
-    body = {"ids": [shared]}
-    assert mark_as_assistant("updates/read", body, "tico_update_mark_read", body) == {"marked": 1, "read": True}
-    assert get(api, f"updates/{shared}", "ben-test")["update"]["read"]
-    assert not get(api, f"updates/{shared}", "cara-test")["update"]["read"]
-    assert not get(api, f"updates/{private}", "ana-test")["update"]["read"]
 
 
 def test_changelog_marks_only_the_persons_selected_entries(api, mark_as_assistant, monkeypatch, tmp_path):
@@ -118,7 +101,6 @@ def test_read_tools_are_discoverable_from_the_persons_turn(api, direct):
         "tico_changelog_mark_read",
         "tico_message_mark_read",
         "tico_thread_read",
-        "tico_update_mark_read",
     } <= {tool["name"] for tool in listing}
     assert len(json.dumps(listing).encode("utf-8")) <= 100_000
 

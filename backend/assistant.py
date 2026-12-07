@@ -113,10 +113,9 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     if path == "/api/v2/pages":
         # The page writer authenticates the request and records the person as author.
         return True
-    if path in ("/api/v2/updates/read", "/api/v2/changelog/read"):
-        return True
     # Saving what the person taught it (backend/learned.py checks the layer: theirs, or the company's for the owner).
     if path in (
+        "/api/v2/changelog/read",
         "/api/notes",
         "/api/v2/assistant/actions",
         "/api/v2/assistant/learned",
