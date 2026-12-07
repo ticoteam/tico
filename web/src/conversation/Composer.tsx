@@ -5,6 +5,7 @@ import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
 import { Icon } from '@/kit/Icon';
 import { MenuItemBody } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
 import { readPref, writePref } from '@/prefs';
@@ -155,6 +156,7 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
 export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
+  const cards = useCards();
   const [text, setText] = useState(() => readDraft(me, id));
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
@@ -323,6 +325,8 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   };
 
   const label = own ?? `Message ${to}`;
+  // a phone's box says just "Message", so a long name never clips behind the paperclip; it is still read out in full
+  const hint = own ?? (cards ? 'Message' : label);
   return (
     // The tray and the box take a drop together; a reply box inside a chat takes its own. `display: contents`: the two
     // lay out as they did without it.
@@ -374,7 +378,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           className="composer-text"
           rows={1}
           aria-label={label}
-          placeholder={label}
+          placeholder={hint}
           value={text}
           readOnly={sending}
           onChange={(e) => type(e.target.value, e.target.selectionStart)}

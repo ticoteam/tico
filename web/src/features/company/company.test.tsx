@@ -119,6 +119,29 @@ describe('Company @s248 @s250', () => {
     expect(within(review).getByRole('img', { name: 'Waits on you' })).toBeTruthy();
     // a long pipeline name is clamped in its column; the full name stays in its title
     expect(screen.getByTitle('Features').textContent).toBe('Features');
+    // each pile shows its count; the amber count is only what waits on you
+    expect(review.querySelector('.pile-n')?.textContent).toBe('1');
+    expect(review.querySelector('.st-wait')?.textContent).toBe('1');
+    expect(screen.getByTitle('Spec: 2').querySelector('.pile-n')?.textContent).toBe('2');
+    expect(screen.getByTitle('Spec: 2').querySelector('.st-wait')).toBeNull();
+    // the rate shows only when something moves
+    expect(screen.getByTitle('In a day').textContent).toBe('3/day');
+  });
+
+  it('draws each pipeline on one line on a phone, a bubble a stage, its name opening it in Tasks', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      serve(nothing);
+      queryClient.setQueryData(floorQuery.queryKey, floor);
+      show(<CompanyPage search={{}} />, '/company');
+      const review = await screen.findByRole('link', { name: 'Review: 1, waits on you' });
+      expect(href(review)).toBe('/company?panel=stage:p1:s2');
+      expect(review.textContent).toBe('1');
+      expect(screen.queryByText('Review')).toBeNull();
+      expect(href(screen.getByTitle('Features'))).toBe('/tasks/p1');
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 
   it('loads the rest of a stage using the server cursor', async () => {
@@ -168,6 +191,14 @@ describe('Company @s248 @s250', () => {
     await waitFor(() => expect(figs.textContent).toContain('$1,284'));
     expect(figs.textContent).toContain('$48,210');
     expect(figs.textContent).not.toMatch(/Goals behind|Needs you/);
+  });
+
+  it('draws a zero figure quiet', async () => {
+    serve((url) => (url.includes('/api/v2/usage') ? { status: 200, body: { rows: [], totals: { est_cost_usd: 0 } } } : nothing()));
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    show(<CompanyPage search={{}} />, '/company');
+    const figs = await screen.findByRole('group', { name: 'Company figures' });
+    expect(within(figs).getByRole('link', { name: '$0' }).classList.contains('is-zero')).toBe(true);
   });
 
   it('says no access, without Try again, when the Floor is closed to the reader', async () => {

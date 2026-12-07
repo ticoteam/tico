@@ -113,10 +113,10 @@ function collapsedCopy(entry: ApprovalEntry): { title: string; sub: string } {
       (item.about && item.about.trim() !== title ? item.about.trim() : '');
     return { title, sub: subject };
   }
-  const base = item.about?.trim() || task.title || item.title;
-  const title = /^approve:/i.test(base) ? base : `Approve: ${base}`;
+  // the thing itself, as the card in the chat names it; its ask line only when it says more than the title
+  const title = (item.about?.trim() || task.title || item.title).replace(/^approve:\s*/i, '');
   const line = item.ask?.line?.trim() || '';
-  const sub = line && line !== base ? line : '';
+  const sub = line && !line.includes(title) ? line : '';
   return { title, sub };
 }
 
@@ -286,12 +286,11 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
     <section className="answer askcard chat-ok" aria-label="Waiting approval" data-target={`chat-approval:${active.key}`}>
       <div className="chat-ok-row">
         <FlowMark />
+        {/* one line: the thing, what else its ask says, when it was asked */}
         <div className="chat-ok-info">
           <b className="chat-ok-title">{copy.title}</b>
-          <span className="chat-ok-meta">
-            {copy.sub && <span className="chat-ok-sub">{copy.sub}</span>}
-            {active.item.since && <Ago at={active.item.since} className="chat-ok-age" />}
-          </span>
+          {copy.sub && <span className="chat-ok-sub">{copy.sub}</span>}
+          {active.item.since && <Ago at={active.item.since} className="chat-ok-age" />}
         </div>
         <div className="chat-ok-acts">
           {more > 0 && (

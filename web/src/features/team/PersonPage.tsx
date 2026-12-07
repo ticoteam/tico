@@ -107,7 +107,8 @@ function PersonWidgets({ actor, id, head }: { actor: Actor; id: string; head: He
             { label: 'Open', value: tasks.length },
             { label: 'Done this month', value: doneN },
             { label: 'Waits on you', value: waits.length },
-            { label: 'Manages', value: manages.length },
+            // nobody under them: no figure, rather than a 0
+            ...(manages.length ? [{ label: 'Manages', value: manages.length }] : []),
           ]}
         />
       }
