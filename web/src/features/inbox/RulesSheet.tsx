@@ -26,9 +26,13 @@ const BOXES = [
 
 const HEADING = /^(prioritize|deprioritize|hide)\s*:\s*(.*)$/i;
 
+/** A box's line that reads as a heading once its leading spaces go is written one space further in, so the next read
+    keeps it in its box with the spaces it had. */
+const asText = (line: string) => (HEADING.test(line.trimStart()) ? ` ${line}` : line);
+
 /** The rules' sections: a line starting `Prioritize:`, `Deprioritize:` or `Hide:` (any case, words allowed after the
     colon) begins that section; text before the first heading is `other`, so rules written with no heading are all
-    `other`, word for word. */
+    `other`, word for word. A heading-like line set in by a space is text of the section it is in, read one space less. */
 export function parseRules(text: string): RuleSections {
   const found: Record<keyof RuleSections, string[]> = { prioritize: [], deprioritize: [], hide: [], other: [] };
   let current: keyof RuleSections = 'other';
@@ -39,7 +43,7 @@ export function parseRules(text: string): RuleSections {
       current = heading[1].toLowerCase() as keyof RuleSections;
       line = heading[2] ?? '';
       if (!line.trim()) continue;
-    }
+    } else if (line.startsWith(' ') && HEADING.test(line.trimStart())) line = line.slice(1);
     found[current].push(line);
   }
   const join = (lines: string[]) => lines.join('\n').trim();
@@ -47,11 +51,12 @@ export function parseRules(text: string): RuleSections {
 }
 
 /** The one text the sections make: `other` as written, then each non-empty box under its heading, a blank line between
-    them. `parseRules` reads it back. */
+    them, any heading-like line set one space in. `parseRules` reads it back. */
 export function composeRules(sections: RuleSections): string {
-  const blocks = [sections.other.trim()];
+  const text = (part: keyof RuleSections) => sections[part].trim().split('\n').map(asText).join('\n');
+  const blocks = [text('other')];
   for (const { part, label } of BOXES) {
-    const body = sections[part].trim();
+    const body = text(part);
     if (body) blocks.push(`${label}:\n${body}`);
   }
   return blocks.filter(Boolean).join('\n\n');
