@@ -326,6 +326,37 @@ def test_the_persons_own_assistant_reads_their_rules_without_their_inbox_and_und
     assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_show"])
 
 
+def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_own_confirm_card(api):
+    """With "Assistant acts without asking" off, the save is refused, a card proposing it is made, and only the
+    person's own tap saves it, as them; the Assistant's direct save stays refused."""
+    rules = "Prioritize:\nCustomers."
+    put(api, "access/rules", {"delegated_bots_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Put customers first in my Inbox.")
+    err, refused = call(api, "tico_inbox_rules_set", {"rules": rules}, token=attempt["token"])
+    assert (err, refused["error"]) == (True, "confirm_required")
+
+    operation = {
+        "summary": "Put customers first",
+        "method": "PUT",
+        "path": "/api/v2/inbox/rules",
+        "body": {"rules": rules},
+    }
+    card = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
+    assert (card["status"], card["owner"]) == ("pending", BEN)
+    assert inbox(api)["rules"] == "", "nothing saved before the tap"
+    post(api, f"assistant/actions/{card['id']}/confirm", {}, token=attempt["token"], expected=403)
+    post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ana-test", expected=404)
+    assert inbox(api)["rules"] == ""
+
+    done = post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ben-test")["action"]
+    assert done["status"] == "done" and done["result"]["status_code"] == 200, done["result"]
+    assert inbox(api)["rules"] == rules and inbox(api, "ana-test")["rules"] == "", "Ben's own rules only"
+
+    err, refused = call(api, "tico_inbox_rules_set", {"rules": "Hide:\nEverything."}, token=attempt["token"])
+    assert (err, refused["error"]) == (True, "confirm_required"), "the card opened no direct write"
+    assert inbox(api)["rules"] == rules
+
+
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):
     """The walk stops at the CATCH_UP_SHOWN roots that still need the person, never at the ones they marked Done: here
     the cap is two, both Done, and the third thread is still listed. Each thread item has its newest message's line."""
