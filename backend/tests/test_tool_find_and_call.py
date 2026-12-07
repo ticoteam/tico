@@ -1,5 +1,6 @@
 """`tico_find` and `tico_call`: discovery over callable tools and tool-less v2 routes, with full gate parity."""
 
+import io
 import json
 
 import pytest
@@ -12,7 +13,7 @@ from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401
 from clients import cli_spec, hubcli, hubtools
 from clients.commands._find import find_operations, forget_openapi_cache
-from clients.tico import APIError
+from clients.tico import APIError, Client
 
 
 class FakeApi:
@@ -351,6 +352,67 @@ def test_tico_find_default_answer_stays_small():
         assert size <= 12288, f"{query!r} answer was {size} bytes"
         for item in out["tools"]:
             assert item["description"] == hubtools.BY_NAME[item["name"]]["description"]
+
+
+def test_local_mcp_marks_tico_call_tool_form_with_target_tool_name():
+    """Local MCP marks `tico_call` tool-form calls under the target tool name, route-form under `tico_call`, and `tico_find` under `tico_find`."""
+    forget_openapi_cache()
+
+    class _Response(io.BytesIO):
+        def __init__(self, payload):
+            super().__init__(json.dumps(payload).encode())
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _Opener:
+        def __init__(self, script):
+            self.script, self.calls = list(script), []
+
+        def open(self, req, timeout=None):
+            self.calls.append(req)
+            return _Response(self.script.pop(0))
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"actor": "bot:ops", "kind": "bot"},  # Protocol.kind() lookup before the first call
+            {"task": {"id": "T1", "title": "One", "status": "open"}},  # tico_call -> tico_task_show
+            {"actor": "bot:ops", "kind": "bot"},  # _as_person() lookup on first route-form call
+            {"task": {"id": "T2", "title": "Two", "status": "open"}},  # route-form GET tasks/T2
+            {"task": {"id": "T3", "title": "Three", "status": "open"}},  # second route-form GET tasks/T3
+            {"features": {}},  # tico_find -> self.off() config read
+            _sample_openapi(),  # tico_find -> openapi.json read
+        ]
+    )
+    protocol = hubtools.Protocol(client, api_error=APIError, local=True)
+
+    r_tool = _rpc_call(protocol, "tico_call", {"tool": "tico_task_show", "arguments": {"id": "T1"}})
+    assert r_tool["result"]["isError"] is False
+    r_route1 = _rpc_call(protocol, "tico_call", {"method": "GET", "path": "tasks/T2"})
+    assert r_route1["result"]["isError"] is False
+    r_route2 = _rpc_call(protocol, "tico_call", {"method": "GET", "path": "tasks/T3"})
+    assert r_route2["result"]["isError"] is False
+    r_find = _rpc_call(protocol, "tico_find", {"query": "snooze a task"})
+    assert r_find["result"]["isError"] is False
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/me", None),
+        ("/api/v2/tasks/T1", "local:tico_task_show"),
+        ("/api/v2/me", "local:tico_call"),
+        ("/api/v2/tasks/T2", None),
+        ("/api/v2/tasks/T3", "local:tico_call"),
+        ("/api/v2/config", "local:tico_find"),
+        ("/api/v2/openapi.json", None),
+    ]
 
 
 def test_tico_find_cli_command_parses_and_runs():
