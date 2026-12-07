@@ -232,3 +232,40 @@ def test_cli_dispatch_marks_only_the_first_request_with_the_cli_door(tmp_path, m
         ("/api/v2/tasks/T1/files", None),
         ("/api/v2/me", "cli:tico_whoami"),
     ]
+
+
+def test_cli_tool_for_marks_the_actual_tool_for_task_show_and_bot_repos():
+    from clients import hubcli
+
+    parser = hubcli.parser()
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"task": {"id": "T1", "title": "One", "status": "open"}},
+            {"tasks": [{"id": "T1"}, {"id": "T2"}], "missing": []},
+            {"actor": "human:ana", "kind": "owner"},  # _as_person() lookup inside bot_repos_get
+            {"mode": "own", "chosen": []},
+            {"mode": "all", "chosen": []},
+        ]
+    )
+
+    for argv in (
+        ["task", "show", "T1"],
+        ["task", "show", "T1", "T2"],
+        ["bot", "repos", "builder"],
+        ["bot", "repos", "builder", "--all"],
+    ):
+        parsed = parser.parse_args(argv)
+        parsed._spec.call(client, parsed)
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/tasks/T1", "cli:tico_task_show"),
+        ("/api/v2/tasks?ids=T1%2CT2", "cli:tico_task_show_many"),
+        ("/api/v2/me", "cli:tico_bot_repos_get"),
+        ("/api/v2/bots/builder/repositories", None),
+        ("/api/v2/bots/builder/repositories", "cli:tico_bot_repos_set"),
+    ]

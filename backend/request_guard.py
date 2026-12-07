@@ -470,6 +470,7 @@ def install(
 
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
+    app.state.local_tool_recorder = None  # the lifespan's single-thread recorder for X-Tico-Tool usage counts
     app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
     app.state.maintenance = None  # the running lifespan's Maintenance runs (backend/maintenance.py `Runs`)
     app.state.timing = Timing()
@@ -536,14 +537,10 @@ def install(
         agent_ops=agent_ops_act,
     )
 
-    local_tool_records = set()
-    app.state.local_tool_records = local_tool_records
-
     @app.middleware("http")
     async def request_guard(request, call_next):
         held = _Held()
         caller = local_tool = response = None
-        started = 0.0
         try:
             refuse_unsafe(request, settings)
             route = matched_route(app, request)
@@ -557,7 +554,6 @@ def install(
                 local_tool = mcp.local_tool_header(request)
                 if local_tool is not None:
                     caller = getattr(request.state, "identity", None)
-                    started = time.monotonic()
             if request.method not in READS:
                 await guard.enforce_write_gates(request, route, held)
             early = await guard.delegate(request, held)
@@ -592,17 +588,10 @@ def install(
         finally:
             app.state.fair_share.done(held.share)
             held.reset()
-        if local_tool is not None and caller is not None and response is not None:
+        recorder = getattr(app.state, "local_tool_recorder", None)
+        if local_tool is not None and caller is not None and response is not None and recorder is not None:
             tool, door = local_tool
-            mcp.schedule_local_call(
-                local_tool_records,
-                store,
-                caller,
-                tool,
-                door,
-                time.monotonic() - started,
-                response.status_code >= 400,
-            )
+            recorder.submit(store, caller, tool, door)
         return response
 
     return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal

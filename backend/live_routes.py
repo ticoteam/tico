@@ -295,10 +295,13 @@ def live_stats(request: Request, deps: Injected, days: int = 7, via: str = ""):
             # Unknown names are caller text; only registered tool names leave the event for a granted bot.
             if granted and name not in outcome_stats.TOOL_NAMES:
                 name = "other"
-            t = tools.setdefault(name, {"ms": [], "bytes": [], "errors": 0})
-            t["ms"].append(int(d.get("ms") or 0))
-            t["bytes"].append(int(d.get("bytes") or 0))
-            t["errors"] += bool(d.get("error"))
+            t = tools.setdefault(name, {"calls": 0, "ms": [], "bytes": [], "errors": 0})
+            t["calls"] += 1
+            # Local and CLI rows are usage counts without whole-tool timing, bytes or error status.
+            if not d.get("door"):
+                t["ms"].append(int(d.get("ms") or 0))
+                t["bytes"].append(int(d.get("bytes") or 0))
+                t["errors"] += bool(d.get("error"))
 
     def pct(values, p):
         values = sorted(values)
@@ -307,7 +310,7 @@ def live_stats(request: Request, deps: Injected, days: int = 7, via: str = ""):
     rows = [
         {
             "tool": name,
-            "calls": len(t["ms"]),
+            "calls": t["calls"],
             "median_ms": pct(t["ms"], 0.5),
             "p90_ms": pct(t["ms"], 0.9),
             "median_bytes": pct(t["bytes"], 0.5),

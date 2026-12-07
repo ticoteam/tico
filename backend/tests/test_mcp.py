@@ -784,18 +784,7 @@ def _local_client(api, token):
 
 
 def _wait_local_records(api):
-    async def _await(task):
-        await asyncio.shield(task)
-
-    while True:
-        try:
-            pending = list(api.app.state.local_tool_records)
-        except RuntimeError:
-            continue
-        if not pending:
-            return
-        for task in pending:
-            asyncio.run_coroutine_threadsafe(_await(task), task.get_loop()).result(timeout=5)
+    api.app.state.local_tool_recorder.executor.submit(lambda: None).result(timeout=5)
 
 
 def _mcp_events(api):
@@ -832,8 +821,7 @@ def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_hea
     assert len(events) == 1
     actor, target, detail = events[0]
     assert (actor, target) == ("bot:ops", "tico_task_show")
-    assert detail["tool"] == "tico_task_show" and detail["door"] == "local" and detail["error"] is False
-    assert isinstance(detail["ms"], int) and detail["via"] == ""
+    assert detail == {"tool": "tico_task_show", "door": "local", "via": ""}
     assert work["id"] not in json.dumps(detail) and "Check logs" not in json.dumps(detail)
 
     # A multi-request tool (GET /config then POST /tasks/{id}/files) records only one event.
@@ -855,7 +843,7 @@ def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_hea
         ("bot:ops", "tico_task_attach", "local"),
     ]
 
-    # A tool whose API request fails records error=True.
+    # A failed API request still records only the usage count (no timing or error fields).
     missing = protocol.handle(
         {
             "jsonrpc": "2.0",
@@ -866,7 +854,11 @@ def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_hea
     )
     assert missing["result"]["isError"] is True
     events = _mcp_events(api)
-    assert len(events) == 3 and events[-1][1] == "tico_task_show" and events[-1][2]["error"] is True
+    assert len(events) == 3 and events[-1] == (
+        "bot:ops",
+        "tico_task_show",
+        {"tool": "tico_task_show", "door": "local", "via": ""},
+    )
 
     # CLI dispatches record with door="cli" and only once even for multi-request commands.
     cli_spec.Command(path="task attach", tool="tico_task_attach").call(
@@ -899,7 +891,7 @@ def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_hea
         assert api.get("/api/v2/me", headers={**headers(token), "X-Tico-Tool": bad}).status_code == 200
     assert len(_mcp_events(api)) == 6
 
-    # Server-side MCP ignores X-Tico-Tool so calls are never counted twice.
+    # Server-side MCP (with or without trailing slash) ignores X-Tico-Tool so calls are never counted twice.
     r = api.post(
         "/api/v2/mcp",
         json={
@@ -911,11 +903,23 @@ def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_hea
         headers={**headers(token), "X-Tico-Tool": "local:tico_task_show"},
     )
     assert r.status_code == 200 and r.json()["result"]["isError"] is False
+    redirect = api.post(
+        "/api/v2/mcp/",
+        json={
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "tico_whoami", "arguments": {}},
+        },
+        headers={**headers(token), "X-Tico-Tool": "local:tico_task_show"},
+        follow_redirects=False,
+    )
+    assert redirect.status_code in (307, 404, 405)
     events = _mcp_events(api)
     assert len(events) == 7 and events[-1][1] == "tico_whoami" and "door" not in events[-1][2]
 
 
-def test_local_mcp_record_does_not_delay_response(api, monkeypatch):
+def test_local_mcp_record_does_not_delay_response_and_bounds_backlog(api, monkeypatch):
     from backend import hubdb as H
 
     _, _, attempt = setup_attempt(api)
@@ -924,21 +928,26 @@ def test_local_mcp_record_does_not_delay_response(api, monkeypatch):
     release = threading.Event()
 
     def slow_event(conn, actor, action, target="", detail=None):
-        if action == "mcp.call":
+        if action == "mcp.call" and not started.is_set():
             started.set()
             assert release.wait(5)
         return real_event(conn, actor, action, target, detail)
 
     monkeypatch.setattr(H, "event", slow_event)
+    monkeypatch.setattr(api.app.state.local_tool_recorder, "max_queued", 2)
     try:
         response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
         assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
-        assert started.wait(5), "scheduled record should start off the event loop"
+        assert started.wait(5), "recorder thread should start off the event loop"
         assert not release.is_set()
+        # Four more arrive while the single thread is blocked: 2 queue, 2 drop without delaying responses.
+        for _ in range(4):
+            r = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
+            assert r.status_code == 200
     finally:
         release.set()
     events = _mcp_events(api)
-    assert len(events) == 1 and events[0][1] == "tico_whoami" and events[0][2]["door"] == "local"
+    assert len(events) == 3 and all(t == "tico_whoami" and d["door"] == "local" for _, t, d in events)
 
 
 def test_local_mcp_recording_failure_does_not_fail_the_request(api, monkeypatch):
@@ -959,3 +968,65 @@ def test_local_mcp_recording_failure_does_not_fail_the_request(api, monkeypatch)
     assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
     _wait_local_records(api)
     assert failed == ["tico_whoami"] and _mcp_events(api) == []
+
+
+def test_live_stats_and_mcp_call_weekly_count_door_rows_without_skewing_perf_metrics(api):
+    from backend import hubdb as H
+
+    with api.app.state.store.transaction() as c:
+        # Two server MCP rows (perf samples) + three local/cli usage-count rows for tico_task_show.
+        H.event(
+            c,
+            "bot:ops",
+            "mcp.call",
+            "tico_task_show",
+            {"tool": "tico_task_show", "ms": 100, "bytes": 200, "error": False, "via": ""},
+        )
+        H.event(
+            c,
+            "bot:ops",
+            "mcp.call",
+            "tico_task_show",
+            {"tool": "tico_task_show", "ms": 300, "bytes": 600, "error": True, "via": ""},
+        )
+        for door in ("local", "local", "cli"):
+            H.event(
+                c,
+                "bot:ops",
+                "mcp.call",
+                "tico_task_show",
+                {"tool": "tico_task_show", "door": door, "via": ""},
+            )
+        # Only local/cli rows for tico_whoami: counted in calls, zeroed perf figures.
+        for door in ("local", "cli"):
+            H.event(c, "bot:ops", "mcp.call", "tico_whoami", {"tool": "tico_whoami", "door": door, "via": ""})
+
+    live = {row["tool"]: row for row in get(api, "live/stats")["tools"]}
+    assert live["tico_task_show"] == {
+        "tool": "tico_task_show",
+        "calls": 5,
+        "median_ms": 300,
+        "p90_ms": 300,
+        "median_bytes": 600,
+        "max_bytes": 600,
+        "errors": 1,
+    }
+    assert live["tico_whoami"] == {
+        "tool": "tico_whoami",
+        "calls": 2,
+        "median_ms": 0,
+        "p90_ms": 0,
+        "median_bytes": 0,
+        "max_bytes": 0,
+        "errors": 0,
+    }
+
+    sql = post(
+        api,
+        "sql",
+        {"sql": "SELECT tool, calls, errors, error_pct, avg_ms, max_ms FROM mcp_call_weekly ORDER BY tool"},
+    )
+    assert sql["rows"] == [
+        ["tico_task_show", 5, 1, 50.0, 200, 300],
+        ["tico_whoami", 2, 0, 0.0, 0, 0],
+    ]
