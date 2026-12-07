@@ -671,15 +671,19 @@ test("Health: a check's reason and fix stay whole inside its card at every width
         const sub = el.querySelector('.row-sub')!;
         const card = el.closest('section') ?? el.parentElement!;
         const s = sub.getBoundingClientRect();
-        const fixes = [...el.querySelectorAll('.hl-act > *')].map((f) => f.getBoundingClientRect());
+        const els = [...el.querySelectorAll('.hl-act > *')];
+        const fixes = els.map((f) => f.getBoundingClientRect());
         return {
           clipped: sub.scrollWidth > sub.clientWidth + 1,
+          // a fix capped at its row's width could still spill its label past its own box
+          fixSpills: els.some((f) => f.scrollWidth > f.clientWidth + 1),
           right: Math.max(el.getBoundingClientRect().right, s.right, ...fixes.map((f) => f.right)),
           edge: Math.min(card.getBoundingClientRect().right, el.getBoundingClientRect().right),
           fixesBelow: fixes.every((f) => f.top >= s.bottom - 1),
         };
       });
       expect(box.clipped, `${name} ${check}: the reason is cut`).toBe(false);
+      expect(box.fixSpills, `${name} ${check}: a fix's label runs past its button`).toBe(false);
       expect(box.right, `${name} ${check}: the row or its fix runs past its card`).toBeLessThanOrEqual(box.edge + 1);
       expect(box.fixesBelow, `${name} ${check}: a fix shares the reason's line`).toBe(true);
     }
