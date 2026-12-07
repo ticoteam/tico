@@ -482,16 +482,20 @@ const COPIED_MS = 1500;
     pop-up over the chat; only a refusal says so ("Couldn't copy"). A touch screen hides it (conversation.css): the long
     press has Copy there. */
 function CopyAct({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  // which copy the check stands for: each success shows its own full COPIED_MS, and a refusal clears it at once
+  const [copied, setCopied] = useState(0);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), COPIED_MS);
+    const t = setTimeout(() => setCopied(0), COPIED_MS);
     return () => clearTimeout(t);
   }, [copied]);
   const press = () =>
     void copyText(text).then((ok) => {
-      if (ok) setCopied(true);
-      else toast({ text: "Couldn't copy", kind: 'failed' });
+      if (ok) setCopied((n) => n + 1);
+      else {
+        setCopied(0);
+        toast({ text: "Couldn't copy", kind: 'failed' });
+      }
     });
   return (
     <>

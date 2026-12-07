@@ -226,6 +226,34 @@ describe('Copy on the hover row, on a computer (#6842)', () => {
     expect(drawn(button)).toBe('copy');
   });
 
+  it('a second copy shows its own full 1.5 seconds, and a refusal after a copy puts Copy back at once', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(drawn(button)).toBe('check');
+    writeText.mockImplementation(async () => {
+      throw new Error('denied');
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' }));
+    expect(drawn(button)).toBe('copy');
+  });
+
   it('a screen reader hears "Copied"', async () => {
     serve();
     show([msg(1, 'bot:qa', 'The plan is ready')]);

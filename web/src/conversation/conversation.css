@@ -138,16 +138,27 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .chat-body .msg{position:relative}
 .msg-acts{position:absolute;top:var(--s-2);right:0;display:flex;gap:var(--s-0);border-radius:var(--r-ctl);background:var(--surface-chat);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .msg.is-mine .msg-acts{right:auto;left:0}
-.msg:hover .msg-acts,.msg-acts:focus-within,.msg-acts:has([aria-expanded="true"]){opacity:1}
+/* a click leaves the pressed button focused: only a keyboard's focus keeps the row in view once the pointer leaves */
+.msg:hover .msg-acts,.msg-acts:has(:focus-visible),.msg-acts:has([aria-expanded="true"]){opacity:1}
 @media (hover:none){.msg-acts{display:none}}
+/* With a pointer the row never covers words: it sits over the author row, and where there is none (the same sender
+   again) the first line of words ends short of it. Your bubble stops short of it on the left. The room is kept at rest
+   too, so nothing moves when the row appears. */
+@media (hover:hover){
+  .msg:has(> .msg-acts){--acts-w:var(--ctl-sm)}
+  .msg:has(> .msg-acts > .ib:nth-of-type(2)){--acts-w:calc(2 * var(--ctl-sm) + var(--s-0))}
+  .msg:has(> .msg-acts > .ib:nth-of-type(3)){--acts-w:calc(3 * var(--ctl-sm) + 2 * var(--s-0))}
+  .msg.is-cont:not(.is-mine) > .msg-acts + .msg-main::before{content:"";float:right;width:calc(var(--acts-w) + var(--s-1));height:calc(var(--s-2) + var(--ctl-sm) - 6px)}
+  .chat-body .msg.is-mine:has(> .msg-acts){padding-left:calc(max(0px, var(--acts-w) + var(--s-1) - 13%))}
+}
 /* a task's comments: Reply is the way to answer one, so a touch screen shows it, not only behind a long press. On a
    comment it ends level with the author row, in room kept above that row for its 44px target, never over the words
-   (yours is a bubble at the right, with Reply in the room at its left) */
+   (yours is a bubble at the right, with Reply in the room at its left). Copy stays a pointer's: the long press has it,
+   and a row holding only Copy keeps no room. */
 @media (hover:none){
-  .chat-body.is-comments .msg-acts{display:flex;opacity:1}
-  .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts){padding-top:var(--s-6)}
+  .chat-body.is-comments .msg-acts:has(> .ib:not(.msg-copy)){display:flex;opacity:1}
+  .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts > .ib:not(.msg-copy)){padding-top:var(--s-6)}
   .chat-body.is-comments .msg:not(.is-mine) > .msg-acts{top:0}
-  /* Copy stays a pointer's: on a touch screen the long press has it */
   .msg-acts .msg-copy{display:none}
 }
 
