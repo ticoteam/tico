@@ -267,7 +267,11 @@ class Protocol:
         if error := argument_error(args, entry["inputSchema"]):
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
-        mark = self.api.tool_call(name) if self.local and hasattr(self.api, "tool_call") else contextlib.nullcontext()
+        mark = (
+            self.api.tool_call(name, "local")
+            if self.local and hasattr(self.api, "tool_call")
+            else contextlib.nullcontext()
+        )
         try:
             with mark:
                 result = entry["fn"](self.api, args)

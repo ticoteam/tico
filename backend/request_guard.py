@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import agents, api_routing, app_view, brand_icons, cloud_access, counsel, cors, mcp_oauth, oidc, owner_link
+from . import agents, api_routing, app_view, brand_icons, cloud_access, counsel, cors, mcp, mcp_oauth, oidc, owner_link
 from . import routine_principal, run_triggers, settings_catalog, setup_failures, team_rules, tools_delegation
 from . import task_privacy as privacy
 from . import task_text_keys, visuals, wake_rules, web_routes
@@ -536,6 +536,9 @@ def install(
         agent_ops=agent_ops_act,
     )
 
+    local_tool_records = set()
+    app.state.local_tool_records = local_tool_records
+
     @app.middleware("http")
     async def request_guard(request, call_next):
         held = _Held()
@@ -551,13 +554,10 @@ def install(
                 answer = await guard.authenticate_and_gate(request, call_next, held)
                 if answer is not None:
                     return answer
-                if request.headers.get("x-tico-tool"):
-                    from . import mcp
-
-                    local_tool = mcp.local_tool_header(request)
-                    if local_tool is not None:
-                        caller = getattr(request.state, "identity", None)
-                        started = time.monotonic()
+                local_tool = mcp.local_tool_header(request)
+                if local_tool is not None:
+                    caller = getattr(request.state, "identity", None)
+                    started = time.monotonic()
             if request.method not in READS:
                 await guard.enforce_write_gates(request, route, held)
             early = await guard.delegate(request, held)
@@ -593,13 +593,13 @@ def install(
             app.state.fair_share.done(held.share)
             held.reset()
         if local_tool is not None and caller is not None and response is not None:
-            from . import mcp
-
-            await asyncio.to_thread(
-                mcp.record_local_call,
+            tool, door = local_tool
+            mcp.schedule_local_call(
+                local_tool_records,
                 store,
                 caller,
-                local_tool,
+                tool,
+                door,
                 time.monotonic() - started,
                 response.status_code >= 400,
             )

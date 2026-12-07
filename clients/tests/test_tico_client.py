@@ -194,9 +194,41 @@ def test_local_mcp_marks_only_the_first_api_request_of_each_tool_call(tmp_path, 
     ]
     assert seen == [
         ("/api/v2/me", None),
-        ("/api/v2/config", "tico_task_attach"),
+        ("/api/v2/config", "local:tico_task_attach"),
         ("/api/v2/tasks/T1/files", None),
-        ("/api/v2/me", "tico_whoami"),
+        ("/api/v2/me", "local:tico_whoami"),
         ("/api/v2/me", None),
         ("/api/v2/me", None),
+    ]
+
+
+def test_cli_dispatch_marks_only_the_first_request_with_the_cli_door(tmp_path, monkeypatch):
+    import argparse
+    from clients import bot_files as BF
+    from clients import cli_spec, remotecli
+
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "notes.txt").write_text("hello\n")
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"features": {"task_files_multipart": True}},  # request 1 of cli_spec Command.call
+            {"file_id": "f1", "version": 1},  # request 2 of cli_spec Command.call
+            {"actor": "bot:ops", "kind": "bot"},  # remotecli.via_tool
+        ]
+    )
+
+    spec = cli_spec.Command(path="task attach", tool="tico_task_attach")
+    spec.call(client, argparse.Namespace(id="T1", name="notes.txt", path="notes.txt"))
+    remotecli.via_tool(client, argparse.Namespace(fn="whoami"))
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/config", "cli:tico_task_attach"),
+        ("/api/v2/tasks/T1/files", None),
+        ("/api/v2/me", "cli:tico_whoami"),
     ]

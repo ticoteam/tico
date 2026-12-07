@@ -1,6 +1,7 @@
 """HTTP implementation of the `hub` commands (`clients/hubcli.py` parses them); never opens a database."""
 
 import base64
+import contextlib
 import csv
 import io
 import json
@@ -76,7 +77,10 @@ def via_tool(client, args, **more):
         fields["visuals"] = visuals_from_args(args)
     fields["operation_id"] = fields.get("operation_id") or os.environ.get("HUB_OPERATION_ID")
     fields.update(more)
-    return hubtools.BY_NAME[tool_name(args.fn)]["fn"](client, fields)
+    name = tool_name(args.fn)
+    mark = client.tool_call(name, "cli") if hasattr(client, "tool_call") else contextlib.nullcontext()
+    with mark:
+        return hubtools.BY_NAME[name]["fn"](client, fields)
 
 
 def automation(client, args):

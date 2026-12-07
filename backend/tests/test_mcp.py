@@ -783,15 +783,31 @@ def _local_client(api, token):
     return client
 
 
+def _wait_local_records(api):
+    async def _await(task):
+        await asyncio.shield(task)
+
+    while True:
+        try:
+            pending = list(api.app.state.local_tool_records)
+        except RuntimeError:
+            continue
+        if not pending:
+            return
+        for task in pending:
+            asyncio.run_coroutine_threadsafe(_await(task), task.get_loop()).result(timeout=5)
+
+
 def _mcp_events(api):
+    _wait_local_records(api)
     with api.app.state.store.read() as c:
         rows = c.execute("SELECT actor, target, detail FROM events WHERE action='mcp.call' ORDER BY rowid").fetchall()
     return [(r["actor"], r["target"], json.loads(r["detail"] or "{}")) for r in rows]
 
 
-def test_local_mcp_records_one_event_per_tool_call_and_ignores_invalid_or_in_process_headers(
-    api, door, tmp_path, monkeypatch
-):
+def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_headers(api, tmp_path, monkeypatch):
+    import argparse
+    from clients import cli_spec, remotecli
     from clients.tico import APIError
 
     _, _, attempt = setup_attempt(api)
@@ -800,7 +816,8 @@ def test_local_mcp_records_one_event_per_tool_call_and_ignores_invalid_or_in_pro
     monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
     (tmp_path / "notes.txt").write_text("deliverable text\n")
 
-    protocol = hubtools.Protocol(_local_client(api, token), api_error=APIError, local=True)
+    client = _local_client(api, token)
+    protocol = hubtools.Protocol(client, api_error=APIError, local=True)
 
     shown = protocol.handle(
         {
@@ -851,19 +868,38 @@ def test_local_mcp_records_one_event_per_tool_call_and_ignores_invalid_or_in_pro
     events = _mcp_events(api)
     assert len(events) == 3 and events[-1][1] == "tico_task_show" and events[-1][2]["error"] is True
 
+    # CLI dispatches record with door="cli" and only once even for multi-request commands.
+    cli_spec.Command(path="task attach", tool="tico_task_attach").call(
+        client, argparse.Namespace(id=work["id"], name="notes.txt", path="notes.txt")
+    )
+    remotecli.via_tool(client, argparse.Namespace(fn="whoami"))
+    events = _mcp_events(api)
+    assert [(t, d["door"]) for _, t, d in events[3:]] == [
+        ("tico_task_attach", "cli"),
+        ("tico_whoami", "cli"),
+    ]
+
     # Personal token preserves `via`; unauthenticated callers are never recorded.
     personal = post(api, "me/tokens", {"label": "Local helper"})["token"]
-    assert api.get("/api/v2/me", headers={**headers(personal), "X-Tico-Tool": "tico_whoami"}).status_code == 200
-    assert api.get("/api/v2/me", headers={"X-Tico-Tool": "tico_whoami"}).status_code == 401
+    assert api.get("/api/v2/me", headers={**headers(personal), "X-Tico-Tool": "local:tico_whoami"}).status_code == 200
+    assert api.get("/api/v2/me", headers={"X-Tico-Tool": "local:tico_whoami"}).status_code == 401
     events = _mcp_events(api)
-    assert len(events) == 4 and events[-1][0] == "human:ana" and events[-1][2]["via"] == "Local helper"
+    assert len(events) == 6 and events[-1][0] == "human:ana" and events[-1][2]["via"] == "Local helper"
 
-    # Bad header values (too long or non-tool characters) are ignored without failing the request.
-    for bad in ("a" * 81, "tico task", "tico/task", "tico;drop", ""):
+    # Unknown tool names, bad doors, missing door prefix, and over-length values are ignored.
+    for bad in (
+        "local:" + "a" * 81,
+        "local:not_a_real_tool",
+        "cli:invented_tool",
+        "web:tico_whoami",
+        "tico_whoami",
+        "local:tico task",
+        "",
+    ):
         assert api.get("/api/v2/me", headers={**headers(token), "X-Tico-Tool": bad}).status_code == 200
-    assert len(_mcp_events(api)) == 4
+    assert len(_mcp_events(api)) == 6
 
-    # Server-side MCP and its InProcessApi ignore X-Tico-Tool so calls are never counted twice.
+    # Server-side MCP ignores X-Tico-Tool so calls are never counted twice.
     r = api.post(
         "/api/v2/mcp",
         json={
@@ -872,16 +908,37 @@ def test_local_mcp_records_one_event_per_tool_call_and_ignores_invalid_or_in_pro
             "method": "tools/call",
             "params": {"name": "tico_whoami", "arguments": {}},
         },
-        headers={**headers(token), "X-Tico-Tool": "tico_task_show"},
+        headers={**headers(token), "X-Tico-Tool": "local:tico_task_show"},
     )
     assert r.status_code == 200 and r.json()["result"]["isError"] is False
     events = _mcp_events(api)
-    assert len(events) == 5 and events[-1][1] == "tico_whoami" and "door" not in events[-1][2]
+    assert len(events) == 7 and events[-1][1] == "tico_whoami" and "door" not in events[-1][2]
 
-    in_process = door(token)
-    in_process.headers["X-Tico-Tool"] = "tico_whoami"
-    assert in_process.get("me")["actor"] == "bot:ops"
-    assert len(_mcp_events(api)) == 5
+
+def test_local_mcp_record_does_not_delay_response(api, monkeypatch):
+    from backend import hubdb as H
+
+    _, _, attempt = setup_attempt(api)
+    real_event = H.event
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_event(conn, actor, action, target="", detail=None):
+        if action == "mcp.call":
+            started.set()
+            assert release.wait(5)
+        return real_event(conn, actor, action, target, detail)
+
+    monkeypatch.setattr(H, "event", slow_event)
+    try:
+        response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
+        assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
+        assert started.wait(5), "scheduled record should start off the event loop"
+        assert not release.is_set()
+    finally:
+        release.set()
+    events = _mcp_events(api)
+    assert len(events) == 1 and events[0][1] == "tico_whoami" and events[0][2]["door"] == "local"
 
 
 def test_local_mcp_recording_failure_does_not_fail_the_request(api, monkeypatch):
@@ -898,6 +955,7 @@ def test_local_mcp_recording_failure_does_not_fail_the_request(api, monkeypatch)
         return real_event(conn, actor, action, target, detail)
 
     monkeypatch.setattr(H, "event", boom)
-    response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "tico_whoami"})
+    response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
     assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
+    _wait_local_records(api)
     assert failed == ["tico_whoami"] and _mcp_events(api) == []

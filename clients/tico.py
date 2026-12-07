@@ -159,10 +159,10 @@ class Client:
         self._next_tool = None
 
     @contextlib.contextmanager
-    def tool_call(self, name):
-        """Mark only the first API request inside this block with `X-Tico-Tool`."""
+    def tool_call(self, name, door="local"):
+        """Mark only the first API request inside this block with `X-Tico-Tool` (`<door>:<name>`)."""
         previous = self._next_tool
-        self._next_tool = name
+        self._next_tool = f"{door}:{name}"
         try:
             yield
         finally:

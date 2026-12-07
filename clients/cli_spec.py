@@ -45,6 +45,7 @@ runner's command lists from the parser: a spec'd leaf is read-only when none of 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -179,10 +180,12 @@ class Command:
         from clients import hubtools
 
         tool, fields = self.prepare(args)
-        if self.run:
-            # A local flag reaches `run` as a keyword: it shapes what runs on this computer, never what is sent.
-            return self.run(client, fields, **{a.name: getattr(args, a.name, None) for a in self.args if a.local})
-        return hubtools.BY_NAME[tool]["fn"](client, fields)
+        mark = client.tool_call(tool, "cli") if hasattr(client, "tool_call") else contextlib.nullcontext()
+        with mark:
+            if self.run:
+                # A local flag reaches `run` as a keyword: it shapes what runs on this computer, never what is sent.
+                return self.run(client, fields, **{a.name: getattr(args, a.name, None) for a in self.args if a.local})
+            return hubtools.BY_NAME[tool]["fn"](client, fields)
 
     def prepare(self, args):
         """(the tool to run, its arguments) for a parsed line: the flags given, converted, with the tool `tool_for`
