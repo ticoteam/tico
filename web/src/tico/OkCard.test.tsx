@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Link as RouterLink, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AimContext, Message, type ChatMessage } from '@/conversation';
 import { queryClient } from '@/data';
@@ -178,6 +179,17 @@ const msg = (body: string): ChatMessage => ({
   created_at: '2026-11-20T09:01:00Z',
 });
 
+/** A message the test may change in place (`edit`), as a streamed or edited message is. */
+const editor: { set?: (m: ChatMessage) => void } = {};
+const edit = (m: ChatMessage) => act(() => editor.set?.(m));
+function Editable({ m }: { m: ChatMessage }) {
+  const [now, setNow] = useState(m);
+  useEffect(() => {
+    editor.set = setNow;
+  }, []);
+  return <Message m={now} variant="tico" me={ME} below={okCard} />;
+}
+
 async function show(m: ChatMessage, read = true, aim: ((a: unknown) => void) | null = null) {
   // The status dots in Tico's head read Needs you; the card only observes it.
   if (read) queryClient.setQueryData(flowQuery.queryKey, await flowOf());
@@ -189,7 +201,7 @@ async function show(m: ChatMessage, read = true, aim: ((a: unknown) => void) | n
     component: () => (
       // Tico's chat aims its own message box (Conversation's AimContext) wherever a card asks it to
       <AimContext value={aim}>
-        <Message m={m} variant="tico" me={ME} below={okCard} />
+        <Editable m={m} />
       </AimContext>
     ),
   });
@@ -297,12 +309,23 @@ describe("Tico's approval card", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent.map((x) => x.url)).toEqual(['/api/v2/tasks/t1/asks/r1/answer']));
     // while it is sent, Needs you has already let the OK go; the refusal comes after that is drawn
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-      refused();
-    });
+    await waitFor(() => expect(queryClient.getQueryData<Flow>(flowQuery.queryKey)?.approvals ?? []).toEqual([]));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true));
+    act(() => refused());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false));
     expect((screen.getByLabelText('What should change?') as HTMLTextAreaElement).value).toBe('Use the small machine');
+  });
+
+  it('a message that comes to link two tasks drops the card it drew for one, even while the OK has left Needs you', async () => {
+    await show(msg('[Add Builder 3](/tasks/ops/12)'));
+    await approve();
+    // the OK leaves Needs you (answered elsewhere), and the message now links a second task
+    act(() => {
+      queryClient.setQueryData<Flow>(flowQuery.queryKey, (f) => f && { ...f, approvals: [] });
+    });
+    edit(msg('[Add Builder 3](/tasks/ops/12) and [Remove Builder 2](/tasks/ops/13)'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull());
+    expect(screen.queryByRole('link', { name: /Review and approve/ })).toBeNull();
   });
 
   it("Request changes keeps its own line in the card: Tico's message box is never aimed at the OK", async () => {

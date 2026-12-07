@@ -37,7 +37,8 @@ export function OkCard({ m }: { m: ChatMessage }) {
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
   if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
-  const shown = ok ?? kept;
+  // Only while the message still links that one task: a message that comes to link more drops it.
+  const shown = ok ?? (kept && linkedOk(text, [kept], location.origin));
   return shown ? <OkHere ok={shown} live={!!ok} /> : null;
 }
 
