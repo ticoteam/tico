@@ -127,7 +127,8 @@ button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus
 .card-marks{flex:0 1 auto;max-width:100%;min-height:var(--av-sm);display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) calc(var(--s-1) + var(--s-0))}
 .card-end{flex:none;display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));margin-left:auto}
 .pk .board-wrap{position:relative;display:flex;overflow:hidden}
-.board{flex:1;min-width:0;margin:0 var(--s-3) 0 var(--page-x);overflow:auto;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-left:2px}
+/* no snap on a desktop board: a snap pulls a short scroll by hand back to the column it left (the phone's deck snaps, below) */
+.board{flex:1;min-width:0;margin:0 var(--s-3) 0 var(--page-x);overflow:auto;scrollbar-width:none}
 .board-in{display:flex;align-items:stretch;gap:calc(var(--s-2) + var(--s-0));width:max-content;min-width:100%;min-height:100%;padding:0 var(--s-0) calc(var(--s-6) + var(--s-1))}
 .col{flex:none;align-self:flex-start;width:var(--col-w,148px);scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-1) + var(--s-0));align-content:start}
 .col-cards{display:contents}
