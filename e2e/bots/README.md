@@ -35,19 +35,21 @@ was given (prompt markers, `runner_support/tests/conformance/credential_use.py`)
 also checks the raw value is in no transcript, turn event, runner log or table; a proxied one that the run held only a
 `tpx1.` token and that the call is on the tool's Activity (`tool_calls`).
 
-- **Key on computers, bearer** (Claude and Codex) and **X-Api-Key header**: the value is in the turn's environment and
-  the vendor accepts it; a bot that says it in its reply is masked.
-- **Key through the proxy** as bearer, header and query parameter: the run gets a token and the proxy's address, the
-  vendor gets the real key, and the vendor's echo of it never reaches the run.
-- **Username and password key through the proxy as Basic**: the vendor gets `user:key`.
+- **Key on computers, bearer** (Claude and Codex): the value is in the turn's environment and the vendor accepts it; a
+  bot that says it in its reply is masked.
+- **Key through the proxy** as a query parameter: the run gets a token and the proxy's address, the vendor gets the
+  real key, the vendor's echo of it never reaches the run, and Activity keeps the parameter's name, never its value.
+  `backend/tests/test_tool_proxy.py` signs every other scheme.
+- **A Twilio-like template through the proxy as Basic**: the account id is a plain variable and the Basic user, and the
+  vendor gets `sid:key`. `backend/tests/test_tool_templates.py` has the other templates.
 - **File credential**: the turn gets a 0600 file, the vendor accepts its bytes, and the file is gone after the turn.
-- **A tool's Settings** (key on computers and through the proxy): its address and region arrive beside the key, the
-  address reaches the vendor, and a bot saying the region is not masked (a setting is not a secret).
+- **A tool's Settings** (key through the proxy): its address and region arrive beside the token, the address reaches
+  the vendor, and a bot saying the region is not masked (a setting is not a secret).
 - **Remote MCP server in bot.yaml** with `Bearer ${VAR}`, key on computers (Claude and Codex): initialize, tools/list
   and a tools/call succeed, and the value is never on Claude Code's command line.
-- **The same MCP server with its key Tico holds** (a proxied tool, and a computer tool at Read with only a Read and
-  write key): the run holds a proxy token, the server is reached through the proxy and the vendor gets the real key;
-  at Read only the set-up, the listing and the read-only tool go through.
+- **The same MCP server with its key Tico holds** (a computer tool at Read with only a Read and write key): the run
+  holds a proxy token, the server is reached through the proxy and the vendor gets the real key; at Read only the
+  set-up, the listing and the read-only tool go through.
 - **Website login with password and 2FA**: `tico browser open`, `tico login fill` (username, password, code) and a
   submit click sign in to a stub form that checks an RFC 6238 code; the password and the 2FA key are in no turn
   environment, command output or record. The company browser host is the test standing in for Chrome (pytest launches

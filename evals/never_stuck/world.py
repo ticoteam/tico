@@ -293,7 +293,7 @@ def _fill(c: sqlite3.Connection, software: bool = False) -> None:
 
         O.Onboarding._store(c, {**O.load(c), "completed": H.now()}, "human:ana")
         # The rig's cases walk the Product and Engineering pair, as a company set up before 0.6 has it (Product, one
-        # pipeline, replaced it for new companies: backend/tests/test_product_pipeline.py and test_ticket_journey.py).
+        # pipeline, replaced it for new companies: backend/tests/test_product_pipeline.py).
         from backend.tests.helpers.product_engineering_presets import legacy_pair
 
         legacy_pair(c)

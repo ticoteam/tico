@@ -263,8 +263,8 @@ Bad: a hand-written class with our client's method names (`Api`, `FakeClient` in
 `remotecli.Client`). It is not `unittest.mock`, but it is still a double of our code: the request the client builds is
 never made. A new test uses `cli_wire`; convert an old one when you touch it.
 
-Good: only what is outside Tico is a double. `backend/tests/helpers/ticket_journey.py:6-8` says so, and uses
-`backend/tests/helpers/fake_github.py`.
+Good: only what is outside Tico is a double. `runner_support/tests/test_credential_delivery.py` runs the real runner,
+server and proxy, and stands in only for the vendor (`runner_support/tests/helpers/vendor.py`).
 
 Before you write a fake, check that the code calls the service. `connectors/slack.py` calls only Tico, so its tests
 need `Wire`, not a Slack fake.
