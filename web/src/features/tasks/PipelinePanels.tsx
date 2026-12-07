@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { useIdentities } from '@/data/directory';
 import {
@@ -833,6 +833,17 @@ function StageEditorPanel({
   const [savingExtra, setSavingExtra] = useState(false);
   const [skipEditing, setSkipEditing] = useState(false);
   const [fileEditing, setFileEditing] = useState(false);
+  // The File into picker takes focus when its pencil opens it, and gives it back to the pencil once a pipeline is chosen.
+  const filePickRef = useRef<HTMLSpanElement>(null);
+  const fileEditRef = useRef<HTMLButtonElement>(null);
+  const fileFocus = useRef<'pick' | 'edit' | null>(null);
+  useEffect(() => {
+    const to = fileFocus.current;
+    if (to === 'pick' && fileEditing) filePickRef.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+    else if (to === 'edit' && !fileEditing) fileEditRef.current?.focus();
+    else return;
+    fileFocus.current = null;
+  }, [fileEditing]);
 
   const makeInitial = (): StageEditState | null => {
     if (!savedStage) return null;
@@ -1163,7 +1174,7 @@ function StageEditorPanel({
   const exitTitle = shown?.side ? 'Goes back when…' : isLast ? 'Done when…' : 'Move on when…';
   // A Skip if the stage acts on, and one it keeps but cannot carry (a gate forbids skipping): that one shows, off, to remove.
   const skipShown = !!shown && !shown.side && !isFirst && !blocked && shown.skipOn;
-  const skipKept = !!shown && !shown.side && !isFirst && !!blocked && !!shown.skip.text.trim();
+  const skipKept = !!shown && !shown.side && !isFirst && !!blocked && shown.skipOn && !!shown.skip.text.trim();
   const addSkip = () => {
     change({ side: false, skipOn: true });
     setSkipEditing(true);
@@ -1370,7 +1381,7 @@ function StageEditorPanel({
                 <StageLine
                   what="Always skip"
                   title="Tasks only come here by hand and go back where they came from."
-                  onRemove={mayEdit && !busy ? () => change({ side: false }) : undefined}
+                  onRemove={mayEdit && !busy ? () => change({ side: false, skipOn: false }) : undefined}
                 >
                   Always skip
                 </StageLine>
@@ -1425,7 +1436,7 @@ function StageEditorPanel({
               {Object.keys(onEnter).length > 0 &&
                 (filing && fileEditing && mayEdit && !busy && !shown.side ? (
                   <div className="sp-ln">
-                    <span className="sp-ln-t sp-file-select">
+                    <span className="sp-ln-t sp-file-select" ref={filePickRef}>
                       <Select
                         label="File into"
                         labelHidden
@@ -1436,6 +1447,7 @@ function StageEditorPanel({
                         value={filing}
                         onValueChange={(to) => {
                           change({ on_enter: { file_into: to } });
+                          fileFocus.current = 'edit';
                           setFileEditing(false);
                         }}
                       />
@@ -1445,7 +1457,15 @@ function StageEditorPanel({
                 ) : (
                   <StageLine
                     what={enterWords(onEnter, pipelineName)}
-                    onEdit={filing && mayEdit && !busy && !shown.side ? () => setFileEditing(true) : undefined}
+                    onEdit={
+                      filing && mayEdit && !busy && !shown.side
+                        ? () => {
+                            fileFocus.current = 'pick';
+                            setFileEditing(true);
+                          }
+                        : undefined
+                    }
+                    editRef={fileEditRef}
                     onRemove={mayEdit && !busy ? removeAction : undefined}
                   >
                     {enterWords(onEnter, pipelineName)}
@@ -1523,9 +1543,7 @@ function StageEditorPanel({
                 ),
               )}
               {savedStage.by_hand && !shown.side && (
-                <StageLine what="Moves on by hand">
-                  <span className="sp-ln-w">and</span> Moves on by hand
-                </StageLine>
+                <StageLine what="Moves on by hand">Moves on by hand</StageLine>
               )}
               {beforeQueue && (
                 <StageLine what="No merge conflict" title="Tico reads this from GitHub: a conflicting PR goes back" locked>

@@ -586,6 +586,58 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).queryByText('Docs only')).toBeNull();
   });
 
+  it('removing Always skip retires a Skip if stored on the side stage, as Never skip did', async () => {
+    const side: PipelineSettingsRecord = { ...REC, stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, side: true } : s)) };
+    serve((url, method, body) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: side } };
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') return { status: 200, body: { pipeline: { ...side, settings_version: 6, ...(body as object) } } };
+      if (url.startsWith('/api/v2/stage-rules'))
+        return { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 2, status: 'active' }], built_in: [], may_add: true } };
+      return undefined;
+    });
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Remove Always skip' }));
+    expect(panel.querySelector('[data-target="skip:review"]')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const stages = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; side: boolean; skip_rule?: unknown }> }).stages;
+    expect(stages.find((s) => s.id === 'review')).toMatchObject({ side: false, skip_rule: { question: '', rule_id: 'sr_rev', revision: 2 } });
+  });
+
+  it('a removed Skip if stays gone when Queue PRs is added after it', async () => {
+    serve((url) =>
+      url.startsWith('/api/v2/stage-rules')
+        ? { status: 200, body: { items: [{ id: 'sr_rev', pipeline_id: 'eng', stages: ['review'], then: 'skip', jev: 'Docs only', revision: 1, status: 'active' }], built_in: [], may_add: true } }
+        : undefined,
+    );
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Remove Skip if' }));
+    await plus(panel, 'When a task arrives', /^Queue PRs/);
+    expect(await within(panel).findByText('Queue PRs')).toBeTruthy();
+    expect(within(panel).queryByText('Docs only')).toBeNull();
+    expect(within(panel).queryByRole('button', { name: 'Remove Skip if' })).toBeNull();
+    expect(panel.querySelector('[data-target="skip:review:locked"]')).toBeNull();
+  });
+
+  it('File into: the pencil moves focus to the picker, and a choice gives it back to the pencil', async () => {
+    const filed: PipelineSettingsRecord = { ...REC, stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { file_into: 'ops' } } : s)) };
+    queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE, { ...PIPE, id: 'ops', name: 'Operations' }, { ...PIPE, id: 'sales', name: 'Sales' }]);
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: filed } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Edit File into Operations' }));
+    const picker = await within(panel).findByRole('combobox', { name: 'File into' });
+    await waitFor(() => expect(document.activeElement).toBe(picker));
+    fireEvent.click(picker);
+    const option = await screen.findByRole('option', { name: 'Sales' });
+    fireEvent.pointerDown(option, { pointerType: 'mouse' });
+    fireEvent.click(option);
+    const pencil = await within(panel).findByRole('button', { name: 'Edit File into Sales' });
+    await waitFor(() => expect(document.activeElement).toBe(pencil));
+  });
+
   it('keeps a Skip if on the last stage when something else is saved', async () => {
     serve((url, method) => {
       if (url.startsWith('/api/v2/stage-rules')) {

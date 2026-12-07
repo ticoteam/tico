@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import {
   retireMonitor,
   saveMonitor,
@@ -456,6 +456,7 @@ export function StageLine({
   onRemove,
   removeTarget,
   off = false,
+  editRef,
 }: {
   /** What the line is, for its buttons' names: "Edit <what>", "Remove <what>". */
   what: string;
@@ -468,6 +469,8 @@ export function StageLine({
   removeTarget?: string;
   /** Kept but not acting (a Skip if the stage cannot carry). */
   off?: boolean;
+  /** The pencil, for focus to come back to when an edit closes. */
+  editRef?: Ref<HTMLButtonElement>;
 }) {
   return (
     <div className={off ? 'sp-ln is-off' : 'sp-ln'} title={title} data-target={target}>
@@ -478,7 +481,7 @@ export function StageLine({
         </span>
       ) : (
         <>
-          {onEdit && <IconButton icon="edit" label={`Edit ${what}`} size="sm" quiet className="sp-tb" onClick={onEdit} />}
+          {onEdit && <IconButton ref={editRef} icon="edit" label={`Edit ${what}`} size="sm" quiet className="sp-tb" onClick={onEdit} />}
           {onRemove && (
             <IconButton icon="close" label={`Remove ${what}`} size="sm" quiet className="sp-tb" onClick={onRemove} data-target={removeTarget} />
           )}
