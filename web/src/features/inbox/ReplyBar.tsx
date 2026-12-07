@@ -74,7 +74,8 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
     send: async (text, id) => {
       // a company rule may hold the comment (HTTP 200, `held`): nothing was written yet
       const res = await commentOnTask(task, text, id);
-      return 'held' in res ? { held: res.held.reason || 'Held for review' } : 'sent';
+      const held = 'held' in res ? res.held : undefined;
+      return held ? { held: (typeof held === 'string' ? held : held.reason) || 'Held for review' } : 'sent';
     },
   };
 }
