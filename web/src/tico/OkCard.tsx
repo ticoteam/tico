@@ -52,7 +52,8 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   if (!shown) return null;
   // Refused here and back in the dock: the dock alone offers the answer again, the reason stays where it was given.
   const back = kept && mine?.why !== undefined && !ok && linked && pinned?.(linked);
-  const told = (why?: string) => key && setFrom({ key, why });
+  // Taken: nothing of it is held here any more, so an OK that waits again (Undo) is the dock's alone.
+  const told = (why?: string | null) => key && setFrom(why === null ? null : { key, why });
   return back ? (
     <AskCard name={kept.about || kept.ask.line || kept.title} who={kept.ask.by ?? kept.owner_id} error={mine.why} />
   ) : (

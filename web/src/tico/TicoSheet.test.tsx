@@ -428,6 +428,29 @@ describe("Tico's head", () => {
     expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
   });
 
+  it('lets the dock alone offer an OK that comes back after it was approved under the message (Undo)', async () => {
+    const path = '/api/v2/tasks/t9/asks/rs/ok';
+    const sent = queuedReply({ said: linkingMessage() });
+    onTestFinished(() => queryClient.clear());
+    await show(() => <TicoSheet />, false, 'room1', '', queryClient);
+    // Tico not known yet: the message's own card gives the OK, and it is approved there
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(sent.map((r) => r.url)).toContain(path));
+    // Tico becomes known; the OK waits again (taken back), read afresh: the dock pins it
+    act(() => {
+      shown.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    });
+    await act(async () => {
+      for (const queryKey of [['flow'], taskDetailQuery('t9').queryKey, ['email-send-state', 's9']]) await shown.invalidateQueries({ queryKey });
+    });
+    expect(await screen.findByRole('region', { name: 'Waiting approval' })).toBeTruthy();
+    await waitFor(() => expect(shown.isFetching()).toBe(0));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
   it('offers no @ list in its box: every message reaches Tico', async () => {
     serve(0);
     await show(() => <TicoSheet />, false, 'room1');
