@@ -2053,8 +2053,9 @@ pub(crate) mod probe_tests {
     use super::*;
     use crate::util::write_script;
 
-    /// PATH is process-wide, so the tests that put fake runtimes on it run one at a time.
-    pub(crate) static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// PATH is process-wide, so the tests that put fake runtimes on it run one at a time. An async test holds it across
+    /// its awaits, so it is tokio's: a sync test takes it with `blocking_lock`.
+    pub(crate) static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Fake runtime executables first on PATH, each reporting `version`: each run appends its arguments to one log, so
     /// spawns can be counted. Returns the log and the PATH to put back.
@@ -2079,7 +2080,7 @@ pub(crate) mod probe_tests {
 
     #[tokio::test]
     async fn antigravity_preflight_requires_its_own_sign_in() {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "1.0.0");
         let agy = root.join("bin/agy");
@@ -2124,7 +2125,7 @@ pub(crate) mod probe_tests {
     /// so the row says missing and Settings offers Reconnect. A Codex that cannot answer it keeps the status's word.
     #[tokio::test]
     async fn a_codex_login_its_app_server_finds_signed_out_is_missing() {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "codex-cli 0.172.0");
         let reply = root.join("account.json");
@@ -2168,7 +2169,7 @@ pub(crate) mod probe_tests {
     /// turn on it would run with steering and `--effort` off.
     #[tokio::test]
     async fn a_claude_code_slow_to_answer_its_version_still_reports_it() {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "2.1.332");
         crate::util::write_script(

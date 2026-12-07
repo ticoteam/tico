@@ -5,7 +5,6 @@
 // A turn's failure carries its whole report, and the caches key on tuples: both read better as they are.
 #![allow(clippy::result_large_err, clippy::type_complexity)]
 // baseline, remove as fixed
-#![allow(clippy::await_holding_lock)]
 #![allow(clippy::assertions_on_constants)]
 #![allow(clippy::bool_assert_comparison)]
 #![allow(clippy::cloned_ref_to_slice_refs)]

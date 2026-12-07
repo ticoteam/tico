@@ -79,9 +79,10 @@ pub async fn report(client: &Client) {
     }
 }
 
-/// Tests that note panics hold this: the lists are the process's own.
+/// Tests that note panics hold this: the lists are the process's own. An async test holds it across its awaits, so it
+/// is tokio's: a sync test takes it with `blocking_lock`.
 #[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 pub(crate) fn note_for_test(file: &str, line: u32) {
@@ -94,7 +95,7 @@ mod tests {
 
     #[test]
     fn keeps_only_a_location_in_this_crate_once_an_hour_and_at_most_five() {
-        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = TEST_LOCK.blocking_lock();
         let _ = take();
         note("src/runner.rs", 812);
         note("src/runner.rs", 812);

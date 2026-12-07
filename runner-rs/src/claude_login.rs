@@ -1181,9 +1181,7 @@ mod tests {
     #[tokio::test]
     async fn a_plan_usage_read_lists_the_plans_codex_models_after_the_catalog_refresh() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir = scratch();
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -1259,9 +1257,7 @@ done
     /// A plan usage read whose `model/list` is answered by `answer` (shell, with `$id` and `$round`, 1 before the
     /// catalog refresh and 2 after it; it sets `round=2` itself once the first list ends).
     async fn usage_listing(answer: &str) -> Value {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir = scratch();
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
