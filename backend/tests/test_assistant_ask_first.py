@@ -249,3 +249,13 @@ def test_only_the_person_signed_in_themselves_can_read_or_change_ask_first(api):
     # 5. Another admin/owner calling PUT /api/v2/me/assistant only changes their own setting, never Ben's.
     put(api, "me/assistant", {"ask_first": False}, token="ana-test")
     assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}
+
+    # 6. Nor can a personal API token, which a script or an agent may hold.
+    token = post(api, "me/tokens", {"label": "script"}, token="ana-test")["token"]
+    put(api, "me/assistant", {"ask_first": True}, token="ana-test")
+    for call in (
+        api.get("/api/v2/me/assistant", headers=headers(token)),
+        api.put("/api/v2/me/assistant", json={"ask_first": False}, headers=headers(token)),
+    ):
+        assert call.status_code == 403 and call.json()["error"]["code"] == "person_only", call.text
+    assert get(api, "me/assistant", token="ana-test") == {"ask_first": True}
