@@ -124,4 +124,10 @@ class InboxRules(TypedDict):
     rules: str
     previous_rules: str | None
     can_revert: bool
-    hiding: bool  # false while there are no rules or Decide is off, unavailable or at its cap: nothing is hidden
+    hiding: bool  # whether the rules can hide new items now
+    hiding_off: str | None  # when not: no_rules, cap (the month's spend), limit (the person's hour or day), unavailable
+    hiding_resumes_at: str | None  # with `limit`: when the person's window has room again
+
+
+class InboxRulesSaved(InboxRules):
+    changed: bool  # false when the text was already saved: `previous_rules` is still the last real change's

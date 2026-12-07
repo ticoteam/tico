@@ -533,7 +533,7 @@ def inbox_mark(api, args):
 @tool(
     "tico_inbox_rules_show",
     "The person's Inbox Rules alone, without their Inbox: `rules`, `previous_rules` (what the last save replaced: "
-    "saving it again is undo) and `hiding` (false: nothing is hidden, Decide is off or at its cap).",
+    "saving it again is undo), `hiding` and, when false, why (`hiding_off`).",
     {},
 )
 def inbox_rules_show(api, args):
