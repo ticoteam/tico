@@ -97,6 +97,9 @@ describe('a read that failed', () => {
     render(<Read error={starting()} retry={retry} />);
     vi.advanceTimersByTime(FIVE_MIN);
     expect(retry).not.toHaveBeenCalled();
+    // the stream that timed out meanwhile reconnects after a jittered wait: open it before it answers
+    while (FakeEventSource.last.readyState === 2) vi.advanceTimersToNextTimer();
+    expect(retry).not.toHaveBeenCalled();
     FakeEventSource.last.feed(opening(900));
     expect(retry).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(FIVE_MIN);
