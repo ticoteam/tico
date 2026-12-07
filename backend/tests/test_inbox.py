@@ -190,7 +190,15 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
 
 def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
     first = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
-    assert first == {"rules": "Hide newsletters.", "previous_rules": "", "can_revert": True}
+    assert first == {
+        "rules": "Hide newsletters.",
+        "previous_rules": "",
+        "can_revert": True,
+        "changed": True,
+        "hiding": False,
+        "hiding_off": "off",
+        "hiding_resumes_at": None,
+    }
     put(api, "inbox/rules", {"rules": "Hide newsletters and receipts."}, token="ben-test")
     shown = inbox(api)
     assert (shown["rules"], shown["previous_rules"]) == ("Hide newsletters and receipts.", "Hide newsletters.")
@@ -231,6 +239,91 @@ def test_the_persons_own_assistant_sets_their_rules_only_as_the_switch_allows_an
     err, refused = call(api, "tico_inbox_rules_set", {}, token="ben-test")
     assert err and refused["error"] == "usage", "the whole text is required"
     assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_set"])
+
+
+def test_the_rules_read_alone_say_whether_they_can_hide_anything_now_and_why_not(api, monkeypatch):
+    """GET inbox/rules answers with the person's rules, the text Revert puts back and `hiding`, with `hiding_off` the
+    known reason nothing new is hidden: no rules, the month's spend cap, the person's own hour or day of Decide calls
+    used up (with when it resumes), off (no Decide provider is set up) or unavailable (a demo or rehearsal)."""
+    from backend import inbox_cache, judge, limits
+
+    assert get(api, "inbox/rules", token="ben-test") == {
+        "rules": "",
+        "previous_rules": None,
+        "can_revert": False,
+        "hiding": False,
+        "hiding_off": "no_rules",
+        "hiding_resumes_at": None,
+    }
+    # The test install has no Decide provider at all: Decide is off, read from the real settings, nothing stubbed.
+    saved = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    assert (saved["hiding"], saved["hiding_off"]) == (False, "off")
+    # A provider is set up but the install cannot ask it (a demo): unavailable, not off.
+    monkeypatch.setattr(judge, "primary_engine", lambda *a, **k: lambda *q: None)
+    monkeypatch.setattr(api.app.state.store.settings, "demo", True)
+    assert get(api, "inbox/rules", token="ben-test")["hiding_off"] == "unavailable"
+    monkeypatch.undo()
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: None)
+    monkeypatch.setattr(judge, "over_spend_cap", lambda *a, **k: (10.0, 8.0))  # the month's spend at its cap
+    assert get(api, "inbox/rules", token="ben-test")["hiding_off"] == "cap"
+    monkeypatch.undo()
+
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: object())  # Decide on
+    shown = get(api, "inbox/rules", token="ben-test")
+    assert (shown["hiding"], shown["hiding_off"], shown["hiding_resumes_at"]) == (True, None, None)
+    assert put(api, "inbox/rules", {"rules": "Hide newsletters.\nHide receipts."}, token="ben-test")["hiding"] is True
+    # The person's own hour of decide.rank used up: an engine is still built, but every new ask is refused.
+    hour = limits.ceilings(judge.DECIDE_RANK)["hr"]
+    now = limits.clock_ms()
+    with api.app.state.store.transaction() as c:
+        c.executemany(
+            "INSERT INTO limit_hits(action_id, scope, action, at) VALUES (?,?,?,?)",
+            [(f"t{n}", inbox_cache.scope_of(BEN), judge.DECIDE_RANK, now - 1000) for n in range(hour)],
+        )
+    used = get(api, "inbox/rules", token="ben-test")
+    assert (used["hiding"], used["hiding_off"]) == (False, "limit"), used
+    assert used["hiding_resumes_at"] and used["hiding_resumes_at"] > H.now()
+    assert get(api, "inbox/rules", token="ana-test")["hiding_off"] == "no_rules", "each person's own window"
+    cleared = put(api, "inbox/rules", {"rules": ""}, token="ben-test")
+    assert (cleared["hiding"], cleared["hiding_off"]) == (False, "no_rules")
+
+
+def test_saving_the_same_rules_changes_nothing_and_offers_no_undo(api):
+    """A save of the text already saved says `changed: false` and keeps the last real change's `previous_rules`, so
+    the Assistant never offers an undo that would roll back an edit the person made on the Rules sheet."""
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    sheet = put(api, "inbox/rules", {"rules": "Hide receipts."}, token="ben-test")
+    assert sheet["changed"] is True
+    same = put(api, "inbox/rules", {"rules": "Hide receipts."}, token="ben-test")
+    assert (same["changed"], same["rules"], same["previous_rules"]) == (False, "Hide receipts.", "Hide newsletters.")
+    assert get(api, "inbox/rules", token="ben-test")["previous_rules"] == "Hide newsletters.", "Revert's history kept"
+
+
+def test_the_persons_own_assistant_reads_their_rules_without_their_inbox_and_undoes_its_save(api, monkeypatch):
+    from backend import inbox
+
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    put(api, "inbox/rules", {"rules": "Hide:\nNewsletters."}, token="ana-test")
+    put(api, "access/rules", {"delegated_bots_direct": True})
+    _, attempt = assistant_turn(api, "ben-test", "What are my Inbox rules?")
+    listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
+    assert "tico_inbox_rules_show" in listed
+
+    def no_items(*a, **k):
+        raise AssertionError("reading the rules builds no Inbox")
+
+    monkeypatch.setattr(inbox, "build", no_items)
+    err, shown = call(api, "tico_inbox_rules_show", {}, token=attempt["token"])
+    assert not err and shown["rules"] == "Hide newsletters.", shown
+    err, saved = call(
+        api, "tico_inbox_rules_set", {"rules": "Hide newsletters.\nHide receipts."}, token=attempt["token"]
+    )
+    assert not err and saved["previous_rules"] == "Hide newsletters.", saved
+    # "undo": the Assistant saves the text its save replaced.
+    err, undone = call(api, "tico_inbox_rules_set", {"rules": saved["previous_rules"]}, token=attempt["token"])
+    assert not err and undone["rules"] == "Hide newsletters."
+    assert get(api, "inbox/rules", token="ana-test")["rules"] == "Hide:\nNewsletters.", "never another person's"
+    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_show"])
 
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):
