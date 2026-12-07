@@ -2303,7 +2303,7 @@ def not_held_by_hand(conn: "sqlite3.Connection", row: Row) -> bool:
 
 def fill_open_slots(conn: "sqlite3.Connection", stage_ids: Sequence[str] | None = None) -> list[str]:
     """Move every task that is ready and has room, oldest first. Run when a pipeline's settings change a limit. The
-    never-stuck check does the same for every task on each pass, so a freed slot is filled within 10 seconds. Returns
+    never-stuck check does the same for every task on each pass, so a freed slot is filled within a minute. Returns
     the ids of the tasks it moved."""
     sql = (
         "SELECT t.id FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "

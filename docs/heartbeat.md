@@ -20,7 +20,7 @@ A beat runs these steps in this order. A step runs only when it is due. If one s
 | Turn fixer | Recovery | Every beat |
 | Run housekeeping | Recovery | Every beat |
 | Shipped merges | Recovery | Every beat |
-| Never-stuck check | Recovery | Every beat |
+| Never-stuck check | Recovery | Every minute |
 | Deferred runs | Due times | Every beat |
 | Queue check | Recovery | Every beat |
 | CI build time | Recovery | Every 5 minutes, GitHub worker |
@@ -40,6 +40,8 @@ A beat runs these steps in this order. A step runs only when it is due. If one s
 | Jev's page verdicts | Due times | Every beat, model worker |
 | Jev's idea check | Due times | Every beat, model worker |
 | Related input | Due times | Every beat, model worker |
+| Monitors | Due times | Every minute, model worker |
+| When stuck checks | Due times | Every 10 minutes, model worker |
 
 What each step does is listed in [System routines](system-routines.md). On the Heartbeat screen, **Steps** groups the steps by kind. Each row shows:
 

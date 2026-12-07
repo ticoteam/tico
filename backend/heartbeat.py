@@ -387,19 +387,30 @@ def task_verdicts(ctx: Context) -> tuple[str | None, bool]:
     return f"Decision model {' and '.join(said)}", False
 
 
+def _monitor_at(ctx: Context) -> str:
+    return ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
 def monitors(ctx: Context) -> tuple[str | None, bool]:
-    # Monitors (backend/monitor_core.py): the messages wake Monitors kept quiet are settled (rules.settle_monitored),
-    # then the sweep Monitors' due checks asked (stage_rule_timers.monitor_sweep), each with no transaction held.
+    # Wake Monitors (backend/monitor_core.py): the messages they kept quiet are settled (rules.settle_monitored) with
+    # no transaction held. Every minute, so a bot a held message should wake is woken as soon as before.
     from . import rules as wake_rules
+
+    settled = int(wake_rules.settle_monitored(ctx.store, _monitor_at(ctx)).get("settled") or 0)
+    if not settled:
+        return None, True
+    return f"Monitors checked {settled}", False
+
+
+def stuck_checks(ctx: Context) -> tuple[str | None, bool]:
+    # Sweep Monitors (the "When stuck" checks): their due checks asked (stage_rule_timers.monitor_sweep) with no
+    # transaction held. A stall is a matter of hours, so every 10 minutes.
     from . import stage_rule_timers
 
-    at = ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    settled = wake_rules.settle_monitored(ctx.store, at)
-    swept = stage_rule_timers.monitor_sweep(ctx.store, at)
-    checked = int(settled.get("settled") or 0) + int(swept.get("checked") or 0)
+    checked = int(stage_rule_timers.monitor_sweep(ctx.store, _monitor_at(ctx)).get("checked") or 0)
     if not checked:
         return None, True
-    return f"Monitors checked {checked}", False
+    return f"When stuck checks asked {checked}", False
 
 
 # ----------------------------------------------------------------------------- the steps, in the order they run
@@ -436,7 +447,7 @@ STEPS = [
         "never_stuck",
         "Never-stuck check",
         "recovery",
-        None,
+        MINUTE,
         S.step_never_stuck,
         failure="never_stuck",
         capture="scheduler",
@@ -575,6 +586,16 @@ STEPS = [
         lane=MODELS,
     ),
     Step("monitors", "Monitors", "due", MINUTE, monitors, failure="monitors", capture="scheduler", lane=MODELS),
+    Step(
+        "stuck_checks",
+        "When stuck checks",
+        "due",
+        TEN_MINUTES,
+        stuck_checks,
+        failure="stuck_checks",
+        capture="scheduler",
+        lane=MODELS,
+    ),
 ]
 BY_KEY = {step.key: step for step in STEPS}
 CONTROLLED = {step.control: step for step in STEPS if step.control}
