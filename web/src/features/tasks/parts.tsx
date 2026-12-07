@@ -10,12 +10,16 @@ import { Pill } from '@/kit/Pill';
 import { waitsOnMe } from './needs';
 import type { Stage, TaskItem } from './queries';
 
-/** A teammate's face from the directory; nothing for nobody. */
-export function Face({ actor, size = 22 }: { actor: string | null | undefined; size?: 22 | 28 }) {
+/** A teammate's face from the directory; nothing for nobody. Its ring is `live` where the caller knows it (a task's own
+    card: working on that task now), else the teammate working at all. */
+export function Face({ actor, size = 22, live }: { actor: string | null | undefined; size?: 22 | 28; live?: boolean }) {
   const who = useActor(actor);
   if (!actor) return null;
-  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={who?.working} size={size} />;
+  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? who?.working} size={size} />;
 }
+
+/** An agent is on the task now (starting or working): the ring on its owner's face says so. Queued shows nothing. */
+export const workingOn = (t: Pick<TaskItem, 'status_line'>) => t.status_line === 'working' || t.status_line === 'starting';
 
 /** What hangs in a row's margin: the amber Flow mark when it waits on you (Needs you names it), else nothing. A
     stopped agent, someone else's turn and work going on show inside the task. */

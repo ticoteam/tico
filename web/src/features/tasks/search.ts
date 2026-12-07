@@ -14,18 +14,18 @@ export const LAST_PREF = 'tasks.pipeline.v1';
 /** What LAST_PREF holds when All tasks was the list opened last. */
 export const ALL_TASKS = 'all';
 
-/** A pipeline's pill other than All and its stages': its snoozed, done and closed tasks. */
+/** An old pill's address (the tabs are gone): the board opens every stage's Snoozed, or Done or Closed, then drops it. */
 export type PipelinePill = 'snoozed' | 'done' | 'closed';
 const PILLS: readonly PipelinePill[] = ['snoozed', 'done', 'closed'];
 
 /** The history state's key for the title search's Add opens the New task box with (`tasks.compose`). */
 export const NEW_TITLE = 'newTitle';
 
-/** What a pipeline's address holds: the view (when chosen), the pill (none is All), any inline editor panel, and the filters. */
+/** What a pipeline's address holds: the view (when chosen), an old pill or stage to open, any inline editor panel, and the filters. */
 export interface TasksSearch extends Filters {
   view?: View;
   pill?: PipelinePill;
-  /** A stage's pill: that stage's id. */
+  /** A stage to open (unfolded), then dropped from the address. */
   stage?: string;
   /** Inline editor SidePanel: `pipeline`, `new-pipeline`, or `stage:<stageId>`. */
   panel?: string;
