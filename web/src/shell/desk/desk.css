@@ -48,8 +48,27 @@
 .desk-side{flex:none;width:384px;display:flex}
 .desk-record{flex:none;width:344px;display:flex}
 .desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
-/* Company's strip of pages over each of them (Rail.tsx CompanyStrip) */
+/* Company's strip of pages over each of them (CompanyStrip.tsx). On a computer the tabs that fit show and the rest
+   go under More at the row's end: a tab past the cut stays drawn, out of sight, so the row can measure it. */
 .desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
+:where(html:not([data-layout="cards"])) .desk-kids .docs{position:relative;overflow:hidden}
+.desk-kids .doc-tab.is-over,.desk-kids-more.is-over{position:absolute;top:0;visibility:hidden;pointer-events:none}
+.desk-kids-more{margin-left:auto;display:flex;flex:none}
+.desk-kids .doc-tab.is-more{border:0;background:none;font:inherit;cursor:pointer}
+.desk-kids .doc-tab.is-more[data-popup-open]{color:var(--ink)}
+/* a phone's row scrolls sideways and fades where it runs off, the left too once scrolled */
+/* stylelint-disable color-no-hex -- mask */
+html[data-layout="cards"] .desk-kids .docs{
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - var(--s-12)),transparent);
+  mask-image:linear-gradient(90deg,#000 calc(100% - var(--s-12)),transparent)}
+html[data-layout="cards"] .desk-kids .docs.is-scrolled{
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 var(--s-6),#000 calc(100% - var(--s-12)),transparent);
+  mask-image:linear-gradient(90deg,transparent,#000 var(--s-6),#000 calc(100% - var(--s-12)),transparent)}
+html[data-layout="cards"] .desk-kids .docs.is-end{-webkit-mask-image:none;mask-image:none}
+html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 var(--s-6));
+  mask-image:linear-gradient(90deg,transparent,#000 var(--s-6))}
+/* stylelint-enable color-no-hex */
 .desk-kids.is-library{margin-top:calc(var(--s-1) * -1)}
 .desk-kids .doc-tab{display:inline-flex;align-items:center;gap:var(--s-1)}
 .desk-kids .doc-tab>.ico{width:14px;height:14px}

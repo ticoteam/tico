@@ -12,7 +12,8 @@ export type { MenuProps, MenuNode, MenuTeam, MenuMate, MenuCompany, MenuCounts, 
 export { orgTree, type OrgNode } from './orgTree';
 export { useDesk, type DeskControls } from './desk/context';
 export { type DeskParts } from './desk/Desk';
-export { CompanyStrip, DeskRail, type CompanyStripProps, type DeskRailProps } from './desk/Rail';
+export { DeskRail, type DeskRailProps } from './desk/Rail';
+export { CompanyStrip, type CompanyStripProps } from './desk/CompanyStrip';
 export { RailTeam, TeamColumn, type TeamProps } from './desk/Team';
 export { pingsOf, type Ping } from './desk/model';
 export { useArrangement, arrangementFor, isTeammate } from './arrangement';

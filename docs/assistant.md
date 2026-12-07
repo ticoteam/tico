@@ -15,7 +15,8 @@ On a computer the desk is a rail on the left and one stage beside it. The rail h
 waits in it, the Assistant with your threads listed under it (+ starts one, Archived brings one back), then Tasks,
 Company and Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J goes there from anywhere),
 the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip of them (Overview, Rules, Calendar,
-Library, Alignment, Improve, Automations, Permissions, Limits and the company modules). A support or team thread opens
+Library, Alignment, Improve, Automations, Permissions, Limits and the company modules); the ones that fit show and the
+rest are under More at the strip's end, and on a phone the strip scrolls sideways, fading at the edge. A support or team thread opens
 across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
 chat beside their page; ×, Esc or a click outside it goes back. A page opened from a chat takes the stage, its × back
 to the chat.
