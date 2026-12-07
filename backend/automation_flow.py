@@ -786,8 +786,8 @@ def check(flow):
         _need(
             isinstance(cap, dict)
             and set(cap) == {"per_30m"}
-            and _number(cap["per_30m"]) is not None
-            and 0 <= float(cap["per_30m"]) <= 10_000,
+            and (amount := _number(cap["per_30m"])) is not None
+            and 0 <= amount <= 10_000,
             "spend_cap",
             "is {per_30m: dollars}",
         )
@@ -862,11 +862,11 @@ def ended(flow, now):
 def _number(value):
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
     try:
+        if isinstance(value, (int, float)):
+            return float(value)
         return float(str(value).strip())
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
