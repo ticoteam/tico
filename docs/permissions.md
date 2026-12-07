@@ -16,6 +16,10 @@ never counts as a repeat against the sender ([How it works](how-it-works.md), ru
 
 An audience is **Everyone**, or a list of **humans**, **groups** and **bots**. Naming a group names everyone in it and in the groups nested in it, humans and bots. People and groups have the same three levels ([People and groups](#people-and-groups)). Anyone who may read or write a bot can also see it, whatever its See list says.
 
+Read shows a bot's automations and their runs, read-only; changing them still needs its owner or someone above it.
+Asking for the automations of a bot you see but may not read (`tico automation list --owner bot:<slug>`) answers
+that they are hidden, not an empty list.
+
 New bots, and every bot after an upgrade, start **Open**: Everyone for all three.
 
 ## Setting it

@@ -84,6 +84,7 @@ from .automation_access import (
     _may_end_intake_hold as _may_end_intake_hold,
     readable_intake_ids as readable_intake_ids,
     may_see as may_see,
+    reads_owner as reads_owner,
     may_reference as may_reference,
     _seen_if_builtin as _seen_if_builtin,
     deletable as deletable,
@@ -2511,7 +2512,7 @@ def _owner_filter(c, owner: str) -> str:
 def automations_list(
     request: Request, deps: Injected, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0
 ):
-    """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
+    """The automations the caller may change, and read-only those of the bots they may Read, newest first; up to 500 a page,
     and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
     list)."""
     store, auth = deps.store, deps.auth
@@ -2548,7 +2549,21 @@ def automations_list(
             for r, flow in itertools.islice(visible, min(start, len(rows)), None)
         )
         shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        if owner and not shown and not start:
+            _hidden_owner(auth, c, who, owner)
     return {"automations": shown, "next": more}
+
+
+def _hidden_owner(auth: "Auth", c, who, owner: str):
+    """A list asked for one bot's automations and got none: when the caller sees that bot but may not read it, say
+    they are hidden (403) rather than answer an empty list. A bot they cannot see answers empty, as an unknown one
+    does, so the answer does not say it exists."""
+    found = H.resolve_bot(c, F.owner_ref(owner)) if F.owner_ref(owner).startswith("bot:") else None
+    if not found:
+        return
+    access = auth.bot_access(c, who, found["id"])
+    if access["see"] and not access["read"]:
+        raise Problem("forbidden", f"You can't read {found['slug']}'s activity, so its automations are hidden", 403)
 
 
 @router.get(

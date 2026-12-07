@@ -18,6 +18,7 @@ __all__ = [
     "_may_end_intake_hold",
     "readable_intake_ids",
     "may_see",
+    "reads_owner",
     "may_reference",
     "_seen_if_builtin",
     "deletable",
@@ -73,6 +74,7 @@ class Chart:
         self.archived = AU.H.archived_bots(c)
         self.groups = self.roster.get("org_groups") or cast("dict[Any, Any]", {})
         self.bare = True  # a bare person id in reports_to (backend/people.py org_parent)
+        self.reads: dict[str, bool] = {}  # reads_owner's answer for each bot this request asked about
 
     def manages(self: Any, slug: Any):
         """Whether the bot manages its direct reports now: the team rule and its own switch (report_managers.manages)."""
@@ -184,11 +186,31 @@ def readable_intake_ids(c: Any, who: Any, *, inboxes: Any = None):
 
 
 def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = ""):
-    """Seeing follows the change rule."""
+    """Seeing follows the change rule, and Read on the bot that owns it shows it too, read-only (docs/permissions.md:
+    Read covers a bot's routines)."""
     AU = _AU()
     if aid.startswith(AU.INTAKE_AUTOMATION):
         return AU._intake_inbox(c, who, aid) is not None
-    return AU.may_change(c, who, {**flow, "readonly": False}, chart)
+    return AU.may_change(c, who, {**flow, "readonly": False}, chart) or reads_owner(c, who, flow.get("owner"), chart)
+
+
+def reads_owner(c: Any, who: Any, owner: Any, chart: Any = None) -> bool:
+    """Whether `who` has Read on the bot `owner` names (`bot:<id or slug>`); False for any other owner. A list asks it
+    of every row, so `chart` keeps each bot's answer for the rest of the request."""
+    AU = _AU()
+    ref = AU.F.owner_ref(owner)
+    if who.role not in ("human", "owner", "bot") or not ref.startswith("bot:"):
+        return False
+    known: dict[str, bool] | None = getattr(chart, "reads", None)
+    if known is not None and ref in known:
+        return known[ref]
+    from . import teammate_access
+
+    found = AU.H.resolve_bot(c, ref)
+    level = bool(cast(Any, teammate_access).bot_levels(c, who, [found["id"]])[found["id"]]["read"]) if found else False
+    if known is not None:
+        known[ref] = level
+    return level
 
 
 def may_reference(c: Any, who: Any, aid: Any):
