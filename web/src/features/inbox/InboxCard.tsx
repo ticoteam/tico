@@ -212,7 +212,7 @@ function MailBody({ item }: { item: InboxItem }) {
     buttons in the sheet's one row, `slot`, once it is drawn) and the context under it. */
 export function InboxCard({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) {
   return (
-    <article className="ibx-card" data-lane={item.lane} aria-label={item.title}>
+    <article className="ibx-card" data-lane={item.lane} aria-label={item.title} data-target={`inbox-item:${item.item_ref}`}>
       <CardHead item={item} from={!asksWithFace(item)} />
       <Title item={item} />
       {item.lane === 'tasks' ? <TaskBody item={item} triage={triage} slot={slot} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}

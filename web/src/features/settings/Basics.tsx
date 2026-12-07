@@ -277,7 +277,11 @@ function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdi
           {mayHand && <Verb onClick={() => setHanding('owner')}>Make owner</Verb>}
           {myEmail && <Verb onClick={() => setHanding('email')}>Change email</Verb>}
           {/* The owner marks someone as left (`removable` is about removing a left person for good, below). */}
-          {youOwn && !p.owner && <Verb onClick={() => setConfirm(true)}>Remove</Verb>}
+          {youOwn && !p.owner && (
+            <Verb onClick={() => setConfirm(true)} target={`person-remove:${p.id}`}>
+              Remove
+            </Verb>
+          )}
         </Foot>
       )}
       {handing === 'owner' && <OwnerDialog p={p} ownerName={ownerName} onClose={() => setHanding(null)} />}

@@ -1,14 +1,16 @@
 // Structural runtime UI health invariants for release candidates (runs inside ci.yml web-journeys alongside journeys.ts).
 // Checks axe-core WCAG 2.1 AA, horizontal overflow, active-pane inertness on resize, phone sheet stacking, and idle
 // style-recalc count (count, never wall-clock ms). Reuses hub/fixture.ts error/API monitoring.
+// The app's chrome is found by its `data-target="<kind>:<id>"` (src/motion/target.ts), never by CSS classes or words,
+// which a redesign changes (journeys.ts says the rule in full).
 /// <reference lib="dom" />
 import axe from 'axe-core';
 import type { Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test } from './hub/fixture.ts';
 
 const ROUTES = ['/', '/tasks', '/settings/general'] as const;
-/** The desktop's drawn frame: the chat-first desk (shell/desk), or a shell pane open. */
-const PLACE = '.desk, .shell-place:not([data-shut])';
+/** The drawn frame: a sheet shown (`sheet:<id>`), the desk's Tico or page (shell/desk), or a shell pane open. */
+const PLACE = '[data-target^="sheet:"]:not([data-shut]):visible';
 
 async function settleAnimations(page: Page) {
   // Wait for running finite entry animations/fades (e.g., .qchips @starting-style opacity transition) before axe runs.
@@ -83,7 +85,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
         // Resize with a task modal open (1000 -> 1300 px) must not leave active shell panes locked inert after close.
         await page.goto(`${hub.url}/tasks`);
         // the seeded company always has tasks waiting: the check never skips
-        const firstTask = page.locator('.tk-item a.card').first();
+        const firstTask = page.locator('[data-target^="stage:"] [data-target^="task:"]').first();
         await expect(firstTask).toBeVisible();
         {
           await page.setViewportSize({ width: 1000, height: 900 });
@@ -127,7 +129,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone 
   try {
     for (const route of ROUTES) {
       if (route !== '/') await phone.goto(`${hub.url}${route}`);
-      await phone.locator('main, .shell-place').first().waitFor({ state: 'visible' });
+      await phone.locator('main, [data-target^="sheet:"]').first().waitFor({ state: 'visible' });
       await checkNoOverflow(phone, `mobile ${route}`);
       await runAxe(phone, `mobile ${route}`);
     }

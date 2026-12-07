@@ -159,7 +159,7 @@ export function Desk(p: DeskProps) {
                 {p.parts.rail}
               </nav>
               {/* Tico stays drawn while hidden (its chat keeps its place), folded so its slow reads wait */}
-              <div className="desk-tico" hidden={!assistant} inert={mate || undefined}>
+              <div className="desk-tico" hidden={!assistant} inert={mate || undefined} data-target="sheet:tico">
                 <SheetContext value={sheet('tico', undefined, !assistant)}>{p.tico}</SheetContext>
               </div>
               {mate ? (
@@ -174,7 +174,7 @@ export function Desk(p: DeskProps) {
                     <SheetContext value={sheet('chat', () => p.onCloseChat?.())}>{thread}</SheetContext>
                   ) : (
                     <>
-                      <div className="desk-wspage">
+                      <div className="desk-wspage" data-target="sheet:page">
                         <SheetContext value={sheet('page', via && p.chatKey ? toChat : undefined)}>
                           {company && p.parts.company}
                           {p.page}

@@ -715,7 +715,7 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
   );
   return (
     <>
-      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true">
+      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true" data-target={`live:${r.bot}`}>
         <div className="msg-main">
           <div className="msg-meta">
             <Face who={who} size={metaFace(who)} live decorative />

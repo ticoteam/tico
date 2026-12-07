@@ -107,9 +107,9 @@ export function SwitchLine({
 }
 
 /** An action that is not a button until you point at it. */
-export function Verb({ children, onClick, quiet }: { children: ReactNode; onClick: () => void; quiet?: boolean }) {
+export function Verb({ children, onClick, quiet, target }: { children: ReactNode; onClick: () => void; quiet?: boolean; /** `<kind>:<id>` for Tico's flights. */ target?: string }) {
   return (
-    <button type="button" className={quiet ? 'verb is-quiet' : 'verb'} onClick={onClick}>
+    <button type="button" className={quiet ? 'verb is-quiet' : 'verb'} onClick={onClick} data-target={target}>
       {children}
     </button>
   );

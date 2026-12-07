@@ -40,7 +40,7 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team 
         {MODES.filter((m) => can(m.id)).map((m) => {
           const on = m.on(path);
           return (
-            <Link key={m.id} className={on ? 'desk-mode is-on' : 'desk-mode'} to={to(m.to)} aria-current={on ? 'page' : undefined}>
+            <Link key={m.id} className={on ? 'desk-mode is-on' : 'desk-mode'} to={to(m.to)} aria-current={on ? 'page' : undefined} data-target={`nav:${m.id}`}>
               <Icon name={m.icon} />
               <span className="desk-mode-l">{m.label}</span>
             </Link>
