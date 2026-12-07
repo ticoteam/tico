@@ -249,6 +249,52 @@ def me(request: Request, deps: Injected):
     }
 
 
+def _own_person_session(who):
+    """Only the person, signed in themselves: never an API token, their Assistant, an agent, Agent Ops, Tico support or a
+    bot view."""
+    if who.role not in ("owner", "human") or who.via or who.via_token or who.task_actor or who.support or who.view:
+        raise Problem("person_only", "Only the person, signed in themselves, can change this setting", 403)
+
+
+@session_router.get(
+    "/api/v2/me/assistant",
+    **api_v2(
+        "Session",
+        "getMyAssistantSettings",
+        "The signed-in person's own Assistant settings",
+        "MyAssistantSettings",
+        responses={"403": error("person_only: only a person signed in themselves")},
+    ),
+)
+def my_assistant_settings(request: Request, deps: Injected):
+    from . import assistant
+
+    who = request.state.identity
+    deps.auth.domain(who)
+    _own_person_session(who)
+    with deps.store.read() as c:
+        return {"ask_first": assistant.ask_first_for(c, who.actor)}
+
+
+@session_router.put(
+    "/api/v2/me/assistant",
+    **api_v2(
+        "Session",
+        "setMyAssistantSettings",
+        "Update the signed-in person's own Assistant settings",
+        "MyAssistantSettings",
+        responses={"403": error("person_only: only a person signed in themselves")},
+    ),
+)
+def set_my_assistant_settings(request: Request, body: M.MyAssistantSettingsUpdate, deps: Injected):
+    from . import assistant
+
+    who = request.state.identity
+    deps.auth.domain(who)
+    _own_person_session(who)
+    return deps.mutate(request, body, lambda c: assistant.set_ask_first(c, who.actor, body.ask_first))
+
+
 # A person's own API tokens (backend/personal_tokens.py). Made only from a browser sign-in: a token is that
 # person everywhere else and may list and revoke its person's tokens, but it cannot mint one.
 @session_router.get(

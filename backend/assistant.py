@@ -69,6 +69,32 @@ def register_card_check(path, check):
 MAX_BACKGROUND_PER_DAY = 5  # cards the Assistant's own background run may put in one person's chat a day
 MORNING_KEY = "morning"  # the message's refs key: the company day it was sent for (one a day per person)
 MORNING_LOOKBACK_DAYS = 30  # a morning naming the same items as one older than this goes again
+ASK_FIRST_PREF = "assistant.ask_first"  # per-person preference in `preferences`: True makes their Assistant ask first
+
+
+def ask_first_for(c: Any, actor: str) -> bool:
+    """Whether this person turned on Ask before acting for their own Assistant (off by default)."""
+    if not actor:
+        return False
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, ASK_FIRST_PREF)).fetchone()
+    if not row:
+        return False
+    try:
+        return json.loads(row[0]) is True
+    except ValueError:
+        return False
+
+
+def set_ask_first(c: Any, actor: str, ask_first: bool) -> dict[str, bool]:
+    """Store this person's own Ask before acting preference."""
+    value = bool(ask_first)
+    c.execute(
+        "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+        "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (actor, ASK_FIRST_PREF, json.dumps(value), H.now()),
+    )
+    return {"ask_first": value}
+
 
 # ------------------------------------------------------------------ what the assistant may write directly
 # What an assistant turn may write on its own is what stays inside the team: creating a task (for its person, a bot or

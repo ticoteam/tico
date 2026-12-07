@@ -815,6 +815,7 @@ PUT /api/v2/letters/bots/{bot_id}/settings
 PUT /api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}
 PUT /api/v2/letters/settings
 PUT /api/v2/market/definition
+PUT /api/v2/me/assistant
 PUT /api/v2/me/signature
 PUT /api/v2/messages/{message_id}/reactions/{emoji}
 PUT /api/v2/model-subscriptions/plan-exits/{person}

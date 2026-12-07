@@ -30,6 +30,7 @@ import {
   startSignIn,
   renamePerson,
   revokeToken,
+  saveMyAssistant,
   sendInvite,
   setMyNotice,
   setPageOwner,
@@ -165,6 +166,17 @@ export const setNotice = defineAction({
   run: (ctx, { field, on }) => setMyNotice(myId(ctx), field, on),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: ({ field }) => setting(field),
+});
+
+export const setAssistantAskFirst = defineAction({
+  id: 'settings.assistantAskFirst',
+  title: 'Change whether your Assistant asks before acting',
+  kind: 'change',
+  input: z.strictObject({ askFirst: z.boolean() }),
+  tico: false,
+  run: (_ctx, { askFirst }) => saveMyAssistant(askFirst),
+  did: ({ askFirst }) => (askFirst ? 'Turned on' : 'Turned off'),
+  target: () => setting('assistant_ask_first'),
 });
 
 export const signOut = defineAction({

@@ -56,5 +56,14 @@ SCHEMAS.update(
             }
         ),
         "PersonalTokenRevoked": obj({"id": "s", "revoked": {"type": "boolean", "enum": [True]}}),
+        "MyAssistantSettings": obj(
+            {
+                "ask_first": {
+                    "type": "boolean",
+                    "description": "When true, this person's own Assistant shows a Confirm card before acting",
+                }
+            },
+            required=["ask_first"],
+        ),
     }
 )

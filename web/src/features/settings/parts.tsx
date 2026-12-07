@@ -85,6 +85,7 @@ export function Line({ label, target, children }: { label: string; target?: stri
 /** A label and a switch at the line's right edge; the whole line presses it. */
 export function SwitchLine({
   label,
+  detail,
   checked,
   onChange,
   target,
@@ -92,6 +93,7 @@ export function SwitchLine({
   wrap,
 }: {
   label: string;
+  detail?: string;
   checked: boolean;
   onChange: (on: boolean) => void;
   target?: string;
@@ -102,6 +104,7 @@ export function SwitchLine({
   return (
     <div className={wrap ? 'fact set-sw is-wrap' : 'fact set-sw'} data-target={target}>
       <Switch label={<span>{label}</span>} checked={checked} onCheckedChange={onChange} disabled={disabled} />
+      {detail && <span className="set-sw-detail">{detail}</span>}
     </div>
   );
 }
