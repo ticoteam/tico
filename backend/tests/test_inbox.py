@@ -372,6 +372,12 @@ def test_with_the_switch_off_the_assistant_puts_a_rules_change_on_the_persons_ow
     card = post(api, "assistant/actions", clear, token=attempt["token"])["action"]
     assert (card["summary"], card["description"]) == ("Clear your Inbox Rules", "Clear all your Inbox Rules")
 
+    # Another teammate may withdraw a waiting card, but its answer never carries the person's words.
+    pending = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
+    gone = post(api, f"assistant/actions/{pending['id']}/withdraw", {}, token="ana-test")["action"]
+    assert gone["status"] == "withdrawn" and "Customers" not in json.dumps(gone), gone
+    assert inbox(api)["rules"] == rules
+
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):
     """The walk stops at the CATCH_UP_SHOWN roots that still need the person, never at the ones they marked Done: here

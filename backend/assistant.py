@@ -3011,7 +3011,7 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
     **api_v2(
         "Assistant",
         "withdrawAssistantAction",
-        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead",
+        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead. A teammate's answer leaves out what the card would write (`body`, `diff`, `description`, `result`)",
         "AssistantActionResult",
     ),
 )
@@ -3067,11 +3067,18 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
                 None,
                 delivered_at=H.now(),
             )
-        return {
-            "action": action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
-        }
+        view = action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
+        if who.actor != row["owner"]:
+            # What the card would have written is its owner's own (their Inbox Rules, a message's text): a teammate who
+            # withdraws it learns only that it is withdrawn.
+            view = {k: v for k, v in view.items() if k not in WITHDRAWN_HIDDEN}
+        return {"action": view}
 
     return deps.mutate(request, body, work)
+
+
+# What a teammate's withdraw answer leaves out of a card that is not theirs.
+WITHDRAWN_HIDDEN = frozenset(("body", "diff", "description", "result", "delegation_origin"))
 
 
 @router.post(
