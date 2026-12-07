@@ -128,7 +128,8 @@ def test_a_cursor_the_log_no_longer_covers_or_other_access_resets(api):
     assert delta(api, ACTIVE, fresh, token="cara-test")["reset"] is True
 
 
-def test_an_unchanged_full_read_is_a_304_until_a_task_or_a_grant_changes(api):
+def test_an_unchanged_full_read_is_a_304_until_a_task_or_a_grant_changes(api, time_machine):
+    time_machine.move_to(time.time(), tick=False)
     task = post(api, "tasks", {"owner": "ops", "title": "Check the backups", "body": "Please."})
 
     def read(path, tag=None):
@@ -140,8 +141,14 @@ def test_an_unchanged_full_read_is_a_304_until_a_task_or_a_grant_changes(api):
         again = read(path, tag)
         assert again.status_code == 304 and again.content == b"" and again.headers["etag"] == tag, path
 
-    tag = read("tasks?" + ACTIVE).headers["etag"]
-    assert read("tasks?" + ACTIVE + "&brief=true", tag).status_code == 200  # another query, another tag
+    path = "tasks?" + ACTIVE
+    tag = read(path).headers["etag"]
+    # Crossing a minute can refresh the ETag even while the answer stays unchanged.
+    time_machine.shift(60)
+    revalidated = read(path, tag)
+    assert revalidated.status_code == 304 and revalidated.content == b""
+    tag = revalidated.headers["etag"]
+    assert read(path + "&brief=true", tag).status_code == 200  # another query, another tag
     post(api, "tasks/" + task["id"], {"version": task["version"], "title": "Check the backups twice"})
     changed = read("tasks?" + ACTIVE, tag)
     assert changed.status_code == 200 and "Check the backups twice" in changed.text
