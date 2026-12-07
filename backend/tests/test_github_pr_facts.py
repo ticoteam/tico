@@ -369,6 +369,25 @@ def test_app_github_read_pr_names_the_base():
     assert (read["base_ref"], read["base_sha"], read["head_sha"]) == ("main", BASE, HEAD)
 
 
+def test_app_github_read_pr_names_the_checks_its_base_requires_and_keeps_going_without_them():
+    """PR 6218: a head where the required `checks` never ran read as passed. The read of an open PR names what its
+    base branch requires; when GitHub refuses that read, the PR is still read and the saved names stand."""
+    found = {"state": "OPEN", "merged": False, "isDraft": False, "headRefOid": HEAD, "baseRefName": "main"}
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "checks"}]}}]
+    G._required_read.clear()
+    service = Service([(200, {"data": {"repository": {"pullRequest": found}}}), (200, rules), (200, {})])
+    read = G.AppGitHub(service).read_pr(REPO, 1)
+    assert read["required_checks"] == ["checks"]
+    assert [call[1] for call in service.calls[1:]] == [
+        "/repos/acme/app/rules/branches/main",
+        "/repos/acme/app/branches/main",
+    ]
+    G._required_read.clear()
+    refused = Service([(200, {"data": {"repository": {"pullRequest": found}}}), (403, {"message": "no"})])
+    read = G.AppGitHub(refused).read_pr(REPO, 1)
+    assert read["head_sha"] == HEAD and "required_checks" not in read
+
+
 # ----------------------------------------------------------------------------- the bounded re-read
 class FactsGitHub:
     def __init__(self, failing=()):

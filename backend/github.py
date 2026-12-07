@@ -1205,13 +1205,37 @@ def _counted(checks, suite_runs=None):
     }
 
 
-def _overall(checks, suite_runs=None):
+def _missing_required(checks, required):
+    """The names in `required` (the checks the PR's base branch requires, `_required`) that the head has no check run
+    or commit status of, in any state. Tico's own `tico/merge-ok` is the Merge stage's gate, never missing CI
+    (item_sources.github.missing_required)."""
+    from .item_sources.github import MERGE_OK
+
+    return [name for name in required or () if name not in checks and name != MERGE_OK]
+
+
+def _required(c, link):
+    """The check names a PR link's base branch requires, as the PR's last full read saved them
+    (item_sources.github `required_checks`, read by `AppGitHub.required_checks`); () when Tico has not read them."""
+    from .item_sources import github as GS
+
+    if not link.get("repo") or not link.get("number"):
+        return ()
+    saved = GS.pr(c, str(link["repo"]), int(link["number"])) or {}
+    names = saved.get("required_checks")
+    return tuple(str(n) for n in names) if isinstance(names, list) else ()
+
+
+def _overall(checks, suite_runs=None, required=()):
     """A head's checks as one state: failing if any failed, else approval if one waits for someone to approve it, else
     pending if any is still going, else cancelled if one
     was cancelled with no newer run of its workflow after it (`_counted`), else passing. A head whose every check was
     skipped has not been checked (a draft pull request's run skips every job, and nothing on main requires a check), so
-    it reads pending: an all-skipped head never reads green."""
+    it reads pending: an all-skipped head never reads green. So does a head missing a check its base branch requires
+    (`required`): PR 6218's PR checks workflow never started, CodeRabbit alone passed, and Tico said "passed"."""
     states = set(_counted(checks, suite_runs).values())
+    if not ({"failing", "approval", "pending", "cancelled"} & states) and _missing_required(checks, required):
+        return "pending"
     return (
         "failing"
         if "failing" in states
@@ -1564,7 +1588,7 @@ def apply_checks(c, link_id, head, checks, since=None):
         suite_runs = {k: v for k, v in suite_runs.items() if k in checks}
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
-    state, kept = _overall(checks, suite_runs), _kept(checks)
+    state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks)
     dropped, dropped_pending = _dropped(checks, kept), _dropped_pending(checks, kept)
     # The stored copy still held a running check (kept or left out): a read that finds none going finishes the head
     # even when its state stays the same.
@@ -1697,7 +1721,8 @@ def pr_signal(c, event, payload):
             detail["merge_gate"] = _merge_gate(checks)
             _set_dropped(detail, dropped, pending)
             _set_suite_runs(detail, suite_runs)
-            fields["checks"] = _with_dropped(_overall(checks, suite_runs), dropped)
+            required = _required(c, link)
+            fields["checks"] = _with_dropped(_overall(checks, suite_runs, required), dropped)
             # One check finishing writes nothing (rule `pr_check`). A suite completes once all of its runs have; a
             # single run or commit status may be one of many. A run or status that finishes after a suite already has
             # can be the last one, so it counts too.
@@ -1717,6 +1742,8 @@ def pr_signal(c, event, payload):
                 )
                 and "pending" not in counted.values()
                 and not set(counted.values()) <= {"skipped"}
+                # A head missing a check its base branch requires reads pending (`_overall`): not finished (PR 6218).
+                and fields["checks"] != "pending"
                 # A copy that dropped a check cannot finish the head green: only its own failure finishes it.
                 and (not dropped or "failing" in counted.values())
                 # A check the copy left out may still be going: the next fresh read (apply_checks) finishes the head.
@@ -2777,6 +2804,13 @@ mergeQueue(branch:$branch){entries(first:100){nodes{position headCommit{oid} pul
 WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 
 
+# The checks a base branch requires, read at most once per REQUIRED_READ_S per (repo, branch): every open PR a task
+# waits on is read every few minutes (item_sources.github.refresh), and most share one base branch.
+REQUIRED_READ_S = 600
+_required_read: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_required_lock = threading.Lock()
+
+
 class GitHubRefused(RuntimeError):
     """A GitHub call that failed or was refused; the message is GitHub's reason."""
 
@@ -2865,7 +2899,42 @@ class AppGitHub:
                     failed = self._queue_failure(repo, number, str(last.get("createdAt") or ""))
                     if failed:
                         meta["failing_check"], meta["failing_check_url"] = failed
+        if meta["base_ref"]:
+            try:
+                meta["required_checks"] = self.required_checks(repo, str(meta["base_ref"]))
+            except Exception:  # noqa: BLE001 - unread rules leave the saved ones; the PR's own read still counts
+                logging.getLogger("tico.github").warning(
+                    "Reading the required checks of %s failed", repo, exc_info=True
+                )
         return meta
+
+    def required_checks(self, repo, branch):
+        """The check names `branch` requires before a merge: its active rulesets' required status checks (readable
+        with Metadata: read) and its branch protection's (shown on the branch with Contents: read), sorted. Raises when
+        GitHub refuses either read."""
+        key = (repo.lower(), branch)
+        with _required_lock:
+            cached = _required_read.get(key)
+        if cached and cached[0] > time.monotonic():
+            return list(cached[1])
+        ref = quote(branch, safe="")
+        rules = self._get(repo, f"/rules/branches/{ref}", {"metadata": "read"}).json() or []
+        names = {
+            str(check.get("context"))
+            for rule in rules
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+            for check in (rule.get("parameters") or {}).get("required_status_checks") or []
+            if check.get("context")
+        }
+        found = self._get(repo, f"/branches/{ref}", {"contents": "read"}).json() or {}
+        protection = (found.get("protection") or {}).get("required_status_checks") or {}
+        if protection.get("enforcement_level", "off") != "off":
+            names.update(str(n) for n in protection.get("contexts") or [] if n)
+            names.update(str(c.get("context")) for c in protection.get("checks") or [] if c.get("context"))
+        out = sorted(names)
+        with _required_lock:
+            _required_read[key] = (time.monotonic() + REQUIRED_READ_S, out)
+        return list(out)
 
     def _queue_failure(self, repo, number, before):
         """(name, url) of what failed in the PR's newest merge-queue run (GitHub Actions `merge_group`, on its

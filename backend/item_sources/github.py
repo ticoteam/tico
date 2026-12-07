@@ -68,7 +68,9 @@ class GitHub(Protocol):
 
     def read_pr(self, repo: str, number: int) -> Row | None:
         """{state: open|closed|merged, draft, head_sha, merged_sha, merged_at, queue_state, removed_reason,
-        failing_check, failing_check_url}, or None when the PR does not exist (deleted, or no access). `queue_state` is
+        failing_check, failing_check_url}, or None when the PR does not exist (deleted, or no access). An open PR may
+        also have `required_checks`, the check names its base branch requires (rulesets and branch protection); left
+        out when they could not be read, so the saved ones stand. `queue_state` is
         `removed` when GitHub took it out of the queue (or turned its auto-merge off) without merging; `removed_reason`
         is GitHub's reason and `failing_check` / `failing_check_url` the check that failed in the queue, when one did."""
         ...
@@ -240,7 +242,7 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     checks: list[Row] = (
         metadata["checks"] if "checks" in metadata else ([] if moved else list((old or {}).get("checks") or []))
     )
-    state = _checks_state(checks)
+    state = _checks_state(checks, merged.get("required_checks"))
     was_running = bool(old) and not moved and (old or {}).get("checks_state") == "pending"
     queue = str(merged.get("queue_state") or "none")
     was_queued = queue in QUEUED and (old or {}).get("queue_state") in QUEUED
@@ -268,17 +270,30 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     values.update({name: old[name] for name in GF.KEPT if old and name in old})
     # The base branch and its commit, once GitHub named them: what the saved paths are keyed by (github_facts).
     values.update({name: merged[name] for name in ("base_ref", "base_sha") if merged.get(name)})
+    # The checks the base branch requires, as its last read saw them: a head where one has not reported is not passed.
+    if merged.get("required_checks"):
+        values["required_checks"] = list(merged["required_checks"])
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
     return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
 
 
-def _checks_state(checks: list[Row]) -> str:
+def missing_required(checks: list[Row], required: object) -> list[str]:
+    """The names in `required` (the base branch's required checks) that no check run or commit status on the head has,
+    in any state. Tico's own check runs never stand in for one. Tico's `tico/merge-ok` is never missing: a ruleset may
+    require it, and it is the Merge stage's gate, posted only once the stage queues the head (`answer_merge_group`)."""
+    have = {str(check.get("name") or "") for check in checks if not check.get("tico")}
+    names = required if isinstance(required, list) else []
+    return [str(name) for name in names if str(name) not in have and str(name) != MERGE_OK]
+
+
+def _checks_state(checks: list[Row], required: object = None) -> str:
     """failure if any of the checks that count failed, else approval if one waits for someone to approve it (it never
     finishes by itself), else pending if any runs, else cancelled if one's newest run was
-    cancelled (`latest_checks` already left out a cancel a newer run superseded), else success if at least one passed;
-    skipped when every one was skipped (or neutral): nothing ran and passed, so that is not passing. none when there
-    are none. Tico's own check runs (`tico`) never count."""
+    cancelled (`latest_checks` already left out a cancel a newer run superseded), else success if at least one passed
+    and every check the base branch requires (`required`) is there, pending while one is not (PR 6218: GitHub started
+    no PR checks run and CodeRabbit alone passed); skipped when every one was skipped (or neutral): nothing ran and
+    passed, so that is not passing. none when there are none. Tico's own check runs (`tico`) never count."""
     states = [str(check.get("state") or "") for check in checks if not check.get("tico")]
     if not states:
         return "none"
@@ -291,7 +306,7 @@ def _checks_state(checks: list[Row]) -> str:
     if "cancelled" in states:
         return "cancelled"
     if "success" in states:
-        return "success"
+        return "pending" if missing_required(checks, required) else "success"
     return "skipped"
 
 
@@ -2533,6 +2548,20 @@ def _checks_one(conn: "sqlite3.Connection", task: Row, requirement: Row, link: R
         return Standing(requirement, NOT_MET, task.get("owner_id"), f"No checks ran on {ref}: every check was skipped")
     if state == "approval":
         return Standing(requirement, NOT_MET, task.get("owner_id"), approval_line(metadata, ref))
+    missing = missing_required(list(metadata.get("checks") or []), metadata.get("required_checks"))
+    if state == "pending" and missing and _checks_state(list(metadata.get("checks") or [])) == "success":
+        # Every check on the head finished, but one the base branch requires never reported: the workflow that runs
+        # it did not start. It is not running, so it is the owner's after 15 minutes, as no checks at all would be.
+        names = ", ".join(missing)
+        seen = _seconds_since(metadata.get("head_seen_at"))
+        if seen is not None and seen >= NO_CHECKS_STARTED_S:
+            return Standing(
+                requirement,
+                NOT_MET,
+                task.get("owner_id"),
+                f"Required check {names} has not run on {ref} after 15 minutes",
+            )
+        return Standing(requirement, WAITING, SOURCE, f"Waiting for the required check {names}")
     if state == "pending":
         running = _seconds_since(metadata.get("checks_started_at"))
         if running is not None and running >= CHECKS_TOO_LONG_S:
