@@ -16,4 +16,4 @@ export { ChatApprovals } from './ChatApprovals';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard, requestFrom, requestTitle } from './Requests';
 export { questionLine } from './waits';
-export { CardFix, lineFor, StatusLine } from './StatusLine';
+export { lineFor, StatusLine } from './StatusLine';
