@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import agents, api_routing, app_view, brand_icons, cloud_access, counsel, cors, mcp_oauth, oidc, owner_link
+from . import agents, api_routing, app_view, brand_icons, cloud_access, counsel, cors, mcp, mcp_oauth, oidc, owner_link
 from . import routine_principal, run_triggers, settings_catalog, setup_failures, team_rules, tools_delegation
 from . import task_privacy as privacy
 from . import task_text_keys, visuals, wake_rules, web_routes
@@ -470,6 +470,7 @@ def install(
 
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
+    app.state.local_tool_recorder = None  # the lifespan's single-thread recorder for X-Tico-Tool usage counts
     app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
     app.state.maintenance = None  # the running lifespan's Maintenance runs (backend/maintenance.py `Runs`)
     app.state.timing = Timing()
@@ -539,6 +540,7 @@ def install(
     @app.middleware("http")
     async def request_guard(request, call_next):
         held = _Held()
+        caller = local_tool = response = None
         try:
             refuse_unsafe(request, settings)
             route = matched_route(app, request)
@@ -549,6 +551,9 @@ def install(
                 answer = await guard.authenticate_and_gate(request, call_next, held)
                 if answer is not None:
                     return answer
+                local_tool = mcp.local_tool_header(request)
+                if local_tool is not None:
+                    caller = getattr(request.state, "identity", None)
             if request.method not in READS:
                 await guard.enforce_write_gates(request, route, held)
             early = await guard.delegate(request, held)
@@ -559,9 +564,9 @@ def install(
                 request_failure(request, response.status_code)
             if response.status_code >= 500 and not getattr(request.state, "telemetry_captured", False):
                 telemetry.capture("request", status=response.status_code, route=error_route(request))
-            return harden(request, response, settings)
+            response = harden(request, response, settings)
         except Problem as exc:
-            return await guard.refused(request, exc, problem_handler)
+            response = await guard.refused(request, exc, problem_handler)
         except ClientDisconnect:
             # The caller hung up while its request body was read (a closed tab, a canceled call): nothing failed here.
             # It ends as 499, client closed request, which the flight recorder and Sentry don't count as a server error.
@@ -583,6 +588,11 @@ def install(
         finally:
             app.state.fair_share.done(held.share)
             held.reset()
+        recorder = getattr(app.state, "local_tool_recorder", None)
+        if local_tool is not None and caller is not None and response is not None and recorder is not None:
+            tool, door = local_tool
+            recorder.submit(store, caller, tool, door)
+        return response
 
     return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal
 

@@ -1396,9 +1396,14 @@ TASK = (
     Command(
         "task show",
         "a task: its state, its asks and the next steps (--json for the whole record)",
+        tools=("tico_task_show_many",),
+        omit=("ids",),
         args=(
             Arg("id", nargs="+"),
             Arg("json", "--json", action="store_true", local=True, help="print the whole task as JSON, not text"),
+        ),
+        tool_for=lambda f: (
+            "tico_task_show_many" if isinstance(f.get("id"), list) and len(f["id"]) > 1 else "tico_task_show"
         ),
         example="tico task show T1",
         run=_show,

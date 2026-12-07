@@ -1463,6 +1463,7 @@ BOT_REPOS = (
         exclusive=(("mode", "chosen"),),
         omit=("all_access",),
         convert=_repos_fields,
+        tool_for=lambda f: "tico_bot_repos_set" if "mode" in f else "tico_bot_repos_get",
         run=_repos_run,
         example="tico bot repos builder --chosen acme/app:write+actions",
     ),

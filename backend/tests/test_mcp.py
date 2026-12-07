@@ -747,3 +747,286 @@ def test_a_generated_operation_id_survives_a_lost_answer_and_an_error(door, monk
     with pytest.raises(ApiProblem) as given:  # the caller's own id is kept
         bot.post("things/slow", {"name": "three"}, key="op-mine")
     assert given.value.status == 504 and sent[-1] == "op-mine" and given.value.operation_id == "op-mine"
+
+
+def _local_client(api, token):
+    """A real `clients.tico.Client` routed directly to `api` (TestClient) so local MCP runs end to end."""
+    import io
+    import urllib.error
+    from clients.tico import Client
+
+    class _TestOpener:
+        def open(self, req, timeout=None):
+            path = req.full_url.removeprefix("http://testserver")
+            body = req.data
+            if body is not None and not isinstance(body, (bytes, bytearray)):
+                body = b"".join(body)
+            resp = api.request(req.get_method(), path, content=body, headers=dict(req.header_items()))
+            if resp.status_code >= 400:
+                raise urllib.error.HTTPError(
+                    req.full_url, resp.status_code, "err", resp.headers, io.BytesIO(resp.content)
+                )
+
+            class _Resp(io.BytesIO):
+                headers = resp.headers
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self.close()
+
+            return _Resp(resp.content)
+
+    client = Client("http://testserver", token, retries=0)
+    client.opener = _TestOpener()
+    return client
+
+
+def _wait_local_records(api):
+    api.app.state.local_tool_recorder.executor.submit(lambda: None).result(timeout=5)
+
+
+def _mcp_events(api):
+    _wait_local_records(api)
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT actor, target, detail FROM events WHERE action='mcp.call' ORDER BY rowid").fetchall()
+    return [(r["actor"], r["target"], json.loads(r["detail"] or "{}")) for r in rows]
+
+
+def test_local_mcp_and_cli_record_one_event_per_tool_call_and_ignore_invalid_headers(api, tmp_path, monkeypatch):
+    import argparse
+    from clients import cli_spec, remotecli
+    from clients.tico import APIError
+
+    _, _, attempt = setup_attempt(api)
+    token = attempt["token"]
+    work = post(api, "tasks", {"owner": "ops", "title": "Check logs", "body": "Inspect the latest turn."})
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "notes.txt").write_text("deliverable text\n")
+
+    client = _local_client(api, token)
+    protocol = hubtools.Protocol(client, api_error=APIError, local=True)
+
+    shown = protocol.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "tico_task_show", "arguments": {"id": work["id"]}},
+        }
+    )
+    assert shown["result"]["isError"] is False
+    events = _mcp_events(api)
+    assert len(events) == 1
+    actor, target, detail = events[0]
+    assert (actor, target) == ("bot:ops", "tico_task_show")
+    assert detail == {"tool": "tico_task_show", "door": "local", "via": ""}
+    assert work["id"] not in json.dumps(detail) and "Check logs" not in json.dumps(detail)
+
+    # A multi-request tool (GET /config then POST /tasks/{id}/files) records only one event.
+    attached = protocol.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "tico_task_attach",
+                "arguments": {"id": work["id"], "name": "notes.txt", "path": "notes.txt"},
+            },
+        }
+    )
+    assert attached["result"]["isError"] is False
+    events = _mcp_events(api)
+    assert [(a, t, d["door"]) for a, t, d in events] == [
+        ("bot:ops", "tico_task_show", "local"),
+        ("bot:ops", "tico_task_attach", "local"),
+    ]
+
+    # A failed API request still records only the usage count (no timing or error fields).
+    missing = protocol.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "tico_task_show", "arguments": {"id": "no-such-task"}},
+        }
+    )
+    assert missing["result"]["isError"] is True
+    events = _mcp_events(api)
+    assert len(events) == 3 and events[-1] == (
+        "bot:ops",
+        "tico_task_show",
+        {"tool": "tico_task_show", "door": "local", "via": ""},
+    )
+
+    # CLI dispatches record with door="cli" and only once even for multi-request commands.
+    cli_spec.Command(path="task attach", tool="tico_task_attach").call(
+        client, argparse.Namespace(id=work["id"], name="notes.txt", path="notes.txt")
+    )
+    remotecli.via_tool(client, argparse.Namespace(fn="whoami"))
+    events = _mcp_events(api)
+    assert [(t, d["door"]) for _, t, d in events[3:]] == [
+        ("tico_task_attach", "cli"),
+        ("tico_whoami", "cli"),
+    ]
+
+    # Personal token preserves `via`; unauthenticated callers are never recorded.
+    personal = post(api, "me/tokens", {"label": "Local helper"})["token"]
+    assert api.get("/api/v2/me", headers={**headers(personal), "X-Tico-Tool": "local:tico_whoami"}).status_code == 200
+    assert api.get("/api/v2/me", headers={"X-Tico-Tool": "local:tico_whoami"}).status_code == 401
+    events = _mcp_events(api)
+    assert len(events) == 6 and events[-1][0] == "human:ana" and events[-1][2]["via"] == "Local helper"
+
+    # Unknown tool names, bad doors, missing door prefix, and over-length values are ignored.
+    for bad in (
+        "local:" + "a" * 81,
+        "local:not_a_real_tool",
+        "cli:invented_tool",
+        "web:tico_whoami",
+        "tico_whoami",
+        "local:tico task",
+        "",
+    ):
+        assert api.get("/api/v2/me", headers={**headers(token), "X-Tico-Tool": bad}).status_code == 200
+    assert len(_mcp_events(api)) == 6
+
+    # Server-side MCP (with or without trailing slash) ignores X-Tico-Tool so calls are never counted twice.
+    r = api.post(
+        "/api/v2/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "tico_whoami", "arguments": {}},
+        },
+        headers={**headers(token), "X-Tico-Tool": "local:tico_task_show"},
+    )
+    assert r.status_code == 200 and r.json()["result"]["isError"] is False
+    redirect = api.post(
+        "/api/v2/mcp/",
+        json={
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "tico_whoami", "arguments": {}},
+        },
+        headers={**headers(token), "X-Tico-Tool": "local:tico_task_show"},
+        follow_redirects=False,
+    )
+    assert redirect.status_code in (307, 404, 405)
+    events = _mcp_events(api)
+    assert len(events) == 7 and events[-1][1] == "tico_whoami" and "door" not in events[-1][2]
+
+
+def test_local_mcp_record_does_not_delay_response_and_bounds_backlog(api, monkeypatch):
+    from backend import hubdb as H
+
+    _, _, attempt = setup_attempt(api)
+    real_event = H.event
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_event(conn, actor, action, target="", detail=None):
+        if action == "mcp.call" and not started.is_set():
+            started.set()
+            assert release.wait(5)
+        return real_event(conn, actor, action, target, detail)
+
+    monkeypatch.setattr(H, "event", slow_event)
+    monkeypatch.setattr(api.app.state.local_tool_recorder, "max_queued", 2)
+    try:
+        response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
+        assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
+        assert started.wait(5), "recorder thread should start off the event loop"
+        assert not release.is_set()
+        # Four more arrive while the single thread is blocked: 2 queue, 2 drop without delaying responses.
+        for _ in range(4):
+            r = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
+            assert r.status_code == 200
+    finally:
+        release.set()
+    events = _mcp_events(api)
+    assert len(events) == 3 and all(t == "tico_whoami" and d["door"] == "local" for _, t, d in events)
+
+
+def test_local_mcp_recording_failure_does_not_fail_the_request(api, monkeypatch):
+    from backend import hubdb as H
+
+    _, _, attempt = setup_attempt(api)
+    real_event = H.event
+    failed = []
+
+    def boom(conn, actor, action, target="", detail=None):
+        if action == "mcp.call":
+            failed.append(target)
+            raise RuntimeError("synthetic write failure")
+        return real_event(conn, actor, action, target, detail)
+
+    monkeypatch.setattr(H, "event", boom)
+    response = api.get("/api/v2/me", headers={**headers(attempt["token"]), "X-Tico-Tool": "local:tico_whoami"})
+    assert response.status_code == 200 and response.json()["actor"] == "bot:ops"
+    _wait_local_records(api)
+    assert failed == ["tico_whoami"] and _mcp_events(api) == []
+
+
+def test_live_stats_and_mcp_call_weekly_count_door_rows_without_skewing_perf_metrics(api):
+    from backend import hubdb as H
+
+    with api.app.state.store.transaction() as c:
+        # Two server MCP rows (perf samples) + three local/cli usage-count rows for tico_task_show.
+        H.event(
+            c,
+            "bot:ops",
+            "mcp.call",
+            "tico_task_show",
+            {"tool": "tico_task_show", "ms": 100, "bytes": 200, "error": False, "via": ""},
+        )
+        H.event(
+            c,
+            "bot:ops",
+            "mcp.call",
+            "tico_task_show",
+            {"tool": "tico_task_show", "ms": 300, "bytes": 600, "error": True, "via": ""},
+        )
+        for door in ("local", "local", "cli"):
+            H.event(
+                c,
+                "bot:ops",
+                "mcp.call",
+                "tico_task_show",
+                {"tool": "tico_task_show", "door": door, "via": ""},
+            )
+        # Only local/cli rows for tico_whoami: counted in calls, zeroed perf figures.
+        for door in ("local", "cli"):
+            H.event(c, "bot:ops", "mcp.call", "tico_whoami", {"tool": "tico_whoami", "door": door, "via": ""})
+
+    live = {row["tool"]: row for row in get(api, "live/stats")["tools"]}
+    assert live["tico_task_show"] == {
+        "tool": "tico_task_show",
+        "calls": 5,
+        "median_ms": 300,
+        "p90_ms": 300,
+        "median_bytes": 600,
+        "max_bytes": 600,
+        "errors": 1,
+    }
+    assert live["tico_whoami"] == {
+        "tool": "tico_whoami",
+        "calls": 2,
+        "median_ms": 0,
+        "p90_ms": 0,
+        "median_bytes": 0,
+        "max_bytes": 0,
+        "errors": 0,
+    }
+
+    sql = post(
+        api,
+        "sql",
+        {"sql": "SELECT tool, calls, errors, error_pct, avg_ms, max_ms FROM mcp_call_weekly ORDER BY tool"},
+    )
+    assert sql["rows"] == [
+        ["tico_task_show", 5, 1, 50.0, 200, 300],
+        ["tico_whoami", 2, 0, 0.0, 0, 0],
+    ]

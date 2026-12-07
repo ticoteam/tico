@@ -16,7 +16,7 @@ if __package__ in (None, ""):  # imported by a script run from anywhere
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clients import cli_spec, hubcli_pipelines
 from clients.commands.calls import calendar_names, calendar_notes, calendar_text
-from clients.tico import APIError, Client
+from clients.tico import APIError, Client, tool_mark
 
 
 def tool_name(fn):
@@ -76,7 +76,9 @@ def via_tool(client, args, **more):
         fields["visuals"] = visuals_from_args(args)
     fields["operation_id"] = fields.get("operation_id") or os.environ.get("HUB_OPERATION_ID")
     fields.update(more)
-    return hubtools.BY_NAME[tool_name(args.fn)]["fn"](client, fields)
+    name = tool_name(args.fn)
+    with tool_mark(client, name, "cli"):
+        return hubtools.BY_NAME[name]["fn"](client, fields)
 
 
 def automation(client, args):

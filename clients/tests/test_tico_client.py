@@ -131,3 +131,141 @@ def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():
     with pytest.raises(APIError, match="invalid file redirect") as caught:
         client.download("F1")
     assert caught.value.code == "file_integrity" and len(client.opener.calls) == 1
+
+
+def test_local_mcp_marks_only_the_first_api_request_of_each_tool_call(tmp_path, monkeypatch):
+    from clients import bot_files as BF
+    from clients import hubtools
+
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "notes.txt").write_text("hello\n")
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"actor": "bot:ops", "kind": "bot"},  # Protocol.kind() lookup before the tool runs
+            {"features": {"task_files_multipart": True}},  # request 1 of tico_task_attach
+            {"file_id": "f1", "version": 1},  # request 2 of tico_task_attach
+            {"actor": "bot:ops", "kind": "bot"},  # tico_whoami after a tool that raised before HTTP
+            {"actor": "bot:ops", "kind": "bot"},  # plain Client call outside MCP
+            {"actor": "bot:ops", "kind": "bot"},  # server-side Protocol (local=False)
+        ]
+    )
+    local_protocol = hubtools.Protocol(client, api_error=APIError, local=True)
+    attach = local_protocol.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "tico_task_attach",
+                "arguments": {"id": "T1", "name": "notes.txt", "path": "notes.txt"},
+            },
+        }
+    )
+    assert attach["result"]["isError"] is False
+
+    # A tool that fails before making any HTTP call clears its pending header so it cannot leak to the next call.
+    bad = local_protocol.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "tico_task_attach", "arguments": {"id": "T1"}},
+        }
+    )
+    assert bad["result"]["isError"] is True
+
+    whoami = local_protocol.handle(
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tico_whoami", "arguments": {}}}
+    )
+    assert whoami["result"]["isError"] is False
+    assert client.get("me")["actor"] == "bot:ops"
+
+    server_protocol = hubtools.Protocol(client, api_error=APIError, local=False, kind="bot")
+    remote = server_protocol.handle(
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tico_whoami", "arguments": {}}}
+    )
+    assert remote["result"]["isError"] is False
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/me", None),
+        ("/api/v2/config", "local:tico_task_attach"),
+        ("/api/v2/tasks/T1/files", None),
+        ("/api/v2/me", "local:tico_whoami"),
+        ("/api/v2/me", None),
+        ("/api/v2/me", None),
+    ]
+
+
+def test_cli_dispatch_marks_only_the_first_request_with_the_cli_door(tmp_path, monkeypatch):
+    import argparse
+    from clients import bot_files as BF
+    from clients import cli_spec, remotecli
+
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "notes.txt").write_text("hello\n")
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"features": {"task_files_multipart": True}},  # request 1 of cli_spec Command.call
+            {"file_id": "f1", "version": 1},  # request 2 of cli_spec Command.call
+            {"actor": "bot:ops", "kind": "bot"},  # remotecli.via_tool
+        ]
+    )
+
+    spec = cli_spec.Command(path="task attach", tool="tico_task_attach")
+    spec.call(client, argparse.Namespace(id="T1", name="notes.txt", path="notes.txt"))
+    remotecli.via_tool(client, argparse.Namespace(fn="whoami"))
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/config", "cli:tico_task_attach"),
+        ("/api/v2/tasks/T1/files", None),
+        ("/api/v2/me", "cli:tico_whoami"),
+    ]
+
+
+def test_cli_tool_for_marks_the_actual_tool_for_task_show_and_bot_repos():
+    from clients import hubcli
+
+    parser = hubcli.parser()
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = _Opener(
+        [
+            {"task": {"id": "T1", "title": "One", "status": "open"}},
+            {"tasks": [{"id": "T1"}, {"id": "T2"}], "missing": []},
+            {"actor": "human:ana", "kind": "owner"},  # _as_person() lookup inside bot_repos_get
+            {"mode": "own", "chosen": []},
+            {"mode": "all", "chosen": []},
+        ]
+    )
+
+    for argv in (
+        ["task", "show", "T1"],
+        ["task", "show", "T1", "T2"],
+        ["bot", "repos", "builder"],
+        ["bot", "repos", "builder", "--all"],
+    ):
+        parsed = parser.parse_args(argv)
+        parsed._spec.call(client, parsed)
+
+    seen = [
+        (req.full_url.removeprefix("https://runner.example"), req.get_header("X-tico-tool"))
+        for req in client.opener.calls
+    ]
+    assert seen == [
+        ("/api/v2/tasks/T1", "cli:tico_task_show"),
+        ("/api/v2/tasks?ids=T1%2CT2", "cli:tico_task_show_many"),
+        ("/api/v2/me", "cli:tico_bot_repos_get"),
+        ("/api/v2/bots/builder/repositories", None),
+        ("/api/v2/bots/builder/repositories", "cli:tico_bot_repos_set"),
+    ]

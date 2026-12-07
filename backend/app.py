@@ -808,6 +808,11 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
         lane = needs_lane.start(app)  # Needs you's own build threads (backend/needs_lane.py)
         workers.on_stop("needs_lane", lambda: needs_lane.stop(app, lane))
+        from . import mcp
+
+        mcp_recorder = mcp.start_local_recorder(app)
+        workers.on_stop("mcp_record", lambda: mcp.close_local_recorder(app, mcp_recorder))
+        workers.on_exit_thread("mcp_record", mcp_recorder.stop)
 
     @asynccontextmanager
     async def lifespan(app):

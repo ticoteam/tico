@@ -13,8 +13,11 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from email.message import Message
 from pathlib import PurePosixPath
@@ -25,11 +28,22 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from clients import hubtools
-from clients.tico import STREAM_WAIT, MultipartBody, gateway_data_timeout, gmail_read_timeout, inbound_wait_timeout
+from clients.tico import (
+    STREAM_WAIT,
+    TOOL_HEADER,
+    MultipartBody,
+    gateway_data_timeout,
+    gmail_read_timeout,
+    inbound_wait_timeout,
+)
 from . import api_routing
 from .store import Problem
 
 PATH = "/api/v2/mcp"
+TOOL_DOORS = frozenset(("local", "cli"))
+LOCAL_TOOL_MAX_LEN = 80
+LOCAL_TOOL_HEADER_MAX_LEN = max(len(d) for d in TOOL_DOORS) + 1 + LOCAL_TOOL_MAX_LEN
+LOCAL_RECORD_MAX_QUEUED = 200
 INTERNAL_TIMEOUT_S = 60
 FUTURE_MARGIN_S = 5
 MAX_CONTENT_BYTES = 1024 * 1024
@@ -403,6 +417,91 @@ def record_call(app, request, message, reply, seconds):
             H.event(c, who.actor, "mcp.call", detail["tool"], detail)
     except Exception:
         pass
+
+
+def local_tool_header(request):
+    """(tool, door) from `X-Tico-Tool` (`<door>:<name>`), or None when absent, invalid, or on `/api/v2/mcp`."""
+    if request.url.path.rstrip("/") == PATH:
+        return None
+    value = request.headers.get(TOOL_HEADER)
+    if not value or len(value) > LOCAL_TOOL_HEADER_MAX_LEN:
+        return None
+    door, sep, name = value.partition(":")
+    if not sep or door not in TOOL_DOORS or len(name) > LOCAL_TOOL_MAX_LEN or name not in hubtools.BY_NAME:
+        return None
+    return name, door
+
+
+def record_local_call(store, who, tool, door):
+    """One `mcp.call` usage-count event for a tool run through the local MCP server or CLI (`X-Tico-Tool`).
+
+    Holds the writer only for the single event insert; a failure never fails the request.
+    """
+    from . import hubdb as H
+
+    try:
+        detail = {
+            "tool": tool,
+            "door": door,
+            "via": getattr(who, "token_label", "") or getattr(who, "agent", "") or getattr(who, "via", "") or "",
+        }
+        with store.transaction() as c:
+            H.event(c, who.actor, "mcp.call", tool, detail)
+    except Exception:  # noqa: BLE001 - recording must never fail the request
+        logging.getLogger("tico.mcp").debug("local mcp.call record failed", exc_info=True)
+
+
+class LocalCallRecorder:
+    """Single-thread recorder for `X-Tico-Tool` usage counts, owned by the app's lifespan.
+
+    Submits straight to its own one-thread executor (no shared pool, no asyncio task, no request context)
+    and drops new records when `max_queued` are already waiting.
+    """
+
+    def __init__(self, max_queued=LOCAL_RECORD_MAX_QUEUED):
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tico-mcp-record")
+        self.max_queued = max_queued
+        self._lock = threading.Lock()
+        self._queued = 0
+        self._closed = False
+
+    def submit(self, store, who, tool, door):
+        with self._lock:
+            if self._closed or self._queued >= self.max_queued:
+                return None
+            self._queued += 1
+
+        def run():
+            with self._lock:
+                self._queued -= 1
+            record_local_call(store, who, tool, door)
+
+        try:
+            return self.executor.submit(run)
+        except RuntimeError:
+            with self._lock:
+                self._queued -= 1
+            return None
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+
+    def stop(self):
+        self.close()
+        self.executor.shutdown(wait=True, cancel_futures=True)
+
+
+def start_local_recorder(app):
+    recorder = LocalCallRecorder()
+    app.state.local_tool_recorder = recorder
+    return recorder
+
+
+def close_local_recorder(app, recorder):
+    if getattr(app.state, "local_tool_recorder", None) is recorder:
+        app.state.local_tool_recorder = None
+    recorder.close()
 
 
 GENERAL = "general"  # the pipeline a task goes to when none is named (backend/pipeline_settings.py PRESETS)

@@ -534,15 +534,17 @@ GRANTED = {
     "mcp_call_weekly": (
         ("events", "bots"),
         """
-        SELECT week, bot, tool, count(*) AS calls, sum(error) AS errors,
-               round(100.0 * sum(error) / count(*), 1) AS error_pct,
-               CAST(round(avg(ms)) AS INTEGER) AS avg_ms, max(ms) AS max_ms
+        SELECT week, bot, tool, count(*) AS calls, coalesce(sum(error), 0) AS errors,
+               CASE WHEN count(error) > 0 THEN round(100.0 * sum(error) / count(error), 1) ELSE 0.0 END AS error_pct,
+               coalesce(CAST(round(avg(ms)) AS INTEGER), 0) AS avg_ms, coalesce(max(ms), 0) AS max_ms
         FROM (SELECT date(created_at, '-6 days', 'weekday 1') AS week,
                      CASE WHEN actor LIKE 'bot:%' AND substr(actor, 5) IN (SELECT id FROM {bots})
                           THEN substr(actor, 5) END AS bot,
                      CASE WHEN target IN {tool_names} THEN target ELSE 'other' END AS tool,
-                     coalesce(json_extract(detail, '$.error'), 0) <> 0 AS error,
-                     coalesce(json_extract(detail, '$.ms'), 0) AS ms
+                     CASE WHEN coalesce(json_extract(detail, '$.door'), '') = ''
+                          THEN coalesce(json_extract(detail, '$.error'), 0) <> 0 END AS error,
+                     CASE WHEN coalesce(json_extract(detail, '$.door'), '') = ''
+                          THEN coalesce(json_extract(detail, '$.ms'), 0) END AS ms
               FROM {all_events} WHERE action = 'mcp.call' AND actor LIKE 'bot:%')
         GROUP BY 1, 2, 3""",
     ),

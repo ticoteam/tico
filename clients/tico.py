@@ -1,5 +1,6 @@
 """Small stdlib HTTP client usable by existing bot environments."""
 
+import contextlib
 import os
 import mimetypes
 import json
@@ -23,6 +24,7 @@ def _sleep(seconds):
 
 
 CLIENT_VERSION = "0.2.1"
+TOOL_HEADER = "X-Tico-Tool"
 
 
 def gmail_read_timeout(method, path, default):
@@ -154,6 +156,17 @@ class Client:
         if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
             raise ValueError("Use the Tico origin URL without credentials, path, query, or fragment")
         self.opener = urllib.request.build_opener(NoRedirect())
+        self._next_tool = None
+
+    @contextlib.contextmanager
+    def tool_call(self, name, door="local"):
+        """Mark only the first API request inside this block with `X-Tico-Tool` (`<door>:<name>`)."""
+        previous = self._next_tool
+        self._next_tool = f"{door}:{name}"
+        try:
+            yield
+        finally:
+            self._next_tool = previous
 
     def request(
         self,
@@ -184,6 +197,10 @@ class Client:
             "Accept": "application/json",
             "User-Agent": "Tico-Client/" + CLIENT_VERSION,
         }
+        tool = self._next_tool
+        if tool:
+            self._next_tool = None
+            headers[TOOL_HEADER] = tool
         if delegate:
             # Agent Ops doing what the person who asked it could do: the server answers as them, or with a Confirm card.
             headers["X-Tico-On-Behalf-Of"] = delegate if isinstance(delegate, str) else "turn"
@@ -354,6 +371,12 @@ class Client:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", file_id):
             raise ValueError("Use an opaque Tico file ID, not a URL or path")
         return self.request("GET", "/api/v2/files/" + file_id, binary=True)
+
+
+def tool_mark(client, name, door="local"):
+    """Context manager marking the first request of a tool call when `client`'s class defines `tool_call`."""
+    mark = getattr(type(client), "tool_call", None)
+    return client.tool_call(name, door) if mark is not None else contextlib.nullcontext()
 
 
 class MultipartBody:
