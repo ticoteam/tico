@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -740,17 +741,34 @@ def refine_access_humans(body: Any) -> str | None:
 # Finance action kinds whose dedicated routes are person-only on an Assistant turn.
 FINANCE_PERSON_KINDS = ("bills_address_set", "books_disconnect")
 
+# How a module's route reads a body, by refiner name, so a refiner reads it the same way: Core imports no module
+# (scripts/landmines.py `core-imports-module`), so the module registers its reader (Finance: `FinanceActionRequest`,
+# backend/modules/finance/registration.py). A reader raises ValueError (pydantic's ValidationError) on a body its route
+# refuses.
+BODY_READERS: dict[str, Callable[[dict[str, Any]], Any]] = {}
+
+
+def register_body_reader(name: str, read: Callable[[dict[str, Any]], Any]) -> None:
+    BODY_READERS[name] = read
+
 
 def refine_finance_actions(body: Any) -> str | None:
     """Body refiner for `POST /api/v2/finance/actions`: a dry run is a read-only preview; a kind whose own route is
     person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; every
-    other kind is left to Finance's own approval engine."""
+    other kind is left to Finance's own approval engine. The body reads as the route reads it (a padded kind is
+    trimmed, `"true"` is a dry run); a body the route would refuse, or no registered reader, still keeps a person-only
+    kind person-only."""
     fields = body if isinstance(body, dict) else {}
-    if fields.get("dry_run") is True:
+    read = BODY_READERS.get("finance_actions")
+    try:
+        if read is None:
+            raise ValueError("Finance is not registered")
+        parsed = read(fields)
+    except ValueError:
+        return "person" if str(fields.get("kind") or "").strip() in FINANCE_PERSON_KINDS else None
+    if parsed.dry_run:
         return "run"
-    if fields.get("kind") in FINANCE_PERSON_KINDS:
-        return "person"
-    return None
+    return "person" if parsed.kind in FINANCE_PERSON_KINDS else None
 
 
 BODY_REFINERS = {

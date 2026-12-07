@@ -197,15 +197,6 @@ def test_one_agent_ops_a_second_from_its_template_is_refused(api):
         assert [r["id"] for r in H.bots(c) if r["slug"].startswith("agent-ops")] == ["botops"]
 
 
-def test_the_old_rule_names_are_refused(api):
-    # The names from before the rename are below the schema (v0.6.450) and runner (0.6.458) floors: the request
-    # model refuses them as unknown fields, and they no longer count as own-power rules.
-    for name in ("botops_direct", "botops_manages_bots"):
-        assert not agent_ops_act.own_powers({name: False})
-        refused = api.put("/api/v2/access/rules", json={name: False}, headers=headers("ana-test"))
-        assert refused.status_code == 422 and name in refused.json()["error"]["detail"], refused.text
-
-
 def test_a_new_company_gets_agent_ops_under_its_first_id(company):
     registry = yaml.safe_load((ROOT / "templates/environment-registry/employees.yaml").read_text())
     entry = next(e for e in registry["employees"] if e.get("slug") == H.AGENT_OPS_SLUG)

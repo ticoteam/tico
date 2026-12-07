@@ -289,8 +289,22 @@ def test_dynamic_route_body_refiners_are_consistent():
         ({"kind": "bills_address_set", "dry_run": True}, "run"),
         ({"kind": "budget_update", "payload": {"budget_id": "b1", "amount": 100}}, "run"),
         ({}, "run"),
+        # Read as the route reads the body: a padded kind is trimmed, "true" is a dry run.
+        ({"kind": " bills_address_set ", "payload": {"address": "a@b.com"}}, "person"),
+        ({"kind": " books_disconnect ", "payload": {"connection_id": "c1"}}, "person"),
+        ({"kind": "bills_address_set", "payload": {"address": "a@b.com"}, "dry_run": "true"}, "run"),
+        # A body the route would refuse still keeps a person-only kind person-only.
+        ({"kind": " bills_address_set ", "payload": "not a dict", "extra": 1}, "person"),
     ):
         assert route_policy.assistant_verdict("POST", "/api/v2/finance/actions", body) == verdict, body
+    for body, refined in (
+        ({"kind": " bills_address_set ", "payload": {}}, "person"),
+        ({"kind": " books_disconnect ", "payload": {}}, "person"),
+        ({"kind": "bills_address_set", "dry_run": "true"}, "run"),
+        ({"kind": " bills_address_set ", "unknown": True}, "person"),
+        ({"kind": "budget_update", "unknown": True}, None),
+    ):
+        assert route_policy.refine_finance_actions(body) == refined, body
 
     # 7. /me/signature stays person-only and excluded from Agent Ops proposable routes
     assert assistant.allowed("PUT", "/api/v2/me/signature", {"signature": "hi"}) == "person"
@@ -339,3 +353,12 @@ def test_promoted_routes_keep_their_assistant_verdicts():
             assert not assistant.valid_operation(method, path), (method, path)
         elif verdict == "card":
             assert route_policy.is_assistant_direct_proposable(method, path) or settings_catalog.routed(method, path)
+
+
+def test_finance_actions_without_finance_registered_keeps_person_only_kinds(monkeypatch):
+    """No registered reader (a process that never registered Finance): a person-only kind, padded or not, stays
+    person-only; every other kind is left to the route."""
+    monkeypatch.delitem(route_policy.BODY_READERS, "finance_actions", raising=False)
+    assert route_policy.refine_finance_actions({"kind": " bills_address_set ", "dry_run": True}) == "person"
+    assert route_policy.refine_finance_actions({"kind": "books_disconnect"}) == "person"
+    assert route_policy.refine_finance_actions({"kind": "budget_update", "dry_run": True}) is None
