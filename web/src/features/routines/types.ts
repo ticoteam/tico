@@ -80,7 +80,7 @@ export type Routine = Omit<Automation, 'trigger' | 'steps' | 'last_run' | 'spend
   readonly?: boolean;
   updated_at?: string;
   listening?: { dot?: string; sources?: { id: string }[] } | null;
-  /** A "What wakes" routine's scope: `bot`, `department` (a name), `pipeline`, `task` or `team` (every agent). */
+  /** A "What wakes" routine's scope: `bot`, `department` (a group id), `pipeline`, `task` or `team` (every agent). */
   wakes?: { scope_kind: string; scope_id: string | null } | null;
   /** due: the next due day, YYYY-MM-DD. */
   next_due_at?: string | null;

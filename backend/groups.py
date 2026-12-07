@@ -71,6 +71,12 @@ def _roster(c):
     return P.load(json.loads(row[0]) if row else {"people": H.humans(c)})
 
 
+def names(c):
+    """Map every org group id in the roster to its display name."""
+    org_groups = (_roster(c) or {}).get("org_groups") or {}
+    return {str(gid): str((g or {}).get("name") or gid) for gid, g in org_groups.items()}
+
+
 def _configs(c):
     """{slug: config with its `reports_to`}: what `team_of` reads."""
     out = {}

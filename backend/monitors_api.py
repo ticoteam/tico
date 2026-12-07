@@ -17,6 +17,7 @@ external|pipelines|agents|system`), plain preview, and plain save (including Own
   receipt-free; bots get 403.
 """
 
+import json
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import Request
@@ -262,20 +263,15 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
         count += 1
 
     if is_task:
-        # Include the stage's Ready-to-leave check requirements (`requirements` kind='check').
-        if (
-            place.get("stage_id")
-            and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='requirements'").fetchone()
-        ):
-            import json as _json
-
+        # Include the stage's Move-on-when check requirements (`requirements` kind='check').
+        if place.get("stage_id"):
             for req in c.execute(
                 "SELECT id, settings FROM requirements WHERE stage_id=? AND kind='check' AND withdrawn_at IS NULL "
                 "ORDER BY position, created_at, id",
                 (place["stage_id"],),
             ).fetchall():
                 try:
-                    settings = _json.loads(req[1] or "{}")
+                    settings = json.loads(req[1] or "{}")
                 except (ValueError, TypeError):
                     settings = {}
                 rubric = str(settings.get("rubric") or "").strip()
@@ -284,7 +280,7 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
                 groups["stage"].append(
                     {
                         "id": f"req:{req[0]}",
-                        "name": "Ready to leave when…",
+                        "name": "Move on when…",
                         "status": "active",
                         "revision": 1,
                         "pipeline_id": place["pipeline_id"],
@@ -307,49 +303,48 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
                 count += 1
 
         # Include active internal org_rules that apply to this task's participants.
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_rules'").fetchone():
-            from . import org_rules as _org_rules
+        from . import org_rules as _org_rules
 
-            org_rules_mod: Any = _org_rules
-            participants = [
-                str(p)
-                for p in (place.get("owner_id"), place.get("requester_id"))
-                if p and (str(p).startswith("bot:") or str(p).startswith("human:"))
-            ]
-            keys = [org_rules_mod.who_key(c, p) for p in dict.fromkeys(participants)]
-            for raw in c.execute(
-                "SELECT * FROM org_rules WHERE status='active' AND kind='internal' ORDER BY updated_at DESC, id"
-            ).fetchall():
-                if count >= LISTED:
-                    break
-                r = org_rules_mod._row(raw)
-                if keys and not any(any(org_rules_mod._names(r, k)) for k in keys):
-                    continue
-                if_broken = str(r.get("if_broken") or "block")
-                groups["company"].append(
-                    {
-                        "id": f"org:{r['id']}",
-                        "name": str(r.get("text") or "")[:80],
-                        "status": "active",
-                        "revision": int(r.get("version") or 1),
-                        "pipeline_id": None,
-                        "stages": [],
-                        "target_id": None,
-                        "timer": None,
-                        "cond": {},
-                        "then": if_broken,
-                        "ask": str(r.get("text") or ""),
-                        "do": if_broken,
-                        "event": str(r.get("applies_when") or "Before sending or acting"),
-                        "reason": "",
-                        "builtin": False,
-                        "cost": "free" if r.get("exact_check") else "decision_model",
-                        "not_acting": None,
-                        "on_kind": "company",
-                        "can_edit": False,
-                    }
-                )
-                count += 1
+        org_rules_mod: Any = _org_rules
+        participants = [
+            str(p)
+            for p in (place.get("owner_id"), place.get("requester_id"))
+            if p and (str(p).startswith("bot:") or str(p).startswith("human:"))
+        ]
+        keys = [org_rules_mod.who_key(c, p) for p in dict.fromkeys(participants)]
+        for raw in c.execute(
+            "SELECT * FROM org_rules WHERE status='active' AND kind='internal' ORDER BY updated_at DESC, id"
+        ).fetchall():
+            if count >= LISTED:
+                break
+            r = org_rules_mod._row(raw)
+            if keys and not any(any(org_rules_mod._names(r, k)) for k in keys):
+                continue
+            if_broken = str(r.get("if_broken") or "block")
+            groups["company"].append(
+                {
+                    "id": f"org:{r['id']}",
+                    "name": str(r.get("text") or "")[:80],
+                    "status": "active",
+                    "revision": int(r.get("version") or 1),
+                    "pipeline_id": None,
+                    "stages": [],
+                    "target_id": None,
+                    "timer": None,
+                    "cond": {},
+                    "then": if_broken,
+                    "ask": str(r.get("text") or ""),
+                    "do": if_broken,
+                    "event": str(r.get("applies_when") or "Before sending or acting"),
+                    "reason": "",
+                    "builtin": False,
+                    "cost": "free" if r.get("exact_check") else "decision_model",
+                    "not_acting": None,
+                    "on_kind": "company",
+                    "can_edit": False,
+                }
+            )
+            count += 1
 
         # Always include the 72h Quiet floor safety net.
         groups["floor"].append(
@@ -462,63 +457,60 @@ def _flat_inventory(
             party_groups = {pid}
 
     # 1. Internal & external org_rules (active only).
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_rules'").fetchone():
-        for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
-            r = org_rules._row(raw)
-            if party:
-                if party_who_key is not None:
-                    if not any(org_rules._names(r, party_who_key)):
-                        continue
-                elif not _who_matches_org(r.get("who"), party, party_groups, party_bots):
+    for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
+        r = org_rules._row(raw)
+        if party:
+            if party_who_key is not None:
+                if not any(org_rules._names(r, party_who_key)):
                     continue
-            kind = "external" if r.get("kind") == "external" else "internal"
-            if_broken = str(r.get("if_broken") or "block")
-            where_terms = list(r.get("where") or [])
-            if org_rules.TASK_FOR_PERSON in where_terms:
-                who_obj = r.get("who") or {}
-                if who_obj.get("all_bots") or who_obj.get("everyone"):
-                    where = "All agents → People"
-                else:
-                    named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
-                    where = f"{', '.join(named)} → People" if named else "Agents → People"
-                when = "Before a bot files a task for a person"
-            elif org_rules.ASK in where_terms:
-                where = "External" if kind == "external" else "Company"
-                when = str(r.get("applies_when") or "Before a bot asks a person")
+            elif not _who_matches_org(r.get("who"), party, party_groups, party_bots):
+                continue
+        kind = "external" if r.get("kind") == "external" else "internal"
+        if_broken = str(r.get("if_broken") or "block")
+        where_terms = list(r.get("where") or [])
+        if org_rules.TASK_FOR_PERSON in where_terms:
+            who_obj = r.get("who") or {}
+            if who_obj.get("all_bots") or who_obj.get("everyone"):
+                where = "All agents → People"
             else:
-                where = "External" if kind == "external" else "Company"
-                when = (
-                    str(r.get("applies_when"))
-                    if r.get("applies_when")
+                named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
+                where = f"{', '.join(named)} → People" if named else "Agents → People"
+            when = "Before a bot files a task for a person"
+        elif org_rules.ASK in where_terms:
+            where = "External" if kind == "external" else "Company"
+            when = str(r.get("applies_when") or "Before a bot asks a person")
+        else:
+            where = "External" if kind == "external" else "Company"
+            when = (
+                str(r.get("applies_when"))
+                if r.get("applies_when")
+                else (
+                    "In direct chats"
+                    if "kind:dm" in where_terms
                     else (
-                        "In direct chats"
-                        if "kind:dm" in where_terms
-                        else (
-                            "With outside members"
-                            if "has_outside_members" in where_terms
-                            else "Before sending or acting"
-                        )
+                        "With outside members" if "has_outside_members" in where_terms else "Before sending or acting"
                     )
                 )
-            all_rows.append(
-                {
-                    "id": str(r["id"]),
-                    "name": str(r.get("text") or "")[:80],
-                    "where": where,
-                    "when": when,
-                    "only_if": str(r.get("text") or ""),
-                    "do": if_broken,
-                    "action": "hold" if if_broken == "escalate" else ("note" if if_broken == "warn" else "block"),
-                    "cost": "free" if r.get("exact_check") else "decision_model",
-                    "last": r.get("updated_at") or r.get("created_at"),
-                    "enabled": True,
-                    "scope": kind,
-                    "source_kind": "org_rule",
-                    "revision": int(r.get("version") or 1),
-                    "can_edit": may_company,
-                    "edit_target": {"kind": "org_rule", "id": str(r["id"])},
-                }
             )
+        all_rows.append(
+            {
+                "id": str(r["id"]),
+                "name": str(r.get("text") or "")[:80],
+                "where": where,
+                "when": when,
+                "only_if": str(r.get("text") or ""),
+                "do": if_broken,
+                "action": "hold" if if_broken == "escalate" else ("note" if if_broken == "warn" else "block"),
+                "cost": "free" if r.get("exact_check") else "decision_model",
+                "last": r.get("updated_at") or r.get("created_at"),
+                "enabled": True,
+                "scope": kind,
+                "source_kind": "org_rule",
+                "revision": int(r.get("version") or 1),
+                "can_edit": may_company,
+                "edit_target": {"kind": "org_rule", "id": str(r["id"])},
+            }
+        )
 
     # 2. Pipelines, stages, tasks, company stage_rules + system:health.
     pipelines = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM pipelines").fetchall()}
@@ -560,13 +552,13 @@ def _flat_inventory(
                 edit_target = {"kind": "stage", "pipeline_id": pid, "stage_id": str(sids[0])}
             elif level == "pipeline" and pid:
                 where = pipelines.get(pid, pid)
-                edit_target = {"kind": "pipeline", "pipeline_id": pid}
+                edit_target = {"kind": "stage_rule", "id": str(rule["id"])}
             elif level == "task":
                 where = f"Task {rule['target_id']}"
                 edit_target = {"kind": "task", "task_id": str(rule["target_id"])}
             else:
                 where = "All pipelines"
-                edit_target = {"kind": "company"}
+                edit_target = {"kind": "stage_rule", "id": str(rule["id"])}
             if rule.get("then") == SR.SKIP:
                 when = "On enter"
                 do = "move_forward"
@@ -601,14 +593,16 @@ def _flat_inventory(
         )
 
     # 3. Agent wake rules (`rules` table + post-cutover "What wakes" automations).
+    from . import groups as _groups
     from . import redesign_migration as RM
 
-    bots = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT slug, display_name FROM bots").fetchall()}
-    depts = (
-        {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, name FROM departments").fetchall()}
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='departments'").fetchone()
-        else {}
-    )
+    groups_mod: Any = _groups
+    bots: dict[str, tuple[str, str]] = {}
+    for bid, slug, name in c.execute("SELECT id, slug, display_name FROM bots").fetchall():
+        label = (str(name or slug or bid), str(slug or bid))
+        bots[str(bid)] = label
+        bots.setdefault(str(slug), label)
+    depts: dict[str, str] = groups_mod.names(c)
     wake_entries: list[Row] = []
     seen_wake_ids: set[str] = set()
     for row in RM.wake_rows(c):
@@ -644,11 +638,11 @@ def _flat_inventory(
             where = f"Task {sid}"
             edit_target = {"kind": "task", "task_id": sid}
         elif sk == "bot" and sid:
-            where = bots.get(sid, sid)
-            edit_target = {"kind": "agent", "bot": sid}
+            where, bot_slug = bots.get(sid, (sid, sid))
+            edit_target = {"kind": "agent", "bot": bot_slug}
         elif sk == "pipeline" and sid:
             where = pipelines.get(sid, sid)
-            edit_target = {"kind": "pipeline", "pipeline_id": sid}
+            edit_target = {"kind": "wake_rule", "id": str(r["id"])}
         elif sk == "department" and sid:
             where = depts.get(sid, sid)
             edit_target = {"kind": "wake_rule", "id": str(r["id"])}

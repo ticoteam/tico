@@ -168,13 +168,6 @@ export function RulesPage({ search }: { search: RulesSearch }) {
       });
       return;
     }
-    if (t.kind === 'pipeline') {
-      void navigate({
-        to: `/tasks/${encodeURIComponent(t.pipeline_id)}` as never,
-        search: { panel: 'pipeline' } as never,
-      });
-      return;
-    }
     if (t.kind === 'agent') {
       void navigate({
         to: `/team/${encodeURIComponent(t.bot)}` as never,

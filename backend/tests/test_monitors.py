@@ -1421,3 +1421,73 @@ def test_migration_moves_legacy_bot_rules_drops_ask_ingest_and_clears_task_limit
             is None
         )
         assert c.execute("SELECT count(*) FROM stages WHERE task_limit IS NOT NULL").fetchone()[0] == 0
+
+
+def test_flat_inventory_resolves_bot_uuid_department_names_and_legacy_pipeline_targets(api):
+    """Flat /api/v2/monitors inventory displays renamed/UUID bot names with canonical slug targets, resolves
+    org-group names for department wake rules, and routes legacy pipeline-level rules to stage_rule/wake_rule."""
+    from backend import redesign_migration as RM
+    from backend.tests.helpers.api import headers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "bot-uuid-88")
+        H.rename_bot(c, "bot-uuid-88", "billing-agent")
+        c.execute("UPDATE bots SET display_name='Billing Bot' WHERE id='bot-uuid-88'")
+        roster_row = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()
+        roster = json.loads(roster_row[0]) if roster_row else {"people": H.humans(c)}
+        roster.setdefault("org_groups", {})["grp-support"] = {"name": "Customer Support", "parent": ""}
+        c.execute(
+            "INSERT INTO registry_metadata (key, value) VALUES ('people', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(roster),),
+        )
+        now = H.now()
+        RM.add_wake_rules(
+            c,
+            "bot",
+            "bot-uuid-88",
+            [
+                {
+                    "id": "wr_uuid_bot",
+                    "scope_kind": "bot",
+                    "scope_id": "bot-uuid-88",
+                    "event": "comment",
+                    "condition": "{}",
+                    "then_outcome": "wake",
+                    "params": "{}",
+                    "enabled": 1,
+                    "position": 10,
+                    "note": "UUID bot wake",
+                    "revision": 1,
+                    "ask": "Billing question?",
+                }
+            ],
+        )
+        for rid, sk, sid, note in (
+            ("wr_dept_1", "department", "grp-support", "Support group wake"),
+            ("wr_pipe_1", "pipeline", "general", "General pipeline wake"),
+        ):
+            c.execute(
+                "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
+                "position, note, created_by, created_at, updated_at, revision, ask) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (rid, sk, sid, "comment", "{}", "wake", "{}", 1, 20, note, ANA, now, now, 1, "Wake?"),
+            )
+        c.execute(
+            "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, "
+            "reason, status, created_by, created_at, updated_at, revision) "
+            "VALUES ('sr_legacy_pipe', 'Legacy pipe stall', 'general', '[]', 'timer', '{\"kind\":\"quiet\",\"hours\":4}', "
+            "'{}', '', 'monitor', '{\"do\":\"wake_owner\"}', '', 'active', ?, ?, ?, 1)",
+            (ANA, now, now),
+        )
+
+    res = api.get("/api/v2/monitors?scope=all&limit=100", headers=headers("ana-test"))
+    assert res.status_code == 200, res.text
+    by_id = {item["id"]: item for item in res.json()["items"]}
+
+    assert by_id["wr_uuid_bot"]["where"] == "Billing Bot"
+    assert by_id["wr_uuid_bot"]["edit_target"] == {"kind": "agent", "bot": "billing-agent"}
+    assert by_id["wr_dept_1"]["where"] == "Customer Support"
+    assert by_id["wr_dept_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_dept_1"}
+    assert by_id["wr_pipe_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_pipe_1"}
+    assert by_id["sr_legacy_pipe"]["edit_target"] == {"kind": "stage_rule", "id": "sr_legacy_pipe"}

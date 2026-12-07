@@ -982,13 +982,11 @@ export function decideStageRule(rule: Pick<StageRule, 'id' | 'revision' | 'statu
 export type MonitorEditTarget =
   | { kind: 'org_rule'; id: string }
   | { kind: 'stage'; pipeline_id: string; stage_id: string }
-  | { kind: 'pipeline'; pipeline_id: string }
+  | { kind: 'stage_rule'; id: string }
   | { kind: 'task'; task_id: string }
   | { kind: 'agent'; bot: string }
   | { kind: 'system'; id: string }
-  | { kind: 'department'; id: string }
-  | { kind: 'wake_rule'; id: string }
-  | { kind: 'company' };
+  | { kind: 'wake_rule'; id: string };
 
 export interface MonitorInventoryRow {
   id: string;
