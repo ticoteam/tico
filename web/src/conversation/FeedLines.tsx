@@ -72,31 +72,38 @@ export function DoneRunLine({ n, days, open, onToggle, children }: { n: number; 
   );
 }
 
-/** One of Tico's routine reports as a quiet row (quiet.ts): the done tick, its words, the rest after its ": " faint. */
-export function ReportLine({ id, text, detail }: { id: string; text: string; detail: string }) {
+/** One of Tico's routine reports as a quiet row (quiet.ts): the done tick, its words, the rest after its ": " faint.
+    All of it shows, on as many lines as it takes: nothing it says is cut. `who`: the line of who and when over the
+    first of a run. */
+export function ReportLine({ id, text, detail, who }: { id: string; text: string; detail: string; who?: ReactNode }) {
   return (
-    <div className="did is-done is-report" data-target={`message:${id}`}>
-      <span className="did-ico">
-        <Icon name="check" />
-      </span>
-      <span>
-        {text}
-        {detail && <span className="did-detail">{detail}</span>}
-      </span>
-    </div>
+    <>
+      {who}
+      <div className="did is-done is-report" data-target={`message:${id}`}>
+        <span className="did-ico">
+          <Icon name="check" />
+        </span>
+        <span>
+          {text}
+          {detail && <span className="did-detail">{detail}</span>}
+        </span>
+      </div>
+    </>
   );
 }
 
 /** A past day of Tico's updates alone, folded to one line (quiet.ts): the chevron, the day, "N updates"; it opens in
     place to its rows. Who holds it open is the chat's, so a row scrolled away and back keeps it. */
 export function QuietDayLine({ day, n, open, onToggle }: { day: string; n: number; open: boolean; onToggle: () => void }) {
+  const count = n === 1 ? '1 update' : `${n} updates`;
   return (
-    <button type="button" className="quiet-day" aria-expanded={open} onClick={onToggle}>
+    // named in one piece: read as it stands, the day's number runs into the count
+    <button type="button" className="quiet-day" aria-expanded={open} aria-label={`${day}, ${count}`} onClick={onToggle}>
       <span className="feed-chev" aria-hidden>
         <Icon name="chevron" />
       </span>
       <span>{day}</span>
-      <span className="quiet-n">{n === 1 ? '1 update' : `${n} updates`}</span>
+      <span className="quiet-n">{count}</span>
     </button>
   );
 }
