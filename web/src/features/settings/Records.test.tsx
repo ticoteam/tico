@@ -422,6 +422,11 @@ describe('Settings › Health on a desktop: a check with a fix keeps its reason 
       expect(cascaded(sub(row), 'line-height')).toBe('1.35');
     }
     expect(cascaded(db, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    // the desktop's long-name breaks stay off the phone: its rows look as they did
+    expect(cascaded(sub(turns), 'overflow-wrap')).toBeUndefined();
+    expect(cascaded(fixes(turns), 'min-width')).toBeUndefined();
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBeUndefined();
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBeUndefined();
   });
 });
 

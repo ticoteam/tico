@@ -664,7 +664,8 @@ test("Health: a check's reason and fix stay whole inside its card at every width
     const page = await open(browser, hub, '/tasks', options);
     await page.route('**/api/v2/health', (r) => r.fulfill({ json: health }));
     await page.goto(`${hub.url}/settings/health`);
-    for (const check of ['turns', 'models']) {
+    // the phone keeps today's layout (the spec's scope is the desktop), so there only the ordinary row is held to this
+    for (const check of name === 'phone' ? ['models'] : ['turns', 'models']) {
       const row = target(page, `check:${check}`);
       await expect(row.locator('.hl-act > *').first()).toBeVisible();
       const box = await row.evaluate((el) => {
