@@ -224,6 +224,10 @@
   align-items: flex-start;
   padding-right: 0;
 }
+/* under who asks the top line is words alone (its mark and face are the block's): the note sits on the name's line */
+.ibx-askb > .ibx-from ~ .askcard .askcard-top {
+  align-items: baseline;
+}
 .ibx-card .askcard-top .an-name {
   overflow: visible;
   white-space: normal;
@@ -390,7 +394,8 @@
   }
 }
 /* a phone: the sheet reaches down to the bar, its row of actions at the thumb on one line (Snooze, Push back and Close
-   as icons, then Request changes and Approve) */
+   as icons, then Request changes and Approve). Only a task's row is held to one line: a thread's or a letter's wraps
+   before it is cut, what ends it kept at the right */
 :where(html[data-layout="cards"]) {
   .ibx-deck {
     flex: 1 0 auto;
@@ -411,8 +416,15 @@
   .ibx-bar,
   .ibx-slot,
   .an-row.is-slotted {
-    flex-wrap: nowrap;
     gap: var(--s-1);
+  }
+  .ibx-card[data-lane="tasks"] ~ .ibx-act .ibx-bar,
+  .ibx-slot,
+  .an-row.is-slotted {
+    flex-wrap: nowrap;
+  }
+  .ibx-slot ~ .btn {
+    margin-left: auto;
   }
   .an-row.is-slotted > .grow {
     min-width: 0;

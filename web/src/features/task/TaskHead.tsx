@@ -97,7 +97,8 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
     );
   if (!tabs)
     return (
-      <header className="th is-line">
+      // the stage is Details' Stage; while a preview stands in Details' place, what points at the stage lands here
+      <header className="th is-line" data-target-holds={`task-stage:${t.id}`}>
         <div className="th-top">
           <Title key={`title:${t.id}`} t={t} />
           <MoreMenu key={`more:${t.id}`} t={t} />

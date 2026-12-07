@@ -101,8 +101,10 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
 .dt-props .dt-val small{font-size:inherit}
 .dt-props .dt-v time{font-size:inherit;color:inherit}
-/* Stage: the stage sheet's button, its words on the values' edge */
-.dt-v>.th-stage{min-height:24px;margin-left:calc(var(--s-1) * -1)}
+/* Stage: the stage sheet's button, its words on the values' edge, its row no taller than the others */
+.dt-v>.th-stage{min-height:24px;margin:calc(var(--s-0) * -1) 0 calc(var(--s-0) * -1) calc(var(--s-1) * -1)}
+/* a button beside a value (the owner's Give it to someone else) keeps its size without making its row taller */
+.dt-props .dt-v>.ib{margin-block:calc(var(--s-1) * -1)}
 
 /* Done when: what it needs to leave its stage, a checklist under its progress ("0 of 1") */
 .dt-done-head{display:flex;align-items:center;gap:var(--s-2h);height:32px;padding:0 var(--s-1) 0 var(--s-2)}
@@ -112,6 +114,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-done-n{font-size:var(--t-sm);color:var(--faint);font-variant-numeric:tabular-nums}
 .dt-done .dt-mark .hollow{width:15px;height:15px;margin:0;box-shadow:inset 0 0 0 1.5px var(--muted)}
 .dt-done .dt-mark>.ico{width:15px;height:15px;padding:var(--s-0);border-radius:50%;background:var(--ink-2);color:var(--sheet);stroke-width:3}
+/* with no row to review, who must do it sits at the row's end, under the + (the place Review › keeps is not held) */
+:where(html:not([data-layout="cards"])) .dt-done:not(:has(.dt-go)) .dt-line:not(.is-new){grid-template-columns:24px minmax(0,1fr) var(--av-sm)}
 
 /* Sessions, a property: the agents as pills that wrap, the open one washed, a new one's name strong */
 .dt-sessions>.dt-v{gap:var(--s-1)}
@@ -125,6 +129,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 /* a requirement about a page, a file or an email: its icon says which, and the whole row opens it ("Review ›") */
 .dt-line.is-link{grid-template-columns:24px minmax(0,1fr) var(--av-sm) auto;column-gap:var(--s-1);color:inherit;text-decoration:none;cursor:pointer}
 .dt-kind{width:14px;height:14px;margin-right:var(--s-1h);vertical-align:-2px;stroke-width:1.8;color:var(--muted)}
+/* in the line of its words (an icon is a block by itself) */
+.dt-text>.dt-kind{display:inline-block}
 .dt-go{height:20px;display:flex;align-items:center;padding-left:var(--s-2);font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap}
 .dt-line.is-link:hover .dt-go{color:var(--ink)}
 .dt-mark>.dot.flow{margin-left:var(--s-0)}
@@ -224,6 +230,7 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
   .dt-kv{grid-template-columns:0 104px minmax(0,1fr);min-height:var(--row);padding:var(--s-3) var(--s-2)}
   .dt-props{grid-template-columns:104px minmax(0,1fr);padding:0}
   .dt-props>.dt-kv{grid-column:1/-1;padding:var(--s-3) var(--s-2)}
+  .dt-props .dt-v>.ib{margin-block:calc(var(--s-3) * -1)}
   .dt .stage-head{padding-left:var(--s-2)}
   .tv-tools{padding:0 var(--s-4)}
   .dt .task .row-sub{grid-area:pills;display:flex;align-items:center;gap:var(--s-2)}
