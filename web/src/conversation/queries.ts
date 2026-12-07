@@ -3,7 +3,7 @@
 // what only a conversation knows: a pending send giving way to its echo, and a reply being written (`runs`).
 import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
-import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
+import { api, ApiError, operation } from '@/api/client';
 import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
 import { onPatchReset, onTopic, type TimelineView } from '@/live';
@@ -1032,27 +1032,3 @@ export const doneTasksQuery = (role: DotRole, who: string) => {
   });
 };
 
-type Latest = OperationAnswer<'GET /api/v2/tasks/latest'>['latest'];
-/** One of a task's newest comments, as its own page shows them (GET /api/v2/tasks/latest): the first line, its author
-    (null when masked) and when. */
-export type LatestLine = Latest[string][number];
-const LATEST_IDS = 100;
-
-/** The newest `n` comments of each task, read in chunks of 100 ids. `stamp` names each row's last change, so a row
-    that changes while shown is read again. A task the viewer may not read, or with no comment, is missing. */
-export const latestQuery = (ids: readonly string[], n: 1 | 3, stamp: string) =>
-  queryOptions({
-    queryKey: ['task-latest', n, ids, stamp] as const,
-    // read again each time the list opens, and kept no longer than it is open: a reopened list never shows the last
-    // opening's lines (a comment since deleted or no longer readable) while it reads
-    staleTime: 0,
-    gcTime: 0,
-    queryFn: async ({ signal }) => {
-      const chunks: string[][] = [];
-      for (let i = 0; i < ids.length; i += LATEST_IDS) chunks.push(ids.slice(i, i + LATEST_IDS));
-      const answers = await Promise.all(
-        chunks.map((c) => operation('GET /api/v2/tasks/latest', { query: { ids: c.join(','), n } }, { signal })),
-      );
-      return Object.assign({}, ...answers.map((a) => a.latest)) as Latest;
-    },
-  });

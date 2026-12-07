@@ -397,7 +397,13 @@ function App() {
           split={
             arrangement === 'agent' && a
               ? {
-                  face: <ChatFace id={chatWho} />,
+                  // the view's one top bar hides the chat's own head: the agent's status dots come with its face
+                  face: (
+                    <>
+                      <ChatFace id={chatWho} />
+                      <MateDots who={who} />
+                    </>
+                  ),
                   name: mateName,
                   settings: teamTab === 'settings',
                   onDetails: () => {
@@ -783,6 +789,20 @@ function InboxCount() {
 function ChatFace({ id }: { id: string | null | undefined }) {
   const who = useActor(id);
   return who ? <Avatar decorative kind={who.kind} name={who.name} initials={short(who.name)} hue={who.hue ?? 0} size={28} live={who.working} /> : <Icon name="message" />;
+}
+
+/* An agent's status dots in its view's one top bar (the desk's modal, the phone's split bar), drawn after its name
+   (statusDots.css orders them there): the chat's own head, which carries them elsewhere, is hidden under that bar. */
+function MateDots({ who }: { who: string }) {
+  const agent = useDirectory((d) => {
+    const a = d.byId[who];
+    return a?.kind === 'agent' ? a.id : undefined;
+  });
+  return agent ? (
+    <span className="head-status mate-status">
+      <StatusDots who={agent} />
+    </span>
+  ) : null;
 }
 
 /* ---------------------------------------------------------------- the chats */

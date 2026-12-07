@@ -1,27 +1,18 @@
-/* An agent's status dots in its chat's head (StatusDots.tsx), and the list they drop over the chat. The box fills the
-   head's status slot, so the dots size to the width left after the name and the controls. */
+/* An agent's status marks in its chat's head (StatusDots.tsx); the list they drop is HeadList's (headList.css). The
+   box fills the head's status slot, so the marks fit the width left after the name and the controls. */
 .sd-box{--sd-dot:8px;flex:1 1 0;min-width:0;display:flex;align-items:center}
-.sd{flex:none;display:flex;align-items:center;gap:var(--s-1h);min-width:0;padding:var(--s-1h);margin:0 calc(-1 * var(--s-1h));border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;cursor:pointer}
+.sd{flex:none;display:flex;align-items:center;gap:var(--s-1h);min-width:0;min-height:var(--ctl-sm);padding:var(--s-1h);margin:0 calc(-1 * var(--s-1h));border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;cursor:pointer}
 .sd:hover{background:var(--hover)}
 .sd:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .sd.is-fault{cursor:default}
 .sd.is-fault:not(:disabled){cursor:pointer}
-.sd-g{display:grid;grid-auto-flow:column;gap:var(--s-1);grid-auto-columns:var(--sd-dot)}
-.sd-dot{display:block;width:var(--sd-dot);height:var(--sd-dot);border-radius:50%;background:var(--st-ask)}
-.sd-more{font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted);font-variant-numeric:tabular-nums}
+.sd-g{display:flex;align-items:center;gap:var(--s-1)}
+/* amber: waits on you; a hollow ring: in progress (headMarks.ts) */
+.sd-dot,.sd-ring{display:block;flex:none;width:var(--sd-dot);height:var(--sd-dot);border-radius:50%;background:var(--st-ask)}
+.sd-ring{background:none;box-shadow:inset 0 0 0 1.5px var(--muted)}
+.sd-more{font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--faint);font-variant-numeric:tabular-nums}
 
-/* the list: from under the head, over the chat */
-.sd-drop{position:absolute;left:var(--s-2);right:var(--s-2);top:100%;z-index:var(--z-pop);max-height:min(470px,60dvh);overflow:auto;margin:0;padding:var(--s-1);list-style:none;background:var(--raised);border-radius:var(--r-pane);box-shadow:var(--lift-2)}
-.sd-row+.sd-row{border-top:1px solid var(--line)}
-.sd-row-main{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-0) var(--s-2h);align-items:start;padding:var(--s-2) var(--s-2h);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
-.sd-row-main:hover{background:var(--hover)}
-.sd-row-main:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.sd-t1{font-size:var(--t-base);font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sd-age{font-size:var(--t-xs);color:var(--muted);padding-top:var(--s-0);white-space:nowrap}
-.sd-t2{grid-column:1/3;font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sd-owner{color:var(--faint)}
-.sd-row.is-picked .sd-t1,.sd-row.is-picked .sd-t2{white-space:normal}
-.sd-det{display:flex;flex-direction:column;gap:var(--s-1h);margin:0 var(--s-2h) var(--s-2h) var(--s-8);padding-left:var(--s-2h);border-left:2px solid var(--line)}
-.sd-h{margin:0;font-size:var(--t-sm);line-height:18px;color:var(--ink-2)}
-.sd-h span{display:block;font-size:var(--t-xs);color:var(--faint)}
-.sd-det .btn{align-self:flex-start;text-decoration:none}
+/* a teammate's one top bar (the desk's modal, the phone's split bar): the dots ride in its face slot, shown right after
+   the name, and their list drops from under the bar, over the chat */
+:is(.desk-modal-who,.ph-split-who)>.mate-status{order:1}
+:is(.desk-modal-head,.ph-split):has(.mate-status .sd-box){position:relative}

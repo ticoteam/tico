@@ -271,7 +271,7 @@ today"). Housekeeping you never asked for (a routine's own task, or a task label
 where there is no chat (a spending limit, a stuck setup, GitHub) are one line a day that opens to them ("3 notices
 today"), except a hold you can lift now, such as a bot of yours stopped by its own spending limit: that shows with Fix,
 which opens that bot's limit for the period that holds it in Usage › Limits, until it clears, and is in your Inbox too.
-What waits on you is in the Inbox, not over the chat. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
+The marks right after Tico's name are your live work, at most five: an amber dot for each thing that waits on you, first and in the Inbox's order, then a hollow ring for each open task you asked for that someone else is on, then a quiet "+N" for the rest. Nothing waits and nothing is followed: no marks. Tapping them drops the list over the chat: each row has its mark, what is needed (or the task's title), who is on it and how long since it changed; what waits on you comes first, then a hairline, then the work, newest first, with work past the company's stale time (`task_stale_hours`) last and dimmed. Ten rows show, then "N more". A row opens its task, the Inbox (an ask with no task), the message a Confirm card waits at, or the limit that holds an agent. A task's row has Done, and an ask you may snooze has Snooze (until tomorrow 8:00, for you alone): on a computer as two buttons on the hovered row, on a phone as its swipe. Every message reaches the Assistant, so its box has no @ list, nor does your own chat
 with any agent.
 
 On a wide screen the chat is one centred column, 680 px at most, and the box is as wide. Who may read the chat is a lock

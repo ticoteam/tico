@@ -22,28 +22,9 @@ function merged(lists: readonly (readonly DotTask[] | undefined)[], who: string,
 /** The open tasks, the only ones a dot may go on, so a row patched to done never shows a dot and a ✓ line at once. */
 export const openOf = (lists: readonly (readonly DotTask[] | undefined)[], who: string) => merged(lists, who, 'open');
 
-/** The tasks that get a dot: only the ones waiting on the viewer (one mark, one meaning), newest change first, then id.
-    Running, stale and someone else's turn show only inside the task. */
+/** The tasks that get an amber dot: the ones waiting on the viewer, newest change first, then id. */
 export function yourTurn(rows: readonly DotTask[], needs: ReadonlySet<string>): DotTask[] {
   return rows.filter((t) => needs.has(t.id)).sort((a, b) => time(b.updated_at) - time(a.updated_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
-
-export const DOT_PX = 8;
-export const GAP_PX = 4;
-/** Room the "+N" takes beside the dots. */
-const MORE_PX = 28;
-/** Spots on a line while the head's width is not measured yet. */
-const UNMEASURED = 10;
-
-/** How the dots fill `width` (null: not measured yet): one line, then two; when both are full, the last spot gives
-    way to "+N". No room at all still shows a dot or two, never more. */
-export function fit(n: number, width: number | null): { lines: 1 | 2; shown: number; more: number } {
-  const per = (w: number | null) => (w === null ? UNMEASURED : Math.max(1, Math.floor((Math.max(0, w) + GAP_PX) / (DOT_PX + GAP_PX))));
-  const cols = per(width);
-  if (n <= cols) return { lines: 1, shown: n, more: 0 };
-  if (n <= cols * 2) return { lines: 2, shown: n, more: 0 };
-  const shown = Math.max(1, per(width === null ? null : width - MORE_PX) * 2 - 1);
-  return { lines: 2, shown, more: n - shown };
 }
 
 /** How long ago, short: "now", "45s", "12m", "3h", "2d". */

@@ -11,6 +11,8 @@ import { startThread, useBusy, useStarting } from './threads';
    shown: Main (the person's assistant room, `main`) or another of their threads with Tico. The asks over the box are
    Main's alone (they post to Main); a thread being archived takes no message. */
 
+export { AskStrip } from './AskStrip';
+
 export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> & { room: string; main: boolean };
 
 export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
