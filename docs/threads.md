@@ -151,6 +151,14 @@ request is deleted, its messages read as ordinary messages again.
 - A bot that follows a thread on digest gets one run an hour for all its threads with new messages.
 - A bot acknowledges a request with a one-word `✅` in its thread.
 - A bot's open asks to people go in its Home.
+- In a DM or a chat with an agent, and in its window at `/team/<who>` (the phone's bar too), the marks right after its
+  name are its open tasks, at most five: an amber dot for each that waits on you, first, then a hollow ring for each
+  other task it has in progress, then a quiet "+N" for the rest. No open task: no marks. Tapping them drops the list
+  over the chat: each row has its mark, the task's title, who is on it and how long since it changed; what waits on
+  you first, a hairline, then the work, newest first, with work past the company's stale time (`task_stale_hours`)
+  last and dimmed; ten rows, then "N more". A row opens its task; Done (and Snooze, on a task with one ask you may
+  snooze) are two buttons on the hovered row on a computer and its swipe on a phone. The Assistant shows none: its
+  tasks are everyone's.
 - A bot's messages into a thread, including a reply in a sub-thread and the first message of a new thread, pass the
   org rules check the same way a message to a person does ([Rules](dev/rules-plan.md)). A held message writes nothing: a
   held first message makes no thread, sub-thread or DM. Send anyway posts it then, and makes the thread with it. The
