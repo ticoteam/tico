@@ -13,6 +13,7 @@ import { closeSearch } from '@/search/state';
 import { HEAD_MARKS, marksFor } from '@/conversation/headMarks';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
+import { taskDetailQuery } from '@/features/task/exports';
 import { ticoPowerQuery } from './queries';
 import { archive } from './threads/act';
 import { setOpenNow } from './threads/state';
@@ -21,12 +22,12 @@ import { TicoSheet } from './TicoSheet';
 /** The last show()'s query client. */
 let shown: QueryClient;
 
-async function show(tree: () => ReactNode, read = false, room: string | null = null) {
+async function show(tree: () => ReactNode, read = false, room: string | null = null, bot = 'assistant') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   shown = client;
   // `read`: the power and the room come from the server (GET /api/v2/assistant/info), not the cache
   if (!read) {
-    client.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    client.setQueryData(ticoPowerQuery.queryKey, { available: true, bot, can_turn_on: false, state: 'active' });
     client.setQueryData(ticoRoomQuery.queryKey, room);
     client.setQueryData(['me'], { id: 'human:ana', email: '', role: 'person', slug: null });
     const actors = [
@@ -255,8 +256,8 @@ describe("Tico's head", () => {
 
   /* A reply Tico queued for Ana, waiting on her OK: the send gate asks it as the person and `via` names the Assistant
      that wrote it (backend/task_calls.py). `said` is the chat's timeline (Main, room1, unless `threads` names others);
-     `held` answers a request with a promise the test settles, keyed by method and path. */
-  function queuedReply({ said = [], threads, held = {} }: { said?: object[]; threads?: object[]; held?: Record<string, Promise<unknown>> } = {}) {
+     `held` answers a request with a promise the test settles, keyed by method and path; a path in `down` answers 503. */
+  function queuedReply({ said = [], threads, held = {}, down = new Set<string>() }: { said?: object[]; threads?: object[]; held?: Record<string, Promise<unknown>>; down?: Set<string> } = {}) {
     const sent: { url: string; body: unknown }[] = [];
     const reply = { requirement_id: 'rs', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s9'], asked_by: 'human:ana', via: 'bot:assistant' };
     const title = 'Send: Re: Invoice 42 → Dana Price <dana@customer.example>';
@@ -280,6 +281,7 @@ describe("Tico's head", () => {
       const method = init?.method ?? 'GET';
       if (method !== 'GET') sent.push({ url: path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       await held[`${method} ${path}`];
+      if (down.has(path)) return new Response(JSON.stringify({ error: { code: 'unavailable', detail: 'try again' } }), { status: 503, headers: { 'Content-Type': 'application/json' } });
       const body = replies[path] ?? (path.endsWith('/timeline') ? { messages: said, next_cursor: null } : {});
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -311,8 +313,9 @@ describe("Tico's head", () => {
     queuedReply({ threads: [{ id: 'room1', title: 'Main', main: true }, other], held: { 'PATCH /api/v2/threads/th2': archiving } });
     setOpenNow('th2');
     onTestFinished(() => setOpenNow(null));
-    await show(() => <TicoSheet />, false, 'room1');
+    const page = await show(() => <TicoSheet />, false, 'room1');
     expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
+    expect(page.querySelector('.th-title')?.textContent).toBe('Invoice 42');
     let gone!: Promise<void>;
     act(() => {
       gone = archive(other);
@@ -323,6 +326,8 @@ describe("Tico's head", () => {
       answer();
       await gone;
     });
+    // it went to Main, and the card with it
+    await waitFor(() => expect(page.querySelector('.th-title')?.textContent).toBe('Tico'));
     expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
   });
 
@@ -344,6 +349,51 @@ describe("Tico's head", () => {
     await waitFor(() => expect(shown.isFetching()).toBe(0));
     expect(words.closest('a')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
+  /** Tico's message linking the queued reply's task, drawn as the chat's virtual list draws its rows. */
+  function linkingMessage() {
+    // jsdom lays nothing out: a box tall enough for the chat's virtual list to draw its rows
+    const tall = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    const row = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(35);
+    onTestFinished(() => {
+      tall.mockRestore();
+      row.mockRestore();
+    });
+    return [{ id: 'm1', seq: 1, sender_id: 'bot:assistant', sender_name: 'Tico', body: 'I wrote it: [Re: Invoice 42](/tasks/general/90).', created_at: new Date().toISOString() }];
+  }
+
+  it('keeps the card under the message while the pinned one cannot read its task, and hands over once it can', async () => {
+    const down = new Set(['/api/v2/tasks/t9']);
+    queuedReply({ said: linkingMessage(), down });
+    await show(() => <TicoSheet />, false, 'room1');
+    const words = await screen.findByText('Re: Invoice 42');
+    // the OK still waits: the message keeps the card that opens its task
+    expect(await screen.findByText('Review and approve')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Waiting approval' })).toBeNull();
+    down.clear();
+    await act(() => shown.invalidateQueries({ queryKey: taskDetailQuery('t9').queryKey }));
+    expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
+    await waitFor(() => expect(screen.queryByText('Review and approve')).toBeNull());
+    await waitFor(() => expect(shown.isFetching()).toBe(0));
+    expect(words.isConnected).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
+  });
+
+  it('takes the card from under a message it already showed once Tico is known and pins it, on the same message', async () => {
+    queuedReply({ said: linkingMessage() });
+    await show(() => <TicoSheet />, false, 'room1', '');
+    const words = await screen.findByText('Re: Invoice 42');
+    // Tico not known yet (its info has no bot): no dock, so the message's own card gives the OK
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeTruthy();
+    act(() => {
+      shown.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
+    });
+    expect((await screen.findByRole('region', { name: 'Waiting approval' })).textContent).toContain('Send email to Dana Price');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull());
+    expect(words.isConnected).toBe(true);
     expect(screen.getAllByRole('button', { name: 'Review & send' })).toHaveLength(1);
   });
 

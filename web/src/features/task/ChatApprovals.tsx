@@ -132,9 +132,8 @@ export interface ChatApprovalsProps {
   canPost?: boolean;
 }
 
-/** Which waiting approvals `agent`'s dock pins: its OKs and page asks. A chat that draws the dock uses it to draw each
-    of them there alone (Tico's card under a message that links one, OkCard). */
-export function usePinnedBy(agent: string): (it: FlowItem) => boolean {
+/** Whose approvals `agent`'s dock may pin: its OKs and page asks. */
+function useAskedBy(agent: string): (it: FlowItem) => boolean {
   const actorId = useActorIdentity(agent)?.id ?? agent;
   const byId = useIdentities()?.byId;
   return (it) => {
@@ -144,12 +143,12 @@ export function usePinnedBy(agent: string): (it: FlowItem) => boolean {
   };
 }
 
-export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProps) {
-  const actorId = useActorIdentity(agent)?.id ?? agent;
-  const on = !!actorId?.startsWith('bot:') && canPost;
+/** What `agent`'s dock draws: each of its waiting approvals whose task is read with the ask on it (an email's only
+    while its send is still to go). `on` false reads nothing and draws nothing. */
+function useDockEntries(agent: string, on: boolean): ApprovalEntry[] {
   const { data } = useQuery({ ...flowQuery, enabled: on });
-  const pinned = usePinnedBy(agent);
-  const asks = on ? (data?.approvals ?? []).filter(pinned) : [];
+  const asked = useAskedBy(agent);
+  const asks = on ? (data?.approvals ?? []).filter(asked) : [];
   const subs = useQueries({ queries: asks.map((it) => ({ ...taskDetailQuery(it.id), retry: false })) });
 
   // Refresh a cached task read once if a newly arrived approval isn't in its `to_leave` yet.
@@ -167,7 +166,7 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
     }
   }, [stale, client]);
 
-  const entries: ApprovalEntry[] = asks.flatMap((it, i) => {
+  return asks.flatMap((it, i) => {
     const sub = subs[i]?.data;
     const req = sub ? askOf(sub, it.ask.requirement) : null;
     if (!sub || !req) return [];
@@ -175,6 +174,21 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
     if (send && !sendToGo(sub, send)) return [];
     return [{ key: `${it.id}:${it.ask.requirement}`, item: it, sub, req, send }];
   });
+}
+
+/** Which approvals `agent`'s dock holds now (dismissed to its chip included, a thread being archived too): a chat that
+    draws the dock draws each of them there alone. One the dock cannot draw (its task unread, refused) is not held, so
+    the chat keeps its own card for it (Tico's card under a message that links it, OkCard). */
+export function usePinnedBy(agent: string): (it: FlowItem) => boolean {
+  const on = !!(useActorIdentity(agent)?.id ?? agent).startsWith('bot:');
+  const held = new Set(useDockEntries(agent, on).map((e) => e.key));
+  return (it) => !!it.ask && held.has(`${it.id}:${it.ask.requirement}`);
+}
+
+export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProps) {
+  const actorId = useActorIdentity(agent)?.id ?? agent;
+  const on = !!actorId?.startsWith('bot:') && canPost;
+  const entries = useDockEntries(agent, on);
 
   const dismissed = useDismissed(actorId);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);

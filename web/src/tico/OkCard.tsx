@@ -33,14 +33,15 @@ export function OkCard({ m, pinned }: { m: ChatMessage; pinned?: (it: FlowItem) 
   const text = m.body ?? '';
   // Observed, never fetched here: the status dots in Tico's head read it, and the stream keeps it current.
   const linked = useQuery({ ...flowQuery, enabled: false, select: (f) => linkedOk(text, f.approvals ?? [], location.origin) }).data;
-  // One the chat pins over its box (`pinned`, its send card) is given there alone: the message keeps its link.
+  // One the chat pins over its box (`pinned`: its dock draws it now) is given there alone: the message keeps its link.
   const ok = linked && !pinned?.(linked) ? linked : null;
   // An answer takes the OK out of Needs you before it is sent: the card it was given from stays, so a refusal (which
   // puts it back) finds the same card, its note and its reason.
   const [kept, setKept] = useState<ApprovalItem | null>(null);
   if (ok && (ok.id !== kept?.id || ok.ask.requirement !== kept.ask.requirement)) setKept(ok);
-  // Only while the message still links that one task: a message that comes to link more drops it.
-  const shown = ok ?? (kept && linkedOk(text, [kept], location.origin));
+  // Only while the message still links that one task: a message that comes to link more drops it, and so does the
+  // chat pinning it after all (Tico's identity read late, its task read again).
+  const shown = ok ?? (kept && !pinned?.(kept) && linkedOk(text, [kept], location.origin));
   return shown ? <OkHere ok={shown} live={!!ok} /> : null;
 }
 
