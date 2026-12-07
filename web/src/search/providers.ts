@@ -19,6 +19,7 @@ export let providers: SearchProvider[] = collectProviders(near);
 
 const loading = new Map<string, Promise<Record<string, unknown>>>();
 const mods = new Map<string, Record<string, unknown>>();
+let all: Promise<SearchProvider[]> | undefined;
 /** The features' providers are in `providers`: until then a search has not asked them (Tasks among them). */
 export let loaded = false;
 
@@ -44,9 +45,12 @@ function loadFile(file: string, load: () => Promise<Record<string, unknown>>): P
 }
 
 /** Every provider, each feature loaded once and kept. A feature that fails to load retries on the next call. */
-export async function loadProviders(): Promise<SearchProvider[]> {
-  const results = await Promise.all(Object.entries(far).map(([file, load]) => loadFile(file, load)));
-  providers = collectProviders({ ...near, ...Object.fromEntries(mods) });
-  loaded = results.every(Boolean);
-  return providers;
+export function loadProviders(): Promise<SearchProvider[]> {
+  all ??= Promise.all(Object.entries(far).map(([file, load]) => loadFile(file, load))).then((results) => {
+    providers = collectProviders({ ...near, ...Object.fromEntries(mods) });
+    loaded = results.every(Boolean);
+    if (!loaded) all = undefined;
+    return providers;
+  });
+  return all;
 }

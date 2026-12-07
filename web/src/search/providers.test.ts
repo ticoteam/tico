@@ -6,10 +6,9 @@ describe('search providers lazy retry', () => {
     const key = '/src/features/__retry_test__/search.ts';
     let calls = 0;
     const provider = defineSearch({
-      id: '__retry_test__',
-      label: 'RetryTest',
+      group: '__retry_test__',
       order: 99,
-      search: () => [],
+      find: () => [],
     });
     const loader = vi.fn(async () => {
       calls++;
@@ -21,12 +20,12 @@ describe('search providers lazy retry', () => {
       await loadProviders();
       expect(calls).toBe(1);
       expect(loaded).toBe(false);
-      expect(providers.some((p) => p.id === '__retry_test__')).toBe(false);
+      expect(providers.some((p) => p.group === '__retry_test__')).toBe(false);
 
       await loadProviders();
       expect(calls).toBe(2);
       expect(loaded).toBe(true);
-      expect(providers.some((p) => p.id === '__retry_test__')).toBe(true);
+      expect(providers.some((p) => p.group === '__retry_test__')).toBe(true);
     } finally {
       delete far[key];
     }

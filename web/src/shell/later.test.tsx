@@ -4,7 +4,7 @@ import { Suspense, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Toasts } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
-import { Later } from './__root';
+import { Later } from '@/routes/__root';
 
 describe('lazyRetry and Later', () => {
   it('retries a failed lazy import on CatchBoundary reset instead of poisoning forever', async () => {
